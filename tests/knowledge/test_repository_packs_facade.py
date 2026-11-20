@@ -33,7 +33,8 @@ SRC = Path(__file__).resolve().parents[2] / "src"
 ROOT = SRC / "inferrsi"
 PACKS = ROOT / "resources" / "repo_packs"
 EXPECTED_REPO_TYPES = (
-    "vllm", "vllm_omni", "vllm_gr", "afd_plugin", "vllm_rlt", "strata", "sglang", "sglang_omni"
+    "vllm", "vllm_omni", "vllm_gr", "vllm_musa", "afd_plugin", "vllm_rlt", "strata",
+    "sglang", "sglang_omni",
 )
 RETIRED = "inferrsi._repo_pack_data"
 FACADE_CLOSURE = {"inferrsi", "inferrsi.resources", "inferrsi.resources.repository_packs"}

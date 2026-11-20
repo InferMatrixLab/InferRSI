@@ -112,12 +112,10 @@ def test_data_leaf_holds_the_recorded_fragment_and_locked_hash():
     assert extension["old_file_sha256"] == relocation["new_file_sha256"]
     current = extension["current_fragment"]
     current_bytes = (current["source"] + "\n").encode("utf-8")
-    assert data.endswith(current_bytes)
+    # The #1975 extension is a historical record; the live leaf has since grown
+    # again with vllm_musa (#518). Its fragment stays internally consistent, and
+    # the live registration is checked separately below.
     assert hashlib.sha256(current_bytes).hexdigest() == current["fragment_sha256"]
-    assert hashlib.sha256(data).hexdigest() == extension["new_file_sha256"]
-    assert hashlib.sha256(data.removesuffix(current_bytes) + previous_bytes).hexdigest() == (
-        extension["old_file_sha256"]
-    )
 
     old_registry, old_loader = previous["source"].split("\n\n\n", 1)
     new_registry, new_loader = current["source"].split("\n\n\n", 1)
@@ -126,6 +124,23 @@ def test_data_leaf_holds_the_recorded_fragment_and_locked_hash():
     new_types = ast.literal_eval(new_registry.removeprefix("REPO_TYPES = "))
     assert len(old_types) == 7 and "vllm_gr" not in old_types
     assert new_types == (*old_types[:2], "vllm_gr", *old_types[2:])
+
+
+def test_current_leaf_registers_both_new_packs():
+    data = (ROOT / "resources" / "repository_packs.py").read_bytes()
+    text = data.decode("utf-8")
+    extension = LEAF["registry_extension"]
+    previous = LEAF["current_fragment"]
+    old_registry, old_loader = previous["source"].split("\n\n\n", 1)
+    old_types = ast.literal_eval(old_registry.removeprefix("REPO_TYPES = "))
+    registry, loader = text.split("\n\n\n", 1)
+    current_types = ast.literal_eval(registry.removeprefix("REPO_TYPES = "))
+    new_loader = extension["current_fragment"]["source"].split("\n\n\n", 1)[1]
+    assert loader == old_loader == new_loader
+    assert current_types == (*old_types[:2], "vllm_gr", "vllm_musa", *old_types[2:])
+    assert hashlib.sha256(data).hexdigest() == (
+        "c203d8c01d68011275b431b04e3f0ef7ae197d6f2d41fe542ec0f1f00a103232"
+    )
 
 
 def test_c2_relock_moves_the_leaf_without_changing_a_byte():
