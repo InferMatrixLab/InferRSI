@@ -1237,7 +1237,7 @@ if checkout:
 
 # #451 C2: the neutral repository-pack facade and the evidence path rules ship at their
 # canonical paths. The two retired root modules are not in the wheel and have no alias.
-assert repository_packs.REPO_TYPES is REPO_TYPES and len(REPO_TYPES) == 7
+assert repository_packs.REPO_TYPES is REPO_TYPES and len(REPO_TYPES) == 8
 for consumer in ("inferrsi.knowledge.catalog", "inferrsi.apps.cli.arguments"):
     assert import_module(consumer).REPO_TYPES is REPO_TYPES, consumer
 for repo_name in REPO_TYPES:

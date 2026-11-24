@@ -79,7 +79,7 @@ def test_corpus_covers_all_three_kinds_without_double_counting(corpus):
     day0 = find("day-0 model integration on Ascend", corpus, limit=3)
     assert day0["items"] and _ranked(day0, "inference-task-router") is None
     assert kinds["case"] == 8
-    assert kinds["record"] == 48
+    assert kinds["record"] == 51
     # Packaged-skill projections are excluded so one owner is not ranked twice.
     assert all(
         document.kind != "record" or "skills." not in document.identity
