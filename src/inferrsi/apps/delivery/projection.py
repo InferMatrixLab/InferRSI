@@ -288,6 +288,7 @@ def _service_reuse(snapshot, result, plan, state, campaign, *, plan_ref, state_r
         or (not state.get("stage_index") and state.get("protocol_id") != protocol_id)
         or campaign.get("protocol_id") != protocol_id
         or campaign.get("ranking_policy") != plan.get("ranking_policy")
+        or campaign.get("ranking_policy_source") != plan.get("ranking_policy_source")
         or campaign.get("diagnosis_required", False) != plan.get("diagnosis_required", False)
         or campaign.get("allow_final_continuation") != plan.get("allow_final_continuation")
     ):

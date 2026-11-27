@@ -126,6 +126,8 @@ def _control(root):
             indexer.require_ranking_policy(
                 manifest.get("ranking_policy"), plan.get("ranking_policy")
             )
+        if manifest.get("ranking_policy_source") != plan.get("ranking_policy_source"):
+            raise ValueError("Frozen ranking policy source differs between campaign records")
         execution_policy = _execution_plan_view(plan)
         guard = plan["evaluation_settings"].get("reference_guard")
         if execution_policy != _execution_plan_view(manifest) or (
@@ -2130,6 +2132,8 @@ def _service_initialize(root, plan):
             "diagnosis_required": plan.get("diagnosis_required", False),
             **_execution_plan_view(plan),
             **({"ranking_policy": plan["ranking_policy"]} if "ranking_policy" in plan else {}),
+            **({"ranking_policy_source": plan["ranking_policy_source"]}
+               if "ranking_policy_source" in plan else {}),
             **({"allow_final_continuation": True} if plan.get("allow_final_continuation") else {}),
             **({static_round.CONFIG: config} if config else {}),
             **({static_round.LEVEL_KEY: plan[static_round.LEVEL_KEY]}
