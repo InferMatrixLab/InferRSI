@@ -278,6 +278,8 @@ def test_entry_loads_the_required_primary_before_search(distribution, tmp_path):
     assert {command.split()[-1] for command in rows.values()} == required
     before_search = " ".join(entry[:first_search.start()].split())
     assert "before the first evidence search" in before_search
+    for rel_link in set(re.findall(r"\]\((references/[^)#\s]+)\)", entry)):
+        assert (distribution / "skills/inferrsi" / rel_link).is_file()
     assert "If it fails, stop" in before_search
     bundled = runtime_bytes(distribution)
     library = "inferrsi/knowledge/data/skill_library/"

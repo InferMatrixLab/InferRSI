@@ -1,0 +1,123 @@
+"""Tests for the standalone Antigravity plugin bundle."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+from tools.build_antigravity_plugin import MAX_SKILL_BODY_BYTES, _skill_body_bytes, build_plugin
+from tools.plugin_bundle import PROJECT, _io_path
+
+ALLOWED_PLUGIN_JSON_KEYS = {
+    "name",
+    "displayName",
+    "version",
+    "description",
+    "logo",
+    "suggestedPrompts",
+    "author",
+    "homepage",
+    "repository",
+    "disabled",
+}
+
+
+def test_antigravity_plugin_bundle_layout_and_manifest(tmp_path):
+    output = tmp_path / "antigravity-plugin"
+    result = build_plugin(output)
+    archive_path = Path(result["archive"])
+    assert archive_path.is_file()
+
+    extracted = _io_path(tmp_path / "extracted")
+    with zipfile.ZipFile(archive_path) as archive:
+        names = set(archive.namelist())
+        assert "inferrsi/plugin.json" in names
+        assert "inferrsi/assets/infermatrix-icon.png" in names
+        assert "inferrsi/skills/inferrsi/SKILL.md" in names
+        assert "inferrsi/skills/inferrsi/scripts/inferrsi.py" in names
+        assert "inferrsi/skills/inferrsi-grilling/SKILL.md" in names
+        assert "inferrsi/skills/inferrsi-grilling/references/grilling.md" in names
+        assert "inferrsi/skills/inferrsi-grilling/references/brief-template.md" in names
+        assert "inferrsi/runtime/manifest.json" in names
+        assert "inferrsi/runtime/inferrsi/__init__.py" in names
+        assert not any("agents/openai.yaml" in name for name in names)
+        assert archive.read("inferrsi/README.md") == (
+            PROJECT / "docs/guides/plugins/antigravity-plugin.md"
+        ).read_bytes()
+        assert archive.read("inferrsi/skills/inferrsi/SKILL.md") == (
+            PROJECT / "plugins/inferrsi/skills/inferrsi/SKILL.md"
+        ).read_bytes()
+        expected_refs = {
+            "knowledge-search.md": "# Knowledge search and read details",
+            "mindie-lookup.md": "### Consult MindIE for unresolved Ascend questions",
+            "evidence-and-attribution.md": "### Record research and campaign evidence",
+        }
+        entry_text = archive.read("inferrsi/skills/inferrsi/SKILL.md").decode("utf-8")
+        for ref_name, heading in expected_refs.items():
+            ref_member = f"inferrsi/skills/inferrsi/references/{ref_name}"
+            assert ref_member in names
+            ref_bytes = archive.read(ref_member)
+            assert ref_bytes == (
+                PROJECT / "plugins/inferrsi/skills/inferrsi/references" / ref_name
+            ).read_bytes()
+            assert heading in ref_bytes.decode("utf-8")
+            assert f"references/{ref_name}" in entry_text
+        assert archive.read("inferrsi/skills/inferrsi-grilling/SKILL.md") == (
+            PROJECT / "plugins/inferrsi/skills/inferrsi-grilling/SKILL.md"
+        ).read_bytes()
+        assert archive.read("inferrsi/assets/infermatrix-icon.png") == (
+            PROJECT / "plugins/inferrsi/assets/infermatrix-icon.png"
+        ).read_bytes()
+        archive.extractall(extracted)
+
+    plugin = extracted / "inferrsi"
+    entry_skill = plugin / "skills/inferrsi/SKILL.md"
+    assert _skill_body_bytes(entry_skill) <= MAX_SKILL_BODY_BYTES
+    for rel_link in set(re.findall(
+        r"\]\((references/[^)#\s]+)\)",
+        entry_skill.read_text(encoding="utf-8"),
+    )):
+        assert (entry_skill.parent / rel_link).is_file()
+    metadata = json.loads((plugin / "plugin.json").read_text(encoding="utf-8"))
+    assert set(metadata) <= ALLOWED_PLUGIN_JSON_KEYS
+    assert metadata["name"] == "inferrsi"
+    assert metadata["logo"] == "assets/infermatrix-icon.png"
+    assert (plugin / metadata["logo"]).is_file()
+    assert 1 <= len(metadata["suggestedPrompts"]) <= 3
+
+    launcher = plugin / "skills/inferrsi/scripts/inferrsi.py"
+    info_run = subprocess.run(
+        [sys.executable, "-I", "-S", "-X", "utf8", str(launcher), "--plugin-info"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=45,
+        env=dict(os.environ, LOCALAPPDATA=str(tmp_path / "runtime-cache")),
+    )
+    assert info_run.returncode == 0, info_run.stderr
+    info = json.loads(info_run.stdout)
+    assert info["runtime"] == "bundled"
+    assert info["plugin_version"] == "0.0.0+source"
+
+    enter_run = subprocess.run(
+        [
+            sys.executable, "-I", "-S", "-X", "utf8", str(launcher),
+            "skills", "enter", "task-performance",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=45,
+        env=dict(os.environ, LOCALAPPDATA=str(tmp_path / "runtime-cache")),
+    )
+    assert enter_run.returncode == 0, enter_run.stderr
+    entered = json.loads(enter_run.stdout)
+    assert entered["name"] == "task-performance"
+    assert entered["instructions"]
