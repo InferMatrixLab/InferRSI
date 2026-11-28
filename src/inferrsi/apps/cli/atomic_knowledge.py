@@ -15,7 +15,7 @@ from ...knowledge.atomic_generation import InstalledGeneration
 from ...knowledge.atomic_reader import AtomicReader, GroupDelivery
 from ...knowledge.catalog import _skill_search_source
 from ...knowledge.decision_cards import DecisionSource
-from ...knowledge.knowledge_find import Corpus, Document, launcher
+from ...knowledge.knowledge_find import Corpus, Document, _flatten, _skill_description, launcher
 from .atomic_findings import InstalledFindings
 from .atomic_records import InstalledRecords
 
@@ -76,19 +76,74 @@ class AtomicKnowledgeCLI:
             title = view.get("title", identity)
             summary = view.get("summary", "")
             body = "\n".join(item.decode("utf-8", errors="replace") for item in delivery.bodies)
+            entrypoint = view.get("entrypoint")
+            fields = {
+                "title": f"{title} {identity.replace('.', ' ').replace('-', ' ')}",
+                "summary": summary,
+                "body": body,
+            }
+            if kind == "skill" and reference.startswith("checkout:") and entrypoint:
+                fields = self._skill_ranking_fields(reference, revision, entrypoint) or fields
             documents.append(Document(
                 identity=identity, qualified=reference, kind=kind, state=view["state"],
-                path=view.get("entrypoint"), title=title, summary=summary,
-                fields={
-                    "title": f"{title} {identity.replace('.', ' ').replace('-', ' ')}",
-                    "summary": summary,
-                    "body": body,
-                },
+                path=entrypoint, title=title, summary=summary, fields=fields,
                 applicability=view.get("applicability"),
                 limitations=tuple(view.get("limitations", ())),
                 source_location="installed", locally_verified=True,
             ))
         return Corpus(documents)
+
+    def _skill_ranking_fields(
+        self, ref: str, revision: str, entrypoint: str,
+    ) -> dict[str, str] | None:
+        guide_path = PurePosixPath(entrypoint)
+        if guide_path.name != "SKILL.md":
+            return None
+        original = self._ranking_original(ref, revision, entrypoint)
+        if original is None:
+            return None
+        try:
+            body = original.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            body, metadata = _skill_search_source(body)
+        except ValueError:
+            return None
+        if metadata is None:
+            sidecar = self._ranking_original(
+                ref, revision, guide_path.with_name("metadata.json").as_posix(),
+            )
+            if sidecar is not None:
+                try:
+                    metadata = json.loads(sidecar)
+                except ValueError:
+                    metadata = None
+        metadata = metadata if isinstance(metadata, dict) else {}
+        tags = metadata.get("tags")
+        tags = tags if isinstance(tags, list) else []
+        return {
+            "title": ref.removeprefix("checkout:").replace("-", " "),
+            "summary": _skill_description(body),
+            "tags": " ".join(tag for tag in tags if isinstance(tag, str)),
+            "findings": "",
+            "applicability": _flatten(metadata.get("applicability", {})),
+            "body": body,
+        }
+
+    def _ranking_original(self, ref: str, revision: str, path: str) -> bytes | None:
+        # The sealed alias and Reader enforce the same authority as an explicit public read.
+        delivery = self.reader.read_selection(
+            ref, revision=revision, layer="L3", resource=path, max_bytes=sys.maxsize, context={},
+        )
+        if delivery.receipt["status"] != "delivered" or len(delivery.bodies) != 1:
+            return None
+        (body,) = delivery.bodies
+        (source,) = delivery.receipt["delivered"]
+        if (
+            source["source_path"] == _SKILL_LIBRARY_SOURCE + path
+            and source["source_byte_range"] == [0, len(body)]
+            and source["source_range_verification"] == "verified_at_build"
+        ):
+            return body
+        return None
 
     def find_view(
         self, document: Document, score: float, query_tokens: list[str], decision_cards: bool,
