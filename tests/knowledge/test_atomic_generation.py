@@ -115,7 +115,10 @@ def test_public_cli_follows_pinned_routes_without_a_legacy_source(
 
     def cli(arguments):
         assert commands.main(arguments) == 0
-        return json.loads(capsys.readouterr().out)
+        output = capsys.readouterr().out
+        result = json.loads(output)
+        assert output == json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n"
+        return result
 
     def reject(arguments, message):
         with pytest.raises(SystemExit) as rejected:

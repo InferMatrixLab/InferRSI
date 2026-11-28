@@ -789,7 +789,7 @@ def main(argv: list[str] | None = None) -> int:
 
             atomic = AtomicKnowledgeCLI.installed()
             if atomic:
-                _print(atomic.read(args))
+                _print(atomic.read(args), compact=True)
                 return 0
             if args.layer not in (None, "L1"):
                 raise ValueError("L0, L2 and L3 require a pinned installed generation")
