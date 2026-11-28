@@ -305,7 +305,22 @@ class AtomicKnowledgeCLI:
             else:
                 result["content_base64"] = encoded["base64"]
             result["content_resource"] = args.resource
+            result["receipt"] = _selected_resource_receipt(delivery.receipt)
         return result
+
+
+def _selected_resource_receipt(receipt: dict) -> dict:
+    """Keep the enclosing selection and pinned source facts in a single place."""
+    (delivered,) = receipt["delivered"]
+    provenance = dict(delivered)
+    source = delivered["source"]
+    for field, source_field in (("source_path", "path"), ("source_sha256", "sha256")):
+        if field in provenance and provenance[field] == source.get(source_field):
+            del provenance[field]
+    selection = dict(receipt["selection"])
+    for field in ("ref", "revision", "resource"):
+        del selection[field]
+    return {**receipt, "delivered": [provenance], "selection": selection}
 
 
 def _skill_resource_metadata(bundle: Bundle) -> dict:

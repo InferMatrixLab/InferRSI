@@ -170,8 +170,27 @@ def test_public_composition_navigation_reads_exact_installed_resources(installed
         assert delivered["status"] == "delivered"
         assert delivered["content"].encode() == expected
         assert delivered["content_resource"] == alias
-        assert delivered["receipt"]["selection"]["resource"] == alias
-        assert delivered["receipt"]["delivered"][0]["source"]["path"].endswith("/" + alias)
+        receipt = delivered["receipt"]
+        selection = receipt["selection"]
+        assert {"ref", "revision", "resource"}.isdisjoint(selection)
+        (details,) = receipt["delivered"]
+        assert {"source_path", "source_sha256"}.isdisjoint(details)
+        source = details["source"]
+        assert source["path"].endswith("/" + alias)
+        assert {
+            **receipt,
+            "selection": {
+                **selection,
+                "ref": delivered["ref"],
+                "revision": delivered["revision"],
+                "resource": delivered["content_resource"],
+            },
+            "delivered": [
+                {**details, "source_path": source["path"], "source_sha256": source["sha256"]}
+            ],
+        } == cli.reader.read_selection(
+            ref, revision=revision, layer="L3", resource=alias, max_bytes=len(expected), context={}
+        ).receipt
         for field in ("id", "kind", "entrypoint", "title"):
             assert delivered[field] == bundle.metadata[field]
         assert delivered["sources"] == bundle.metadata["sources"][1:]
