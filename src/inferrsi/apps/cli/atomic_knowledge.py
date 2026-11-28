@@ -16,6 +16,7 @@ from ...knowledge.atomic_reader import AtomicReader, GroupDelivery
 from ...knowledge.catalog import _skill_search_source
 from ...knowledge.decision_cards import DecisionSource
 from ...knowledge.knowledge_find import Corpus, Document, launcher
+from .atomic_findings import InstalledFindings
 from .atomic_records import InstalledRecords
 
 _SKILL_LIBRARY_SOURCE = "src/inferrsi/knowledge/data/skill_library/"
@@ -32,6 +33,7 @@ class AtomicKnowledgeCLI:
         # composition, route and atom with an empty applicability context.
         self.reader = AtomicReader(installed, permits=lambda _pin, operation: operation == "read")
         self.records = InstalledRecords(installed, self.reader)
+        self.findings = InstalledFindings(installed, self.reader)
 
     @classmethod
     def installed(cls) -> AtomicKnowledgeCLI | None:
@@ -61,6 +63,11 @@ class AtomicKnowledgeCLI:
                     document, material_bytes = record
                     documents.append(document)
                     self._record_navigation_bytes[reference] = material_bytes
+                continue
+            if kind == "case":
+                document = self.findings.document(reference, revision)
+                if document is not None:
+                    documents.append(document)
                 continue
             self._navigation_bytes[reference] = delivery.receipt["body_bytes"]
             _, bundle = self.source.read_resolved(reference, revision=revision)
@@ -92,6 +99,11 @@ class AtomicKnowledgeCLI:
                 document, score, query_tokens, decision_cards, self._record_navigation_bytes[ref],
             )
         revision = self.catalog[ref]["revision"]
+        if document.kind == "case":
+            return self.findings.find_view(
+                document, score=score, query_tokens=query_tokens, revision=revision,
+                decision_cards=decision_cards,
+            )
         view = document.view(
             score=score, query_tokens=query_tokens, read_args=_read_args(ref, revision, "L0"),
         )
@@ -161,6 +173,10 @@ class AtomicKnowledgeCLI:
             raise ValueError("Read requires a public composition reference from find")
         if args.layer in (None, "L1") and self.records.supports(args.id):
             return self.records.read(args)
+        if self.catalog[args.id]["kind"] == "case" and (
+            args.layer == "L1" or (args.layer in (None, "L3") and args.resource is not None)
+        ):
+            return self.findings.read(args)
         layer = args.layer or "L0"
         entrypoint = (
             self._skill_entrypoint(args.id, self.catalog[args.id]["revision"])

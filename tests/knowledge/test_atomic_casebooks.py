@@ -3,11 +3,14 @@
 import hashlib
 import json
 import shutil
+from argparse import Namespace
+from dataclasses import replace
 from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
 
+from inferrsi.apps.cli.atomic_knowledge import AtomicKnowledgeCLI
 from inferrsi.apps.workflows.knowledge import read_selection
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
@@ -168,6 +171,41 @@ def installed_cases(tmp_path_factory, originals):
     generation = build_generation(author, target, permits=allow,
                                   source_roots={RELEASE_COMMIT: release})
     return InstalledGeneration(target, expected=generation)
+
+
+def test_public_finding_uses_sealed_card_and_original(installed_cases, originals):
+    ref = "checkout:case.admission-drain-occupancy"
+    revision = installed_cases.compositions[ref]["revision"]
+    cli = AtomicKnowledgeCLI(installed_cases)
+    document = next(doc for doc in cli.corpus(("case",)).documents if doc.qualified == ref)
+    selector = CASES[ref]["findings"][0]["selector"]
+    expected = replace(decision_source(ref, originals), revision=revision).project(finding=selector)
+    view = cli.find_view(document, 1.0, ["admission", "drain", "occupancy"], True)
+    card = next(
+        item["decision_card"] for item in view["findings"]
+        if item["decision_card"]["read_args"][-1] == selector
+    )
+    assert card["card_bytes"] == expected["card_bytes"]
+    args = Namespace(
+        id=ref, revision=revision, layer="L1", finding=selector, resource=None,
+        max_bytes=expected["card_bytes"], compact=False, omit_resources=False, material=False,
+        skill_root=None, store=None,
+    )
+    assert cli.read(args)["card"] == expected["card"]
+    args.max_bytes -= 1
+    denied = cli.read(args)
+    assert denied["status"] == "over_budget"
+    assert "card" not in denied
+    args.revision = "sha256:" + "0" * 64
+    assert cli.read(args)["status"] == "unavailable_revision"
+
+    args.revision = revision
+    args.layer = None
+    args.finding = None
+    args.resource = "case.json"
+    args.omit_resources = True
+    args.max_bytes = None
+    assert cli.read(args)["content"].encode() == originals[CASES[ref]["case_aliases"]["case.json"]]
 
 
 def select(installed, ref, layer, budget, **request):
