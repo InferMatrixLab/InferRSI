@@ -166,19 +166,31 @@ def test_public_composition_navigation_reads_exact_installed_resources(installed
     assert "next_read_args" not in read(layer="L1", max_bytes=size - 1)
 
     for alias, expected in bundle.content.items():
-        delivered = read(resource=alias, omit_resources=alias == guide, max_bytes=len(expected))
+        delivered = read(resource=alias, omit_resources=True, max_bytes=len(expected))
         assert delivered["status"] == "delivered"
         assert delivered["content"].encode() == expected
         assert delivered["content_resource"] == alias
         assert delivered["receipt"]["selection"]["resource"] == alias
-        short = read(layer="L3", resource=alias, max_bytes=len(expected) - 1)
+        assert delivered["receipt"]["delivered"][0]["source"]["path"].endswith("/" + alias)
+        for field in ("id", "kind", "entrypoint", "title"):
+            assert delivered[field] == bundle.metadata[field]
+        assert delivered["sources"] == bundle.metadata["sources"][1:]
+        assert delivered["dependencies"] == bundle.dependencies
+
+        layered = read(layer="L3", resource=alias, max_bytes=len(expected))
+        assert layered["content"].encode() == expected
+        assert layered["receipt"] == delivered["receipt"]
+        assert "entrypoint" not in layered
+
+        short = read(resource=alias, omit_resources=True, max_bytes=len(expected) - 1)
         assert short["status"] == "over_budget"
         assert short["receipt"]["required_bytes"] == len(expected)
         assert "content" not in short and "content_resource" not in short
+        assert "entrypoint" not in short
 
-    invalid = read(resource="./" + guide)
+    invalid = read(resource="./" + guide, omit_resources=True)
     assert invalid["status"] == "resource_unavailable"
-    assert "content" not in invalid
-    stale = read(resource=guide, revision="sha256:" + "0" * 64)
+    assert "content" not in invalid and "entrypoint" not in invalid
+    stale = read(resource=guide, omit_resources=True, revision="sha256:" + "0" * 64)
     assert stale["status"] == "unavailable_revision"
-    assert "content" not in stale
+    assert "content" not in stale and "entrypoint" not in stale

@@ -16,6 +16,7 @@ from ...knowledge.atomic_reader import AtomicReader, GroupDelivery
 from ...knowledge.catalog import _skill_search_source
 from ...knowledge.decision_cards import DecisionSource
 from ...knowledge.knowledge_find import Corpus, Document, _flatten, _skill_description, launcher
+from ...knowledge.knowledge_operations import Bundle
 from .atomic_findings import InstalledFindings
 from .atomic_records import InstalledRecords
 
@@ -293,10 +294,39 @@ class AtomicKnowledgeCLI:
             encoded = _encode_body(body)
             if "text" in encoded:
                 result["content"] = encoded["text"]
+                if (
+                    args.layer is None
+                    and args.omit_resources
+                    and args.id.startswith("checkout:")
+                    and self.catalog[args.id]["kind"] == "skill"
+                ):
+                    _, bundle = self.source.read_resolved(args.id, revision=args.revision)
+                    result.update(_skill_resource_metadata(bundle))
             else:
                 result["content_base64"] = encoded["base64"]
             result["content_resource"] = args.resource
         return result
+
+
+def _skill_resource_metadata(bundle: Bundle) -> dict:
+    metadata = bundle.metadata
+    fields = (
+        "id", "kind", "entrypoint", "title", "origin", "sources", "applicability", "state",
+        "limitations", "attribution", "empirical_validation",
+    )
+    result = {field: metadata[field] for field in fields if field in metadata}
+    sources = result.get("sources", [])
+    if len(sources) > 1:
+        first = sources[0]
+        if (
+            first.get("type") == "git"
+            and first.get("repo") == "https://github.com/InferMatrixLab/InferRSI"
+            and first.get("path") == _SKILL_LIBRARY_SOURCE + metadata["entrypoint"]
+        ):
+            # The exact delivery receipt carries the migration's fixed-source proof.
+            result["sources"] = sources[1:]
+    result["dependencies"] = dict(sorted(bundle.dependencies.items()))
+    return result
 
 
 def _projected_card_receipt(delivery: GroupDelivery, projected: dict) -> dict:
