@@ -158,7 +158,10 @@ def _authored(directory, path, field, descriptor, material, roots) -> tuple[Atom
     metadata = descriptor["metadata"]
     if field not in metadata or ("atom" in metadata and "composition" in metadata):
         raise ValueError(f"{path.name} must declare one {field}")
+    if field == "composition" and "resource_aliases" in metadata[field]:
+        raise ValueError("Resource aliases must be derived from verified original bindings")
     content = {}
+    resource_aliases = {}
     dependencies = descriptor.get("dependencies", {})
     directory_required = metadata[field].get("skill") == {"directory_entry": True}
     if (field == "composition" and metadata["kind"] == "skill"
@@ -171,7 +174,9 @@ def _authored(directory, path, field, descriptor, material, roots) -> tuple[Atom
     if "case_resources" in descriptor:
         if field != "composition" or metadata["kind"] != "case" or "content" in descriptor:
             raise ValueError("Only a Case composition may bind its content through case_resources")
-        content = _case_content(metadata, descriptor["case_resources"], material)
+        bindings = descriptor["case_resources"]
+        content = _case_content(metadata, bindings, material)
+        resource_aliases.update(bindings)
     if "directory_resources" in descriptor:
         if (field != "composition" or metadata["kind"] != "skill"
                 or descriptor.get("authority") != "checkout" or "content" in descriptor
@@ -182,6 +187,7 @@ def _authored(directory, path, field, descriptor, material, roots) -> tuple[Atom
             raise ValueError("Skill directory resources must bind original relative names")
         content, origins = _pinned_resources(metadata, bindings, material)
         dependencies = directory_dependencies(metadata, bindings, content, origins, material, roots)
+        resource_aliases.update(bindings)
     for name, value in descriptor.get("content", {}).items():
         safe_path(name)
         if isinstance(value, dict) and value.keys() == {"path"}:
@@ -190,6 +196,7 @@ def _authored(directory, path, field, descriptor, material, roots) -> tuple[Atom
               and name == metadata.get("entrypoint") == "record.json"
               and isinstance(value, dict) and value.keys() == {"record_node"}):
             content[name] = _record_content(metadata, value["record_node"], material)
+            resource_aliases[name] = value["record_node"]
         elif (isinstance(value, dict) and value.keys() == {"text"}
               and isinstance(value["text"], str)):
             content[name] = value["text"].encode()
@@ -200,6 +207,14 @@ def _authored(directory, path, field, descriptor, material, roots) -> tuple[Atom
         if "navigation.json" in content:
             raise ValueError("Explicit navigation content must declare its entrypoint")
         content["navigation.json"] = _json(metadata[field])
+    if resource_aliases:
+        required_l3 = {
+            node for route in metadata[field]["routes"].values() if route["layer"] == "L3"
+            for node in route["required"]
+        }
+        if not required_l3.issuperset(resource_aliases.values()):
+            raise ValueError("Resource aliases must bind required L3 route roots")
+        metadata[field]["resource_aliases"] = resource_aliases
     bundle = Bundle(metadata, content, dependencies)
     ref = descriptor.get("authority", "package") + ":" + metadata["id"]
     return AtomPin(ref, bundle.revision), bundle

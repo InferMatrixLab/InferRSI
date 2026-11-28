@@ -214,6 +214,15 @@ def test_installed_record_layers_replay_the_wheel_decision(installed_records, or
                     "recommendations", "validation_plan"} <= fields.keys()
         else:
             assert result.bodies == (raw,)
+    exact = select("L3", len(raw), resource="record.json")
+    assert exact.receipt["status"] == "delivered" and exact.bodies == (raw,)
+    (item,) = exact.receipt["delivered"]
+    assert item["source_sha256"] == hashlib.sha256(raw).hexdigest()
+    short = select("L3", len(raw) - 1, resource="record.json")
+    assert short.receipt["status"] == "over_budget" and not short.bodies
+    assert short.receipt["required_bytes"] == len(raw) and not short.receipt["delivered"]
+    wrong = select("L3", len(raw), resource="./record.json")
+    assert wrong.receipt["status"] == "resource_unavailable" and not wrong.bodies
     assert select("L1", len(raw), finding="id:unknown").receipt["status"] == "not_applicable"
 
 

@@ -136,6 +136,13 @@ def test_checkout_layered_selection_preserves_workflow_guide(workflow_installati
     for path, revision in row["dependencies"].items():
         assert revision == "sha256:" + digest(files[path])
     assert results["L3"] == tuple(files[path] for path in sorted(files))
+    for path, original in files.items():
+        exact = select(installed, ref, "L3", len(original), resource=path)
+        assert exact.receipt["status"] == "delivered" and exact.bodies == (original,)
+        assert_empty(
+            select(installed, ref, "L3", len(original), resource="./" + path),
+            "resource_unavailable",
+        )
 
 
 def test_public_skill_cli_compact_l1_preserves_budget_and_receipt(

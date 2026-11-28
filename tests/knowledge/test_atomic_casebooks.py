@@ -211,11 +211,64 @@ def test_public_case_resources_and_layers(installed_cases, originals, ref):
             assert result.bodies[-1] == released[guide]
         else:
             assert result.bodies == (released["case.json"], released[guide])
+    for name, raw in released.items():
+        selected = select(installed_cases, ref, "L3", len(raw), resource=name)
+        assert selected.receipt["status"] == "delivered"
+        assert selected.receipt["selection"]["resource"] == name
+        assert selected.bodies == (raw,)
+        (item,) = selected.receipt["delivered"]
+        assert item["source_sha256"] == digest(raw)
+        assert item["source_byte_range"] == [0, len(raw)]
+        short = select(installed_cases, ref, "L3", len(raw) - 1, resource=name)
+        assert_empty(short, "over_budget")
+        assert short.receipt["required_bytes"] == len(raw)
+        for unmatched in ("./" + name, row["case_aliases"][name]):
+            assert_empty(select(installed_cases, ref, "L3", len(raw), resource=unmatched),
+                         "resource_unavailable")
+        denied = select(installed_cases, ref, "L3", len(raw), resource=name,
+                        permits=lambda pin, op: pin.ref != item["ref"])
+        assert_empty(denied, "permission_denied")
+        stale = select(
+            installed_cases, ref, "L3", len(raw), resource=name, revision=row["revision"],
+        )
+        assert_empty(stale, "unavailable_revision")
+        mixed = select(installed_cases, ref, "L3", len(raw), resource=name,
+                       finding=row["findings"][0]["selector"])
+        assert_empty(mixed, "not_applicable")
     for selector in (None, "id:missing", f"case.json#/findings/{len(row['findings'])}"):
         result = select(installed_cases, ref, "L1", 100_000, finding=selector)
         assert_empty(result, "not_applicable")
     assert_empty(select(installed_cases, ref, "L1", 100_000, revision=row["revision"],
                         finding=row["findings"][0]["selector"]), "unavailable_revision")
+
+
+def test_exact_resource_delivers_its_entire_required_closure(tmp_path, originals):
+    author, release = case_sources(tmp_path, originals)
+    ref = sorted(CASES)[0]
+    path = author / "compositions" / (ref.partition(":")[2] + ".json")
+    spec = json.loads(path.read_bytes())
+    spec["metadata"]["composition"]["nodes"]["guide"]["requires"] = ["original"]
+    write_json(path, spec)
+    target = tmp_path / "installed"
+    generation = build_generation(
+        author, target, permits=allow, source_roots={RELEASE_COMMIT: release},
+    )
+    installed = InstalledGeneration(target, expected=generation)
+    released = {name: originals[path] for name, path in CASES[ref]["case_aliases"].items()}
+    guide = json.loads(released["case.json"])["content"]
+    budget = len(released["case.json"]) + len(released[guide])
+
+    delivery = select(installed, ref, "L3", budget, resource=guide)
+    assert delivery.receipt["status"] == "delivered"
+    assert delivery.bodies == (released["case.json"], released[guide])
+    assert_empty(select(installed, ref, "L3", budget - 1, resource=guide), "over_budget")
+    assert_empty(
+        select(
+            installed, ref, "L3", budget, resource=guide,
+            permits=lambda pin, operation: pin.ref != ref + ".original",
+        ),
+        "permission_denied",
+    )
 
 
 @pytest.mark.parametrize(("ref", "index"), FINDINGS)
@@ -227,6 +280,9 @@ def test_public_selection_delivers_one_released_card(installed_cases, originals,
     result = select(installed_cases, ref, "L1", len(raw), finding=selector)
     assert result.receipt["status"] == "delivered"
     assert result.receipt["selection"]["canonical_finding"] == selector
+    pointer = select(installed_cases, ref, "L1", len(raw), finding=f"case.json#/findings/{index}")
+    assert pointer.receipt["selection"]["canonical_finding"] == selector
+    assert pointer.bodies == result.bodies
     assert len(result.bodies) == 5
     fields = {}
     for item, body in zip(result.receipt["delivered"], result.bodies, strict=True):
@@ -267,6 +323,8 @@ def test_public_selection_delivers_one_released_card(installed_cases, originals,
     ("optional limits", "required original decision field"),
     ("missing sources", "required original decision field"),
     ("missing finding route", "every original finding"),
+    ("authored aliases", "derived from verified"),
+    ("optional resource", "required L3 route roots"),
 ])
 def test_build_refuses_broken_case_bindings(tmp_path, originals, change, error):
     author, release = case_sources(tmp_path, originals)
@@ -293,6 +351,12 @@ def test_build_refuses_broken_case_bindings(tmp_path, originals, change, error):
         routes["finding-0"]["optional"] = ["finding-1"]
     elif change == "missing finding route":
         del routes["finding-0"]
+    elif change == "authored aliases":
+        declaration["resource_aliases"] = {"forged.json": "original"}
+    elif change == "optional resource":
+        l3_route = next(route for route in routes.values() if route["layer"] == "L3")
+        l3_route["required"].remove("guide")
+        l3_route["optional"] = ["guide"]
     else:
         shared = "sources" if change == "missing sources" else "limits-attribution"
         nodes["finding-0"]["requires"].remove(shared)
