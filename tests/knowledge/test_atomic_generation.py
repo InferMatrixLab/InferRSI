@@ -193,7 +193,10 @@ def test_public_cli_follows_pinned_routes_without_a_legacy_source(
     assert stale["bodies"] == []
     reject(["read", "package:ceiling-l1", "--revision", excerpt("L1").revision, "--layer", "L1"],
            "Read requires a public composition reference from find")
-    reject([*follow, "--resource", "references/criteria.md"], "Pinned generation reads accept")
+    reject(
+        [*follow, "--resource", "references/criteria.md"],
+        "Pinned resources require --layer L3 or an unlayered read",
+    )
     reject([*find_args, "--external-source", "mindie-agent", "--backend", "ascend"],
            "Pinned generation find only supports the installed catalog")
     monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", "sha256:" + "0" * 64)
