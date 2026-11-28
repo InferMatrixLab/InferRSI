@@ -2,14 +2,23 @@
 
 import json
 import re
+import time
+from datetime import datetime, timezone
 
-from ...records import service_io
+from ...records import (
+    ProfileReceipt,
+    load_profile_receipt,
+    read_retained_profile,
+    retain_profile,
+    service_io,
+)
 
 # Round and reference records repeat this metadata. The collector's raw receipt stays on disk.
 PROFILE_METADATA_LIMIT = 32 * 1024
+_CAPTURE_FIELDS = {"capture_id", "metric", "unit", "decoder_version", "raw_artifact"}
 
 
-def validated_profile(root, directory, attempt_id, conditions, binding, step, *, captured=None):
+def _capture_result(root, directory, attempt_id, conditions, binding, step, *, captured=None):
     """Reconstruct a usable profile only from the capture's own bound on-disk evidence."""
     directory = service_io.safe_path(root, directory.relative_to(root).as_posix())
     result = service_io.safe_path(directory, "execution/profile/result.json")
@@ -44,6 +53,15 @@ def validated_profile(root, directory, attempt_id, conditions, binding, step, *,
         interval[0] <= interval[1] <= interval[2] <= interval[3]
     ):
         raise ValueError("profile: missing or incompatible capture interval")
+    return directory, result, trace, interval
+
+
+def validated_profile(root, directory, attempt_id, conditions, binding, step, *, captured=None):
+    directory, result, trace, interval = _capture_result(
+        root, directory, attempt_id, conditions, binding, step, captured=captured
+    )
+    if "profile_evidence" in trace:
+        raise ValueError("profile: missing retained capture receipt")
     artifacts = trace.get("artifacts")
     if not isinstance(artifacts, list) or not artifacts:
         raise ValueError("profile: missing artifacts")
@@ -81,6 +99,97 @@ def validated_profile(root, directory, attempt_id, conditions, binding, step, *,
     }
 
 
+def freeze_profile_capture(
+    root, directory, attempt_id, conditions, binding, step, *, captured=None
+):
+    """Validate the capture while the bound service is still live."""
+    directory, result, trace, interval = _capture_result(
+        root, directory, attempt_id, conditions, binding, step, captured=captured
+    )
+    declaration = trace.get("profile_evidence")
+    if (
+        not isinstance(declaration, dict)
+        or declaration.keys() != _CAPTURE_FIELDS
+        or any(not isinstance(value, str) or not 0 < len(value) <= 1024
+               for value in declaration.values())
+    ):
+        raise ValueError("profile: invalid capture declaration")
+    service_io.safe_path(directory, declaration["raw_artifact"])
+    return result, declaration, interval[1], interval[2]
+
+
+def _timestamp(value):
+    try:
+        return datetime.fromtimestamp(value, timezone.utc).isoformat()
+    except (OverflowError, OSError, ValueError) as error:
+        raise ValueError("profile: invalid evidence timestamp") from error
+
+
+def _profile_record(root, binding, capture, receipt):
+    result, declaration, started, ended = capture
+    if (
+        receipt.attempt_id != binding["attempt_id"]
+        or receipt.service_id != binding["service_id"]
+        or receipt.revision != binding["revision"]
+        or receipt.capture_started_at != _timestamp(started)
+        or receipt.capture_ended_at != _timestamp(ended)
+        or any(getattr(receipt, key) != declaration[key]
+               for key in _CAPTURE_FIELDS - {"raw_artifact"})
+        or receipt.supersedes_capture_id is not None
+        or receipt.original_attempt_id is not None
+    ):
+        raise ValueError("profile: retained receipt disagrees with capture")
+    return {
+        "attempt_id": receipt.attempt_id,
+        "conditions": binding["conditions"],
+        "binding": binding,
+        "result": result.relative_to(root).as_posix(),
+        "artifacts": [f"profile-evidence/{receipt.raw_sha256}.raw"],
+        "capture_started_at": started,
+        "capture_ended_at": ended,
+        "profile_evidence": {"capture_id": receipt.capture_id},
+    }
+
+
+def retain_service_profile(root, directory, binding, capture, *, deadline, ready_by):
+    """Verify and retain ready bytes after the service has been cleaned up."""
+    _, declaration, started, ended = capture
+    ready_path = service_io.safe_path(directory, "execution/profile/artifact-ready.json")
+    while not ready_path.exists():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Profiling timeout waiting for artifact-ready receipt")
+        time.sleep(min(0.05, remaining))
+    ready = service_io.read_profile_artifact_ready(ready_path)
+    ready_at = ready.get("artifact_ready_at")
+    if (
+        ready.get("binding") != binding
+        or ready.get("profile_evidence") != declaration
+        or not service_io.finite_number(ready_at)
+        or not ended <= ready_at <= time.time()
+    ):
+        raise ValueError("profile: incompatible artifact-ready receipt")
+    if ready_at > ready_by:
+        raise TimeoutError("Profiling timeout before artifact-ready receipt")
+    receipt = ProfileReceipt(
+        capture_id=declaration["capture_id"],
+        attempt_id=binding["attempt_id"],
+        service_id=binding["service_id"],
+        revision=binding["revision"],
+        metric=declaration["metric"],
+        unit=declaration["unit"],
+        capture_started_at=_timestamp(started),
+        capture_ended_at=_timestamp(ended),
+        artifact_ready_at=_timestamp(ready_at),
+        raw_sha256=ready.get("raw_sha256"),
+        decoder_version=declaration["decoder_version"],
+    )
+    record = _profile_record(root, binding, capture, receipt)
+    source = service_io.safe_path(directory, declaration["raw_artifact"])
+    retain_profile(root, source, receipt)
+    return record
+
+
 def read_service_attempt_profile(root, attempt):
     """Return the retained profile, or None if its evidence is missing or disagrees."""
     execution = attempt["execution"]
@@ -92,14 +201,15 @@ def read_service_attempt_profile(root, attempt):
         if binding["revision"] != attempt["revision"]:
             return None
         step = next((s for s in execution["steps"] if s.get("id") == "profile"), None)
-        validated = validated_profile(
-            root,
-            service_io.safe_path(root, attempt["path"]),
-            attempt["attempt_id"],
-            attempt["conditions"],
-            binding,
-            step,
-        )
+        directory = service_io.safe_path(root, attempt["path"])
+        args = root, directory, attempt["attempt_id"], attempt["conditions"], binding, step
+        if "profile_evidence" in profile:
+            capture = freeze_profile_capture(*args)
+            receipt = load_profile_receipt(root, profile["profile_evidence"]["capture_id"])
+            validated = _profile_record(root, binding, capture, receipt)
+            read_retained_profile(root, receipt)
+        else:
+            validated = validated_profile(*args)
         return validated if validated == profile else None
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None

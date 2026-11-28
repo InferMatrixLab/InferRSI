@@ -209,6 +209,18 @@ Analyzer can run `replay_profile(root, receipt)` on the
 retained bytes after the service and original files are gone. It verifies the binding
 and digest before decoding. Missing, altered or unsupported evidence fails the replay.
 
+A service collector can describe immutable raw evidence in the `profile_evidence`
+object of its validated `execution/profile/result.json`. The object carries
+`capture_id`, `metric`, `unit`, `decoder_version`, and the attempt-relative
+`raw_artifact` path. The capture interval must fall within the live profile step.
+The collector publishes `execution/profile/artifact-ready.json` after it finalizes
+the raw bytes. It includes the same `binding` and `profile_evidence`, the
+`artifact_ready_at` Unix timestamp, and `raw_sha256`. Executor checks that the
+timestamp is within the capture allowance, verifies the receipt after cleanup,
+and asks Records to retain the
+bytes by digest. A delayed or invalid collection is a profile diagnostic. A
+formal result that already reached its checkpoint remains available.
+
 ## Evaluate retained runs
 
 With the Apps saved-request CLI, a trusted caller allocates the attempt before

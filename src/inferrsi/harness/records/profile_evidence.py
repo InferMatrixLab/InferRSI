@@ -161,3 +161,12 @@ def read_retained_profile(root: Path, receipt: ProfileReceipt) -> bytes:
     if recorded != _receipt_bytes(receipt):
         raise ValueError("retained profile identity does not match its receipt")
     return _verified_raw(directory / f"{receipt.raw_sha256}.raw", receipt.raw_sha256)
+
+
+def load_profile_receipt(root: Path, capture_id: str) -> ProfileReceipt:
+    _identifier(capture_id)
+    recorded = read_regular(_receipt_path(_directory(root), capture_id), 16_384)
+    receipt = ProfileReceipt(**json.loads(recorded))
+    if receipt.capture_id != capture_id or _receipt_bytes(receipt) != recorded:
+        raise ValueError("Retained profile receipt does not match its capture identity")
+    return receipt

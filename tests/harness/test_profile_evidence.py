@@ -1,10 +1,17 @@
 import gzip
 import hashlib
+import json
+import time
 from dataclasses import replace
 
 import pytest
 
 from inferrsi.harness.analyzer import replay_profile
+from inferrsi.harness.executor.serving._profile import (
+    freeze_profile_capture,
+    read_service_attempt_profile,
+    retain_service_profile,
+)
 from inferrsi.harness.records import ProfileReceipt, retain_profile
 
 _TRACE = (
@@ -158,3 +165,89 @@ def _receipt(raw, decoder="chrome-trace-json-v1"):
         raw_sha256=hashlib.sha256(raw).hexdigest(),
         decoder_version=decoder,
     )
+
+
+def test_capture_before_cleanup_and_replay_bytes_that_arrive_afterward(tmp_path):
+    directory = tmp_path / "attempt"
+    stage = directory / "execution/profile"
+    stage.mkdir(parents=True)
+    conditions = {"effective_config": {"value": "test"}}
+    binding = {
+        "attempt_id": "attempt",
+        "service_id": "service",
+        "revision": "revision",
+        "run_id": "run",
+        "conditions": conditions,
+        "effective_config": conditions["effective_config"],
+    }
+    declaration = {
+        "capture_id": "capture",
+        "metric": "latency",
+        "unit": "us",
+        "decoder_version": "chrome-trace-json-v1",
+        "raw_artifact": "execution/profile/raw.json",
+    }
+    start = time.time() - 5
+    step = {"id": "profile", "status": "completed", "started_at": start, "ended_at": start + 3}
+    (directory / "request.json").write_text(json.dumps(binding), encoding="utf-8")
+    (directory / "effective-config.json").write_text(
+        json.dumps(conditions["effective_config"]), encoding="utf-8"
+    )
+    (stage / "result.json").write_text(json.dumps({
+        "binding": binding,
+        "status": "completed",
+        "validated": True,
+        "capture_started_at": start + 1,
+        "capture_ended_at": start + 2,
+        "profile_evidence": declaration,
+    }), encoding="utf-8")
+
+    capture = freeze_profile_capture(tmp_path, directory, "attempt", conditions, binding, step)
+    deadline = time.monotonic()
+    timing = {"deadline": deadline, "ready_by": start + 4}
+    with pytest.raises(TimeoutError, match="artifact-ready"):
+        retain_service_profile(tmp_path, directory, binding, capture, **timing)
+
+    raw = stage / "raw.json"
+    raw.write_bytes(_TRACE)
+    ready_path = stage / "artifact-ready.json"
+    ready = {
+        "binding": binding,
+        "profile_evidence": declaration,
+        "artifact_ready_at": start + 4,
+        "raw_sha256": hashlib.sha256(_TRACE).hexdigest(),
+    }
+    ready_path.write_text(json.dumps({
+        **ready, "binding": {**binding, "service_id": "another-service"},
+    }), encoding="utf-8")
+    with pytest.raises(ValueError, match="artifact-ready receipt"):
+        retain_service_profile(tmp_path, directory, binding, capture, **timing)
+
+    ready_path.write_text(json.dumps({**ready, "raw_sha256": "0" * 64}), encoding="utf-8")
+    with pytest.raises(ValueError, match="does not match"):
+        retain_service_profile(tmp_path, directory, binding, capture, **timing)
+    assert not list((tmp_path / "profile-evidence").glob("*.raw"))
+
+    ready_path.write_text(json.dumps(ready), encoding="utf-8")
+    with pytest.raises(TimeoutError, match="artifact-ready"):
+        retain_service_profile(
+            tmp_path, directory, binding, capture, deadline=deadline, ready_by=start + 3
+        )
+    assert not list((tmp_path / "profile-evidence").glob("*.raw"))
+    record = retain_service_profile(tmp_path, directory, binding, capture, **timing)
+    attempt = {
+        "path": "attempt",
+        "attempt_id": "attempt",
+        "revision": "revision",
+        "conditions": conditions,
+        "execution": {"binding": binding, "steps": [step], "profile": record},
+    }
+    raw.write_bytes(b"changed")
+    ready_path.unlink()
+    assert read_service_attempt_profile(tmp_path, attempt) == record
+    from inferrsi.harness.records import load_profile_receipt
+
+    overview = replay_profile(tmp_path, load_profile_receipt(tmp_path, declaration["capture_id"]))
+    assert (overview["event_count"], overview["duration_us"]) == (1, 20)
+    (tmp_path / record["artifacts"][0]).write_bytes(b"corrupted")
+    assert read_service_attempt_profile(tmp_path, attempt) is None
