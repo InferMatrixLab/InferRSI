@@ -2,10 +2,12 @@
 
 import json
 import shutil
+from argparse import Namespace
 from pathlib import PurePosixPath
 
 import pytest
 
+from inferrsi.apps.cli.atomic_knowledge import AtomicKnowledgeCLI
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
@@ -135,3 +137,48 @@ def test_planning_layers_preserve_decisions_and_require_complete_delivery(instal
     assert digest(canonical(card)) == expected["card_sha256"]
     assert result["L2"][0] == decision and b"".join(result["L2"]) == bundle.content[guide]
     assert result["L3"] == tuple(bundle.content[path] for path in sorted(bundle.content))
+
+
+def test_public_composition_navigation_reads_exact_installed_resources(installed_plans):
+    installed, _ = installed_plans
+    name = "checkpoint-recovery-consistency"
+    ref = "checkout:" + name
+    revision = installed.catalog[ref]["revision"]
+    _, bundle = installed.read_resolved(ref, revision=revision)
+    guide = bundle.metadata["entrypoint"]
+    cli = AtomicKnowledgeCLI(installed)
+    defaults = {
+        "id": ref, "revision": revision, "skill_root": None, "store": None,
+        "layer": None, "resource": None, "material": False, "omit_resources": False,
+        "finding": None, "compact": False, "max_bytes": None,
+    }
+
+    def read(**changes):
+        return cli.read(Namespace(**(defaults | changes)))
+
+    size = RELEASED[name]["card_bytes"]
+    decision = read(layer="L1", max_bytes=size)
+    legacy_card = {**decision["card"], "revision": RELEASED[name]["revision"]}
+    assert digest(canonical(legacy_card)) == RELEASED[name]["card_sha256"]
+    assert decision["next_read_args"] == (
+        "read", ref, "--revision", revision, "--omit-resources", "--resource", guide,
+    )
+    assert "next_read_args" not in read(layer="L1", max_bytes=size - 1)
+
+    for alias, expected in bundle.content.items():
+        delivered = read(resource=alias, omit_resources=alias == guide, max_bytes=len(expected))
+        assert delivered["status"] == "delivered"
+        assert delivered["content"].encode() == expected
+        assert delivered["content_resource"] == alias
+        assert delivered["receipt"]["selection"]["resource"] == alias
+        short = read(layer="L3", resource=alias, max_bytes=len(expected) - 1)
+        assert short["status"] == "over_budget"
+        assert short["receipt"]["required_bytes"] == len(expected)
+        assert "content" not in short and "content_resource" not in short
+
+    invalid = read(resource="./" + guide)
+    assert invalid["status"] == "resource_unavailable"
+    assert "content" not in invalid
+    stale = read(resource=guide, revision="sha256:" + "0" * 64)
+    assert stale["status"] == "unavailable_revision"
+    assert "content" not in stale

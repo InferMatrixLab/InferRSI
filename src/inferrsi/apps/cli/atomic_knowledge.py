@@ -177,17 +177,19 @@ class AtomicKnowledgeCLI:
             args.layer == "L1" or (args.layer in (None, "L3") and args.resource is not None)
         ):
             return self.findings.read(args)
+        budget = sys.maxsize if args.max_bytes is None else args.max_bytes
+        if args.resource is not None:
+            return self._read_resource(args, max_bytes=budget)
         layer = args.layer or "L0"
         entrypoint = (
             self._skill_entrypoint(args.id, self.catalog[args.id]["revision"])
             if layer == "L1"
             else None
         )
-        if args.resource is not None or args.material or args.omit_resources:
+        if args.material or args.omit_resources:
             raise ValueError("Pinned generation reads accept --layer, --finding and --max-bytes")
         if args.compact and not entrypoint:
             raise ValueError("Pinned compact reads require a projectable Skill L1 source")
-        budget = sys.maxsize if args.max_bytes is None else args.max_bytes
         delivery = self.reader.read_selection(
             args.id, revision=args.revision, layer=layer, finding=args.finding,
             max_bytes=sys.maxsize if entrypoint and budget >= 0 else budget, context={},
@@ -197,14 +199,49 @@ class AtomicKnowledgeCLI:
             projected = card.project(max_bytes=args.max_bytes, compact=args.compact)
             if args.compact:
                 projected["full_read_args"] = _read_args(args.id, args.revision, layer)
+            elif projected["status"] != "over_budget":
+                _, bundle = self.source.read_resolved(args.id, revision=args.revision)
+                aliases = bundle.metadata["composition"].get("resource_aliases", {})
+                if entrypoint in aliases:
+                    projected["next_read_args"] = _resource_args(
+                        args.id, args.revision, entrypoint,
+                    )
             projected["knowledge_generation"] = self.generation
             projected["receipt"] = _projected_card_receipt(delivery, projected)
             return projected
         return {
             "knowledge_generation": self.generation,
+            "ref": args.id,
+            "revision": args.revision,
+            "status": delivery.receipt["status"],
             "receipt": delivery.receipt,
             "bodies": [_encode_body(body) for body in delivery.bodies],
         }
+
+    def _read_resource(self, args: Namespace, *, max_bytes: int) -> dict:
+        if (args.layer not in (None, "L3") or args.finding is not None
+                or args.material or args.compact):
+            raise ValueError("Pinned resources require --layer L3 or an unlayered read")
+        delivery = self.reader.read_selection(
+            args.id, revision=args.revision, layer="L3", resource=args.resource,
+            max_bytes=max_bytes, context={},
+        )
+        result = {
+            "knowledge_generation": self.generation,
+            "ref": args.id,
+            "revision": args.revision,
+            "status": delivery.receipt["status"],
+            "receipt": delivery.receipt,
+        }
+        if delivery.bodies:
+            (body,) = delivery.bodies
+            encoded = _encode_body(body)
+            if "text" in encoded:
+                result["content"] = encoded["text"]
+            else:
+                result["content_base64"] = encoded["base64"]
+            result["content_resource"] = args.resource
+        return result
 
 
 def _projected_card_receipt(delivery: GroupDelivery, projected: dict) -> dict:
@@ -256,6 +293,10 @@ def _skill_decision(
 
 def _read_args(reference: str, revision: str, layer: str) -> tuple[str, ...]:
     return ("read", reference, "--revision", revision, "--layer", layer)
+
+
+def _resource_args(reference: str, revision: str, resource: str) -> tuple[str, ...]:
+    return ("read", reference, "--revision", revision, "--omit-resources", "--resource", resource)
 
 
 def _encode_body(body: bytes) -> dict[str, str]:
