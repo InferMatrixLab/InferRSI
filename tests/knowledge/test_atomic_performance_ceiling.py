@@ -3,10 +3,12 @@
 import json
 import runpy
 import shutil
+from argparse import Namespace
 from pathlib import PurePosixPath
 
 import pytest
 
+from inferrsi.apps.cli.atomic_knowledge import AtomicKnowledgeCLI
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
@@ -105,6 +107,48 @@ def test_original_paths_permissions_and_released_decision(installed):
     assert card["status"] == "partial" and card["missing_fields"] == ["validation"]
     assert len(canonical(card)) == RELEASE["card_bytes"] == 9794
     assert digest(canonical(card)) == RELEASE["card_sha256"]
+
+
+def test_public_saved_material_flags_read_only_the_selected_resource(installed):
+    cli = AtomicKnowledgeCLI(installed)
+    revision = installed.catalog[REF]["revision"]
+    alias = "playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md"
+    options = {
+        "id": REF,
+        "revision": revision,
+        "skill_root": None,
+        "store": None,
+        "layer": None,
+        "resource": alias,
+        "material": True,
+        "omit_resources": True,
+        "finding": None,
+        "compact": False,
+        "max_bytes": 5917,
+    }
+
+    def read(**overrides):
+        return cli.read(Namespace(**(options | overrides)))
+
+    for omit in (False, True):
+        reply = read(omit_resources=omit)
+        assert reply == read(material=False, omit_resources=omit)
+        assert reply["status"] == "delivered"
+        raw = reply["content"].encode("utf-8")
+        assert len(raw) == 5917
+        assert digest(raw) == RELEASE["required_resources"][alias]
+        assert reply["receipt"]["body_bytes"] == len(raw)
+        assert reply["receipt"]["delivered"][0]["source"]["path"] == LIBRARY + alias
+
+    short = read(max_bytes=5916)
+    assert short["status"] == "over_budget"
+    assert short["receipt"]["body_bytes"] == 0
+    assert short["receipt"]["required_bytes"] == 5917
+    assert short["receipt"]["delivered"] == []
+    assert "content" not in short
+    assert "content_resource" not in short
+    assert read(resource="references/acceptance-criteria.md")["status"] == "resource_unavailable"
+    assert read(revision=RELEASE["revision"])["status"] == "unavailable_revision"
 
 
 def test_source_scope_and_navigation(installed):

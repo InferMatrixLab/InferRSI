@@ -208,13 +208,16 @@ class AtomicReader:
     def read_selection(
         self, reference: str, *, revision: str, layer: str, max_bytes: int,
         context: Mapping[str, str], finding: str | None = None, operations: Iterable[str] = (),
+        resource: str | None = None,
     ) -> GroupDelivery:
-        """Read one pinned composition by layer and, for a Case, one original finding."""
+        """Read a pinned layer, a Case finding, or one exact original L3 resource."""
         pin = AtomPin(reference, revision)
         actions = _actions(max_bytes, operations)
         if layer not in LAYERS:
             raise ValueError("Select one of L0, L1, L2 and L3")
         requested = {"ref": reference, "revision": revision, "layer": layer, "finding": finding}
+        if resource is not None:
+            requested["resource"] = resource
         if not all(self.permits(pin, action) for action in actions):
             return _selected(_refused("permission_denied"), requested)
         snapshot = self._snapshot(pin)
@@ -227,10 +230,22 @@ class AtomicReader:
         reason = _restriction(composition, actions, context)
         if reason:
             return _selected(_refused(reason), requested)
+        resource_node = None
+        if resource is not None:
+            if layer != "L3" or finding is not None:
+                return _selected(_refused("not_applicable"), requested)
+            aliases = composition.get("resource_aliases", {})
+            if (isinstance(self.source, InstalledGeneration) and isinstance(aliases, dict)
+                    and isinstance(resource, str)):
+                resource_node = aliases.get(resource)
+            if not isinstance(resource_node, str):
+                return _selected(_refused("resource_unavailable"), requested)
         case = None
         if view["kind"] == "case":
             case = DecisionSource.from_bundle(reference, bundle, view)
         plan = select_routes(composition, layer=layer, context=context, case=case, finding=finding)
+        if resource_node is not None and not plan.refusal:
+            plan = plan.for_resource(resource_node)
         if plan.refusal:
             return _selected(_refused(plan.refusal), requested)
         delivery = self._materialize(plan.required, plan.optional, max_bytes=max_bytes,

@@ -88,6 +88,14 @@ class RouteSelection:
     finding: str | None = None
     refusal: str | None = None
 
+    def for_resource(self, node: str) -> RouteSelection:
+        """Keep the matching required root and its dependency closure in route order."""
+        required = tuple(use for use in self.required if use.path[1] == node)
+        if not required:
+            return RouteSelection(refusal="resource_unavailable")
+        routes = tuple(dict.fromkeys(use.path[0] for use in required))
+        return RouteSelection(required=required, routes=routes)
+
 
 def _names(values: object, targets: Mapping, field: str) -> tuple[str, ...]:
     if not isinstance(values, list) or not all(isinstance(name, str) and name in targets
