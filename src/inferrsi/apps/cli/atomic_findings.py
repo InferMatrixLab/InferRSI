@@ -167,13 +167,6 @@ class InstalledFindings:
     def read(self, args: Namespace) -> dict[str, Any]:
         ref = args.id
         revision = args.revision
-        if revision != self.installed.compositions[ref]["revision"]:
-            return {
-                "ref": ref,
-                "revision": revision,
-                "status": "unavailable_revision",
-                "detail": "Requested revision is unavailable for this knowledge reference",
-            }
         if args.layer != "L1":
             return self._read_material(args)
         if (
@@ -184,21 +177,64 @@ class InstalledFindings:
         ):
             raise ValueError("A finding card requires --layer L1 and --finding")
         selection = self._finding(ref, revision, args.finding)
-        status = selection.receipt["status"]
         if not selection.bodies:
-            return {"ref": ref, "revision": revision, "status": status}
+            return self._read_view(selection.receipt)
         source = self._source(ref, revision)
         if source is None:
-            return {"ref": ref, "revision": revision, "status": "refused"}
+            return self._read_view(self._refused_projection(selection.receipt))
         projected = _project(source, selection, max_bytes=args.max_bytes, compact=args.compact)
+        receipt = {
+            "selection": selection.receipt["selection"],
+            "status": projected["status"],
+            "body_bytes": 0,
+            "delivered": [],
+        }
         if projected["status"] in {"complete", "partial"}:
+            receipt["body_bytes"] = projected["card_bytes"]
+            receipt["delivered"] = [{
+                "ref": ref, "revision": revision, "bytes": projected["card_bytes"],
+            }]
+            receipt["projection_sources"] = [
+                {
+                    "ref": item["ref"],
+                    "revision": item["revision"],
+                    "source": item["source"],
+                    "source_path": item["source_path"],
+                    "source_byte_range": item["source_byte_range"],
+                    "source_sha256": item["source_sha256"],
+                    "source_range_verification": item["source_range_verification"],
+                }
+                for item in selection.receipt["delivered"]
+            ]
             projected["next_read_args"] = self._read_args(
                 ref, revision, "--omit-resources", "--resource", source.body
             )
             projected["source_read_args"] = self._read_args(
                 ref, revision, "--omit-resources", "--resource", source.resource
             )
-        return projected
+        elif projected["status"] == "over_budget":
+            receipt["required_bytes"] = projected["card_bytes"]
+        return {**self._read_view(receipt), **projected}
+
+    def _read_view(self, receipt: dict[str, Any]) -> dict[str, Any]:
+        selection = receipt["selection"]
+        return {
+            "ref": selection["ref"],
+            "revision": selection["revision"],
+            "layer": selection["layer"],
+            "knowledge_generation": self.installed.generation,
+            "status": receipt["status"],
+            "receipt": receipt,
+        }
+
+    @staticmethod
+    def _refused_projection(receipt: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "selection": receipt["selection"],
+            "status": "refused",
+            "body_bytes": 0,
+            "delivered": [],
+        }
 
     def _read_material(self, args: Namespace) -> dict[str, Any]:
         if (
@@ -210,18 +246,17 @@ class InstalledFindings:
             )
         ref = args.id
         revision = args.revision
-        source = self._source(ref, revision)
-        if source is None:
-            raise ValueError("The case source is unavailable for this knowledge reference")
         delivery = self._resource(ref, revision, args.resource, max_bytes=args.max_bytes)
-        if len(delivery.bodies) != 1:
-            raise ValueError(delivery.receipt["status"])
+        if not delivery.bodies:
+            return self._read_view(delivery.receipt)
+        source = self._source(ref, revision)
+        if source is None or len(delivery.bodies) != 1:
+            return self._read_view(self._refused_projection(delivery.receipt))
         return {
             **source.record,
             "entrypoint": source.body,
-            "revision": revision,
             "dependencies": [],
             "content": delivery.bodies[0].decode("utf-8"),
             "content_resource": args.resource,
-            "ref": ref,
+            **self._read_view(delivery.receipt),
         }

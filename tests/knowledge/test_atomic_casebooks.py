@@ -191,21 +191,77 @@ def test_public_finding_uses_sealed_card_and_original(installed_cases, originals
         max_bytes=expected["card_bytes"], compact=False, omit_resources=False, material=False,
         skill_root=None, store=None,
     )
-    assert cli.read(args)["card"] == expected["card"]
+    delivered = cli.read(args)
+    assert delivered["card"] == expected["card"]
+    assert delivered["receipt"]["body_bytes"] == expected["card_bytes"]
+    assert delivered["knowledge_generation"] == installed_cases.generation
+    assert delivered["ref"] == ref
+    assert delivered["revision"] == revision
+    selection = delivered["receipt"]["selection"]
+    assert (selection["ref"], selection["revision"], selection["layer"], selection["finding"]) == (
+        ref, revision, "L1", selector
+    )
+    native = select(installed_cases, ref, "L1", 1_000_000, finding=selector)
+    origin_fields = (
+        "ref",
+        "revision",
+        "source",
+        "source_path",
+        "source_byte_range",
+        "source_sha256",
+        "source_range_verification",
+    )
+    expected_origins = [
+        {key: item[key] for key in origin_fields} for item in native.receipt["delivered"]
+    ]
+    assert expected_origins
+    assert delivered["receipt"]["projection_sources"] == expected_origins
+    assert delivered["receipt"]["delivered"] == [
+        {"ref": ref, "revision": revision, "bytes": expected["card_bytes"]}
+    ]
     args.max_bytes -= 1
     denied = cli.read(args)
     assert denied["status"] == "over_budget"
+    assert denied["knowledge_generation"] == installed_cases.generation
+    assert denied["receipt"]["delivered"] == []
+    assert denied["receipt"]["required_bytes"] == expected["card_bytes"]
     assert "card" not in denied
     args.revision = "sha256:" + "0" * 64
-    assert cli.read(args)["status"] == "unavailable_revision"
+    stale = cli.read(args)
+    assert stale["status"] == "unavailable_revision"
+    assert stale["receipt"]["selection"]["revision"] == args.revision
+    assert stale["receipt"]["delivered"] == []
 
     args.revision = revision
     args.layer = None
     args.finding = None
     args.resource = "case.json"
     args.omit_resources = True
-    args.max_bytes = None
-    assert cli.read(args)["content"].encode() == originals[CASES[ref]["case_aliases"]["case.json"]]
+    args.material = True
+    original = originals[CASES[ref]["case_aliases"]["case.json"]]
+    args.max_bytes = len(original)
+    material = cli.read(args)
+    assert material["content"].encode() == original
+    assert material["knowledge_generation"] == installed_cases.generation
+    selection = material["receipt"]["selection"]
+    assert (selection["ref"], selection["revision"], selection["layer"], selection["resource"]) == (
+        ref, revision, "L3", "case.json"
+    )
+    assert material["receipt"]["delivered"][0]["source_path"] == (
+        "src/inferrsi/knowledge/data/skill_library/" + CASES[ref]["case_aliases"]["case.json"]
+    )
+    assert material["receipt"]["delivered"][0]["source_sha256"] == digest(original)
+    args.max_bytes -= 1
+    denied = cli.read(args)
+    assert denied["status"] == "over_budget"
+    assert denied["receipt"]["required_bytes"] == len(original)
+    assert denied["receipt"]["delivered"] == []
+    assert "content" not in denied
+    args.resource = "unavailable.json"
+    refused = cli.read(args)
+    assert refused["status"] != "complete"
+    assert refused["receipt"]["delivered"] == []
+    assert "content" not in refused
 
 
 def select(installed, ref, layer, budget, **request):
