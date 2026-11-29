@@ -241,6 +241,7 @@ def test_public_finding_uses_sealed_card_and_original(installed_cases, originals
     original = originals[CASES[ref]["case_aliases"]["case.json"]]
     args.max_bytes = len(original)
     material = cli.read(args)
+    assert material["dependencies"] == {}
     assert material["content"].encode() == original
     assert material["knowledge_generation"] == installed_cases.generation
     selection = material["receipt"]["selection"]

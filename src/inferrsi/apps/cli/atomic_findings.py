@@ -255,7 +255,7 @@ class InstalledFindings:
         return {
             **source.record,
             "entrypoint": source.body,
-            "dependencies": [],
+        "dependencies": {},
             "content": delivery.bodies[0].decode("utf-8"),
             "content_resource": args.resource,
             **self._read_view(delivery.receipt),
