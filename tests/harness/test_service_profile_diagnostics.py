@@ -4,8 +4,9 @@ import json
 
 import pytest
 
+from inferrsi.harness.analyzer import replay_profile
 from inferrsi.harness.executor import service_capture_diagnostic
-from inferrsi.harness.records import service_io
+from inferrsi.harness.records import load_profile_receipt, service_io
 from tests.fixtures.service_reuse import begin, call, submit
 from tests.fixtures.service_reuse import campaign as campaign
 
@@ -88,6 +89,85 @@ def test_large_successful_profile_leaves_round_readable(campaign, backfill):
     receipt.write_text(json.dumps(trace))
     after = call(campaign, "status")["rounds"][0]
     assert after["profiling"] == (attempt["profiling"] if backfill else {"available": False})
+
+
+@pytest.mark.parametrize("bad_digest", [False, True])
+@pytest.mark.parametrize("backfill", [False, True], ids=["inline", "backfill"])
+def test_service_profile_artifact_arrives_after_shutdown(campaign, bad_digest, backfill):
+    root = campaign["root"]
+    config_path = campaign["config"]
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["sampling"]["profile_timeout_seconds"] = 30
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    protocol = root.parent / "protocol" / "protocol.py"
+    source = protocol.read_text(encoding="utf-8")
+    response_line = "            encoded = json.dumps(body).encode()"
+    declaration = '''            is_backfill = "backfills" in attempt.parts
+            if stage == "profile" and is_backfill == BACKFILL:
+                body["profile_evidence"] = {
+                    "capture_id": "test-capture",
+                    "metric": "latency",
+                    "unit": "us",
+                    "decoder_version": "chrome-trace-json-v1",
+                    "raw_artifact": "execution/profile/raw.json",
+                }
+                self.server.profile_declaration = body["profile_evidence"]
+'''.replace("BACKFILL", repr(backfill))
+    close_line = "    server.server_close()"
+    artifact = '''
+    if hasattr(server, "profile_declaration"):
+        from hashlib import sha256
+
+        raw = (
+            b'{"traceEvents":[{"ph":"X","name":"kernel","pid":1,"tid":1,'
+            b'"ts":100,"dur":20,"cat":"gpu"}]}'
+        )
+        directory = attempt / "execution/profile"
+        (directory / "raw.json").write_bytes(raw)
+        ready = directory / "artifact-ready.json"
+        temporary = ready.with_suffix(".tmp")
+        write(temporary, {
+            "binding": request,
+            "profile_evidence": server.profile_declaration,
+            "artifact_ready_at": time.time(),
+            "raw_sha256": "0" * 64 if BAD_DIGEST else sha256(raw).hexdigest(),
+        })
+        temporary.replace(ready)
+'''.replace("BAD_DIGEST", repr(bad_digest))
+    assert source.count(response_line) == 1
+    assert source.count(close_line) == 1
+    source = source.replace(response_line, declaration + response_line)
+    protocol.write_text(source.replace(close_line, close_line + artifact), encoding="utf-8")
+
+    begin(campaign)
+    result = submit(campaign, a=90)
+    observation = result["latest_observation"]
+    assert observation["assessment"]["verdict"] == "PASS"
+    original_profile = observation["profiling"]
+    if backfill:
+        assert original_profile["available"]
+        result = call(campaign, "profile", "--round", 1, expected=2 if bad_digest else 0)
+    profile = result["profiling"] if backfill else original_profile
+    if bad_digest:
+        assert profile == (original_profile if backfill else {"available": False})
+        assert "does not match" in result["profiling_error"]["message"]
+        assert not list((root / "profile-evidence").glob("*.raw"))
+    else:
+        receipt = load_profile_receipt(root, "test-capture")
+        assert profile["available"]
+        assert profile["artifacts"] == [f"profile-evidence/{receipt.raw_sha256}.raw"]
+        result_path = root / profile["result"]
+        binding = service_io.read(result_path)["binding"]
+        assert receipt.attempt_id == binding["attempt_id"]
+        assert receipt.service_id == binding["service_id"]
+        assert receipt.revision == binding["revision"]
+        if backfill:
+            lineage = service_io.read(result_path.parents[2] / "target.json")
+            assert lineage["target_attempt_id"] == observation["attempt_id"] != receipt.attempt_id
+            assert lineage["target_binding"]["revision"] == receipt.revision
+        result_path.with_name("raw.json").unlink()
+        diagnostic = replay_profile(root, receipt)
+        assert (diagnostic["event_count"], diagnostic["duration_us"]) == (1, 20)
 
 
 def test_large_collector_error_retains_round_and_backfill(campaign):

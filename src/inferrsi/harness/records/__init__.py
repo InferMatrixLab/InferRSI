@@ -1,7 +1,12 @@
 """Retained run evidence, fixed-version storage and campaign records."""
 
 _STORE_EXPORTS = ("RunStore", "RunStoreReader", "allocate_attempt")
-_PROFILE_EXPORTS = ("ProfileReceipt", "read_retained_profile", "retain_profile")
+_PROFILE_EXPORTS = (
+    "ProfileReceipt",
+    "load_profile_receipt",
+    "read_retained_profile",
+    "retain_profile",
+)
 __all__ = [*_STORE_EXPORTS, *_PROFILE_EXPORTS]
 
 

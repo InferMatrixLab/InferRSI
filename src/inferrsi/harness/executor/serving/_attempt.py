@@ -9,7 +9,12 @@ from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, retain
 from ._plan import retain_service_revision
-from ._profile import service_capture_diagnostic, validated_profile
+from ._profile import (
+    freeze_profile_capture,
+    retain_service_profile,
+    service_capture_diagnostic,
+    validated_profile,
+)
 
 
 def execute_service_attempt(root, directory, plan, pending, deadline):
@@ -159,6 +164,8 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
         save()
 
     measured, gate, score, profile, quality_ok = None, None, None, None, None
+    prepared_profile = None
+    profile_ready_deadline = None
 
     def evaluate(role):
         nonlocal measured, gate, score, quality_ok
@@ -287,7 +294,7 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
         save()
 
     def capture_profile():
-        nonlocal profile
+        nonlocal profile, prepared_profile, profile_ready_deadline
         if "profile" not in settings["commands"]:
             skipped(("profile",), "not_configured")
             return
@@ -295,15 +302,19 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
             if not standalone:
                 begin_capture()
             trace = stage("profile")
-            validated = validated_profile(
-                root, directory, pending["attempt_id"], conditions, expected, record["steps"][-1],
-                captured=trace,
-            )
+            args = root, directory, pending["attempt_id"], conditions, expected, record["steps"][-1]
+            if "profile_evidence" in trace:
+                prepared_profile = freeze_profile_capture(*args, captured=trace)
+                profile_ready_deadline = capture_started + profile_timeout
+            else:
+                validated = validated_profile(*args, captured=trace)
             if time.monotonic() >= capture_started + profile_timeout:
                 raise TimeoutError("Profiling timeout during capture validation")
-            profile = validated
-            record["profile"] = profile
+            if prepared_profile is None:
+                profile = validated
+                record["profile"] = profile
         except (Exception, KeyboardInterrupt) as error:
+            prepared_profile = None
             profile_error("profile", error)
         finally:
             if not standalone and capture_started is not None:
@@ -395,6 +406,23 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
             )
             if not record["cleanup_verified"]:
                 raise ValueError(record.get("cleanup_error") or "Service cleanup is unverified")
+            if prepared_profile is not None:
+                try:
+                    profile = retain_service_profile(
+                        root,
+                        directory,
+                        expected,
+                        prepared_profile,
+                        deadline=profile_ready_deadline,
+                        ready_by=record["capture"]["started_at"] + profile_timeout,
+                    )
+                    record["profile"] = profile
+                    if standalone:
+                        record["assessment"] = evaluator.service_assessment(
+                            "PASS", "profile_only", eligible=False
+                        )
+                except (Exception, KeyboardInterrupt) as error:
+                    profile_error("profile", error)
     except (Exception, KeyboardInterrupt) as error:
         failed = record.get(
             "failed_stage", record["steps"][-1]["id"] if record["steps"] else "startup"
