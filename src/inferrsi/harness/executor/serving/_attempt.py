@@ -9,7 +9,7 @@ from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, retain
 from ._plan import retain_service_revision
-from ._profile import (
+from .profile_receipt import (
     freeze_profile_capture,
     retain_service_profile,
     service_capture_diagnostic,

@@ -63,9 +63,9 @@ def __getattr__(name):
     if name in (
         "read_service_attempt_profile", "service_capture_diagnostic", "service_capture_elapsed",
     ):
-        from .serving import _profile
+        from .serving import profile_receipt
 
-        return getattr(_profile, name)
+        return getattr(profile_receipt, name)
     if name == "ImageProtocol":
         from .serving._image import ImageProtocol
 

@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from inferrsi.harness.analyzer import replay_profile
-from inferrsi.harness.executor.serving._profile import (
+from inferrsi.harness.executor.serving.profile_receipt import (
     freeze_profile_capture,
     read_service_attempt_profile,
     retain_service_profile,
