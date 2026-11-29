@@ -65,9 +65,12 @@ four NVIDIA H800 GPUs. The encoder counts were run in the orders
 | 1 | 23.17 | 25.90 | 13.14 |
 | 2 | 23.25 | 26.21 | 13.45 |
 
-2E:2PD ranked first in both rounds. Relative to second-place 1E:3PD, its
-completion rate was 11.8% and 12.7% higher. Its P90 time to first token was
-6.48 s and 5.69 s, compared with 9.63 s and 9.68 s for 1E:3PD.
+2E:2PD led by central-window PD completions/s in both rounds. Relative to
+1E:3PD, its completion rate was 11.8% and 12.7% higher. Its P90 time to
+first token (TTFT) was 6.48 s and 5.69 s, compared with 9.63 s and 9.68 s.
+Its P90 time per output token (TPOT) was 18.81 ms and 18.48 ms, compared with
+17.56 ms and 17.95 ms for 1E:3PD. Under this load, 2E:2PD improved throughput
+and TTFT with higher TPOT. Overall latency and service SLOs remain unqualified.
 Every wave completed all 720 requests without failures and recorded 720
 visual forward calls, 720 encoded images, zero EC hits and zero resident hits.
 These are descriptive observations from the
