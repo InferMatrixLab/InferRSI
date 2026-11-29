@@ -499,6 +499,56 @@ def test_switch_quality_uses_remeasured_original_baseline(campaign, missing):
     assert not candidate["can_finalize"]
 
 
+@pytest.mark.parametrize("action,required", [("switch", 40), ("round", 15)])
+def test_stage_admission_rejection_leaves_no_attempt(campaign, monkeypatch, action, required):
+    from types import SimpleNamespace
+
+    from inferrsi.harness import evaluator
+    from inferrsi.harness.manager import _state
+    from tests.fixtures.service_reuse import commit
+
+    configure(campaign, limit=2, boundaries=(1,))
+    change_formal(campaign, commands=settings()["commands"])
+    begin(campaign)
+    submit(campaign, version="quick", a=90)
+    root = campaign["root"]
+    if action == "round":
+        switch(campaign)
+        diagnose(campaign)
+        commit(campaign["repo"], version="formal", a=80)
+        usage = root.parent / "usage.json"
+        usage.write_text('{"input_tokens":10,"output_tokens":2}')
+        args = ("round", "--candidate", campaign["repo"], "--hypothesis", "New round",
+                "--usage-export", usage)
+    else:
+        args = ("refresh-references", "--next-stage", "--reason", "Planned switch")
+    state_before = (root / "state.json").read_bytes()
+    summary_before = (root / "summary.json").read_bytes()
+    paths_before = set(root.rglob("*"))
+    plan, state = _state._control(root)
+    search_end = _state._service_deadline(state) - plan["final_reserve_seconds"]
+    instant = search_end - required - 1
+    snapshot = evaluator.service_reference_snapshot
+
+    def elapse_during_preparation(reference):
+        nonlocal instant
+        instant = search_end - required + 1
+        return snapshot(reference)
+
+    def unexpected_execution(*args):
+        pytest.fail("Rejected staged attempt must not execute")
+
+    monkeypatch.setattr(_state, "time", SimpleNamespace(time=lambda: instant))
+    monkeypatch.setattr(evaluator, "service_reference_snapshot", elapse_during_preparation)
+    monkeypatch.setattr(_state, "_service_execute", unexpected_execution)
+    with pytest.raises(SystemExit):
+        call(campaign, *args)
+    assert "Insufficient search time at stage admission" in campaign["capsys"].readouterr().err
+    assert (root / "state.json").read_bytes() == state_before
+    assert (root / "summary.json").read_bytes() == summary_before
+    assert set(root.rglob("*")) == paths_before
+
+
 def test_first_round_retry_budget(campaign, monkeypatch):
     from types import SimpleNamespace
 

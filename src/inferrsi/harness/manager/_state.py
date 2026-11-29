@@ -2123,7 +2123,7 @@ def service_command(root, request, *, ranking_policy_for=None):
             return {**_service_status_with_rounds(root, plan, control), "read_only": True}
     else:
         _require_writable_service(plan)
-    with _locked(root):
+    with _locked(root), ExitStack() as scratch:
         if action == "profile":
             from . import _service_backfill as service_backfill
 
@@ -2437,20 +2437,27 @@ def service_command(root, request, *, ranking_policy_for=None):
         )
         relative = prefix + "/attempt-" + attempt_id
         directory = service_io.safe_path(root, relative)
-        directory.mkdir(parents=True)
+        # Timed admission counts input preparation against the search budget, but
+        # must not publish an attempt directory before the last budget check.
+        prepared = (
+            Path(scratch.enter_context(TemporaryDirectory(prefix=".admission-", dir=root)))
+            / directory.name
+            if timeout else directory
+        )
+        prepared.mkdir(parents=True)
         protocol_path = "frozen/protocol" if transition else state["protocol_path"]
         if kind == "final" and state["best"] is not None:
             protocol_path = state["best"]["protocol_path"]
         if repaired_protocol:
-            candidates.retain(repaired_protocol, directory / "protocol", fingerprint=False)
+            candidates.retain(repaired_protocol, prepared / "protocol", fingerprint=False)
             protocol_path = relative + "/protocol"
             state["protocol_path"] = protocol_path
         observations, raw = _usage_record(getattr(request, "usage_export", None), fingerprint=False)
         if raw is not None:
-            (directory / "agent-usage.json").write_bytes(raw)
+            (prepared / "agent-usage.json").write_bytes(raw)
         if kind == "round":
             executor.retain_service_revision(
-                source, directory / "candidate", plan["candidate_includes"], commit
+                source, prepared / "candidate", plan["candidate_includes"], commit
             )
             if executor.service_revision(source, plan["candidate_includes"]) != commit:
                 raise ValueError("Candidate revision changed while retaining inputs")
@@ -2501,6 +2508,9 @@ def service_command(root, request, *, ranking_policy_for=None):
             needed = timeout + (transition["first_round_timeout_seconds"] if transition else 0)
             if remaining < needed:
                 raise ValueError("Insufficient search time at stage admission")
+            directory.parent.mkdir(parents=True, exist_ok=True)
+            prepared.rename(directory)
+            scratch.close()
             pending["stage_timeout_seconds"] = timeout
             pending["evaluation_deadline"] = min(search_end, pending["started_at"] + timeout)
         if transition:
