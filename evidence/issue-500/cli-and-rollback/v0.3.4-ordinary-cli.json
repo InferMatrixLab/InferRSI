@@ -1,0 +1,876 @@
+{
+  "environment": {
+    "cwd": "<LOCAL_PATH_01>",
+    "encoding": "utf-8",
+    "executable": "<LOCAL_PATH_02>",
+    "launcher": "[\"inferrsi\"]",
+    "platform": "win32",
+    "python_version": "3.12.14"
+  },
+  "paths": [
+    {
+      "expected_revision": "sha256:61b89c41a00b0f44cde7f933774411c3b85ab9871ef7242456f5cfc04a041cfd",
+      "full_legacy_card_equal": true,
+      "full_wheel_guide_equal": true,
+      "material_sha256": "68ff74b48de1607297aa35e2e8b2eaea12674d938f8c8167b93e55b1044ba858",
+      "operations": [
+        {
+          "argv": [
+            "find",
+            "check downstream PR citations",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "cite-check-downstream-pr/normal/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 12215,
+            "file": "cite-check-downstream-pr/normal/00-find.stdout",
+            "sha256": "b9e3c87c67f268ec3a159026cde20c68688915f31a00eff514e62bd505a7adfd"
+          },
+          "verb": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:cite-check-downstream-pr",
+            "--revision",
+            "sha256:61b89c41a00b0f44cde7f933774411c3b85ab9871ef7242456f5cfc04a041cfd",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "cite-check-downstream-pr/normal/01-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 5770,
+            "file": "cite-check-downstream-pr/normal/01-L1.stdout",
+            "sha256": "3813c5b21c055b7c0750a859837514c4eadc313e5436695a1e5ad6c951e3dbd0"
+          },
+          "verb": "L1"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:cite-check-downstream-pr",
+            "--revision",
+            "sha256:61b89c41a00b0f44cde7f933774411c3b85ab9871ef7242456f5cfc04a041cfd",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "workflows/governance/cite-check-downstream-pr/SKILL.md"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "cite-check-downstream-pr/normal/02-material.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 6120,
+            "file": "cite-check-downstream-pr/normal/02-material.stdout",
+            "sha256": "3b221e98c12170af5b58eba192f121a59fb9c7cfe68e629b59400f899707a4a1"
+          },
+          "verb": "material"
+        }
+      ],
+      "outcome": "complete",
+      "query": "check downstream PR citations",
+      "rank": 1,
+      "returned_refs": [
+        "checkout:cite-check-downstream-pr",
+        "checkout:rsi-evidence",
+        "checkout:npu-skill-factory",
+        "checkout:draft-acceptance-issue",
+        "checkout:vllm-metal"
+      ],
+      "status": "partial",
+      "target": "checkout:cite-check-downstream-pr",
+      "total_bytes": 24105,
+      "variant": "normal"
+    },
+    {
+      "expected_revision": "sha256:61b89c41a00b0f44cde7f933774411c3b85ab9871ef7242456f5cfc04a041cfd",
+      "full_legacy_card_equal": true,
+      "full_wheel_guide_equal": true,
+      "material_sha256": "68ff74b48de1607297aa35e2e8b2eaea12674d938f8c8167b93e55b1044ba858",
+      "operations": [
+        {
+          "argv": [
+            "find",
+            "check downstream PR citations",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "cite-check-downstream-pr/reread/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 12215,
+            "file": "cite-check-downstream-pr/reread/00-find.stdout",
+            "sha256": "b9e3c87c67f268ec3a159026cde20c68688915f31a00eff514e62bd505a7adfd"
+          },
+          "verb": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:cite-check-downstream-pr",
+            "--revision",
+            "sha256:61b89c41a00b0f44cde7f933774411c3b85ab9871ef7242456f5cfc04a041cfd",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "cite-check-downstream-pr/reread/01-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 5770,
+            "file": "cite-check-downstream-pr/reread/01-L1.stdout",
+            "sha256": "3813c5b21c055b7c0750a859837514c4eadc313e5436695a1e5ad6c951e3dbd0"
+          },
+          "verb": "L1"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:cite-check-downstream-pr",
+            "--revision",
+            "sha256:61b89c41a00b0f44cde7f933774411c3b85ab9871ef7242456f5cfc04a041cfd",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "cite-check-downstream-pr/reread/02-repeat-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 5770,
+            "file": "cite-check-downstream-pr/reread/02-repeat-L1.stdout",
+            "sha256": "3813c5b21c055b7c0750a859837514c4eadc313e5436695a1e5ad6c951e3dbd0"
+          },
+          "verb": "repeat-L1"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:cite-check-downstream-pr",
+            "--revision",
+            "sha256:61b89c41a00b0f44cde7f933774411c3b85ab9871ef7242456f5cfc04a041cfd",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "workflows/governance/cite-check-downstream-pr/SKILL.md"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "cite-check-downstream-pr/reread/03-material.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 6120,
+            "file": "cite-check-downstream-pr/reread/03-material.stdout",
+            "sha256": "3b221e98c12170af5b58eba192f121a59fb9c7cfe68e629b59400f899707a4a1"
+          },
+          "verb": "material"
+        }
+      ],
+      "outcome": "complete",
+      "query": "check downstream PR citations",
+      "rank": 1,
+      "returned_refs": [
+        "checkout:cite-check-downstream-pr",
+        "checkout:rsi-evidence",
+        "checkout:npu-skill-factory",
+        "checkout:draft-acceptance-issue",
+        "checkout:vllm-metal"
+      ],
+      "status": "partial",
+      "target": "checkout:cite-check-downstream-pr",
+      "total_bytes": 29875,
+      "variant": "reread"
+    },
+    {
+      "body_delivered": false,
+      "expected_revision": "sha256:61b89c41a00b0f44cde7f933774411c3b85ab9871ef7242456f5cfc04a041cfd",
+      "operations": [
+        {
+          "argv": [
+            "find",
+            "check downstream PR citations",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "cite-check-downstream-pr/refusal/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 12215,
+            "file": "cite-check-downstream-pr/refusal/00-find.stdout",
+            "sha256": "b9e3c87c67f268ec3a159026cde20c68688915f31a00eff514e62bd505a7adfd"
+          },
+          "verb": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:cite-check-downstream-pr",
+            "--revision",
+            "sha256:61b89c41a00b0f44cde7f933774411c3b85ab9871ef7242456f5cfc04a041cfd",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--max-bytes",
+            "0"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "cite-check-downstream-pr/refusal/01-refusal.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 734,
+            "file": "cite-check-downstream-pr/refusal/01-refusal.stdout",
+            "sha256": "e0644fa447039d1926ebf10b70326e312d0170d8b2a54d0c2d99d5225edde254"
+          },
+          "verb": "refusal"
+        }
+      ],
+      "outcome": "refused",
+      "query": "check downstream PR citations",
+      "rank": 1,
+      "returned_refs": [
+        "checkout:cite-check-downstream-pr",
+        "checkout:rsi-evidence",
+        "checkout:npu-skill-factory",
+        "checkout:draft-acceptance-issue",
+        "checkout:vllm-metal"
+      ],
+      "status": "over_budget",
+      "target": "checkout:cite-check-downstream-pr",
+      "total_bytes": 12949,
+      "variant": "refusal"
+    },
+    {
+      "expected_revision": "sha256:8744eb3d57e51d4f42cc22f63086d27e6dc636676630391ad1a52bb72da516bb",
+      "full_legacy_card_equal": true,
+      "full_wheel_guide_equal": true,
+      "material_sha256": "49cf787427e7842fc0b8cbc1e58091fc4b77a5a48c0cb8fb7aaecd91f8715670",
+      "operations": [
+        {
+          "argv": [
+            "find",
+            "claim contract verdict wording",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "claim-contract/normal/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 12745,
+            "file": "claim-contract/normal/00-find.stdout",
+            "sha256": "1184b51ff21c5521e6deaade3fab32bb3973accb777b5e2088435e5435f4b42a"
+          },
+          "verb": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:claim-contract",
+            "--revision",
+            "sha256:8744eb3d57e51d4f42cc22f63086d27e6dc636676630391ad1a52bb72da516bb",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "claim-contract/normal/01-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 5512,
+            "file": "claim-contract/normal/01-L1.stdout",
+            "sha256": "e45eea9cc9910a64a56255db4aeb9599f6decec4a096d4ed7f5ec65dd4a09dee"
+          },
+          "verb": "L1"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:claim-contract",
+            "--revision",
+            "sha256:8744eb3d57e51d4f42cc22f63086d27e6dc636676630391ad1a52bb72da516bb",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "workflows/governance/claim-contract/SKILL.md"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "claim-contract/normal/02-material.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 5666,
+            "file": "claim-contract/normal/02-material.stdout",
+            "sha256": "377b201693d652ff1ecd2aeb962ba499ef1d2aee0a39f62982efb31a7a311136"
+          },
+          "verb": "material"
+        }
+      ],
+      "outcome": "complete",
+      "query": "claim contract verdict wording",
+      "rank": 1,
+      "returned_refs": [
+        "checkout:claim-contract",
+        "checkout:audit-fixed-workload-claim",
+        "checkout:rsi-evidence",
+        "checkout:cite-check-downstream-pr",
+        "checkout:inference-benchmark-design"
+      ],
+      "status": "partial",
+      "target": "checkout:claim-contract",
+      "total_bytes": 23923,
+      "variant": "normal"
+    },
+    {
+      "expected_revision": "sha256:8744eb3d57e51d4f42cc22f63086d27e6dc636676630391ad1a52bb72da516bb",
+      "full_legacy_card_equal": true,
+      "full_wheel_guide_equal": true,
+      "material_sha256": "49cf787427e7842fc0b8cbc1e58091fc4b77a5a48c0cb8fb7aaecd91f8715670",
+      "operations": [
+        {
+          "argv": [
+            "find",
+            "claim contract verdict wording",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "claim-contract/reread/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 12745,
+            "file": "claim-contract/reread/00-find.stdout",
+            "sha256": "1184b51ff21c5521e6deaade3fab32bb3973accb777b5e2088435e5435f4b42a"
+          },
+          "verb": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:claim-contract",
+            "--revision",
+            "sha256:8744eb3d57e51d4f42cc22f63086d27e6dc636676630391ad1a52bb72da516bb",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "claim-contract/reread/01-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 5512,
+            "file": "claim-contract/reread/01-L1.stdout",
+            "sha256": "e45eea9cc9910a64a56255db4aeb9599f6decec4a096d4ed7f5ec65dd4a09dee"
+          },
+          "verb": "L1"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:claim-contract",
+            "--revision",
+            "sha256:8744eb3d57e51d4f42cc22f63086d27e6dc636676630391ad1a52bb72da516bb",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "claim-contract/reread/02-repeat-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 5512,
+            "file": "claim-contract/reread/02-repeat-L1.stdout",
+            "sha256": "e45eea9cc9910a64a56255db4aeb9599f6decec4a096d4ed7f5ec65dd4a09dee"
+          },
+          "verb": "repeat-L1"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:claim-contract",
+            "--revision",
+            "sha256:8744eb3d57e51d4f42cc22f63086d27e6dc636676630391ad1a52bb72da516bb",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "workflows/governance/claim-contract/SKILL.md"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "claim-contract/reread/03-material.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 5666,
+            "file": "claim-contract/reread/03-material.stdout",
+            "sha256": "377b201693d652ff1ecd2aeb962ba499ef1d2aee0a39f62982efb31a7a311136"
+          },
+          "verb": "material"
+        }
+      ],
+      "outcome": "complete",
+      "query": "claim contract verdict wording",
+      "rank": 1,
+      "returned_refs": [
+        "checkout:claim-contract",
+        "checkout:audit-fixed-workload-claim",
+        "checkout:rsi-evidence",
+        "checkout:cite-check-downstream-pr",
+        "checkout:inference-benchmark-design"
+      ],
+      "status": "partial",
+      "target": "checkout:claim-contract",
+      "total_bytes": 29435,
+      "variant": "reread"
+    },
+    {
+      "body_delivered": false,
+      "expected_revision": "sha256:8744eb3d57e51d4f42cc22f63086d27e6dc636676630391ad1a52bb72da516bb",
+      "operations": [
+        {
+          "argv": [
+            "find",
+            "claim contract verdict wording",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "claim-contract/refusal/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 12745,
+            "file": "claim-contract/refusal/00-find.stdout",
+            "sha256": "1184b51ff21c5521e6deaade3fab32bb3973accb777b5e2088435e5435f4b42a"
+          },
+          "verb": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:claim-contract",
+            "--revision",
+            "sha256:8744eb3d57e51d4f42cc22f63086d27e6dc636676630391ad1a52bb72da516bb",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--max-bytes",
+            "0"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "claim-contract/refusal/01-refusal.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 684,
+            "file": "claim-contract/refusal/01-refusal.stdout",
+            "sha256": "d48647fa2bbfed1427e3678eda0d8bf945a166d1986e7ab78ca90675b3149c58"
+          },
+          "verb": "refusal"
+        }
+      ],
+      "outcome": "refused",
+      "query": "claim contract verdict wording",
+      "rank": 1,
+      "returned_refs": [
+        "checkout:claim-contract",
+        "checkout:audit-fixed-workload-claim",
+        "checkout:rsi-evidence",
+        "checkout:cite-check-downstream-pr",
+        "checkout:inference-benchmark-design"
+      ],
+      "status": "over_budget",
+      "target": "checkout:claim-contract",
+      "total_bytes": 13429,
+      "variant": "refusal"
+    },
+    {
+      "expected_revision": "sha256:ef21805d22a24ea0d4e0e4ff7e8fb63849905a1db14d16872aacc92d3d4ad8fa",
+      "full_legacy_card_equal": true,
+      "full_wheel_guide_equal": true,
+      "material_sha256": "7f2613a1fc8e9fc58c3058c4946b85e8d7d49359143d650f711b88b448307ab6",
+      "operations": [
+        {
+          "argv": [
+            "find",
+            "competitor scan differentiation",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "competitor-scan/normal/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 8625,
+            "file": "competitor-scan/normal/00-find.stdout",
+            "sha256": "40dc6a076c79276c91e0903583d8789b0afd4e8f8a054f112cc6af01ea69a525"
+          },
+          "verb": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:competitor-scan",
+            "--revision",
+            "sha256:ef21805d22a24ea0d4e0e4ff7e8fb63849905a1db14d16872aacc92d3d4ad8fa",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "competitor-scan/normal/01-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 4945,
+            "file": "competitor-scan/normal/01-L1.stdout",
+            "sha256": "e5cf060ef43334775e482212701ca360effc464d2895a841c83102daca952cfb"
+          },
+          "verb": "L1"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:competitor-scan",
+            "--revision",
+            "sha256:ef21805d22a24ea0d4e0e4ff7e8fb63849905a1db14d16872aacc92d3d4ad8fa",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "workflows/research/competitor-scan/SKILL.md"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "competitor-scan/normal/02-material.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 5510,
+            "file": "competitor-scan/normal/02-material.stdout",
+            "sha256": "355f80e3497d27b004d73c27ec0f17d1c337929231a745324fdcae193eb5405e"
+          },
+          "verb": "material"
+        }
+      ],
+      "outcome": "complete",
+      "query": "competitor scan differentiation",
+      "rank": 1,
+      "returned_refs": [
+        "checkout:competitor-scan",
+        "checkout:repository-evolution-analysis",
+        "checkout:weight-loading-optimization"
+      ],
+      "status": "partial",
+      "target": "checkout:competitor-scan",
+      "total_bytes": 19080,
+      "variant": "normal"
+    },
+    {
+      "expected_revision": "sha256:ef21805d22a24ea0d4e0e4ff7e8fb63849905a1db14d16872aacc92d3d4ad8fa",
+      "full_legacy_card_equal": true,
+      "full_wheel_guide_equal": true,
+      "material_sha256": "7f2613a1fc8e9fc58c3058c4946b85e8d7d49359143d650f711b88b448307ab6",
+      "operations": [
+        {
+          "argv": [
+            "find",
+            "competitor scan differentiation",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "competitor-scan/reread/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 8625,
+            "file": "competitor-scan/reread/00-find.stdout",
+            "sha256": "40dc6a076c79276c91e0903583d8789b0afd4e8f8a054f112cc6af01ea69a525"
+          },
+          "verb": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:competitor-scan",
+            "--revision",
+            "sha256:ef21805d22a24ea0d4e0e4ff7e8fb63849905a1db14d16872aacc92d3d4ad8fa",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "competitor-scan/reread/01-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 4945,
+            "file": "competitor-scan/reread/01-L1.stdout",
+            "sha256": "e5cf060ef43334775e482212701ca360effc464d2895a841c83102daca952cfb"
+          },
+          "verb": "L1"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:competitor-scan",
+            "--revision",
+            "sha256:ef21805d22a24ea0d4e0e4ff7e8fb63849905a1db14d16872aacc92d3d4ad8fa",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "competitor-scan/reread/02-repeat-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 4945,
+            "file": "competitor-scan/reread/02-repeat-L1.stdout",
+            "sha256": "e5cf060ef43334775e482212701ca360effc464d2895a841c83102daca952cfb"
+          },
+          "verb": "repeat-L1"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:competitor-scan",
+            "--revision",
+            "sha256:ef21805d22a24ea0d4e0e4ff7e8fb63849905a1db14d16872aacc92d3d4ad8fa",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "workflows/research/competitor-scan/SKILL.md"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "competitor-scan/reread/03-material.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 5510,
+            "file": "competitor-scan/reread/03-material.stdout",
+            "sha256": "355f80e3497d27b004d73c27ec0f17d1c337929231a745324fdcae193eb5405e"
+          },
+          "verb": "material"
+        }
+      ],
+      "outcome": "complete",
+      "query": "competitor scan differentiation",
+      "rank": 1,
+      "returned_refs": [
+        "checkout:competitor-scan",
+        "checkout:repository-evolution-analysis",
+        "checkout:weight-loading-optimization"
+      ],
+      "status": "partial",
+      "target": "checkout:competitor-scan",
+      "total_bytes": 24025,
+      "variant": "reread"
+    },
+    {
+      "body_delivered": false,
+      "expected_revision": "sha256:ef21805d22a24ea0d4e0e4ff7e8fb63849905a1db14d16872aacc92d3d4ad8fa",
+      "operations": [
+        {
+          "argv": [
+            "find",
+            "competitor scan differentiation",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "competitor-scan/refusal/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 8625,
+            "file": "competitor-scan/refusal/00-find.stdout",
+            "sha256": "40dc6a076c79276c91e0903583d8789b0afd4e8f8a054f112cc6af01ea69a525"
+          },
+          "verb": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:competitor-scan",
+            "--revision",
+            "sha256:ef21805d22a24ea0d4e0e4ff7e8fb63849905a1db14d16872aacc92d3d4ad8fa",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--max-bytes",
+            "0"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "competitor-scan/refusal/01-refusal.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 683,
+            "file": "competitor-scan/refusal/01-refusal.stdout",
+            "sha256": "edbd9701cd1daea47c591371fb25c0f6283d775662b503f84ab6cf72d855df3f"
+          },
+          "verb": "refusal"
+        }
+      ],
+      "outcome": "refused",
+      "query": "competitor scan differentiation",
+      "rank": 1,
+      "returned_refs": [
+        "checkout:competitor-scan",
+        "checkout:repository-evolution-analysis",
+        "checkout:weight-loading-optimization"
+      ],
+      "status": "over_budget",
+      "target": "checkout:competitor-scan",
+      "total_bytes": 9308,
+      "variant": "refusal"
+    }
+  ],
+  "protocol": "https://github.com/InferMatrixLab/InferRSI/issues/715#issuecomment-7202534888",
+  "release": "0.3.4",
+  "source_commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+  "summary": {
+    "bytes_by_operation": {
+      "L1": 32454,
+      "find": 100755,
+      "material": 34592,
+      "refusal": 2101,
+      "repeat-L1": 16227
+    },
+    "bytes_by_variant": {
+      "normal": 67108,
+      "refusal": 35686,
+      "reread": 83335
+    },
+    "calls": 27,
+    "nonzero_exits": 0,
+    "outcomes": {
+      "complete": 6,
+      "refused": 3
+    },
+    "stderr_bytes": 0,
+    "stdout_bytes": 186129
+  },
+  "wheel_sha256": "9a1015f2c1e1347f46d1ca899d2cb8e32c8279a75e88669b9de1a8c8bda5b6c9",
+  "workflow_fixture_sha256": "1bb6f31cf68a1cb10ed3b4bc3032cccfaddecb494928eac8bb23f595547796f6"
+}

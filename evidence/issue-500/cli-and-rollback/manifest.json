@@ -1,0 +1,160 @@
+{
+  "scope": "Issue #715 public CLI workload and isolated installed release rollback evidence",
+  "artifacts": {
+    "v0.3.4-ordinary-cli.json": {
+      "original_name": "workflow-cli-journeys-v1/ledger.json",
+      "original_sha256": "9f35e2f11a89db9be0a24a65f5101d11d994872eafd816f8018fc95a13a84d92",
+      "download_sha256": "90688915d06d84f4c1977edf672683c9620dfea9d9fb822544403f5f34a5c9f8"
+    },
+    "v0.3.4-typed-cli.json": {
+      "original_name": "typed-cli-journeys-v1-verified/ledger.json",
+      "original_sha256": "10f1d2bbe49261d6f0cb85eb409ab53164b3cc31f6f238111314c896fa6d0c71",
+      "download_sha256": "7fb66097093123eabbf563838610a75789ad5d4c1963b14dae7646a566cd97ef"
+    },
+    "df261557-cli-workload.json": {
+      "original_name": "public-cli-material-df261557/workload/ledger.json",
+      "original_sha256": "4efc8288ff9ad08554cde3e1cc597b39a780d3a1b11d375fe97972b5744e58d3",
+      "download_sha256": "23aa644c66d7397bebe27cb1a10c4610ea0de19b90d9b9cd803a21562448369e"
+    },
+    "df261557-material-focused.json": {
+      "original_name": "public-cli-material-df261557/focused/ledger.json",
+      "original_sha256": "fb1f478d247a81dfb17c8ba99d60a5c8657277692bc620fbe569297cb26175ae",
+      "download_sha256": "3ce75280b40be960ec6429534ffc274d4a373f66cddfa0d5969727858e051a08"
+    },
+    "fab863d3-restored-release.json": {
+      "original_name": "receipt-rollback-v034-active-swap/fab863d3-replay/ledger.json",
+      "original_sha256": "b8c23a98f1514bcc8eb026ebf38e9b26c79e81eae6e19e8c0c708404bb421084",
+      "download_sha256": "b06c5c02fa665d235d4fac7fd690da16bf8dce9e403a12fd0acdc73b446eb676"
+    },
+    "fab863d3-material-followup.json": {
+      "original_name": "receipt-rollback-v034-active-swap/fab863d3-resource-followup/ledger.json",
+      "original_sha256": "e7d53bd9c5f877d7abfce5c8661b4812784aa7bd2aebf62c1081f1de6ac8d446",
+      "download_sha256": "7c5e8c324a5fc4f244a1261c1b55d92c833719c6476a7f38c33bf75ee2db13d8"
+    }
+  },
+  "capture_checks": {
+    "legacy_ordinary": {
+      "calls": 27,
+      "stdout_bytes": 186129,
+      "stderr_bytes": 0
+    },
+    "legacy_typed": {
+      "calls": 37,
+      "stdout_bytes": 442857,
+      "stderr_bytes": 0
+    },
+    "df261557_workload": {
+      "calls": 64,
+      "stdout_bytes": 572989,
+      "stderr_bytes": 0
+    },
+    "df261557_focused": {
+      "calls": 9,
+      "stdout_bytes": 86083,
+      "stderr_bytes": 0
+    },
+    "fab863d3_all_ledgered_rollback_probes": {
+      "calls": 38,
+      "stdout_bytes": 677967,
+      "stderr_bytes": 634
+    },
+    "fab863d3_restored_calls": {
+      "calls": 29,
+      "stdout_bytes": 595523,
+      "stderr_bytes": 0
+    },
+    "fab863d3_material_followup": {
+      "calls": 6,
+      "stdout_bytes": 26260,
+      "stderr_bytes": 317
+    },
+    "workload_groups": {
+      "ordinary": {
+        "paths": 9,
+        "calls": 27,
+        "old_bytes": 186129,
+        "trial_bytes": 180346
+      },
+      "record": {
+        "paths": 4,
+        "calls": 11,
+        "old_bytes": 96113,
+        "trial_bytes": 86962
+      },
+      "finding": {
+        "paths": 4,
+        "calls": 11,
+        "old_bytes": 183419,
+        "trial_bytes": 142652
+      },
+      "composition": {
+        "paths": 4,
+        "calls": 15,
+        "old_bytes": 163325,
+        "trial_bytes": 163029
+      }
+    },
+    "stdout_delta_bytes": -55997,
+    "stdout_percentage_change": -8.902742
+  },
+  "published_transformations": {
+    "absolute_local_paths": {
+      "v0.3.4-ordinary-cli.json": {
+        "/environment/cwd": "<LOCAL_PATH_01>",
+        "/environment/executable": "<LOCAL_PATH_02>"
+      },
+      "v0.3.4-typed-cli.json": {
+        "/cwd": "<LOCAL_PATH_01>",
+        "/executable": "<LOCAL_PATH_02>"
+      },
+      "df261557-cli-workload.json": {
+        "/wheel": "<LOCAL_PATH_03>",
+        "/install": "<LOCAL_PATH_04>"
+      },
+      "df261557-material-focused.json": {
+        "/install/source_fixture": "<LOCAL_PATH_05>",
+        "/install/staged_source": "<LOCAL_PATH_06>",
+        "/install/install": "<LOCAL_PATH_04>",
+        "/install/wheel": "<LOCAL_PATH_03>"
+      },
+      "fab863d3-restored-release.json": {
+        "/frozen_replay": "<LOCAL_PATH_07>",
+        "/old_release/wheel": "<LOCAL_PATH_08>",
+        "/trial_release/wheel": "<LOCAL_PATH_09>",
+        "/trial_release/provenance_path": "<LOCAL_PATH_10>",
+        "/trial_release/provenance/source_fixture": "<LOCAL_PATH_05>",
+        "/trial_release/provenance/staged_source": "<LOCAL_PATH_11>",
+        "/trial_release/provenance/install": "<LOCAL_PATH_12>",
+        "/trial_release/provenance/wheel": "<LOCAL_PATH_09>",
+        "/scratch": "<LOCAL_PATH_13>",
+        "/active_path": "<LOCAL_PATH_14>",
+        "/trial/hit/open_argv/0": "<LOCAL_PATH_15>",
+        "/trial/installed_seal_authority/root": "<LOCAL_PATH_16>"
+      },
+      "fab863d3-material-followup.json": {
+        "/source_ledger": "<LOCAL_PATH_17>",
+        "/active_trial_wheel/wheel": "<LOCAL_PATH_09>",
+        "/active_trial_wheel/provenance_path": "<LOCAL_PATH_10>",
+        "/active_trial_wheel/provenance/source_fixture": "<LOCAL_PATH_05>",
+        "/active_trial_wheel/provenance/staged_source": "<LOCAL_PATH_11>",
+        "/active_trial_wheel/provenance/install": "<LOCAL_PATH_12>",
+        "/active_trial_wheel/provenance/wheel": "<LOCAL_PATH_09>"
+      }
+    },
+    "repeated_public_resource_body": {
+      "file": "df261557-material-focused.json",
+      "json_pointers": [
+        "/results/old-saved-flags/response/content",
+        "/results/candidate-saved-omit/response/content",
+        "/results/candidate-control-omit/response/content",
+        "/results/candidate-saved-retain/response/content",
+        "/results/candidate-control-retain/response/content",
+        "/results/candidate-exact/response/content"
+      ],
+      "body_bytes": 5917,
+      "original_body_sha256": "e96efc42005af591a87b57dd6f1e9bffa8e351bcd023bd093ac37239a0486638"
+    },
+    "original_process_streams": "All listed subprocess streams were checked against the saved bytes and SHA-256. Original streams are kept separately. Ledger argv, exit/status and byte/hash fields are unchanged.",
+    "json_serialization": "UTF-8, two-space indentation, and a final LF"
+  }
+}

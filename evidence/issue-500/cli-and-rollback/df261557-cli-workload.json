@@ -1,0 +1,5508 @@
+{
+  "baseline_ledgers": [
+    "workflow-cli-journeys-v1/ledger.json",
+    "typed-cli-journeys-v1-verified/ledger.json"
+  ],
+  "candidate": "b3fe9e8228bbcb4edabf36412b75e42de16a4d70",
+  "reader": "3bb4ff3ebad7e5df4197be08683097f800d1921c",
+  "merge": "df26155769e7d1c8f7138ffd313ac5c1d5b3fbb7",
+  "tree": "a902666a5bfe22f16a4f6f0d17844cfeeb8ee884",
+  "wheel": "<LOCAL_PATH_03>",
+  "wheel_sha256": "83a3f7f025fbb06c767336dec022083aa8f1fafdc1d87935a24a729cc80e22bf",
+  "install": "<LOCAL_PATH_04>",
+  "explicit_generation": "sha256:3ff19177a2cbae136a1dbc5076ffb51c5c7bbce7a52d31f49a3dc829b94ea925",
+  "installed_legacy_library_exists": false,
+  "scope": "Existing staged Reader test installation. Release and production authorization not exercised.",
+  "total": {
+    "paths": 21,
+    "calls": 64,
+    "paths_matching_frozen_steps": 21,
+    "matched_expected_outcomes": {
+      "complete": 12,
+      "refused": 3,
+      "over_budget": 3,
+      "unavailable_revision": 3
+    },
+    "call_classes": {
+      "match": 64
+    },
+    "baseline_bytes": 628986,
+    "actual_bytes": 572989,
+    "stderr_bytes": 0,
+    "baseline_stderr_bytes": 0
+  },
+  "by_kind": {
+    "composition": {
+      "paths": 4,
+      "calls": 15,
+      "paths_matching_frozen_steps": 4,
+      "matched_expected_outcomes": {
+        "complete": 2,
+        "over_budget": 1,
+        "unavailable_revision": 1
+      },
+      "call_classes": {
+        "match": 15
+      },
+      "baseline_bytes": 163325,
+      "actual_bytes": 163029,
+      "stderr_bytes": 0,
+      "baseline_stderr_bytes": 0
+    },
+    "finding": {
+      "paths": 4,
+      "calls": 11,
+      "paths_matching_frozen_steps": 4,
+      "matched_expected_outcomes": {
+        "complete": 2,
+        "over_budget": 1,
+        "unavailable_revision": 1
+      },
+      "call_classes": {
+        "match": 11
+      },
+      "baseline_bytes": 183419,
+      "actual_bytes": 142652,
+      "stderr_bytes": 0,
+      "baseline_stderr_bytes": 0
+    },
+    "ordinary": {
+      "paths": 9,
+      "calls": 27,
+      "paths_matching_frozen_steps": 9,
+      "matched_expected_outcomes": {
+        "complete": 6,
+        "refused": 3
+      },
+      "call_classes": {
+        "match": 27
+      },
+      "baseline_bytes": 186129,
+      "actual_bytes": 180346,
+      "stderr_bytes": 0,
+      "baseline_stderr_bytes": 0
+    },
+    "record": {
+      "paths": 4,
+      "calls": 11,
+      "paths_matching_frozen_steps": 4,
+      "matched_expected_outcomes": {
+        "complete": 2,
+        "over_budget": 1,
+        "unavailable_revision": 1
+      },
+      "call_classes": {
+        "match": 11
+      },
+      "baseline_bytes": 96113,
+      "actual_bytes": 86962,
+      "stderr_bytes": 0,
+      "baseline_stderr_bytes": 0
+    }
+  },
+  "paths": [
+    {
+      "group": "ordinary",
+      "kind": "ordinary",
+      "target": "checkout:cite-check-downstream-pr",
+      "variant": "normal",
+      "old_rank": 1,
+      "expected_outcome": "complete",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "check downstream PR citations",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 12215,
+          "stdout": 10354,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "f4318091d043e7e3922070e2afca0a785fd21c251c38a54f041ebdcaf3d93d1e",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/01/01.stdout",
+          "stderr_path": "ordinary/01/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "L1",
+          "argv": [
+            "read",
+            "checkout:cite-check-downstream-pr",
+            "--revision",
+            "sha256:0643054b567a6e269c003195750811d6998904581249102c75c5469fa0ec8c88",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 5770,
+          "stdout": 6178,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "9fe43e65e1b9a08d08d0eb2a06f567d3cf4a0b3aec412355c4dc10af11d3c5b7",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/01/02.stdout",
+          "stderr_path": "ordinary/01/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "partial",
+            "card_bytes": 4313
+          },
+          "actual": {
+            "status": "partial",
+            "card_bytes": 4313
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:cite-check-downstream-pr",
+              "--revision",
+              "sha256:61b89c41a00b0f44cde7f933774411c3b85ab9871ef7242456f5cfc04a041cfd",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "workflows/governance/cite-check-downstream-pr/SKILL.md"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:cite-check-downstream-pr",
+              "--revision",
+              "sha256:0643054b567a6e269c003195750811d6998904581249102c75c5469fa0ec8c88",
+              "--omit-resources",
+              "--resource",
+              "workflows/governance/cite-check-downstream-pr/SKILL.md"
+            ]
+          },
+          "navigation_equivalent": false,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Review of a downstream PR description that cites RSI acceptance work for a performance or quality improvement"
+            ]
+          ],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "id": {
+              "observed_present": true,
+              "equal": true
+            },
+            "kind": {
+              "observed_present": true,
+              "equal": true
+            },
+            "title": {
+              "observed_present": true,
+              "equal": true
+            },
+            "entrypoint": {
+              "observed_present": true,
+              "equal": true
+            },
+            "origin": {
+              "observed_present": true,
+              "equal": true
+            },
+            "sources": {
+              "observed_present": true,
+              "equal": true
+            },
+            "applicability": {
+              "observed_present": true,
+              "equal": true
+            },
+            "state": {
+              "observed_present": true,
+              "equal": true
+            },
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            },
+            "attribution": {
+              "observed_present": true,
+              "equal": true
+            },
+            "empirical_validation": {
+              "observed_present": true,
+              "equal": true
+            },
+            "dependencies": {
+              "observed_present": true,
+              "equal": true
+            },
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "material",
+          "argv": [
+            "read",
+            "checkout:cite-check-downstream-pr",
+            "--revision",
+            "sha256:0643054b567a6e269c003195750811d6998904581249102c75c5469fa0ec8c88",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "workflows/governance/cite-check-downstream-pr/SKILL.md"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 6120,
+          "stdout": 6823,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "0ff47a6d8f483150fea1aa3f64ab22b120305c6ff6b0dca3431671f8a6de4b53",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/01/03.stdout",
+          "stderr_path": "ordinary/01/03.stderr",
+          "classification": "match",
+          "expected": {
+            "content_resource": "workflows/governance/cite-check-downstream-pr/SKILL.md"
+          },
+          "actual": {
+            "status": "delivered",
+            "content_resource": "workflows/governance/cite-check-downstream-pr/SKILL.md"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Review of a downstream PR description that cites RSI acceptance work for a performance or quality improvement"
+            ]
+          ],
+          "body_comparison": {
+            "content": "exact"
+          }
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:0643054b567a6e269c003195750811d6998904581249102c75c5469fa0ec8c88",
+      "new_find_read_args": [
+        "read",
+        "checkout:cite-check-downstream-pr",
+        "--revision",
+        "sha256:0643054b567a6e269c003195750811d6998904581249102c75c5469fa0ec8c88",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "checkout:cite-check-downstream-pr",
+        "checkout:rsi-evidence",
+        "checkout:npu-skill-factory",
+        "checkout:draft-acceptance-issue",
+        "checkout:vllm-metal"
+      ],
+      "new_refs": [
+        "checkout:cite-check-downstream-pr",
+        "checkout:rsi-evidence",
+        "checkout:npu-skill-factory",
+        "checkout:vllm-metal",
+        "checkout:draft-acceptance-issue"
+      ],
+      "success": true
+    },
+    {
+      "group": "ordinary",
+      "kind": "ordinary",
+      "target": "checkout:cite-check-downstream-pr",
+      "variant": "reread",
+      "old_rank": 1,
+      "expected_outcome": "complete",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "check downstream PR citations",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 12215,
+          "stdout": 10354,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "f4318091d043e7e3922070e2afca0a785fd21c251c38a54f041ebdcaf3d93d1e",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/02/01.stdout",
+          "stderr_path": "ordinary/02/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "L1",
+          "argv": [
+            "read",
+            "checkout:cite-check-downstream-pr",
+            "--revision",
+            "sha256:0643054b567a6e269c003195750811d6998904581249102c75c5469fa0ec8c88",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 5770,
+          "stdout": 6178,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "9fe43e65e1b9a08d08d0eb2a06f567d3cf4a0b3aec412355c4dc10af11d3c5b7",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/02/02.stdout",
+          "stderr_path": "ordinary/02/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "partial",
+            "card_bytes": 4313
+          },
+          "actual": {
+            "status": "partial",
+            "card_bytes": 4313
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:cite-check-downstream-pr",
+              "--revision",
+              "sha256:61b89c41a00b0f44cde7f933774411c3b85ab9871ef7242456f5cfc04a041cfd",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "workflows/governance/cite-check-downstream-pr/SKILL.md"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:cite-check-downstream-pr",
+              "--revision",
+              "sha256:0643054b567a6e269c003195750811d6998904581249102c75c5469fa0ec8c88",
+              "--omit-resources",
+              "--resource",
+              "workflows/governance/cite-check-downstream-pr/SKILL.md"
+            ]
+          },
+          "navigation_equivalent": false,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Review of a downstream PR description that cites RSI acceptance work for a performance or quality improvement"
+            ]
+          ],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "repeat-L1",
+          "argv": [
+            "read",
+            "checkout:cite-check-downstream-pr",
+            "--revision",
+            "sha256:0643054b567a6e269c003195750811d6998904581249102c75c5469fa0ec8c88",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 5770,
+          "stdout": 6178,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "9fe43e65e1b9a08d08d0eb2a06f567d3cf4a0b3aec412355c4dc10af11d3c5b7",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/02/03.stdout",
+          "stderr_path": "ordinary/02/03.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "partial",
+            "card_bytes": 4313
+          },
+          "actual": {
+            "status": "partial",
+            "card_bytes": 4313
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:cite-check-downstream-pr",
+              "--revision",
+              "sha256:61b89c41a00b0f44cde7f933774411c3b85ab9871ef7242456f5cfc04a041cfd",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "workflows/governance/cite-check-downstream-pr/SKILL.md"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:cite-check-downstream-pr",
+              "--revision",
+              "sha256:0643054b567a6e269c003195750811d6998904581249102c75c5469fa0ec8c88",
+              "--omit-resources",
+              "--resource",
+              "workflows/governance/cite-check-downstream-pr/SKILL.md"
+            ]
+          },
+          "navigation_equivalent": false,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Review of a downstream PR description that cites RSI acceptance work for a performance or quality improvement"
+            ]
+          ],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "id": {
+              "observed_present": true,
+              "equal": true
+            },
+            "kind": {
+              "observed_present": true,
+              "equal": true
+            },
+            "title": {
+              "observed_present": true,
+              "equal": true
+            },
+            "entrypoint": {
+              "observed_present": true,
+              "equal": true
+            },
+            "origin": {
+              "observed_present": true,
+              "equal": true
+            },
+            "sources": {
+              "observed_present": true,
+              "equal": true
+            },
+            "applicability": {
+              "observed_present": true,
+              "equal": true
+            },
+            "state": {
+              "observed_present": true,
+              "equal": true
+            },
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            },
+            "attribution": {
+              "observed_present": true,
+              "equal": true
+            },
+            "empirical_validation": {
+              "observed_present": true,
+              "equal": true
+            },
+            "dependencies": {
+              "observed_present": true,
+              "equal": true
+            },
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "material",
+          "argv": [
+            "read",
+            "checkout:cite-check-downstream-pr",
+            "--revision",
+            "sha256:0643054b567a6e269c003195750811d6998904581249102c75c5469fa0ec8c88",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "workflows/governance/cite-check-downstream-pr/SKILL.md"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 6120,
+          "stdout": 6823,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "0ff47a6d8f483150fea1aa3f64ab22b120305c6ff6b0dca3431671f8a6de4b53",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/02/04.stdout",
+          "stderr_path": "ordinary/02/04.stderr",
+          "classification": "match",
+          "expected": {
+            "content_resource": "workflows/governance/cite-check-downstream-pr/SKILL.md"
+          },
+          "actual": {
+            "status": "delivered",
+            "content_resource": "workflows/governance/cite-check-downstream-pr/SKILL.md"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Review of a downstream PR description that cites RSI acceptance work for a performance or quality improvement"
+            ]
+          ],
+          "body_comparison": {
+            "content": "exact"
+          }
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:0643054b567a6e269c003195750811d6998904581249102c75c5469fa0ec8c88",
+      "new_find_read_args": [
+        "read",
+        "checkout:cite-check-downstream-pr",
+        "--revision",
+        "sha256:0643054b567a6e269c003195750811d6998904581249102c75c5469fa0ec8c88",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "checkout:cite-check-downstream-pr",
+        "checkout:rsi-evidence",
+        "checkout:npu-skill-factory",
+        "checkout:draft-acceptance-issue",
+        "checkout:vllm-metal"
+      ],
+      "new_refs": [
+        "checkout:cite-check-downstream-pr",
+        "checkout:rsi-evidence",
+        "checkout:npu-skill-factory",
+        "checkout:vllm-metal",
+        "checkout:draft-acceptance-issue"
+      ],
+      "repeat_stdout_same": true,
+      "success": true
+    },
+    {
+      "group": "ordinary",
+      "kind": "ordinary",
+      "target": "checkout:cite-check-downstream-pr",
+      "variant": "refusal",
+      "old_rank": 1,
+      "expected_outcome": "refused",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "check downstream PR citations",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 12215,
+          "stdout": 10354,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "f4318091d043e7e3922070e2afca0a785fd21c251c38a54f041ebdcaf3d93d1e",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/03/01.stdout",
+          "stderr_path": "ordinary/03/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "refusal",
+          "argv": [
+            "read",
+            "checkout:cite-check-downstream-pr",
+            "--revision",
+            "sha256:0643054b567a6e269c003195750811d6998904581249102c75c5469fa0ec8c88",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--max-bytes",
+            "0"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 734,
+          "stdout": 765,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "1feb5db50c04dec2194947bd65908bd23fef5d054f8427fe0d64c1bdfc506b0f",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/03/02.stdout",
+          "stderr_path": "ordinary/03/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "over_budget",
+            "card_bytes": 4313
+          },
+          "actual": {
+            "status": "over_budget",
+            "card_bytes": 4313
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:cite-check-downstream-pr",
+              "--revision",
+              "sha256:61b89c41a00b0f44cde7f933774411c3b85ab9871ef7242456f5cfc04a041cfd",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "workflows/governance/cite-check-downstream-pr/SKILL.md"
+            ]
+          },
+          "new_navigation": {},
+          "navigation_equivalent": false,
+          "fixture_metadata": [],
+          "body_comparison": {}
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:0643054b567a6e269c003195750811d6998904581249102c75c5469fa0ec8c88",
+      "new_find_read_args": [
+        "read",
+        "checkout:cite-check-downstream-pr",
+        "--revision",
+        "sha256:0643054b567a6e269c003195750811d6998904581249102c75c5469fa0ec8c88",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "checkout:cite-check-downstream-pr",
+        "checkout:rsi-evidence",
+        "checkout:npu-skill-factory",
+        "checkout:draft-acceptance-issue",
+        "checkout:vllm-metal"
+      ],
+      "new_refs": [
+        "checkout:cite-check-downstream-pr",
+        "checkout:rsi-evidence",
+        "checkout:npu-skill-factory",
+        "checkout:vllm-metal",
+        "checkout:draft-acceptance-issue"
+      ],
+      "success": true
+    },
+    {
+      "group": "ordinary",
+      "kind": "ordinary",
+      "target": "checkout:claim-contract",
+      "variant": "normal",
+      "old_rank": 1,
+      "expected_outcome": "complete",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "claim contract verdict wording",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 12745,
+          "stdout": 10885,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "afd2246a0b507cee3fdf262a9de5ffde56c1b4249ad1fddea7ba542afd3f2c62",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/04/01.stdout",
+          "stderr_path": "ordinary/04/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "L1",
+          "argv": [
+            "read",
+            "checkout:claim-contract",
+            "--revision",
+            "sha256:467b589ead5bfa29c8c5e533b0888c69449c18ad85eeff6954724b4ede25d32f",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 5512,
+          "stdout": 5906,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "0b47dfcc7cff628c5f4c1ec91cd5845c571c3980ef70a145dcafea5dd3f3ae61",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/04/02.stdout",
+          "stderr_path": "ordinary/04/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "partial",
+            "card_bytes": 4141
+          },
+          "actual": {
+            "status": "partial",
+            "card_bytes": 4141
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:claim-contract",
+              "--revision",
+              "sha256:8744eb3d57e51d4f42cc22f63086d27e6dc636676630391ad1a52bb72da516bb",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "workflows/governance/claim-contract/SKILL.md"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:claim-contract",
+              "--revision",
+              "sha256:467b589ead5bfa29c8c5e533b0888c69449c18ad85eeff6954724b4ede25d32f",
+              "--omit-resources",
+              "--resource",
+              "workflows/governance/claim-contract/SKILL.md"
+            ]
+          },
+          "navigation_equivalent": false,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Wording and verdict rules for any public performance or quality claim produced from an RSI campaign"
+            ]
+          ],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "id": {
+              "observed_present": true,
+              "equal": true
+            },
+            "kind": {
+              "observed_present": true,
+              "equal": true
+            },
+            "title": {
+              "observed_present": true,
+              "equal": true
+            },
+            "entrypoint": {
+              "observed_present": true,
+              "equal": true
+            },
+            "origin": {
+              "observed_present": true,
+              "equal": true
+            },
+            "sources": {
+              "observed_present": true,
+              "equal": true
+            },
+            "applicability": {
+              "observed_present": true,
+              "equal": true
+            },
+            "state": {
+              "observed_present": true,
+              "equal": true
+            },
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            },
+            "attribution": {
+              "observed_present": true,
+              "equal": true
+            },
+            "empirical_validation": {
+              "observed_present": true,
+              "equal": true
+            },
+            "dependencies": {
+              "observed_present": true,
+              "equal": true
+            },
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "material",
+          "argv": [
+            "read",
+            "checkout:claim-contract",
+            "--revision",
+            "sha256:467b589ead5bfa29c8c5e533b0888c69449c18ad85eeff6954724b4ede25d32f",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "workflows/governance/claim-contract/SKILL.md"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 5666,
+          "stdout": 6357,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "126aa1ca5f54aa3c39af6cbc2a53d83237df629d8a7cde5b907cd0c63b9bf704",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/04/03.stdout",
+          "stderr_path": "ordinary/04/03.stderr",
+          "classification": "match",
+          "expected": {
+            "content_resource": "workflows/governance/claim-contract/SKILL.md"
+          },
+          "actual": {
+            "status": "delivered",
+            "content_resource": "workflows/governance/claim-contract/SKILL.md"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Wording and verdict rules for any public performance or quality claim produced from an RSI campaign"
+            ]
+          ],
+          "body_comparison": {
+            "content": "exact"
+          }
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:467b589ead5bfa29c8c5e533b0888c69449c18ad85eeff6954724b4ede25d32f",
+      "new_find_read_args": [
+        "read",
+        "checkout:claim-contract",
+        "--revision",
+        "sha256:467b589ead5bfa29c8c5e533b0888c69449c18ad85eeff6954724b4ede25d32f",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "checkout:claim-contract",
+        "checkout:audit-fixed-workload-claim",
+        "checkout:rsi-evidence",
+        "checkout:cite-check-downstream-pr",
+        "checkout:inference-benchmark-design"
+      ],
+      "new_refs": [
+        "checkout:claim-contract",
+        "checkout:audit-fixed-workload-claim",
+        "checkout:rsi-evidence",
+        "checkout:cite-check-downstream-pr",
+        "checkout:inference-benchmark-design"
+      ],
+      "success": true
+    },
+    {
+      "group": "ordinary",
+      "kind": "ordinary",
+      "target": "checkout:claim-contract",
+      "variant": "reread",
+      "old_rank": 1,
+      "expected_outcome": "complete",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "claim contract verdict wording",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 12745,
+          "stdout": 10885,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "afd2246a0b507cee3fdf262a9de5ffde56c1b4249ad1fddea7ba542afd3f2c62",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/05/01.stdout",
+          "stderr_path": "ordinary/05/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "L1",
+          "argv": [
+            "read",
+            "checkout:claim-contract",
+            "--revision",
+            "sha256:467b589ead5bfa29c8c5e533b0888c69449c18ad85eeff6954724b4ede25d32f",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 5512,
+          "stdout": 5906,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "0b47dfcc7cff628c5f4c1ec91cd5845c571c3980ef70a145dcafea5dd3f3ae61",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/05/02.stdout",
+          "stderr_path": "ordinary/05/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "partial",
+            "card_bytes": 4141
+          },
+          "actual": {
+            "status": "partial",
+            "card_bytes": 4141
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:claim-contract",
+              "--revision",
+              "sha256:8744eb3d57e51d4f42cc22f63086d27e6dc636676630391ad1a52bb72da516bb",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "workflows/governance/claim-contract/SKILL.md"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:claim-contract",
+              "--revision",
+              "sha256:467b589ead5bfa29c8c5e533b0888c69449c18ad85eeff6954724b4ede25d32f",
+              "--omit-resources",
+              "--resource",
+              "workflows/governance/claim-contract/SKILL.md"
+            ]
+          },
+          "navigation_equivalent": false,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Wording and verdict rules for any public performance or quality claim produced from an RSI campaign"
+            ]
+          ],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "repeat-L1",
+          "argv": [
+            "read",
+            "checkout:claim-contract",
+            "--revision",
+            "sha256:467b589ead5bfa29c8c5e533b0888c69449c18ad85eeff6954724b4ede25d32f",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 5512,
+          "stdout": 5906,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "0b47dfcc7cff628c5f4c1ec91cd5845c571c3980ef70a145dcafea5dd3f3ae61",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/05/03.stdout",
+          "stderr_path": "ordinary/05/03.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "partial",
+            "card_bytes": 4141
+          },
+          "actual": {
+            "status": "partial",
+            "card_bytes": 4141
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:claim-contract",
+              "--revision",
+              "sha256:8744eb3d57e51d4f42cc22f63086d27e6dc636676630391ad1a52bb72da516bb",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "workflows/governance/claim-contract/SKILL.md"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:claim-contract",
+              "--revision",
+              "sha256:467b589ead5bfa29c8c5e533b0888c69449c18ad85eeff6954724b4ede25d32f",
+              "--omit-resources",
+              "--resource",
+              "workflows/governance/claim-contract/SKILL.md"
+            ]
+          },
+          "navigation_equivalent": false,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Wording and verdict rules for any public performance or quality claim produced from an RSI campaign"
+            ]
+          ],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "id": {
+              "observed_present": true,
+              "equal": true
+            },
+            "kind": {
+              "observed_present": true,
+              "equal": true
+            },
+            "title": {
+              "observed_present": true,
+              "equal": true
+            },
+            "entrypoint": {
+              "observed_present": true,
+              "equal": true
+            },
+            "origin": {
+              "observed_present": true,
+              "equal": true
+            },
+            "sources": {
+              "observed_present": true,
+              "equal": true
+            },
+            "applicability": {
+              "observed_present": true,
+              "equal": true
+            },
+            "state": {
+              "observed_present": true,
+              "equal": true
+            },
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            },
+            "attribution": {
+              "observed_present": true,
+              "equal": true
+            },
+            "empirical_validation": {
+              "observed_present": true,
+              "equal": true
+            },
+            "dependencies": {
+              "observed_present": true,
+              "equal": true
+            },
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "material",
+          "argv": [
+            "read",
+            "checkout:claim-contract",
+            "--revision",
+            "sha256:467b589ead5bfa29c8c5e533b0888c69449c18ad85eeff6954724b4ede25d32f",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "workflows/governance/claim-contract/SKILL.md"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 5666,
+          "stdout": 6357,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "126aa1ca5f54aa3c39af6cbc2a53d83237df629d8a7cde5b907cd0c63b9bf704",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/05/04.stdout",
+          "stderr_path": "ordinary/05/04.stderr",
+          "classification": "match",
+          "expected": {
+            "content_resource": "workflows/governance/claim-contract/SKILL.md"
+          },
+          "actual": {
+            "status": "delivered",
+            "content_resource": "workflows/governance/claim-contract/SKILL.md"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Wording and verdict rules for any public performance or quality claim produced from an RSI campaign"
+            ]
+          ],
+          "body_comparison": {
+            "content": "exact"
+          }
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:467b589ead5bfa29c8c5e533b0888c69449c18ad85eeff6954724b4ede25d32f",
+      "new_find_read_args": [
+        "read",
+        "checkout:claim-contract",
+        "--revision",
+        "sha256:467b589ead5bfa29c8c5e533b0888c69449c18ad85eeff6954724b4ede25d32f",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "checkout:claim-contract",
+        "checkout:audit-fixed-workload-claim",
+        "checkout:rsi-evidence",
+        "checkout:cite-check-downstream-pr",
+        "checkout:inference-benchmark-design"
+      ],
+      "new_refs": [
+        "checkout:claim-contract",
+        "checkout:audit-fixed-workload-claim",
+        "checkout:rsi-evidence",
+        "checkout:cite-check-downstream-pr",
+        "checkout:inference-benchmark-design"
+      ],
+      "repeat_stdout_same": true,
+      "success": true
+    },
+    {
+      "group": "ordinary",
+      "kind": "ordinary",
+      "target": "checkout:claim-contract",
+      "variant": "refusal",
+      "old_rank": 1,
+      "expected_outcome": "refused",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "claim contract verdict wording",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 12745,
+          "stdout": 10885,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "afd2246a0b507cee3fdf262a9de5ffde56c1b4249ad1fddea7ba542afd3f2c62",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/06/01.stdout",
+          "stderr_path": "ordinary/06/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "refusal",
+          "argv": [
+            "read",
+            "checkout:claim-contract",
+            "--revision",
+            "sha256:467b589ead5bfa29c8c5e533b0888c69449c18ad85eeff6954724b4ede25d32f",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--max-bytes",
+            "0"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 684,
+          "stdout": 725,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "a1b3e7a5b401532461bb114b84489bbde479c387e67fb196833d6c30ed2e3d41",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/06/02.stdout",
+          "stderr_path": "ordinary/06/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "over_budget",
+            "card_bytes": 4141
+          },
+          "actual": {
+            "status": "over_budget",
+            "card_bytes": 4141
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:claim-contract",
+              "--revision",
+              "sha256:8744eb3d57e51d4f42cc22f63086d27e6dc636676630391ad1a52bb72da516bb",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "workflows/governance/claim-contract/SKILL.md"
+            ]
+          },
+          "new_navigation": {},
+          "navigation_equivalent": false,
+          "fixture_metadata": [],
+          "body_comparison": {}
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:467b589ead5bfa29c8c5e533b0888c69449c18ad85eeff6954724b4ede25d32f",
+      "new_find_read_args": [
+        "read",
+        "checkout:claim-contract",
+        "--revision",
+        "sha256:467b589ead5bfa29c8c5e533b0888c69449c18ad85eeff6954724b4ede25d32f",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "checkout:claim-contract",
+        "checkout:audit-fixed-workload-claim",
+        "checkout:rsi-evidence",
+        "checkout:cite-check-downstream-pr",
+        "checkout:inference-benchmark-design"
+      ],
+      "new_refs": [
+        "checkout:claim-contract",
+        "checkout:audit-fixed-workload-claim",
+        "checkout:rsi-evidence",
+        "checkout:cite-check-downstream-pr",
+        "checkout:inference-benchmark-design"
+      ],
+      "success": true
+    },
+    {
+      "group": "ordinary",
+      "kind": "ordinary",
+      "target": "checkout:competitor-scan",
+      "variant": "normal",
+      "old_rank": 1,
+      "expected_outcome": "complete",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "competitor scan differentiation",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 8625,
+          "stdout": 7752,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "0629e34f18568d4e41cc0f5daf292ddf94cb958ca0b7891abe0dc493bd7be334",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/07/01.stdout",
+          "stderr_path": "ordinary/07/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "L1",
+          "argv": [
+            "read",
+            "checkout:competitor-scan",
+            "--revision",
+            "sha256:580f780456ab10520df9a183aaaacaa0746f1a1db10dae727dbfb1c5d4b2e369",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 4945,
+          "stdout": 5376,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "5aa2f778adbe7cbe605e7e68ff1635483fb255104161d1c8f5dd9989d36fb40a",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/07/02.stdout",
+          "stderr_path": "ordinary/07/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "partial",
+            "card_bytes": 3611
+          },
+          "actual": {
+            "status": "partial",
+            "card_bytes": 3611
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:competitor-scan",
+              "--revision",
+              "sha256:ef21805d22a24ea0d4e0e4ff7e8fb63849905a1db14d16872aacc92d3d4ad8fa",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "workflows/research/competitor-scan/SKILL.md"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:competitor-scan",
+              "--revision",
+              "sha256:580f780456ab10520df9a183aaaacaa0746f1a1db10dae727dbfb1c5d4b2e369",
+              "--omit-resources",
+              "--resource",
+              "workflows/research/competitor-scan/SKILL.md"
+            ]
+          },
+          "navigation_equivalent": false,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Qualitative positioning of a new RSI repository against other projects before acceptance evidence exists"
+            ]
+          ],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "id": {
+              "observed_present": true,
+              "equal": true
+            },
+            "kind": {
+              "observed_present": true,
+              "equal": true
+            },
+            "title": {
+              "observed_present": true,
+              "equal": true
+            },
+            "entrypoint": {
+              "observed_present": true,
+              "equal": true
+            },
+            "origin": {
+              "observed_present": true,
+              "equal": true
+            },
+            "sources": {
+              "observed_present": true,
+              "equal": true
+            },
+            "applicability": {
+              "observed_present": true,
+              "equal": true
+            },
+            "state": {
+              "observed_present": true,
+              "equal": true
+            },
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            },
+            "attribution": {
+              "observed_present": true,
+              "equal": true
+            },
+            "empirical_validation": {
+              "observed_present": true,
+              "equal": true
+            },
+            "dependencies": {
+              "observed_present": true,
+              "equal": true
+            },
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "material",
+          "argv": [
+            "read",
+            "checkout:competitor-scan",
+            "--revision",
+            "sha256:580f780456ab10520df9a183aaaacaa0746f1a1db10dae727dbfb1c5d4b2e369",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "workflows/research/competitor-scan/SKILL.md"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 5510,
+          "stdout": 6209,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "6cce3ad3980447596e9ce7190ed1d81df676ca3cbb901ef20f377f92fbc56b4f",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/07/03.stdout",
+          "stderr_path": "ordinary/07/03.stderr",
+          "classification": "match",
+          "expected": {
+            "content_resource": "workflows/research/competitor-scan/SKILL.md"
+          },
+          "actual": {
+            "status": "delivered",
+            "content_resource": "workflows/research/competitor-scan/SKILL.md"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Qualitative positioning of a new RSI repository against other projects before acceptance evidence exists"
+            ]
+          ],
+          "body_comparison": {
+            "content": "exact"
+          }
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:580f780456ab10520df9a183aaaacaa0746f1a1db10dae727dbfb1c5d4b2e369",
+      "new_find_read_args": [
+        "read",
+        "checkout:competitor-scan",
+        "--revision",
+        "sha256:580f780456ab10520df9a183aaaacaa0746f1a1db10dae727dbfb1c5d4b2e369",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "checkout:competitor-scan",
+        "checkout:repository-evolution-analysis",
+        "checkout:weight-loading-optimization"
+      ],
+      "new_refs": [
+        "checkout:competitor-scan",
+        "checkout:repository-evolution-analysis",
+        "checkout:weight-loading-optimization"
+      ],
+      "success": true
+    },
+    {
+      "group": "ordinary",
+      "kind": "ordinary",
+      "target": "checkout:competitor-scan",
+      "variant": "reread",
+      "old_rank": 1,
+      "expected_outcome": "complete",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "competitor scan differentiation",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 8625,
+          "stdout": 7752,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "0629e34f18568d4e41cc0f5daf292ddf94cb958ca0b7891abe0dc493bd7be334",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/08/01.stdout",
+          "stderr_path": "ordinary/08/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "L1",
+          "argv": [
+            "read",
+            "checkout:competitor-scan",
+            "--revision",
+            "sha256:580f780456ab10520df9a183aaaacaa0746f1a1db10dae727dbfb1c5d4b2e369",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 4945,
+          "stdout": 5376,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "5aa2f778adbe7cbe605e7e68ff1635483fb255104161d1c8f5dd9989d36fb40a",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/08/02.stdout",
+          "stderr_path": "ordinary/08/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "partial",
+            "card_bytes": 3611
+          },
+          "actual": {
+            "status": "partial",
+            "card_bytes": 3611
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:competitor-scan",
+              "--revision",
+              "sha256:ef21805d22a24ea0d4e0e4ff7e8fb63849905a1db14d16872aacc92d3d4ad8fa",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "workflows/research/competitor-scan/SKILL.md"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:competitor-scan",
+              "--revision",
+              "sha256:580f780456ab10520df9a183aaaacaa0746f1a1db10dae727dbfb1c5d4b2e369",
+              "--omit-resources",
+              "--resource",
+              "workflows/research/competitor-scan/SKILL.md"
+            ]
+          },
+          "navigation_equivalent": false,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Qualitative positioning of a new RSI repository against other projects before acceptance evidence exists"
+            ]
+          ],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "repeat-L1",
+          "argv": [
+            "read",
+            "checkout:competitor-scan",
+            "--revision",
+            "sha256:580f780456ab10520df9a183aaaacaa0746f1a1db10dae727dbfb1c5d4b2e369",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 4945,
+          "stdout": 5376,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "5aa2f778adbe7cbe605e7e68ff1635483fb255104161d1c8f5dd9989d36fb40a",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/08/03.stdout",
+          "stderr_path": "ordinary/08/03.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "partial",
+            "card_bytes": 3611
+          },
+          "actual": {
+            "status": "partial",
+            "card_bytes": 3611
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:competitor-scan",
+              "--revision",
+              "sha256:ef21805d22a24ea0d4e0e4ff7e8fb63849905a1db14d16872aacc92d3d4ad8fa",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "workflows/research/competitor-scan/SKILL.md"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:competitor-scan",
+              "--revision",
+              "sha256:580f780456ab10520df9a183aaaacaa0746f1a1db10dae727dbfb1c5d4b2e369",
+              "--omit-resources",
+              "--resource",
+              "workflows/research/competitor-scan/SKILL.md"
+            ]
+          },
+          "navigation_equivalent": false,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Qualitative positioning of a new RSI repository against other projects before acceptance evidence exists"
+            ]
+          ],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "id": {
+              "observed_present": true,
+              "equal": true
+            },
+            "kind": {
+              "observed_present": true,
+              "equal": true
+            },
+            "title": {
+              "observed_present": true,
+              "equal": true
+            },
+            "entrypoint": {
+              "observed_present": true,
+              "equal": true
+            },
+            "origin": {
+              "observed_present": true,
+              "equal": true
+            },
+            "sources": {
+              "observed_present": true,
+              "equal": true
+            },
+            "applicability": {
+              "observed_present": true,
+              "equal": true
+            },
+            "state": {
+              "observed_present": true,
+              "equal": true
+            },
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            },
+            "attribution": {
+              "observed_present": true,
+              "equal": true
+            },
+            "empirical_validation": {
+              "observed_present": true,
+              "equal": true
+            },
+            "dependencies": {
+              "observed_present": true,
+              "equal": true
+            },
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "material",
+          "argv": [
+            "read",
+            "checkout:competitor-scan",
+            "--revision",
+            "sha256:580f780456ab10520df9a183aaaacaa0746f1a1db10dae727dbfb1c5d4b2e369",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "workflows/research/competitor-scan/SKILL.md"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 5510,
+          "stdout": 6209,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "6cce3ad3980447596e9ce7190ed1d81df676ca3cbb901ef20f377f92fbc56b4f",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/08/04.stdout",
+          "stderr_path": "ordinary/08/04.stderr",
+          "classification": "match",
+          "expected": {
+            "content_resource": "workflows/research/competitor-scan/SKILL.md"
+          },
+          "actual": {
+            "status": "delivered",
+            "content_resource": "workflows/research/competitor-scan/SKILL.md"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Qualitative positioning of a new RSI repository against other projects before acceptance evidence exists"
+            ]
+          ],
+          "body_comparison": {
+            "content": "exact"
+          }
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:580f780456ab10520df9a183aaaacaa0746f1a1db10dae727dbfb1c5d4b2e369",
+      "new_find_read_args": [
+        "read",
+        "checkout:competitor-scan",
+        "--revision",
+        "sha256:580f780456ab10520df9a183aaaacaa0746f1a1db10dae727dbfb1c5d4b2e369",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "checkout:competitor-scan",
+        "checkout:repository-evolution-analysis",
+        "checkout:weight-loading-optimization"
+      ],
+      "new_refs": [
+        "checkout:competitor-scan",
+        "checkout:repository-evolution-analysis",
+        "checkout:weight-loading-optimization"
+      ],
+      "repeat_stdout_same": true,
+      "success": true
+    },
+    {
+      "group": "ordinary",
+      "kind": "ordinary",
+      "target": "checkout:competitor-scan",
+      "variant": "refusal",
+      "old_rank": 1,
+      "expected_outcome": "refused",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "competitor scan differentiation",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 8625,
+          "stdout": 7752,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "0629e34f18568d4e41cc0f5daf292ddf94cb958ca0b7891abe0dc493bd7be334",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/09/01.stdout",
+          "stderr_path": "ordinary/09/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "refusal",
+          "argv": [
+            "read",
+            "checkout:competitor-scan",
+            "--revision",
+            "sha256:580f780456ab10520df9a183aaaacaa0746f1a1db10dae727dbfb1c5d4b2e369",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--max-bytes",
+            "0"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 683,
+          "stdout": 725,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "3355fc58e795b6ffc8f10f923ab05a08a4fb92132dfb8a053fe6aa260b24ed04",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "ordinary/09/02.stdout",
+          "stderr_path": "ordinary/09/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "over_budget",
+            "card_bytes": 3611
+          },
+          "actual": {
+            "status": "over_budget",
+            "card_bytes": 3611
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:competitor-scan",
+              "--revision",
+              "sha256:ef21805d22a24ea0d4e0e4ff7e8fb63849905a1db14d16872aacc92d3d4ad8fa",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "workflows/research/competitor-scan/SKILL.md"
+            ]
+          },
+          "new_navigation": {},
+          "navigation_equivalent": false,
+          "fixture_metadata": [],
+          "body_comparison": {}
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:580f780456ab10520df9a183aaaacaa0746f1a1db10dae727dbfb1c5d4b2e369",
+      "new_find_read_args": [
+        "read",
+        "checkout:competitor-scan",
+        "--revision",
+        "sha256:580f780456ab10520df9a183aaaacaa0746f1a1db10dae727dbfb1c5d4b2e369",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "checkout:competitor-scan",
+        "checkout:repository-evolution-analysis",
+        "checkout:weight-loading-optimization"
+      ],
+      "new_refs": [
+        "checkout:competitor-scan",
+        "checkout:repository-evolution-analysis",
+        "checkout:weight-loading-optimization"
+      ],
+      "success": true
+    },
+    {
+      "group": "typed",
+      "kind": "record",
+      "target": "package:cache_dit.common.diffusion.residual_cache_calibration",
+      "variant": "normal",
+      "old_rank": 1,
+      "expected_outcome": "complete",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "residual cache calibration diffusion schedule",
+            "--kinds",
+            "record",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 15420,
+          "stdout": 14277,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "b0549c10541e39f5c1b1608683996d3817257234911c8f21949d49f6215ee7e8",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/01/01.stdout",
+          "stderr_path": "typed/01/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "package"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "L1",
+          "argv": [
+            "read",
+            "package:cache_dit.common.diffusion.residual_cache_calibration",
+            "--revision",
+            "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+            "--layer",
+            "L1"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 6447,
+          "stdout": 5303,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "0ea4566388c100c95a6abe846eb978df14176d2be1e3fdc80924d3635e2a8805",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/01/02.stdout",
+          "stderr_path": "typed/01/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "complete",
+            "card_bytes": 4814
+          },
+          "actual": {
+            "status": "complete",
+            "card_bytes": 4814
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "package:cache_dit.common.diffusion.residual_cache_calibration",
+              "--revision",
+              "sha256:165910903a0a93c75bbcfb4973bcfba6c11c6baac889e359bd455d2eafc17062",
+              "--omit-resources",
+              "--resource",
+              "record.json"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "package:cache_dit.common.diffusion.residual_cache_calibration",
+              "--revision",
+              "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+              "--omit-resources",
+              "--resource",
+              "record.json"
+            ]
+          },
+          "navigation_equivalent": true,
+          "fixture_metadata": [],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "id": {
+              "observed_present": true,
+              "equal": true
+            },
+            "kind": {
+              "observed_present": true,
+              "equal": true
+            },
+            "title": {
+              "observed_present": true,
+              "equal": true
+            },
+            "entrypoint": {
+              "observed_present": true,
+              "equal": true
+            },
+            "origin": {
+              "observed_present": true,
+              "equal": true
+            },
+            "sources": {
+              "observed_present": true,
+              "equal": true
+            },
+            "applicability": {
+              "observed_present": true,
+              "equal": true
+            },
+            "state": {
+              "observed_present": true,
+              "equal": true
+            },
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            },
+            "attribution": {
+              "observed_present": true,
+              "equal": true
+            },
+            "dependencies": {
+              "observed_present": true,
+              "equal": true
+            },
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "material",
+          "argv": [
+            "read",
+            "package:cache_dit.common.diffusion.residual_cache_calibration",
+            "--revision",
+            "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 7041,
+          "stdout": 6525,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "9a8b7acefadbbbca60c28adbc4690cce1fb432454c51df6f12e88d6454813c1d",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/01/03.stdout",
+          "stderr_path": "typed/01/03.stderr",
+          "classification": "match",
+          "expected": {
+            "content_resource": "record.json"
+          },
+          "actual": {
+            "content_resource": "record.json"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [],
+          "body_comparison": {
+            "content": "exact"
+          }
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+      "new_find_read_args": [
+        "read",
+        "package:cache_dit.common.diffusion.residual_cache_calibration",
+        "--revision",
+        "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "package:cache_dit.common.diffusion.residual_cache_calibration",
+        "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache",
+        "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache",
+        "package:vllm_omni.common.diffusion.production_integration_gates",
+        "package:sglang.cuda.llm.hierarchical_prefix_cache"
+      ],
+      "new_refs": [
+        "package:cache_dit.common.diffusion.residual_cache_calibration",
+        "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache",
+        "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache",
+        "package:vllm_omni.common.diffusion.production_integration_gates",
+        "package:sglang.cuda.llm.hierarchical_prefix_cache"
+      ],
+      "success": true
+    },
+    {
+      "group": "typed",
+      "kind": "record",
+      "target": "package:cache_dit.common.diffusion.residual_cache_calibration",
+      "variant": "reread",
+      "old_rank": 1,
+      "expected_outcome": "complete",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "residual cache calibration diffusion schedule",
+            "--kinds",
+            "record",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 15420,
+          "stdout": 14277,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "b0549c10541e39f5c1b1608683996d3817257234911c8f21949d49f6215ee7e8",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/02/01.stdout",
+          "stderr_path": "typed/02/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "package"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "L1",
+          "argv": [
+            "read",
+            "package:cache_dit.common.diffusion.residual_cache_calibration",
+            "--revision",
+            "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+            "--layer",
+            "L1"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 6447,
+          "stdout": 5303,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "0ea4566388c100c95a6abe846eb978df14176d2be1e3fdc80924d3635e2a8805",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/02/02.stdout",
+          "stderr_path": "typed/02/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "complete",
+            "card_bytes": 4814
+          },
+          "actual": {
+            "status": "complete",
+            "card_bytes": 4814
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "package:cache_dit.common.diffusion.residual_cache_calibration",
+              "--revision",
+              "sha256:165910903a0a93c75bbcfb4973bcfba6c11c6baac889e359bd455d2eafc17062",
+              "--omit-resources",
+              "--resource",
+              "record.json"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "package:cache_dit.common.diffusion.residual_cache_calibration",
+              "--revision",
+              "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+              "--omit-resources",
+              "--resource",
+              "record.json"
+            ]
+          },
+          "navigation_equivalent": true,
+          "fixture_metadata": [],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "repeat-L1",
+          "argv": [
+            "read",
+            "package:cache_dit.common.diffusion.residual_cache_calibration",
+            "--revision",
+            "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+            "--layer",
+            "L1"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 6447,
+          "stdout": 5303,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "0ea4566388c100c95a6abe846eb978df14176d2be1e3fdc80924d3635e2a8805",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/02/03.stdout",
+          "stderr_path": "typed/02/03.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "complete",
+            "card_bytes": 4814
+          },
+          "actual": {
+            "status": "complete",
+            "card_bytes": 4814
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "package:cache_dit.common.diffusion.residual_cache_calibration",
+              "--revision",
+              "sha256:165910903a0a93c75bbcfb4973bcfba6c11c6baac889e359bd455d2eafc17062",
+              "--omit-resources",
+              "--resource",
+              "record.json"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "package:cache_dit.common.diffusion.residual_cache_calibration",
+              "--revision",
+              "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+              "--omit-resources",
+              "--resource",
+              "record.json"
+            ]
+          },
+          "navigation_equivalent": true,
+          "fixture_metadata": [],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "id": {
+              "observed_present": true,
+              "equal": true
+            },
+            "kind": {
+              "observed_present": true,
+              "equal": true
+            },
+            "title": {
+              "observed_present": true,
+              "equal": true
+            },
+            "entrypoint": {
+              "observed_present": true,
+              "equal": true
+            },
+            "origin": {
+              "observed_present": true,
+              "equal": true
+            },
+            "sources": {
+              "observed_present": true,
+              "equal": true
+            },
+            "applicability": {
+              "observed_present": true,
+              "equal": true
+            },
+            "state": {
+              "observed_present": true,
+              "equal": true
+            },
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            },
+            "attribution": {
+              "observed_present": true,
+              "equal": true
+            },
+            "dependencies": {
+              "observed_present": true,
+              "equal": true
+            },
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "material",
+          "argv": [
+            "read",
+            "package:cache_dit.common.diffusion.residual_cache_calibration",
+            "--revision",
+            "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 7041,
+          "stdout": 6525,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "9a8b7acefadbbbca60c28adbc4690cce1fb432454c51df6f12e88d6454813c1d",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/02/04.stdout",
+          "stderr_path": "typed/02/04.stderr",
+          "classification": "match",
+          "expected": {
+            "content_resource": "record.json"
+          },
+          "actual": {
+            "content_resource": "record.json"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [],
+          "body_comparison": {
+            "content": "exact"
+          }
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+      "new_find_read_args": [
+        "read",
+        "package:cache_dit.common.diffusion.residual_cache_calibration",
+        "--revision",
+        "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "package:cache_dit.common.diffusion.residual_cache_calibration",
+        "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache",
+        "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache",
+        "package:vllm_omni.common.diffusion.production_integration_gates",
+        "package:sglang.cuda.llm.hierarchical_prefix_cache"
+      ],
+      "new_refs": [
+        "package:cache_dit.common.diffusion.residual_cache_calibration",
+        "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache",
+        "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache",
+        "package:vllm_omni.common.diffusion.production_integration_gates",
+        "package:sglang.cuda.llm.hierarchical_prefix_cache"
+      ],
+      "repeat_stdout_same": true,
+      "success": true
+    },
+    {
+      "group": "typed",
+      "kind": "record",
+      "target": "package:cache_dit.common.diffusion.residual_cache_calibration",
+      "variant": "refusal",
+      "old_rank": 1,
+      "expected_outcome": "over_budget",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "residual cache calibration diffusion schedule",
+            "--kinds",
+            "record",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 15420,
+          "stdout": 14277,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "b0549c10541e39f5c1b1608683996d3817257234911c8f21949d49f6215ee7e8",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/03/01.stdout",
+          "stderr_path": "typed/03/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "package"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "refusal",
+          "argv": [
+            "read",
+            "package:cache_dit.common.diffusion.residual_cache_calibration",
+            "--revision",
+            "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+            "--layer",
+            "L1",
+            "--max-bytes",
+            "0"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 611,
+          "stdout": 518,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "3d0fb8745dbcb2517457584908e8492a078150a75a4e5aa05552974a74bb0d81",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/03/02.stdout",
+          "stderr_path": "typed/03/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "over_budget",
+            "card_bytes": 4814
+          },
+          "actual": {
+            "status": "over_budget",
+            "card_bytes": 4814
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "package:cache_dit.common.diffusion.residual_cache_calibration",
+              "--revision",
+              "sha256:165910903a0a93c75bbcfb4973bcfba6c11c6baac889e359bd455d2eafc17062",
+              "--omit-resources",
+              "--resource",
+              "record.json"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "package:cache_dit.common.diffusion.residual_cache_calibration",
+              "--revision",
+              "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+              "--omit-resources",
+              "--resource",
+              "record.json"
+            ]
+          },
+          "navigation_equivalent": true,
+          "fixture_metadata": [],
+          "body_comparison": {}
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+      "new_find_read_args": [
+        "read",
+        "package:cache_dit.common.diffusion.residual_cache_calibration",
+        "--revision",
+        "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "package:cache_dit.common.diffusion.residual_cache_calibration",
+        "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache",
+        "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache",
+        "package:vllm_omni.common.diffusion.production_integration_gates",
+        "package:sglang.cuda.llm.hierarchical_prefix_cache"
+      ],
+      "new_refs": [
+        "package:cache_dit.common.diffusion.residual_cache_calibration",
+        "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache",
+        "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache",
+        "package:vllm_omni.common.diffusion.production_integration_gates",
+        "package:sglang.cuda.llm.hierarchical_prefix_cache"
+      ],
+      "success": true
+    },
+    {
+      "group": "typed",
+      "kind": "record",
+      "target": "package:cache_dit.common.diffusion.residual_cache_calibration",
+      "variant": "stale",
+      "old_rank": 1,
+      "expected_outcome": "unavailable_revision",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "residual cache calibration diffusion schedule",
+            "--kinds",
+            "record",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 15420,
+          "stdout": 14277,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "b0549c10541e39f5c1b1608683996d3817257234911c8f21949d49f6215ee7e8",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/04/01.stdout",
+          "stderr_path": "typed/04/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "package"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "stale",
+          "argv": [
+            "read",
+            "package:cache_dit.common.diffusion.residual_cache_calibration",
+            "--revision",
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "--layer",
+            "L1"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 399,
+          "stdout": 377,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "a9527c4724fcc288f4066683187047638a71184d3a9aeb8887f1911b9e9188ae",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/04/02.stdout",
+          "stderr_path": "typed/04/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "unavailable_revision"
+          },
+          "actual": {
+            "status": "unavailable_revision"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [],
+          "body_comparison": {}
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+      "new_find_read_args": [
+        "read",
+        "package:cache_dit.common.diffusion.residual_cache_calibration",
+        "--revision",
+        "sha256:e2580b2d3e5c99135cca07078ad6d25ea4472c53591154c7db719b26e345d89e",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "package:cache_dit.common.diffusion.residual_cache_calibration",
+        "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache",
+        "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache",
+        "package:vllm_omni.common.diffusion.production_integration_gates",
+        "package:sglang.cuda.llm.hierarchical_prefix_cache"
+      ],
+      "new_refs": [
+        "package:cache_dit.common.diffusion.residual_cache_calibration",
+        "package:vllm_omni.cuda.diffusion.minimax_h3_adaln_schedule_cache",
+        "package:vllm_omni.cuda.diffusion.minimax_h3_ref2va_teacache",
+        "package:vllm_omni.common.diffusion.production_integration_gates",
+        "package:sglang.cuda.llm.hierarchical_prefix_cache"
+      ],
+      "success": true
+    },
+    {
+      "group": "typed",
+      "kind": "finding",
+      "target": "checkout:case.admission-drain-occupancy",
+      "variant": "normal",
+      "old_rank": 1,
+      "expected_outcome": "complete",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "active decode batch continuous admission final drain",
+            "--kinds",
+            "case",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 38074,
+          "stdout": 29055,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "9f143910cf11bf8e594bb222f19e66cb20bee15aaabb59a5ae24003dc3771a25",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/05/01.stdout",
+          "stderr_path": "typed/05/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ],
+            [
+              "reason",
+              "Across the 256-request B300 diagnostic, pure decode averaged 60.718 of 64 active requests during admission, 8.793 in drain and 28.146 over the full trace. The trace-wide mean cannot identify how full decode was while requests were still entering."
+            ],
+            [
+              "scope",
+              "local"
+            ],
+            [
+              "reason",
+              "The owning CPU annotations count 1 prefill, 37 mixed, 762 decode and 2 empty steps, totaling 802. PIECEWISE fragments describe graph execution, and scheduled prompt entries may describe chunks."
+            ],
+            [
+              "scope",
+              "regime_bound"
+            ],
+            [
+              "reason",
+              "Near-full decode occupancy in a selected interval is a diagnostic. The service decision still depends on all requests, complete quality and repetition groups, and the end-to-end metric."
+            ],
+            [
+              "scope",
+              "general"
+            ],
+            [
+              "reason",
+              "The recorded isolated checks could be correct or faster while full-service throughput did not improve. Multi-step decode also deferred new admissions."
+            ],
+            [
+              "reason",
+              "The graph/state checks and both full quality groups passed, while the complete C64 continuation gate failed. The recorded production default stayed off."
+            ],
+            [
+              "reason",
+              "The fixed-request controls initially passed despite service WER failures in both arms. In a later bounded replay, private codec capture passed the tested service control while shared capture failed; the runtime guarded dedicated capture."
+            ],
+            [
+              "reason",
+              "Sarathi-Serve budgets one token per ongoing decode first, then accounts for partial prefills and admits new prompt chunks with the remaining budget and allocation capacity. The extra work can still extend a decode iteration."
+            ],
+            [
+              "reason",
+              "The paper identifies tile boundaries and uneven pipeline batch runtimes as sources of nonlinear cost. Larger chunks can leave stages idle, while very small chunks also lose efficiency."
+            ],
+            [
+              "reason",
+              "Smaller chunks bound prefill work per iteration but can reduce utilization and repeat fixed overhead. Later chunks attend back over earlier prompt chunks, causing extra KV-cache reads even though total attention computation is unchanged."
+            ],
+            [
+              "reason",
+              "The first one-token chunk may require the prefill route to mask recycled state. Mixed non-speculative input with any prefill row uses varlen forward convolution; the recurrent split requires decode-first handling, rebased prefill lengths and an output stitch."
+            ],
+            [
+              "reason",
+              "Requested FlashInfer prefill does not resolve decode convolution. Inspect the packed decode guard and effective recurrence selection. Qwen3-Next’s interleaved GQA layout excludes the inspected fused CUDA MTP option, while XPU SYCL has its own whole-layer route."
+            ],
+            [
+              "reason",
+              "Batch position and cumulative packed offsets do not own persistent history. The inspected speculative read uses num_accepted_tokens minus one. Convolution history writes and the recurrent matrix must retain their own initialization, padding and row semantics."
+            ],
+            [
+              "reason",
+              "The H14/H16 decode scale/gate broadcast and empty concatenation changes were removed or reverted because the trials did not demonstrate a benefit."
+            ],
+            [
+              "reason",
+              "H6 and H7 were removed after failing to produce a material end-to-end gain. H7 includes capture/replay and copy costs that matter to the final decision."
+            ],
+            [
+              "reason",
+              "The H3 operator checks passed, yet its complete images failed and the change was reverted. The later kept H10/H13 implementations were different."
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "L1",
+          "argv": [
+            "read",
+            "checkout:case.admission-drain-occupancy",
+            "--revision",
+            "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--finding",
+            "case.json#/findings/0"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 4795,
+          "stdout": 3844,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "d4c5467e4d907ee7bac9284eeb119dfef01223a05c586a8387ad86c7dd96b9a2",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/05/02.stdout",
+          "stderr_path": "typed/05/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "complete",
+            "card_bytes": 3166
+          },
+          "actual": {
+            "status": "complete",
+            "card_bytes": 3166
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:case.admission-drain-occupancy",
+              "--revision",
+              "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "admission-drain-occupancy.md"
+            ],
+            "source_read_args": [
+              "read",
+              "checkout:case.admission-drain-occupancy",
+              "--revision",
+              "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "case.json"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:case.admission-drain-occupancy",
+              "--revision",
+              "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+              "--omit-resources",
+              "--resource",
+              "admission-drain-occupancy.md"
+            ],
+            "source_read_args": [
+              "read",
+              "checkout:case.admission-drain-occupancy",
+              "--revision",
+              "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+              "--omit-resources",
+              "--resource",
+              "case.json"
+            ]
+          },
+          "navigation_equivalent": false,
+          "fixture_metadata": [
+            [
+              "reason",
+              "Across the 256-request B300 diagnostic, pure decode averaged 60.718 of 64 active requests during admission, 8.793 in drain and 28.146 over the full trace. The trace-wide mean cannot identify how full decode was while requests were still entering."
+            ],
+            [
+              "scope",
+              "local"
+            ]
+          ],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "id": {
+              "observed_present": true,
+              "equal": true
+            },
+            "kind": {
+              "observed_present": true,
+              "equal": true
+            },
+            "entrypoint": {
+              "observed_present": true,
+              "equal": true
+            },
+            "origin": {
+              "observed_present": true,
+              "equal": true
+            },
+            "sources": {
+              "observed_present": true,
+              "equal": true
+            },
+            "applicability": {
+              "observed_present": true,
+              "equal": true
+            },
+            "state": {
+              "observed_present": true,
+              "equal": true
+            },
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            },
+            "attribution": {
+              "observed_present": true,
+              "equal": true
+            },
+            "dependencies": {
+              "observed_present": true,
+              "equal": false
+            },
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "material",
+          "argv": [
+            "read",
+            "checkout:case.admission-drain-occupancy",
+            "--revision",
+            "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "case.json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 7738,
+          "stdout": 7185,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "1ecc80f00b9b863377bd7cd393894fd9a1c9c1a97945f9f9f1063038743d02fb",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/05/03.stdout",
+          "stderr_path": "typed/05/03.stderr",
+          "classification": "match",
+          "expected": {
+            "content_resource": "case.json"
+          },
+          "actual": {
+            "content_resource": "case.json"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "reason",
+              "Across the 256-request B300 diagnostic, pure decode averaged 60.718 of 64 active requests during admission, 8.793 in drain and 28.146 over the full trace. The trace-wide mean cannot identify how full decode was while requests were still entering."
+            ],
+            [
+              "scope",
+              "local"
+            ],
+            [
+              "reason",
+              "The owning CPU annotations count 1 prefill, 37 mixed, 762 decode and 2 empty steps, totaling 802. PIECEWISE fragments describe graph execution, and scheduled prompt entries may describe chunks."
+            ],
+            [
+              "scope",
+              "regime_bound"
+            ],
+            [
+              "reason",
+              "Near-full decode occupancy in a selected interval is a diagnostic. The service decision still depends on all requests, complete quality and repetition groups, and the end-to-end metric."
+            ],
+            [
+              "scope",
+              "general"
+            ]
+          ],
+          "body_comparison": {
+            "content": "exact"
+          }
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+      "new_find_read_args": [
+        "read",
+        "checkout:case.admission-drain-occupancy",
+        "--revision",
+        "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+        "--layer",
+        "L1",
+        "--finding",
+        "case.json#/findings/0"
+      ],
+      "old_refs": [
+        "checkout:case.admission-drain-occupancy",
+        "checkout:case.drama3-rejected-directions",
+        "checkout:case.sarathi-chunk-budget",
+        "checkout:case.vllm-gdn-source-contract",
+        "checkout:case.qwen-b300-rejected-directions"
+      ],
+      "new_refs": [
+        "checkout:case.admission-drain-occupancy",
+        "checkout:case.drama3-rejected-directions",
+        "checkout:case.sarathi-chunk-budget",
+        "checkout:case.vllm-gdn-source-contract",
+        "checkout:case.qwen-b300-rejected-directions"
+      ],
+      "success": true
+    },
+    {
+      "group": "typed",
+      "kind": "finding",
+      "target": "checkout:case.admission-drain-occupancy",
+      "variant": "reread",
+      "old_rank": 1,
+      "expected_outcome": "complete",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "active decode batch continuous admission final drain",
+            "--kinds",
+            "case",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 38074,
+          "stdout": 29055,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "9f143910cf11bf8e594bb222f19e66cb20bee15aaabb59a5ae24003dc3771a25",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/06/01.stdout",
+          "stderr_path": "typed/06/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ],
+            [
+              "reason",
+              "Across the 256-request B300 diagnostic, pure decode averaged 60.718 of 64 active requests during admission, 8.793 in drain and 28.146 over the full trace. The trace-wide mean cannot identify how full decode was while requests were still entering."
+            ],
+            [
+              "scope",
+              "local"
+            ],
+            [
+              "reason",
+              "The owning CPU annotations count 1 prefill, 37 mixed, 762 decode and 2 empty steps, totaling 802. PIECEWISE fragments describe graph execution, and scheduled prompt entries may describe chunks."
+            ],
+            [
+              "scope",
+              "regime_bound"
+            ],
+            [
+              "reason",
+              "Near-full decode occupancy in a selected interval is a diagnostic. The service decision still depends on all requests, complete quality and repetition groups, and the end-to-end metric."
+            ],
+            [
+              "scope",
+              "general"
+            ],
+            [
+              "reason",
+              "The recorded isolated checks could be correct or faster while full-service throughput did not improve. Multi-step decode also deferred new admissions."
+            ],
+            [
+              "reason",
+              "The graph/state checks and both full quality groups passed, while the complete C64 continuation gate failed. The recorded production default stayed off."
+            ],
+            [
+              "reason",
+              "The fixed-request controls initially passed despite service WER failures in both arms. In a later bounded replay, private codec capture passed the tested service control while shared capture failed; the runtime guarded dedicated capture."
+            ],
+            [
+              "reason",
+              "Sarathi-Serve budgets one token per ongoing decode first, then accounts for partial prefills and admits new prompt chunks with the remaining budget and allocation capacity. The extra work can still extend a decode iteration."
+            ],
+            [
+              "reason",
+              "The paper identifies tile boundaries and uneven pipeline batch runtimes as sources of nonlinear cost. Larger chunks can leave stages idle, while very small chunks also lose efficiency."
+            ],
+            [
+              "reason",
+              "Smaller chunks bound prefill work per iteration but can reduce utilization and repeat fixed overhead. Later chunks attend back over earlier prompt chunks, causing extra KV-cache reads even though total attention computation is unchanged."
+            ],
+            [
+              "reason",
+              "The first one-token chunk may require the prefill route to mask recycled state. Mixed non-speculative input with any prefill row uses varlen forward convolution; the recurrent split requires decode-first handling, rebased prefill lengths and an output stitch."
+            ],
+            [
+              "reason",
+              "Requested FlashInfer prefill does not resolve decode convolution. Inspect the packed decode guard and effective recurrence selection. Qwen3-Next’s interleaved GQA layout excludes the inspected fused CUDA MTP option, while XPU SYCL has its own whole-layer route."
+            ],
+            [
+              "reason",
+              "Batch position and cumulative packed offsets do not own persistent history. The inspected speculative read uses num_accepted_tokens minus one. Convolution history writes and the recurrent matrix must retain their own initialization, padding and row semantics."
+            ],
+            [
+              "reason",
+              "The H14/H16 decode scale/gate broadcast and empty concatenation changes were removed or reverted because the trials did not demonstrate a benefit."
+            ],
+            [
+              "reason",
+              "H6 and H7 were removed after failing to produce a material end-to-end gain. H7 includes capture/replay and copy costs that matter to the final decision."
+            ],
+            [
+              "reason",
+              "The H3 operator checks passed, yet its complete images failed and the change was reverted. The later kept H10/H13 implementations were different."
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "L1",
+          "argv": [
+            "read",
+            "checkout:case.admission-drain-occupancy",
+            "--revision",
+            "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--finding",
+            "case.json#/findings/0"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 4795,
+          "stdout": 3844,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "d4c5467e4d907ee7bac9284eeb119dfef01223a05c586a8387ad86c7dd96b9a2",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/06/02.stdout",
+          "stderr_path": "typed/06/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "complete",
+            "card_bytes": 3166
+          },
+          "actual": {
+            "status": "complete",
+            "card_bytes": 3166
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:case.admission-drain-occupancy",
+              "--revision",
+              "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "admission-drain-occupancy.md"
+            ],
+            "source_read_args": [
+              "read",
+              "checkout:case.admission-drain-occupancy",
+              "--revision",
+              "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "case.json"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:case.admission-drain-occupancy",
+              "--revision",
+              "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+              "--omit-resources",
+              "--resource",
+              "admission-drain-occupancy.md"
+            ],
+            "source_read_args": [
+              "read",
+              "checkout:case.admission-drain-occupancy",
+              "--revision",
+              "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+              "--omit-resources",
+              "--resource",
+              "case.json"
+            ]
+          },
+          "navigation_equivalent": false,
+          "fixture_metadata": [
+            [
+              "reason",
+              "Across the 256-request B300 diagnostic, pure decode averaged 60.718 of 64 active requests during admission, 8.793 in drain and 28.146 over the full trace. The trace-wide mean cannot identify how full decode was while requests were still entering."
+            ],
+            [
+              "scope",
+              "local"
+            ]
+          ],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "repeat-L1",
+          "argv": [
+            "read",
+            "checkout:case.admission-drain-occupancy",
+            "--revision",
+            "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--finding",
+            "case.json#/findings/0"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 4795,
+          "stdout": 3844,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "d4c5467e4d907ee7bac9284eeb119dfef01223a05c586a8387ad86c7dd96b9a2",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/06/03.stdout",
+          "stderr_path": "typed/06/03.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "complete",
+            "card_bytes": 3166
+          },
+          "actual": {
+            "status": "complete",
+            "card_bytes": 3166
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:case.admission-drain-occupancy",
+              "--revision",
+              "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "admission-drain-occupancy.md"
+            ],
+            "source_read_args": [
+              "read",
+              "checkout:case.admission-drain-occupancy",
+              "--revision",
+              "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "case.json"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:case.admission-drain-occupancy",
+              "--revision",
+              "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+              "--omit-resources",
+              "--resource",
+              "admission-drain-occupancy.md"
+            ],
+            "source_read_args": [
+              "read",
+              "checkout:case.admission-drain-occupancy",
+              "--revision",
+              "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+              "--omit-resources",
+              "--resource",
+              "case.json"
+            ]
+          },
+          "navigation_equivalent": false,
+          "fixture_metadata": [
+            [
+              "reason",
+              "Across the 256-request B300 diagnostic, pure decode averaged 60.718 of 64 active requests during admission, 8.793 in drain and 28.146 over the full trace. The trace-wide mean cannot identify how full decode was while requests were still entering."
+            ],
+            [
+              "scope",
+              "local"
+            ]
+          ],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "id": {
+              "observed_present": true,
+              "equal": true
+            },
+            "kind": {
+              "observed_present": true,
+              "equal": true
+            },
+            "entrypoint": {
+              "observed_present": true,
+              "equal": true
+            },
+            "origin": {
+              "observed_present": true,
+              "equal": true
+            },
+            "sources": {
+              "observed_present": true,
+              "equal": true
+            },
+            "applicability": {
+              "observed_present": true,
+              "equal": true
+            },
+            "state": {
+              "observed_present": true,
+              "equal": true
+            },
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            },
+            "attribution": {
+              "observed_present": true,
+              "equal": true
+            },
+            "dependencies": {
+              "observed_present": true,
+              "equal": false
+            },
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "material",
+          "argv": [
+            "read",
+            "checkout:case.admission-drain-occupancy",
+            "--revision",
+            "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "case.json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 7738,
+          "stdout": 7185,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "1ecc80f00b9b863377bd7cd393894fd9a1c9c1a97945f9f9f1063038743d02fb",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/06/04.stdout",
+          "stderr_path": "typed/06/04.stderr",
+          "classification": "match",
+          "expected": {
+            "content_resource": "case.json"
+          },
+          "actual": {
+            "content_resource": "case.json"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "reason",
+              "Across the 256-request B300 diagnostic, pure decode averaged 60.718 of 64 active requests during admission, 8.793 in drain and 28.146 over the full trace. The trace-wide mean cannot identify how full decode was while requests were still entering."
+            ],
+            [
+              "scope",
+              "local"
+            ],
+            [
+              "reason",
+              "The owning CPU annotations count 1 prefill, 37 mixed, 762 decode and 2 empty steps, totaling 802. PIECEWISE fragments describe graph execution, and scheduled prompt entries may describe chunks."
+            ],
+            [
+              "scope",
+              "regime_bound"
+            ],
+            [
+              "reason",
+              "Near-full decode occupancy in a selected interval is a diagnostic. The service decision still depends on all requests, complete quality and repetition groups, and the end-to-end metric."
+            ],
+            [
+              "scope",
+              "general"
+            ]
+          ],
+          "body_comparison": {
+            "content": "exact"
+          }
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+      "new_find_read_args": [
+        "read",
+        "checkout:case.admission-drain-occupancy",
+        "--revision",
+        "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+        "--layer",
+        "L1",
+        "--finding",
+        "case.json#/findings/0"
+      ],
+      "old_refs": [
+        "checkout:case.admission-drain-occupancy",
+        "checkout:case.drama3-rejected-directions",
+        "checkout:case.sarathi-chunk-budget",
+        "checkout:case.vllm-gdn-source-contract",
+        "checkout:case.qwen-b300-rejected-directions"
+      ],
+      "new_refs": [
+        "checkout:case.admission-drain-occupancy",
+        "checkout:case.drama3-rejected-directions",
+        "checkout:case.sarathi-chunk-budget",
+        "checkout:case.vllm-gdn-source-contract",
+        "checkout:case.qwen-b300-rejected-directions"
+      ],
+      "repeat_stdout_same": true,
+      "success": true
+    },
+    {
+      "group": "typed",
+      "kind": "finding",
+      "target": "checkout:case.admission-drain-occupancy",
+      "variant": "refusal",
+      "old_rank": 1,
+      "expected_outcome": "over_budget",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "active decode batch continuous admission final drain",
+            "--kinds",
+            "case",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 38074,
+          "stdout": 29055,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "9f143910cf11bf8e594bb222f19e66cb20bee15aaabb59a5ae24003dc3771a25",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/07/01.stdout",
+          "stderr_path": "typed/07/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ],
+            [
+              "reason",
+              "Across the 256-request B300 diagnostic, pure decode averaged 60.718 of 64 active requests during admission, 8.793 in drain and 28.146 over the full trace. The trace-wide mean cannot identify how full decode was while requests were still entering."
+            ],
+            [
+              "scope",
+              "local"
+            ],
+            [
+              "reason",
+              "The owning CPU annotations count 1 prefill, 37 mixed, 762 decode and 2 empty steps, totaling 802. PIECEWISE fragments describe graph execution, and scheduled prompt entries may describe chunks."
+            ],
+            [
+              "scope",
+              "regime_bound"
+            ],
+            [
+              "reason",
+              "Near-full decode occupancy in a selected interval is a diagnostic. The service decision still depends on all requests, complete quality and repetition groups, and the end-to-end metric."
+            ],
+            [
+              "scope",
+              "general"
+            ],
+            [
+              "reason",
+              "The recorded isolated checks could be correct or faster while full-service throughput did not improve. Multi-step decode also deferred new admissions."
+            ],
+            [
+              "reason",
+              "The graph/state checks and both full quality groups passed, while the complete C64 continuation gate failed. The recorded production default stayed off."
+            ],
+            [
+              "reason",
+              "The fixed-request controls initially passed despite service WER failures in both arms. In a later bounded replay, private codec capture passed the tested service control while shared capture failed; the runtime guarded dedicated capture."
+            ],
+            [
+              "reason",
+              "Sarathi-Serve budgets one token per ongoing decode first, then accounts for partial prefills and admits new prompt chunks with the remaining budget and allocation capacity. The extra work can still extend a decode iteration."
+            ],
+            [
+              "reason",
+              "The paper identifies tile boundaries and uneven pipeline batch runtimes as sources of nonlinear cost. Larger chunks can leave stages idle, while very small chunks also lose efficiency."
+            ],
+            [
+              "reason",
+              "Smaller chunks bound prefill work per iteration but can reduce utilization and repeat fixed overhead. Later chunks attend back over earlier prompt chunks, causing extra KV-cache reads even though total attention computation is unchanged."
+            ],
+            [
+              "reason",
+              "The first one-token chunk may require the prefill route to mask recycled state. Mixed non-speculative input with any prefill row uses varlen forward convolution; the recurrent split requires decode-first handling, rebased prefill lengths and an output stitch."
+            ],
+            [
+              "reason",
+              "Requested FlashInfer prefill does not resolve decode convolution. Inspect the packed decode guard and effective recurrence selection. Qwen3-Next’s interleaved GQA layout excludes the inspected fused CUDA MTP option, while XPU SYCL has its own whole-layer route."
+            ],
+            [
+              "reason",
+              "Batch position and cumulative packed offsets do not own persistent history. The inspected speculative read uses num_accepted_tokens minus one. Convolution history writes and the recurrent matrix must retain their own initialization, padding and row semantics."
+            ],
+            [
+              "reason",
+              "The H14/H16 decode scale/gate broadcast and empty concatenation changes were removed or reverted because the trials did not demonstrate a benefit."
+            ],
+            [
+              "reason",
+              "H6 and H7 were removed after failing to produce a material end-to-end gain. H7 includes capture/replay and copy costs that matter to the final decision."
+            ],
+            [
+              "reason",
+              "The H3 operator checks passed, yet its complete images failed and the change was reverted. The later kept H10/H13 implementations were different."
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "refusal",
+          "argv": [
+            "read",
+            "checkout:case.admission-drain-occupancy",
+            "--revision",
+            "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--finding",
+            "case.json#/findings/0",
+            "--max-bytes",
+            "0"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 907,
+          "stdout": 288,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "3fd87d0fdf94490c9a14a21fdc5aa3fddec041dd5be84fa80a2041151526a539",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/07/02.stdout",
+          "stderr_path": "typed/07/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "over_budget",
+            "card_bytes": 3166
+          },
+          "actual": {
+            "status": "over_budget",
+            "card_bytes": 3166
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:case.admission-drain-occupancy",
+              "--revision",
+              "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "admission-drain-occupancy.md"
+            ],
+            "source_read_args": [
+              "read",
+              "checkout:case.admission-drain-occupancy",
+              "--revision",
+              "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "case.json"
+            ]
+          },
+          "new_navigation": {},
+          "navigation_equivalent": false,
+          "fixture_metadata": [],
+          "body_comparison": {}
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+      "new_find_read_args": [
+        "read",
+        "checkout:case.admission-drain-occupancy",
+        "--revision",
+        "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+        "--layer",
+        "L1",
+        "--finding",
+        "case.json#/findings/0"
+      ],
+      "old_refs": [
+        "checkout:case.admission-drain-occupancy",
+        "checkout:case.drama3-rejected-directions",
+        "checkout:case.sarathi-chunk-budget",
+        "checkout:case.vllm-gdn-source-contract",
+        "checkout:case.qwen-b300-rejected-directions"
+      ],
+      "new_refs": [
+        "checkout:case.admission-drain-occupancy",
+        "checkout:case.drama3-rejected-directions",
+        "checkout:case.sarathi-chunk-budget",
+        "checkout:case.vllm-gdn-source-contract",
+        "checkout:case.qwen-b300-rejected-directions"
+      ],
+      "success": true
+    },
+    {
+      "group": "typed",
+      "kind": "finding",
+      "target": "checkout:case.admission-drain-occupancy",
+      "variant": "stale",
+      "old_rank": 1,
+      "expected_outcome": "unavailable_revision",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "active decode batch continuous admission final drain",
+            "--kinds",
+            "case",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 38074,
+          "stdout": 29055,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "9f143910cf11bf8e594bb222f19e66cb20bee15aaabb59a5ae24003dc3771a25",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/08/01.stdout",
+          "stderr_path": "typed/08/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ],
+            [
+              "reason",
+              "Across the 256-request B300 diagnostic, pure decode averaged 60.718 of 64 active requests during admission, 8.793 in drain and 28.146 over the full trace. The trace-wide mean cannot identify how full decode was while requests were still entering."
+            ],
+            [
+              "scope",
+              "local"
+            ],
+            [
+              "reason",
+              "The owning CPU annotations count 1 prefill, 37 mixed, 762 decode and 2 empty steps, totaling 802. PIECEWISE fragments describe graph execution, and scheduled prompt entries may describe chunks."
+            ],
+            [
+              "scope",
+              "regime_bound"
+            ],
+            [
+              "reason",
+              "Near-full decode occupancy in a selected interval is a diagnostic. The service decision still depends on all requests, complete quality and repetition groups, and the end-to-end metric."
+            ],
+            [
+              "scope",
+              "general"
+            ],
+            [
+              "reason",
+              "The recorded isolated checks could be correct or faster while full-service throughput did not improve. Multi-step decode also deferred new admissions."
+            ],
+            [
+              "reason",
+              "The graph/state checks and both full quality groups passed, while the complete C64 continuation gate failed. The recorded production default stayed off."
+            ],
+            [
+              "reason",
+              "The fixed-request controls initially passed despite service WER failures in both arms. In a later bounded replay, private codec capture passed the tested service control while shared capture failed; the runtime guarded dedicated capture."
+            ],
+            [
+              "reason",
+              "Sarathi-Serve budgets one token per ongoing decode first, then accounts for partial prefills and admits new prompt chunks with the remaining budget and allocation capacity. The extra work can still extend a decode iteration."
+            ],
+            [
+              "reason",
+              "The paper identifies tile boundaries and uneven pipeline batch runtimes as sources of nonlinear cost. Larger chunks can leave stages idle, while very small chunks also lose efficiency."
+            ],
+            [
+              "reason",
+              "Smaller chunks bound prefill work per iteration but can reduce utilization and repeat fixed overhead. Later chunks attend back over earlier prompt chunks, causing extra KV-cache reads even though total attention computation is unchanged."
+            ],
+            [
+              "reason",
+              "The first one-token chunk may require the prefill route to mask recycled state. Mixed non-speculative input with any prefill row uses varlen forward convolution; the recurrent split requires decode-first handling, rebased prefill lengths and an output stitch."
+            ],
+            [
+              "reason",
+              "Requested FlashInfer prefill does not resolve decode convolution. Inspect the packed decode guard and effective recurrence selection. Qwen3-Next’s interleaved GQA layout excludes the inspected fused CUDA MTP option, while XPU SYCL has its own whole-layer route."
+            ],
+            [
+              "reason",
+              "Batch position and cumulative packed offsets do not own persistent history. The inspected speculative read uses num_accepted_tokens minus one. Convolution history writes and the recurrent matrix must retain their own initialization, padding and row semantics."
+            ],
+            [
+              "reason",
+              "The H14/H16 decode scale/gate broadcast and empty concatenation changes were removed or reverted because the trials did not demonstrate a benefit."
+            ],
+            [
+              "reason",
+              "H6 and H7 were removed after failing to produce a material end-to-end gain. H7 includes capture/replay and copy costs that matter to the final decision."
+            ],
+            [
+              "reason",
+              "The H3 operator checks passed, yet its complete images failed and the change was reverted. The later kept H10/H13 implementations were different."
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "stale",
+          "argv": [
+            "read",
+            "checkout:case.admission-drain-occupancy",
+            "--revision",
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--finding",
+            "case.json#/findings/0"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 355,
+          "stdout": 242,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "6c0918940c95afbcfbbd5eaea8aaffb5b9492067fe315e9215336eaccea0f933",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/08/02.stdout",
+          "stderr_path": "typed/08/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "unavailable_revision"
+          },
+          "actual": {
+            "status": "unavailable_revision"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [],
+          "body_comparison": {}
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+      "new_find_read_args": [
+        "read",
+        "checkout:case.admission-drain-occupancy",
+        "--revision",
+        "sha256:94cad37df7906d73d464c974810232d773a82e0fdf8ec1b9358906fe97c6de96",
+        "--layer",
+        "L1",
+        "--finding",
+        "case.json#/findings/0"
+      ],
+      "old_refs": [
+        "checkout:case.admission-drain-occupancy",
+        "checkout:case.drama3-rejected-directions",
+        "checkout:case.sarathi-chunk-budget",
+        "checkout:case.vllm-gdn-source-contract",
+        "checkout:case.qwen-b300-rejected-directions"
+      ],
+      "new_refs": [
+        "checkout:case.admission-drain-occupancy",
+        "checkout:case.drama3-rejected-directions",
+        "checkout:case.sarathi-chunk-budget",
+        "checkout:case.vllm-gdn-source-contract",
+        "checkout:case.qwen-b300-rejected-directions"
+      ],
+      "success": true
+    },
+    {
+      "group": "typed",
+      "kind": "composition",
+      "target": "checkout:checkpoint-recovery-consistency",
+      "variant": "normal",
+      "old_rank": 1,
+      "expected_outcome": "complete",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "checkpoint recovery consistency persistence replicas",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 14548,
+          "stdout": 13070,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "ab2a0ec2b9c2260ff03966fa60a60013505955c51cfdc143c3e7d192c3a2c04a",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/09/01.stdout",
+          "stderr_path": "typed/09/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "L1",
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 9069,
+          "stdout": 9398,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "609b90ad3978f30db74d03e25413d8261c762a53864311d5b384b0909202b376",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/09/02.stdout",
+          "stderr_path": "typed/09/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "partial",
+            "card_bytes": 7473
+          },
+          "actual": {
+            "status": "partial",
+            "card_bytes": 7473
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:checkpoint-recovery-consistency",
+              "--revision",
+              "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "playbooks/planning/checkpoint-recovery-consistency/SKILL.md"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:checkpoint-recovery-consistency",
+              "--revision",
+              "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+              "--omit-resources",
+              "--resource",
+              "playbooks/planning/checkpoint-recovery-consistency/SKILL.md"
+            ]
+          },
+          "navigation_equivalent": false,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Assessing distributed checkpoint recovery through DLRover memory agreement, persistence completion and replica transport, and NVIDIA Resiliency Extension complete-iteration selection; distinguishes worker, host and replica loss and separates queued saves, publication, application-state validity and durable recovery. Save performance belongs to dcp-async-save-performance"
+            ]
+          ],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "id": {
+              "observed_present": true,
+              "equal": true
+            },
+            "kind": {
+              "observed_present": true,
+              "equal": true
+            },
+            "title": {
+              "observed_present": true,
+              "equal": true
+            },
+            "entrypoint": {
+              "observed_present": true,
+              "equal": true
+            },
+            "origin": {
+              "observed_present": true,
+              "equal": true
+            },
+            "sources": {
+              "observed_present": true,
+              "equal": true
+            },
+            "applicability": {
+              "observed_present": true,
+              "equal": true
+            },
+            "state": {
+              "observed_present": true,
+              "equal": true
+            },
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            },
+            "attribution": {
+              "observed_present": true,
+              "equal": true
+            },
+            "empirical_validation": {
+              "observed_present": true,
+              "equal": true
+            },
+            "dependencies": {
+              "observed_present": true,
+              "equal": true
+            },
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "material",
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "playbooks/planning/checkpoint-recovery-consistency/SKILL.md"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 14163,
+          "stdout": 14867,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "0286e74a137feb61f36e18cff14e721b263d59a3bbb72b9f54a0ab58906e865a",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/09/03.stdout",
+          "stderr_path": "typed/09/03.stderr",
+          "classification": "match",
+          "expected": {
+            "content_resource": "playbooks/planning/checkpoint-recovery-consistency/SKILL.md"
+          },
+          "actual": {
+            "status": "delivered",
+            "content_resource": "playbooks/planning/checkpoint-recovery-consistency/SKILL.md"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Assessing distributed checkpoint recovery through DLRover memory agreement, persistence completion and replica transport, and NVIDIA Resiliency Extension complete-iteration selection; distinguishes worker, host and replica loss and separates queued saves, publication, application-state validity and durable recovery. Save performance belongs to dcp-async-save-performance"
+            ]
+          ],
+          "body_comparison": {
+            "content": "exact"
+          }
+        },
+        {
+          "metadata_fields": {
+            "id": {
+              "observed_present": true,
+              "equal": true
+            },
+            "kind": {
+              "observed_present": true,
+              "equal": true
+            },
+            "title": {
+              "observed_present": true,
+              "equal": true
+            },
+            "entrypoint": {
+              "observed_present": true,
+              "equal": true
+            },
+            "origin": {
+              "observed_present": true,
+              "equal": true
+            },
+            "sources": {
+              "observed_present": true,
+              "equal": true
+            },
+            "applicability": {
+              "observed_present": true,
+              "equal": true
+            },
+            "state": {
+              "observed_present": true,
+              "equal": true
+            },
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            },
+            "attribution": {
+              "observed_present": true,
+              "equal": true
+            },
+            "empirical_validation": {
+              "observed_present": true,
+              "equal": true
+            },
+            "dependencies": {
+              "observed_present": true,
+              "equal": true
+            },
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "attachment",
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "playbooks/planning/checkpoint-recovery-consistency/references/dlrover-persistence-replicas.md"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 12350,
+          "stdout": 13148,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "9dfeb99a1fce9d9611ba3dee81a7c1eb8a90d489fdac6ebe5b3ff6138cc0f4f2",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/09/04.stdout",
+          "stderr_path": "typed/09/04.stderr",
+          "classification": "match",
+          "expected": {
+            "content_resource": "playbooks/planning/checkpoint-recovery-consistency/references/dlrover-persistence-replicas.md"
+          },
+          "actual": {
+            "status": "delivered",
+            "content_resource": "playbooks/planning/checkpoint-recovery-consistency/references/dlrover-persistence-replicas.md"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Assessing distributed checkpoint recovery through DLRover memory agreement, persistence completion and replica transport, and NVIDIA Resiliency Extension complete-iteration selection; distinguishes worker, host and replica loss and separates queued saves, publication, application-state validity and durable recovery. Save performance belongs to dcp-async-save-performance"
+            ]
+          ],
+          "body_comparison": {
+            "content": "exact"
+          }
+        },
+        {
+          "metadata_fields": {
+            "id": {
+              "observed_present": true,
+              "equal": true
+            },
+            "kind": {
+              "observed_present": true,
+              "equal": true
+            },
+            "title": {
+              "observed_present": true,
+              "equal": true
+            },
+            "entrypoint": {
+              "observed_present": true,
+              "equal": true
+            },
+            "origin": {
+              "observed_present": true,
+              "equal": true
+            },
+            "sources": {
+              "observed_present": true,
+              "equal": true
+            },
+            "applicability": {
+              "observed_present": true,
+              "equal": true
+            },
+            "state": {
+              "observed_present": true,
+              "equal": true
+            },
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            },
+            "attribution": {
+              "observed_present": true,
+              "equal": true
+            },
+            "empirical_validation": {
+              "observed_present": true,
+              "equal": true
+            },
+            "dependencies": {
+              "observed_present": true,
+              "equal": true
+            },
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "attachment",
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "playbooks/planning/checkpoint-recovery-consistency/references/sources.md"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 11890,
+          "stdout": 12604,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "a8a5e4be6fd62e6375dc95e090be68b1973f32439580e97212b7f3d0d126a971",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/09/05.stdout",
+          "stderr_path": "typed/09/05.stderr",
+          "classification": "match",
+          "expected": {
+            "content_resource": "playbooks/planning/checkpoint-recovery-consistency/references/sources.md"
+          },
+          "actual": {
+            "status": "delivered",
+            "content_resource": "playbooks/planning/checkpoint-recovery-consistency/references/sources.md"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Assessing distributed checkpoint recovery through DLRover memory agreement, persistence completion and replica transport, and NVIDIA Resiliency Extension complete-iteration selection; distinguishes worker, host and replica loss and separates queued saves, publication, application-state validity and durable recovery. Save performance belongs to dcp-async-save-performance"
+            ]
+          ],
+          "body_comparison": {
+            "content": "exact"
+          }
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+      "new_find_read_args": [
+        "read",
+        "checkout:checkpoint-recovery-consistency",
+        "--revision",
+        "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "checkout:checkpoint-recovery-consistency",
+        "checkout:dcp-async-save-performance",
+        "checkout:weight-loading-optimization",
+        "checkout:evaluate-elastic-serving-placement",
+        "checkout:ascend-model-adaptation"
+      ],
+      "new_refs": [
+        "checkout:checkpoint-recovery-consistency",
+        "checkout:dcp-async-save-performance",
+        "checkout:weight-loading-optimization",
+        "checkout:evaluate-elastic-serving-placement",
+        "checkout:ascend-model-adaptation"
+      ],
+      "success": true
+    },
+    {
+      "group": "typed",
+      "kind": "composition",
+      "target": "checkout:checkpoint-recovery-consistency",
+      "variant": "reread",
+      "old_rank": 1,
+      "expected_outcome": "complete",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "checkpoint recovery consistency persistence replicas",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 14548,
+          "stdout": 13070,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "ab2a0ec2b9c2260ff03966fa60a60013505955c51cfdc143c3e7d192c3a2c04a",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/10/01.stdout",
+          "stderr_path": "typed/10/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "L1",
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 9069,
+          "stdout": 9398,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "609b90ad3978f30db74d03e25413d8261c762a53864311d5b384b0909202b376",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/10/02.stdout",
+          "stderr_path": "typed/10/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "partial",
+            "card_bytes": 7473
+          },
+          "actual": {
+            "status": "partial",
+            "card_bytes": 7473
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:checkpoint-recovery-consistency",
+              "--revision",
+              "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "playbooks/planning/checkpoint-recovery-consistency/SKILL.md"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:checkpoint-recovery-consistency",
+              "--revision",
+              "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+              "--omit-resources",
+              "--resource",
+              "playbooks/planning/checkpoint-recovery-consistency/SKILL.md"
+            ]
+          },
+          "navigation_equivalent": false,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Assessing distributed checkpoint recovery through DLRover memory agreement, persistence completion and replica transport, and NVIDIA Resiliency Extension complete-iteration selection; distinguishes worker, host and replica loss and separates queued saves, publication, application-state validity and durable recovery. Save performance belongs to dcp-async-save-performance"
+            ]
+          ],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "repeat-L1",
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 9069,
+          "stdout": 9398,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "609b90ad3978f30db74d03e25413d8261c762a53864311d5b384b0909202b376",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/10/03.stdout",
+          "stderr_path": "typed/10/03.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "partial",
+            "card_bytes": 7473
+          },
+          "actual": {
+            "status": "partial",
+            "card_bytes": 7473
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:checkpoint-recovery-consistency",
+              "--revision",
+              "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "playbooks/planning/checkpoint-recovery-consistency/SKILL.md"
+            ]
+          },
+          "new_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:checkpoint-recovery-consistency",
+              "--revision",
+              "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+              "--omit-resources",
+              "--resource",
+              "playbooks/planning/checkpoint-recovery-consistency/SKILL.md"
+            ]
+          },
+          "navigation_equivalent": false,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Assessing distributed checkpoint recovery through DLRover memory agreement, persistence completion and replica transport, and NVIDIA Resiliency Extension complete-iteration selection; distinguishes worker, host and replica loss and separates queued saves, publication, application-state validity and durable recovery. Save performance belongs to dcp-async-save-performance"
+            ]
+          ],
+          "body_comparison": {
+            "card": "revision_only"
+          }
+        },
+        {
+          "metadata_fields": {
+            "id": {
+              "observed_present": true,
+              "equal": true
+            },
+            "kind": {
+              "observed_present": true,
+              "equal": true
+            },
+            "title": {
+              "observed_present": true,
+              "equal": true
+            },
+            "entrypoint": {
+              "observed_present": true,
+              "equal": true
+            },
+            "origin": {
+              "observed_present": true,
+              "equal": true
+            },
+            "sources": {
+              "observed_present": true,
+              "equal": true
+            },
+            "applicability": {
+              "observed_present": true,
+              "equal": true
+            },
+            "state": {
+              "observed_present": true,
+              "equal": true
+            },
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            },
+            "attribution": {
+              "observed_present": true,
+              "equal": true
+            },
+            "empirical_validation": {
+              "observed_present": true,
+              "equal": true
+            },
+            "dependencies": {
+              "observed_present": true,
+              "equal": true
+            },
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "material",
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "playbooks/planning/checkpoint-recovery-consistency/SKILL.md"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 14163,
+          "stdout": 14867,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "0286e74a137feb61f36e18cff14e721b263d59a3bbb72b9f54a0ab58906e865a",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/10/04.stdout",
+          "stderr_path": "typed/10/04.stderr",
+          "classification": "match",
+          "expected": {
+            "content_resource": "playbooks/planning/checkpoint-recovery-consistency/SKILL.md"
+          },
+          "actual": {
+            "status": "delivered",
+            "content_resource": "playbooks/planning/checkpoint-recovery-consistency/SKILL.md"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Assessing distributed checkpoint recovery through DLRover memory agreement, persistence completion and replica transport, and NVIDIA Resiliency Extension complete-iteration selection; distinguishes worker, host and replica loss and separates queued saves, publication, application-state validity and durable recovery. Save performance belongs to dcp-async-save-performance"
+            ]
+          ],
+          "body_comparison": {
+            "content": "exact"
+          }
+        },
+        {
+          "metadata_fields": {
+            "id": {
+              "observed_present": true,
+              "equal": true
+            },
+            "kind": {
+              "observed_present": true,
+              "equal": true
+            },
+            "title": {
+              "observed_present": true,
+              "equal": true
+            },
+            "entrypoint": {
+              "observed_present": true,
+              "equal": true
+            },
+            "origin": {
+              "observed_present": true,
+              "equal": true
+            },
+            "sources": {
+              "observed_present": true,
+              "equal": true
+            },
+            "applicability": {
+              "observed_present": true,
+              "equal": true
+            },
+            "state": {
+              "observed_present": true,
+              "equal": true
+            },
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            },
+            "attribution": {
+              "observed_present": true,
+              "equal": true
+            },
+            "empirical_validation": {
+              "observed_present": true,
+              "equal": true
+            },
+            "dependencies": {
+              "observed_present": true,
+              "equal": true
+            },
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "attachment",
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "playbooks/planning/checkpoint-recovery-consistency/references/dlrover-persistence-replicas.md"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 12350,
+          "stdout": 13148,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "9dfeb99a1fce9d9611ba3dee81a7c1eb8a90d489fdac6ebe5b3ff6138cc0f4f2",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/10/05.stdout",
+          "stderr_path": "typed/10/05.stderr",
+          "classification": "match",
+          "expected": {
+            "content_resource": "playbooks/planning/checkpoint-recovery-consistency/references/dlrover-persistence-replicas.md"
+          },
+          "actual": {
+            "status": "delivered",
+            "content_resource": "playbooks/planning/checkpoint-recovery-consistency/references/dlrover-persistence-replicas.md"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Assessing distributed checkpoint recovery through DLRover memory agreement, persistence completion and replica transport, and NVIDIA Resiliency Extension complete-iteration selection; distinguishes worker, host and replica loss and separates queued saves, publication, application-state validity and durable recovery. Save performance belongs to dcp-async-save-performance"
+            ]
+          ],
+          "body_comparison": {
+            "content": "exact"
+          }
+        },
+        {
+          "metadata_fields": {
+            "id": {
+              "observed_present": true,
+              "equal": true
+            },
+            "kind": {
+              "observed_present": true,
+              "equal": true
+            },
+            "title": {
+              "observed_present": true,
+              "equal": true
+            },
+            "entrypoint": {
+              "observed_present": true,
+              "equal": true
+            },
+            "origin": {
+              "observed_present": true,
+              "equal": true
+            },
+            "sources": {
+              "observed_present": true,
+              "equal": true
+            },
+            "applicability": {
+              "observed_present": true,
+              "equal": true
+            },
+            "state": {
+              "observed_present": true,
+              "equal": true
+            },
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            },
+            "attribution": {
+              "observed_present": true,
+              "equal": true
+            },
+            "empirical_validation": {
+              "observed_present": true,
+              "equal": true
+            },
+            "dependencies": {
+              "observed_present": true,
+              "equal": true
+            },
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "attachment",
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "playbooks/planning/checkpoint-recovery-consistency/references/sources.md"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 11890,
+          "stdout": 12604,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "a8a5e4be6fd62e6375dc95e090be68b1973f32439580e97212b7f3d0d126a971",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/10/06.stdout",
+          "stderr_path": "typed/10/06.stderr",
+          "classification": "match",
+          "expected": {
+            "content_resource": "playbooks/planning/checkpoint-recovery-consistency/references/sources.md"
+          },
+          "actual": {
+            "status": "delivered",
+            "content_resource": "playbooks/planning/checkpoint-recovery-consistency/references/sources.md"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "scope",
+              "Assessing distributed checkpoint recovery through DLRover memory agreement, persistence completion and replica transport, and NVIDIA Resiliency Extension complete-iteration selection; distinguishes worker, host and replica loss and separates queued saves, publication, application-state validity and durable recovery. Save performance belongs to dcp-async-save-performance"
+            ]
+          ],
+          "body_comparison": {
+            "content": "exact"
+          }
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+      "new_find_read_args": [
+        "read",
+        "checkout:checkpoint-recovery-consistency",
+        "--revision",
+        "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "checkout:checkpoint-recovery-consistency",
+        "checkout:dcp-async-save-performance",
+        "checkout:weight-loading-optimization",
+        "checkout:evaluate-elastic-serving-placement",
+        "checkout:ascend-model-adaptation"
+      ],
+      "new_refs": [
+        "checkout:checkpoint-recovery-consistency",
+        "checkout:dcp-async-save-performance",
+        "checkout:weight-loading-optimization",
+        "checkout:evaluate-elastic-serving-placement",
+        "checkout:ascend-model-adaptation"
+      ],
+      "repeat_stdout_same": true,
+      "success": true
+    },
+    {
+      "group": "typed",
+      "kind": "composition",
+      "target": "checkout:checkpoint-recovery-consistency",
+      "variant": "refusal",
+      "old_rank": 1,
+      "expected_outcome": "over_budget",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "checkpoint recovery consistency persistence replicas",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 14548,
+          "stdout": 13070,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "ab2a0ec2b9c2260ff03966fa60a60013505955c51cfdc143c3e7d192c3a2c04a",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/11/01.stdout",
+          "stderr_path": "typed/11/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            },
+            "card_bytes": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "refusal",
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--max-bytes",
+            "0"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 763,
+          "stdout": 789,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "9e7f09f1026887f42899024688ac0cbdf81ab4254c70afe07282ba8c0abc141f",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/11/02.stdout",
+          "stderr_path": "typed/11/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "over_budget",
+            "card_bytes": 7473
+          },
+          "actual": {
+            "status": "over_budget",
+            "card_bytes": 7473
+          },
+          "old_navigation": {
+            "next_read_args": [
+              "read",
+              "checkout:checkpoint-recovery-consistency",
+              "--revision",
+              "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+              "--installed-library",
+              "--omit-resources",
+              "--resource",
+              "playbooks/planning/checkpoint-recovery-consistency/SKILL.md"
+            ]
+          },
+          "new_navigation": {},
+          "navigation_equivalent": false,
+          "fixture_metadata": [],
+          "body_comparison": {}
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+      "new_find_read_args": [
+        "read",
+        "checkout:checkpoint-recovery-consistency",
+        "--revision",
+        "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "checkout:checkpoint-recovery-consistency",
+        "checkout:dcp-async-save-performance",
+        "checkout:weight-loading-optimization",
+        "checkout:evaluate-elastic-serving-placement",
+        "checkout:ascend-model-adaptation"
+      ],
+      "new_refs": [
+        "checkout:checkpoint-recovery-consistency",
+        "checkout:dcp-async-save-performance",
+        "checkout:weight-loading-optimization",
+        "checkout:evaluate-elastic-serving-placement",
+        "checkout:ascend-model-adaptation"
+      ],
+      "success": true
+    },
+    {
+      "group": "typed",
+      "kind": "composition",
+      "target": "checkout:checkpoint-recovery-consistency",
+      "variant": "stale",
+      "old_rank": 1,
+      "expected_outcome": "unavailable_revision",
+      "calls": [
+        {
+          "metadata_fields": {
+            "limitations": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "find",
+          "argv": [
+            "find",
+            "checkpoint recovery consistency persistence replicas",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 14548,
+          "stdout": 13070,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "ab2a0ec2b9c2260ff03966fa60a60013505955c51cfdc143c3e7d192c3a2c04a",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/12/01.stdout",
+          "stderr_path": "typed/12/01.stderr",
+          "classification": "match",
+          "expected": {},
+          "actual": {},
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [
+            [
+              "authority",
+              "checkout"
+            ]
+          ],
+          "body_comparison": {
+            "items": "differs"
+          }
+        },
+        {
+          "metadata_fields": {
+            "ref": {
+              "observed_present": true,
+              "equal": true
+            }
+          },
+          "step": "stale",
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "expected_exit": 0,
+          "exit": 0,
+          "expected_stdout": 357,
+          "stdout": 528,
+          "expected_stderr": 0,
+          "stderr": 0,
+          "stdout_sha256": "2bb7d3b0f2b646b7e6d639537162bb1e6cd36c2aaff667c0fec19b249a0129cb",
+          "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "stdout_path": "typed/12/02.stdout",
+          "stderr_path": "typed/12/02.stderr",
+          "classification": "match",
+          "expected": {
+            "status": "unavailable_revision"
+          },
+          "actual": {
+            "status": "unavailable_revision"
+          },
+          "old_navigation": {},
+          "new_navigation": {},
+          "navigation_equivalent": true,
+          "fixture_metadata": [],
+          "body_comparison": {}
+        }
+      ],
+      "new_rank": 1,
+      "new_revision": "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+      "new_find_read_args": [
+        "read",
+        "checkout:checkpoint-recovery-consistency",
+        "--revision",
+        "sha256:dca7b201fdd1e90cf624f055f463b6ceec329f3e8c27c67e0dfbbdf0bfc46faf",
+        "--layer",
+        "L1"
+      ],
+      "old_refs": [
+        "checkout:checkpoint-recovery-consistency",
+        "checkout:dcp-async-save-performance",
+        "checkout:weight-loading-optimization",
+        "checkout:evaluate-elastic-serving-placement",
+        "checkout:ascend-model-adaptation"
+      ],
+      "new_refs": [
+        "checkout:checkpoint-recovery-consistency",
+        "checkout:dcp-async-save-performance",
+        "checkout:weight-loading-optimization",
+        "checkout:evaluate-elastic-serving-placement",
+        "checkout:ascend-model-adaptation"
+      ],
+      "success": true
+    }
+  ]
+}

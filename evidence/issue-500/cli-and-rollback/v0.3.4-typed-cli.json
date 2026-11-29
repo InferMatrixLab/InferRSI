@@ -1,0 +1,1240 @@
+{
+  "cwd": "<LOCAL_PATH_01>",
+  "executable": "<LOCAL_PATH_02>",
+  "launcher": "[\"inferrsi\"]",
+  "paths": [
+    {
+      "bytes": 28908,
+      "calls": [
+        {
+          "argv": [
+            "find",
+            "residual cache calibration diffusion schedule",
+            "--kinds",
+            "record",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "record/normal/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 15420,
+            "file": "record/normal/00-find.stdout",
+            "sha256": "86640a2d5c1f7cd484fd7da4b20fdb5bec16c7910125f8042b98d08afa94c6ae"
+          },
+          "step": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "package:cache_dit.common.diffusion.residual_cache_calibration",
+            "--revision",
+            "sha256:165910903a0a93c75bbcfb4973bcfba6c11c6baac889e359bd455d2eafc17062",
+            "--layer",
+            "L1"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "record/normal/01-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 6447,
+            "file": "record/normal/01-L1.stdout",
+            "sha256": "8ed82af600835723615dae9b7d42546636b3a19ffc3a8997ce27218a159e1f08"
+          },
+          "step": "L1"
+        },
+        {
+          "argv": [
+            "read",
+            "package:cache_dit.common.diffusion.residual_cache_calibration",
+            "--revision",
+            "sha256:165910903a0a93c75bbcfb4973bcfba6c11c6baac889e359bd455d2eafc17062",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "record/normal/02-material.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 7041,
+            "file": "record/normal/02-material.stdout",
+            "sha256": "4098bf48b85e606067f2f3e18db802eb36a7bddd684558f401e6ebf5c1c3b4ef"
+          },
+          "step": "material"
+        }
+      ],
+      "finding_position": null,
+      "legacy_card_equal": true,
+      "materials": [
+        {
+          "bytes": 3431,
+          "equal": true,
+          "path": "record.json",
+          "sha256": "4444093dd3ccd3665874a11f2528b6b43e7594716f4d9f18247d1ed92be2a211"
+        }
+      ],
+      "outcome": "complete",
+      "query": "residual cache calibration diffusion schedule",
+      "rank": 1,
+      "revision": "sha256:165910903a0a93c75bbcfb4973bcfba6c11c6baac889e359bd455d2eafc17062",
+      "target": "package:cache_dit.common.diffusion.residual_cache_calibration",
+      "type": "record",
+      "variant": "normal"
+    },
+    {
+      "bytes": 35355,
+      "calls": [
+        {
+          "argv": [
+            "find",
+            "residual cache calibration diffusion schedule",
+            "--kinds",
+            "record",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "record/reread/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 15420,
+            "file": "record/reread/00-find.stdout",
+            "sha256": "86640a2d5c1f7cd484fd7da4b20fdb5bec16c7910125f8042b98d08afa94c6ae"
+          },
+          "step": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "package:cache_dit.common.diffusion.residual_cache_calibration",
+            "--revision",
+            "sha256:165910903a0a93c75bbcfb4973bcfba6c11c6baac889e359bd455d2eafc17062",
+            "--layer",
+            "L1"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "record/reread/01-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 6447,
+            "file": "record/reread/01-L1.stdout",
+            "sha256": "8ed82af600835723615dae9b7d42546636b3a19ffc3a8997ce27218a159e1f08"
+          },
+          "step": "L1"
+        },
+        {
+          "argv": [
+            "read",
+            "package:cache_dit.common.diffusion.residual_cache_calibration",
+            "--revision",
+            "sha256:165910903a0a93c75bbcfb4973bcfba6c11c6baac889e359bd455d2eafc17062",
+            "--layer",
+            "L1"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "record/reread/02-repeat-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 6447,
+            "file": "record/reread/02-repeat-L1.stdout",
+            "sha256": "8ed82af600835723615dae9b7d42546636b3a19ffc3a8997ce27218a159e1f08"
+          },
+          "step": "repeat-L1"
+        },
+        {
+          "argv": [
+            "read",
+            "package:cache_dit.common.diffusion.residual_cache_calibration",
+            "--revision",
+            "sha256:165910903a0a93c75bbcfb4973bcfba6c11c6baac889e359bd455d2eafc17062",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "record/reread/03-material.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 7041,
+            "file": "record/reread/03-material.stdout",
+            "sha256": "4098bf48b85e606067f2f3e18db802eb36a7bddd684558f401e6ebf5c1c3b4ef"
+          },
+          "step": "material"
+        }
+      ],
+      "finding_position": null,
+      "legacy_card_equal": true,
+      "materials": [
+        {
+          "bytes": 3431,
+          "equal": true,
+          "path": "record.json",
+          "sha256": "4444093dd3ccd3665874a11f2528b6b43e7594716f4d9f18247d1ed92be2a211"
+        }
+      ],
+      "outcome": "complete",
+      "query": "residual cache calibration diffusion schedule",
+      "rank": 1,
+      "revision": "sha256:165910903a0a93c75bbcfb4973bcfba6c11c6baac889e359bd455d2eafc17062",
+      "target": "package:cache_dit.common.diffusion.residual_cache_calibration",
+      "type": "record",
+      "variant": "reread"
+    },
+    {
+      "body_delivered": false,
+      "bytes": 16031,
+      "calls": [
+        {
+          "argv": [
+            "find",
+            "residual cache calibration diffusion schedule",
+            "--kinds",
+            "record",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "record/refusal/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 15420,
+            "file": "record/refusal/00-find.stdout",
+            "sha256": "86640a2d5c1f7cd484fd7da4b20fdb5bec16c7910125f8042b98d08afa94c6ae"
+          },
+          "step": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "package:cache_dit.common.diffusion.residual_cache_calibration",
+            "--revision",
+            "sha256:165910903a0a93c75bbcfb4973bcfba6c11c6baac889e359bd455d2eafc17062",
+            "--layer",
+            "L1",
+            "--max-bytes",
+            "0"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "record/refusal/01-refusal.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 611,
+            "file": "record/refusal/01-refusal.stdout",
+            "sha256": "662badc89d65e443586698a8ae4d35e403113cc7fe86e6485bd911adb452bf37"
+          },
+          "step": "refusal"
+        }
+      ],
+      "finding_position": null,
+      "outcome": "over_budget",
+      "query": "residual cache calibration diffusion schedule",
+      "rank": 1,
+      "revision": "sha256:165910903a0a93c75bbcfb4973bcfba6c11c6baac889e359bd455d2eafc17062",
+      "status": "over_budget",
+      "target": "package:cache_dit.common.diffusion.residual_cache_calibration",
+      "type": "record",
+      "variant": "refusal"
+    },
+    {
+      "body_delivered": false,
+      "bytes": 15819,
+      "calls": [
+        {
+          "argv": [
+            "find",
+            "residual cache calibration diffusion schedule",
+            "--kinds",
+            "record",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "record/stale/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 15420,
+            "file": "record/stale/00-find.stdout",
+            "sha256": "86640a2d5c1f7cd484fd7da4b20fdb5bec16c7910125f8042b98d08afa94c6ae"
+          },
+          "step": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "package:cache_dit.common.diffusion.residual_cache_calibration",
+            "--revision",
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "--layer",
+            "L1"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "record/stale/01-stale.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 399,
+            "file": "record/stale/01-stale.stdout",
+            "sha256": "a0ff3095dcd231f56749c3244c1d62a791129fb5ae7b447c7e87596bd980e5bd"
+          },
+          "step": "stale"
+        }
+      ],
+      "finding_position": null,
+      "outcome": "unavailable_revision",
+      "query": "residual cache calibration diffusion schedule",
+      "rank": 1,
+      "revision": "sha256:165910903a0a93c75bbcfb4973bcfba6c11c6baac889e359bd455d2eafc17062",
+      "status": "unavailable_revision",
+      "target": "package:cache_dit.common.diffusion.residual_cache_calibration",
+      "type": "record",
+      "variant": "stale"
+    },
+    {
+      "bytes": 50607,
+      "calls": [
+        {
+          "argv": [
+            "find",
+            "active decode batch continuous admission final drain",
+            "--kinds",
+            "case",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "finding/normal/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 38074,
+            "file": "finding/normal/00-find.stdout",
+            "sha256": "9bde9f2eff4be5004ebf8a6d685533480f07cfe965ee9b34c93158cc940664df"
+          },
+          "step": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:case.admission-drain-occupancy",
+            "--revision",
+            "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--finding",
+            "case.json#/findings/0"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "finding/normal/01-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 4795,
+            "file": "finding/normal/01-L1.stdout",
+            "sha256": "def30020482abf9e1f131253473601ac03b28e98b34b4bc27937748ee9160bf4"
+          },
+          "step": "L1"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:case.admission-drain-occupancy",
+            "--revision",
+            "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "case.json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "finding/normal/02-material.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 7738,
+            "file": "finding/normal/02-material.stdout",
+            "sha256": "43addce1dbf89cfe61a542983d33da79f8127ce06236cab3be3e8c0b61b5bf33"
+          },
+          "step": "material"
+        }
+      ],
+      "finding_position": 1,
+      "legacy_card_equal": true,
+      "materials": [
+        {
+          "bytes": 3602,
+          "equal": true,
+          "path": "case.json",
+          "sha256": "4f8544292b2cc3391f4d4d75994cb81fdd295eff99e55b7e60374c6c122de09e"
+        }
+      ],
+      "outcome": "complete",
+      "query": "active decode batch continuous admission final drain",
+      "rank": 1,
+      "revision": "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+      "target": "checkout:case.admission-drain-occupancy",
+      "type": "finding",
+      "variant": "normal"
+    },
+    {
+      "bytes": 55402,
+      "calls": [
+        {
+          "argv": [
+            "find",
+            "active decode batch continuous admission final drain",
+            "--kinds",
+            "case",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "finding/reread/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 38074,
+            "file": "finding/reread/00-find.stdout",
+            "sha256": "9bde9f2eff4be5004ebf8a6d685533480f07cfe965ee9b34c93158cc940664df"
+          },
+          "step": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:case.admission-drain-occupancy",
+            "--revision",
+            "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--finding",
+            "case.json#/findings/0"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "finding/reread/01-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 4795,
+            "file": "finding/reread/01-L1.stdout",
+            "sha256": "def30020482abf9e1f131253473601ac03b28e98b34b4bc27937748ee9160bf4"
+          },
+          "step": "L1"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:case.admission-drain-occupancy",
+            "--revision",
+            "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--finding",
+            "case.json#/findings/0"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "finding/reread/02-repeat-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 4795,
+            "file": "finding/reread/02-repeat-L1.stdout",
+            "sha256": "def30020482abf9e1f131253473601ac03b28e98b34b4bc27937748ee9160bf4"
+          },
+          "step": "repeat-L1"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:case.admission-drain-occupancy",
+            "--revision",
+            "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "case.json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "finding/reread/03-material.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 7738,
+            "file": "finding/reread/03-material.stdout",
+            "sha256": "43addce1dbf89cfe61a542983d33da79f8127ce06236cab3be3e8c0b61b5bf33"
+          },
+          "step": "material"
+        }
+      ],
+      "finding_position": 1,
+      "legacy_card_equal": true,
+      "materials": [
+        {
+          "bytes": 3602,
+          "equal": true,
+          "path": "case.json",
+          "sha256": "4f8544292b2cc3391f4d4d75994cb81fdd295eff99e55b7e60374c6c122de09e"
+        }
+      ],
+      "outcome": "complete",
+      "query": "active decode batch continuous admission final drain",
+      "rank": 1,
+      "revision": "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+      "target": "checkout:case.admission-drain-occupancy",
+      "type": "finding",
+      "variant": "reread"
+    },
+    {
+      "body_delivered": false,
+      "bytes": 38981,
+      "calls": [
+        {
+          "argv": [
+            "find",
+            "active decode batch continuous admission final drain",
+            "--kinds",
+            "case",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "finding/refusal/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 38074,
+            "file": "finding/refusal/00-find.stdout",
+            "sha256": "9bde9f2eff4be5004ebf8a6d685533480f07cfe965ee9b34c93158cc940664df"
+          },
+          "step": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:case.admission-drain-occupancy",
+            "--revision",
+            "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--finding",
+            "case.json#/findings/0",
+            "--max-bytes",
+            "0"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "finding/refusal/01-refusal.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 907,
+            "file": "finding/refusal/01-refusal.stdout",
+            "sha256": "dbcbd1f7055590a7b75483bb75c0dc5a7ed15dfe1f19cdc4e139302086d77f77"
+          },
+          "step": "refusal"
+        }
+      ],
+      "finding_position": 1,
+      "outcome": "over_budget",
+      "query": "active decode batch continuous admission final drain",
+      "rank": 1,
+      "revision": "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+      "status": "over_budget",
+      "target": "checkout:case.admission-drain-occupancy",
+      "type": "finding",
+      "variant": "refusal"
+    },
+    {
+      "body_delivered": false,
+      "bytes": 38429,
+      "calls": [
+        {
+          "argv": [
+            "find",
+            "active decode batch continuous admission final drain",
+            "--kinds",
+            "case",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "finding/stale/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 38074,
+            "file": "finding/stale/00-find.stdout",
+            "sha256": "9bde9f2eff4be5004ebf8a6d685533480f07cfe965ee9b34c93158cc940664df"
+          },
+          "step": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:case.admission-drain-occupancy",
+            "--revision",
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--finding",
+            "case.json#/findings/0"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "finding/stale/01-stale.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 355,
+            "file": "finding/stale/01-stale.stdout",
+            "sha256": "126bea6aa6b26d91426120591da701695faf0d94a4bfedad99d6fe34bcff653e"
+          },
+          "step": "stale"
+        }
+      ],
+      "finding_position": 1,
+      "outcome": "unavailable_revision",
+      "query": "active decode batch continuous admission final drain",
+      "rank": 1,
+      "revision": "sha256:9219b7fec8bd72877925a27956b394e36b85c54775c8b97b35f0bd843830cb03",
+      "status": "unavailable_revision",
+      "target": "checkout:case.admission-drain-occupancy",
+      "type": "finding",
+      "variant": "stale"
+    },
+    {
+      "bytes": 62020,
+      "calls": [
+        {
+          "argv": [
+            "find",
+            "checkpoint recovery consistency persistence replicas",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "composition/normal/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 14548,
+            "file": "composition/normal/00-find.stdout",
+            "sha256": "24a8634e4dab67d17ae8d84451e392880ec5c33d5b9c40b343e60604aa2203ea"
+          },
+          "step": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "composition/normal/01-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 9069,
+            "file": "composition/normal/01-L1.stdout",
+            "sha256": "b43cdd8cfdf886541da7fad66e6b91ce010f78aeb47f45e00fe1976357a4851a"
+          },
+          "step": "L1"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "playbooks/planning/checkpoint-recovery-consistency/SKILL.md"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "composition/normal/02-material.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 14163,
+            "file": "composition/normal/02-material.stdout",
+            "sha256": "5dfaa79f993fec9e50388525b92b68da3ceb62800e1ec0c9bd63b4ce1313959f"
+          },
+          "step": "material"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "playbooks/planning/checkpoint-recovery-consistency/references/dlrover-persistence-replicas.md"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "composition/normal/03-attachment.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 12350,
+            "file": "composition/normal/03-attachment.stdout",
+            "sha256": "630b77d38138df8203834dd9db6c982abe68e9439f25670eef8969caa6b1f63d"
+          },
+          "step": "attachment"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "playbooks/planning/checkpoint-recovery-consistency/references/sources.md"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "composition/normal/04-attachment.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 11890,
+            "file": "composition/normal/04-attachment.stdout",
+            "sha256": "d8891947bee1742fb022017c4e4b7028cdd658e3ed739633ee25935240024acc"
+          },
+          "step": "attachment"
+        }
+      ],
+      "finding_position": null,
+      "legacy_card_equal": true,
+      "materials": [
+        {
+          "bytes": 10100,
+          "equal": true,
+          "path": "playbooks/planning/checkpoint-recovery-consistency/SKILL.md",
+          "sha256": "cc53f838da409daff0f85c3d4d3867307c00b4f7822cdc042274bd1aea8a95c1"
+        },
+        {
+          "bytes": 8398,
+          "equal": true,
+          "path": "playbooks/planning/checkpoint-recovery-consistency/references/dlrover-persistence-replicas.md",
+          "sha256": "055f4357f79026fcbcc766bbe77db610376ec353623f8898f5d14a30ee69e7bc"
+        },
+        {
+          "bytes": 7984,
+          "equal": true,
+          "path": "playbooks/planning/checkpoint-recovery-consistency/references/sources.md",
+          "sha256": "9425b1aab963a2c8d35f3db897bd15ee69699bf5b0d0c8425c3c8bba3e9a0233"
+        }
+      ],
+      "outcome": "complete",
+      "query": "checkpoint recovery consistency persistence replicas",
+      "rank": 1,
+      "revision": "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+      "target": "checkout:checkpoint-recovery-consistency",
+      "type": "composition",
+      "variant": "normal"
+    },
+    {
+      "bytes": 71089,
+      "calls": [
+        {
+          "argv": [
+            "find",
+            "checkpoint recovery consistency persistence replicas",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "composition/reread/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 14548,
+            "file": "composition/reread/00-find.stdout",
+            "sha256": "24a8634e4dab67d17ae8d84451e392880ec5c33d5b9c40b343e60604aa2203ea"
+          },
+          "step": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "composition/reread/01-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 9069,
+            "file": "composition/reread/01-L1.stdout",
+            "sha256": "b43cdd8cfdf886541da7fad66e6b91ce010f78aeb47f45e00fe1976357a4851a"
+          },
+          "step": "L1"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "composition/reread/02-repeat-L1.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 9069,
+            "file": "composition/reread/02-repeat-L1.stdout",
+            "sha256": "b43cdd8cfdf886541da7fad66e6b91ce010f78aeb47f45e00fe1976357a4851a"
+          },
+          "step": "repeat-L1"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "playbooks/planning/checkpoint-recovery-consistency/SKILL.md"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "composition/reread/03-material.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 14163,
+            "file": "composition/reread/03-material.stdout",
+            "sha256": "5dfaa79f993fec9e50388525b92b68da3ceb62800e1ec0c9bd63b4ce1313959f"
+          },
+          "step": "material"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "playbooks/planning/checkpoint-recovery-consistency/references/dlrover-persistence-replicas.md"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "composition/reread/04-attachment.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 12350,
+            "file": "composition/reread/04-attachment.stdout",
+            "sha256": "630b77d38138df8203834dd9db6c982abe68e9439f25670eef8969caa6b1f63d"
+          },
+          "step": "attachment"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+            "--installed-library",
+            "--omit-resources",
+            "--resource",
+            "playbooks/planning/checkpoint-recovery-consistency/references/sources.md"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "composition/reread/05-attachment.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 11890,
+            "file": "composition/reread/05-attachment.stdout",
+            "sha256": "d8891947bee1742fb022017c4e4b7028cdd658e3ed739633ee25935240024acc"
+          },
+          "step": "attachment"
+        }
+      ],
+      "finding_position": null,
+      "legacy_card_equal": true,
+      "materials": [
+        {
+          "bytes": 10100,
+          "equal": true,
+          "path": "playbooks/planning/checkpoint-recovery-consistency/SKILL.md",
+          "sha256": "cc53f838da409daff0f85c3d4d3867307c00b4f7822cdc042274bd1aea8a95c1"
+        },
+        {
+          "bytes": 8398,
+          "equal": true,
+          "path": "playbooks/planning/checkpoint-recovery-consistency/references/dlrover-persistence-replicas.md",
+          "sha256": "055f4357f79026fcbcc766bbe77db610376ec353623f8898f5d14a30ee69e7bc"
+        },
+        {
+          "bytes": 7984,
+          "equal": true,
+          "path": "playbooks/planning/checkpoint-recovery-consistency/references/sources.md",
+          "sha256": "9425b1aab963a2c8d35f3db897bd15ee69699bf5b0d0c8425c3c8bba3e9a0233"
+        }
+      ],
+      "outcome": "complete",
+      "query": "checkpoint recovery consistency persistence replicas",
+      "rank": 1,
+      "revision": "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+      "target": "checkout:checkpoint-recovery-consistency",
+      "type": "composition",
+      "variant": "reread"
+    },
+    {
+      "body_delivered": false,
+      "bytes": 15311,
+      "calls": [
+        {
+          "argv": [
+            "find",
+            "checkpoint recovery consistency persistence replicas",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "composition/refusal/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 14548,
+            "file": "composition/refusal/00-find.stdout",
+            "sha256": "24a8634e4dab67d17ae8d84451e392880ec5c33d5b9c40b343e60604aa2203ea"
+          },
+          "step": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+            "--layer",
+            "L1",
+            "--installed-library",
+            "--max-bytes",
+            "0"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "composition/refusal/01-refusal.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 763,
+            "file": "composition/refusal/01-refusal.stdout",
+            "sha256": "ebf7826ed0354765c8208c962a877cfe7b8754fe0e3ec131976f05fd82cf879a"
+          },
+          "step": "refusal"
+        }
+      ],
+      "finding_position": null,
+      "outcome": "over_budget",
+      "query": "checkpoint recovery consistency persistence replicas",
+      "rank": 1,
+      "revision": "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+      "status": "over_budget",
+      "target": "checkout:checkpoint-recovery-consistency",
+      "type": "composition",
+      "variant": "refusal"
+    },
+    {
+      "body_delivered": false,
+      "bytes": 14905,
+      "calls": [
+        {
+          "argv": [
+            "find",
+            "checkpoint recovery consistency persistence replicas",
+            "--kinds",
+            "skill",
+            "--limit",
+            "5",
+            "--decision-cards",
+            "--no-external",
+            "--json"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "composition/stale/00-find.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 14548,
+            "file": "composition/stale/00-find.stdout",
+            "sha256": "24a8634e4dab67d17ae8d84451e392880ec5c33d5b9c40b343e60604aa2203ea"
+          },
+          "step": "find"
+        },
+        {
+          "argv": [
+            "read",
+            "checkout:checkpoint-recovery-consistency",
+            "--revision",
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "--layer",
+            "L1",
+            "--installed-library"
+          ],
+          "exit": 0,
+          "stderr": {
+            "bytes": 0,
+            "file": "composition/stale/01-stale.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          },
+          "stdout": {
+            "bytes": 357,
+            "file": "composition/stale/01-stale.stdout",
+            "sha256": "43b7f61ad6e04ba153958c101d44f8b97c75bb9a90fc14a1281c9104791e4cd9"
+          },
+          "step": "stale"
+        }
+      ],
+      "finding_position": null,
+      "outcome": "unavailable_revision",
+      "query": "checkpoint recovery consistency persistence replicas",
+      "rank": 1,
+      "revision": "sha256:d0f9d6bd0594a0c4de8d734f1a88508faefd282511a4bc175e9bfd492a907a96",
+      "status": "unavailable_revision",
+      "target": "checkout:checkpoint-recovery-consistency",
+      "type": "composition",
+      "variant": "stale"
+    }
+  ],
+  "platform": "win32",
+  "protocol": "https://github.com/InferMatrixLab/InferRSI/issues/715#issuecomment-7205415323",
+  "python": "3.12.14",
+  "summary": {
+    "composition": {
+      "bytes_by_path": {
+        "normal": 62020,
+        "refusal": 15311,
+        "reread": 71089,
+        "stale": 14905
+      },
+      "calls": 15,
+      "finding_positions": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "nonzero_exits": 0,
+      "outcomes": {
+        "complete": 2,
+        "over_budget": 1,
+        "unavailable_revision": 1
+      },
+      "ranks": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "stderr_bytes": 0,
+      "stdout_bytes": 163325
+    },
+    "finding": {
+      "bytes_by_path": {
+        "normal": 50607,
+        "refusal": 38981,
+        "reread": 55402,
+        "stale": 38429
+      },
+      "calls": 11,
+      "finding_positions": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "nonzero_exits": 0,
+      "outcomes": {
+        "complete": 2,
+        "over_budget": 1,
+        "unavailable_revision": 1
+      },
+      "ranks": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "stderr_bytes": 0,
+      "stdout_bytes": 183419
+    },
+    "record": {
+      "bytes_by_path": {
+        "normal": 28908,
+        "refusal": 16031,
+        "reread": 35355,
+        "stale": 15819
+      },
+      "calls": 11,
+      "finding_positions": [
+        null,
+        null,
+        null,
+        null
+      ],
+      "nonzero_exits": 0,
+      "outcomes": {
+        "complete": 2,
+        "over_budget": 1,
+        "unavailable_revision": 1
+      },
+      "ranks": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "stderr_bytes": 0,
+      "stdout_bytes": 96113
+    }
+  },
+  "wheel_sha256": "9a1015f2c1e1347f46d1ca899d2cb8e32c8279a75e88669b9de1a8c8bda5b6c9"
+}

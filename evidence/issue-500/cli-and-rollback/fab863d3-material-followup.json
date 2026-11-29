@@ -1,0 +1,352 @@
+{
+  "source_ledger": "<LOCAL_PATH_17>",
+  "witness": [
+    "read",
+    "checkout:performance-ceiling-analysis",
+    "--installed-library",
+    "--revision",
+    "sha256:a9d4b8dff612d5274398a57202fe0907b310675c5106b1333138f6365a42bf19",
+    "--material",
+    "--resource",
+    "playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md",
+    "--omit-resources"
+  ],
+  "active_trial_wheel": {
+    "wheel": "<LOCAL_PATH_09>",
+    "sha256": "d90bd710b0673388a8b60c250fb018c876c3c2fa7750a9e81228ee096074a48f",
+    "provenance_path": "<LOCAL_PATH_10>",
+    "provenance": {
+      "candidate": "b3fe9e8228bbcb4edabf36412b75e42de16a4d70",
+      "reader": "689eecad156173046f5b9c6de2c1b8868b54ec52",
+      "published_reader": "52bcbb16a23231256a9fbff3d4fbf2e7a38767d8",
+      "reader_extensions": [
+        "56e8b238f2dacb0ecc332011633c3a325fcd648c Compact installed Reader JSON output",
+        "ae7c336873962d54259dcea524c0f83d81df188d Resolve exact L3 Knowledge resources from sealed bindings",
+        "b63244a7e92fd1d564e0f3cc30523062c4bcc2c6 Read public case findings from installed atomic knowledge",
+        "6a79600a4b3a686e9670c38ca55812ab0bc20413 Read exact installed composition resources through public CLI",
+        "6fe8e096c30facbdca360dbdb6a73a25ae08b590 Rank public Skills from authorized installed originals",
+        "a1c021186038b30aba35e6d2f0291505361eac59 Verify typed installed resource rejection",
+        "84301161529354c140dfff114e2bc36adbbff824 Preserve legacy selected Skill resource metadata",
+        "689eecad156173046f5b9c6de2c1b8868b54ec52 Remove repeated facts from selected resource receipts"
+      ],
+      "merge": "fab863d326493c59ca4827f0b7e4a2177bbbd695",
+      "tree": "21b37d3004ae1a8d2abc9ce8c79549b1a2069187",
+      "old_source_commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+      "source_fixture": "<LOCAL_PATH_05>",
+      "build_grants": "allow fixture; not release authorization",
+      "staged_source": "<LOCAL_PATH_11>",
+      "archive_sha256": "8cb9fb58b9731628b93cab190c03ada687aaf3cb04e753cc72d263cd285b9908",
+      "install": "<LOCAL_PATH_12>",
+      "generation": "sha256:3ff19177a2cbae136a1dbc5076ffb51c5c7bbce7a52d31f49a3dc829b94ea925",
+      "generation_files": 3468,
+      "wheel": "<LOCAL_PATH_09>",
+      "wheel_sha256": "d90bd710b0673388a8b60c250fb018c876c3c2fa7750a9e81228ee096074a48f",
+      "legacy_library_absent": true
+    },
+    "provenance_sha256": "93cc36505d65c3a810798b187a06824c39b452964ec0440f3a223ae94f1d0c8f"
+  },
+  "L1_card_changes": [
+    [
+      "/revision",
+      "sha256:a9d4b8dff612d5274398a57202fe0907b310675c5106b1333138f6365a42bf19",
+      "sha256:c498e28d6e04a8df995e3aabdf1c296d8204dd8e4e97c3e446b74ff3ced4d133"
+    ]
+  ],
+  "L3": {
+    "renewed-canonical-exact": {
+      "args": [
+        "read",
+        "checkout:performance-ceiling-analysis",
+        "--installed-library",
+        "--revision",
+        "sha256:c498e28d6e04a8df995e3aabdf1c296d8204dd8e4e97c3e446b74ff3ced4d133",
+        "--layer",
+        "L3",
+        "--resource",
+        "playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md",
+        "--omit-resources",
+        "--max-bytes",
+        "5917"
+      ],
+      "exit": 0,
+      "status": "delivered",
+      "stdout_bytes": 7291,
+      "stdout_sha256": "1f6ea30636c6819758c6e60b3d18ed525a563179f5e5a4b290c231fff8952105",
+      "stderr_bytes": 0,
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout": "renewed-canonical-exact.stdout",
+      "stderr": "renewed-canonical-exact.stderr",
+      "content_bytes": 5917,
+      "content_sha256": "e96efc42005af591a87b57dd6f1e9bffa8e351bcd023bd093ac37239a0486638",
+      "receipt_status": "delivered",
+      "delivered_count": 1,
+      "denied": null,
+      "required_bytes": null,
+      "receipt": {
+        "status": "delivered",
+        "body_bytes": 5917,
+        "delivered": [
+          {
+            "ref": "checkout:performance-ceiling-analysis.acceptance-criteria",
+            "revision": "sha256:b9061dd86bfe8684fc6fe1f757a7c21696012e274a4a7451dcbd5ff4bbcbdfb2",
+            "paths": [
+              [
+                "originals",
+                "acceptance-criteria"
+              ]
+            ],
+            "source_range_verification": "verified_at_build",
+            "resource": "acceptance-criteria.md",
+            "layer": "L3",
+            "source": {
+              "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+              "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md",
+              "repo": "https://github.com/InferMatrixLab/InferRSI",
+              "sha256": "e96efc42005af591a87b57dd6f1e9bffa8e351bcd023bd093ac37239a0486638",
+              "type": "git"
+            },
+            "source_byte_range": [
+              0,
+              5917
+            ],
+            "sha256": "e96efc42005af591a87b57dd6f1e9bffa8e351bcd023bd093ac37239a0486638",
+            "bytes": 5917
+          }
+        ],
+        "selection": {
+          "layer": "L3",
+          "finding": null,
+          "canonical_finding": null,
+          "routes": [
+            "originals"
+          ]
+        }
+      }
+    },
+    "renewed-canonical-short": {
+      "args": [
+        "read",
+        "checkout:performance-ceiling-analysis",
+        "--installed-library",
+        "--revision",
+        "sha256:c498e28d6e04a8df995e3aabdf1c296d8204dd8e4e97c3e446b74ff3ced4d133",
+        "--layer",
+        "L3",
+        "--resource",
+        "playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md",
+        "--omit-resources",
+        "--max-bytes",
+        "5916"
+      ],
+      "exit": 0,
+      "status": "over_budget",
+      "stdout_bytes": 660,
+      "stdout_sha256": "81b990fea0e792b6778168cd1a8a6029cddc0326038ce9d9a9ae9127705cccf4",
+      "stderr_bytes": 0,
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout": "renewed-canonical-short.stdout",
+      "stderr": "renewed-canonical-short.stderr",
+      "receipt_status": "over_budget",
+      "content_sha256": null,
+      "delivered_count": 0,
+      "denied": null,
+      "required_bytes": 5917,
+      "receipt": {
+        "status": "over_budget",
+        "body_bytes": 0,
+        "delivered": [],
+        "required_bytes": 5917,
+        "selection": {
+          "ref": "checkout:performance-ceiling-analysis",
+          "revision": "sha256:c498e28d6e04a8df995e3aabdf1c296d8204dd8e4e97c3e446b74ff3ced4d133",
+          "layer": "L3",
+          "finding": null,
+          "resource": "playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md",
+          "canonical_finding": null,
+          "routes": [
+            "originals"
+          ]
+        }
+      }
+    },
+    "renewed-unlayered-exact": {
+      "args": [
+        "read",
+        "checkout:performance-ceiling-analysis",
+        "--installed-library",
+        "--revision",
+        "sha256:c498e28d6e04a8df995e3aabdf1c296d8204dd8e4e97c3e446b74ff3ced4d133",
+        "--resource",
+        "playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md",
+        "--omit-resources",
+        "--max-bytes",
+        "5917"
+      ],
+      "exit": 0,
+      "status": "delivered",
+      "stdout_bytes": 17097,
+      "stdout_sha256": "c2abd8ab779d28ff32091425a65995fe8dff25a04cbfdbf8fa0a30eb87357e84",
+      "stderr_bytes": 0,
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout": "renewed-unlayered-exact.stdout",
+      "stderr": "renewed-unlayered-exact.stderr",
+      "content_bytes": 5917,
+      "content_sha256": "e96efc42005af591a87b57dd6f1e9bffa8e351bcd023bd093ac37239a0486638",
+      "receipt_status": "delivered",
+      "delivered_count": 1,
+      "denied": null,
+      "required_bytes": null,
+      "receipt": {
+        "status": "delivered",
+        "body_bytes": 5917,
+        "delivered": [
+          {
+            "ref": "checkout:performance-ceiling-analysis.acceptance-criteria",
+            "revision": "sha256:b9061dd86bfe8684fc6fe1f757a7c21696012e274a4a7451dcbd5ff4bbcbdfb2",
+            "paths": [
+              [
+                "originals",
+                "acceptance-criteria"
+              ]
+            ],
+            "source_range_verification": "verified_at_build",
+            "resource": "acceptance-criteria.md",
+            "layer": "L3",
+            "source": {
+              "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+              "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md",
+              "repo": "https://github.com/InferMatrixLab/InferRSI",
+              "sha256": "e96efc42005af591a87b57dd6f1e9bffa8e351bcd023bd093ac37239a0486638",
+              "type": "git"
+            },
+            "source_byte_range": [
+              0,
+              5917
+            ],
+            "sha256": "e96efc42005af591a87b57dd6f1e9bffa8e351bcd023bd093ac37239a0486638",
+            "bytes": 5917
+          }
+        ],
+        "selection": {
+          "layer": "L3",
+          "finding": null,
+          "canonical_finding": null,
+          "routes": [
+            "originals"
+          ]
+        }
+      }
+    },
+    "renewed-unlisted-alias": {
+      "args": [
+        "read",
+        "checkout:performance-ceiling-analysis",
+        "--installed-library",
+        "--revision",
+        "sha256:c498e28d6e04a8df995e3aabdf1c296d8204dd8e4e97c3e446b74ff3ced4d133",
+        "--layer",
+        "L3",
+        "--resource",
+        "playbooks/measurement/performance-ceiling-analysis/references/not-in-manifest.md",
+        "--omit-resources",
+        "--max-bytes",
+        "20000"
+      ],
+      "exit": 0,
+      "status": "resource_unavailable",
+      "stdout_bytes": 604,
+      "stdout_sha256": "f5db60e114e5b77cd5327f95703ba607f95bcfed0e99efb8fad0d9a25e2b43fd",
+      "stderr_bytes": 0,
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout": "renewed-unlisted-alias.stdout",
+      "stderr": "renewed-unlisted-alias.stderr",
+      "receipt_status": "resource_unavailable",
+      "content_sha256": null,
+      "delivered_count": 0,
+      "denied": null,
+      "required_bytes": null,
+      "receipt": {
+        "status": "resource_unavailable",
+        "body_bytes": 0,
+        "delivered": [],
+        "selection": {
+          "ref": "checkout:performance-ceiling-analysis",
+          "revision": "sha256:c498e28d6e04a8df995e3aabdf1c296d8204dd8e4e97c3e446b74ff3ced4d133",
+          "layer": "L3",
+          "finding": null,
+          "resource": "playbooks/measurement/performance-ceiling-analysis/references/not-in-manifest.md"
+        }
+      }
+    },
+    "old-canonical-exact": {
+      "args": [
+        "read",
+        "checkout:performance-ceiling-analysis",
+        "--installed-library",
+        "--revision",
+        "sha256:a9d4b8dff612d5274398a57202fe0907b310675c5106b1333138f6365a42bf19",
+        "--layer",
+        "L3",
+        "--resource",
+        "playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md",
+        "--omit-resources",
+        "--max-bytes",
+        "5917"
+      ],
+      "exit": 0,
+      "status": "unavailable_revision",
+      "stdout_bytes": 608,
+      "stdout_sha256": "086f6e30ef648b2b7e08065f34c826af2120426212636619d40a1e45d0041bfd",
+      "stderr_bytes": 0,
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stdout": "old-canonical-exact.stdout",
+      "stderr": "old-canonical-exact.stderr",
+      "receipt_status": "unavailable_revision",
+      "content_sha256": null,
+      "delivered_count": 0,
+      "denied": null,
+      "required_bytes": null,
+      "receipt": {
+        "status": "unavailable_revision",
+        "body_bytes": 0,
+        "delivered": [],
+        "selection": {
+          "ref": "checkout:performance-ceiling-analysis",
+          "revision": "sha256:a9d4b8dff612d5274398a57202fe0907b310675c5106b1333138f6365a42bf19",
+          "layer": "L3",
+          "finding": null,
+          "resource": "playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md"
+        }
+      }
+    },
+    "renewed-legacy-material-exact": {
+      "args": [
+        "read",
+        "checkout:performance-ceiling-analysis",
+        "--installed-library",
+        "--revision",
+        "sha256:c498e28d6e04a8df995e3aabdf1c296d8204dd8e4e97c3e446b74ff3ced4d133",
+        "--material",
+        "--resource",
+        "playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md",
+        "--omit-resources",
+        "--max-bytes",
+        "5917"
+      ],
+      "exit": 2,
+      "status": null,
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_bytes": 317,
+      "stderr_sha256": "1162bfee36d9496d2fdde21dac6722b220fdc8e0a4e7eb6f9598462b15fff621",
+      "stdout": "renewed-legacy-material-exact.stdout",
+      "stderr": "renewed-legacy-material-exact.stderr",
+      "receipt_status": null,
+      "content_sha256": null,
+      "delivered_count": 0,
+      "denied": null,
+      "required_bytes": null,
+      "receipt": {}
+    }
+  }
+}
