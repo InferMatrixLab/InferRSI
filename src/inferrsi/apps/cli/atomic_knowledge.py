@@ -275,8 +275,18 @@ class AtomicKnowledgeCLI:
         }
 
     def _read_resource(self, args: Namespace, *, max_bytes: int) -> dict:
-        if (args.layer not in (None, "L3") or args.finding is not None
-                or args.material or args.compact):
+        # An explicit resource takes precedence over the legacy material view.
+        unlayered_skill = (
+            args.layer is None
+            and args.id.startswith("checkout:")
+            and self.catalog[args.id]["kind"] == "skill"
+        )
+        if (
+            args.layer not in (None, "L3")
+            or args.finding is not None
+            or (args.material and not unlayered_skill)
+            or args.compact
+        ):
             raise ValueError("Pinned resources require --layer L3 or an unlayered read")
         delivery = self.reader.read_selection(
             args.id, revision=args.revision, layer="L3", resource=args.resource,
@@ -294,12 +304,7 @@ class AtomicKnowledgeCLI:
             encoded = _encode_body(body)
             if "text" in encoded:
                 result["content"] = encoded["text"]
-                if (
-                    args.layer is None
-                    and args.omit_resources
-                    and args.id.startswith("checkout:")
-                    and self.catalog[args.id]["kind"] == "skill"
-                ):
+                if unlayered_skill and args.omit_resources:
                     _, bundle = self.source.read_resolved(args.id, revision=args.revision)
                     result.update(_skill_resource_metadata(bundle))
             else:
