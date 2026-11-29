@@ -44,6 +44,8 @@
 
 ### Changed
 
+- Rename the internal Harness service Profile receipt module from `serving._profile` to
+  `serving.profile_receipt`. Profile receipts and offline replay retain their existing format.
 - The Python `inferrsi.harness.api.Harness` wrapper is retired (Refs #766).
   Replace `Harness.allocate(...)` with `inferrsi.harness.records.allocate_attempt(...)`,
   `Harness.execute(spec)` with `inferrsi.harness.executor.execute_attempt(store, target, spec, ...)`,
