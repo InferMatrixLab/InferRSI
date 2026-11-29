@@ -12,6 +12,7 @@ from inferrsi.apps.cli import main
 from inferrsi.apps.storage import artifacts
 from inferrsi.harness.records import artifact_primitives, evidence, knowledge_capture
 from inferrsi.knowledge import knowledge_find, knowledge_operations
+from tests.fixtures.campaign_intake import approved_start, preparation_arguments
 from tests.fixtures.diagnosis import diagnosis_args
 
 
@@ -121,6 +122,7 @@ def settings():
             "mode": "absolute",
             "dataset": "synthetic",
             "scorer": "exact-v1",
+            "unit": "points",
             "samples": 2,
             "key": "quality",
             "direction": "maximize",
@@ -145,8 +147,8 @@ def campaign(tmp_path, capsys):
     configuration = tmp_path / "evaluation.json"
     configuration.write_text(json.dumps(settings()))
     args = [
-        "campaign",
-        "start",
+        "session",
+        "start", "project",
         "--session",
         str(root),
         "--repo",
@@ -175,16 +177,16 @@ def campaign(tmp_path, capsys):
 
 def call(campaign, action, *extra, expected=0):
     args = (
-        campaign["start"]
+        approved_start(campaign["start"])
         if action == "start"
-        else ["campaign", action, "--session", str(campaign["root"]), *map(str, extra)]
+        else ["session", action, "--session", str(campaign["root"]), *map(str, extra)]
     )
     assert main(args) == expected
     return json.loads(campaign["capsys"].readouterr().out)
 
 
 def diagnose(campaign):
-    assert main(diagnosis_args(campaign["root"], "campaign")) == 0
+    assert main(diagnosis_args(campaign["root"], "session")) == 0
     campaign["capsys"].readouterr()
 
 
@@ -208,5 +210,7 @@ def submit(campaign, *, expected=0, retry=None, **changes):
 
 def rejected(arguments):
     with pytest.raises(SystemExit) as raised:
+        if arguments[:3] == ["session", "start", "project"]:
+            arguments = preparation_arguments(arguments)
         main(arguments)
     return raised.value.code

@@ -160,6 +160,12 @@ def test_manager_rejects_invalid_budget_before_creating_session(task, tmp_path, 
 
 
 def test_started_task_uses_frozen_protocol_without_registry(session, capsys, monkeypatch):
+    plan = json.loads((session / "plan.json").read_text(encoding="utf-8"))
+    assert main(["benchmarks", "session", "status", "--session", str(session)]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["comparison"] == plan["comparison"] == {"protocol": "task_protocol"}
+    assert status["service_lifetime"] == plan["service_lifetime"] == {"scope": "task_protocol"}
+
     def unavailable(*args):
         raise AssertionError("The running campaign must not rediscover its task")
 
@@ -1420,7 +1426,7 @@ def test_cannbot_query_and_read_trace_to_candidate(tmp_path, task, capsys, monke
 
     ext_hit = next(hit for hit in answer["external"]["items"] if hit["locator"] == locator)
     assert ext_hit["read_args"] == [
-        *operation, "knowledge-read", *session_args, "--search-ref", search_path,
+        "read", *session_args, "--search-ref", search_path,
         "--locator", locator,
     ]
     read_args = ext_hit["read_args"][:-1]
@@ -1479,7 +1485,7 @@ def test_cannbot_query_and_read_trace_to_candidate(tmp_path, task, capsys, monke
     phase["items"] = [uncited]
     assert main(query_args) == 0
     later_search = json.loads(capsys.readouterr().out)["external"]["reference"]["path"]
-    assert main([*operation, "knowledge-read", *session_args, "--search-ref", later_search,
+    assert main(["read", *session_args, "--search-ref", later_search,
                  "--locator", uncited]) == 0
     later_reference = json.loads(capsys.readouterr().out)["reference"]
     later_path = later_reference["path"]
@@ -1665,7 +1671,7 @@ def test_runtime_identity_covers_migrated_process_domain_and_not_removed_executo
     assert {
         "harness/executor/_ordinary.py", "harness/executor/_project.py",
         "harness/executor/_benchmark_child.py", "harness/evaluator/__init__.py",
-        "harness/evaluator/_project.py", "harness/evaluator/_measurement.py",
+        "harness/evaluator/project.py", "harness/evaluator/measurement.py",
     } <= identity.keys()
     assert {"harness/project.py", "harness/measurement.py"}.isdisjoint(identity)
     assert "apps/workflows/campaign.py" in identity
@@ -1777,6 +1783,12 @@ def test_a_session_planned_before_a_runtime_change_is_refused_and_left_unchanged
     assert before["calls.log"].splitlines() == [b"2"]
     assert removed_file in json.loads(before["plan.json"])["runtime_identity"]
     assert removed_file not in session_runtime_identity()
+    from inferrsi.harness.manager import inspect_session_status
+
+    historical = inspect_session_status(session)
+    assert historical["read_only"] is True
+    assert historical["next_action"] == "restore_frozen_runtime"
+    assert historical["pending"] == state["pending"]
     for action in ("status", "recover"):
         output = _refused(session, capsys, action)
         assert "Optimization runtime changed" in output.out + output.err, action

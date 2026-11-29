@@ -15,7 +15,7 @@ def assert_round_blocked(campaign):
     assert (
         rejected(
             [
-                "campaign",
+                "session",
                 "round",
                 "--session",
                 str(root),
@@ -115,6 +115,7 @@ def test_changed_external_baseline_quality_reference_blocks_final(campaign):
         "run_id": "external-run",
         "dataset": "synthetic",
         "scorer": "exact-v1",
+        "unit": "points",
         "samples": 2,
         "quality": 1,
     }

@@ -59,10 +59,14 @@ for old in (
 ):
     assert find_spec("inferrsi.harness." + old) is None, old
 from inferrsi.harness import api
-from inferrsi.harness.executor import LocalCpuTarget
-from inferrsi.harness.records import RunStore, RunStoreReader
+from inferrsi.harness.executor import LocalCpuTarget, execute_attempt
+from inferrsi.harness.records import RunStore, RunStoreReader, allocate_attempt
 
 assert not hasattr(api, "LocalCpuTarget")
+assert not hasattr(api, "Harness")
+assert find_spec("inferrsi.harness.api._harness") is None
+assert callable(execute_attempt)
+assert callable(allocate_attempt)
 try:
     LocalCpuTarget("cpu", "1", Path("relative"))
 except PublicError as error:
@@ -81,11 +85,14 @@ else:
 # The new Harness binding port ships independently of Apps and Benchmark.
 subprocess.run([
     sys.executable, "-I", "-B", "-c",
-    "import sys; from inferrsi.harness import executor; "
-    "from inferrsi.harness.executor import _entry_code; "
-    "assert callable(_entry_code.capture_module); "
-    "from inferrsi.harness.executor import _evidence_capture; "
-    "assert callable(_evidence_capture.observe); "
+    "import sys; from importlib.util import find_spec; "
+    "from inferrsi.harness import executor; "
+    "from inferrsi.harness.executor import entry_code, evidence_capture; "
+    "assert callable(entry_code.capture_module); "
+    "assert callable(evidence_capture.observe); "
+    "assert set(executor.__all__).isdisjoint(('entry_code', 'evidence_capture')); "
+    "assert find_spec('inferrsi.harness.executor._entry_code') is None; "
+    "assert find_spec('inferrsi.harness.executor._evidence_capture') is None; "
     "assert all(callable(getattr(executor, n)) for n in ('prepare_generation', "
     "'read_prepared_binding', 'project_prepared_binding', 'verify_prepared_binding')); "
     "assert not any(n == root or n.startswith(root + '.') for n in sys.modules "
@@ -667,7 +674,9 @@ inventory = {
     **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
     **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
 }
-assert len(inventory) == 775, f"installed resource count is {len(inventory)}, expected 775"
+assert len(inventory) == 777, f"installed resource count is {len(inventory)}, expected 777"
+for task in ("task-day-0", "task-performance"):
+    assert f"knowledge/data/skill_library/tasks/{task}/intake.json" in inventory
 for name in inventory:
     if "/skill_library/" in name and name.endswith("/SKILL.md"):
         assert name.removesuffix("SKILL.md") + "metadata.json" not in inventory, name
@@ -1035,7 +1044,8 @@ check_installed_abba_runner()
 for retired in ("inferrsi.model.protocols", "inferrsi.model.validators"):
     assert_not_importable(retired)
 for canonical in ("inferrsi.benchmark.metrics", "inferrsi.benchmark.artifacts",
-                  "inferrsi.benchmark.validators.flare", "inferrsi.benchmark.validators.image"):
+                  "inferrsi.benchmark.validators.flare", "inferrsi.benchmark.validators.image",
+                  "inferrsi.benchmark.validators.video"):
     assert find_spec(canonical) is not None, canonical
 # The flare CLI runs from the installed wheel only under its new path.
 with tempfile.TemporaryDirectory(prefix="inferrsi-flare-cli-") as cli_cwd:

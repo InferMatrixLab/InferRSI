@@ -18,17 +18,21 @@ def run_session(
     task_source: Path | None = None,
     external_knowledge=None, external_provider=None,
     external_project=None, external_provider_for=None, report_metadata=None,
+    complete_project=None,
 ) -> dict:
     """Run one typed session operation with dependencies supplied by the host."""
     from .. import evaluator, executor, indexer
     from . import _state as state
-    from ._runtime import session_runtime_identity
+    from ._runtime import session_runtime_digest, session_runtime_identity
 
     if not isinstance(request, SessionRequest):
         raise TypeError("run_session requires a managed session request")
     root = request.session.resolve()
     if isinstance(request, (StartProjectSession, StartBenchmarkSession)):
         project = isinstance(request, StartProjectSession)
+        initialize = state.initialize
+        if project and complete_project is not None:
+            initialize = partial(complete_project, initialize=state.initialize)
         from inferrsi.harness.executor import prepare_task_protocol
         from inferrsi.harness.executor.candidates import identity, retain
         from inferrsi.harness.records.artifact_primitives import sha256
@@ -72,6 +76,7 @@ def run_session(
                 "metric_key",
                 "metric_unit",
                 "quality_key",
+                "quality_benchmark",
                 "scope",
                 "direction",
                 "min_improvement_pct",
@@ -95,9 +100,11 @@ def run_session(
                     raise ValueError(
                         "--decision paired and --require-explanation apply to AB/BA campaigns"
                     )
+                runtime_identity = session_runtime_digest()
                 settings = prepare_service(root, request)
                 plan = {
                     "schema_version": 3,
+                    "runtime_identity": runtime_identity,
                     "condition": request.condition,
                     "round_limit": request.rounds,
                     "max_seconds": max_seconds,
@@ -108,16 +115,17 @@ def run_session(
                     "evaluation_timeout_seconds": request.evaluation_timeout_seconds,
                     "evaluation_prefix": evaluation_prefix,
                     "python": request.python,
+                    **state._service_execution_policy(),
                     **({"allow_final_continuation": True} if allow_continuation else {}),
                     **settings,
                 }
-                result = state.initialize(root, plan)
+                result = initialize(root, plan)
                 result["instructions"] = (
-                    "Run campaign baseline before candidate search. Record the measured "
-                    "bottleneck with campaign diagnose before knowledge or rounds. "
-                    "Use campaign round for each "
+                    "Run session baseline before candidate search. Record the measured "
+                    "bottleneck with session diagnose before knowledge or rounds. "
+                    "Use session round for each "
                     "committed candidate; investigate INCONCLUSIVE results before explicit retry. "
-                    "Finish with campaign final; final does not collect a profile."
+                    "Finish with session final; final does not collect a profile."
                 )
                 return result
             if request.evaluation_config is not None or any(
@@ -133,7 +141,8 @@ def run_session(
                 raise ValueError("Campaign output must be outside the editable project")
             identity(repo, request.include)  # Reject invalid inputs before preparation writes.
             specification = {key: getattr(request, key) for key in (
-                "metric_key", "metric_unit", "quality_key", "scope", "direction",
+                "metric_key", "metric_unit", "quality_key", "quality_benchmark",
+                "scope", "direction",
                 "min_improvement_pct", "repetitions", "warmups", "decision",
                 "require_explanation")}
             specification.update(measure_command=shlex.split(request.measure_command),
@@ -175,28 +184,33 @@ def run_session(
                 "evaluation_timeout_seconds": request.evaluation_timeout_seconds,
                 "evaluation_prefix": evaluation_prefix, "python": request.python,
                 "runtime_identity": session_runtime_identity(), **candidate, **settings}
+        plan["comparison"] = (
+            {"protocol": "abba", "decision": request.decision,
+             "require_explanation": request.require_explanation}
+            if project else {"protocol": "task_protocol"}
+        )
+        plan["service_lifetime"] = {"scope": "task_protocol"}
         if external_knowledge:
             plan["external_knowledge"] = external_knowledge
             plan["external_knowledge_project"] = external_project
         if report_metadata is not None:
             plan["report_metadata"] = report_metadata
-        result = state.initialize(root, plan)
-        operation = "campaign" if project else "benchmarks session"
+        result = initialize(root, plan)
         result["instructions"] = (
-            f"Read the frozen TASK.md. Record the measured bottleneck with {operation} "
+            "Read the frozen TASK.md. Record the measured bottleneck with session "
             "diagnose first. When knowledge is permitted, use find with --session, "
             "then execute a selected hit's read_args to read and retain its body. "
             "Edit the returned working_candidate within its declared input scope. "
-            f"Before each {operation} round, declare its hypothesis. "
+            "Before each session round, declare its hypothesis. "
             "Record other options you considered with --alternative and why you chose the "
             "submitted candidate with --selection-reason. "
             "Read the observation, keep failures and use feedback for the next change. "
-            f"Follow the frozen round policy, then run {operation} final to retest independently. "
+            "Follow the frozen round policy, then run session final to retest independently. "
             "Report summary.json and its curve. Import actual usage exports when available."
         )
         if external_knowledge:
             result["instructions"] += (
-                f" Read external hits with {operation} knowledge-read. Cite the delivered "
+                " Use the returned read_args for external hits. Cite the delivered "
                 "item or read receipt with --knowledge-ref when submitting a candidate."
             )
         return result

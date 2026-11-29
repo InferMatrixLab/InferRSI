@@ -36,7 +36,7 @@ Supply a JSON file with these fields; every threshold and workload is explicit:
 | `scenarios` | Objects declaring unique string `id`, `workload`, positive integer `requests`, and positive integer `required_successes` no greater than requests |
 | `objectives` | Objects described below; at least one participates in gain assessment |
 | `ranking` | Unique objective IDs in priority order |
-| `quality` | `mode`, `dataset`, `scorer`, `key`, `direction`, positive integer `samples`, plus the corresponding quality gate |
+| `quality` | `mode`, `dataset`, `scorer`, `key`, `unit`, `direction`, positive integer `samples`, plus the corresponding quality gate |
 | `stagnation` | `{"disabled": true}`, or positive integer `rounds` and `action` equal to `advisory` or `pause` |
 | `screening` | Optional argv `command` and positive `estimated_gain`; the estimate never replaces a formal gate |
 
@@ -50,7 +50,13 @@ thresholds for negative-valued domains.
 
 For quality, `absolute` requires `threshold`. `baseline_comparison` requires
 nonnegative `tolerance` and compares with the compatible retained baseline score.
-By default the baseline service collects the reference after its performance.
+The approved `quality.unit` is the scale for the threshold and the additive
+tolerance. Each scored receipt, including an external baseline reference, reports
+its own `unit`. The harness converts `fraction` / `ratio` and `%` / `percent`
+to the approved scale before storing the score. Other units must match exactly.
+Unknown or incompatible units produce `INCONCLUSIVE`. A baseline tolerance in
+`%` specifies percentage points. By default the baseline service collects the
+reference after its performance.
 An optional `reference_path` points inside the retained protocol to a compatible
 existing baseline quality result. In addition to the quality-result fields,
 that result declares `revision`, `conditions`, `service_id`, and `run_id`.
@@ -85,7 +91,7 @@ Harness checks service liveness and binding between stages.
 Each measurement result contains `scenarios[scenario_id]` with `workload`, actual
 `requests`, `successes`, the declared metric fields, and `units[objective_id]`.
 Every repetition covers every required scenario. Warmup results are separate.
-Quality results contain `dataset`, `scorer`, `samples`, and the declared numeric
+Quality results contain `dataset`, `scorer`, `samples`, `unit`, and the declared numeric
 score field. An explicit `status: candidate_failure` from precheck/quality is a
 rejection; crashes, absent evidence and incompatible results are INCONCLUSIVE.
 
@@ -112,20 +118,22 @@ evaluation's INCONCLUSIVE verdict.
 
 ## Lifecycle
 
-Use `campaign start --help` for shared budget/input arguments. In service mode
+Use `session start project --help` for shared budget/input arguments. In service mode
 supply `--evaluation-config <protocol.json>` and omit the AB/BA single-metric,
 quality-command and sampling flags. Mixing both parameter sets is an error.
 
+Prepare the executable brief and confirm the final card using the [campaign hand-off](task-intake.md#campaign-hand-off).
+
 ```text
-inferrsi campaign start --evaluation-mode service_reuse --evaluation-config <protocol.json> ...
-inferrsi campaign baseline --session <campaign>
-inferrsi campaign diagnose --session <campaign> --bottleneck <description> --evidence <summary.txt>
+inferrsi session start project --intake <approved-record.json> --evaluation-mode service_reuse --evaluation-config <protocol.json> ...
+inferrsi session baseline --session <campaign>
+inferrsi session diagnose --session <campaign> --bottleneck <description> --evidence <summary.txt>
 inferrsi find "<question>" --session <campaign>
 # Run the scoped read command returned for the selected hit.
-inferrsi campaign round --session <campaign> --candidate <committed-project> --hypothesis <text>
-inferrsi campaign profile --session <campaign> --round <round-number>
-inferrsi campaign status --session <campaign>
-inferrsi campaign final --session <campaign> --reason <stop-reason>
+inferrsi session round --session <campaign> --candidate <committed-project> --hypothesis <text>
+inferrsi session profile --session <campaign> --round <round-number>
+inferrsi session status --session <campaign>
+inferrsi session final --session <campaign> --reason <stop-reason>
 ```
 
 `start` prepares the campaign records. The baseline establishes reference
@@ -165,8 +173,8 @@ when recorded. Round acceptance, ranking, progression and final eligibility
 follow the required evaluation evidence.
 
 ```text
-inferrsi campaign recover --session <campaign>
-inferrsi campaign round --session <campaign> --candidate <committed-project> \
+inferrsi session recover --session <campaign>
+inferrsi session round --session <campaign> --candidate <committed-project> \
   --hypothesis <text> --retry-of <attempt-id> --repair-reason <investigation>
 ```
 
@@ -227,23 +235,23 @@ its own service.
 
 For an up-to-budget service-reuse campaign, add `--allow-final-continuation`
 when starting the campaign to allow one explicit continuation. After a completed
-independent FAIL with verified cleanup, `campaign status` reports
+independent FAIL with verified cleanup, `session status` reports
 `can_continue: true` when the retained references are valid and a search round
 and search time remain. If continuation is unavailable, read
 `continuation_block_reason`. Use the failed final's `attempt_id` and submit a
 committed candidate.
 
 ```text
-inferrsi campaign round --session <campaign> --candidate <committed-project> \
+inferrsi session round --session <campaign> --candidate <committed-project> \
   --hypothesis <candidate-change> --continue-after-final <attempt-id> \
   --continuation-reason <why-search-should-continue>
-inferrsi campaign final --session <campaign> --reason <why-search-stopped>
+inferrsi session final --session <campaign> --reason <why-search-stopped>
 ```
 
 The first continued round records the prior final and continuation reason in
 the same locked admission that allocates the round. The original round cap,
 deadline and final reserve apply. If admission is interrupted, use
-`campaign recover` to settle the retained attempt under the usual cleanup
+`session recover` to settle the retained attempt under the usual cleanup
 rules. An explicit retry of an inconclusive round uses its existing round slot.
 
 Status and the summary list each final attempt with its candidate, verdict and
@@ -254,7 +262,7 @@ available with its own observation and previously published bundle.
 
 ## Profiling a settled round
 
-Run `inferrsi campaign profile --session <campaign> --round <round-number>` to
+Run `inferrsi session profile --session <campaign> --round <round-number>` to
 capture the last settled PASS or FAIL attempt of that round. This also works
 after the evaluation deadline or a completed final. The retained revision,
 protocol, effective configuration and conditions must be reproducible, the
@@ -282,7 +290,7 @@ Large errors have a bounded summary.
 When available, `details_path` locates the full error or stage receipt relative
 to the campaign directory.
 
-The `rounds` list in `campaign status` shows the latest recorded attempt of every
+The `rounds` list in `session status` shows the latest recorded attempt of every
 round, including after finalization. The CLI and dashboard show `"profiling": {"available": false}` for a round
 without a usable capture. When available, `result` and `artifacts` contain
 campaign-relative paths. The latest usable backfill takes precedence over inline
@@ -294,20 +302,24 @@ For previously settled rounds with oversized embedded profiler
 output, the reader verifies the observation against the campaign control record.
 New snapshots of these attempts display the old capture's receipt path.
 Oversized collector errors display a short diagnostic.
-A different runtime can display these records. In an active
-campaign, `status` reports `can_finalize: false` and
-`final_block_reason: runtime_version_mismatch` until the operator uses the
-version shown in `recorded_runtime_version`.
+A different runtime can display these records in read-only mode. The status
+includes `can_finalize: false` and names the mismatch in
+`final_block_reason`. Restore the recorded version and build before resuming.
 
 ## Records, compatibility and validation
 
+The separate intake receipt in `plan/` identifies the approved brief.
 Plan schema 3/state schema 2 are specific to service reuse. Missing mode means
-legacy AB/BA; old plans are not converted. Legacy sessions still require their recorded runtime for resume. This mode stores commit records,
-configuration values, ownership/run IDs and raw evidence without calculating,
-verifying or displaying file/content fingerprints. Runtime checks cover the
-recorded installed package version; this is not a source-byte integrity claim.
-Readonly retained inputs and value/identity checks do not provide cryptographic
-tamper detection. Old AB/BA and other APIs retain their default checks.
+legacy AB/BA. New service-reuse plans retain the package version and a digest
+of the installed session code. A same-version build with different session
+code opens the records read-only. For older service-reuse plans without that
+digest, recover in the verified original deployment. Use its retained install
+or an artifact matched against that deployment's recorded checksum. When
+neither is available, use read-only inspection.
+
+The runtime digest covers installed session code. Service workloads, outputs
+and profiling evidence continue to use commit records, configuration values
+and ownership/run IDs without content fingerprints.
 
 `dashboard --input <campaign>` displays separate objective units, stage results,
 selection, repair history, reference epoch, reminders and final prerequisites.
