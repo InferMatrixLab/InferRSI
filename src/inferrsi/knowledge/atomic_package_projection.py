@@ -7,13 +7,25 @@ import json
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from itertools import groupby
+from sys import maxsize
 
-from .atomic_composition import AtomPin
+from .atomic_composition import AtomPin, AtomUse
 from .atomic_generation import InstalledGeneration
 from .atomic_package_bindings import PackageOriginal, bind_shared_package_originals
 from .atomic_reader import AtomicReader, GroupDelivery, _actions, _refused, _selected
 
 _RECORD = "record.json"
+_ROUTE_PREFIX = "data/skill_library/tasks/inference-task-router/references/routes/"
+_ROUTE_TASKS = {
+    "accuracy.json": "task-accuracy",
+    "day0-model.json": "task-day-0",
+    "debug.json": "task-debug",
+    "derived-engine.json": "task-derived-engine",
+    "independent-engine.json": "task-independent-engine",
+    "performance.json": "task-performance",
+    "version-align.json": "task-version-alignment",
+}
 
 
 @dataclass(frozen=True)
@@ -103,6 +115,14 @@ class PackageProjection:
         uses = bind_shared_package_originals(generation, available, pins) if available else ()
         self._aliases = {use.path[0]: use for use in uses}
         originals_by_alias = {original.alias: original for original in ordered}
+        self._route_tasks = {
+            use: task
+            for filename, task in _ROUTE_TASKS.items()
+            if (use := self._aliases.get(_ROUTE_PREFIX + filename)) is not None
+            and use.pin.ref == f"package:{task}-route-card"
+            and originals_by_alias[_ROUTE_PREFIX + filename].source_path
+            == f"src/inferrsi/knowledge/{_ROUTE_PREFIX}{filename}"
+        }
         pinned_callers: dict[str, FrozenPackageCaller] = {}
         for proof in frozen_callers:
             if proof.pin.ref in pinned_callers:
@@ -194,32 +214,47 @@ class PackageProjection:
         uses = tuple(self._aliases[alias] for alias in aliases if alias != _RECORD)
         include_record = _RECORD in aliases
 
-        record_bytes = len(caller.record) if include_record else 0
-        if uses:
-            reader = AtomicReader(
-                self._generation,
-                permits=lambda atom, action: self._permits_atom(caller.pin, atom, action),
-            )
-            delivery = reader.read_group(
-                uses,
-                max_bytes=max(0, max_bytes - record_bytes),
-                context=context,
-                operations=actions,
-            )
-            if delivery.receipt["status"] == "over_budget":
-                required = delivery.receipt["required_bytes"] + record_bytes
-                return _refused("over_budget", required_bytes=required)
-            if delivery.receipt["status"] != "delivered" or not include_record:
-                return delivery
-        else:
-            delivery = None
-
-        required = record_bytes
+        delivery = self._read_originals(caller, uses, context, actions) if uses else None
+        required = len(caller.record) if include_record else 0
         if delivery is not None:
+            if delivery.receipt["status"] != "delivered":
+                return delivery
             required += delivery.receipt["body_bytes"]
         if max_bytes < required:
             return _refused("over_budget", required_bytes=required)
+        if not include_record:
+            assert delivery is not None
+            return delivery
         return _with_material(delivery, caller, "L3", _RECORD, caller.record, caller.record_receipt)
+
+    def _read_originals(
+        self,
+        caller: PackageCaller,
+        uses: tuple[AtomUse, ...],
+        context: Mapping[str, str],
+        actions: set[str],
+    ) -> GroupDelivery:
+        reader = AtomicReader(
+            self._generation,
+            permits=lambda atom, action: self._permits_atom(caller.pin, atom, action),
+        )
+        bodies = []
+        rows = []
+        # Adjacent groups preserve the frozen order. Caller, revision, and alias
+        # permission have been checked before selecting a pinned route's scope.
+        for task, group in groupby(uses, key=lambda use: self._route_tasks.get(use)):
+            scoped_context = context if task is None else {**context, "task": task}
+            delivery = reader.read_group(
+                tuple(group), max_bytes=maxsize, context=scoped_context, operations=actions
+            )
+            if delivery.receipt["status"] != "delivered":
+                return delivery
+            bodies.extend(delivery.bodies)
+            rows.extend(delivery.receipt["delivered"])
+        return GroupDelivery(
+            bodies=tuple(bodies),
+            receipt={"status": "delivered", "delivered": rows, "body_bytes": sum(map(len, bodies))},
+        )
 
 
 def _with_material(

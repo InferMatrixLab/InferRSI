@@ -43,6 +43,13 @@ ORIGINALS = (
         "d243e2ae44c7badc8e68788153de35fe6ac31de618b7499fef6339eadf396871",
     ),
 )
+ROUTE = (
+    "task-accuracy-route-card",
+    "tasks/inference-task-router/references/routes/accuracy.json",
+    "body.json",
+    1411,
+    "5a672842ec26262d8827f7ce8d92de9bd956859ff5244189c0519b8f0dd188e3",
+)
 PACKAGE_ORIGINALS = tuple(
     PackageOriginal("data/skill_library/" + original, SOURCE + original, length, digest)
     for _, original, _, length, digest in ORIGINALS
@@ -55,16 +62,23 @@ def snapshot(tmp_path_factory):
     authors = make_author_root(root)
     release = root / "release"
     shutil.copytree(RELEASE_ROOT, release)
-    for identity, original, entrypoint, length, digest in ORIGINALS:
+    for identity, original, entrypoint, length, digest in (*ORIGINALS, ROUTE):
         descriptor = identity + ".json"
         author = json.loads((ATOMS / descriptor).read_bytes())
-        relative = author["content"][entrypoint]["path"]
-        raw = (ATOMS / relative).read_bytes()
-        assert len(raw) == length and hashlib.sha256(raw).hexdigest() == digest
-        shutil.copyfile(ATOMS / descriptor, authors / "atoms" / descriptor)
-        for path in (authors / "atoms" / relative, release / SOURCE / original):
+        body = author["content"][entrypoint]
+        if "path" in body:
+            relative = body["path"]
+            raw = (ATOMS / relative).read_bytes()
+            path = authors / "atoms" / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(raw)
+        else:
+            raw = body["text"].encode("utf-8")
+        assert len(raw) == length and hashlib.sha256(raw).hexdigest() == digest
+        shutil.copyfile(ATOMS / descriptor, authors / "atoms" / descriptor)
+        path = release / SOURCE / original
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
 
     target = root / "installed"
     generation = build_generation(authors, target, source_roots={RELEASE: release}, permits=allow)
@@ -137,6 +151,88 @@ def test_projection_preserves_record_identity_and_package_order(snapshot):
         first.pin.ref, resource="../record.json", max_bytes=budget, **options
     )
     assert (unknown.receipt["status"], unknown.bodies) == ("invalid_selection", ())
+
+
+def test_projection_preserves_exact_task_alias_permissions_and_order(snapshot):
+    installed, pins, _ = snapshot
+    identity, original, _, length, digest = ROUTE
+    route = PackageOriginal("data/skill_library/" + original, SOURCE + original, length, digest)
+    reference = "package:" + identity
+    route_pin = AtomPin(reference, installed.catalog[reference]["revision"])
+    originals = (PACKAGE_ORIGINALS[0], route, PACKAGE_ORIGINALS[1])
+    supplied = {**pins, route.alias: route_pin}
+    caller = _projection_caller("first", "a")
+    frozen = (_frozen_caller(caller),)
+    options = {
+        "revision": caller.pin.revision,
+        "layer": "L3",
+        "context": {"task": "task-debug"},
+    }
+    budget = sum(original.size for original in originals) + len(caller.record)
+
+    def project(permits=lambda *_: True, permits_atom=lambda *_: True):
+        return PackageProjection(
+            installed,
+            originals,
+            supplied,
+            (caller,),
+            frozen_callers=frozen,
+            permits=permits,
+            permits_atom=permits_atom,
+        )
+
+    projection = project()
+    full = projection.read_selection(caller.pin.ref, max_bytes=budget, **options)
+    assert full.receipt["status"] == "delivered"
+    assert [_frozen_material(body).sha256 for body in full.bodies[:-1]] == [
+        original.sha256 for original in originals
+    ]
+    assert full.bodies[-1] == caller.record
+
+    single = projection.read_selection(
+        caller.pin.ref, resource=route.alias, max_bytes=length, **options,
+    )
+    assert single.receipt["status"] == "delivered"
+    assert len(single.bodies) == 1
+    assert _frozen_material(single.bodies[0]).sha256 == digest
+
+    over_budget = projection.read_selection(caller.pin.ref, max_bytes=budget - 1, **options)
+    assert over_budget.receipt["status"] == "over_budget"
+    assert over_budget.bodies == ()
+
+    stale_options = options | {"revision": _projection_caller("second", "b").pin.revision}
+    stale = projection.read_selection(
+        caller.pin.ref, resource=route.alias, max_bytes=length, **stale_options,
+    )
+    assert stale.receipt["status"] == "unavailable_revision"
+    assert stale.bodies == ()
+
+    inexact = projection.read_selection(
+        caller.pin.ref, resource="routes/accuracy.json", max_bytes=length, **options,
+    )
+    assert inexact.receipt["status"] == "invalid_selection"
+    assert inexact.bodies == ()
+
+    denies_alias = project(
+        permits=lambda _, __, alias, action: (alias, action) != (route.alias, "retain"),
+    )
+    denies_atom = project(permits_atom=lambda _, pin, action: (pin, action) != (route_pin, "read"))
+    for denied in (denies_alias, denies_atom):
+        for resource, max_bytes in ((None, budget), (route.alias, length)):
+            result = denied.read_selection(
+                caller.pin.ref, resource=resource, max_bytes=max_bytes,
+                operations=("retain",), **options,
+            )
+            assert result.receipt["status"] == "permission_denied"
+            assert result.bodies == ()
+
+    direct = AtomicReader(installed, permits=allow)
+    uses = bind_shared_package_originals(installed, (route,), {route.alias: route_pin})
+    wrong_task = direct.read_group(uses, max_bytes=length, context=options["context"])
+    assert wrong_task.receipt["status"] == "not_applicable"
+    assert wrong_task.bodies == ()
+    matching_task = direct.read_group(uses, max_bytes=length, context={"task": "task-accuracy"})
+    assert matching_task.receipt["status"] == "delivered"
 
 
 def test_projection_refuses_incomplete_or_unpermitted_delivery_and_checks_frozen_bytes(snapshot):
