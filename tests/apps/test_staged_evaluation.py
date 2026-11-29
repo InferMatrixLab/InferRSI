@@ -698,7 +698,7 @@ def test_frozen_parent_only_plan_is_inspectable_but_cannot_continue(campaign, mo
         ("recover", []),
         ("final", []),
     ):
-        assert rejected(["campaign", action, "--session", str(root), *extra]) == 2
+        assert rejected(["session", action, "--session", str(root), *extra]) == 2
         assert "start a new campaign with dual references" in campaign["capsys"].readouterr().err
     assert retained_files() == before
 

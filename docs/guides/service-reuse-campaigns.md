@@ -118,22 +118,22 @@ evaluation's INCONCLUSIVE verdict.
 
 ## Lifecycle
 
-Use `campaign start --help` for shared budget/input arguments. In service mode
+Use `session start project --help` for shared budget/input arguments. In service mode
 supply `--evaluation-config <protocol.json>` and omit the AB/BA single-metric,
 quality-command and sampling flags. Mixing both parameter sets is an error.
 
 Prepare the executable brief and confirm the final card using the [campaign hand-off](task-intake.md#campaign-hand-off).
 
 ```text
-inferrsi campaign start --intake <approved-record.json> --evaluation-mode service_reuse --evaluation-config <protocol.json> ...
-inferrsi campaign baseline --session <campaign>
-inferrsi campaign diagnose --session <campaign> --bottleneck <description> --evidence <summary.txt>
+inferrsi session start project --intake <approved-record.json> --evaluation-mode service_reuse --evaluation-config <protocol.json> ...
+inferrsi session baseline --session <campaign>
+inferrsi session diagnose --session <campaign> --bottleneck <description> --evidence <summary.txt>
 inferrsi find "<question>" --session <campaign>
 # Run the scoped read command returned for the selected hit.
-inferrsi campaign round --session <campaign> --candidate <committed-project> --hypothesis <text>
-inferrsi campaign profile --session <campaign> --round <round-number>
-inferrsi campaign status --session <campaign>
-inferrsi campaign final --session <campaign> --reason <stop-reason>
+inferrsi session round --session <campaign> --candidate <committed-project> --hypothesis <text>
+inferrsi session profile --session <campaign> --round <round-number>
+inferrsi session status --session <campaign>
+inferrsi session final --session <campaign> --reason <stop-reason>
 ```
 
 `start` prepares the campaign records. The baseline establishes reference
@@ -173,8 +173,8 @@ when recorded. Round acceptance, ranking, progression and final eligibility
 follow the required evaluation evidence.
 
 ```text
-inferrsi campaign recover --session <campaign>
-inferrsi campaign round --session <campaign> --candidate <committed-project> \
+inferrsi session recover --session <campaign>
+inferrsi session round --session <campaign> --candidate <committed-project> \
   --hypothesis <text> --retry-of <attempt-id> --repair-reason <investigation>
 ```
 
@@ -235,23 +235,23 @@ its own service.
 
 For an up-to-budget service-reuse campaign, add `--allow-final-continuation`
 when starting the campaign to allow one explicit continuation. After a completed
-independent FAIL with verified cleanup, `campaign status` reports
+independent FAIL with verified cleanup, `session status` reports
 `can_continue: true` when the retained references are valid and a search round
 and search time remain. If continuation is unavailable, read
 `continuation_block_reason`. Use the failed final's `attempt_id` and submit a
 committed candidate.
 
 ```text
-inferrsi campaign round --session <campaign> --candidate <committed-project> \
+inferrsi session round --session <campaign> --candidate <committed-project> \
   --hypothesis <candidate-change> --continue-after-final <attempt-id> \
   --continuation-reason <why-search-should-continue>
-inferrsi campaign final --session <campaign> --reason <why-search-stopped>
+inferrsi session final --session <campaign> --reason <why-search-stopped>
 ```
 
 The first continued round records the prior final and continuation reason in
 the same locked admission that allocates the round. The original round cap,
 deadline and final reserve apply. If admission is interrupted, use
-`campaign recover` to settle the retained attempt under the usual cleanup
+`session recover` to settle the retained attempt under the usual cleanup
 rules. An explicit retry of an inconclusive round uses its existing round slot.
 
 Status and the summary list each final attempt with its candidate, verdict and
@@ -262,7 +262,7 @@ available with its own observation and previously published bundle.
 
 ## Profiling a settled round
 
-Run `inferrsi campaign profile --session <campaign> --round <round-number>` to
+Run `inferrsi session profile --session <campaign> --round <round-number>` to
 capture the last settled PASS or FAIL attempt of that round. This also works
 after the evaluation deadline or a completed final. The retained revision,
 protocol, effective configuration and conditions must be reproducible, the
@@ -290,7 +290,7 @@ Large errors have a bounded summary.
 When available, `details_path` locates the full error or stage receipt relative
 to the campaign directory.
 
-The `rounds` list in `campaign status` shows the latest recorded attempt of every
+The `rounds` list in `session status` shows the latest recorded attempt of every
 round, including after finalization. The CLI and dashboard show `"profiling": {"available": false}` for a round
 without a usable capture. When available, `result` and `artifacts` contain
 campaign-relative paths. The latest usable backfill takes precedence over inline
@@ -394,11 +394,11 @@ advances the count once. Repair attempts retain their original round number.
 | formal | Two concurrencies, 32 requests each, TTFT and TPOT | 100 examples, 95 correct |
 | extra | Retain formal checks, add a concurrency and a tail-latency regression bound | Same 100 examples and gate |
 
-At the boundary, inspect `campaign status` and run the switch before another
+At the boundary, inspect `session status` and run the switch before another
 round. If stagnation paused search, record the analysis with `resume` first.
 
 ```sh
-inferrsi campaign refresh-references --session "$session" --next-stage --reason "Enter formal acceptance"
+inferrsi session refresh-references --session "$session" --next-stage --reason "Enter formal acceptance"
 ```
 
 Admission reserves search time to remeasure the original baseline and the
@@ -429,7 +429,7 @@ After a selected formal candidate passes, an optional third stage can extend
 the formal protocol before an independent final, or after a completed PASS.
 A completed FAIL requires the explicit failed-final continuation workflow to
 resume search. Include `extra.json` in the declared `--protocol` directory at
-campaign start. At append time, `evaluation_config` resolves relative to the
+`session start project`. At append time, `evaluation_config` resolves relative to the
 campaign's frozen copy of that directory. The descriptor itself can live elsewhere.
 
 ```json
@@ -442,7 +442,7 @@ campaign's frozen copy of that directory. The descriptor itself can live elsewhe
 ```
 
 ```sh
-inferrsi campaign refresh-references --session "$session" --stage-config append.json --reason "Add tail-latency guard"
+inferrsi session refresh-references --session "$session" --stage-config append.json --reason "Add tail-latency guard"
 ```
 
 The extra config uses the retained protocol scripts and inputs. Preserve the
@@ -450,7 +450,7 @@ existing workloads, objectives, ranking order, sampling, quality and gates.
 Add at least one new scenario or guard objective. New guard objectives have
 `gain: false`. The controller checks time and the remaining candidate slot
 before freezing the extra target. After a candidate is selected in the last
-stage, `campaign final` first starts the original baseline commit under the final
+stage, `session final` first starts the original baseline commit under the final
 stage's performance protocol and records its measurements and cleanup. It then
 starts the selected candidate independently, rechecks the parent and cumulative
 gates and the stage quality gate, and uses the fresh baseline for the frozen relative final
@@ -463,7 +463,7 @@ Status reports the active stage, due transition, budget and current-stage
 final separately from the retained final history. Each final records its own
 stage, protocol path and epoch. Without a new selected PASS, a final request
 records INCONCLUSIVE. While budget remains, search can continue. To explicitly
-close such a search, use `final --end-search --reason <reason>`. The existing
+close such a search, use `session final --end-search --reason <reason>`. The existing
 opt-in continuation after a completed failed final still uses the original
 round limit, deadline and final reserve.
 

@@ -94,6 +94,11 @@ def _control(root):
             indexer.require_ranking_policy(
                 manifest.get("ranking_policy"), plan.get("ranking_policy")
             )
+        execution_policy = _execution_plan_view(plan)
+        if execution_policy != _execution_plan_view(manifest) or (
+            execution_policy and execution_policy != _service_execution_policy()
+        ):
+            raise ValueError("Incompatible frozen service execution policy")
         service_io.no_fingerprints(plan)
         service_io.no_fingerprints(state)
         return plan, state
@@ -221,12 +226,15 @@ def inspect_session_status(root: Path) -> dict:
     from ._runtime import session_runtime_identity
 
     plan, control = _control(root)
+    recovery = "restore_frozen_runtime"
     if plan.get("evaluation_mode") == "service_reuse":
         plan, state = _service_load(root, plan, control, read_only=True)
         result = _service_status_with_rounds(root, plan, state)
         if result["final_block_reason"] not in _SERVICE_RUNTIME_ERRORS:
             return result
         result["can_continue"] = False
+        if result["final_block_reason"] == "runtime_version_mismatch":
+            recovery = "use_recorded_runtime_version"
     else:
         if control["state"] == "blocked" and control.get("integrity_error"):
             return _integrity_status(root, control)
@@ -235,8 +243,7 @@ def inspect_session_status(root: Path) -> dict:
         if plan["runtime_identity"] == session_runtime_identity():
             return result
     result.pop("recovery_command", None)
-    return {**result, "read_only": True, "can_finalize": False,
-            "next_action": "restore_frozen_runtime"}
+    return {**result, "read_only": True, "can_finalize": False, "next_action": recovery}
 
 
 def _integrity_status(root, control):
@@ -245,6 +252,17 @@ def _integrity_status(root, control):
             "can_finalize": False, "pending": control["pending"],
             "integrity_error": control["integrity_error"], "summary": None,
             **({"cleanup_unconfirmed": gate} if gate is not None else {})}
+
+
+def _execution_plan_view(plan):
+    return {key: plan[key] for key in ("comparison", "service_lifetime") if key in plan}
+
+
+def _service_execution_policy():
+    return {
+        "comparison": {"protocol": "reference_then_candidate"},
+        "service_lifetime": {"scope": "attempt"},
+    }
 
 
 def _ordinary_status(root, plan, state):
@@ -276,6 +294,7 @@ def _ordinary_status(root, plan, state):
         next_action = "confirm_interrupted_process_cleanup"
     return {
         "session": str(root), "state": state["state"], "next_action": next_action,
+        **_execution_plan_view(plan),
         "completed_rounds": len(state["rounds"]), "round_limit": plan["round_limit"],
         "remaining_seconds": max(0, remaining),
         "remaining_search_seconds": max(0, search_remaining),
@@ -1312,6 +1331,7 @@ def _service_initialize(root, plan):
             "evaluation_mode": "service_reuse",
             "protocol_id": state["protocol_id"],
             "diagnosis_required": plan.get("diagnosis_required", False),
+            **_execution_plan_view(plan),
             **({"ranking_policy": plan["ranking_policy"]} if "ranking_policy" in plan else {}),
             **({"allow_final_continuation": True} if plan.get("allow_final_continuation") else {}),
         },
@@ -1631,6 +1651,7 @@ def _service_status(root, plan, state):
     return {
         "session": str(root),
         "evaluation_mode": "service_reuse",
+        **_execution_plan_view(plan),
         "state": state["state"],
         "next_action": next_action,
         **({"blocked_action": blocked_action} if blocked_action is not None else {}),
