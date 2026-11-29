@@ -190,6 +190,7 @@ class InstalledFindings:
             "delivered": [],
         }
         if projected["status"] in {"complete", "partial"}:
+            receipt["status"] = "delivered"
             receipt["body_bytes"] = projected["card_bytes"]
             receipt["delivered"] = [{
                 "ref": ref, "revision": revision, "bytes": projected["card_bytes"],

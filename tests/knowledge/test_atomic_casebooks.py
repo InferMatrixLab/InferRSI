@@ -193,6 +193,8 @@ def test_public_finding_uses_sealed_card_and_original(installed_cases, originals
     )
     delivered = cli.read(args)
     assert delivered["card"] == expected["card"]
+    assert delivered["status"] == expected["status"]
+    assert delivered["receipt"]["status"] == "delivered"
     assert delivered["receipt"]["body_bytes"] == expected["card_bytes"]
     assert delivered["knowledge_generation"] == installed_cases.generation
     assert delivered["ref"] == ref
@@ -222,6 +224,8 @@ def test_public_finding_uses_sealed_card_and_original(installed_cases, originals
     args.max_bytes -= 1
     denied = cli.read(args)
     assert denied["status"] == "over_budget"
+    assert denied["receipt"]["status"] == "over_budget"
+    assert denied["receipt"]["body_bytes"] == 0
     assert denied["knowledge_generation"] == installed_cases.generation
     assert denied["receipt"]["delivered"] == []
     assert denied["receipt"]["required_bytes"] == expected["card_bytes"]
