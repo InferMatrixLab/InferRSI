@@ -64,9 +64,12 @@ jobs:
         continue-on-error: true
         run: python -m pytest -q tests/repository/test_architecture_anchors.py::test_architecture_anchors_resolve_to_existing_sources_and_checks
       - name: Tests (smoke + unit)
+        # Four workers match the standard runner's CPUs; durations keep slow tests visible.
         run: >-
-          pytest -rs --deselect
+          pytest -rs -n 4 --durations=30 -m "not serial" --deselect
           tests/repository/test_architecture_anchors.py::test_architecture_anchors_resolve_to_existing_sources_and_checks
+      - name: Tests that inspect every user process (serial)
+        run: pytest -rs -m serial
 
   dashboard-browser:
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}

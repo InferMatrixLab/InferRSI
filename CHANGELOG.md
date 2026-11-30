@@ -57,6 +57,9 @@
 
 ### Changed
 
+- The ready-lane `full-check` job runs the suite on four `pytest-xdist` workers and
+  reports the 30 slowest tests (Refs #862). The `dev` extra pins `pytest-xdist==3.8.0`.
+  Tests marked `serial` run afterwards in one process; see [tests](tests/README.md).
 - Rename the internal Harness service Profile receipt module from `serving._profile` to
   `serving.profile_receipt`. Profile receipts and offline replay retain their existing format.
 - The Python `inferrsi.harness.api.Harness` wrapper is retired (Refs #766).
