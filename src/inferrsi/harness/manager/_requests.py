@@ -108,6 +108,14 @@ class EvaluateSessionRound(_Retryable):
 
 
 @dataclass(frozen=True, kw_only=True)
+class ScreenServiceCandidates(_Session):
+    """Collect search-only evidence for an ordered set of committed candidates."""
+
+    action: ClassVar[str] = "screen-candidates"
+    candidates: tuple[Path, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
 class FinalizeSession(_Session):
     end_search: bool = False
     action: ClassVar[str] = "final"
@@ -149,4 +157,5 @@ SessionRequest = (
     StartProjectSession | StartBenchmarkSession | SessionStatus | DiagnoseSession
     | ReadSessionKnowledge | BaselineSession | EvaluateSessionRound
     | FinalizeSession | RecoverSession | ProfileSession | RefreshSessionReferences | ResumeSession
+    | ScreenServiceCandidates
 )

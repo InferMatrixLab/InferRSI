@@ -281,3 +281,25 @@ output directory. The threaded CPU test covers qualification orchestration and
 receipt failures. Device findings require the separately approved exclusive
 TP2 run and an independent evidence review. The multimodal cache rebuild has
 its own qualification workload.
+
+## Managed serving frontend
+
+The single-NPU eager runtime exposes `serve_eager_box` for the Harness managed
+search service launcher. The launcher reads the private bootstrap from `INFERRSI_BOX_SERVICE`,
+supplies the registered `RuntimeProfile` for the materialized parent checkout,
+and passes the loaded revision and bootstrap startup deadline to the context.
+The context verifies the eager worker and its process domain, then serves the
+private Box route on the Executor-owned socket using the existing eager frontend
+and worker extension. [Frontend bridge](serving.py)
+
+Route each ordinary generation request through `EagerBoxServing.generate`.
+Pass the collector's stage ID when present and await the ordinary response
+writer in the `emit(output, lineage)` callback. The admission scope runs
+through final delivery. A cancelled or failed stream isolates the frontend and
+aborts the engine request. Both ordinary generation and Box checks use the same
+`AsyncLLM`. Harness runs the frozen benchmark and Evaluator.
+
+Register a deployment with Harness only after independent profile qualification
+for the exact model, versions, device, and serving workload. The device-free
+bridge test exercises routing and drain behavior. It records no Ascend device
+qualification.

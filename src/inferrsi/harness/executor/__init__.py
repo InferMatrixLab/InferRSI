@@ -19,6 +19,7 @@ __all__ = [
     "execute_attempt",
     "execute_ordinary",
     "execute_service_attempt",
+    "execute_service_search",
     "launch_server",
     "post_json",
     "prepare_generation",
@@ -54,6 +55,10 @@ def __getattr__(name):
         from .serving._stage_plan import service_stage_descriptor
 
         return service_stage_descriptor
+    if name == "execute_service_search":
+        from .serving.box_search import execute_service_search
+
+        return execute_service_search
     if name == "execute_service_attempt":
         from .serving._attempt import execute_service_attempt
 

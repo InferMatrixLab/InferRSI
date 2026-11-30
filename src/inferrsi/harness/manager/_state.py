@@ -239,14 +239,22 @@ def status(root: Path) -> dict:
 
 
 def inspect_session_status(root: Path) -> dict:
-    """Read retained status without acquiring a lock or resolving a pending attempt."""
+    """Read retained status and distinguish a live search from unverified retirement."""
     from ._runtime import session_runtime_identity
+    from ._service_search import cleanup_pending, cleanup_status
 
     plan, control = _control(root)
     recovery = "restore_frozen_runtime"
     if plan.get("evaluation_mode") == "service_reuse":
         plan, state = _service_load(root, plan, control, read_only=True)
         result = _service_status_with_rounds(root, plan, state)
+        if cleanup_pending(root):
+            try:
+                with _locked(root):
+                    if cleanup_pending(root):
+                        return cleanup_status(result)
+            except BlockingIOError:
+                return cleanup_status(result, running=True)
         if result["final_block_reason"] not in _SERVICE_RUNTIME_ERRORS:
             return result
         result["can_continue"] = False
@@ -2420,6 +2428,13 @@ def service_command(root, request, *, ranking_policy_for=None):
     else:
         _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
+        from ._service_search import cleanup_error, cleanup_pending, cleanup_status
+
+        if cleanup_pending(root):
+            if action == "status":
+                plan, state = _load(root, read_only=True)
+                return cleanup_status(_service_status_with_rounds(root, plan, state))
+            raise cleanup_error()
         if action == "profile":
             from . import _service_backfill as service_backfill
 

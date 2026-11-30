@@ -168,6 +168,45 @@ Relative zero-to-zero change is zero, never a gain; zero-to-nonzero relative
 change is undefined and INCONCLUSIVE. Declare absolute/percentage-point gates
 before search when zero-capable metrics need those transitions.
 
+## Managed candidate search
+
+Supply at least two committed checkouts in screening order. Candidate screening
+uses the campaign search budget and records diagnostics under `search/`.
+
+```text
+inferrsi session screen-candidates --session <campaign> --candidate <first-checkout> --candidate <second-checkout>
+```
+
+The default runs independent service attempts. A host can supply a registry
+of qualified Box search profiles and a shared host-local device lease to the
+typed session operation. The frozen evaluation settings identify the enrollment
+through `box_search_profile`. Admission matches the enrolled conditions,
+launcher and collectors, and the frozen sequential comparison and attempt
+lifetime. The complete Git delta of each candidate must be confined to the
+enrolled module. [Box search profile](../../src/inferrsi/harness/executor/serving/box_search.py)
+
+Campaigns with the optional candidate static check submit candidates through
+`session round` so the frozen check runs before candidate code.
+
+On the Box path, the Executor owns one parent service and lease for the batch.
+Each candidate records its artifact, activation, and requests alongside the
+actual loaded parent root and revision. Clients receive `INFERRSI_BOX_STAGE`
+for sampled stages and return the live request lineage as `box_requests`.
+The Executor verifies the requests against the private frontend ledger before
+passing the stage data to the normal Evaluator. It then uninstalls the candidate,
+resets the registered state, and verifies that the parent bindings are restored.
+Retained attempt verdicts stay provisional until the batch verifies cleanup.
+A supervisor receipt showing that the launcher was rejected before starting
+a service allows retry after any client processes have been cleared.
+An unverified process domain or external cleanup leaves the campaign terminal.
+Use `service-search-owner.json` to locate the batch and its retained owner
+and cleanup receipts. Have the resource owner verify retirement and reconcile
+any device quarantine before starting another campaign.
+
+Search records carry `qualification: search_only`. Submit a selected checkout
+to `session round` for independent confirmation. `session final` starts a
+separate service from the selected frozen revision.
+
 ## Failure and recovery
 
 Before inline capture, the harness saves the candidate's formal evidence, quality

@@ -215,15 +215,15 @@ def _wait(process: subprocess.Popen, deadline: float, cancellation) -> None:
 
 
 @contextmanager
-def supervised_service(argv, cwd, environment, directory, owner):
-    """Own a foreground service until every client stage has finished."""
+def supervised_service(argv, cwd, environment, directory, owner, *, on_launch_rejected=None):
+    """Own a foreground service and retain positive proof when its exec is rejected."""
     directory.mkdir(parents=True)
     receipt = {**owner, "argv": argv, "cwd": str(cwd), "pid": None,
                "process_group_id": None, "started_at": None, "ended_at": None,
                "domain_empty": None, "returncode": None}
     path = directory / "owner.json"
     atomic_write_json(path, receipt)
-    process, job = None, None
+    process, job, launch_rejected = None, None, False
     try:
         if os.name == "nt":
             job = _WindowsJob()
@@ -232,8 +232,15 @@ def supervised_service(argv, cwd, environment, directory, owner):
         with (directory / "stdout.log").open("wb") as stdout, (
             directory / "stderr.log"
         ).open("wb") as stderr:
-            process = subprocess.Popen(argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
-                                       stdout=stdout, stderr=stderr, shell=False, **options)
+            try:
+                process = subprocess.Popen(
+                    argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
+                    stdout=stdout, stderr=stderr, shell=False, **options,
+                )
+            except (FileNotFoundError, NotADirectoryError, PermissionError):
+                # Popen reports these exec failures before a service can start.
+                launch_rejected = True
+                raise
             if job is not None:
                 job.attach(process)
             receipt.update(pid=process.pid, started_at=_utc_now(),
@@ -247,7 +254,11 @@ def supervised_service(argv, cwd, environment, directory, owner):
                            domain_empty=job.emptied if job else _group_empty(process.pid))
         elif job is not None:
             job.close()
+        if launch_rejected:
+            receipt.update(launch_status="not_spawned", ended_at=_utc_now(), domain_empty=True)
         atomic_write_json(path, receipt)
+        if launch_rejected and on_launch_rejected is not None:
+            on_launch_rejected()
 
 
 def _supervise(
@@ -261,6 +272,7 @@ def _supervise(
     cancellation=None,
     step_limited: bool = False,
     launch=None,
+    before_spawn=None,
 ) -> dict:
     """Run one command inside its own process domain and return the observed facts.
 
@@ -309,6 +321,8 @@ def _supervise(
                 if time.monotonic() >= deadline:
                     run.update(status="timeout", error=timeout_before_launch)
                     return run
+                if before_spawn is not None:
+                    before_spawn()
                 spawned = None
                 process = subprocess.Popen(
                     argv,
@@ -395,7 +409,7 @@ def _supervise(
 
 def execute_command(command: tuple[str, ...], cwd: Path, trial_dir: Path, deadline: float, *,
                     environment: dict | None = None, include_cleanup: bool = False,
-                    record_launch=None) -> dict:
+                    record_launch=None, cancellation=None, before_spawn=None) -> dict:
     """Execute argv under a whole-run deadline, optionally recording the expanded command."""
     trial_dir.mkdir(parents=True)
     result_path = trial_dir / "result.json"
@@ -414,9 +428,11 @@ def execute_command(command: tuple[str, ...], cwd: Path, trial_dir: Path, deadli
     environment = os.environ.copy() if environment is None else environment.copy()
     environment["INFERRSI_RESULT_PATH"] = str(result_path)
     options = {"launch": record_launch(argv)} if record_launch is not None else {}
+    if before_spawn is not None:
+        options["before_spawn"] = before_spawn
     run = _supervise(
         argv, cwd, environment, trial_dir / "stdout.log", trial_dir / "stderr.log", deadline,
-        **options,
+        cancellation=cancellation, **options,
     )
     # Same keys, order and values as the record built before H02.
     record.update(status=run["status"], returncode=run["returncode"])
