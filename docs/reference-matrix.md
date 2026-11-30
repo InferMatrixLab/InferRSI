@@ -249,6 +249,7 @@ SSD/OS systems columns.
 
 | Reference (upstream @ revision) | Role | Used for | Consumed by |
 |---|---|---|---|
+| [NVIDIA host-overhead detector, Perfetto AI skill and AMD TraceLens quality checks (pinned sources)](../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/references/trace-evidence.md#sources-and-adaptation) | evaluation | Reproducible event joins, exposed-time accounting and scoped fallback for incomplete traces | `diagnose-inference-bottleneck` |
 | LearningToCommit/LearningToCommit @ 7e5a1d7 | history learning | temporal-split method (train/test cutoff discipline) | `repository-evolution-analysis` |
 | yetone/magpie @ 77800032 | corpus | carried 3,428-commit history and subsystem analysis; not causal proof of speed or automation | `repository-evolution-analysis`; new coordination case pending Dot delivery and owner review |
 | VectorSpaceLab/AREX-Skill @ ac3fe1af | distillation | repo→skill distillation model, artifact lifecycle, refresh/provenance policy | `npu-skill-factory` |
