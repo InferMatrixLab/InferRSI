@@ -116,6 +116,7 @@ def test_score_reports_quality_and_sensitivity(tmp_path):
         "selfcheck_pass": 2, "selfcheck_fail": 1, "selfcheck_inconclusive": 0,
         "selfcheck_missing": 0, "no_calibration": 1, "empty_patch": 1, "timed_out": 0,
         "probe_exposed": 0,
+        "source_anchor_unverified": 1,
     }
     assert result["sensitivity"]["exclude_no_calibration"] == pytest.approx(0.45 - 0.2)
     assert result["sensitivity"]["exclude_selfcheck_not_pass"] == pytest.approx(0.3 - 0.1)
@@ -824,3 +825,112 @@ def test_group_cleanup_includes_a_later_fork_after_its_leader_exited(monkeypatch
     states[10] = ("S", "recycled-leader")
     assert TASK.kill_group(10, signal.SIGTERM, "original-leader") == {}
     assert len(signals) == 1
+
+
+@pytest.mark.parametrize("interruption", ["between_anchors", "after_anchors", "receipt_save"])
+def test_interrupted_calibration_refuses_resume_and_scoring(tmp_path, monkeypatch, interruption):
+    root = make_suite(tmp_path)
+    runs = tmp_path / "runs"
+    calls = []
+
+    def mode(self, mode, out, extra, step, timeout):
+        calls.append(step)
+        if mode == "oracle":
+            target = out / "oracle"
+            target.mkdir(parents=True)
+            (target / "result.json").write_text(json.dumps({
+                "status": "graded", "score": {"speedup": 2.0, "reward": 1,
+                                               "hard_fail_reasons": []}}))
+        return {"rc": 0, "status": "graded", "landing_exit": 0}
+
+    original_write = TASK.atomic_write
+    original_ref = TASK.Worker.write_ref
+    original_save = TASK.Worker.save
+
+    def write(path, text):
+        if path.name == "verifier-correctness-manifest.json":
+            raise KeyboardInterrupt("interrupted between anchor writes")
+        original_write(path, text)
+
+    def write_ref(self, measured):
+        original_ref(self, measured)
+        raise KeyboardInterrupt("interrupted after anchor writes")
+
+    def save(self):
+        if "calibration" in self.summary["steps"]:
+            raise KeyboardInterrupt("interrupted before receipt replace")
+        original_save(self)
+
+    monkeypatch.setattr(TASK.Worker, "mode", mode)
+    if interruption == "between_anchors":
+        monkeypatch.setattr(TASK, "atomic_write", write)
+    elif interruption == "after_anchors":
+        monkeypatch.setattr(TASK.Worker, "write_ref", write_ref)
+    else:
+        monkeypatch.setattr(TASK.Worker, "save", save)
+    argv = ["--root", str(root), "--runs", str(runs), "--task", "kfc/fake",
+            "--executor", "docker", "--agent-command", "true", "--run-id", "run",
+            "--plan-sha", "plan"]
+    with pytest.raises(KeyboardInterrupt):
+        TASK.main(argv)
+    summary_path = runs / "kfc__fake" / "summary.json"
+    saved = json.loads(summary_path.read_text())
+    assert saved["calibration_pending"] and saved["anchor_sha256"]
+    assert "calibration" not in saved["steps"]
+    package = runs / "kfc__fake/suite/package"
+    assert (package / "tests/ref_speedup.txt").read_text().strip() == "2"
+    manifest = json.loads((package / "tests/verifier-correctness-manifest.json").read_text())
+    assert manifest["ref_speedup"] == (1.0 if interruption == "between_anchors" else 2.0)
+    assert (root / "tasks/kfc/fake/task/tests/ref_speedup.txt").read_text().strip() == "1.0"
+    calls.clear()
+    assert TASK.main(argv) == 1
+    assert not calls
+    assert json.loads(summary_path.read_text()) == saved
+    ident = {"run_id": "run", "plan_sha256": "plan", "plugin_sha256": None}
+    assert AB.finished(saved, ident)  # No wrapper/resource allocation on an outer retry.
+    monkeypatch.setattr(AB, "run_pool", lambda *args: pytest.fail("blocked task launched a pool"))
+    counts = AB.run(SimpleNamespace(max_attempts=3), [{"task": "kfc/fake"}], tmp_path, ident)
+    assert counts["new"] == [] and counts["reused"] == ["kfc/fake"]
+    result = AB.score_tasks([{"task": "kfc/fake"}], tmp_path, ident)
+    assert result["scored"] == 0
+    assert result["unscored"][0]["state"] == "calibration_pending"
+
+
+@pytest.mark.parametrize("anchor", ["ref_speedup.txt", "verifier-correctness-manifest.json"])
+def test_no_calibration_rejects_source_anchor_mismatching_index(tmp_path, monkeypatch, anchor):
+    root = make_suite(tmp_path)
+    source = root / "tasks/kfc/fake/task/tests" / anchor
+    source.write_text("4.0\n" if anchor.endswith(".txt") else json.dumps({"ref_speedup": 4.0}))
+    monkeypatch.setattr(TASK.Worker, "mode", lambda *args: pytest.fail("must not launch a step"))
+    runs = tmp_path / "runs"
+    assert TASK.main(["--root", str(root), "--runs", str(runs), "--task", "kfc/fake",
+                      "--executor", "docker", "--no-calibration", "--agent-command", "true",
+                      "--run-id", "run", "--plan-sha", "plan"]) == 1
+    summary = json.loads((runs / "kfc__fake/summary.json").read_text())
+    assert summary["source_anchor_matches_index"] is False
+    assert summary["anchor_source_failed"]
+    result = AB.score_tasks([{"task": "kfc/fake"}], tmp_path)
+    assert result["scored"] == 0 and result["unscored"][0]["state"] == "anchor_source_failed"
+
+
+def test_unknown_source_anchor_is_visible_in_score_quality(tmp_path):
+    write_summary(tmp_path, "kfc/g0", ref=None)
+    result = AB.score_tasks(plan()[:1], tmp_path)
+    assert result["quality"]["no_calibration"] == 1
+    assert result["quality"]["source_anchor_unverified"] == 1
+    assert "源锚点未验证 1" in AB.render(result, None)
+
+
+def test_existing_snapshot_without_anchor_receipt_refuses_resume(tmp_path, monkeypatch):
+    root = make_suite(tmp_path)
+    runs = tmp_path / "runs"
+    args = SimpleNamespace(root=root, runs=runs, task="kfc/fake", taskenv=None,
+                           venv=None, executor="docker", plugin=None, agent_env=[],
+                           run_id="run", plan_sha="plan", plugin_sha=None)
+    worker = TASK.Worker(args)
+    worker.prepare_suite()
+    del worker.summary["anchor_sha256"]
+    worker.save()
+    monkeypatch.setattr(TASK.Worker, "mode", lambda *args: pytest.fail("must not launch a step"))
+    with pytest.raises(ValueError, match="no durable anchor receipt"):
+        TASK.Worker(args).run()

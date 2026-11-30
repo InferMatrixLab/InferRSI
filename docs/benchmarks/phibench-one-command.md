@@ -90,6 +90,21 @@ including executor, oracle tolerance, retry limits and explicit default values.
 Each summary records the digests of the actual reference anchor and verifier
 manifest used for grading. Unexpected edits to those saved anchors block resume.
 
+Calibration saves a durable pending marker before writing either anchor. Its
+result and the updated anchor digests commit together in one summary replace.
+An interrupted update blocks resume and scoring; use a fresh output directory.
+Existing snapshots without an anchor receipt also refuse resume.
+
+Keep the base `--venv` and `--pythonpath` source checkout unchanged throughout a
+run and its resumes. Their contents are not hashed. Changing dependencies or
+the source checkout requires a fresh output directory with the new environment.
+Step copies provide write isolation; they do not freeze these external inputs.
+
+For `--no-calibration`, available numeric source anchors are compared with the
+task-index reference value. A mismatch stops the task. Missing/unsupported
+reference metadata is recorded as unknown and counted as an unverified source
+anchor in score quality; the actual file digests remain in the summary.
+
 A probe must exit successfully before calibration or either arm, including when
 reusing a saved probe. Missing results, timeouts and nonzero exits stop the task
 and exclude its rewards from scoring. On Linux, timeout cleanup retains each
@@ -114,6 +129,7 @@ therefore reports, over the selected tasks:
 
 - selfcheck `PASS` / `FAIL` / `INCONCLUSIVE` / missing;
 - tasks with no host calibration (`ref_l20` is missing);
+- uncalibrated tasks whose source anchor could not be checked against the index;
 - tasks where at least one arm captured an empty patch;
 - tasks where an arm timed out;
 - tasks whose probe exposed `tests/` or `solution/` to the agent (the task

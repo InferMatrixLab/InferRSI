@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import shlex
 import shutil
@@ -242,7 +243,8 @@ class Worker:
         """Keep calibration writes inside this task's persistent run snapshot."""
         target = self.base / "suite"
         entry = {**self.entry, "package_root": "package"}
-        if not target.exists():
+        created = not target.exists()
+        if created:
             source = (self.root / self.entry["package_root"]).resolve()
             if self.root not in source.parents:
                 raise ValueError("task package escapes the suite root")
@@ -259,7 +261,14 @@ class Worker:
             raise ValueError("task snapshot differs from the run; use a new output directory")
         self.root, self.entry = target, entry
         saved = self.summary.get("anchor_sha256")
-        if saved is not None and saved != self.anchor_digests():
+        if created:
+            self.summary["anchor_sha256"] = self.anchor_digests()
+            self.summary["source_anchor_matches_index"] = self.anchors_match_index()
+            self.save()
+        elif saved is None:
+            raise ValueError("task snapshot has no durable anchor receipt; "
+                             "use a new output directory")
+        elif saved != self.anchor_digests():
             raise ValueError("saved task anchors changed; use a new output directory")
 
     def anchor_digests(self) -> dict:
@@ -267,6 +276,28 @@ class Worker:
         return {name: hashlib.sha256((package / name).read_bytes()).hexdigest()
                 if (package / name).is_file() else None
                 for name in ("tests/ref_speedup.txt", "tests/verifier-correctness-manifest.json")}
+
+    def anchors_match_index(self) -> bool | None:
+        """Compare available numeric source anchors; unknown is reported explicitly."""
+        package = self.root / self.entry["package_root"]
+        expected = self.entry.get("ref_speedup")
+        values = []
+        try:
+            ref = package / "tests/ref_speedup.txt"
+            if ref.is_file():
+                values.append(float(ref.read_text().strip()))
+            manifest = read_json(package / "tests/verifier-correctness-manifest.json", {})
+            value = manifest.get("ref_speedup")
+            if isinstance(value, dict):
+                value = value.get("value")
+            if value is not None:
+                values.append(float(value))
+            expected = float(expected)
+        except (OSError, TypeError, ValueError, AttributeError):
+            return None
+        if not values or not math.isfinite(expected) or not all(map(math.isfinite, values)):
+            return None
+        return all(value == expected for value in values)
 
     def load_summary(self) -> dict:
         summary = read_json(self.summary_path, {}) or {}
@@ -442,7 +473,16 @@ class Worker:
         if self.summary.get("cleanup_failed"):
             self.log("blocked: previous timeout cleanup failed; inspect survivors before retrying")
             return 1
+        if self.summary.get("calibration_pending"):
+            self.log("blocked: incomplete calibration update; use a fresh output directory")
+            return 1
         self.prepare_suite()
+        if self.args.no_calibration and self.summary.get("source_anchor_matches_index") is False:
+            self.summary["anchor_source_failed"] = True
+            self.summary["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+            self.save()
+            self.log("blocked: source anchors differ from task index")
+            return 1
         steps = self.summary["steps"]
         agent_t = toml_timeout(self.root, self.entry, "agent", 2400)
         verify_t = toml_timeout(self.root, self.entry, "verifier", 1800)
@@ -480,13 +520,18 @@ class Worker:
                     if isinstance(run["speedup"], (int, float)) and run["speedup"] > 0
                     and not run["hard"]]
             measured = statistics.median(good) if len(good) == 3 else None
+            if measured is not None:
+                # Durable before either anchor write. Any interruption from here
+                # until the single receipt save below must refuse resume.
+                self.summary["calibration_pending"] = True
+                self.save()
             steps["calibration"] = {
                 "runs": runs, "speeds": speeds, "median": measured,
                 "written": self.write_ref(measured) if measured is not None else [],
             }
-            self.save()
             self.log(f"calibration {speeds} median {measured}")
         self.summary["anchor_sha256"] = self.anchor_digests()
+        self.summary.pop("calibration_pending", None)
         self.save()
         if "selfcheck" not in steps:
             out = self.base / "selfcheck"

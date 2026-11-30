@@ -141,7 +141,7 @@ def sha256_dir(path: Path) -> str | None:
 
 
 def execution_settings(args) -> dict:
-    """Everything that changes how a task runs; saved so `--resume --out` restores it."""
+    """Saved execution settings and config digest; external base paths must stay fixed."""
     return {
         "root": str(args.root),
         "venv": str(Path(args.venv).resolve()) if args.venv else None,
@@ -184,8 +184,8 @@ def task_summary(out: Path, task: str) -> dict:
 
 
 def finished(summary: dict, ident: dict) -> bool:
-    """A summary is reusable only when it belongs to this plan and has no open work."""
-    return bool(summary.get("finished")) \
+    """Finished or blocked tasks must not launch another worker for this plan."""
+    return bool(summary.get("finished") or summary.get("calibration_pending")) \
         and summary.get("run_id") == ident["run_id"] \
         and summary.get("plan_sha256") == ident["plan_sha256"] \
         and summary.get("plugin_sha256") == ident["plugin_sha256"]
@@ -298,12 +298,15 @@ def score_tasks(chosen: list[dict], run_dir: Path, ident: dict | None = None) ->
                "device": "GPU" if entry.get("gpus") else "CPU",
                "class": entry.get("reward_class"), "selfcheck": check.get("verdict"),
                "ref_l20": cal.get("median"), "state": "missing",
+               "source_anchor_matches_index": summary.get("source_anchor_matches_index"),
                "probe_exposed": (steps.get("probe") or {}).get("grading_assets_exposed")}
         if not summary:
             rows.append(row)
             continue
-        if summary.get("cleanup_failed"):
-            row["state"] = "cleanup_failed"
+        blocked = next((key for key in ("cleanup_failed", "calibration_pending",
+                                       "anchor_source_failed") if summary.get(key)), None)
+        if blocked:
+            row["state"] = blocked
             rows.append(row)
             continue
         probe = steps.get("probe") or {}
@@ -344,6 +347,9 @@ def score_tasks(chosen: list[dict], run_dir: Path, ident: dict | None = None) ->
                                  ("PASS", "FAIL", "INCONCLUSIVE") for row in valid),
         "probe_exposed": sum(row.get("probe_exposed") is True for row in rows),
         "no_calibration": sum(row.get("ref_l20") is None for row in valid),
+        "source_anchor_unverified": sum(row.get("ref_l20") is None
+                                        and row.get("source_anchor_matches_index") is not True
+                                        for row in valid),
         "empty_patch": sum(any((row.get(arm) or {}).get("patch_bytes") == 0
                                for arm in ("control", "inferrsi")) for row in valid),
         "timed_out": sum(any((row.get(arm) or {}).get("landing_timed_out")
@@ -429,7 +435,8 @@ def render(result: dict, counts: dict | None) -> str:
         f"INCONCLUSIVE {quality['selfcheck_inconclusive']} / 缺失 "
         f"{quality['selfcheck_missing']}；无本机标定 "
         f"{quality['no_calibration']}；至少一组空补丁 {quality['empty_patch']}；"
-        f"超时 {quality['timed_out']}；判分资产暴露 {quality['probe_exposed']}。",
+        f"超时 {quality['timed_out']}；判分资产暴露 {quality['probe_exposed']}；"
+        f"源锚点未验证 {quality['source_anchor_unverified']}。",
         f"敏感性：剔除无标定 {fmt(sensitivity['exclude_no_calibration'])}；"
         f"剔除自检非 PASS {fmt(sensitivity['exclude_selfcheck_not_pass'])}；"
         f"剔除空补丁 {fmt(sensitivity['exclude_empty_patch'])}。",
