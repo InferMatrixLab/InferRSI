@@ -10,6 +10,51 @@ exclusive GPUs. The workload uses a locally materialized
 and the native Wan DMD registry entry. Record the checkpoint revision or local
 weight digests alongside the run. `ffmpeg` with `libx264` must be on `PATH`.
 
+## Adjacent AB/BA comparisons
+
+Run the six Wan DiT changes against a frozen Omni `main` commit. A is the
+native implementation. B fuses the self-attention gated residual, C also
+fuses the FFN gated residual, D increases the Triton tile size, E changes
+the launch grid, F reuses the cross-attention residual buffer, and G
+reuses the first FFN projection buffer for GELU. H reactivates the same
+G artifact under a new activation ID to measure timing variation between
+identical implementations.
+
+```bash
+python examples/omni_video_hot_reload/adjacent.py \
+  --omni-repo "$OMNI_WORKTREE" \
+  --revision "$OMNI_REVISION" \
+  --model "$LOCAL_FASTWAN_CHECKPOINT" \
+  --checkpoint-id "$CHECKPOINT_REVISION" \
+  --output "$ADJACENT_OUTPUT" \
+  --devices 0,1
+```
+
+The sequence is `ABBA, BCCB, CDDC, DEED, EFFE, FGGF, GHHG` in each arm.
+Each block has one warmup and two measured seeds. The repeated middle
+version keeps its active worker and runs a second sampling block. The hot
+arm runs on one engine. The fresh arm makes 21 independent engine starts
+and applies the matched artifact on each before workload warmup. Each arm
+has its own Triton cache and reuses it across its blocks.
+
+The summary includes run time from process launch through cleanup and
+separate time spent waiting for idle devices. For each pair it reports
+aggregate sample-window savings as well as DiT, inference and MP4 E2E
+latency for AB and BA in each arm. DiT time uses CUDA events around
+`predict_noise` and takes the slower rank for each video. Each rank must
+exercise every expected replacement operator during graph warmup and
+capture. Each measured request must replay that activation's graph on
+both ranks. Both seeds must have exact RGB8 parity with A.
+
+The identical-artifact G/H comparison gives an empirical noise reference
+for this run. A change must improve both directions in both arms and pass
+pixel parity to exceed that reference. The summary retains every observed
+delta. `--resume` can continue between completed engine launches when the
+plan still matches. If a process exits mid-launch, its logs and any finished
+blocks remain available for inspection.
+
+## Original tile-size pilot
+
 Run from the InferRSI checkout with the vLLM-Omni Python environment active.
 
 ```bash

@@ -36,8 +36,8 @@ def _record(directory, name, value):
     print(name, json.dumps(value, allow_nan=False), flush=True)
 
 
-def _probe(engine):
-    (rows,) = engine.collective_rpc("pilot_probe", timeout=30)
+def _probe(engine, *, report_dit=False):
+    (rows,) = engine.collective_rpc("pilot_probe", timeout=30, args=(report_dit,))
     if len(rows) != 2 or {row["rank"] for row in rows} != {0, 1}:
         raise RuntimeError(f"Expected a receipt from each of the two workers, got {rows!r}")
     return sorted(rows, key=lambda row: row["rank"])
@@ -55,7 +55,7 @@ def _validate_binding(rows, original, activation_id, digest):
             raise RuntimeError("Worker reported a stale activation or different artifact")
 
 
-async def _generate(engine, output):
+async def _generate(engine, output, *, seed=WORKLOAD["seed"]):
     import numpy as np
     from vllm_omni.diffusion.request import OmniDiffusionRequest
     from vllm_omni.inputs.data import OmniDiffusionSamplingParams
@@ -63,7 +63,10 @@ async def _generate(engine, output):
     request = OmniDiffusionRequest(
         prompt={"prompt": PROMPT, "negative_prompt": ""},
         sampling_params=OmniDiffusionSamplingParams(
-            **WORKLOAD, fps=FPS, output_type="np", extra_args={"sample_solver": "unipc"}
+            **(WORKLOAD | {"seed": seed}),
+            fps=FPS,
+            output_type="np",
+            extra_args={"sample_solver": "unipc"},
         ),
         request_id=uuid.uuid4().hex,
     )
@@ -126,23 +129,28 @@ async def _generate(engine, output):
     return result
 
 
-async def _run_child(args):
+def _make_engine(model, *, eager=False):
     import torch
     from vllm_omni.diffusion.data import DiffusionParallelConfig, OmniDiffusionConfig
     from vllm_omni.diffusion.diffusion_engine import DiffusionEngine
-    from worker import candidate_digest
 
     config = OmniDiffusionConfig(
-        model=str(args.model),
+        model=str(model),
         model_class_name="WanDMDPipeline",
         parallel_config=DiffusionParallelConfig(ulysses_degree=2),
         dtype=torch.bfloat16,
         worker_extension_cls="worker.WanHotReload",
-        enforce_eager=args.eager,
-        diffusion_use_graph=not args.eager,
+        enforce_eager=eager,
+        diffusion_use_graph=not eager,
     )
+    return DiffusionEngine.make_engine(config)
+
+
+async def _run_child(args):
+    from variants import candidate_digest
+
     started = time.perf_counter()
-    engine = DiffusionEngine.make_engine(config)
+    engine = _make_engine(args.model, eager=args.eager)
     startup_s = time.perf_counter() - args.submitted_at
     runtime = {
         "engine_start_s": time.perf_counter() - started,
@@ -298,22 +306,7 @@ def _summarize(directory, candidates=CANDIDATES):
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--omni-repo", type=Path, required=True)
-    parser.add_argument("--revision", required=True)
-    parser.add_argument("--model", type=Path, required=True)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--devices", required=True)
-    parser.add_argument("--eager", action="store_true")
-    parser.add_argument("--pairs", type=int, choices=(1, 2, 3), default=3)
-    parser.add_argument("--mode", choices=("hot", *CANDIDATES), help=argparse.SUPPRESS)
-    parser.add_argument("--submitted-at", type=float, help=argparse.SUPPRESS)
-    args = parser.parse_args()
-    if args.mode is not None:
-        asyncio.run(_run_child(args))
-        return
-
+def _validate_inputs(args):
     if not args.model.is_dir():
         raise ValueError("Prepare a local FastWan2.2 TI2V 5B checkpoint before running")
     actual = subprocess.check_output(
@@ -331,7 +324,44 @@ def main():
         or not all(device.isdigit() for device in devices)
     ):
         raise ValueError("--devices must name two distinct nvidia-smi indices")
+    return actual
 
+
+def _child_env(args):
+    env = os.environ.copy()
+    path = [str(args.omni_repo.resolve()), str(Path(__file__).resolve().parent)]
+    env["PYTHONPATH"] = os.pathsep.join([*path, *filter(None, [env.get("PYTHONPATH")])])
+    env.update(
+        CUDA_VISIBLE_DEVICES=args.devices,
+        CUDA_DEVICE_ORDER="PCI_BUS_ID",
+        TORCH_COMPILE_DISABLE="1",
+        HF_HUB_OFFLINE="1",
+        TRANSFORMERS_OFFLINE="1",
+    )
+    return env
+
+
+def _add_common_args(parser):
+    parser.add_argument("--omni-repo", type=Path, required=True)
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--devices", required=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    _add_common_args(parser)
+    parser.add_argument("--eager", action="store_true")
+    parser.add_argument("--pairs", type=int, choices=(1, 2, 3), default=3)
+    parser.add_argument("--mode", choices=("hot", *CANDIDATES), help=argparse.SUPPRESS)
+    parser.add_argument("--submitted-at", type=float, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.mode is not None:
+        asyncio.run(_run_child(args))
+        return
+
+    actual = _validate_inputs(args)
     args.output.mkdir(parents=True)
     _record(
         args.output,
@@ -351,16 +381,7 @@ def main():
             "parity": "Exact SHA-256 equality of raw RGB8 frames",
         },
     )
-    env = os.environ.copy()
-    path = [str(args.omni_repo.resolve()), str(Path(__file__).resolve().parent)]
-    env["PYTHONPATH"] = os.pathsep.join([*path, *filter(None, [env.get("PYTHONPATH")])])
-    env.update(
-        CUDA_VISIBLE_DEVICES=args.devices,
-        CUDA_DEVICE_ORDER="PCI_BUS_ID",
-        TORCH_COMPILE_DISABLE="1",
-        HF_HUB_OFFLINE="1",
-        TRANSFORMERS_OFFLINE="1",
-    )
+    env = _child_env(args)
     candidates = CANDIDATES[: args.pairs]
     for mode in ("hot", *candidates):
         _idle_gpus(args.devices)
