@@ -8,11 +8,14 @@ from dataclasses import replace
 from pathlib import Path
 from time import monotonic
 
-from ...group_protocol import GROUP_SCHEMA_VERSION, GroupCommand, Member, collect
+from ...group_protocol import GROUP_SCHEMA_VERSION, GroupCommand, Member, collect, group_receipt
 from ...protocol import MAX_MESSAGE_BYTES, BoxError, Identity, decode, encode, fields
+from .aclgraph_group import GRAPH_OPT_IN, graph_write
 from .group_engine import OPT_IN, UTILITY, WORKER_EXTENSION
 from .group_profile import GroupProfile
 from .group_witness import completion_payload, external_id
+
+_GRAPH_PROMPT = "Complete the phrase with a city: the capital of France is"
 
 
 def frame(**kwargs):
@@ -20,7 +23,7 @@ def frame(**kwargs):
 
 
 class Frontend:
-    def __init__(self, engine, params, identity, members):
+    def __init__(self, engine, params, identity, members, *, aclgraph=False):
         self.engine = engine
         self.params = params
         self.identity = identity
@@ -28,13 +31,14 @@ class Frontend:
         self.lock = asyncio.Lock()
         self.pending = self.last_phase = None
         self.isolated = False
+        self.aclgraph = aclgraph
 
-    async def utility(self, data, output=None):
+    async def utility(self, data, output=None, *, action="exchange"):
         return await self.engine.engine_core.call_utility_async(
             UTILITY,
             frame(
                 instance_id=self.identity.instance_id,
-                action="exchange",
+                action=action,
                 data=data.decode("ascii"),
                 output=output,
             ),
@@ -68,9 +72,22 @@ class Frontend:
             self.same_transaction(command)
         rows = await self.utility(command.wire())
         proofs = collect(command, self.members, rows)
-        if self.pending is not None and (
-            phase == "prepare" or all(row["code"] == "ok" for row in proofs.values())
-        ):
+        success = all(row["code"] == "ok" for row in proofs.values())
+        if success and self.aclgraph and graph_write(command):
+            graph_proofs = await self.probe_graph(command)
+            rows = [
+                group_receipt(
+                    command,
+                    self.members[key],
+                    row["code"],
+                    {
+                        **row["details"],
+                        **({"aclgraph_probe": graph_proofs[key]} if key in graph_proofs else {}),
+                    },
+                )
+                for key, row in proofs.items()
+            ]
+        if self.pending is not None and (phase == "prepare" or success):
             self.last_phase = phase
         return rows
 
@@ -111,6 +128,25 @@ class Frontend:
             for row in rows.values()
         ):
             raise BoxError("in_doubt", "some participants did not arm the actual request")
+        output = await self.complete_request(issued, prompt)
+        return await self.utility(command.wire(), output)
+
+    async def probe_graph(self, command):
+        await self.utility(command.wire(), action="graph_arm")
+        # The socket lock and active transaction keep client admission closed.
+        # Only this exact request may run while the scheduler is resumed.
+        await self.engine.resume_generation()
+        output = await self.complete_request(external_id(command), _GRAPH_PROMPT)
+        await self.engine.pause_generation(mode="wait", clear_cache=False)
+        if (
+            self.engine.get_num_unfinished_requests() != 0
+            or not await self.engine.is_paused()
+            or await self.engine.reset_prefix_cache() is not True
+        ):
+            raise BoxError("in_doubt", "ACLGraph probe did not restore the clean request boundary")
+        return await self.utility(command.wire(), output, action="graph_finish")
+
+    async def complete_request(self, issued, prompt):
         collector = None
         try:
             collector = await self.engine.add_request(issued, prompt, self.params)
@@ -119,8 +155,7 @@ class Frontend:
                 result = await collector.get()
             if result.request_id != issued or len(result.outputs) != 1:
                 raise BoxError("in_doubt", "frontend received an unrelated request output")
-            output = completion_payload(result, collector.request_id)
-            return await self.utility(command.wire(), output)
+            return completion_payload(result, collector.request_id)
         finally:
             if collector is not None:
                 collector.close()
@@ -175,6 +210,10 @@ class Frontend:
 
 def start_engine(profile, identity):
     os.environ[OPT_IN] = identity.instance_id
+    if profile.aclgraph:
+        os.environ[GRAPH_OPT_IN] = identity.instance_id
+    else:
+        os.environ.pop(GRAPH_OPT_IN, None)
     os.environ["VLLM_USE_V2_MODEL_RUNNER"] = "1"
     os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
     if plugins := os.environ.get("VLLM_PLUGINS"):
@@ -189,7 +228,7 @@ def start_engine(profile, identity):
     required = {
         "model": profile.model,
         "dtype": "bfloat16",
-        "enforce_eager": True,
+        "enforce_eager": not profile.aclgraph,
         "tensor_parallel_size": profile.tensor_parallel_size,
         "data_parallel_size": 1,
         "pipeline_parallel_size": 1,
@@ -207,13 +246,25 @@ def start_engine(profile, identity):
         "seed": 1024,
         "disable_log_stats": True,
     }
+    if profile.aclgraph:
+        required["compilation_config"] = {
+            "mode": 0,
+            "cudagraph_mode": "FULL_DECODE_ONLY",
+            "decode_cudagraph_capture_request_sizes": [1],
+            "max_decode_cudagraph_capture_tokens": 1,
+            "cudagraph_mm_encoder": False,
+        }
+        required["additional_config"] = {
+            "multistream_overlap_shared_expert": True,
+            "ascend_compilation_config": {"enable_npugraph_ex": True},
+        }
     if set(required) & profile.engine_options.keys():
         raise BoxError("invalid_request", "engine options override a frozen group parameter")
     engine = AsyncLLM.from_engine_args(AsyncEngineArgs(**profile.engine_options, **required))
     params = SamplingParams(
         temperature=0,
-        max_tokens=4,
-        min_tokens=4,
+        max_tokens=2 if profile.aclgraph else 4,
+        min_tokens=2 if profile.aclgraph else 4,
         ignore_eos=True,
         output_kind=RequestOutputKind.FINAL_ONLY,
     )
@@ -249,7 +300,7 @@ async def serve(path):
         members = [
             Member.parse(decode(row, schema_version=GROUP_SCHEMA_VERSION)["member"]) for row in rows
         ]
-        frontend = Frontend(engine, params, identity, members)
+        frontend = Frontend(engine, params, identity, members, aclgraph=profile.aclgraph)
         server = await asyncio.start_unix_server(
             frontend.connection,
             path=path.parent / "control.sock",

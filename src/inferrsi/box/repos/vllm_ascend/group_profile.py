@@ -6,6 +6,7 @@ from importlib.metadata import version
 from pathlib import Path
 
 from ...protocol import BoxError, encode, source_hash
+from .aclgraph_profile import DEVICE, MOE_MODULE
 
 CORE_MODULE = "vllm.v1.engine.core"
 CORE_TARGET = "EngineCore._attach_weight_version"
@@ -26,6 +27,7 @@ class GroupProfile:
     tensor_parallel_size: int
     expert_parallel: bool
     engine_options: dict
+    aclgraph: bool = False
 
     def validate(self):
         if (
@@ -36,6 +38,11 @@ class GroupProfile:
             or type(self.expert_parallel) is not bool
             or (self.expert_parallel and self.tensor_parallel_size != 8)
             or set(self.versions) != DISTRIBUTIONS
+            or type(self.aclgraph) is not bool
+            or (
+                self.aclgraph
+                and (not self.expert_parallel or self.device_name != DEVICE)
+            )
         ):
             raise BoxError("restart_required", "unregistered Ascend group profile")
 
@@ -55,11 +62,23 @@ class GroupProfile:
                 raise BoxError("binding_mismatch", "engine package loaded outside its source root")
 
     def expected_sources(self):
+        modules = [(CORE_MODULE, self.vllm_root), (WORKER_MODULE, self.ascend_root)]
+        if self.aclgraph:
+            modules.extend(
+                [
+                    (MOE_MODULE, self.ascend_root),
+                    ("vllm.models.hy_v4_flash.moe", self.vllm_root),
+                    ("vllm.v1.worker.gpu.cudagraph_utils", self.vllm_root),
+                    ("vllm_ascend.models.hy_v4_flash.aclgraph", self.ascend_root),
+                    ("vllm_ascend.worker.v2.aclgraph_utils", self.ascend_root),
+                    ("vllm_ascend.device_allocator.sleep_mem_optimized", self.ascend_root),
+                ]
+            )
         return {
             name: source_hash(
                 Path(root, *name.split(".")).with_suffix(".py").read_text(encoding="utf-8")
             )
-            for name, root in ((CORE_MODULE, self.vllm_root), (WORKER_MODULE, self.ascend_root))
+            for name, root in modules
         }
 
     def expected_members(self):
@@ -98,12 +117,25 @@ class GroupProfile:
             )
         ):
             raise BoxError("restart_required", "engine configuration is outside fixed TP/EP")
+        graph_mode = CUDAGraphMode.FULL_DECODE_ONLY if self.aclgraph else CUDAGraphMode.NONE
         if (
-            not config.model_config.enforce_eager
-            or compilation.cudagraph_mode != CUDAGraphMode.NONE
+            config.model_config.enforce_eager is self.aclgraph
+            or compilation.cudagraph_mode != graph_mode
             or compilation.mode != CompilationMode.NONE
         ):
             raise BoxError("restart_required", "engine retains unregistered graph or compilation")
+        if self.aclgraph and (
+            compilation.decode_cudagraph_capture_request_sizes != [1]
+            or compilation.max_decode_cudagraph_capture_tokens != 1
+            or compilation.cudagraph_mm_encoder
+            or config.scheduler_config.max_num_seqs != 1
+            or config.model_config.quantization != "fp8"
+            or parallel.enable_dbo
+            or config.lora_config is not None
+            or config.model_config.enable_sleep_mode
+            or config.use_cumem_cudagraph_pool
+        ):
+            raise BoxError("restart_required", "engine cannot isolate the one HY4 decode graph")
 
     def worker_proof(self, worker):
         import torch
@@ -125,12 +157,12 @@ class GroupProfile:
             or torch.npu.device_count() != self.tensor_parallel_size
             or runner.is_pooling_model
             or ascend.eplb_config.dynamic_eplb
-            or ascend.ascend_compilation_config.enable_npugraph_ex
+            or ascend.ascend_compilation_config.enable_npugraph_ex is not self.aclgraph
             or getattr(ascend, "xlite_graph_config", None)
             and ascend.xlite_graph_config.enabled
-            or getattr(graph_manager, "graphs", None)
+            or not self.aclgraph and getattr(graph_manager, "graphs", None)
         ):
-            raise BoxError("restart_required", "worker could not prove the fixed eager runtime")
+            raise BoxError("restart_required", "worker could not prove the enrolled Ascend runtime")
         rank = torch.distributed.get_rank()
         if rank != worker.rank or not 0 <= rank < self.tensor_parallel_size:
             raise BoxError("in_doubt", "worker rank differs from its initialized world")

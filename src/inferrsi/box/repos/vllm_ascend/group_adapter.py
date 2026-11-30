@@ -12,6 +12,7 @@ from uuid import uuid4
 from ...group_control import GroupBox
 from ...group_protocol import GROUP_SCHEMA_VERSION, Member
 from ...protocol import BoxError, Identity, decode, identifier
+from .aclgraph_group import GraphBox
 from .adapter import exchange_on_socket
 from .group_profile import CORE_MODULE, WORKER_MODULE, GroupProfile
 from .group_runtime import frame
@@ -31,7 +32,8 @@ class AscendGroupLab:
         self._directory = self._domain = self._process = self._owner = None
 
     def box(self, *, timeout: float):
-        return GroupBox(self, self.profile.expected_members(), timeout=timeout)
+        controller = GraphBox if self.profile.aclgraph else GroupBox
+        return controller(self, self.profile.expected_members(), timeout=timeout)
 
     def start(self, deadline):
         if self._domain is not None or (
@@ -40,7 +42,13 @@ class AscendGroupLab:
             raise BoxError("in_doubt", "prior Ascend group process domain has not closed")
         if self.profile.expected_sources() != self.sources:
             raise BoxError("binding_mismatch", "fixed group parent changed across launches")
-        expected = Identity(uuid4().hex, self.lease_id, "ascend-group", 0, uuid4().hex)
+        expected = Identity(
+            uuid4().hex,
+            self.lease_id,
+            "ascend-hy4-aclgraph" if self.profile.aclgraph else "ascend-group",
+            0,
+            uuid4().hex,
+        )
         self.launches += 1
         self.startup = None
         self._directory = TemporaryDirectory(prefix="bx-group-")

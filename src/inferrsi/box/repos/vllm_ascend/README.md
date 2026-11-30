@@ -81,3 +81,53 @@ For a candidate cold arm, mount its artifact read-only over
 plugin checkout. The cold arm reads the module at startup and verifies the
 source hash, binding code hash, and output tokens against the hot arm. Use the
 same model, request, runtime, device lease, and flags across the comparison.
+
+## HY4 selective ACLGraph profile
+
+Set `aclgraph=True` in `GroupProfile` and launch it with `AscendGroupLab`
+inside an owned process domain. The profile requires the pinned HY4-Flash-FP8
+checkpoint on one Ascend950DT host with TP8, EP enabled, PP1, DP1, and MRV2.
+The effective HCCL TP and EP groups must each cover all eight enrolled ranks.
+It enrolls
+the single FULL target decode graph for one request with one token. It verifies
+effective FULL_DECODE_ONLY, model compilation and speculative decoding disabled,
+and the absence of extra target, encoder, draft, or breakable graph owners.
+Record the immutable image and model identities alongside the engine source,
+runtime versions, and cleanup receipts.
+
+`source("vllm_ascend.models.hy_v4_flash.moe")` returns the effective source
+registration and the bound instance identity for
+`language_model.model.layers.1.mlp.forward`. Build a worker-scoped
+`CompoundPatch` from the current source hash and Box activation. The trusted
+`candidate_source` registry accepts `clone` and `contiguous_clone` based on
+the fixed parent source. Both call the original forward, keep eager output,
+and record a distinct canary in the native graph. The source registration
+selects audited worker code. It is never executed as Python received over RPC.
+
+`install` and `uninstall` drain before invalidating prefix and request state. Each
+rank releases its own graph and attention workspace before writing its binding.
+All releases must succeed before any binding write. All writes must succeed
+before concurrent native capture into the newly reserved pools. A private
+two-token generation then proves one actual decode and one native replay on
+each rank. The graph and candidate markers, request ID, descriptor, and binding
+must match. Python execution at the target during decode invalidates the proof.
+Eager prefill runs normally. `check("generate", {"prompt": ...})` checks the same
+per-rank decode and replay proof for the externally admitted request. Undo
+rebuilds the previous callable and its graph, including when a second
+installed candidate is removed. `reset("state")`
+clears request state and preserves the current graph and binding.
+
+An unknown native outcome isolates the frontend. Box requests process-domain
+cleanup through the Executor and reports whether it proved the old domain
+empty. `reset("respawn")` requires verified cleanup and a new startup identity.
+
+The CPU tests drive the private group socket and all enrolled role and rank
+receipts with controlled NPU and engine surfaces. Qualification on the immutable image requires serial, independent cold starts
+from the fixed parent and the identical trusted candidate. Start the cold
+candidate with its instance binding set before the first native capture.
+Compare the hot candidate with the cold candidate and the restored output with
+the cold parent on the same workload under the same eight-device lease. Record
+per-rank replay and device markers, repeated pool turnover, and fault
+isolation. Force the single decode step to take the eager path on all eight
+ranks as a negative control. Replay qualification must fail even when output matches.
+Keep these records distinct from CPU fixture results.

@@ -6,9 +6,11 @@ from pathlib import Path
 from time import monotonic
 
 from ...group_endpoint import GroupEndpoint
-from ...group_protocol import GROUP_SCHEMA_VERSION, GroupCommand, Member
+from ...group_protocol import GROUP_SCHEMA_VERSION, CompoundPatch, GroupCommand, Member, collect
 from ...kernel.swap import ManagedModule
 from ...protocol import BoxError, Identity, decode, encode, fields, source_hash
+from .aclgraph_group import GRAPH_OPT_IN, GraphCoordinator, GraphWorker, graph_write
+from .aclgraph_profile import MOE_MODULE, validate_patch
 from .group_profile import (
     CORE_MODULE,
     CORE_RESET_ITEMS,
@@ -84,11 +86,15 @@ class _CoreState:
 class _WorkerState:
     reset_items = WORKER_RESET_ITEMS
 
-    def __init__(self, worker):
+    def __init__(self, worker, *, check_slots=False):
         self.worker = worker
+        self.check_slots = check_slots
 
     def snapshot(self):
-        if self.worker.model_runner.execute_model_state is not None:
+        runner = self.worker.model_runner
+        if runner.execute_model_state is not None or (
+            self.check_slots and runner.req_states.req_id_to_index
+        ):
             raise BoxError("in_doubt", "worker has deferred model execution")
         return self.reset_items
 
@@ -122,6 +128,7 @@ class _CoreService:
         self.profile = profile
         self.state = _CoreState(core)
         self.witness = GroupWitness(core, request_ids_from_core)
+        self.graph = None
         modules = _managed(
             profile.vllm_root,
             engine_core,
@@ -156,6 +163,21 @@ class _CoreService:
 
     def boot_workers(self, boot):
         rows = self.core.collective_rpc("inferrsi_box_group_boot", timeout=60, args=(boot,))
+        if self.profile.aclgraph:
+            workers = {}
+            for data in rows:
+                proof = decode(data, schema_version=GROUP_SCHEMA_VERSION)
+                member = Member.parse(proof["member"])
+                if (
+                    member.participant in workers
+                    or member.role != "worker"
+                    or Identity.parse(proof["identity"]) != self.endpoint.identity
+                ):
+                    raise BoxError("in_doubt", "graph worker readiness disagreed with EngineCore")
+                workers[member.participant] = member
+            if workers.keys() != self.profile.expected_members().keys() - {"core"}:
+                raise BoxError("in_doubt", "graph startup did not prove the complete rank group")
+            self.graph = GraphCoordinator(self.core, workers, self.state)
         return [
             _versioned(
                 member=asdict(self.endpoint.member), identity=asdict(self.endpoint.identity)
@@ -167,6 +189,12 @@ class _CoreService:
         command = GroupCommand.parse(data)
         if command.phase not in {"arm", "observe"} and self.witness.command is not None:
             raise BoxError("in_doubt", "EngineCore request observation is still armed")
+        if self.graph is not None and command.operation == "install" and command.phase == "prepare":
+            validate_patch(CompoundPatch.parse(command.payload))
+        write_graph = self.graph is not None and graph_write(command)
+        if write_graph:
+            self.endpoint.require_prepared(command)
+            self.graph.release(command)
         row = self.endpoint.handle(data, output)
         command.require_live()
         rows = self.core.collective_rpc(
@@ -174,11 +202,22 @@ class _CoreService:
             timeout=command.deadline - monotonic(),
             args=(data, output),
         )
+        if write_graph:
+            workers = collect(command, self.graph.workers, rows)
+            core = collect(command, {"core": self.endpoint.member}, [row])["core"]
+            if all(proof["code"] == "ok" for proof in [core, *workers.values()]):
+                self.graph.capture(command)
         return [row, *rows]
 
 
 class AscendGroupWorkerExtension:
     """Opt-in vLLM extension loaded by qualified class name on every worker."""
+
+    def init_worker_extension(self):
+        if os.environ.get(GRAPH_OPT_IN) == os.environ.get(OPT_IN) and os.environ.get(OPT_IN):
+            from .aclgraph import register_startup_capture
+
+            register_startup_capture(self)
 
     def inferrsi_box_group_boot(self, boot):
         from vllm_ascend.worker import worker
@@ -191,16 +230,22 @@ class AscendGroupWorkerExtension:
             or hasattr(self, "inferrsi_box_group_endpoint")
         ):
             raise BoxError("restart_required", "group requires an unenrolled native MRv2 NPUWorker")
-        state = _WorkerState(self)
+        state = _WorkerState(self, check_slots=profile.aclgraph)
         state.synchronize()
-        witness = GroupWitness(self.model_runner, request_ids_from_worker)
-        modules = _managed(
-            profile.ascend_root,
-            model_runner,
-            WORKER_TARGET,
-            self.model_runner,
-            sources[WORKER_MODULE],
-        )
+        graph = GraphWorker(self, profile, sources, state) if profile.aclgraph else None
+        self.inferrsi_box_group_graph_service = graph
+        if graph is None:
+            witness = GroupWitness(self.model_runner, request_ids_from_worker)
+            modules = _managed(
+                profile.ascend_root,
+                model_runner,
+                WORKER_TARGET,
+                self.model_runner,
+                sources[WORKER_MODULE],
+            )
+        else:
+            witness = graph
+            modules = {MOE_MODULE: graph.module}
 
         def enrollment():
             proof = profile.worker_proof(self)
@@ -212,11 +257,13 @@ class AscendGroupWorkerExtension:
                     "process": os.getpid(),
                     "reset_items": list(state.reset_items),
                     "source_hash": sources[WORKER_MODULE],
+                    **({"aclgraph": graph.enrolled} if graph is not None else {}),
                 },
             )
 
         def finish(command, targets, output):
-            state.synchronize()
+            if graph is None:
+                state.synchronize()
             return witness.finish(command, targets, output)
 
         self.inferrsi_box_group_endpoint = GroupEndpoint(
@@ -232,7 +279,27 @@ class AscendGroupWorkerExtension:
         return _versioned(member=asdict(endpoint.member), identity=asdict(endpoint.identity))
 
     def inferrsi_box_group_exchange(self, data, output):
-        return self.inferrsi_box_group_endpoint.handle(data, output)
+        endpoint = self.inferrsi_box_group_endpoint
+        graph = self.inferrsi_box_group_graph_service
+        if graph is None:
+            return endpoint.handle(data, output)
+        command = GroupCommand.parse(data)
+        if command.phase in {"prepare", "arm", "observe", "discard", "commit"}:
+            graph.inventory()
+        row = endpoint.handle(data, output)
+        if graph_write(command):
+            result = decode(row, schema_version=GROUP_SCHEMA_VERSION)
+            if result["code"] == "ok":
+                graph.last_write = command
+        return row
+
+    def inferrsi_box_group_graph(self, data, action, output):
+        graph = self.inferrsi_box_group_graph_service
+        if graph is None:
+            raise BoxError("restart_required", "worker has no enrolled ACLGraph")
+        return graph.auxiliary(
+            self.inferrsi_box_group_endpoint, GroupCommand.parse(data), action, output
+        )
 
 
 def _utility(core, frame):
@@ -246,8 +313,12 @@ def _utility(core, frame):
         rows = service.boot_workers(data)
         core._inferrsi_box_group_service = service
         return rows
-    if action == "exchange" and hasattr(core, "_inferrsi_box_group_service"):
-        return core._inferrsi_box_group_service.exchange(data, value["output"])
+    service = getattr(core, "_inferrsi_box_group_service", None)
+    if service is not None and action == "exchange":
+        return service.exchange(data, value["output"])
+    if service is not None and service.graph is not None:
+        if action in {"graph_arm", "graph_finish"}:
+            return service.graph.probe(GroupCommand.parse(data), action, value["output"])
     raise BoxError("invalid_request", "unregistered group utility action")
 
 

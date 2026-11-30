@@ -57,6 +57,23 @@ class GroupEndpoint:
         with self._lock:
             return self._handle(command, output)
 
+    def require_prepared(self, command: GroupCommand) -> None:
+        """Prove the participant is staged before an adapter-owned resource write."""
+        with self._lock:
+            command.require_live()
+            pending = self._pending
+            if (
+                pending is None
+                or command.phase not in {"apply", "rollback"}
+                or command.expected != self.identity
+                or not self._same_transaction(pending.command, command)
+                or (command.phase == "apply" and pending.attempted)
+            ):
+                raise BoxError("in_doubt", "adapter resource write lacks prepared undo state")
+            self._safe_point()
+            if command.phase == "apply" and self._proof(quiescent=True) != pending.before:
+                raise BoxError("in_doubt", "adapter resource write differs from preparation")
+
     def _handle(self, command: GroupCommand, output) -> bytes:
         journal_key = command.transaction_id, command.phase
         encoded_output = encode(output)

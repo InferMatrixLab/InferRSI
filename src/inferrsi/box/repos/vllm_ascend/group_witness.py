@@ -10,6 +10,14 @@ def external_id(command):
     return f"box-{command.transaction_id}"
 
 
+def matches_request(command, req_id):
+    prefix = external_id(command) + "-"
+    if not isinstance(req_id, str) or not req_id.startswith(prefix):
+        return False
+    suffix = req_id[len(prefix) :]
+    return len(suffix) == 8 and suffix.isascii() and suffix.isalnum()
+
+
 def request_ids_from_core(frame):
     return [
         entry.request_id for group in frame.f_locals["outputs"].values() for entry in group.outputs
@@ -75,11 +83,7 @@ class GroupWitness:
         return {"request_id": command.operation_id, "external_id": external_id(command)}
 
     def _matches(self, req_id):
-        prefix = external_id(self.command) + "-"
-        if not isinstance(req_id, str) or not req_id.startswith(prefix):
-            return False
-        suffix = req_id[len(prefix) :]
-        return len(suffix) == 8 and suffix.isascii() and suffix.isalnum()
+        return matches_request(self.command, req_id)
 
     def _profile(self, frame, event, arg):
         if event == "call":
