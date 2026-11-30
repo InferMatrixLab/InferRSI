@@ -22,6 +22,7 @@ from inferrsi.box.patch import PatchSpec
 from inferrsi.box.protocol import BoxError, Identity, decode, source_hash
 from inferrsi.box.repos.vllm_ascend import triton_profile
 from inferrsi.box.repos.vllm_ascend.aclgraph_group import graph_write
+from inferrsi.box.repos.vllm_ascend.group_profile import DISTRIBUTIONS, GroupProfile
 from inferrsi.box.repos.vllm_ascend.group_witness import external_id
 from inferrsi.box.repos.vllm_ascend.triton_group import TritonBox, TritonGraphBox, TritonWitness
 from inferrsi.box.repos.vllm_ascend.triton_ihc import RegisteredIHC
@@ -234,15 +235,13 @@ class FakeTriton:
         return marker[0]
 
 
-def _profile(runtime, *, graph=False):
+def _profile(runtime, *, graph=False, soc="Ascend950DT_9581"):
     parent = TritonArtifact(source_hash(PARENT), "1" * 40, 0, (runtime.expected(False),))
     candidate = TritonArtifact(source_hash(CANDIDATE), "2" * 40, 17, (runtime.expected(True),))
     profile = TritonProfile(
         IHC_IMAGE,
         "e" * 64,
-        TritonRuntime(
-            "Ascend950DT_9581", "1" * 64, "2" * 64, "9.3.0", "3.6.0.post2", "test-version"
-        ),
+        TritonRuntime(soc, "1" * 64, "2" * 64, "9.3.0", "3.6.0.post2", "test-version"),
         parent,
         (candidate,),
         (1,),
@@ -260,6 +259,78 @@ def _profile(runtime, *, graph=False):
             for index, artifact in enumerate((parent, candidate), start=1)
         ),
     )
+
+
+@pytest.mark.parametrize(
+    ("mode", "live_name", "backend", "error"),
+    [
+        ("aclgraph", "Ascend950DT", "hccl", None),
+        ("aclgraph", "Ascend950DT_9574", "hccl", None),
+        ("triton", "Ascend950DT_9574", "hccl", None),
+        ("aclgraph", "Ascend950DT_9582", "hccl", "enrolled Ascend runtime"),
+        ("triton", "Ascend950DT_9574-other", "hccl", "enrolled Ascend runtime"),
+        ("generic", "Ascend950DT_9574", "hccl", "enrolled Ascend runtime"),
+        ("aclgraph", "Ascend950DT_9574", "gloo", "live communication group"),
+    ],
+)
+def test_enrolled_hy4_worker_checks_product_name_and_communication_groups(
+    monkeypatch, mode, live_name, backend, error
+):
+    graph = mode == "aclgraph"
+    triton = _profile(FakeTriton(), soc="Ascend950DT_9574") if mode == "triton" else None
+    profile = GroupProfile(
+        "/fixture/model",
+        "/fixture/vllm",
+        "/fixture/ascend",
+        dict.fromkeys(DISTRIBUTIONS, "test-version"),
+        "Ascend950DT",
+        8,
+        True,
+        {},
+        aclgraph=graph,
+        triton=triton,
+    )
+    monkeypatch.setattr(triton_profile, "IHC_SOURCE", source_hash(PARENT))
+    monkeypatch.setattr(GroupProfile, "validate_config", lambda self, config: None)
+    profile.validate()
+
+    group = SimpleNamespace(
+        ranks=tuple(range(8)), rank_in_group=0, rank=0, world_size=8, device_group=object()
+    )
+    torch = ModuleType("torch")
+    torch.npu = SimpleNamespace(get_device_name=lambda device: live_name, device_count=lambda: 8)
+    torch.distributed = SimpleNamespace(get_rank=lambda: 0, get_backend=lambda group: backend)
+    vllm_parallel = ModuleType("vllm.distributed.parallel_state")
+    for name in ("get_world_group", "get_tp_group", "get_ep_group", "get_etp_group"):
+        setattr(vllm_parallel, name, lambda: group)
+    ascend_parallel = ModuleType("vllm_ascend.distributed.parallel_state")
+    ascend_parallel.get_mc2_group = lambda: group
+    for module in (torch, vllm_parallel, ascend_parallel):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+
+    worker = SimpleNamespace(
+        vllm_config=object(),
+        device=SimpleNamespace(type="npu"),
+        rank=0,
+        local_rank=0,
+        model_runner=SimpleNamespace(
+            is_pooling_model=False,
+            ascend_config=SimpleNamespace(
+                eplb_config=SimpleNamespace(dynamic_eplb=False),
+                ascend_compilation_config=SimpleNamespace(enable_npugraph_ex=graph),
+            ),
+        ),
+        get_model=lambda: SimpleNamespace(named_parameters=lambda: []),
+    )
+    if error:
+        with pytest.raises(BoxError, match=error):
+            profile.worker_proof(worker)
+    else:
+        proof = profile.worker_proof(worker)
+        assert proof["rank"] == proof["local_rank"] == 0
+        assert set(proof["groups"]) == {"world", "tp", "ep", "mc2", "etp"}
+        for item in proof["groups"].values():
+            assert item == {"ranks": list(range(8)), "index": 0, "backend": "hccl"}
 
 
 @pytest.fixture

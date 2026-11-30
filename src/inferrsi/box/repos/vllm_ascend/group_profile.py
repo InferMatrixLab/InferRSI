@@ -247,9 +247,12 @@ class GroupProfile:
         runner = worker.model_runner
         graph_manager = getattr(runner, "cudagraph_manager", None)
         ascend = runner.ascend_config
+        device_names = {self.device_name}
+        if self.device_name == DEVICE and (self.aclgraph or self.triton is not None):
+            device_names.add("Ascend950DT_9574")
         if (
             worker.device.type != "npu"
-            or torch.npu.get_device_name(worker.device) != self.device_name
+            or torch.npu.get_device_name(worker.device) not in device_names
             or torch.npu.device_count() != self.tensor_parallel_size
             or runner.is_pooling_model
             or ascend.eplb_config.dynamic_eplb
