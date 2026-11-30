@@ -11,6 +11,7 @@ from time import monotonic
 from ...group_protocol import GROUP_SCHEMA_VERSION, GroupCommand, Member, collect, group_receipt
 from ...protocol import MAX_MESSAGE_BYTES, BoxError, Identity, decode, encode, fields
 from .aclgraph_group import GRAPH_OPT_IN, graph_write
+from .admission_qualification import admission_request, frontend_admission
 from .group_engine import OPT_IN, UTILITY, WORKER_EXTENSION
 from .group_profile import GroupProfile
 from .group_witness import completion_payload, external_id
@@ -25,7 +26,17 @@ def frame(**kwargs):
 
 
 class Frontend:
-    def __init__(self, engine, params, identity, members, *, aclgraph=False, triton=False):
+    def __init__(
+        self,
+        engine,
+        params,
+        identity,
+        members,
+        *,
+        aclgraph=False,
+        triton=False,
+        qualify_admission=False,
+    ):
         self.engine = engine
         self.params = params
         self.identity = identity
@@ -35,6 +46,7 @@ class Frontend:
         self.isolated = False
         self.aclgraph = aclgraph
         self.triton = triton
+        self.qualify_admission = qualify_admission
 
     async def utility(self, data, output=None, *, action="exchange"):
         return await self.engine.engine_core.call_utility_async(
@@ -61,6 +73,8 @@ class Frontend:
                     "in_doubt", "frontend admission is closed for the active transaction"
                 )
             if command.operation == "check":
+                if self.qualify_admission and admission_request(command):
+                    return await frontend_admission(self, command)
                 return await self.generate(command)
         elif phase == "prepare":
             if self.pending is not None:
@@ -351,6 +365,7 @@ async def serve(path):
             members,
             aclgraph=profile.aclgraph,
             triton=profile.triton is not None,
+            qualify_admission=profile.qualify_admission,
         )
         server = await asyncio.start_unix_server(
             frontend.connection,

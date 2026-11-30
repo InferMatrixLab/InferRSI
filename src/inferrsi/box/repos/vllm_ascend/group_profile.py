@@ -32,6 +32,7 @@ class GroupProfile:
     aclgraph: bool = False
     triton: TritonProfile | dict | None = None
     controlled_config: ConfigProfile | dict | None = None
+    qualify_admission: bool = False
 
     def __post_init__(self):
         if isinstance(self.triton, dict):
@@ -52,6 +53,11 @@ class GroupProfile:
             or (self.aclgraph and (not self.expert_parallel or self.device_name != DEVICE))
         ):
             raise BoxError("restart_required", "unregistered Ascend group profile")
+        if type(self.qualify_admission) is not bool or (
+            self.qualify_admission
+            and (self.controlled_config is None or self.tensor_parallel_size != 2)
+        ):
+            raise BoxError("restart_required", "admission qualification requires enrolled TP2")
         if self.controlled_config is not None and (
             not isinstance(self.controlled_config, ConfigProfile)
             or self.aclgraph
@@ -159,6 +165,8 @@ class GroupProfile:
             raise BoxError("restart_required", "engine retains unregistered graph or compilation")
         if self.controlled_config is not None:
             self.controlled_config.validate_scheduler_config(config.scheduler_config)
+            if self.qualify_admission and config.scheduler_config.policy != "fcfs":
+                raise BoxError("restart_required", "qualification requires FIFO scheduling")
             if (
                 compilation.cudagraph_mm_encoder
                 or parallel.enable_dbo

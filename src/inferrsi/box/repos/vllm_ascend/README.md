@@ -247,3 +247,37 @@ encoder managers and rank cache objects with a controlled CPU transport.
 Device qualification requires independent engine launches, actual served output,
 native cross-rank cleanup and an acceptance issue recording the runtime and
 resource pins. See [the controlled configuration issue](https://github.com/InferMatrixLab/InferRSI/issues/875).
+
+### Admission qualification on an owned TP2 group
+
+The device runner in `tests/box/repos/run_ascend_config_qualification.py` opens
+a private group with the admission qualification workload enabled. It checks a
+single live parent, hot candidate and restored configuration, then closes the
+owned domain before opening a fresh engine at the candidate cap. The six fixed
+text requests travel through ordinary AsyncLLM ingress. The native keep pause
+holds them in the scheduler queue until the Core proves the full cohort is
+queued. The receipt records the actual first and peak RUNNING counts, admitted
+request IDs, output for every request, and sampled IDs from both enrolled ranks.
+
+Freeze the runner plan and record its SHA-256 in the acceptance issue. The plan
+contains `device_name`, `versions`, `runner_slots`, `parent_cap`, `target_cap`, and
+`engine_options`. Freeze token and context budgets sufficient for the whole
+cohort and use distinct caps below the cohort size. Supply the immutable image
+and model input attestation and the matching Docker owner proof from
+`tests/box/repos/ascend_eager_attestation.py`. The first text runner uses that
+helper's direct single-file weights layout.
+
+```sh
+python tests/box/repos/run_ascend_config_qualification.py \
+  --plan <PLAN_JSON> --plan-sha256 <PLAN_SHA256> \
+  --input-attestation <INPUT_ATTESTATION_JSON> --attestation-sha256 <INPUT_ATTESTATION_SHA256> \
+  --owner-proof <OWNER_PROOF_JSON> --output <NEW_OUTPUT_DIR> \
+  --model <MODEL_MOUNT> --vllm-root <VLLM_ROOT> --ascend-root <ASCEND_ROOT> \
+  --lease <LEASE_ID> --timeout <SECONDS>
+```
+
+The runner writes the hot and cold receipts and domain cleanup evidence to the
+output directory. The threaded CPU test covers qualification orchestration and
+receipt failures. Device findings require the separately approved exclusive
+TP2 run and an independent evidence review. The multimodal cache rebuild has
+its own qualification workload.

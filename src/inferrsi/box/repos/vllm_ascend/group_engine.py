@@ -18,6 +18,14 @@ from ...kernel.swap import ManagedModule
 from ...protocol import BoxError, Identity, decode, encode, fields, source_hash
 from .aclgraph_group import GRAPH_OPT_IN, GraphCoordinator, GraphWorker, graph_write
 from .aclgraph_profile import MOE_MODULE, validate_patch
+from .admission_qualification import (
+    ARM,
+    FINISH,
+    QUEUED,
+    AdmissionWitness,
+    core_admission,
+    participant_admission,
+)
 from .config_group import ConfigEndpoint, reset_encoder_group
 from .config_state import CoreConfigState, WorkerConfigState
 from .group_profile import (
@@ -147,6 +155,7 @@ def _config_enrollment(control, sources):
 class _CoreService:
     triton_profile = None
     control = None
+    admission = None
     cold = False
 
     def __init__(self, core, boot):
@@ -163,6 +172,9 @@ class _CoreService:
         if profile.controlled_config is not None:
             self.control = CoreConfigState.native(core, profile, sources)
             controlled = _config_enrollment(self.control, sources)
+            if profile.qualify_admission:
+                scheduler = core.scheduler
+                self.admission = AdmissionWitness(scheduler, scheduler.schedule.__func__, "core")
         self.witness = GroupWitness(core, request_ids_from_core)
         self.graph = None
         self.workers = {}
@@ -229,6 +241,8 @@ class _CoreService:
 
     def exchange(self, data, output):
         command = GroupCommand.parse(data)
+        if self.admission is not None and self.admission.command is not None:
+            raise BoxError("in_doubt", "Core has an active admission qualification")
         if self.cold and command.operation not in {"source", "check"}:
             raise BoxError(
                 "invalid_request", "independent iHC launch admits reference requests only"
@@ -394,6 +408,11 @@ class AscendGroupWorkerExtension:
             **({"control": control} if control is not None else {}),
         )
         endpoint = self.inferrsi_box_group_endpoint
+        if profile.qualify_admission:
+            function = modules[WORKER_MODULE].bindings[WORKER_TARGET].function
+            self.inferrsi_box_admission_witness = AdmissionWitness(
+                self.model_runner, function, "worker"
+            )
         return _versioned(member=asdict(endpoint.member), identity=asdict(endpoint.identity))
 
     def inferrsi_box_config_before_encoder_reset(self, data):
@@ -402,7 +421,22 @@ class AscendGroupWorkerExtension:
             raise BoxError("restart_required", "rank has no enrolled encoder cache scope")
         return endpoint.before_native_reset(GroupCommand.parse(data))
 
+    def inferrsi_box_admission(self, data, stage, output):
+        witness = getattr(self, "inferrsi_box_admission_witness", None)
+        if witness is None:
+            raise BoxError("restart_required", "rank has no admission qualification profile")
+        return participant_admission(
+            self.inferrsi_box_group_endpoint,
+            witness,
+            GroupCommand.parse(data),
+            stage,
+            output,
+        )
+
     def inferrsi_box_group_exchange(self, data, output):
+        witness = getattr(self, "inferrsi_box_admission_witness", None)
+        if witness is not None and witness.command is not None:
+            raise BoxError("in_doubt", "rank has an active admission qualification")
         endpoint = self.inferrsi_box_group_endpoint
         graph = self.inferrsi_box_group_graph_service
         triton = getattr(self, "inferrsi_box_group_triton_service", None)
@@ -480,6 +514,8 @@ def _utility(core, frame):
     service = getattr(core, "_inferrsi_box_group_service", None)
     if service is not None and action == "exchange":
         return service.exchange(data, value["output"])
+    if service is not None and action in (ARM, QUEUED, FINISH):
+        return core_admission(service, GroupCommand.parse(data), action, value["output"])
     if service is not None and service.graph is not None:
         if action in {"graph_arm", "graph_finish"}:
             return service.graph.probe(GroupCommand.parse(data), action, value["output"])

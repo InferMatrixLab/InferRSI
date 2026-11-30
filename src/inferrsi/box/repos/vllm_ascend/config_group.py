@@ -7,6 +7,7 @@ from ...group_control import GroupBox
 from ...group_endpoint import GroupEndpoint
 from ...group_protocol import collect, group_receipt
 from ...protocol import BoxError, fields
+from .admission_qualification import admission_request, controller_admission
 from .config_profile import SCHEDULER_SETTING, SchedulerConfigPatch
 
 
@@ -265,6 +266,12 @@ class ConfigBox(GroupBox):
         return super().reset(kind, **options)
 
     def _validate_request(self, command):
+        if admission_request(command):
+            fields(command.payload, {"workload", "input"})
+            if command.payload["input"] is not None:
+                raise BoxError("invalid_request", "qualification uses the fixed cohort")
+            if not getattr(self._lab.profile, "qualify_admission", False):
+                raise BoxError("restart_required", "admission qualification is outside enrollment")
         if command.operation == "install":
             patch = SchedulerConfigPatch.parse(command.payload, self.profile)
             if patch.expected != command.expected:
@@ -338,6 +345,8 @@ class ConfigBox(GroupBox):
         return receipt
 
     def _observe(self, command, cancellation):
+        if admission_request(command):
+            return controller_admission(self, command, cancellation)
         if command.operation == "source" and command.payload["module"] == SCHEDULER_SETTING:
             rows = self._phase(command, "observe", cancellation)
             views = {}
