@@ -272,3 +272,57 @@ def test_static_round_uses_formal_stage_protocol_and_deadline(campaign, monkeypa
     metric = result["assessment"]["performance"]["metrics"]["a"]
     assert metric["parent_change"] < metric["thresholds"]["gain_threshold"] == 20
     assert result["assessment"]["verdict"] == "FAIL"
+
+
+@pytest.mark.parametrize("static_budget", [15, 60], ids=["same-cutoff", "stage-first"])
+def test_static_stage_cutoff_settles_without_dispatch(campaign, monkeypatch, static_budget):
+    from inferrsi.harness.evaluator import _static_check as checker
+    from tests.apps.test_staged_evaluation import configure, switch
+
+    configure(campaign, limit=2, boundaries=(1,))
+    campaign["start"] += ["--candidate-static-check",
+                          "--static-check-timeout-seconds", str(static_budget)]
+    begin(campaign)
+    assert submit(campaign, version="quick", a=90)["pending_stage"] == "formal"
+    assert switch(campaign)["stage_id"] == "formal"
+    diagnose(campaign)
+    root = campaign["root"]
+    dispatches = []
+
+    def late_block(inputs, deadline, cancellation):
+        pending = json.loads((root / "state.json").read_bytes())["pending"]
+        stage_end = pending["evaluation_deadline"]
+        assert deadline == stage_end < pending["static_check"]["search_deadline"]
+        monkeypatch.setattr(time, "time", lambda: stage_end)
+        return {"status": "rejected", "feedback": checker.RISK["comparison"], "blocks": 1}
+
+    def dispatch(root, pending, deadline):
+        dispatches.append(pending["attempt_id"])
+        return _round_worker.EXPIRED
+
+    monkeypatch.setattr(_static_round, "scan", late_block)
+    monkeypatch.setattr(_round_worker, "dispatch", dispatch)
+    result = submit(campaign, version="formal", a=80)
+    row = result["latest_observation"]
+    assert row["stage_id"] == "formal"
+    assert row["static_check"]["status"] == "session_ended"
+    assert row["assessment"]["status"] == "not_started"
+    assert result["completed_rounds"] == result["allocated_rounds"] == 1
+    assert result["pending"] is None and not dispatches
+    attempt = root / row["path"]
+    assert not (attempt / _round_worker.ACCEPTED).exists()
+    audit = (attempt / "static-check.json").read_bytes()
+    record = json.loads(audit)
+    assert record["status"] == "session_ended"
+    assert record["evaluation_deadline"] == row["evaluation_deadline"]
+    assert record["candidate_deadline"] == record["started_at"] + static_budget
+    assert (record["candidate_deadline"] == record["evaluation_deadline"]) == (
+        static_budget == 15
+    )
+    receipt, = attempt.glob("static-report-*.json")
+    assert json.loads(receipt.read_bytes())["report"]["status"] == "rejected"
+
+    recovered = call(campaign, "recover")
+    assert recovered["latest_observation"] == row
+    assert recovered["completed_rounds"] == 1 and not dispatches
+    assert (attempt / "static-check.json").read_bytes() == audit

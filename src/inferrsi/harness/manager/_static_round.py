@@ -36,13 +36,15 @@ def begin(root, plan, pending, search_deadline, *, snapshot_id=None):
         return
     config = plan[CONFIG]
     started = pending["started_at"]
-    deadline = pending.get("evaluation_deadline", search_deadline)
+    candidate_deadline = started + config["timeout_seconds"]
+    evaluation_deadline = min(search_deadline, pending.get("evaluation_deadline", search_deadline))
     pending["static_check"] = {
         **config, "status": "waiting", "feedback": checker.FEEDBACK["waiting"],
         "candidate_id": pending["candidate_id"], "attempt_id": pending["attempt_id"],
         "snapshot_id": pending.get("candidate_sha256") or snapshot_id,
         "started_at": started,
-        "deadline": min(started + config["timeout_seconds"], deadline),
+        "deadline": min(candidate_deadline, evaluation_deadline),
+        "candidate_deadline": candidate_deadline, "evaluation_deadline": evaluation_deadline,
         "search_deadline": search_deadline,
     }
 
@@ -134,12 +136,16 @@ def retain_record(root, pending):
         durable_write_json(path, check)
 
 
-def outcome(check, now, report=None, cancel=None):
+def outcome(check, now, report=None, cancel=None, *, evaluation_deadline=None):
     if check["status"] != "waiting":
         return check["status"]
     if cancel and now < check["deadline"]:
         return "cancelled"
-    if now >= check["search_deadline"]:
+    # Older pending attempts retain the stage cutoff on the enclosing attempt.
+    evaluation_deadline = check.get("evaluation_deadline", evaluation_deadline)
+    if now >= check["search_deadline"] or (
+        evaluation_deadline is not None and now >= evaluation_deadline
+    ):
         return "session_ended"
     if now >= check["deadline"]:
         return "timeout"

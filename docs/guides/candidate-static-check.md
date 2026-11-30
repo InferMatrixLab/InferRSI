@@ -22,12 +22,14 @@ The evaluation commands, process ownership and cleanup rules still apply.
 | --- | --- |
 | Block received before cutoff | Reject the candidate, run no evaluation stages and count one round |
 | Complete with warnings or no block | Use the usual evaluation, scoring and selection |
-| Candidate budget exhausted | Record the static timeout. Evaluate the same attempt when the search budget still allows it |
-| Search budget closed or operator cancels while waiting | Retain a static end record and start no runtime attempt |
+| Candidate budget exhausted | Record the static timeout. Evaluate the same attempt only while the search and stage budgets allow it |
+| Search or stage evaluation deadline reached while waiting | Record `session_ended` and start no runtime attempt |
+| Operator cancels before cutoff | Record `cancelled` and start no runtime attempt |
 
 Capture time starts once the candidate is retained. Queueing, scans and retries
 share the same budget, capped at the existing search deadline to preserve the
-final reserve. A staged service round also honors its frozen evaluation deadline.
+final reserve. A staged service round retains its evaluation deadline separately
+from the candidate cutoff. When both expire together, the evaluation deadline wins.
 An incomplete scan with a confirmed block still rejects before
 cutoff. Incomplete coverage alone waits for a renewed check or expiry. A live
 `round` command waits until a decision or the cutoff. If that command stops,

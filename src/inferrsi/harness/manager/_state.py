@@ -1107,7 +1107,9 @@ def _advance_static_round(root, plan, state, pending, assess, *, report=None, ca
         # A recorded cancellation was accepted under this same session lock.
         decision = "cancelled"
     else:
-        decision = static_round.outcome(check, now, report, cancel)
+        decision = static_round.outcome(
+            check, now, report, cancel, evaluation_deadline=pending.get("evaluation_deadline"),
+        )
     if decision == "input_changed":
         raise ValueError("Retained static check inputs changed")
     if decision == "version_changed":
