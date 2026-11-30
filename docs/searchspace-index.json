@@ -4,9 +4,9 @@
     "matrix_path": "docs/searchspace-matrix.md",
     "catalog_path": "src/inferrsi/knowledge/data/skill_library/skill-index.json",
     "skill_root": "src/inferrsi/knowledge/data/skill_library",
-    "matrix_sha256": "8e47da7aa4824d160710dee6ec63e91011f399def948b25a6bf74abe1bc45db9",
+    "matrix_sha256": "74a114db9a74a315101684762c09401e1ad45fbaf7f39f970bee5aa480475c96",
     "catalog_sha256": "d243e2ae44c7badc8e68788153de35fe6ac31de618b7499fef6339eadf396871",
-    "metadata_sha256": "31c3b74a71f2f79349f1669f126cd4fb6e682436a46586aeb4f50c6f325c144d"
+    "metadata_sha256": "24bf7f5dd8a77a3a8bed9ea737d4c7fd52a8910d9436898caab7812103cbb60d"
   },
   "skills": {
     "ascend-aclgraph-capture-replay": {"path": "systems/platforms/ascend/ascend-aclgraph-capture-replay/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
