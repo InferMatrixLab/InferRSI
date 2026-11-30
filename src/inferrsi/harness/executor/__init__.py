@@ -36,6 +36,7 @@ __all__ = [
     "service_capture_diagnostic",
     "service_capture_elapsed",
     "service_revision",
+    "service_stage_descriptor",
     "stop_server",
     "validate_project",
     "validate_service_conditions",
@@ -49,6 +50,10 @@ def __getattr__(name):
         from ._execution import execute_attempt
 
         return execute_attempt
+    if name == "service_stage_descriptor":
+        from .serving._stage_plan import service_stage_descriptor
+
+        return service_stage_descriptor
     if name == "execute_service_attempt":
         from .serving._attempt import execute_service_attempt
 
@@ -63,9 +68,9 @@ def __getattr__(name):
     if name in (
         "read_service_attempt_profile", "service_capture_diagnostic", "service_capture_elapsed",
     ):
-        from .serving import _profile
+        from .serving import profile_receipt
 
-        return getattr(_profile, name)
+        return getattr(profile_receipt, name)
     if name == "ImageProtocol":
         from .serving._image import ImageProtocol
 

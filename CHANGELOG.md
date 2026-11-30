@@ -41,9 +41,17 @@
     count as incomplete coverage instead of a complete record with no retrieval.
   - The read agent records `agent.failed` when the workspace has no `task.json` or
     contains a symbolic link.
+- `tools/submit_optimization_record.py` now prints the reason for a rejected push remote
+  and for its other fixed workflow checks (Refs #806). The remote needs exactly one push
+  URL that names `github.com` directly. SSH host aliases, including aliases produced by
+  `insteadOf`, are still rejected; the
+  [record skill](.agents/skills/submit-optimization-record/SKILL.md) shows how to set
+  a direct push URL. Errors that can carry paths or payloads stay generic.
 
 ### Changed
 
+- Rename the internal Harness service Profile receipt module from `serving._profile` to
+  `serving.profile_receipt`. Profile receipts and offline replay retain their existing format.
 - The Python `inferrsi.harness.api.Harness` wrapper is retired (Refs #766).
   Replace `Harness.allocate(...)` with `inferrsi.harness.records.allocate_attempt(...)`,
   `Harness.execute(spec)` with `inferrsi.harness.executor.execute_attempt(store, target, spec, ...)`,
