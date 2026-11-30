@@ -8,7 +8,8 @@ It measures request latency and the time spent on the comparison schedule.
 
 | Input | Value |
 | --- | --- |
-| vLLM-Omni source | [`c3207dbe6`](https://github.com/vllm-project/vllm-omni/commit/c3207dbe6eb0661ace748393c407a5692f9ffd7f) |
+| Initial vLLM-Omni source | [`c3207dbe6`](https://github.com/vllm-project/vllm-omni/commit/c3207dbe6eb0661ace748393c407a5692f9ffd7f) |
+| Extended vLLM-Omni source | [`01c7fe109`](https://github.com/vllm-project/vllm-omni/commit/01c7fe109b6b0149daa056deb0b83e5540a2f732) |
 | InferRSI comparison schedule | [`5798ec4`](https://github.com/InferMatrixLab/InferRSI/commit/5798ec47650442c3303f16f423d64328bcd1b08d) |
 | Accelerator | 2 × NVIDIA B300 SXM6, one service instance at a time |
 | Checkpoint | [FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers](https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/tree/3e187042a324f6f5fb68fd22110a78725253de8f), BF16 |
@@ -55,7 +56,7 @@ python evidence/harness-sequential-video-b300-pilot/summarize.py "$OUTPUT_DIR"
 
 The runner writes the measured plan, process startup and cleanup times, video
 metadata, and results for each seed. It refuses a busy pair and verifies that
-its service group exits and both GPUs release memory before moving on.
+its service group and GPU clients exit before the next attempt.
 `--dry-run` prints the schedule without starting a service. Summarization
 checks decoded-frame SSIM for corresponding seeds.
 
@@ -88,7 +89,22 @@ Preparation, device waiting and separate SSIM analysis are outside those
 intervals. [Plans](plan/), the [trial index](results/trials.jsonl) and
 [summary](results/summary.json) contain the measured inputs and receipts.
 
-## Completed pilot
+### Measured schedule totals
+
+| Through | Sequential | ABBA | Saved |
+| --- | ---: | ---: | ---: |
+| A–G, six optimization trials | 609.7 s / 7 launches | 1547.4 s / 18 launches | 937.7 s (60.6%) |
+| A–H, including independent retest | 693.2 s / 8 launches | 1805.0 s / 21 launches | 1111.8 s (61.6%) |
+
+The full schedule spans were 1,145.1 s sequential and 2,192.5 s ABBA. Those
+spans include gaps between valid launches. Three interrupted or unverified
+attempts are retained in the trial index and excluded from the matched launch
+totals.
+
+H independently restarted D. The median request took 0.622 s versus 0.822 s for
+A. The lowest same-seed SSIM against A was 0.982735.
+
+## Completed initial pilot
 
 The six scheduled launches completed on the same device pair and released
 both GPU allocations. The original baseline's repeated requests produced
@@ -97,7 +113,6 @@ spent less time in the service lifecycle with the same measured request count.
 The device-side postprocessing configuration completed at all three seeds. An
 independent restart of that configuration is a separate qualification step.
 
-The targeted InferRSI comparison, project, service, and staged-evaluation tests
-passed. The full-suite run stopped at the existing snapshot test that requires
-Git 2.45 or later. This pilot uses the issue's proposed comparison work as its
-scope. The RFC owns the default strategy decision.
+The targeted InferRSI comparison, inventory, archive, and evaluator checks
+passed. The wider run with Git 2.50.1 stopped at a preparation deadline test.
+The same test passed in isolation. The RFC owns the default strategy decision.

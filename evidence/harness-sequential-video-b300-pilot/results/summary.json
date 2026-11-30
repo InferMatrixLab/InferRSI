@@ -34,6 +34,175 @@
           "maximum": 0.984079
         }
       }
+    },
+    "chain": {
+      "selection": "D",
+      "sequential_launches": 8,
+      "abba_launches": 21,
+      "sequential_measured_requests": 24,
+      "abba_measured_requests": 42,
+      "quality_floor": 0.98,
+      "sequential_variants": {
+        "A": {
+          "request_median_s": 0.8223831189097837,
+          "same_seed_ssim": {
+            "minimum": 1.0,
+            "maximum": 1.0
+          },
+          "quality_eligible": true
+        },
+        "B": {
+          "request_median_s": 0.6561566290911287,
+          "same_seed_ssim": {
+            "minimum": 0.982735,
+            "maximum": 0.985889
+          },
+          "quality_eligible": true
+        },
+        "C": {
+          "request_median_s": 0.6552740809274837,
+          "same_seed_ssim": {
+            "minimum": 0.982735,
+            "maximum": 0.985889
+          },
+          "quality_eligible": true
+        },
+        "D": {
+          "request_median_s": 0.6234766269335523,
+          "same_seed_ssim": {
+            "minimum": 0.982735,
+            "maximum": 0.985889
+          },
+          "quality_eligible": true
+        },
+        "E": {
+          "request_median_s": 1.570261109038256,
+          "same_seed_ssim": {
+            "minimum": 0.981633,
+            "maximum": 0.983991
+          },
+          "quality_eligible": true
+        },
+        "F": {
+          "request_median_s": 0.9399504249449819,
+          "same_seed_ssim": {
+            "minimum": 0.981633,
+            "maximum": 0.983991
+          },
+          "quality_eligible": true
+        },
+        "G": {
+          "request_median_s": 0.9690438059624285,
+          "same_seed_ssim": {
+            "minimum": 0.946642,
+            "maximum": 0.961827
+          },
+          "quality_eligible": false
+        },
+        "H": {
+          "request_median_s": 0.6220969039713964,
+          "same_seed_ssim": {
+            "minimum": 0.982735,
+            "maximum": 0.985889
+          },
+          "quality_eligible": true
+        }
+      },
+      "comparisons": [
+        {
+          "edge": "AB",
+          "sequential_attempt_wall_s": 168.64608591492288,
+          "abba_attempt_wall_s": 252.15467604389414,
+          "sequential_cumulative_wall_s": 168.64608591492288,
+          "abba_cumulative_wall_s": 252.15467604389414,
+          "saved_cumulative_s": 83.50859012897126,
+          "saved_cumulative_pct": 33.11800179126339,
+          "abba_reference_request_median_s": 0.8537486710119992,
+          "abba_candidate_request_median_s": 0.6652439059689641,
+          "sequential_schedule_span_s": 618.7348823547363,
+          "abba_schedule_span_s": 252.2599687576294
+        },
+        {
+          "edge": "BC",
+          "sequential_attempt_wall_s": 85.47019983094651,
+          "abba_attempt_wall_s": 251.22962705790997,
+          "sequential_cumulative_wall_s": 254.1162857458694,
+          "abba_cumulative_wall_s": 503.3843031018041,
+          "saved_cumulative_s": 249.26801735593472,
+          "saved_cumulative_pct": 49.51843270041794,
+          "abba_reference_request_median_s": 0.6718049489427358,
+          "abba_candidate_request_median_s": 0.6655878940364346,
+          "sequential_schedule_span_s": 704.264532327652,
+          "abba_schedule_span_s": 859.1833598613739
+        },
+        {
+          "edge": "CD",
+          "sequential_attempt_wall_s": 83.14245455095079,
+          "abba_attempt_wall_s": 250.85495089401957,
+          "sequential_cumulative_wall_s": 337.2587402968202,
+          "abba_cumulative_wall_s": 754.2392539958237,
+          "saved_cumulative_s": 416.9805136990035,
+          "saved_cumulative_pct": 55.28491277667078,
+          "abba_reference_request_median_s": 0.6641983370063826,
+          "abba_candidate_request_median_s": 0.6264378069899976,
+          "sequential_schedule_span_s": 787.4622313976288,
+          "abba_schedule_span_s": 1116.3780431747437
+        },
+        {
+          "edge": "DE",
+          "sequential_attempt_wall_s": 89.77041609107982,
+          "abba_attempt_wall_s": 254.324892408913,
+          "sequential_cumulative_wall_s": 427.0291563879,
+          "abba_cumulative_wall_s": 1008.5641464047367,
+          "saved_cumulative_s": 581.5349900168367,
+          "saved_cumulative_pct": 57.659692949611035,
+          "abba_reference_request_median_s": 0.6241957619786263,
+          "abba_candidate_request_median_s": 1.5784513580147177,
+          "sequential_schedule_span_s": 877.2820382118225,
+          "abba_schedule_span_s": 1377.047029018402
+        },
+        {
+          "edge": "EF",
+          "sequential_attempt_wall_s": 91.89782249601558,
+          "abba_attempt_wall_s": 276.4575299510034,
+          "sequential_cumulative_wall_s": 518.9269788839156,
+          "abba_cumulative_wall_s": 1285.02167635574,
+          "saved_cumulative_s": 766.0946974718245,
+          "saved_cumulative_pct": 59.61725872550511,
+          "abba_reference_request_median_s": 1.8529379919636995,
+          "abba_candidate_request_median_s": 0.9239300990011543,
+          "sequential_schedule_span_s": 969.2304031848907,
+          "abba_schedule_span_s": 1659.8484704494476
+        },
+        {
+          "edge": "FG",
+          "sequential_attempt_wall_s": 90.78521525906399,
+          "abba_attempt_wall_s": 262.4201642468106,
+          "sequential_cumulative_wall_s": 609.7121941429796,
+          "abba_cumulative_wall_s": 1547.4418406025507,
+          "saved_cumulative_s": 937.7296464595711,
+          "saved_cumulative_pct": 60.5987005039513,
+          "abba_reference_request_median_s": 0.9390310819726437,
+          "abba_candidate_request_median_s": 0.9626608749385923,
+          "sequential_schedule_span_s": 1060.0684049129486,
+          "abba_schedule_span_s": 1928.6039729118347
+        },
+        {
+          "edge": "GH",
+          "sequential_attempt_wall_s": 83.44398775696754,
+          "abba_attempt_wall_s": 257.54179795307573,
+          "sequential_cumulative_wall_s": 693.1561818999471,
+          "abba_cumulative_wall_s": 1804.9836385556264,
+          "saved_cumulative_s": 1111.8274566556793,
+          "saved_cumulative_pct": 61.59764736401597,
+          "abba_reference_request_median_s": 0.9564107100013644,
+          "abba_candidate_request_median_s": 0.6221729880198836,
+          "sequential_schedule_span_s": 1145.0890934467316,
+          "abba_schedule_span_s": 2192.4772021770477
+        }
+      ],
+      "excluded_launches": 3,
+      "excluded_attempt_wall_s": 252.4863969811704
     }
   }
 }

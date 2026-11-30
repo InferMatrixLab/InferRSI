@@ -106,6 +106,28 @@ def wait_ready(process, base, deadline):
     raise TimeoutError("Video server did not become ready")
 
 
+class DeviceContentionError(RuntimeError):
+    """A different service occupied a GPU during this attempt."""
+
+
+def gpu_compute_groups(ids):
+    output = subprocess.check_output(
+        [
+            "nvidia-smi", "-i", ids, "--query-compute-apps=pid",
+            "--format=csv,noheader,nounits",
+        ],
+        text=True,
+    )
+    groups = {}
+    for line in output.splitlines():
+        pid = int(line)
+        try:
+            groups[pid] = os.getpgid(pid)
+        except ProcessLookupError:
+            continue
+    return groups
+
+
 def stop_server(process):
     for signum, timeout in ((signal.SIGTERM, 30), (signal.SIGKILL, 10)):
         try:
@@ -158,16 +180,26 @@ def run_attempt(
 ):
     if variant_flags is None:
         variant_flags = VARIANTS[variant]
-    idle_deadline = time.monotonic() + idle_wait_seconds
+    wait_started = time.monotonic()
+    waiting = False
+    idle_since = None
     while True:
         before = gpu_status(args.gpus)
         if [row["uuid"] for row in before] != expected_uuids:
             raise RuntimeError("The selected device pair changed")
         if all(row["memory_mib"] < 256 and row["utilization"] == 0 for row in before):
-            break
-        if time.monotonic() >= idle_deadline:
+            if idle_wait_seconds is not None or idle_since is not None:
+                break
+            idle_since = time.monotonic()
+            time.sleep(2)
+            continue
+        idle_since = None
+        if idle_wait_seconds is not None and time.monotonic() - wait_started >= idle_wait_seconds:
             raise RuntimeError(f"The selected device pair is busy before {name}: {before}")
-        time.sleep(0.25)
+        if not waiting:
+            print(f"Waiting for the retained device pair before {name}", flush=True)
+            waiting = True
+        time.sleep(2 if idle_wait_seconds is None else 0.25)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -199,18 +231,28 @@ def run_attempt(
             command, cwd=args.omni, env=environment, stdout=output,
             stderr=subprocess.STDOUT, start_new_session=True,
         )
+        owned_pids = set()
         try:
             wait_ready(process, base, time.monotonic() + 240)
             record["ready_seconds"] = time.perf_counter() - start
             record["ready_gpus"] = gpu_status(args.gpus)
             if any(row["memory_mib"] < 1024 for row in record["ready_gpus"]):
                 raise RuntimeError("Readiness did not show allocations on both GPUs")
+            compute_groups = gpu_compute_groups(args.gpus)
+            owned_pids = {pid for pid, group in compute_groups.items() if group == process.pid}
+            record["ready_compute_groups"] = compute_groups
+            if not owned_pids:
+                raise RuntimeError("No GPU client was verified in the service process group")
+            if set(compute_groups) - owned_pids:
+                raise DeviceContentionError("Another GPU process was present before warmup")
             record["warmup"] = request_video(base, directory / "warmup.mp4", 889)
             for group, seeds in groups:
                 for seed in seeds:
                     sample = request_video(base, directory / f"{group}-{seed}.mp4", seed)
                     record["samples"].append({"group": group, **sample})
                     print(f"{name} {group} seed={seed} {sample['client_seconds']:.3f}s", flush=True)
+            if any(group != process.pid for group in gpu_compute_groups(args.gpus).values()):
+                raise DeviceContentionError("Another GPU process overlapped the measured service")
             record["status"] = "completed"
         except BaseException as error:
             record.update(status="failed", error=str(error))
@@ -218,14 +260,25 @@ def run_attempt(
         finally:
             cleanup_start = time.perf_counter()
             record["process_group_empty"] = stop_server(process)
+            foreign_allocation = False
             for _ in range(40):
                 after = gpu_status(args.gpus)
-                if all(row["memory_mib"] < 256 for row in after):
+                idle = all(row["memory_mib"] < 256 for row in after)
+                if idle:
+                    break
+                groups = gpu_compute_groups(args.gpus)
+                foreign_allocation = bool(
+                    owned_pids and groups and not owned_pids.intersection(groups)
+                    and process.pid not in groups.values()
+                )
+                if record["process_group_empty"] and foreign_allocation:
                     break
                 time.sleep(0.25)
             record["after"] = after
-            record["cleanup_verified"] = (
-                record["process_group_empty"] and all(row["memory_mib"] < 256 for row in after)
+            record["gpu_idle_after_cleanup"] = idle
+            record["foreign_allocation_after_cleanup"] = foreign_allocation
+            record["cleanup_verified"] = record["process_group_empty"] and (
+                idle or foreign_allocation
             )
             record["cleanup_seconds"] = time.perf_counter() - cleanup_start
             record["wall_seconds"] = time.perf_counter() - start

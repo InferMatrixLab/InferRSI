@@ -9,7 +9,15 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-from run_pilot import FORM, SEEDS, abba_attempts, gpu_status, run_attempt, write_json
+from run_pilot import (
+    FORM,
+    SEEDS,
+    DeviceContentionError,
+    abba_attempts,
+    gpu_status,
+    run_attempt,
+    write_json,
+)
 from summarize import similarity
 
 QUALITY_FLOOR = 0.98
@@ -55,12 +63,23 @@ def freeze(path, document):
 def execute(args, job, flags, identities):
     name, variant, groups = job
     path = args.output / name / "record.json"
-    if not path.exists():
+    while not path.exists():
         print(f"Starting {name} with configuration {variant}", flush=True)
-        run_attempt(
-            args, name, variant, groups, identities, variant_flags=flags[variant],
-            idle_wait_seconds=180,
-        )
+        try:
+            run_attempt(
+                args, name, variant, groups, identities, variant_flags=flags[variant],
+                idle_wait_seconds=None,
+            )
+        except DeviceContentionError:
+            failed = json.loads(path.read_text(encoding="utf-8"))
+            if not failed["cleanup_verified"]:
+                raise
+            discarded = args.output / "discarded"
+            discarded.mkdir(exist_ok=True)
+            ordinal = len(list(discarded.glob(f"{name}-contention-*"))) + 1
+            destination = discarded / f"{name}-contention-{ordinal:02}"
+            path.parent.rename(destination)
+            print(f"Retained {destination.name}; retrying on the same idle pair", flush=True)
     record = json.loads(path.read_text(encoding="utf-8"))
     observed = [(sample["group"], sample["seed"]) for sample in record["samples"]]
     expected = [(group, seed) for group, seeds in groups for seed in seeds]

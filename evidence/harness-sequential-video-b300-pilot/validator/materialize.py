@@ -29,16 +29,18 @@ def range_of(scores):
     return {"minimum": min(values), "maximum": max(values)}
 
 
-def compact_trial(root, name, experiment, phase, edge):
+def compact_trial(root, name, experiment, phase, edge, *, included=True):
     path = root / name / "record.json"
     record = read(path)
     samples = record["samples"]
     times = [sample["client_seconds"] for sample in samples]
-    if record["status"] != "completed" or not record["cleanup_verified"] or not times:
+    if included and (
+        record["status"] != "completed" or not record["cleanup_verified"] or not times
+    ):
         raise ValueError(f"Expected a completed trial with cleanup proof: {name}")
     metadata = [
         {key: sample[key] for key in ("seed", "bytes", "sha256", "stream")}
-        for sample in [record["warmup"], *samples]
+        for sample in [record.get("warmup"), *samples] if sample is not None
     ]
     row = {
         "experiment": experiment,
@@ -47,16 +49,17 @@ def compact_trial(root, name, experiment, phase, edge):
         "edge": edge,
         "variant": record["variant"],
         "status": record["status"],
-        "startup_s": record["ready_seconds"],
-        "warmup_s": record["warmup"]["client_seconds"],
+        "startup_s": record.get("ready_seconds"),
+        "warmup_s": record.get("warmup", {}).get("client_seconds"),
         "cleanup_s": record["cleanup_seconds"],
         "attempt_wall_s": record["wall_seconds"],
         "measured_requests": len(times),
         "request_latency_s": {
             "minimum": min(times), "median": statistics.median(times), "maximum": max(times),
-        },
+        } if times else None,
         "post_stop_gpu_memory_mib": [gpu["memory_mib"] for gpu in record["after"]],
         "cleanup_verified": record["cleanup_verified"],
+        "included_in_matched_totals": included,
         "record_sha256": digest(path),
     }
     return row, {
@@ -140,6 +143,20 @@ def project_run(root, experiment):
             abba_end = read(root / plan["abba_jobs"][edge][-1][0] / "record.json")["ended_at"]
             row["sequential_schedule_span_s"] = seq_end - seq_start
             row["abba_schedule_span_s"] = abba_end - abba_start
+    if experiment == "chain":
+        discarded = []
+        for path in sorted((root / "discarded").glob("*/record.json")):
+            name = path.parent.name
+            phase = "abba" if name.startswith("abba-") else "sequential"
+            edge = name.split("-")[1].upper() if phase == "abba" else None
+            row, receipt = compact_trial(
+                root / "discarded", name, experiment, phase, edge, included=False,
+            )
+            receipts[name] = {**receipt, "retained_under": "discarded"}
+            discarded.append(row)
+        rows.extend(discarded)
+        summary["excluded_launches"] = len(discarded)
+        summary["excluded_attempt_wall_s"] = sum(row["attempt_wall_s"] for row in discarded)
     source = {
         "plan_sha256": digest(root / "plan.json"),
         "summary_sha256": digest(root / "summary.json"),

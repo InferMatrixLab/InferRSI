@@ -1,7 +1,8 @@
 {
   "plan/pilot.json": "47d9828ca338aafb17363167a0988c86bbabc9a5338e1c703e446db9605ed26c",
-  "results/summary.json": "2643f829213a43c17dbb4268580acac346a39ef06f6f5779cf66dda2fb4cb7c2",
-  "results/source-receipts.json": "665fd28a8213d5e12696ecc0df084758df94a2523eca75738a7d8ceb03c653ff",
-  "results/trials.jsonl": "42bbe0567457aaacf8c957abb3b12c9dce5ec2ab27c2290a4a30dfb4fc2662cb",
+  "plan/chain.json": "a77cfcc7e1d40a05efbdfe94fc2e8803dee0219569cf2277f7bd29c625a81e11",
+  "results/summary.json": "8c8a6f88d899473de06c31f68f73bfc013aad225ec3442507d56040c496de6b6",
+  "results/source-receipts.json": "ed7af653b58bd22858afbfd0112fa63d98e3376090271e14848a0864b7e56993",
+  "results/trials.jsonl": "df5fd418c6daff0914dad10f587ca24aa7d659efb1b0fa71137db478156f74c4",
   "model.sha256": "4c582d3ebfb883d15b6acc203ab0e5ccf0d6fa9d9d753ec01417a11bd8c18af2"
 }
