@@ -1073,3 +1073,54 @@ def test_sequential_project_dashboard_receipts_and_delivery(project, capsys, end
     assert malformed["completion"]["status"] == "incomplete"
     assert malformed["final_attempts"][0]["assessment_provenance"] is None
     assert any(gap["code"] == "ASSESSMENT_UNAVAILABLE" for gap in malformed["gaps"])
+
+
+def test_sequential_dashboard_binds_round_usage_to_export(project, capsys, monkeypatch):
+    from inferrsi.harness import manager
+
+    repo, _, _, root = project
+    guard = root.with_name("guard.json")
+    guard.write_text(json.dumps({"max_rounds_without_refresh": 2}), encoding="utf-8")
+    args = start_arguments(project, comparison=None, extra=["--reference-guard", str(guard)])
+    assert main(approved_start(args)) == 0
+    capsys.readouterr()
+    assert main(["session", "baseline", "--session", str(root)]) == 0
+    capsys.readouterr()
+    assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+
+    usage_export = root.with_name("usage.json")
+    usage_export.write_text(
+        json.dumps({"input_tokens": 20, "cached_input_tokens": 5, "output_tokens": 4}),
+        encoding="utf-8",
+    )
+    (repo / "config.json").write_text(json.dumps({"metric": 12}), encoding="utf-8")
+    assert main([
+        "session", "round", "--directory", str(root), "--candidate", str(repo),
+        "--hypothesis", "Sequential candidate with pinned caller usage export",
+        "--usage-export", str(usage_export),
+    ]) == 0
+    attempt = json.loads(capsys.readouterr().out)["latest_observation"]
+    row, = dashboard_snapshot(root)["data"]["round_token_usage"]
+    assert row == {
+        "round": 1, "attempt_id": attempt["attempt_id"],
+        "source": attempt["path"] + "/agent-usage.json",
+        "tokens": {
+            "input_tokens": 20, "cached_input_tokens": 5, "uncached_input_tokens": 15,
+            "output_tokens": 4, "total_tokens": 24,
+        },
+    }
+
+    receipt = root / attempt["path"] / "agent-usage.json"
+    read = manager.read_session_records
+
+    def load_then_tamper(session_root):
+        plan, state, summary = read(session_root)
+        receipt.write_bytes(receipt.read_bytes() + b"\n")
+        return plan, state, summary
+
+    monkeypatch.setattr(manager, "read_session_records", load_then_tamper)
+    tampered, = dashboard_snapshot(root)["data"]["round_token_usage"]
+    assert tampered == {
+        "round": 1, "attempt_id": attempt["attempt_id"], "source": None, "tokens": None,
+    }

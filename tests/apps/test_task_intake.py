@@ -11,7 +11,7 @@ import pytest
 from inferrsi.apps import cli
 from inferrsi.apps.cli import intake_contract as intake
 from inferrsi.apps.cli import task_intake
-from inferrsi.apps.storage.artifacts import file_lock
+from inferrsi.harness.records.artifact_primitives import file_lock
 from tests.apps.test_project_optimization import project, start_arguments  # noqa: F401
 from tests.fixtures.campaign_intake import approved_start, write_start_record
 from tests.fixtures.service_reuse import campaign  # noqa: F401
