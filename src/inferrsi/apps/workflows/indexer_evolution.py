@@ -1,0 +1,438 @@
+"""Assemble bounded P1 Indexer evolution from Knowledge, Benchmark and Harness."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import urllib.request
+import uuid
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+
+from inferrsi.benchmark.indexer_comparison import DEFAULT_COMPARISON_POLICY
+from inferrsi.benchmark.indexer_evolution import (
+    canonical_weight_key,
+    check_rerun_agreement,
+    evaluate_holdout_gate,
+    propose_deterministic_weights,
+    select_development_candidate,
+    validate_evolution_config,
+    validate_proposal_envelope,
+)
+from inferrsi.harness.manager.search.indexer_evolution import (
+    IndexerEvolutionController,
+    collect_session_trace_evidence,
+    validate_dev_session_dirs,
+)
+from inferrsi.knowledge.ranking_policy import (
+    MANAGED_RANKING_POLICIES,
+    RankingPolicy,
+    RankingSpace,
+)
+
+from ..storage.artifacts import atomic_write_json
+from .indexer_comparison import (
+    MAX_POLICY_BYTES,
+    _read_json_object,
+    _resolve_policy,
+    _space_from_document,
+    compare_indexer_policies,
+)
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _summarize_dev_baseline(report: Mapping) -> dict:
+    """Compact development-only failure/ranking summary for Evolver evidence."""
+    return {
+        "kind": "h0_development_baseline",
+        "splits": report["splits"],
+        "summary": report["summary"]["baseline"],
+        "cases": [
+            {
+                "id": case["id"],
+                "question": case["question"],
+                "limit": case["limit"],
+                "context_bytes": case["context_bytes"],
+                "rank_of_first_relevant": case["baseline"]["rank_of_first_relevant"],
+                "delivered_relevant": case["baseline"]["delivered_relevant"],
+                "returned_ids": case["baseline"]["returned_ids"],
+                "delivered_ids": case["baseline"]["delivered_ids"],
+                "omitted_ids": case["baseline"]["omitted_ids"],
+            }
+            for case in report["cases"]
+        ],
+    }
+
+
+def make_openai_compatible_provider(
+    *,
+    base_url: str,
+    model: str,
+    api_key_env: str = "OPENAI_API_KEY",
+    timeout_seconds: float = 60.0,
+) -> Callable[[str, Mapping, Mapping], Mapping | None]:
+    """Create a real LLM Evolver submit callback reading credentials only at call time.
+
+    Credentials are never persisted into prompts, receipts or state files.
+    """
+    if not isinstance(base_url, str) or not base_url.startswith(("https://", "http://")):
+        raise ValueError("base_url must be an http(s) URL")
+    if not isinstance(model, str) or not model.strip():
+        raise ValueError("model must be a nonempty string")
+
+    endpoint = base_url.rstrip("/") + "/chat/completions"
+
+    def _submit(job_id: str, handoff: Mapping, delivery_receipt: Mapping) -> Mapping | None:
+        api_key = os.environ.get(api_key_env, "")
+        if not api_key:
+            raise ValueError(
+                f"Missing required environment variable for Evolver API: {api_key_env}"
+            )
+        system_prompt = (
+            "You are the InferRSI Indexer Evolver. Given the delivered verified development "
+            "evidence and RankingSpace JSON, propose ONE weight change JSON object with exact "
+            "keys: parent_rule_id, parent_config_sha256, candidate_id, weight_overrides, "
+            "hypothesis, cited_evidence (list of {evidence_id, sha256} strictly from "
+            "delivered_evidence), and applicability. Return JSON only."
+        )
+        body = json.dumps({
+            "model": model,
+            "temperature": 0.0,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": handoff["prompt"]},
+            ],
+        }).encode("utf-8")
+        request = urllib.request.Request(
+            endpoint,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+                "X-InferRSI-Job-Id": job_id,
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
+            raw = json.loads(response.read().decode("utf-8"))
+        choice = raw["choices"][0]["message"]["content"]
+        proposal = json.loads(choice)
+        raw_usage = raw.get("usage")
+        usage = None
+        if isinstance(raw_usage, dict):
+            prompt_tokens = raw_usage.get("prompt_tokens")
+            completion_tokens = raw_usage.get("completion_tokens")
+            if type(prompt_tokens) is int and type(completion_tokens) is int:
+                usage = {"input_tokens": prompt_tokens, "output_tokens": completion_tokens}
+        session_id = str(raw.get("id") or f"llm-{uuid.uuid4().hex[:12]}")
+        return {
+            "job_id": job_id,
+            "host": "openai_compatible",
+            "session_id": session_id,
+            "state": "completed",
+            "creation_receipt": {"job_id": job_id, "response_id": session_id, "model": model},
+            "native_receipt": {"job_id": job_id, "response_id": session_id, "model": model},
+            "usage": usage,
+            "budget_units_used": 1.0,
+            "proposal": proposal,
+        }
+
+    return _submit
+
+
+def run_indexer_evolution(
+    *,
+    output_dir: Path,
+    dev_queries_path: Path | None = None,
+    dev_query_suite: Mapping | None = None,
+    heldout_queries_path: Path | None = None,
+    heldout_query_suite: Mapping | None = None,
+    baseline_name: str | None = None,
+    baseline_file: Path | None = None,
+    baseline_policy: RankingPolicy | None = None,
+    space_file: Path | None = None,
+    space: RankingSpace | None = None,
+    evolution_config: Mapping,
+    evolver_mode: str = "deterministic",
+    dev_sessions: Sequence[Path] | None = None,
+    evidence_inputs: Sequence[Mapping] | None = None,
+    provider_submit_fn: Callable[[str, Mapping, Mapping], Mapping | None] | None = None,
+    provider_reconcile_fn: Callable[[str], Mapping | None] | None = None,
+    model: str | None = None,
+    effort: str | None = None,
+    context_bytes_override: int | None = None,
+    skill_root: Path | None = None,
+    installed_library: bool = False,
+    store_root: Path | None = None,
+) -> dict:
+    """Run a bounded P1 Indexer evolution loop and optional single-use held-out gate."""
+    if (dev_queries_path is None) == (dev_query_suite is None):
+        raise ValueError("Supply exactly one of dev_queries_path or dev_query_suite")
+    if heldout_queries_path is not None and heldout_query_suite is not None:
+        raise ValueError("Supply at most one of heldout_queries_path or heldout_query_suite")
+    if (space_file is None) == (space is None):
+        raise ValueError("Supply exactly one of space_file or space")
+
+    config = validate_evolution_config(evolution_config)
+    h0_policy, _ = _resolve_policy(
+        name=baseline_name, config_path=baseline_file, policy=baseline_policy, role="baseline",
+    )
+    if space_file is not None:
+        space_doc, _ = _read_json_object(
+            space_file, label="--space-file", max_bytes=MAX_POLICY_BYTES,
+        )
+        resolved_space = _space_from_document(space_doc)
+    else:
+        assert space is not None
+        if not isinstance(space, RankingSpace):
+            raise ValueError("space must be a RankingSpace")
+        resolved_space = space
+
+    if dev_sessions:
+        validate_dev_session_dirs(dev_sessions, heldout_split=config["heldout_split"])
+
+    controller = IndexerEvolutionController.prepare(
+        output_dir,
+        config=config,
+        h0_receipt=h0_policy.receipt(),
+        space_document=resolved_space.document(),
+        space_sha256=resolved_space.digest(),
+        evolver_mode=evolver_mode,
+        model=model,
+        effort=effort,
+    )
+
+    session_evidence: list[dict] = []
+    if dev_sessions:
+        session_evidence = collect_session_trace_evidence(
+            dev_sessions,
+            output_dir=controller.root / "trace_evidence",
+            development_split=config["development_split"],
+            heldout_split=config["heldout_split"],
+        )
+
+    if evidence_inputs is None:
+        baseline_report = compare_indexer_policies(
+            queries_path=dev_queries_path,
+            query_suite=dev_query_suite,
+            baseline_policy=h0_policy,
+            candidate_policy=h0_policy,
+            context_bytes_override=context_bytes_override,
+            allowed_splits=(config["development_split"],),
+            comparison_policy=config["comparison_policy"],
+            skill_root=skill_root,
+            installed_library=installed_library,
+            store_root=store_root,
+        )
+        diag_path = controller.root / "diagnostics" / "h0_dev_baseline.json"
+        diag_path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(diag_path, _summarize_dev_baseline(baseline_report))
+        active_evidence: list[dict] = [
+            *session_evidence,
+            {
+                "evidence_id": "h0_dev_baseline",
+                "split": config["development_split"],
+                "kind": "development_summary",
+                "path": diag_path,
+                "expected_sha256": _sha256_file(diag_path),
+            },
+        ]
+    else:
+        active_evidence = [*session_evidence, *(dict(item) for item in evidence_inputs)]
+
+    tried_vectors: set[tuple[tuple[str, float], ...]] = {canonical_weight_key(h0_policy.weights)}
+
+    def _validate_proposal(proposal: Mapping, parent: Mapping, delivery: Mapping) -> dict:
+        return validate_proposal_envelope(
+            proposal,
+            parent_receipt=parent,
+            delivery_receipt=delivery,
+            registered_ids=MANAGED_RANKING_POLICIES.keys(),
+        )
+
+    def _build_candidate(validated_proposal: dict) -> dict:
+        cand = resolved_space.apply(
+            validated_proposal["candidate_id"],
+            validated_proposal["weight_overrides"],
+        )
+        tried_vectors.add(canonical_weight_key(cand.weights))
+        return cand.receipt()
+
+    def _evaluate_dev(candidate_receipt: Mapping, _stage: str) -> dict:
+        cand_policy = RankingPolicy.from_configuration(candidate_receipt)
+        return compare_indexer_policies(
+            queries_path=dev_queries_path,
+            query_suite=dev_query_suite,
+            baseline_policy=h0_policy,
+            candidate_policy=cand_policy,
+            space=resolved_space,
+            context_bytes_override=context_bytes_override,
+            allowed_splits=(config["development_split"],),
+            comparison_policy=config["comparison_policy"],
+            skill_root=skill_root,
+            installed_library=installed_library,
+            store_root=store_root,
+        )
+
+    def _select_dev(dev_report: dict) -> dict:
+        return select_development_candidate(
+            dev_report,
+            development_split=config["development_split"],
+            require_zero_regressions=config["require_zero_regressions"],
+        )
+
+    def _check_rerun(dev_report: dict, rerun_report: dict) -> dict:
+        return check_rerun_agreement(
+            dev_report,
+            rerun_report,
+            development_split=config["development_split"],
+            require_zero_regressions=config["require_zero_regressions"],
+        )
+
+    def _deterministic_propose(
+        round_index: int, delivery_receipt: Mapping, parent_receipt: Mapping,
+    ) -> dict | None:
+        return propose_deterministic_weights(
+            resolved_space.document(),
+            h0_policy.weights,
+            tried_vectors,
+            delivery_receipt=delivery_receipt,
+            parent_receipt=parent_receipt,
+            round_index=round_index,
+        )
+
+    round_outcomes: list[dict] = []
+    for _ in range(config["max_rounds"]):
+        step = controller.run_round(
+            evidence_inputs=active_evidence,
+            validate_proposal_fn=_validate_proposal,
+            build_candidate_fn=_build_candidate,
+            evaluate_dev_fn=_evaluate_dev,
+            select_dev_fn=_select_dev,
+            check_rerun_fn=_check_rerun,
+            provider_submit_fn=provider_submit_fn,
+            provider_reconcile_fn=provider_reconcile_fn,
+            deterministic_propose_fn=(
+                _deterministic_propose if evolver_mode == "deterministic" else None
+            ),
+        )
+        round_outcomes.append(step)
+        terminal = ("frozen_for_holdout", "stopped", "declined", "interrupted_uncertain")
+        if step["outcome"] in terminal:
+            break
+
+    holdout_outcome: dict | None = None
+    has_holdout = heldout_queries_path is not None or heldout_query_suite is not None
+    current_state = controller.status()
+    if current_state["frozen_candidate"] is not None and has_holdout:
+        def _evaluate_holdout(candidate_receipt: Mapping) -> dict:
+            cand_policy = RankingPolicy.from_configuration(candidate_receipt)
+            return compare_indexer_policies(
+                queries_path=heldout_queries_path,
+                query_suite=heldout_query_suite,
+                baseline_policy=h0_policy,
+                candidate_policy=cand_policy,
+                space=resolved_space,
+                context_bytes_override=context_bytes_override,
+                allowed_splits=(config["heldout_split"],),
+                comparison_policy=config["comparison_policy"],
+                skill_root=skill_root,
+                installed_library=installed_library,
+                store_root=store_root,
+            )
+
+        def _gate_holdout(holdout_report: dict) -> dict:
+            return evaluate_holdout_gate(
+                holdout_report,
+                heldout_split=config["heldout_split"],
+                require_zero_regressions=config["require_zero_regressions"],
+            )
+
+        holdout_outcome = controller.run_holdout_gate(
+            evaluate_holdout_fn=_evaluate_holdout,
+            gate_holdout_fn=_gate_holdout,
+        )
+
+    final_state = controller.status()
+    report = {
+        "schema_version": 1,
+        "kind": "indexer_evolution_report",
+        "scope": "cpu_retrieval_only",
+        "inference": "descriptive_only",
+        "limitation": (
+            "Bounded offline CPU Indexer evolution and retrieval comparison only; "
+            "establishes no end-to-end optimization task gain or service-level PASS."
+        ),
+        "evolver_mode": evolver_mode,
+        "dev_sessions_ingested": len(dev_sessions or ()),
+        "status": final_state["status"],
+        "stop_reason": final_state["stop_reason"],
+        "h0_receipt": final_state["h0_receipt"],
+        "selected_rule": final_state["selected_rule"],
+        "frozen_candidate": final_state["frozen_candidate"],
+        "holdout_claimed": final_state["holdout_claimed"],
+        "holdout_decision": final_state["holdout_decision"],
+        "budget": final_state["budget"],
+        "rounds_attempted": len(final_state["rounds"]),
+        "rounds": final_state["rounds"],
+    }
+    if holdout_outcome is not None:
+        report["holdout_summary"] = holdout_outcome["holdout_report"]["summary"]
+        report["holdout_delta"] = holdout_outcome["holdout_report"]["delta"]
+    atomic_write_json(controller.root / "report.json", report)
+    return report
+
+
+def indexer_evolve_command(args) -> dict:
+    """CLI entry point for ``inferrsi benchmarks indexer-evolve``."""
+    policy = {
+        "metrics": list(args.metric) if args.metric else list(DEFAULT_COMPARISON_POLICY["metrics"]),
+        "tolerance": args.tolerance,
+    }
+    evolution_config = {
+        "schema_version": 1,
+        "max_rounds": args.max_rounds,
+        "total_budget_units": args.budget_units,
+        "call_reservation_units": args.call_reservation_units,
+        "context_bytes": args.evolver_context_bytes,
+        "development_split": args.dev_split,
+        "heldout_split": args.heldout_split,
+        "require_zero_regressions": not args.allow_case_regressions,
+        "comparison_policy": policy,
+    }
+    provider_submit_fn = None
+    if args.mode == "provider":
+        if not args.provider_base_url or not args.model:
+            raise ValueError(
+                "--mode provider requires --provider-base-url and --model "
+                "(credentials stay in the environment variable named by --api-key-env)"
+            )
+        provider_submit_fn = make_openai_compatible_provider(
+            base_url=args.provider_base_url,
+            model=args.model,
+            api_key_env=args.api_key_env,
+        )
+    baseline_name = None if args.baseline_file is not None else args.baseline
+    return run_indexer_evolution(
+        output_dir=args.output,
+        dev_queries_path=args.dev_queries,
+        heldout_queries_path=args.heldout_queries,
+        baseline_name=baseline_name,
+        baseline_file=args.baseline_file,
+        space_file=args.space_file,
+        evolution_config=evolution_config,
+        evolver_mode=args.mode,
+        dev_sessions=args.dev_session or None,
+        provider_submit_fn=provider_submit_fn,
+        model=args.model,
+        effort=args.effort,
+        context_bytes_override=args.context_bytes,
+        skill_root=args.skill_root,
+        installed_library=args.installed_library,
+        store_root=args.store,
+    )

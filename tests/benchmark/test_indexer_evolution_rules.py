@@ -1,0 +1,220 @@
+"""Pure unit and negative tests for Benchmark Indexer evolution rules (P1-S2)."""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from inferrsi.benchmark.indexer_evolution import (
+    canonical_weight_key,
+    check_rerun_agreement,
+    evaluate_holdout_gate,
+    propose_deterministic_weights,
+    select_development_candidate,
+    validate_evolution_config,
+    validate_proposal_envelope,
+)
+
+PARENT = {
+    "id": "default",
+    "version": 1,
+    "weights": {
+        "title": 5.0,
+        "summary": 4.0,
+        "tags": 4.0,
+        "findings": 4.0,
+        "applicability": 2.0,
+        "body": 1.0,
+    },
+    "config_sha256": "a" * 64,
+}
+CAP1_SHA = "1" * 64
+CAP2_SHA = "2" * 64
+DELIVERY = {
+    "schema_version": 1,
+    "context_sha256": "c" * 64,
+    "context_bytes_used": 512,
+    "context_bytes_limit": 1024,
+    "delivered_evidence": [
+        {"evidence_id": "cap1", "sha256": CAP1_SHA, "state": "verified"},
+    ],
+    "omitted_evidence": [
+        {"evidence_id": "cap2", "sha256": CAP2_SHA, "state": "verified", "reason": "context_limit"},
+    ],
+}
+
+
+def _valid_proposal():
+    return {
+        "parent_rule_id": "default",
+        "parent_config_sha256": "a" * 64,
+        "candidate_id": "cand-r1-app-6",
+        "weight_overrides": {"applicability": 6.0},
+        "hypothesis": "Raise applicability weight so hardware/scope matches outrank generic hits.",
+        "cited_evidence": [{"evidence_id": "cap1", "sha256": CAP1_SHA}],
+        "applicability": "Ascend NPU development retrieval queries.",
+    }
+
+
+def _comparison_report(*, split="development", kind="improved", regressed=(), mrr=0.95):
+    return {
+        "schema_version": 1,
+        "kind": "indexer_comparison",
+        "splits": [split],
+        "summary": {
+            "baseline": {
+                "case_count": 2,
+                "delivery_rate": 1.0,
+                "hit_at_1": 0.5,
+                "hit_at_k": 1.0,
+                "mrr_at_k": 0.75,
+            },
+            "candidate": {
+                "case_count": 2,
+                "delivery_rate": 1.0,
+                "hit_at_1": 1.0,
+                "hit_at_k": 1.0,
+                "mrr_at_k": mrr,
+            },
+        },
+        "delta": {"forbidden_hit_cases": 0, "forbidden_delivered_cases": 0},
+        "case_changes": {
+            "improved": ["c1"] if kind == "improved" else [],
+            "regressed": list(regressed),
+            "tradeoff": [],
+            "unchanged": ["c2"],
+        },
+        "conclusion": {
+            "kind": kind,
+            "inference": "descriptive_only",
+            "scope": "cpu_retrieval_only",
+            "limitation": "CPU retrieval only.",
+        },
+    }
+
+
+def test_validate_evolution_config_accepts_valid_and_rejects_invalid():
+    valid = validate_evolution_config({
+        "schema_version": 1,
+        "max_rounds": 3,
+        "total_budget_units": 10,
+        "call_reservation_units": 6,
+        "context_bytes": 4096,
+    })
+    assert valid["development_split"] == "development"
+    assert valid["heldout_split"] == "heldout"
+    assert valid["call_reservation_units"] == 6.0
+
+    bad_cases = [
+        ({"max_rounds": 0, "total_budget_units": 10, "call_reservation_units": 2,
+          "context_bytes": 100}, "max_rounds"),
+        ({"max_rounds": 2, "total_budget_units": 10, "call_reservation_units": 0,
+          "context_bytes": 100}, "call_reservation_units"),
+        ({"max_rounds": 2, "total_budget_units": 10, "call_reservation_units": math.nan,
+          "context_bytes": 100}, "call_reservation_units"),
+        ({"max_rounds": 2, "total_budget_units": 10, "call_reservation_units": 10**400,
+          "context_bytes": 100}, "call_reservation_units"),
+        ({"max_rounds": 2, "total_budget_units": 5, "call_reservation_units": 6,
+          "context_bytes": 100}, "cannot exceed"),
+        ({"max_rounds": 2, "total_budget_units": 10, "call_reservation_units": 2,
+          "context_bytes": 100, "development_split": "heldout"}, "cannot be heldout"),
+        ({"max_rounds": 2, "total_budget_units": 10, "call_reservation_units": 2,
+          "context_bytes": 100, "development_split": "dev", "heldout_split": "dev"}, "disjoint"),
+        ({"max_rounds": 2, "total_budget_units": 10, "call_reservation_units": 2,
+          "context_bytes": 100, "extra": True}, "Unknown"),
+    ]
+    for cfg, match in bad_cases:
+        with pytest.raises(ValueError, match=match):
+            validate_evolution_config(cfg)
+
+
+def test_validate_proposal_envelope_enforces_delivery_boundary_and_schema():
+    validated = validate_proposal_envelope(
+        _valid_proposal(), parent_receipt=PARENT, delivery_receipt=DELIVERY,
+    )
+    assert validated["candidate_id"] == "cand-r1-app-6"
+
+    # Citing evidence omitted at the delivery boundary is rejected even with valid hash.
+    citing_omitted = _valid_proposal()
+    citing_omitted["cited_evidence"] = [{"evidence_id": "cap2", "sha256": CAP2_SHA}]
+    with pytest.raises(ValueError, match="omitted at the delivery boundary"):
+        validate_proposal_envelope(
+            citing_omitted, parent_receipt=PARENT, delivery_receipt=DELIVERY,
+        )
+
+    mutations = [
+        (lambda p: p.update(extra_hook="evil"), "unsupported field"),
+        (lambda p: p.update(parent_config_sha256="b" * 64), "parent_config_sha256"),
+        (lambda p: p.update(candidate_id="default"), "registered name"),
+        (lambda p: p.update(weight_overrides={}), "nonempty weight mapping"),
+        (lambda p: p.update(weight_overrides={"scorer": 1.0}), "unsupported weight"),
+        (lambda p: p.update(weight_overrides={"body": -1.0}), "finite nonnegative"),
+        (lambda p: p.update(weight_overrides={"body": True}), "finite nonnegative"),
+        (lambda p: p.update(cited_evidence=[]), "at least one delivered"),
+        (lambda p: p.update(cited_evidence=[{"evidence_id": "cap1", "sha256": "9" * 64}]),
+         "sha256 disagrees"),
+        (lambda p: p.update(cited_evidence=[{"evidence_id": "unseen", "sha256": CAP1_SHA}]),
+         "was not delivered"),
+    ]
+    for mutator, match in mutations:
+        bad = _valid_proposal()
+        mutator(bad)
+        with pytest.raises(ValueError, match=match):
+            validate_proposal_envelope(bad, parent_receipt=PARENT, delivery_receipt=DELIVERY)
+
+
+def test_selection_rerun_and_holdout_rules():
+    dev_ok = _comparison_report(split="development", kind="improved", mrr=1.0)
+    assert select_development_candidate(dev_ok)["decision"] == "advance_to_rerun"
+    assert check_rerun_agreement(dev_ok, dev_ok)["decision"] == "freeze_for_holdout"
+
+    # Inconclusive / regressed dev or mismatched rerun retains H0.
+    assert select_development_candidate(
+        _comparison_report(split="development", kind="no_change")
+    )["decision"] == "retain_h0"
+    assert select_development_candidate(
+        _comparison_report(split="development", kind="improved", regressed=["c2"])
+    )["decision"] == "retain_h0"
+    assert check_rerun_agreement(
+        dev_ok, _comparison_report(split="development", kind="improved", mrr=0.8)
+    )["decision"] == "retain_h0"
+
+    # Split isolation enforced on selection and holdout gate.
+    with pytest.raises(ValueError, match="Development selection requires split"):
+        select_development_candidate(_comparison_report(split="heldout", kind="improved"))
+    with pytest.raises(ValueError, match="Held-out gate requires sole split"):
+        evaluate_holdout_gate(_comparison_report(split="development", kind="improved"))
+
+    holdout_ok = evaluate_holdout_gate(_comparison_report(split="heldout", kind="improved"))
+    assert holdout_ok["decision"] == "accept_h1"
+    assert holdout_ok["scope"] == "cpu_retrieval_only"
+    holdout_no_gain = evaluate_holdout_gate(_comparison_report(split="heldout", kind="no_change"))
+    assert holdout_no_gain["decision"] == "retain_h0"
+
+
+def test_deterministic_proposer_steps_within_bounds_and_exhausts_cleanly():
+    space_doc = {
+        "version": 1,
+        "base": {k: v for k, v in PARENT.items() if k != "config_sha256"},
+        "fixed": {k: v for k, v in PARENT["weights"].items() if k != "applicability"},
+        "bounds": {"applicability": [0.0, 4.0, 2.0]},
+    }
+    tried = {canonical_weight_key(PARENT["weights"])}
+    seen_vals = []
+    for r in range(1, 5):
+        prop = propose_deterministic_weights(
+            space_doc,
+            PARENT["weights"],
+            tried,
+            delivery_receipt=DELIVERY,
+            parent_receipt=PARENT,
+            round_index=r,
+        )
+        if prop is None:
+            break
+        val = prop["weight_overrides"]["applicability"]
+        seen_vals.append(val)
+        tried.add(canonical_weight_key({**PARENT["weights"], "applicability": val}))
+    # From 2.0 on [0.0, 4.0] step 2.0, valid neighbors are 4.0 and 0.0, then exhausted.
+    assert seen_vals == [4.0, 0.0]

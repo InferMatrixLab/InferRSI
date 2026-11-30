@@ -1,0 +1,1173 @@
+"""Bounded Harness controller for P1 Indexer evolution.
+
+Owns state persistence, evidence capture verification, delivery-boundary
+serialization, Evolver call dispatch and interrupted-call recovery via
+``_agent_sessions.py``, budget reservation accounting, mandatory rerun and the
+single-use held-out claim.
+
+Imports only stdlib and Harness internals (no Knowledge, Benchmark or Apps
+imports). Apps supplies rule validation, proposal/selection rules and CPU
+evaluation callbacks.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import time
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+
+from ...records.artifact_primitives import digest, file_lock, sha256
+from ...records.atomic_json import atomic_write_json, durable_write_json
+from ...records.evidence import sanitized_text
+from ...records.knowledge_capture import MAX_CONTEXT_CAPTURE_BYTES, verify_capture
+from ...records.optimization_trace import read_optimization_trace
+from .._agent_sessions import (
+    agent_session_status,
+    bind_agent_session,
+    dispatch_agent_session,
+    prepare_agent_session,
+    record_agent_session,
+)
+
+SCHEMA_VERSION = 1
+HELDOUT_SPLIT = "heldout"
+_MAX_NON_CAPTURE_BYTES = 2 * 1024 * 1024
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _compact_json_bytes(payload: object) -> bytes:
+    return json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")
+
+
+def _finite_positive(value: object) -> bool:
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value) and value > 0
+    except OverflowError:
+        return False
+
+
+def _finite_nonneg(value: object) -> bool:
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
+
+
+def _read_bounded_regular(path: Path, max_bytes: int) -> tuple[bytes | None, str]:
+    if path.is_symlink() or not path.exists() or not path.is_file():
+        return None, "missing"
+    with path.open("rb") as stream:
+        raw = stream.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        return None, "too_large"
+    return raw, "ok"
+
+
+def _read_json_dict(path: Path, *, label: str, max_bytes: int = _MAX_NON_CAPTURE_BYTES) -> dict:
+    raw, state = _read_bounded_regular(path, max_bytes)
+    if raw is None:
+        raise ValueError(f"{label} is unavailable ({state})")
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise ValueError(f"{label} must contain a UTF-8 JSON object") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{label} must contain a UTF-8 JSON object")
+    return parsed
+
+
+def _summarize_capture_query(capture: Mapping, evidence_id: str) -> dict:
+    request = capture.get("request", {}) if isinstance(capture.get("request"), Mapping) else {}
+    return {
+        "evidence_id": evidence_id,
+        "context_id": capture.get("context_id"),
+        "query": sanitized_text(request.get("relevance") or request.get("query"), "", 240),
+        "scenario": request.get("scenario"),
+        "limit": request.get("limit"),
+        "context_bytes_used": capture.get("context_bytes_used"),
+        "returned_refs": [
+            item.get("material_ref") or item.get("ref") or item.get("id")
+            for item in capture.get("items", [])
+            if isinstance(item, Mapping)
+        ],
+        "delivered_refs": [
+            ctx.get("ref")
+            for ctx in capture.get("contexts", [])
+            if isinstance(ctx, Mapping)
+        ],
+        "omitted_refs": [
+            {"ref": item.get("ref"), "reason": item.get("reason")}
+            for item in capture.get("context_omissions", [])
+            if isinstance(item, Mapping)
+        ],
+    }
+
+
+def _collect_one_session(
+    session_dir: Path,
+    *,
+    tag: str,
+    output_dir: Path,
+    development_split: str,
+    heldout_split: str,
+) -> list[dict]:
+    session_dir = Path(session_dir)
+    if session_dir.is_symlink() or not session_dir.is_dir():
+        raise ValueError(f"Development session path must be a regular directory: {tag}")
+    session_root = session_dir.resolve()
+
+    plan = _read_json_dict(session_root / "plan.json", label=f"{tag}/plan.json")
+    state = _read_json_dict(session_root / "state.json", label=f"{tag}/state.json")
+    if digest(plan) != state.get("plan_digest"):
+        raise ValueError(f"{tag}: frozen session plan_digest mismatch")
+
+    plan_split = plan.get("split")
+    if plan_split in (HELDOUT_SPLIT, heldout_split):
+        raise ValueError(f"{tag}: held-out session cannot supply Evolver development trace")
+
+    campaign_id = None
+    campaign_path = session_root / "campaign.json"
+    if campaign_path.is_file() and not campaign_path.is_symlink():
+        campaign_doc = _read_json_dict(campaign_path, label=f"{tag}/campaign.json")
+        campaign_id = campaign_doc.get("campaign_id")
+
+    # Gather all retained knowledge captures (state.contexts + knowledge/*.json).
+    capture_entries: list[dict] = []
+    capture_queries: list[dict] = []
+    seen_paths: set[Path] = set()
+
+    def _register_capture(path: Path, expected_sha: str | None) -> None:
+        resolved = path.resolve()
+        if resolved in seen_paths:
+            return
+        if not resolved.is_relative_to(session_root):
+            raise ValueError(f"{tag}: knowledge capture escapes session directory")
+        seen_paths.add(resolved)
+        eid = f"{tag}:capture:{path.stem}"
+        entry: dict = {
+            "evidence_id": eid,
+            "split": development_split,
+            "kind": "knowledge_capture",
+            "path": resolved,
+        }
+        if expected_sha is not None:
+            entry["expected_sha256"] = expected_sha
+        capture_entries.append(entry)
+        raw, rstate = _read_bounded_regular(resolved, MAX_CONTEXT_CAPTURE_BYTES)
+        if raw is not None:
+            parsed, vstate = verify_capture(raw)
+            if parsed is not None and vstate == "verified":
+                capture_queries.append(_summarize_capture_query(parsed, eid))
+
+    for ref in state.get("contexts", []):
+        if isinstance(ref, Mapping) and isinstance(ref.get("path"), str):
+            _register_capture(session_root / ref["path"], ref.get("sha256"))
+    knowledge_dir = session_root / "knowledge"
+    if knowledge_dir.is_dir() and not knowledge_dir.is_symlink():
+        for cap_path in sorted(knowledge_dir.glob("*.json")):
+            _register_capture(cap_path, None)
+
+    # Extract sanitized per-round trajectory, optimization_trace steps, final and timing.
+    rounds_summary: list[dict] = []
+    raw_rounds = state.get("rounds") or state.get("attempts") or []
+    for index, record in enumerate(raw_rounds, 1):
+        if not isinstance(record, Mapping):
+            continue
+        assessment = (
+            record.get("assessment") if isinstance(record.get("assessment"), Mapping) else {}
+        )
+        best_after = (
+            record.get("best_after") if isinstance(record.get("best_after"), Mapping) else {}
+        )
+        trace_steps = None
+        if "optimization_trace_ref" in record:
+            trace_doc, _ = read_optimization_trace(
+                session_root, record.get("optimization_trace_ref"), campaign_id=campaign_id,
+            )
+            if isinstance(trace_doc, Mapping):
+                steps = trace_doc.get("steps", {})
+                items = steps.get("items", []) if isinstance(steps, Mapping) else []
+                trace_steps = [
+                    {
+                        "stage": item.get("stage"),
+                        "summary": sanitized_text(item.get("summary"), "", 200),
+                        "outcome": sanitized_text(item.get("outcome"), "", 120),
+                    }
+                    for item in items
+                    if isinstance(item, Mapping)
+                ]
+        row = {
+            "round": index,
+            "candidate_id": record.get("candidate_id"),
+            "diagnosis_id": record.get("diagnosis_id"),
+            "hypothesis": sanitized_text(record.get("hypothesis"), "", 240),
+            "knowledge_refs": record.get("knowledge_refs"),
+            "context_count": len(record.get("contexts", []))
+            if isinstance(record.get("contexts"), list)
+            else 0,
+            "elapsed_seconds": record.get("elapsed_seconds"),
+            "verdict": assessment.get("verdict"),
+            "status": assessment.get("status"),
+            "speedup": assessment.get("speedup"),
+            "score": assessment.get("score"),
+            "adopted": (
+                assessment.get("status") != "interrupted"
+                and best_after.get("candidate_id") == record.get("candidate_id")
+                and record.get("candidate_id") is not None
+            ),
+        }
+        if trace_steps is not None:
+            row["optimization_trace_steps"] = trace_steps
+        rounds_summary.append(row)
+
+    final_raw = state.get("final") if isinstance(state.get("final"), Mapping) else {}
+    final_assess = (
+        final_raw.get("assessment") if isinstance(final_raw.get("assessment"), Mapping) else {}
+    )
+    timing = None
+    timing_path = session_root / "experiment-timing.json"
+    if timing_path.is_file() and not timing_path.is_symlink():
+        timing = _read_json_dict(timing_path, label=f"{tag}/experiment-timing.json")
+
+    best_raw = state.get("best") if isinstance(state.get("best"), Mapping) else {}
+    trace_doc = {
+        "schema_version": SCHEMA_VERSION,
+        "kind": "development_session_trace",
+        "session_tag": tag,
+        "campaign_id": campaign_id,
+        "task": sanitized_text(plan.get("task"), "unknown", 128),
+        "evaluation_mode": plan.get("evaluation_mode", "abba"),
+        "ranking_policy": plan.get("ranking_policy"),
+        "ranking_policy_source": plan.get("ranking_policy_source"),
+        "state": state.get("state"),
+        "stop_reason": state.get("stop_reason"),
+        "best": {
+            "kind": best_raw.get("kind"),
+            "candidate_id": best_raw.get("candidate_id"),
+            "score": best_raw.get("score"),
+        },
+        "knowledge_queries": capture_queries,
+        "rounds": rounds_summary,
+        "final": {
+            "verdict": final_assess.get("verdict"),
+            "status": final_assess.get("status"),
+            "speedup": final_assess.get("speedup"),
+            "score": final_assess.get("score"),
+        } if final_raw else None,
+        "timing": timing,
+    }
+    output_dir.mkdir(parents=True, exist_ok=True)
+    trace_path = output_dir / f"{tag}_trace.json"
+    atomic_write_json(trace_path, trace_doc)
+    trace_entry = {
+        "evidence_id": f"{tag}:trace",
+        "split": development_split,
+        "kind": "development_summary",
+        "path": trace_path,
+        "expected_sha256": sha256(trace_path),
+    }
+    return [trace_entry, *capture_entries]
+
+
+def validate_dev_session_dirs(
+    session_dirs: Sequence[Path],
+    *,
+    heldout_split: str = HELDOUT_SPLIT,
+) -> None:
+    """Pre-check development session directories before creating any output directory."""
+    for index, session_dir in enumerate(session_dirs, 1):
+        tag = f"session_{index:02d}"
+        path = Path(session_dir)
+        if path.is_symlink() or not path.is_dir():
+            raise ValueError(f"Development session path must be a regular directory: {tag}")
+        root = path.resolve()
+        plan = _read_json_dict(root / "plan.json", label=f"{tag}/plan.json")
+        state = _read_json_dict(root / "state.json", label=f"{tag}/state.json")
+        if digest(plan) != state.get("plan_digest"):
+            raise ValueError(f"{tag}: frozen session plan_digest mismatch")
+        if plan.get("split") in (HELDOUT_SPLIT, heldout_split):
+            raise ValueError(f"{tag}: held-out session cannot supply Evolver development trace")
+
+
+def collect_session_trace_evidence(
+    session_dirs: Sequence[Path],
+    *,
+    output_dir: Path,
+    development_split: str = "development",
+    heldout_split: str = HELDOUT_SPLIT,
+) -> list[dict]:
+    """Extract verified development-session traces and knowledge captures for the Evolver."""
+    collected: list[dict] = []
+    for index, session_dir in enumerate(session_dirs, 1):
+        collected.extend(_collect_one_session(
+            session_dir,
+            tag=f"session_{index:02d}",
+            output_dir=output_dir,
+            development_split=development_split,
+            heldout_split=heldout_split,
+        ))
+    return collected
+
+
+def pack_evolver_context(
+    evidence_inputs: Sequence[Mapping],
+    *,
+    parent_receipt: Mapping,
+    space_document: Mapping,
+    context_bytes: int,
+    development_split: str = "development",
+    heldout_split: str = HELDOUT_SPLIT,
+) -> tuple[str, dict]:
+    """Verify development evidence captures and serialize a bounded Evolver context.
+
+    Returns ``(serialized_context_text, delivery_receipt)``. Any held-out split
+    input raises immediately before serialization. Unverified captures (tampered,
+    missing, redacted, malformed) and verified captures exceeding ``context_bytes``
+    are listed in ``delivery_receipt['omitted_evidence']`` and cannot be cited.
+    """
+    if type(context_bytes) is not int or context_bytes < 1:
+        raise ValueError("context_bytes must be a positive integer")
+
+    delivered_items: list[dict] = []
+    delivered_evidence: list[dict] = []
+    omitted_evidence: list[dict] = []
+    seen_ids: set[str] = set()
+
+    def _serialize(items: list[dict]) -> bytes:
+        envelope = {
+            "schema_version": SCHEMA_VERSION,
+            "parent_rule": parent_receipt,
+            "ranking_space": space_document,
+            "evidence": items,
+        }
+        return _compact_json_bytes(envelope)
+
+    base_bytes = _serialize([])
+    if len(base_bytes) > context_bytes:
+        raise ValueError(
+            f"Evolver context_bytes ({context_bytes}) is smaller than the fixed header "
+            f"({len(base_bytes)} bytes)"
+        )
+
+    for entry in evidence_inputs:
+        if not isinstance(entry, Mapping):
+            raise ValueError("Each evidence input must be a mapping")
+        evidence_id = entry.get("evidence_id")
+        if not isinstance(evidence_id, str) or not evidence_id.strip():
+            raise ValueError("Each evidence input requires a nonempty evidence_id")
+        evidence_id = evidence_id.strip()
+        if evidence_id in seen_ids:
+            raise ValueError(f"Duplicate evidence_id in Evolver inputs: {evidence_id}")
+        seen_ids.add(evidence_id)
+
+        split = entry.get("split")
+        if split in (HELDOUT_SPLIT, heldout_split) or split != development_split:
+            raise ValueError(
+                f"Held-out or non-development evidence {evidence_id!r} "
+                f"(split={split!r}) cannot enter Evolver context"
+            )
+
+        if entry.get("redacted") is True:
+            omitted_evidence.append({
+                "evidence_id": evidence_id,
+                "sha256": entry.get("expected_sha256"),
+                "state": "redacted",
+                "reason": "redacted",
+            })
+            continue
+
+        kind = entry.get("kind", "knowledge_capture")
+        if kind not in ("knowledge_capture", "development_summary"):
+            raise ValueError(f"Unsupported evidence kind: {kind!r}")
+        raw_path = entry.get("path")
+        if not isinstance(raw_path, (str, Path)):
+            omitted_evidence.append({
+                "evidence_id": evidence_id,
+                "sha256": entry.get("expected_sha256"),
+                "state": "missing",
+                "reason": "missing",
+            })
+            continue
+        path = Path(raw_path)
+        limit = MAX_CONTEXT_CAPTURE_BYTES if kind == "knowledge_capture" else _MAX_NON_CAPTURE_BYTES
+        raw, read_state = _read_bounded_regular(path, limit)
+        if raw is None:
+            omitted_evidence.append({
+                "evidence_id": evidence_id,
+                "sha256": entry.get("expected_sha256"),
+                "state": read_state,
+                "reason": read_state,
+            })
+            continue
+
+        actual_sha = _sha256_bytes(raw)
+        expected_sha = entry.get("expected_sha256")
+        if expected_sha is not None and actual_sha != expected_sha:
+            omitted_evidence.append({
+                "evidence_id": evidence_id,
+                "sha256": actual_sha,
+                "expected_sha256": expected_sha,
+                "state": "hash_mismatch",
+                "reason": "hash_mismatch",
+            })
+            continue
+
+        if kind == "knowledge_capture":
+            parsed, state = verify_capture(raw)
+            if parsed is None or state != "verified":
+                omitted_evidence.append({
+                    "evidence_id": evidence_id,
+                    "sha256": actual_sha,
+                    "state": state,
+                    "reason": state,
+                })
+                continue
+            payload = {
+                "evidence_id": evidence_id,
+                "kind": kind,
+                "sha256": actual_sha,
+                "campaign_id": parsed["campaign_id"],
+                "context_id": parsed["context_id"],
+                "assembled_sha256": parsed["assembled_sha256"],
+                "assembled_text": parsed["assembled_text"],
+            }
+        else:
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+                omitted_evidence.append({
+                    "evidence_id": evidence_id,
+                    "sha256": actual_sha,
+                    "state": "invalid_format",
+                    "reason": "invalid_format",
+                })
+                continue
+            if not isinstance(parsed, dict):
+                omitted_evidence.append({
+                    "evidence_id": evidence_id,
+                    "sha256": actual_sha,
+                    "state": "invalid_format",
+                    "reason": "invalid_format",
+                })
+                continue
+            payload = {
+                "evidence_id": evidence_id,
+                "kind": kind,
+                "sha256": actual_sha,
+                "content": parsed,
+            }
+
+        trial_bytes = _serialize([*delivered_items, payload])
+        if len(trial_bytes) > context_bytes:
+            omitted_evidence.append({
+                "evidence_id": evidence_id,
+                "sha256": actual_sha,
+                "state": "verified",
+                "reason": "context_limit",
+                "required_bytes": len(trial_bytes),
+            })
+            continue
+
+        delivered_items.append(payload)
+        delivered_evidence.append({
+            "evidence_id": evidence_id,
+            "kind": kind,
+            "sha256": actual_sha,
+            "state": "verified",
+        })
+
+    final_bytes = _serialize(delivered_items)
+    receipt = {
+        "schema_version": SCHEMA_VERSION,
+        "context_sha256": _sha256_bytes(final_bytes),
+        "context_bytes_used": len(final_bytes),
+        "context_bytes_limit": context_bytes,
+        "delivered_evidence": delivered_evidence,
+        "omitted_evidence": omitted_evidence,
+    }
+    return final_bytes.decode("utf-8"), receipt
+
+
+class IndexerEvolutionController:
+    """Durable, bounded Harness controller for P1 Indexer evolution."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root).resolve()
+
+    def _lock(self):
+        return file_lock(self.root / ".evolution.lock")
+
+    @property
+    def _plan_path(self) -> Path:
+        return self.root / "plan.json"
+
+    @property
+    def _state_path(self) -> Path:
+        return self.root / "state.json"
+
+    @property
+    def _frozen_candidate_path(self) -> Path:
+        return self.root / "frozen_candidate.json"
+
+    @property
+    def _holdout_claim_path(self) -> Path:
+        return self.root / "holdout_claim.json"
+
+    @property
+    def _holdout_result_path(self) -> Path:
+        return self.root / "holdout_result.json"
+
+    @classmethod
+    def prepare(
+        cls,
+        root: Path,
+        *,
+        config: Mapping,
+        h0_receipt: Mapping,
+        space_document: Mapping,
+        space_sha256: str,
+        evolver_mode: str = "provider",
+        model: str | None = None,
+        effort: str | None = None,
+    ) -> IndexerEvolutionController:
+        """Freeze the evolution plan before any candidate search; refuses existing directories."""
+        root = Path(root).resolve()
+        if root.is_symlink() or root.exists():
+            raise ValueError("Evolution run directory must be new")
+        if evolver_mode not in ("provider", "deterministic"):
+            raise ValueError("evolver_mode must be 'provider' or 'deterministic'")
+
+        plan = {
+            "schema_version": SCHEMA_VERSION,
+            "kind": "indexer_evolution_plan",
+            "evolver_mode": evolver_mode,
+            "model": model,
+            "effort": effort,
+            "config": dict(config),
+            "h0_receipt": dict(h0_receipt),
+            "space_document": dict(space_document),
+            "space_sha256": space_sha256,
+            "created_at": time.time(),
+        }
+        plan_digest = digest(plan)
+        state = {
+            "schema_version": SCHEMA_VERSION,
+            "plan_digest": plan_digest,
+            "status": "prepared",
+            "current_round": 0,
+            "selected_rule": dict(h0_receipt),
+            "frozen_candidate": None,
+            "holdout_claimed": False,
+            "holdout_decision": None,
+            "budget": {
+                "total_units": float(config["total_budget_units"]),
+                "spent_units": 0.0,
+                "active_reservations": {},
+                "uncertain_calls": [],
+                "evolver_calls_submitted": 0,
+                "evolver_calls_reconciled": 0,
+                "evolver_calls_not_created": 0,
+                "dev_evaluations": 0,
+                "reruns": 0,
+                "holdout_evaluations": 0,
+                "usage_tokens_known": True,
+                "total_input_tokens": 0,
+                "total_output_tokens": 0,
+            },
+            "rounds": [],
+            "stop_reason": None,
+        }
+        root.mkdir(parents=True, exist_ok=False)
+        (root / "evolver_jobs").mkdir(exist_ok=True)
+        (root / "deliveries").mkdir(exist_ok=True)
+        durable_write_json(root / "plan.json", plan, exclusive=True)
+        durable_write_json(root / "state.json", state, exclusive=True)
+        return cls(root)
+
+    def _load(self) -> tuple[dict, dict]:
+        plan = json.loads(self._plan_path.read_text(encoding="utf-8"))
+        state = json.loads(self._state_path.read_text(encoding="utf-8"))
+        if digest(plan) != state.get("plan_digest"):
+            raise ValueError("Frozen evolution plan changed")
+        return plan, state
+
+    def _save_state(self, state: dict) -> None:
+        durable_write_json(self._state_path, state, exclusive=False)
+
+    def status(self) -> dict:
+        """Read current durable controller state and remaining budget."""
+        with self._lock():
+            plan, state = self._load()
+            return self._view(plan, state)
+
+    @staticmethod
+    def _reserved_total(budget: Mapping) -> float:
+        return sum(
+            float(entry["units"]) for entry in budget["active_reservations"].values()
+        )
+
+    def _effective_remaining(self, budget: Mapping) -> float:
+        return float(budget["total_units"]) - float(budget["spent_units"]) - self._reserved_total(
+            budget
+        )
+
+    def _view(self, plan: dict, state: dict) -> dict:
+        budget = state["budget"]
+        reserved = self._reserved_total(budget)
+        return {
+            "root": str(self.root),
+            "status": state["status"],
+            "evolver_mode": plan["evolver_mode"],
+            "current_round": state["current_round"],
+            "max_rounds": plan["config"]["max_rounds"],
+            "h0_receipt": plan["h0_receipt"],
+            "selected_rule": state["selected_rule"],
+            "frozen_candidate": state["frozen_candidate"],
+            "holdout_claimed": state["holdout_claimed"],
+            "holdout_decision": state["holdout_decision"],
+            "stop_reason": state["stop_reason"],
+            "budget": {
+                **budget,
+                "reserved_units": reserved,
+                "effective_remaining_units": self._effective_remaining(budget),
+            },
+            "rounds": list(state["rounds"]),
+        }
+
+    def _record_usage_tokens(self, budget: dict, usage: Mapping | None) -> None:
+        if usage is None:
+            budget["usage_tokens_known"] = False
+            return
+        inp = usage.get("input_tokens")
+        out = usage.get("output_tokens")
+        if type(inp) is int and type(out) is int and inp >= 0 and out >= 0:
+            budget["total_input_tokens"] += inp
+            budget["total_output_tokens"] += out
+        else:
+            budget["usage_tokens_known"] = False
+
+    def _reconcile_pending_jobs(
+        self,
+        plan: dict,
+        state: dict,
+        *,
+        reconcile_fn: Callable[[str], Mapping | None] | None,
+    ) -> list[dict]:
+        """Attempt non-duplicating reconciliation of any in-flight ``dispatching`` Evolver job."""
+        budget = state["budget"]
+        reconciled: list[dict] = []
+        for job_id in list(budget["active_reservations"]):
+            reservation = budget["active_reservations"][job_id]
+            job_dir = Path(reservation["job_dir"])
+            job_status = agent_session_status(job_dir)
+            if job_status["state"] in ("completed", "failed", "cancelled"):
+                # Already terminal in _agent_sessions; finalize budget accounting if needed.
+                budget["active_reservations"].pop(job_id)
+                reconciled.append({"job_id": job_id, "outcome": "already_terminal"})
+                continue
+            if job_status["state"] != "dispatching" or reconcile_fn is None:
+                continue
+            reply = reconcile_fn(job_id)
+            if reply is None:
+                # Still uncertain: keep reservation held, never resend.
+                continue
+            outcome = self._apply_provider_reply(job_dir, job_id, reservation, reply, budget)
+            reconciled.append({"job_id": job_id, **outcome})
+            # Update the matching round record if present.
+            for rnd in state["rounds"]:
+                if rnd.get("job_id") == job_id:
+                    rnd["reconciliation"] = outcome
+                    if outcome["status"] == "reconciled":
+                        rnd["proposal_raw"] = outcome.get("proposal")
+        return reconciled
+
+    def _apply_provider_reply(
+        self,
+        job_dir: Path,
+        job_id: str,
+        reservation: Mapping,
+        reply: Mapping,
+        budget: dict,
+    ) -> dict:
+        """Bind/record a verified provider reply through ``_agent_sessions`` and settle budget."""
+        if not isinstance(reply, Mapping):
+            raise ValueError("Provider reply must be a mapping")
+        if reply.get("job_id") is not None and reply["job_id"] != job_id:
+            raise ValueError(
+                f"Provider reply job_id {reply['job_id']!r} does not match dispatched {job_id!r}"
+            )
+        workspace = Path(agent_session_status(job_dir)["request"]["workspace"])
+        workspace.mkdir(exist_ok=True)
+        reserved_units = float(reservation["units"])
+
+        if reply.get("creation_outcome") == "not_created":
+            obs_doc = {
+                "state": "failed",
+                "creation_outcome": "not_created",
+                "host": reply.get("host", "evolver_provider"),
+                "session_id": None,
+                "native_receipt": reply.get("native_receipt") or {"job_id": job_id},
+            }
+            obs_path = workspace / "not_created_observation.json"
+            atomic_write_json(obs_path, obs_doc)
+            record_agent_session(job_dir, observation=obs_path)
+            budget["active_reservations"].pop(job_id, None)
+            budget["evolver_calls_not_created"] += 1
+            budget["uncertain_calls"] = [
+                item for item in budget["uncertain_calls"] if item.get("job_id") != job_id
+            ]
+            return {"status": "not_created", "charged_units": 0.0}
+
+        host = reply.get("host", "evolver_provider")
+        session_id = reply.get("session_id")
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise ValueError("Provider reply requires a confirmed session_id")
+        creation_receipt = reply.get("creation_receipt") or {
+            "job_id": job_id,
+            "session_id": session_id,
+        }
+        receipt_path = workspace / "creation_receipt.json"
+        atomic_write_json(receipt_path, creation_receipt)
+        bind_agent_session(
+            job_dir,
+            host=host,
+            session_id=session_id,
+            host_id=reply.get("host_id"),
+            receipt=receipt_path,
+        )
+
+        proposal = reply.get("proposal")
+        artifacts: list[Path] = []
+        if proposal is not None:
+            proposal_path = workspace / "proposal.json"
+            atomic_write_json(proposal_path, proposal)
+            artifacts.append(proposal_path)
+
+        usage = reply.get("usage")
+        terminal_state = reply.get("state", "completed")
+        obs_doc = {
+            "state": terminal_state,
+            "host": host,
+            "session_id": session_id,
+            "host_id": reply.get("host_id"),
+            "native_receipt": reply.get("native_receipt") or {
+                "job_id": job_id,
+                "session_id": session_id,
+            },
+        }
+        if usage is not None:
+            obs_doc["usage_scope"] = "session_total"
+            obs_doc["usage"] = dict(usage)
+        obs_path = workspace / "observation.json"
+        atomic_write_json(obs_path, obs_doc)
+        record_agent_session(job_dir, observation=obs_path, artifacts=artifacts)
+
+        actual_units = reply.get("budget_units_used")
+        if actual_units is None:
+            # Unknown usage never becomes zero: charge the reserved upper bound.
+            charged = reserved_units
+            budget["usage_tokens_known"] = False
+        else:
+            if not _finite_nonneg(actual_units):
+                raise ValueError("budget_units_used must be finite and nonnegative")
+            charged = float(actual_units)
+        budget["spent_units"] += charged
+        budget["active_reservations"].pop(job_id, None)
+        budget["evolver_calls_reconciled"] += 1
+        budget["uncertain_calls"] = [
+            item for item in budget["uncertain_calls"] if item.get("job_id") != job_id
+        ]
+        self._record_usage_tokens(budget, usage)
+        return {
+            "status": "reconciled",
+            "terminal_state": terminal_state,
+            "charged_units": charged,
+            "usage": usage,
+            "proposal": proposal,
+        }
+
+    def reconcile_uncertain_calls(
+        self,
+        *,
+        reconcile_fn: Callable[[str], Mapping | None],
+    ) -> dict:
+        """Reconcile any previously dropped Evolver calls without resending them."""
+        with self._lock():
+            plan, state = self._load()
+            results = self._reconcile_pending_jobs(plan, state, reconcile_fn=reconcile_fn)
+            if not state["budget"]["active_reservations"] and state["status"] == "blocked":
+                state["status"] = "running"
+                state["stop_reason"] = None
+            self._save_state(state)
+            return {"reconciled": results, "state": self._view(plan, state)}
+
+    def run_round(
+        self,
+        *,
+        evidence_inputs: Sequence[Mapping],
+        validate_proposal_fn: Callable[[Mapping, Mapping, Mapping], dict],
+        build_candidate_fn: Callable[[dict], Mapping],
+        evaluate_dev_fn: Callable[[Mapping, str], dict],
+        select_dev_fn: Callable[[dict], dict],
+        check_rerun_fn: Callable[[dict, dict], dict],
+        provider_submit_fn: Callable[[str, Mapping, Mapping], Mapping | None] | None = None,
+        provider_reconcile_fn: Callable[[str], Mapping | None] | None = None,
+        deterministic_propose_fn: Callable[[int, Mapping, Mapping], Mapping | None] | None = None,
+        call_reservation_units: float | None = None,
+    ) -> dict:
+        """Execute at most one bounded evolution round (propose -> dev -> mandatory rerun)."""
+        with self._lock():
+            plan, state = self._load()
+            if state["holdout_claimed"]:
+                raise ValueError(
+                    "Held-out gate has already been claimed; no further evolution rounds allowed"
+                )
+            if state["frozen_candidate"] is not None:
+                raise ValueError("Candidate is already frozen for the single-use held-out gate")
+
+            # Always try non-duplicating reconciliation of any prior uncertain call first.
+            if state["budget"]["active_reservations"] and provider_reconcile_fn is not None:
+                self._reconcile_pending_jobs(plan, state, reconcile_fn=provider_reconcile_fn)
+                self._save_state(state)
+
+            config = plan["config"]
+            budget = state["budget"]
+            if state["current_round"] >= config["max_rounds"]:
+                state["status"] = "completed_h0_retained"
+                state["stop_reason"] = "max_rounds_exhausted"
+                self._save_state(state)
+                return {"round": None, "outcome": "stopped", "reason": "max_rounds_exhausted",
+                        "state": self._view(plan, state)}
+
+            reserve_units = (
+                config["call_reservation_units"]
+                if call_reservation_units is None
+                else call_reservation_units
+            )
+            if not _finite_positive(reserve_units):
+                state["status"] = "blocked"
+                state["stop_reason"] = "unbounded_call_reservation"
+                self._save_state(state)
+                return {
+                    "round": None,
+                    "outcome": "declined",
+                    "reason": "unbounded_call_reservation",
+                    "state": self._view(plan, state),
+                }
+            reserve_units = float(reserve_units)
+            effective_remaining = self._effective_remaining(budget)
+            if effective_remaining + 1e-12 < reserve_units:
+                reason = (
+                    "budget_reservation_held"
+                    if budget["active_reservations"]
+                    else "budget_exhausted"
+                )
+                state["status"] = (
+                    "blocked" if budget["active_reservations"] else "completed_h0_retained"
+                )
+                state["stop_reason"] = reason
+                self._save_state(state)
+                return {
+                    "round": None,
+                    "outcome": "declined",
+                    "reason": reason,
+                    "effective_remaining_units": effective_remaining,
+                    "requested_units": reserve_units,
+                    "state": self._view(plan, state),
+                }
+
+            round_index = state["current_round"] + 1
+            serialized_context, delivery_receipt = pack_evolver_context(
+                evidence_inputs,
+                parent_receipt=plan["h0_receipt"],
+                space_document=plan["space_document"],
+                context_bytes=config["context_bytes"],
+                development_split=config["development_split"],
+                heldout_split=config["heldout_split"],
+            )
+            delivery_path = self.root / "deliveries" / f"round_{round_index:03d}_receipt.json"
+            atomic_write_json(delivery_path, delivery_receipt)
+
+            round_record: dict = {
+                "round": round_index,
+                "delivery_receipt_path": delivery_path.relative_to(self.root).as_posix(),
+                "delivery_receipt": delivery_receipt,
+                "job_id": None,
+                "proposal": None,
+                "candidate_receipt": None,
+                "dev_decision": None,
+                "rerun_decision": None,
+                "outcome": "retained_h0",
+                "reason": None,
+            }
+
+            proposal_raw: Mapping | None = None
+            if plan["evolver_mode"] == "deterministic":
+                if deterministic_propose_fn is None:
+                    raise ValueError("deterministic_propose_fn is required in deterministic mode")
+                state["current_round"] = round_index
+                state["status"] = "running"
+                budget["spent_units"] += reserve_units
+                proposal_raw = deterministic_propose_fn(
+                    round_index, delivery_receipt, plan["h0_receipt"],
+                )
+                if proposal_raw is None:
+                    round_record["reason"] = "deterministic_space_exhausted"
+                    state["rounds"].append(round_record)
+                    state["status"] = "completed_h0_retained"
+                    state["stop_reason"] = "deterministic_space_exhausted"
+                    self._save_state(state)
+                    return {"round": round_record, "outcome": "retained_h0",
+                            "reason": "deterministic_space_exhausted",
+                            "state": self._view(plan, state)}
+            else:
+                if provider_submit_fn is None:
+                    raise ValueError("provider_submit_fn is required in provider mode")
+                job_dir = self.root / "evolver_jobs" / f"round_{round_index:03d}"
+                job_workspace = job_dir / "workspace"
+                job_workspace.mkdir(parents=True, exist_ok=True)
+                context_file = job_workspace / "delivered_context.json"
+                context_file.write_text(serialized_context, encoding="utf-8")
+
+                prepared = prepare_agent_session(
+                    job_dir / "session",
+                    prompt=serialized_context,
+                    workspace=job_workspace,
+                    title=f"indexer-evolver-round-{round_index}",
+                    max_seconds=3600.0,
+                    model=plan.get("model"),
+                    effort=plan.get("effort"),
+                    task_reference=f"indexer-evolution:round-{round_index}",
+                    frozen_inputs=(context_file, delivery_path),
+                )
+                job_id = prepared["job_id"]
+                round_record["job_id"] = job_id
+
+                # Reserve budget durably BEFORE dispatching the external call.
+                reservation_entry = {
+                    "round": round_index,
+                    "units": reserve_units,
+                    "job_dir": str((job_dir / "session").resolve()),
+                    "state": "dispatching",
+                }
+                state["current_round"] = round_index
+                state["status"] = "running"
+                budget["active_reservations"][job_id] = reservation_entry
+                self._save_state(state)
+
+                dispatched = dispatch_agent_session(job_dir / "session")
+                if not dispatched["may_create"]:
+                    raise RuntimeError("Agent session dispatch refused duplicate creation")
+                budget["evolver_calls_submitted"] += 1
+                self._save_state(state)
+
+                try:
+                    reply = provider_submit_fn(job_id, dispatched["handoff"], delivery_receipt)
+                except Exception as exc:
+                    reply = None
+                    round_record["provider_error"] = type(exc).__name__
+
+                if reply is None:
+                    # Dropped response / interrupted call (#460 §4.5):
+                    # NEVER resend, NEVER free reservation, usage stays unknown (None).
+                    budget["usage_tokens_known"] = False
+                    budget["uncertain_calls"].append({
+                        "round": round_index,
+                        "job_id": job_id,
+                        "job_dir": str((job_dir / "session").resolve()),
+                        "reserved_units": reserve_units,
+                        "usage": None,
+                        "status": "unreconciled",
+                    })
+                    round_record["outcome"] = "interrupted_uncertain"
+                    round_record["reason"] = "provider_response_lost"
+                    state["rounds"].append(round_record)
+                    state["status"] = "blocked"
+                    state["stop_reason"] = "provider_response_lost"
+                    self._save_state(state)
+                    return {
+                        "round": round_record,
+                        "outcome": "interrupted_uncertain",
+                        "reason": "provider_response_lost",
+                        "job_id": job_id,
+                        "state": self._view(plan, state),
+                    }
+
+                settled = self._apply_provider_reply(
+                    job_dir / "session", job_id, reservation_entry, reply, budget,
+                )
+                round_record["settlement"] = settled
+                if (settled["status"] == "not_created"
+                        or settled.get("terminal_state") != "completed"):
+                    round_record["reason"] = (
+                        "provider_not_created"
+                        if settled["status"] == "not_created"
+                        else f"provider_{settled.get('terminal_state')}"
+                    )
+                    state["rounds"].append(round_record)
+                    self._save_state(state)
+                    return {
+                        "round": round_record,
+                        "outcome": "retained_h0",
+                        "reason": round_record["reason"],
+                        "state": self._view(plan, state),
+                    }
+                proposal_raw = settled.get("proposal")
+
+            # Validate proposal envelope (delivery boundary + citations + parent) and RankingSpace.
+            try:
+                validated_proposal = validate_proposal_fn(
+                    proposal_raw, plan["h0_receipt"], delivery_receipt,
+                )
+                candidate_receipt = dict(build_candidate_fn(validated_proposal))
+            except ValueError as exc:
+                round_record["outcome"] = "rejected_proposal"
+                round_record["reason"] = str(exc)
+                state["rounds"].append(round_record)
+                self._save_state(state)
+                return {
+                    "round": round_record,
+                    "outcome": "rejected_proposal",
+                    "reason": str(exc),
+                    "state": self._view(plan, state),
+                }
+
+            round_record["proposal"] = validated_proposal
+            round_record["candidate_receipt"] = candidate_receipt
+
+            # P1a development evaluation.
+            budget["dev_evaluations"] += 1
+            dev_report = evaluate_dev_fn(candidate_receipt, "development")
+            dev_decision = select_dev_fn(dev_report)
+            round_record["dev_decision"] = dev_decision
+            round_record["dev_summary"] = dev_report.get("summary")
+            round_record["dev_conclusion"] = dev_report.get("conclusion")
+            if dev_decision["decision"] != "advance_to_rerun":
+                round_record["outcome"] = "retained_h0"
+                round_record["reason"] = dev_decision["reason"]
+                state["rounds"].append(round_record)
+                self._save_state(state)
+                return {
+                    "round": round_record,
+                    "outcome": "retained_h0",
+                    "reason": dev_decision["reason"],
+                    "state": self._view(plan, state),
+                }
+
+            # Mandatory independent rerun before freezing candidate (#460 §4.3 step 5).
+            budget["reruns"] += 1
+            rerun_report = evaluate_dev_fn(candidate_receipt, "rerun")
+            rerun_decision = check_rerun_fn(dev_report, rerun_report)
+            round_record["rerun_decision"] = rerun_decision
+            round_record["rerun_summary"] = rerun_report.get("summary")
+            if rerun_decision["decision"] != "freeze_for_holdout":
+                round_record["outcome"] = "retained_h0"
+                round_record["reason"] = rerun_decision["reason"]
+                state["rounds"].append(round_record)
+                self._save_state(state)
+                return {
+                    "round": round_record,
+                    "outcome": "retained_h0",
+                    "reason": rerun_decision["reason"],
+                    "state": self._view(plan, state),
+                }
+
+            # Freeze H1 before single-use held-out gate.
+            frozen = {
+                "schema_version": SCHEMA_VERSION,
+                "round": round_index,
+                "parent_receipt": plan["h0_receipt"],
+                "candidate_receipt": candidate_receipt,
+                "proposal": validated_proposal,
+                "delivery_receipt_sha256": sha256(delivery_path),
+                "dev_summary": dev_report.get("summary"),
+                "rerun_summary": rerun_report.get("summary"),
+            }
+            durable_write_json(self._frozen_candidate_path, frozen, exclusive=True)
+            round_record["outcome"] = "frozen_for_holdout"
+            round_record["reason"] = "rerun_confirmed"
+            state["frozen_candidate"] = frozen
+            state["status"] = "ready_for_holdout"
+            state["rounds"].append(round_record)
+            self._save_state(state)
+            return {
+                "round": round_record,
+                "outcome": "frozen_for_holdout",
+                "reason": "rerun_confirmed",
+                "state": self._view(plan, state),
+            }
+
+    def run_holdout_gate(
+        self,
+        *,
+        evaluate_holdout_fn: Callable[[Mapping], dict],
+        gate_holdout_fn: Callable[[dict], dict],
+    ) -> dict:
+        """Consume the single-use held-out claim durably and accept H1 or retain H0."""
+        with self._lock():
+            plan, state = self._load()
+            if state["holdout_claimed"] or self._holdout_claim_path.exists():
+                raise ValueError(
+                    "Held-out gate is single-use and has already been claimed; "
+                    "recovery cannot reset it"
+                )
+            frozen = state["frozen_candidate"]
+            if frozen is None or not self._frozen_candidate_path.is_file():
+                raise ValueError("No frozen candidate is ready for the held-out gate")
+
+            # Consume the single-use claim atomically BEFORE calling held-out evaluation.
+            claim = {
+                "schema_version": SCHEMA_VERSION,
+                "plan_digest": state["plan_digest"],
+                "candidate_receipt": frozen["candidate_receipt"],
+                "claimed_at": time.time(),
+            }
+            try:
+                durable_write_json(self._holdout_claim_path, claim, exclusive=True)
+            except FileExistsError as exc:
+                raise ValueError("Held-out gate has already been claimed") from exc
+            state["holdout_claimed"] = True
+            state["status"] = "holdout_claimed"
+            state["budget"]["holdout_evaluations"] += 1
+            self._save_state(state)
+
+            holdout_report = evaluate_holdout_fn(frozen["candidate_receipt"])
+            gate = gate_holdout_fn(holdout_report)
+            accepted = gate["decision"] == "accept_h1"
+            state["holdout_decision"] = gate
+            if accepted:
+                state["selected_rule"] = frozen["candidate_receipt"]
+                state["status"] = "accepted_h1"
+            else:
+                state["selected_rule"] = plan["h0_receipt"]
+                state["status"] = "completed_h0_retained"
+                state["stop_reason"] = gate["reason"]
+
+            result_doc = {
+                "schema_version": SCHEMA_VERSION,
+                "claim": claim,
+                "gate": gate,
+                "holdout_report": holdout_report,
+                "selected_rule": state["selected_rule"],
+            }
+            durable_write_json(self._holdout_result_path, result_doc, exclusive=True)
+            self._save_state(state)
+            return {
+                "decision": gate["decision"],
+                "gate": gate,
+                "selected_rule": state["selected_rule"],
+                "holdout_report": holdout_report,
+                "state": self._view(plan, state),
+            }
