@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from ..executor import _git_worker, _snapshot_git, candidates
-from ..executor._snapshot_git import SnapshotChanged, git_environment, import_snapshots
+from ..executor._snapshot_git import SnapshotChanged, import_snapshots
 from ..records.artifact_primitives import digest, sha256
 
 DEFAULT_TIMEOUT = 60
@@ -114,7 +114,7 @@ def inspect_snapshot(baseline, candidate, baseline_id, candidate_id, *, repo):
 
 def main():
     # The child runs only trusted code; Git never sees candidate config or hooks.
-    environment = git_environment()
+    environment = candidates.private_git_environment()
     os.environ.clear()
     os.environ.update(environment)
     baseline, candidate, baseline_id, candidate_id, version, deadline, repo = sys.argv[1:]

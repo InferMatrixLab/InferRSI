@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
-from ..candidates import members, retain
+from ..candidates import members, private_git_environment, retain
 
 
 def validate_service_conditions(conditions):
@@ -216,11 +216,7 @@ def retain_service_revision(source, destination, includes, commit, *, deadline=N
     if not isinstance(commit, str) or not re.fullmatch(r"[a-f0-9]{40,64}", commit):
         raise ValueError("Candidate requires an existing Git commit")
 
-    options = {}
-    if private_snapshot:
-        from .._snapshot_git import git_environment
-
-        options["env"] = git_environment()
+    options = {"env": private_git_environment()} if private_snapshot else {}
 
     def git(*args, input_bytes=None):
         timeout = None if deadline is None else deadline - time.monotonic()

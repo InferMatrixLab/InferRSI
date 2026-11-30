@@ -9,6 +9,7 @@ import time
 import pytest
 
 from inferrsi.harness import executor
+from inferrsi.harness.executor import local_process
 from inferrsi.harness.manager import _round_worker, _static_round
 from inferrsi.harness.records.artifact_primitives import file_lock
 from inferrsi.harness.records.atomic_json import atomic_write_json
@@ -185,9 +186,6 @@ def test_static_service_directory_plan_rejects_file_before_retention(campaign, c
 @pytest.mark.parametrize("fault", ["exit", "deadline"])
 def test_static_service_sealing_preserves_retained_attempt(campaign, capsys, monkeypatch, fault):
     campaign["start"] += ["--candidate-static-check", "--static-check-timeout-seconds", "0.05"]
-    if fault == "deadline":
-        for arg, value in (("--max-minutes", "0.3"), ("--final-reserve-seconds", "8")):
-            campaign["start"][campaign["start"].index(arg) + 1] = value
     begin(campaign)
     root = campaign["root"]
     tools, marker = root.parent / "bin", root.parent / "seal-started"
@@ -202,13 +200,34 @@ def test_static_service_sealing_preserves_retained_attempt(campaign, capsys, mon
         '  */.runtime-seal-*/inputs)\n'
         '    if [ "$3" = fast-import ] && [ ! -f "$STATIC_TEST_SEAL" ]; then\n'
         '      : > "$STATIC_TEST_SEAL"\n'
-        f'      {"exec sleep 30" if fault == "deadline" else "exit 75"}\n'
+        f'      {"exec sleep 120" if fault == "deadline" else "exit 75"}\n'
         '    fi;;\n'
         'esac\n'
         'exec "$STATIC_TEST_GIT" "$@"\n', encoding="utf-8",
     )
     wrapper.chmod(0o755)
     if fault == "deadline":
+        wait = local_process._wait
+
+        def wait_until_seal(process, deadline, cancellation):
+            marker_deadline = min(deadline, time.monotonic() + 30)
+            while not marker.is_file() and process.poll() is None:
+                if time.monotonic() >= marker_deadline:
+                    break
+                time.sleep(0.01)
+            wait(process, time.monotonic(), cancellation)
+
+        def expire_worker_during_seal(root, pending, deadline):
+            # Run the real worker entry under its lock. Advance only the Git
+            # supervisor's wait deadline once the child reaches fast-import.
+            relative = pending["path"]
+            directory = root / relative
+            with file_lock(directory / _round_worker.LOCK), monkeypatch.context() as hook:
+                hook.setattr(local_process, "_wait", wait_until_seal)
+                _round_worker.accept(root, directory, relative)
+            return _round_worker._dispatch_state(directory, pending["attempt_id"], deadline)
+
+        monkeypatch.setattr(_round_worker, "dispatch", expire_worker_during_seal)
         result = submit(campaign, version="expired-during-seal", a=80)
         row = result["latest_observation"]
         attempt = root / row["path"]

@@ -9,13 +9,7 @@ import tempfile
 from pathlib import Path
 
 from ..records.artifact_primitives import digest
-from .candidates import members
-
-
-def git_environment():
-    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    return {**env, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_ATTR_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+from .candidates import members, private_git_environment
 
 
 def _quoted(name):
@@ -33,7 +27,7 @@ class SnapshotChanged(ValueError):
 
 def import_snapshots(repo: Path, snapshots):
     """Write each snapshot to a bare repository in one streaming fast-import."""
-    env = git_environment()
+    env = private_git_environment()
     git = ["git", "-C", str(repo)]
     subprocess.run(["git", "init", "--quiet", "--bare", "--template=", str(repo)],
                    env=env, check=True, capture_output=True)
