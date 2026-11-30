@@ -219,6 +219,14 @@ class _Binding:
         }
 
 
+def verify_source_definition(function: FunctionType, source: str, name: str) -> None:
+    """Check a Python function body against a named definition in pinned source."""
+    code = function.__code__
+    tree = _parse(source, code.co_filename)
+    if _code(_compile(tree, code.co_filename), _node(tree, name)) != code:
+        raise BoxError("binding_mismatch", "loaded code differs from source definition")
+
+
 class ManagedModule:
     """A fixed source module and explicit direct bindings and retained aliases."""
 
@@ -247,9 +255,7 @@ class ManagedModule:
             code = function.__code__
             if Path(code.co_filename).resolve() != self.path:
                 raise BoxError("binding_mismatch", "target code was loaded outside the source file")
-            tree = _parse(self.source, code.co_filename)
-            if _code(_compile(tree, code.co_filename), _node(tree, name)) != code:
-                raise BoxError("binding_mismatch", "loaded code differs from source definition")
+            verify_source_definition(function, self.source, name)
             retained = tuple((alias, alias()) for alias in aliases)
             if any(_function(value) is not function for _, value in retained):
                 raise BoxError("binding_mismatch", "retained alias points at different code")

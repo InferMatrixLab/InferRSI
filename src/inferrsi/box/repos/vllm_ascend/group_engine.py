@@ -18,6 +18,17 @@ from ...kernel.swap import ManagedModule
 from ...protocol import BoxError, Identity, decode, encode, fields, source_hash
 from .aclgraph_group import GRAPH_OPT_IN, GraphCoordinator, GraphWorker, graph_write
 from .aclgraph_profile import MOE_MODULE, validate_patch
+from .admission_qualification import (
+    ARM,
+    FINISH,
+    QUEUED,
+    AdmissionWitness,
+    core_admission,
+    participant_admission,
+)
+from .config_group import ConfigEndpoint, reset_encoder_group
+from .config_state import CoreConfigState, WorkerConfigState
+from .encoder_qualification import EncoderWitness
 from .group_profile import (
     CORE_MODULE,
     CORE_RESET_ITEMS,
@@ -132,8 +143,20 @@ class _WorkerState:
             raise BoxError("in_doubt", "worker could not prove a clean rollback boundary")
 
 
+def _config_enrollment(control, sources):
+    return {
+        "controlled_config": {
+            "profile": asdict(control.profile),
+            "sources": sources,
+            "boot": control.view(quiescent=True),
+        }
+    }
+
+
 class _CoreService:
     triton_profile = None
+    control = None
+    admission = None
     cold = False
 
     def __init__(self, core, boot):
@@ -147,7 +170,18 @@ class _CoreService:
         self.profile = profile
         self.triton_profile = profile.triton
         self.state = _CoreState(core)
-        self.witness = GroupWitness(core, request_ids_from_core)
+        if profile.controlled_config is not None:
+            self.control = CoreConfigState.native(core, profile, sources)
+            controlled = _config_enrollment(self.control, sources)
+            if profile.qualify_admission:
+                scheduler = core.scheduler
+                self.admission = AdmissionWitness(scheduler, scheduler.schedule.__func__, "core")
+        if profile.qualify_encoder is not None:
+            self.witness = EncoderWitness.core(
+                core, request_ids_from_core, self.control, profile, sources
+            )
+        else:
+            self.witness = GroupWitness(core, request_ids_from_core)
         self.graph = None
         self.workers = {}
         modules = _managed(
@@ -169,10 +203,12 @@ class _CoreService:
                     "executor": type(core.model_executor).__name__,
                     "reset_items": list(self.state.reset_items),
                     "source_hash": sources[CORE_MODULE],
+                    **(controlled if self.control is not None else {}),
                 },
             )
 
-        self.endpoint = GroupEndpoint(
+        endpoint = ConfigEndpoint if self.control is not None else GroupEndpoint
+        self.endpoint = endpoint(
             identity,
             enrollment,
             modules,
@@ -180,11 +216,12 @@ class _CoreService:
             self.state.snapshot,
             self.witness.finish,
             self.witness.arm,
+            **({"control": self.control} if self.control is not None else {}),
         )
 
     def boot_workers(self, boot):
         rows = self.core.collective_rpc("inferrsi_box_group_boot", timeout=60, args=(boot,))
-        if self.profile.aclgraph or self.profile.triton is not None:
+        if self.profile.aclgraph or self.profile.triton is not None or self.control is not None:
             workers = {}
             for data in rows:
                 proof = decode(data, schema_version=GROUP_SCHEMA_VERSION)
@@ -194,10 +231,10 @@ class _CoreService:
                     or member.role != "worker"
                     or Identity.parse(proof["identity"]) != self.endpoint.identity
                 ):
-                    raise BoxError("in_doubt", "graph worker readiness disagreed with EngineCore")
+                    raise BoxError("in_doubt", "worker readiness disagreed with EngineCore")
                 workers[member.participant] = member
             if workers.keys() != self.profile.expected_members().keys() - {"core"}:
-                raise BoxError("in_doubt", "graph startup did not prove the complete rank group")
+                raise BoxError("in_doubt", "startup did not prove the complete rank group")
             self.workers = workers
             if self.profile.aclgraph:
                 self.graph = GraphCoordinator(self.core, workers, self.state)
@@ -210,6 +247,8 @@ class _CoreService:
 
     def exchange(self, data, output):
         command = GroupCommand.parse(data)
+        if self.admission is not None and self.admission.command is not None:
+            raise BoxError("in_doubt", "Core has an active admission qualification")
         if self.cold and command.operation not in {"source", "check"}:
             raise BoxError(
                 "invalid_request", "independent iHC launch admits reference requests only"
@@ -221,6 +260,12 @@ class _CoreService:
                 validate_triton_patch(self.triton_profile, command)
             elif self.graph is not None:
                 validate_patch(CompoundPatch.parse(command.payload))
+        if (
+            self.control is not None
+            and self.control.profile.encoder_cache_capacity is not None
+            and command.phase in {"apply", "rollback"}
+        ):
+            reset_encoder_group(self.core, self.endpoint, self.workers, command)
         write_graph = self.graph is not None and graph_write(command)
         if write_graph:
             self.endpoint.require_prepared(command)
@@ -290,6 +335,10 @@ class AscendGroupWorkerExtension:
             raise BoxError("restart_required", "group requires an unenrolled native MRv2 NPUWorker")
         state = _WorkerState(self, check_slots=profile.aclgraph)
         state.synchronize()
+        control = None
+        if profile.controlled_config is not None:
+            control = WorkerConfigState.native(self, profile, sources)
+            controlled = _config_enrollment(control, sources)
         graph = GraphWorker(self, profile, sources, state) if profile.aclgraph else None
         self.inferrsi_box_group_graph_service = graph
         if graph is None:
@@ -304,6 +353,10 @@ class AscendGroupWorkerExtension:
         else:
             witness = graph
             modules = {MOE_MODULE: graph.module}
+        if profile.qualify_encoder is not None:
+            witness = EncoderWitness.worker(
+                self, request_ids_from_worker, control, profile, sources
+            )
         triton = None
         if profile.triton is not None:
             if graph is None:
@@ -342,6 +395,7 @@ class AscendGroupWorkerExtension:
                     "process": os.getpid(),
                     "reset_items": list(state.reset_items),
                     "source_hash": sources[WORKER_MODULE],
+                    **(controlled if control is not None else {}),
                     **({"aclgraph": graph.enrolled} if graph is not None else {}),
                     **({"triton_runtime": asdict(ihc.runtime.runtime)} if triton else {}),
                 },
@@ -352,7 +406,8 @@ class AscendGroupWorkerExtension:
                 state.synchronize()
             return witness.finish(command, targets, output)
 
-        self.inferrsi_box_group_endpoint = GroupEndpoint(
+        endpoint_type = ConfigEndpoint if control is not None else GroupEndpoint
+        self.inferrsi_box_group_endpoint = endpoint_type(
             identity,
             enrollment,
             modules,
@@ -360,11 +415,38 @@ class AscendGroupWorkerExtension:
             state.synchronize,
             finish,
             witness.arm,
+            **({"control": control} if control is not None else {}),
         )
         endpoint = self.inferrsi_box_group_endpoint
+        if profile.qualify_admission:
+            function = modules[WORKER_MODULE].bindings[WORKER_TARGET].function
+            self.inferrsi_box_admission_witness = AdmissionWitness(
+                self.model_runner, function, "worker"
+            )
         return _versioned(member=asdict(endpoint.member), identity=asdict(endpoint.identity))
 
+    def inferrsi_box_config_before_encoder_reset(self, data):
+        endpoint = self.inferrsi_box_group_endpoint
+        if not isinstance(endpoint, ConfigEndpoint):
+            raise BoxError("restart_required", "rank has no enrolled encoder cache scope")
+        return endpoint.before_native_reset(GroupCommand.parse(data))
+
+    def inferrsi_box_admission(self, data, stage, output):
+        witness = getattr(self, "inferrsi_box_admission_witness", None)
+        if witness is None:
+            raise BoxError("restart_required", "rank has no admission qualification profile")
+        return participant_admission(
+            self.inferrsi_box_group_endpoint,
+            witness,
+            GroupCommand.parse(data),
+            stage,
+            output,
+        )
+
     def inferrsi_box_group_exchange(self, data, output):
+        witness = getattr(self, "inferrsi_box_admission_witness", None)
+        if witness is not None and witness.command is not None:
+            raise BoxError("in_doubt", "rank has an active admission qualification")
         endpoint = self.inferrsi_box_group_endpoint
         graph = self.inferrsi_box_group_graph_service
         triton = getattr(self, "inferrsi_box_group_triton_service", None)
@@ -442,6 +524,8 @@ def _utility(core, frame):
     service = getattr(core, "_inferrsi_box_group_service", None)
     if service is not None and action == "exchange":
         return service.exchange(data, value["output"])
+    if service is not None and action in (ARM, QUEUED, FINISH):
+        return core_admission(service, GroupCommand.parse(data), action, value["output"])
     if service is not None and service.graph is not None:
         if action in {"graph_arm", "graph_finish"}:
             return service.graph.probe(GroupCommand.parse(data), action, value["output"])

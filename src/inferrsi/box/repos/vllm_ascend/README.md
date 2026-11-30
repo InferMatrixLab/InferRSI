@@ -187,3 +187,147 @@ Keep these records distinct from CPU fixture results.
 The [native rotary profile](NATIVE_ROTARY.md) switches enrolled Ascend C or
 ACLNN entries for the fixed A5 partial rotary adaptor in a dedicated eager
 rank. Native device qualification and graph ownership use their own evidence.
+
+## Controlled scheduler configuration and encoder reinitialization
+
+The dense MRv2 eager TP group can opt into `GroupProfile.controlled_config` with a
+`ConfigProfile`. Set `runner_slots` to an independently chosen boot capacity of at
+least two and `initial_active_reqs` to an integer from one through that capacity.
+The launch fixes both vLLM scheduler settings and uses synchronous scheduling.
+The live setting is `Scheduler.max_num_active_reqs`. The Core owns that setting.
+Every worker proves its boot capacity and enrolled topology, model layout and
+allocation before a change can settle. Enrollment verifies that each loaded
+native method matches its compiled source definition and pinned boot file.
+
+- `source(SCHEDULER_SETTING)` reads the effective admission cap from the actual
+  scheduler with source hashes, boot capacity, cache ownership and rank proofs.
+- `install(SchedulerConfigPatch(patch_id, SCHEDULER_SETTING, box.identity, old, new))`
+  compares the expected activation and old cap before applying the new integer.
+  Eligible values range from one through the fixed boot slots. The transaction
+  settles with actual prior, target and effective values.
+- `check("generate", {"prompt": ...})` returns the normal request output and
+  binding witnesses together with the effective configuration observed by the
+  enrolled scheduler and workers.
+- `uninstall(patch_id=None)` reverses the corresponding changes and recalls the
+  scheduler value that preceded them. It activates the restored configuration
+  with clean, rebuildable caches.
+- `reset("state")` preserves the active cap and resets the registered state.
+  `reset("encoder_cache")` explicitly requests the encoder-cache scope and
+  requires its enrollment. `reset("respawn")` requires owner-verified process
+  cleanup before restarting with the boot value.
+
+Set `ConfigProfile.encoder_cache_capacity` to the independently recorded
+scheduler encoder-cache capacity to enroll a compatible multimodal runtime.
+Configuration-only enrollment uses a text runtime. The owner freezes the engine
+pair, model, TP ranks, worker slots and encoder capacity as part of the launch.
+
+In an encoder-enrolled transaction, the private frontend closes ingress and
+drains. The Core verifies the actual scheduler queues and cache references.
+Every worker then verifies its device, request slots, communication groups and
+encoder owner. The native `EngineCore.reset_encoder_cache` clears the scheduler
+manager and dispatches native worker reset handlers to all ranks. The ensuing
+apply and settlement receipts prove the cache objects and allocation remain
+enrolled and all encoder output entries are gone. The normal request, prefix
+cache and device synchronization guarantees still apply. An unknown connector,
+live or streaming request reference, graph dependency or layout change blocks
+the transaction. A partial reset, missing rank or ambiguous rollback leaves the
+owned process domain isolated for cleanup.
+
+Run `python -m pytest tests/box/repos/test_ascend_config.py` for the controlled
+contract. To replay the exact scheduler and native cache methods on CPU, use the
+pinned engine image and its source checkout on the import path, a local Qwen3
+configuration directory, and no device mappings.
+
+```sh
+PYTHONPATH=src python tests/box/repos/run_ascend_config_cpu.py --model-config <MODEL_CONFIG_DIR>
+```
+
+The replay constructs real schedulers with a fixed input sequence and uses real
+encoder managers and rank cache objects with a controlled CPU transport.
+Device qualification requires independent engine launches, actual served output,
+native cross-rank cleanup and an acceptance issue recording the runtime and
+resource pins. See [the controlled configuration issue](https://github.com/InferMatrixLab/InferRSI/issues/875).
+
+### Admission qualification on an owned TP2 group
+
+The device runner in `tests/box/repos/run_ascend_config_qualification.py` opens
+a private group with the admission qualification workload enabled. It checks a
+single live parent, hot candidate and restored configuration, then closes the
+owned domain before opening a fresh engine at the candidate cap. The six fixed
+text requests travel through ordinary AsyncLLM ingress. The native keep pause
+holds them in the scheduler queue until the Core proves the full cohort is
+queued. The receipt records the actual first and peak RUNNING counts, admitted
+request IDs, output for every request, and sampled IDs from both enrolled ranks.
+
+Freeze the runner plan and record its SHA-256 in the acceptance issue. The plan
+contains `device_name`, `versions`, `runner_slots`, `parent_cap`, `target_cap`, and
+`engine_options`. Freeze token and context budgets sufficient for the whole
+cohort and use distinct caps below the cohort size. Supply the immutable image
+and model input attestation and the matching Docker owner proof from
+`tests/box/repos/ascend_eager_attestation.py`. The first text runner uses that
+helper's direct single-file weights layout.
+
+```sh
+python tests/box/repos/run_ascend_config_qualification.py \
+  --plan <PLAN_JSON> --plan-sha256 <PLAN_SHA256> \
+  --input-attestation <INPUT_ATTESTATION_JSON> --attestation-sha256 <INPUT_ATTESTATION_SHA256> \
+  --owner-proof <OWNER_PROOF_JSON> --output <NEW_OUTPUT_DIR> \
+  --model <MODEL_MOUNT> --vllm-root <VLLM_ROOT> --ascend-root <ASCEND_ROOT> \
+  --lease <LEASE_ID> --timeout <SECONDS>
+```
+
+The runner writes the hot and cold receipts and domain cleanup evidence to the
+output directory. The threaded CPU test covers qualification orchestration and
+receipt failures. Device findings require the separately approved exclusive
+TP2 run and an independent evidence review.
+
+### Encoder cache qualification on an owned TP2 group
+
+The image runner uses three serial, independently owned launches of the same
+dense eager MRv2 profile. The first serves one pinned image through AsyncLLM,
+runs `reset("encoder_cache")`, verifies empty and drained scheduler and rank
+caches at apply and settlement, and serves the same image again. Each image
+request must start with empty caches. The scheduler must schedule its image
+feature and both ranks must run the native encoder on that feature and cache
+the tensor it returns. The runner compares the feature identifier, exact token
+IDs and text with the first request and an independent cold launch.
+
+The third launch drops worker 1's actual apply receipt at the controller after
+the native reset. The runner records the withheld receipt and requires the
+controller to identify worker 1's missing apply receipt for that transaction
+before its deadline. Box must keep the previous activation isolated without
+resuming ingress or serving another request. Each launch requires its process
+domain to be proven empty before another may start.
+
+Before measurement, record the exclusive device lease, immutable image, dense
+multimodal model snapshot and the plan SHA-256 in [Issue #875](https://github.com/InferMatrixLab/InferRSI/issues/875).
+Freeze a single public or synthetic RGB PNG and the model's rendered text
+prompt with its image marker. The model must support native MRv2 image
+generation and the enrolled cache owners. The available HY4 vision snapshot
+uses MoE and is outside the registered dense profile. Device qualification
+remains unverified pending compatible dense weights and a frozen lease.
+
+The plan contains `device_name`, `versions`, `runner_slots`, `active_cap`, the
+independently established scheduler `encoder_capacity`, `sources` from
+`GroupProfile.expected_sources()` for the encoder-enrolled profile,
+`lease_id`, `attestation_sha256`, `sharded_model`, `prompt`, `image_sha256`,
+`engine_options` and a per-operation `timeout` in seconds. Use the model's
+context and batch-token budgets and set `limit_mm_per_prompt` to one image and
+zero for each other modality the model supports. The runner accepts the existing
+single-file or sharded model attestation and verifies it against the Docker
+owner proof. Model, tokenizer and configuration must resolve on the attested
+mount. The runner rejects local model redirection. Use `--sharded-model` when
+producing the owner proof for a snapshot with indexed shards.
+
+```sh
+python tests/box/repos/run_ascend_encoder_qualification.py \
+  --plan <PLAN_JSON> --plan-sha256 <PLAN_SHA256> --image <PINNED_RGB_PNG> \
+  --input-attestation <INPUT_ATTESTATION_JSON> --owner-proof <OWNER_PROOF_JSON> \
+  --model <MODEL_MOUNT> --vllm-root <VLLM_ROOT> --ascend-root <ASCEND_ROOT> \
+  --output <NEW_OUTPUT_DIR>
+```
+
+The runner writes request, reset, isolation and cleanup evidence to the output
+directory. Run `python -m pytest tests/box/repos/test_ascend_encoder_qualification.py`
+for the controlled CPU coverage. Keep that result and the independent device
+evidence review separately recorded.

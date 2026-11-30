@@ -1,5 +1,6 @@
 """The fixed eager engine and rank identities enrolled by the Ascend group."""
 
+import os
 from dataclasses import dataclass
 from hashlib import sha256
 from importlib.metadata import version
@@ -7,6 +8,8 @@ from pathlib import Path
 
 from ...protocol import BoxError, encode, source_hash
 from .aclgraph_profile import DEVICE, MOE_MODULE
+from .config_profile import CONFIG_VLLM_SOURCES, NPU_WORKER_MODULE, ConfigProfile
+from .encoder_qualification import ENGINE_OPTIONS, IMAGE_MODULE, EncoderQualification
 from .triton_profile import IHC_MODULE, TritonProfile
 
 CORE_MODULE = "vllm.v1.engine.core"
@@ -16,6 +19,21 @@ WORKER_TARGET = "NPUModelRunner.sample"
 DISTRIBUTIONS = frozenset({"vllm", "vllm-ascend", "torch", "torch-npu"})
 CORE_RESET_ITEMS = ("requests", "prefix_cache")
 WORKER_RESET_ITEMS = ("requests", "device_sync")
+
+
+def reject_model_redirect():
+    if os.environ.get("VLLM_MODEL_REDIRECT_PATH"):
+        raise BoxError("restart_required", "qualification has unsupported local model overrides")
+
+
+def verify_model_inputs(model, config):
+    if (
+        config.model != model
+        or config.tokenizer != model
+        or config.hf_config_path not in (None, model)
+        or config.trust_remote_code is not False
+    ):
+        raise BoxError("binding_mismatch", "live engine input differs from the attested mount")
 
 
 @dataclass(frozen=True)
@@ -30,10 +48,20 @@ class GroupProfile:
     engine_options: dict
     aclgraph: bool = False
     triton: TritonProfile | dict | None = None
+    controlled_config: ConfigProfile | dict | None = None
+    qualify_admission: bool = False
+    qualify_encoder: EncoderQualification | dict | None = None
 
     def __post_init__(self):
         if isinstance(self.triton, dict):
             object.__setattr__(self, "triton", TritonProfile.parse(self.triton))
+        if isinstance(self.controlled_config, dict):
+            object.__setattr__(self, "controlled_config", ConfigProfile(**self.controlled_config))
+
+        if isinstance(self.qualify_encoder, dict):
+            object.__setattr__(
+                self, "qualify_encoder", EncoderQualification(**self.qualify_encoder)
+            )
 
     def validate(self):
         if (
@@ -48,6 +76,35 @@ class GroupProfile:
             or (self.aclgraph and (not self.expert_parallel or self.device_name != DEVICE))
         ):
             raise BoxError("restart_required", "unregistered Ascend group profile")
+        if type(self.qualify_admission) is not bool or (
+            self.qualify_admission
+            and (self.controlled_config is None or self.tensor_parallel_size != 2)
+        ):
+            raise BoxError("restart_required", "admission qualification requires enrolled TP2")
+        if self.controlled_config is not None and (
+            not isinstance(self.controlled_config, ConfigProfile)
+            or self.aclgraph
+            or self.triton is not None
+            or self.expert_parallel
+        ):
+            raise BoxError("restart_required", "controlled config requires the dense eager group")
+        if self.qualify_encoder is not None and (
+            not isinstance(self.qualify_encoder, EncoderQualification)
+            or self.controlled_config is None
+            or self.controlled_config.encoder_cache_capacity is None
+            or self.tensor_parallel_size != 2
+            or self.qualify_admission
+        ):
+            raise BoxError("restart_required", "image qualification requires enrolled dense TP2")
+        if self.qualify_encoder is not None:
+            reject_model_redirect()
+            if (
+                not isinstance(self.engine_options, dict)
+                or self.engine_options.keys() - ENGINE_OPTIONS
+            ):
+                raise BoxError(
+                    "restart_required", "qualification has unsupported engine input overrides"
+                )
         if self.triton is not None:
             if (
                 not isinstance(self.triton, TritonProfile)
@@ -77,6 +134,11 @@ class GroupProfile:
 
     def expected_sources(self):
         modules = [(CORE_MODULE, self.vllm_root), (WORKER_MODULE, self.ascend_root)]
+        if self.controlled_config is not None:
+            modules.extend((module, self.vllm_root) for module in CONFIG_VLLM_SOURCES)
+            modules.append((NPU_WORKER_MODULE, self.ascend_root))
+        if self.qualify_encoder is not None:
+            modules.append((IMAGE_MODULE, self.vllm_root))
         if self.aclgraph:
             modules.extend(
                 [
@@ -107,6 +169,8 @@ class GroupProfile:
         }
 
     def validate_config(self, config):
+        if self.qualify_encoder is not None:
+            verify_model_inputs(self.model, config.model_config)
         from vllm.config import CompilationMode, CUDAGraphMode
 
         parallel = config.parallel_config
@@ -143,6 +207,19 @@ class GroupProfile:
             or compilation.mode != CompilationMode.NONE
         ):
             raise BoxError("restart_required", "engine retains unregistered graph or compilation")
+        if self.controlled_config is not None:
+            self.controlled_config.validate_scheduler_config(config.scheduler_config)
+            if self.qualify_admission and config.scheduler_config.policy != "fcfs":
+                raise BoxError("restart_required", "qualification requires FIFO scheduling")
+            if (
+                compilation.cudagraph_mm_encoder
+                or parallel.enable_dbo
+                or config.lora_config is not None
+                or config.model_config.enable_sleep_mode
+                or config.model_config.supports_multimodal_inputs
+                is not (self.controlled_config.encoder_cache_capacity is not None)
+            ):
+                raise BoxError("restart_required", "engine has an unregistered config dependency")
         if self.aclgraph and (
             compilation.decode_cudagraph_capture_request_sizes != [1]
             or compilation.max_decode_cudagraph_capture_tokens != 1
