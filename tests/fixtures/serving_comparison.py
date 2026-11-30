@@ -233,28 +233,44 @@ class InterruptAfterB2:
         )
 
 
-def observe_cleanup(root):
+def observe_process_cleanup(pid, process_group_id, started_at):
     from inferrsi.harness.executor import process_group_empty
 
+    absent = pid_absent(pid)
+    if os.name == "posix":
+        empty = process_group_empty(process_group_id)
+        method = "OS process group and PID inspection"
+    else:
+        # This CPU fixture owns one process and spawns no descendants.
+        empty = absent
+        method = "OpenProcess on single-process CPU fixture"
+    return {
+        "pid": pid, "process_group_id": process_group_id, "started_at": started_at,
+        "pid_absent": absent, "domain_empty": empty,
+        "evidence": {"method": method, "observer_pid": os.getpid()},
+    }
+
+
+def observe_cleanup(root):
     state = read(root / "state.json")
     progress = read(root / "execution" / "progress.json")
     services = {}
     for service in progress["services"]:
         owner = read(root / service["owner"])
-        absent = pid_absent(owner["pid"])
-        if os.name == "posix":
-            empty = process_group_empty(owner["process_group_id"])
-            method = "OS process group and PID inspection"
-        else:
-            # This CPU fixture owns one process and spawns no descendants.
-            empty = absent
-            method = "OpenProcess on single-process CPU fixture"
-        services[service["service_id"]] = {
-            **{key: owner[key] for key in ("pid", "process_group_id", "started_at")},
-            "pid_absent": absent, "domain_empty": empty,
-            "evidence": {"method": method, "observer_pid": os.getpid()},
-        }
-    empty = all(item["domain_empty"] and item["pid_absent"] for item in services.values())
+        services[service["service_id"]] = observe_process_cleanup(
+            owner["pid"], owner["process_group_id"], owner["started_at"],
+        )
+    adapters = {}
+    for path in progress["unconfirmed_adapters"]:
+        record = read(root / path)
+        if record["cleanup_verified"] is not True:
+            adapters[path] = observe_process_cleanup(
+                record["pid"], record["process_group_id"], record["process_started_at"],
+            )
+    empty = all(
+        item["domain_empty"] and item["pid_absent"]
+        for item in (*services.values(), *adapters.values())
+    )
     return {
         "attempt_id": state["pending"]["attempt_id"],
         "plan_sha256": state["plan_sha256"],
@@ -266,6 +282,7 @@ def observe_cleanup(root):
         "device_empty": empty,
         "device_evidence": {"method": "CPU fixture process inspection"},
         "services": services,
+        **({"adapters": adapters} if adapters else {}),
     }
 
 

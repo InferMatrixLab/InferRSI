@@ -105,6 +105,46 @@ def run_service_comparison(root: Path, plan: dict, *, cancellation=None) -> dict
             )
 
 
+def _validate_process_observation(original, seen, observed_at, *, kind):
+    identity = ("pid", "process_group_id", "started_at")
+    if (
+        not isinstance(seen, dict)
+        or type(original.get("pid")) is not int or original["pid"] <= 0
+        or digest({key: seen.get(key) for key in identity})
+        != digest({key: original.get(key) for key in identity})
+        or seen.get("pid_absent") is not True or seen.get("domain_empty") is not True
+        or not isinstance(seen.get("evidence"), dict) or not seen["evidence"]
+    ):
+        raise ComparisonError(f"Cleanup proof does not match the original {kind} process")
+    started_at = observation_time(original.get("started_at"))
+    ended_at = observation_time(original["ended_at"]) if original.get("ended_at") else started_at
+    if not started_at <= ended_at <= observed_at:
+        raise ComparisonError(f"Cleanup proof predates the original {kind} process evidence")
+    group = original.get("process_group_id")
+    if os.name == "posix" and (
+        type(group) is not int or group <= 0 or process_group_empty(group) is not True
+    ):
+        raise ComparisonError("The original process group is not confirmed empty")
+
+
+def _validate_adapter_cleanup(root, progress, proof, observed_at):
+    unconfirmed = {}
+    for path in progress["unconfirmed_adapters"]:
+        record = read_document(service_io.safe_path(root, path))
+        if record.get("cleanup_verified") is not True:
+            unconfirmed[path] = record
+
+    observations = proof.get("adapters", {})
+    if not isinstance(observations, dict) or observations.keys() != unconfirmed.keys():
+        raise ComparisonError("Cleanup proof must cover every unconfirmed adapter process")
+    for path, record in unconfirmed.items():
+        original = {
+            **record, "started_at": record.get("process_started_at"),
+            "ended_at": record.get("process_ended_at"),
+        }
+        _validate_process_observation(original, observations[path], observed_at, kind="adapter")
+
+
 def _validate_cleanup_proof(root, state, proof):
     pending = state["pending"]
     reason = proof.get("reason")
@@ -129,10 +169,7 @@ def _validate_cleanup_proof(root, state, proof):
         raise ComparisonError("Execution evidence does not match the pending comparison")
     if "interrupted_at" in progress and observed_at < observation_time(progress["interrupted_at"]):
         raise ComparisonError("Cleanup proof predates the comparison interruption")
-    for record_path in progress["unconfirmed_adapters"]:
-        record = read_document(service_io.safe_path(root, record_path))
-        if record.get("cleanup_verified") is not True:
-            raise ComparisonError("An adapter process domain is still unconfirmed")
+    _validate_adapter_cleanup(root, progress, proof, observed_at)
 
     observations = proof.get("services")
     if not isinstance(observations, dict) or set(observations) != {
@@ -141,29 +178,23 @@ def _validate_cleanup_proof(root, state, proof):
         raise ComparisonError("Cleanup proof must cover every service launch")
     for launch in progress["services"]:
         owner = read_document(service_io.safe_path(root, launch["owner"]))
-        seen = observations[launch["service_id"]]
         if (
-            not isinstance(seen, dict)
-            or any(owner.get(key) != value for key, value in binding.items())
+            any(owner.get(key) != value for key, value in binding.items())
             or owner.get("service_id") != launch["service_id"]
-            or type(owner.get("pid")) is not int or owner["pid"] <= 0
-            or type(seen.get("pid")) is not int
-            or digest({key: seen.get(key) for key in ("pid", "process_group_id", "started_at")})
-            != digest({key: owner.get(key) for key in ("pid", "process_group_id", "started_at")})
-            or observation_time(owner.get("ended_at") or owner.get("started_at")) > observed_at
-            or seen.get("pid_absent") is not True or seen.get("domain_empty") is not True
-            or not isinstance(seen.get("evidence"), dict) or not seen["evidence"]
         ):
             raise ComparisonError("Cleanup proof does not match the original service process")
-        group = owner.get("process_group_id")
-        if os.name == "posix" and (
-            type(group) is not int or group <= 0 or process_group_empty(group) is not True
-        ):
-            raise ComparisonError("The original process group is not confirmed empty")
+        _validate_process_observation(
+            owner, observations[launch["service_id"]], observed_at, kind="service",
+        )
 
 
 def recover_service_comparison(root: Path, cleanup_proof: Path | None = None) -> dict:
-    """Settle the same pending attempt using a separate, matching cleanup observation."""
+    """Settle the pending attempt using a separate cleanup observation.
+
+    Supply any missing adapter cleanup observations in ``adapters``, keyed by
+    the original relative execution record path. They use the service process
+    observation fields and leave the original execution records intact.
+    """
     root = Path(root).resolve()
     proof = read_document(Path(cleanup_proof)) if cleanup_proof is not None else None
     if proof is None:

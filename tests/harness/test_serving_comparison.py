@@ -1,7 +1,9 @@
 import hashlib
+from pathlib import Path
 
 import pytest
 
+from inferrsi.harness.executor.serving import comparison
 from inferrsi.harness.executor.serving.comparison import (
     COMPARISON_SLOTS,
     ComparisonError,
@@ -130,10 +132,27 @@ def test_backend_evidence_failure_never_advances_to_another_service(tmp_path, fa
         assert all(item["slot"] != "B2" for item in progress["samples"])
 
 
-def test_interrupt_then_recover_original_attempt_once(tmp_path):
+@pytest.mark.parametrize("unconfirmed_adapter", [False, True])
+def test_interrupt_then_recover_original_attempt_once(tmp_path, monkeypatch, unconfirmed_adapter):
     root = tmp_path / "run"
     plan = create_plan(tmp_path / "fixture")
-    with pytest.raises(InterruptedError):
+    if unconfirmed_adapter:
+        execute_trial = comparison.execute_trial
+
+        def withhold_stop_cleanup(*args, **options):
+            execution = execute_trial(*args, **options)
+            request = read(Path(options["environment"][comparison.REQUEST_PATH]))
+            if (
+                request["stage"] == "stop"
+                and request["binding"]["effective_config"]["variant"] == "B"
+            ):
+                assert execution["cleanup_verified"] is True
+                execution["cleanup_verified"] = False
+            return execution
+
+        monkeypatch.setattr(comparison, "execute_trial", withhold_stop_cleanup)
+    expected = ComparisonError if unconfirmed_adapter else InterruptedError
+    with pytest.raises(expected):
         run_service_comparison(root, plan, cancellation=InterruptAfterB2(root))
     pending = comparison_status(root)
     progress = _progress(root)
@@ -141,6 +160,7 @@ def test_interrupt_then_recover_original_attempt_once(tmp_path):
     assert (root / progress["samples"][-1]["raw"]).is_file()
     assert len(progress["services"]) == 2
     assert all(service["cleaned"] for service in progress["services"])
+    assert "interrupted_at" in progress
     assert pending["pending"]["attempt_id"] == progress["attempt_id"]
     before = _snapshot(root)
     assert comparison_status(root) == pending
@@ -164,6 +184,30 @@ def test_interrupt_then_recover_original_attempt_once(tmp_path):
     })
     with pytest.raises(ComparisonError, match="original service process"):
         recover_service_comparison(root, proof_path)
+
+    if unconfirmed_adapter:
+        record_path, = progress["unconfirmed_adapters"]
+        record = read(root / record_path)
+        assert record["cleanup_verified"] is False
+        adapter = proof["adapters"][record_path]
+        for wrong_adapters in (
+            {},
+            {"execution/other/stop/execution.json": adapter},
+            {record_path: {**adapter, "pid": 1}},
+            {record_path: {**adapter, "started_at": proof["observed_at"]}},
+            {record_path: {**adapter, "process_group_id": 1}},
+            {record_path: {**adapter, "domain_empty": False}},
+        ):
+            write(proof_path, {**proof, "adapters": wrong_adapters})
+            with pytest.raises(ComparisonError, match="adapter process"):
+                recover_service_comparison(root, proof_path)
+            assert _snapshot(root) == before
+        # The interruption precedes the stop adapter's end.
+        write(proof_path, {**proof, "observed_at": progress["interrupted_at"]})
+        with pytest.raises(ComparisonError, match="predates the original adapter process"):
+            recover_service_comparison(root, proof_path)
+    else:
+        assert "adapters" not in proof
     assert _snapshot(root) == before
 
     write(proof_path, proof)
@@ -176,8 +220,8 @@ def test_interrupt_then_recover_original_attempt_once(tmp_path):
     assert recovered["ledger"][:-1] == pending["ledger"]
     assert recovered["ledger"][-1]["attempt_debit"] == 0
     after = _snapshot(root)
-    assert {key for key, value in after.items() if before.get(key) != value} == {
-        root.joinpath("state.json").relative_to(root)
+    assert {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)} == {
+        Path("state.json")
     }
     assert recover_service_comparison(root, proof_path) == recovered
     assert _snapshot(root) == after
