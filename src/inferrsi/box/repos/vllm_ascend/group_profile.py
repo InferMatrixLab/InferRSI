@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ...protocol import BoxError, encode, source_hash
 from .aclgraph_profile import DEVICE, MOE_MODULE
+from .config_profile import CONFIG_VLLM_SOURCES, NPU_WORKER_MODULE, ConfigProfile
 from .triton_profile import IHC_MODULE, TritonProfile
 
 CORE_MODULE = "vllm.v1.engine.core"
@@ -30,10 +31,13 @@ class GroupProfile:
     engine_options: dict
     aclgraph: bool = False
     triton: TritonProfile | dict | None = None
+    controlled_config: ConfigProfile | dict | None = None
 
     def __post_init__(self):
         if isinstance(self.triton, dict):
             object.__setattr__(self, "triton", TritonProfile.parse(self.triton))
+        if isinstance(self.controlled_config, dict):
+            object.__setattr__(self, "controlled_config", ConfigProfile(**self.controlled_config))
 
     def validate(self):
         if (
@@ -48,6 +52,13 @@ class GroupProfile:
             or (self.aclgraph and (not self.expert_parallel or self.device_name != DEVICE))
         ):
             raise BoxError("restart_required", "unregistered Ascend group profile")
+        if self.controlled_config is not None and (
+            not isinstance(self.controlled_config, ConfigProfile)
+            or self.aclgraph
+            or self.triton is not None
+            or self.expert_parallel
+        ):
+            raise BoxError("restart_required", "controlled config requires the dense eager group")
         if self.triton is not None:
             if (
                 not isinstance(self.triton, TritonProfile)
@@ -77,6 +88,9 @@ class GroupProfile:
 
     def expected_sources(self):
         modules = [(CORE_MODULE, self.vllm_root), (WORKER_MODULE, self.ascend_root)]
+        if self.controlled_config is not None:
+            modules.extend((module, self.vllm_root) for module in CONFIG_VLLM_SOURCES)
+            modules.append((NPU_WORKER_MODULE, self.ascend_root))
         if self.aclgraph:
             modules.extend(
                 [
@@ -143,6 +157,17 @@ class GroupProfile:
             or compilation.mode != CompilationMode.NONE
         ):
             raise BoxError("restart_required", "engine retains unregistered graph or compilation")
+        if self.controlled_config is not None:
+            self.controlled_config.validate_scheduler_config(config.scheduler_config)
+            if (
+                compilation.cudagraph_mm_encoder
+                or parallel.enable_dbo
+                or config.lora_config is not None
+                or config.model_config.enable_sleep_mode
+                or config.model_config.supports_multimodal_inputs
+                is not (self.controlled_config.encoder_cache_capacity is not None)
+            ):
+                raise BoxError("restart_required", "engine has an unregistered config dependency")
         if self.aclgraph and (
             compilation.decode_cudagraph_capture_request_sizes != [1]
             or compilation.max_decode_cudagraph_capture_tokens != 1

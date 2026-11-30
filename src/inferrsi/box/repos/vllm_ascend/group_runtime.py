@@ -289,6 +289,14 @@ def start_engine(profile, identity, *, cold=False, cold_source=None):
             "multistream_overlap_shared_expert": True,
             "ascend_compilation_config": {"enable_npugraph_ex": True},
         }
+    if profile.controlled_config is not None:
+        required.update(
+            max_num_seqs=profile.controlled_config.runner_slots,
+            max_num_active_seqs=profile.controlled_config.initial_active_reqs,
+            async_scheduling=False,
+            scheduler_cls=None,
+            mm_processor_cache_gb=0,
+        )
     if set(required) & profile.engine_options.keys():
         raise BoxError("invalid_request", "engine options override a frozen group parameter")
     engine = AsyncLLM.from_engine_args(AsyncEngineArgs(**profile.engine_options, **required))

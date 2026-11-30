@@ -14,6 +14,7 @@ from ...group_protocol import GROUP_SCHEMA_VERSION, Member
 from ...protocol import BoxError, Identity, decode, identifier
 from .aclgraph_group import GraphBox
 from .adapter import exchange_on_socket
+from .config_group import ConfigBox
 from .group_profile import CORE_MODULE, WORKER_MODULE, GroupProfile
 from .group_runtime import frame
 from .triton_group import TritonBox, TritonGraphBox
@@ -40,7 +41,9 @@ class AscendGroupLab:
         self._directory = self._domain = self._process = self._owner = None
 
     def box(self, *, timeout: float):
-        if self.profile.triton is not None:
+        if self.profile.controlled_config is not None:
+            controller = ConfigBox
+        elif self.profile.triton is not None:
             controller = TritonGraphBox if self.profile.aclgraph else TritonBox
         else:
             controller = GraphBox if self.profile.aclgraph else GroupBox
@@ -74,6 +77,8 @@ class AscendGroupLab:
         name = "ascend-hy4-aclgraph" if self.profile.aclgraph else "ascend-group"
         if self.profile.triton is not None:
             name = f"ascend-hy4-ihc-{self.profile.triton.mode}"
+        elif self.profile.controlled_config is not None:
+            name = "ascend-controlled-config"
         expected = Identity(
             uuid4().hex,
             self.lease_id,

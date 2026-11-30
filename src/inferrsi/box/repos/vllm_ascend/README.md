@@ -187,3 +187,63 @@ Keep these records distinct from CPU fixture results.
 The [native rotary profile](NATIVE_ROTARY.md) switches enrolled Ascend C or
 ACLNN entries for the fixed A5 partial rotary adaptor in a dedicated eager
 rank. Native device qualification and graph ownership use their own evidence.
+
+## Controlled scheduler configuration and encoder reinitialization
+
+The dense MRv2 eager TP group can opt into `GroupProfile.controlled_config` with a
+`ConfigProfile`. Set `runner_slots` to an independently chosen boot capacity of at
+least two and `initial_active_reqs` to an integer from one through that capacity.
+The launch fixes both vLLM scheduler settings and uses synchronous scheduling.
+The live setting is `Scheduler.max_num_active_reqs`. The Core owns that setting.
+Every worker proves its boot capacity and enrolled topology, model layout and
+allocation before a change can settle. Enrollment verifies that each loaded
+native method matches its compiled source definition and pinned boot file.
+
+- `source(SCHEDULER_SETTING)` reads the effective admission cap from the actual
+  scheduler with source hashes, boot capacity, cache ownership and rank proofs.
+- `install(SchedulerConfigPatch(patch_id, SCHEDULER_SETTING, box.identity, old, new))`
+  compares the expected activation and old cap before applying the new integer.
+  Eligible values range from one through the fixed boot slots. The transaction
+  settles with actual prior, target and effective values.
+- `check("generate", {"prompt": ...})` returns the normal request output and
+  binding witnesses together with the effective configuration observed by the
+  enrolled scheduler and workers.
+- `uninstall(patch_id=None)` reverses the corresponding changes and recalls the
+  scheduler value that preceded them. It activates the restored configuration
+  with clean, rebuildable caches.
+- `reset("state")` preserves the active cap and resets the registered state.
+  `reset("encoder_cache")` explicitly requests the encoder-cache scope and
+  requires its enrollment. `reset("respawn")` requires owner-verified process
+  cleanup before restarting with the boot value.
+
+Set `ConfigProfile.encoder_cache_capacity` to the independently recorded
+scheduler encoder-cache capacity to enroll a compatible multimodal runtime.
+Configuration-only enrollment uses a text runtime. The owner freezes the engine
+pair, model, TP ranks, worker slots and encoder capacity as part of the launch.
+
+In an encoder-enrolled transaction, the private frontend closes ingress and
+drains. The Core verifies the actual scheduler queues and cache references.
+Every worker then verifies its device, request slots, communication groups and
+encoder owner. The native `EngineCore.reset_encoder_cache` clears the scheduler
+manager and dispatches native worker reset handlers to all ranks. The ensuing
+apply and settlement receipts prove the cache objects and allocation remain
+enrolled and all encoder output entries are gone. The normal request, prefix
+cache and device synchronization guarantees still apply. An unknown connector,
+live or streaming request reference, graph dependency or layout change blocks
+the transaction. A partial reset, missing rank or ambiguous rollback leaves the
+owned process domain isolated for cleanup.
+
+Run `python -m pytest tests/box/repos/test_ascend_config.py` for the controlled
+contract. To replay the exact scheduler and native cache methods on CPU, use the
+pinned engine image and its source checkout on the import path, a local Qwen3
+configuration directory, and no device mappings.
+
+```sh
+PYTHONPATH=src python tests/box/repos/run_ascend_config_cpu.py --model-config <MODEL_CONFIG_DIR>
+```
+
+The replay constructs real schedulers with a fixed input sequence and uses real
+encoder managers and rank cache objects with a controlled CPU transport.
+Device qualification requires independent engine launches, actual served output,
+native cross-rank cleanup and an acceptance issue recording the runtime and
+resource pins. See [the controlled configuration issue](https://github.com/InferMatrixLab/InferRSI/issues/875).
