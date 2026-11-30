@@ -9,10 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from inferrsi.apps.cli import main
+from inferrsi.apps.cli import atomic_knowledge, main
 from inferrsi.knowledge import knowledge_find, knowledge_operations
+from inferrsi.knowledge.atomic_generation import SEAL, digest
 from inferrsi.knowledge.knowledge_operations import Bundle, KnowledgeReader
 from inferrsi.knowledge.knowledge_store import KnowledgeStore
+from tests.knowledge.test_atomic_generation import build_release, make_author_root
+from tests.knowledge.test_atomic_reader import allow
 
 REPO = Path(__file__).resolve().parents[2]
 SKILLS = REPO / "src/inferrsi/knowledge/data/skill_library"
@@ -126,9 +129,9 @@ def test_collect_selects_explicit_checkout_identity():
 
 @pytest.mark.parametrize("authority", ["checkout", "store"])
 @pytest.mark.parametrize("ranked", [False, True], ids=["exact", "ranked"])
-@pytest.mark.parametrize("bundled_seal", [f"sha256:{'1' * 64}", None], ids=["host", "standalone"])
-def test_collect_explicit_source_uses_its_own_authority(
-    authority, ranked, bundled_seal, capsys, monkeypatch, tmp_path,
+@pytest.mark.parametrize("selection", ["host", "standalone", "stale-pin"])
+def test_collect_and_read_explicit_source_use_their_own_authority(
+    authority, ranked, selection, capsys, monkeypatch, tmp_path,
 ):
     identity = f"checkout:{SOURCE}"
     source_args = ["--skill-root", str(SKILLS)]
@@ -139,12 +142,23 @@ def test_collect_explicit_source_uses_its_own_authority(
         identity = f"store:{LOCAL}"
         source_args = ["--store", str(tmp_path)]
 
-    def missing_records():
-        pytest.fail("Explicit Collect must not consult the legacy package catalog")
+    target = tmp_path / "_atomic"
+    generation = build_release(make_author_root(tmp_path), target, permits=allow)
+    bundled_seal = digest((target / SEAL).read_bytes()) if selection == "host" else None
+    monkeypatch.setattr(
+        atomic_knowledge, "__file__", str(tmp_path / "apps/cli/atomic_knowledge.py"),
+    )
+    monkeypatch.setenv(
+        "INFERRSI_KNOWLEDGE_GENERATION",
+        generation if selection == "standalone" else f"sha256:{'0' * 64}",
+    )
+
+    def missing_records(*_args):
+        pytest.fail("Explicit Collect and Read must not consult the legacy package catalog")
 
     monkeypatch.setattr(knowledge_operations, "knowledge_records", missing_records)
+    monkeypatch.setattr(knowledge_operations, "lookup_record", missing_records)
     monkeypatch.setattr(knowledge_find, "installed_skill_root", lambda: tmp_path / "absent-library")
-    monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", f"sha256:{'0' * 64}")
     selectors = (
         ["calibrate serving simulation", "--relevance-method", "find-lexical-v1"]
         if ranked else ["--id", identity, "--revision", f"{identity}={source.revision}"]
@@ -160,6 +174,27 @@ def test_collect_explicit_source_uses_its_own_authority(
     assert all(item["authority"] == authority for item in result["items"])
     item = next(item for item in result["items"] if item["ref"] == identity)
     assert item["revision"] == source.revision
+
+    read_args = ["--revision", item["revision"], *source_args]
+    assert main(["read", item["ref"], *read_args, "--material"], bundled_seal=bundled_seal) == 0
+    streams = capsys.readouterr()
+    assert not streams.err
+    assert json.loads(streams.out) == {**source.view(material=True), "ref": identity}
+
+    path = source.metadata["entrypoint"]
+    assert main(
+        ["read", source.metadata["id"], *read_args, "--resource", path, "--omit-resources"],
+        bundled_seal=bundled_seal,
+    ) == 0
+    resource = json.loads(capsys.readouterr().out)
+    assert (resource["ref"], resource["revision"]) == (identity, source.revision)
+    assert resource["content"].encode() == source.content[path] and "resources" not in resource
+
+    with pytest.raises(SystemExit) as missing:
+        main(["read", f"package:{SOURCE}", *read_args], bundled_seal=bundled_seal)
+    assert missing.value.code == 2
+    streams = capsys.readouterr()
+    assert not streams.out and f"Unknown identity: package:{SOURCE}" in streams.err
 
 
 def test_read_returns_bundle_view_and_rejects_wrong_revision():

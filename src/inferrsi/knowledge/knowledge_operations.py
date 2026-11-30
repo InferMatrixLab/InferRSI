@@ -432,12 +432,12 @@ class KnowledgeReader:
             }
         )
 
-    def __init__(self, *, skill_root: Path | None = None, store=None):
+    def __init__(self, *, skill_root: Path | None = None, store=None, include_package: bool = True):
         self.skill_root = skill_root.resolve() if skill_root is not None else None
         if store is not None and store.skill_root != self.skill_root:
             raise ValueError("Store must reserve identities from the same checkout")
         self.store = store
-        self._records: dict[str, dict] | None = None
+        self._records: dict[str, dict] | None = None if include_package else {}
         self._opened_records: dict[str, dict | None] = {}
         self._library: tuple[dict[str, bytes], str] | None = None
 

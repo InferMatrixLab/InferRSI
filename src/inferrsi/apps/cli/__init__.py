@@ -125,13 +125,13 @@ def _fixed_attempt_command(args) -> int:
     return 0
 
 
-def _knowledge_reader(args) -> KnowledgeReader:
+def _knowledge_reader(args, *, include_package: bool = True) -> KnowledgeReader:
     root = args.skill_root
     if getattr(args, "installed_library", False):
         from ...knowledge.knowledge_find import installed_skill_root
 
         root = installed_skill_root()
-    return knowledge_reader(skill_root=root, store_root=args.store)
+    return knowledge_reader(skill_root=root, store_root=args.store, include_package=include_package)
 
 
 def _revisions(pairs: list[str]) -> dict[str, str]:
@@ -807,25 +807,27 @@ def main(argv: list[str] | None = None, *, bundled_seal: str | None = None) -> i
                     )
             return 0
         if args.command == "read":
-            from .atomic_knowledge import AtomicKnowledgeCLI
+            from .atomic_knowledge import GENERATION_SELECTOR, AtomicKnowledgeCLI
 
-            exact_default_read = (
-                args.revision is not None and args.skill_root is None and args.store is None
-            )
-            atomic = (
-                AtomicKnowledgeCLI.bundled(bundled_seal)
-                if bundled_seal is not None and (args.layer == "L0" or exact_default_read)
-                else AtomicKnowledgeCLI.installed()
-            )
+            explicit_source = args.skill_root is not None or args.store is not None
+            if explicit_source:
+                atomic = None
+            elif bundled_seal is not None and (args.layer == "L0" or args.revision is not None):
+                atomic = AtomicKnowledgeCLI.bundled(bundled_seal)
+            else:
+                atomic = AtomicKnowledgeCLI.installed()
             if atomic:
                 _print(atomic.read(args), compact=True)
                 return 0
             if args.layer not in (None, "L1"):
                 raise ValueError("L0, L2 and L3 require a pinned installed generation")
+            include_package = not explicit_source or (
+                bundled_seal is None and GENERATION_SELECTOR not in os.environ
+            )
             if args.layer == "L1":
                 if args.material or args.resource is not None or args.omit_resources:
                     raise ValueError("L1 accepts --finding, --compact and --max-bytes")
-                reader = _knowledge_reader(args)
+                reader = _knowledge_reader(args, include_package=include_package)
                 result = reader.read_decision_card(
                     args.id, revision=args.revision, finding=args.finding, max_bytes=args.max_bytes,
                     compact=args.compact,
@@ -856,7 +858,8 @@ def main(argv: list[str] | None = None, *, bundled_seal: str | None = None) -> i
             if args.finding is not None or args.max_bytes is not None or args.compact:
                 raise ValueError("--finding, --max-bytes and --compact require --layer L1")
             ref, _, view = read_knowledge(
-                _knowledge_reader(args), args.id, revision=args.revision, material=args.material,
+                _knowledge_reader(args, include_package=include_package), args.id,
+                revision=args.revision, material=args.material,
                 resource=args.resource,
             )
             if args.omit_resources:

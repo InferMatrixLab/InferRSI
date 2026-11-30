@@ -27,8 +27,8 @@ def bundled(tmp_path, monkeypatch):
         atomic_knowledge, "__file__", str(tmp_path / "apps/cli/atomic_knowledge.py"),
     )
 
-    def legacy_reader(_args):
-        pytest.fail("Installed Collect must never fall back to the legacy Collect source")
+    def legacy_reader(*_args, **_kwargs):
+        pytest.fail("Installed defaults must never fall back to the legacy Knowledge reader")
 
     monkeypatch.setattr(cli, "_knowledge_reader", legacy_reader)
     return target, generation, digest((target / SEAL).read_bytes())
@@ -219,10 +219,13 @@ def test_unavailable_host_generation_fails_closed(bundled, problem, capsys):
     ("missing-seal", Path(SEAL).name),
     ("changed-payload", "differ from the sealed generation"),
 ])
-def test_unavailable_standalone_collect_generation_fails_closed(
+def test_unavailable_standalone_generation_fails_closed(
     bundled, problem, diagnostic, monkeypatch, capsys,
 ):
     target, generation, _ = bundled
+    monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", generation)
+    assert cli.main(DEFAULT_COLLECT) == 0
+    [item] = json.loads(capsys.readouterr().out)["items"]
     if problem == "empty-selector":
         generation = ""
     elif problem == "stale-selector":
@@ -234,11 +237,12 @@ def test_unavailable_standalone_collect_generation_fails_closed(
         payload.write_bytes(payload.read_bytes() + b"\n")
     monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", generation)
 
-    with pytest.raises(SystemExit) as rejected:
-        cli.main(DEFAULT_COLLECT)
-    assert rejected.value.code == 2
-    output = capsys.readouterr()
-    assert not output.out and diagnostic in output.err
+    for arguments in (DEFAULT_COLLECT, item["read_args"]):
+        with pytest.raises(SystemExit) as rejected:
+            cli.main(arguments)
+        assert rejected.value.code == 2
+        output = capsys.readouterr()
+        assert not output.out and diagnostic in output.err
 
 
 def test_host_manifest_preserves_the_legacy_default_until_cutover():
