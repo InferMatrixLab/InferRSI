@@ -16,6 +16,7 @@ usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -35,6 +36,11 @@ except ModuleNotFoundError:  # Python 3.10
 # 来源：沿用工作脚本 run-one.py，probe/grade 步骤在 verifier 超时外加 600 秒。
 STEP_MARGIN = 600.0
 TERMINATE_GRACE = 10.0
+KILL_GRACE = 10.0
+
+
+class ProcessCleanupError(RuntimeError):
+    """The worker must retain its environment and block further attempts."""
 
 
 def process_state(pid: int) -> tuple[str, str] | None:
@@ -83,10 +89,10 @@ def toml_timeout(root: Path, entry: dict, section: str, default: float) -> float
     return float(value)
 
 
-def _children(pid: int) -> list[int]:
+def _children(pid: int, *, group: bool = False) -> list[int]:
     kids = []
     try:
-        entries = Path("/proc").iterdir()
+        entries = list(Path("/proc").iterdir())
     except OSError:
         return kids
     for entry in entries:
@@ -94,7 +100,7 @@ def _children(pid: int) -> list[int]:
             continue
         try:
             fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
-            if int(fields[1]) == pid:
+            if int(fields[2 if group else 1]) == pid:
                 kids.append(int(entry.name))
         except (OSError, ValueError, IndexError):
             continue
@@ -122,6 +128,23 @@ def surviving_processes(tracked: dict[int, str]) -> dict[int, str]:
             and state[1] == start and state[0] != "Z"}
 
 
+def kill_group(pid: int, sig: int, expected_start: str | None) -> dict[int, str]:
+    """Include later forks in a session/group owned by a tracked process."""
+    if not hasattr(os, "killpg"):
+        return {}
+    leader = process_state(pid)
+    if leader is not None and leader[1] != expected_start:
+        return {}
+    tracked = {member: state[1] for member in _children(pid, group=True)
+               if (state := process_state(member)) is not None}
+    if tracked:
+        try:
+            os.killpg(pid, sig)
+        except ProcessLookupError:
+            pass
+    return tracked
+
+
 def run_process(argv: list[str], log_path: Path, timeout: float, cwd: Path,
                 env: dict) -> tuple[int | None, bool]:
     """Run in its own process group; a timeout kills the CLI and its proot/agent children."""
@@ -136,6 +159,7 @@ def run_process(argv: list[str], log_path: Path, timeout: float, cwd: Path,
             return proc.wait(timeout=timeout), False
         except subprocess.TimeoutExpired:
             tracked = kill_tree(proc.pid, signal.SIGTERM)
+            tracked.update(kill_group(proc.pid, signal.SIGTERM, tracked.get(proc.pid)))
             deadline = time.monotonic() + TERMINATE_GRACE
             while time.monotonic() < deadline:
                 if proc.poll() is not None and not surviving_processes(tracked):
@@ -143,6 +167,8 @@ def run_process(argv: list[str], log_path: Path, timeout: float, cwd: Path,
                 time.sleep(0.05)
             # The parent may already have exited. Use the saved descendants, not its
             # now-empty process tree, and verify start times before escalating.
+            for pid, start in list(tracked.items()):
+                tracked.update(kill_group(pid, signal.SIGKILL, start))
             for pid in surviving_processes(tracked):
                 try:
                     os.kill(pid, signal.SIGKILL)
@@ -150,11 +176,14 @@ def run_process(argv: list[str], log_path: Path, timeout: float, cwd: Path,
                     pass
             if proc.poll() is None:
                 proc.kill()
-            proc.wait(timeout=10)
-            deadline = time.monotonic() + 10
+            try:
+                proc.wait(timeout=KILL_GRACE)
+            except subprocess.TimeoutExpired as error:
+                raise ProcessCleanupError("timed-out CLI did not terminate") from error
+            deadline = time.monotonic() + KILL_GRACE
             while surviving_processes(tracked):
                 if time.monotonic() >= deadline:
-                    raise RuntimeError("timed-out step still has live descendants")
+                    raise ProcessCleanupError("timed-out step still has live descendants")
                 time.sleep(0.05)
             return None, True
 
@@ -190,7 +219,11 @@ class Worker:
         self.scratch = self.base / ".scratch"
         self.taskenv = {}
         if args.taskenv:
-            data = read_json(Path(args.taskenv), {})
+            raw = Path(args.taskenv).read_bytes()
+            expected = getattr(args, "taskenv_sha", None)
+            if expected and hashlib.sha256(raw).hexdigest() != expected:
+                raise SystemExit("taskenv content changed after planning; start a new run")
+            data = json.loads(raw)
             if not isinstance(data, dict):
                 raise SystemExit(f"--taskenv is not a JSON object: {args.taskenv}")
             self.taskenv = data.get(self.task, {}) or {}
@@ -204,6 +237,36 @@ class Worker:
             if name not in os.environ:
                 raise SystemExit(f"--agent-env {name}: not set in this process")
         self.summary = self.load_summary()
+
+    def prepare_suite(self) -> None:
+        """Keep calibration writes inside this task's persistent run snapshot."""
+        target = self.base / "suite"
+        entry = {**self.entry, "package_root": "package"}
+        if not target.exists():
+            source = (self.root / self.entry["package_root"]).resolve()
+            if self.root not in source.parents:
+                raise ValueError("task package escapes the suite root")
+            temporary = self.base / f".suite-{os.getpid()}.tmp"
+            temporary.mkdir(parents=True)
+            try:
+                # Dereference links so a writable anchor cannot point back to the clone.
+                shutil.copytree(source, temporary / "package", symlinks=False)
+                atomic_write(temporary / "tasks_index.json", json.dumps({"tasks": [entry]}))
+                os.replace(temporary, target)
+            finally:
+                shutil.rmtree(temporary, ignore_errors=True)
+        if read_json(target / "tasks_index.json") != {"tasks": [entry]}:
+            raise ValueError("task snapshot differs from the run; use a new output directory")
+        self.root, self.entry = target, entry
+        saved = self.summary.get("anchor_sha256")
+        if saved is not None and saved != self.anchor_digests():
+            raise ValueError("saved task anchors changed; use a new output directory")
+
+    def anchor_digests(self) -> dict:
+        package = self.root / self.entry["package_root"]
+        return {name: hashlib.sha256((package / name).read_bytes()).hexdigest()
+                if (package / name).is_file() else None
+                for name in ("tests/ref_speedup.txt", "tests/verifier-correctness-manifest.json")}
 
     def load_summary(self) -> dict:
         summary = read_json(self.summary_path, {}) or {}
@@ -252,32 +315,48 @@ class Worker:
 
     def run_step(self, name: str, argv: list[str], timeout: float) -> dict:
         """Run one CLI step with a private venv copy and per-step copied binds."""
-        self.scratch.mkdir(parents=True, exist_ok=True)
-        if self.args.executor == "rootless":
-            env_copy = venv_copy(self.venv, self.scratch,
-                                 list(self.taskenv.get("deepcopy") or []))
-        else:
-            env_copy = self.venv
-        binds = list(self.args.bind or [])
+        started = time.time()
+        env_copy = None
         copied = []
-        for host, container in self.taskenv.get("copybinds") or []:
-            copy = self.scratch / f"bind{len(copied)}-{time.time_ns()}"
-            subprocess.run(["cp", "-a", str(host), str(copy)], check=True,
-                           capture_output=True, text=True)
-            copied.append(copy)
-            binds.append([str(copy), container])
-        argv = [str(env_copy) if token == "@VENV@" else token for token in argv]
         log_path = self.base / f"{name}.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        started = time.time()
+        keep_environment = False
+        result = {}
         try:
-            code, timed_out = run_process(argv, log_path, timeout, self.root, self.step_env(binds))
-        finally:
+            self.scratch.mkdir(parents=True, exist_ok=True)
             if self.args.executor == "rootless":
+                env_copy = venv_copy(self.venv, self.scratch,
+                                     list(self.taskenv.get("deepcopy") or []))
+            else:
+                env_copy = self.venv
+            binds = list(self.args.bind or [])
+            for host, container in self.taskenv.get("copybinds") or []:
+                copy = self.scratch / f"bind{len(copied)}-{time.time_ns()}"
+                copied.append(copy)
+                subprocess.run(["cp", "-a", str(host), str(copy)], check=True,
+                               capture_output=True, text=True)
+                binds.append([str(copy), container])
+            argv = [str(env_copy) if token == "@VENV@" else token for token in argv]
+            code, timed_out = run_process(argv, log_path, timeout, self.root, self.step_env(binds))
+        except ProcessCleanupError:
+            keep_environment = True
+            self.summary["cleanup_failed"] = True
+            self.summary["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+            self.summary["steps"][name] = {"rc": None, "timed_out": True,
+                                            "error": "cleanup_failed", "log": str(log_path)}
+            self.save()
+            raise
+        except (OSError, subprocess.CalledProcessError) as error:
+            code, timed_out = None, False
+            result = {"error": "step_setup_failed", "error_type": type(error).__name__}
+        finally:
+            if not keep_environment and self.args.executor == "rootless" and env_copy is not None:
                 shutil.rmtree(env_copy, ignore_errors=True)
-            for copy in copied:
-                shutil.rmtree(copy, ignore_errors=True)
-        return {"rc": code, "timed_out": timed_out, "seconds": round(time.time() - started, 1),
+            if not keep_environment:
+                for copy in copied:
+                    shutil.rmtree(copy, ignore_errors=True)
+        return {**result, "rc": code, "timed_out": timed_out,
+                "seconds": round(time.time() - started, 1),
                 "log": str(log_path)}
 
     def mode(self, mode: str, out: Path, extra: list[str], step: str, timeout: float) -> dict:
@@ -360,6 +439,10 @@ class Worker:
         return int(self.summary["attempts"].get(arm, 0)) >= self.args.max_attempts
 
     def run(self) -> int:
+        if self.summary.get("cleanup_failed"):
+            self.log("blocked: previous timeout cleanup failed; inspect survivors before retrying")
+            return 1
+        self.prepare_suite()
         steps = self.summary["steps"]
         agent_t = toml_timeout(self.root, self.entry, "agent", 2400)
         verify_t = toml_timeout(self.root, self.entry, "verifier", 1800)
@@ -390,7 +473,7 @@ class Worker:
                 record = read_json(out / "oracle" / "result.json", {}) or {}
                 score = record.get("score") or {}
                 speeds.append(score.get("speedup"))
-                runs.append({"rc": step.get("rc"), "status": record.get("status"),
+                runs.append({**step, "status": record.get("status"),
                              "speedup": score.get("speedup"), "reward": score.get("reward"),
                              "hard": score.get("hard_fail_reasons")})
             good = [run["speedup"] for run in runs
@@ -403,6 +486,8 @@ class Worker:
             }
             self.save()
             self.log(f"calibration {speeds} median {measured}")
+        self.summary["anchor_sha256"] = self.anchor_digests()
+        self.save()
         if "selfcheck" not in steps:
             out = self.base / "selfcheck"
             shutil.rmtree(out, ignore_errors=True)
@@ -453,6 +538,7 @@ def main(argv=None) -> int:
     parser.add_argument("--task", required=True, help="task ID, e.g. kfc/<name>")
     parser.add_argument("--venv", type=Path, help="default task Python environment")
     parser.add_argument("--taskenv", type=Path, help="per-task venv/overlay/binds JSON")
+    parser.add_argument("--taskenv-sha", help="expected taskenv digest from the batch plan")
     parser.add_argument("--plugin", type=Path, help="built InferRSI Codex plugin directory")
     parser.add_argument("--agent-command", required=True)
     parser.add_argument("--agent-env", action="append", default=[], metavar="NAME")

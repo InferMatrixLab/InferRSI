@@ -151,6 +151,8 @@ def make_suite(tmp_path):
     (package / "task.toml").write_text("[verifier]\ntimeout_sec = 60\n")
     (package / "tests").mkdir()
     (package / "tests" / "ref_speedup.txt").write_text("1.0\n")
+    (package / "tests" / "verifier-correctness-manifest.json").write_text(
+        json.dumps({"ref_speedup": 1.0}))
     (root / "tasks_index.json").write_text(json.dumps({"tasks": [{
         "bench": "kfc", "task": "fake", "package_root": "tasks/kfc/fake/task",
         "gpus": 0, "ref_speedup": 1.0, "reward_class": "performance",
@@ -192,22 +194,45 @@ def test_task_worker_runs_the_whole_sequence_with_a_fake_cli(tmp_path, monkeypat
     plugin.mkdir()
     (plugin / "SKILL.md").write_text("x")
     runs = tmp_path / "runs"
-    code = TASK.main([
+    argv = [
         "--root", str(root), "--runs", str(runs), "--task", "kfc/fake",
         "--plugin", str(plugin), "--executor", "docker",
         "--agent-command", "true",
         "--cli", shlex.join([sys.executable, str(fake)]), "--run-id", "run", "--plan-sha", "plan",
         "--plugin-sha", "plugin",
-    ])
+    ]
+    code = TASK.main(argv)
     assert code == 0
     summary = json.loads((runs / "kfc__fake" / "summary.json").read_text())
     assert summary["finished"] and summary["run_id"] == "run"
     assert summary["steps"]["selfcheck"]["verdict"] == "PASS"
     assert summary["steps"]["calibration"]["median"] == 2.0
-    assert (root / "tasks/kfc/fake/task/tests/ref_speedup.txt").read_text().strip() == "2"
+    assert (root / "tasks/kfc/fake/task/tests/ref_speedup.txt").read_text().strip() == "1.0"
+    calibrated = runs / "kfc__fake" / "suite" / "package" / "tests" / "ref_speedup.txt"
+    assert calibrated.read_text().strip() == "2"
+    manifest = "tests/verifier-correctness-manifest.json"
+    assert json.loads((root / "tasks/kfc/fake/task" / manifest).read_text())["ref_speedup"] == 1.0
+    assert json.loads((calibrated.parent.parent / manifest).read_text())["ref_speedup"] == 2.0
+    from inferrsi.benchmark.external.phibench import get_task
+    assert get_task(runs / "kfc__fake/suite", "kfc/fake").package_root == calibrated.parent.parent
+    assert summary["anchor_sha256"]["tests/ref_speedup.txt"]
     assert summary["steps"]["control"]["reward"] == 0.5
     assert summary["steps"]["inferrsi"]["reward"] == 0.5
     assert summary["steps"]["control"]["tokens"] == 100
+    # A later run uses the same source clone without inheriting the calibrated anchor.
+    second = tmp_path / "uncalibrated"
+    uncalibrated_argv = list(argv)
+    uncalibrated_argv[uncalibrated_argv.index("--runs") + 1] = str(second)
+    assert TASK.main(uncalibrated_argv + ["--no-calibration"]) == 0
+    other = json.loads((second / "kfc__fake" / "summary.json").read_text())
+    assert "calibration" not in other["steps"]
+    assert (second / "kfc__fake/suite/package/tests/ref_speedup.txt").read_text().strip() == "1.0"
+    assert other["anchor_sha256"] != summary["anchor_sha256"]
+    # A resume uses the persistent snapshot, and refuses unexpected anchor edits.
+    assert TASK.main(argv) == 0
+    calibrated.write_text("3.0\n")
+    with pytest.raises(ValueError, match="anchors changed"):
+        TASK.main(argv)
 
 
 def test_task_worker_rejects_another_run(tmp_path):
@@ -398,14 +423,26 @@ def test_main_refuses_a_non_empty_out_without_a_run(tmp_path):
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="requires Linux /proc and signals")
-@pytest.mark.parametrize("ignore_term,detached", [(False, False), (True, False), (True, True)])
-def test_run_process_kills_the_whole_group_on_timeout(tmp_path, monkeypatch, ignore_term, detached):
-    monkeypatch.setattr(TASK, "TERMINATE_GRACE", 0.1)
+@pytest.mark.parametrize("ignore_term,detached,late_fork", [
+    (False, False, False), (True, False, False), (True, True, False), (False, True, True),
+])
+def test_run_process_kills_the_whole_group_on_timeout(
+        tmp_path, monkeypatch, ignore_term, detached, late_fork):
+    monkeypatch.setattr(TASK, "TERMINATE_GRACE", 0.3)
     pid_file = tmp_path / "child.pid"
+    fork_file = tmp_path / "fork.pid"
     script = tmp_path / "hang.py"
     child = ("import os,signal,time;"
              + ("signal.signal(signal.SIGTERM, signal.SIG_IGN);" if ignore_term else "")
              + f"open({str(pid_file)!r},'w').write(str(os.getpid()));time.sleep(30)")
+    if late_fork:
+        grandchild = ("import os,signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);"
+                      f"open({str(fork_file)!r},'w').write(str(os.getpid()));time.sleep(30)")
+        child = ("import os,signal,subprocess,sys,time\n"
+                 f"signal.signal(signal.SIGTERM, lambda *_: subprocess.Popen("
+                 f"[sys.executable,'-c',{grandchild!r}]))\n"
+                 f"open({str(pid_file)!r},'w').write(str(os.getpid()))\n"
+                 "time.sleep(30)\n")
     script.write_text("import subprocess,sys,time\n"
                       f"subprocess.Popen([sys.executable, '-c', {child!r}], "
                       f"start_new_session={detached!r})\n"
@@ -413,15 +450,20 @@ def test_run_process_kills_the_whole_group_on_timeout(tmp_path, monkeypatch, ign
     code, timed_out = TASK.run_process([sys.executable, str(script)], tmp_path / "hang.log",
                                        1.0, tmp_path, dict(os.environ))
     assert code is None and timed_out
-    pid = int(pid_file.read_text())
     time.sleep(0.5)
+    pids = [int(pid_file.read_text())]
+    if late_fork:
+        assert fork_file.is_file(), "child must fork during the SIGTERM grace period"
+        pids.append(int(fork_file.read_text()))
     try:
-        state = TASK.process_state(pid)
-        assert state is None or state[0] == "Z"
+        for pid in pids:
+            state = TASK.process_state(pid)
+            assert state is None or state[0] == "Z"
     finally:
-        state = TASK.process_state(pid)
-        if state is not None and state[0] != "Z":
-            os.kill(pid, signal.SIGKILL)
+        for pid in pids:
+            state = TASK.process_state(pid)
+            if state is not None and state[0] != "Z":
+                os.kill(pid, signal.SIGKILL)
 
 
 def test_a_probe_that_exposes_grading_assets_is_not_scored(tmp_path):
@@ -565,6 +607,7 @@ def test_timeout_escalates_after_parent_exit_without_killing_a_recycled_pid(tmp_
 
     monkeypatch.setattr(TASK.subprocess, "Popen", lambda *a, **kw: Process())
     monkeypatch.setattr(TASK, "kill_tree", lambda *a: {10: "parent", 11: "child", 12: "old"})
+    monkeypatch.setattr(TASK, "kill_group", lambda *a: {})
     monkeypatch.setattr(TASK, "process_state", states.get)
     monkeypatch.setattr(TASK, "TERMINATE_GRACE", 0)
     monkeypatch.setattr(signal, "SIGKILL", 9, raising=False)
@@ -657,3 +700,127 @@ def test_resume_rejects_same_name_task_index_drift(tmp_path, monkeypatch, field,
     score = json.loads((out / "score.json").read_text())
     assert score["rows"][0]["device"] == "CPU"
     assert score["rows"][0]["class"] == "performance"
+
+
+@pytest.mark.parametrize("override", [
+    ["--taskenv-change"], ["--executor", "docker"], ["--oracle-tolerance", "0.2"],
+    ["--max-attempts", "2"], ["--max-attempts", "3"], ["--gpu-workers", "4"], ["--seed", "0"],
+])
+def test_resume_rejects_taskenv_edits_and_explicit_overrides(tmp_path, monkeypatch, override):
+    root = make_suite(tmp_path)
+    plugin = tmp_path / "plugin"
+    plugin.mkdir()
+    taskenv = tmp_path / "taskenv.json"
+    taskenv.write_text(json.dumps({"kfc/fake": {"replace": ["original"]}}))
+    out = tmp_path / "run"
+    calls = []
+
+    def fake_run_pool(args, tasks, run_dir, ident, workers, prefix):
+        calls.extend(tasks)
+        for item in tasks:
+            write_summary(run_dir, item["task"], run_id=ident["run_id"],
+                          plan_sha=ident["plan_sha256"], plugin_sha=ident["plugin_sha256"])
+
+    monkeypatch.setattr(AB, "run_pool", fake_run_pool)
+    assert AB.main(["--root", str(root), "--out", str(out), "--plugin", str(plugin),
+                    "--agent-command", "true", "--taskenv", str(taskenv), "--max-attempts", "1",
+                    "--gpu-workers", "1", "--seed", "1", "--oracle-tolerance", "0.1"]) == 0
+    saved = json.loads((out / "run.json").read_text())
+    assert saved["taskenv_sha256"]
+    # The unchanged file and omitted flags resume normally.
+    assert AB.main(["--resume", "--out", str(out)]) == 0
+    calls.clear()
+    if override == ["--taskenv-change"]:
+        taskenv.write_text(json.dumps({"kfc/fake": {"replace": ["changed"]}}))
+        override = []
+    with pytest.raises(SystemExit, match="2"):
+        AB.main(["--resume", "--out", str(out), *override])
+    assert not calls
+    assert json.loads((out / "run.json").read_text()) == saved
+
+
+def test_worker_refuses_taskenv_changed_after_batch_planning(tmp_path):
+    root = make_suite(tmp_path)
+    taskenv = tmp_path / "taskenv.json"
+    taskenv.write_text("{}")
+    with pytest.raises(SystemExit, match="taskenv content changed"):
+        TASK.main(["--root", str(root), "--runs", str(tmp_path / "runs"),
+                   "--task", "kfc/fake", "--executor", "docker", "--agent-command", "true",
+                   "--run-id", "run", "--plan-sha", "plan", "--taskenv", str(taskenv),
+                   "--taskenv-sha", "not-the-current-digest"])
+
+
+@pytest.mark.parametrize("copy_kind", ["deepcopy", "copybinds"])
+def test_copy_failure_is_saved_as_a_failed_probe(tmp_path, monkeypatch, copy_kind):
+    root = make_suite(tmp_path)
+    runs = tmp_path / "runs"
+    taskenv = tmp_path / "taskenv.json"
+    taskenv.write_text(json.dumps({"kfc/fake": {"copybinds": [["source", "/model"]]}}))
+
+    def fail(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, ["cp", "-a"])
+
+    if copy_kind == "deepcopy":
+        monkeypatch.setattr(TASK, "venv_copy", fail)
+        options = ["--executor", "rootless", "--venv", str(tmp_path / "venv")]
+    else:
+        monkeypatch.setattr(TASK.subprocess, "run", fail)
+        options = ["--executor", "docker", "--taskenv", str(taskenv)]
+    assert TASK.main(["--root", str(root), "--runs", str(runs), "--task", "kfc/fake",
+                      "--agent-command", "true", "--run-id", "run", "--plan-sha", "plan",
+                      *options]) == 1
+    summary = json.loads((runs / "kfc__fake" / "summary.json").read_text())
+    assert summary["probe_failed"]
+    assert summary["steps"]["probe"]["error"] == "step_setup_failed"
+    assert summary["steps"]["probe"]["error_type"] == "CalledProcessError"
+    assert "control" not in summary["steps"]
+
+
+def test_failed_cleanup_retains_environment_and_blocks_retry_and_score(tmp_path, monkeypatch):
+    root = make_suite(tmp_path)
+    runs = tmp_path / "runs"
+    environment = runs / "kfc__fake" / ".scratch" / "venv"
+    calls = []
+
+    def copy(*args):
+        environment.mkdir(parents=True)
+        (environment / "keep").write_text("still owned by a surviving process")
+        return environment
+
+    def fail(*args):
+        calls.append(True)
+        raise TASK.ProcessCleanupError("surviving process")
+
+    monkeypatch.setattr(TASK, "venv_copy", copy)
+    monkeypatch.setattr(TASK, "run_process", fail)
+    argv = ["--root", str(root), "--runs", str(runs), "--task", "kfc/fake",
+            "--venv", str(tmp_path / "base-venv"), "--agent-command", "true",
+            "--run-id", "run", "--plan-sha", "plan"]
+    with pytest.raises(TASK.ProcessCleanupError):
+        TASK.main(argv)
+    assert (environment / "keep").is_file()
+    summary_path = runs / "kfc__fake" / "summary.json"
+    summary = json.loads(summary_path.read_text())
+    assert summary["cleanup_failed"] and summary["finished"]
+    assert TASK.main(argv) == 1
+    assert calls == [True]
+    # Even existing graded arms cannot credit a task with failed cleanup.
+    summary["steps"].update(control=arm(0.1), inferrsi=arm(0.9),
+                             probe={"rc": 0, "status": "graded", "landing_exit": 0})
+    summary_path.write_text(json.dumps(summary))
+    result = AB.score_tasks([{"task": "kfc/fake"}], tmp_path)
+    assert result["scored"] == 0 and result["unscored"][0]["state"] == "cleanup_failed"
+
+
+def test_group_cleanup_includes_a_later_fork_after_its_leader_exited(monkeypatch):
+    signals = []
+    states = {11: ("S", "later-fork")}
+    monkeypatch.setattr(TASK, "process_state", states.get)
+    monkeypatch.setattr(TASK, "_children", lambda pid, **kw: [11])
+    monkeypatch.setattr(TASK.os, "killpg", lambda pid, sig: signals.append((pid, sig)),
+                        raising=False)
+    assert TASK.kill_group(10, signal.SIGTERM, "original-leader") == {11: "later-fork"}
+    assert signals == [(10, signal.SIGTERM)]
+    states[10] = ("S", "recycled-leader")
+    assert TASK.kill_group(10, signal.SIGTERM, "original-leader") == {}
+    assert len(signals) == 1

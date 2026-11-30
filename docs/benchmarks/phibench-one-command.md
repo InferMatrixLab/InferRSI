@@ -24,8 +24,9 @@ calibration, an empty patch or a timeout.
 
 The tool runs the same per-task sequence as the host script: probe, three
 oracle calibrations, selfcheck, control arm, then experiment arm. Calibration
-replaces the suite's H20 anchor in the clone with the host median, exactly as
-the suite's re-calibration procedure describes; use a clone you can edit.
+replaces the H20 anchor in a private task-package snapshot with the host median.
+The source clone is not modified. The snapshot persists under the task's run
+directory and is reused on resume; separate runs have separate anchors.
 
 ## Quick start
 
@@ -72,9 +73,9 @@ and the plugin hash. The orchestrator reuses a summary only when all three
 match and the task is finished. A second `--out` with different `--n`, seed or
 plugin is refused instead of silently mixing old results; `--resume` verifies
 the same identity, including changes to a task's device, package or reward
-metadata even when its name is unchanged. Legacy plans without the task-index
-snapshot cannot resume; start a new `--out`. Score-only uses the saved task
-metadata when available. This is the fix for the earlier failure where `--n 20
+metadata even when its name is unchanged. Legacy plans without the current
+task-index/taskenv identity fields cannot resume; start a new `--out`. Score-only
+uses the saved task metadata when available. This is the fix for the earlier failure where `--n 20
 --seed 1` found 20 finished tasks and scored their old summaries without
 running anything.
 
@@ -82,12 +83,22 @@ running anything.
 `--resume` or `--score-only`; the tool does not overwrite an unrelated
 directory. It prints how many tasks were newly run, reused and left unfinished.
 
+The plan also hashes the contents of `--taskenv`. Editing that file refuses
+resume before any worker launches, and each worker verifies the planned digest
+before reading it. Explicit options that differ from the saved plan are refused,
+including executor, oracle tolerance, retry limits and explicit default values.
+Each summary records the digests of the actual reference anchor and verifier
+manifest used for grading. Unexpected edits to those saved anchors block resume.
+
 A probe must exit successfully before calibration or either arm, including when
 reusing a saved probe. Missing results, timeouts and nonzero exits stop the task
 and exclude its rewards from scoring. On Linux, timeout cleanup retains each
 descendant's PID and start time before sending SIGTERM, then kills survivors
-even if the CLI has exited or a child created its own session. Cleanup waits for
-those processes to terminate; a cleanup failure aborts the worker.
+even if the CLI has exited or a child created its own session. Group cleanup
+includes later forks in the tracked groups. A cleanup failure preserves the
+step environment, blocks subsequent attempts and excludes the task from scoring;
+inspect surviving processes before starting another run. Environment/bind copy
+failures are recorded in the step summary.
 
 ## Exit status
 

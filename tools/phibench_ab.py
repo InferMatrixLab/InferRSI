@@ -146,6 +146,8 @@ def execution_settings(args) -> dict:
         "root": str(args.root),
         "venv": str(Path(args.venv).resolve()) if args.venv else None,
         "taskenv": str(Path(args.taskenv).resolve()) if args.taskenv else None,
+        "taskenv_sha256": (hashlib.sha256(Path(args.taskenv).read_bytes()).hexdigest()
+                           if args.taskenv else None),
         "pythonpath": args.pythonpath,
         "agent_env": sorted(args.agent_env or []),
         "bind": sorted(args.bind or []),
@@ -210,6 +212,7 @@ def worker_argv(args, task: str, run_dir: Path, ident: dict) -> list[str]:
         argv += ["--venv", str(Path(args.venv).resolve())]
     if args.taskenv:
         argv += ["--taskenv", str(Path(args.taskenv).resolve())]
+        argv += ["--taskenv-sha", ident["taskenv_sha256"]]
     if args.pythonpath:
         argv += ["--pythonpath", args.pythonpath]
     if args.no_calibration:
@@ -297,6 +300,10 @@ def score_tasks(chosen: list[dict], run_dir: Path, ident: dict | None = None) ->
                "ref_l20": cal.get("median"), "state": "missing",
                "probe_exposed": (steps.get("probe") or {}).get("grading_assets_exposed")}
         if not summary:
+            rows.append(row)
+            continue
+        if summary.get("cleanup_failed"):
+            row["state"] = "cleanup_failed"
             rows.append(row)
             continue
         probe = steps.get("probe") or {}
@@ -464,7 +471,9 @@ def main(argv=None) -> int:
     parser.add_argument("--allow-partial", action="store_true",
                         help="exit 0 even when some selected tasks have no score")
     parser.add_argument("--no-calibration", action="store_true")
+    argv = list(sys.argv[1:] if argv is None else argv)
     args = parser.parse_args(argv)
+    explicit = {token.split("=", 1)[0] for token in argv if token.startswith("--")}
     if args.max_attempts < 1:
         parser.error("--max-attempts must be at least 1")
     if args.gpu_workers < 0 or args.cpu_workers < 0:
@@ -479,37 +488,25 @@ def main(argv=None) -> int:
         parser.error("--root is required")
     args.root = args.root.resolve()
     if saved and args.resume:
-        args.n = saved.get("n") if args.n is None else args.n
-        if args.seed == 0 and saved.get("seed"):
-            args.seed = saved["seed"]
-        args.agent_command = args.agent_command or saved.get("agent_command")
-        default_cli = f"{sys.executable} -m inferrsi"
-        if args.cli == default_cli and saved.get("cli"):
-            args.cli = saved["cli"]
-        args.executor = saved.get("executor", args.executor)
-        args.oracle_tolerance = saved.get("oracle_tolerance", args.oracle_tolerance)
-        args.max_attempts = saved.get("max_attempts", args.max_attempts)
-        args.venv = args.venv or (Path(saved["venv"]) if saved.get("venv") else None)
-        args.taskenv = args.taskenv or (Path(saved["taskenv"]) if saved.get("taskenv") else None)
-        args.plugin = args.plugin or (Path(saved["plugin"]) if saved.get("plugin") else None)
-        args.agent_env = args.agent_env or list(saved.get("agent_env") or [])
-        args.bind = args.bind or list(saved.get("bind") or [])
-        args.gpu_prefix = args.gpu_prefix or saved.get("gpu_prefix") or ""
-        args.cpu_prefix = args.cpu_prefix or saved.get("cpu_prefix") or ""
-        args.pythonpath = args.pythonpath or saved.get("pythonpath")
-        if args.proot == "proot" and saved.get("proot"):
-            args.proot = saved["proot"]
-        if args.gpu_workers == GPU_WORKERS and saved.get("gpu_workers") is not None:
-            args.gpu_workers = saved["gpu_workers"]
-        if args.cpu_workers == CPU_WORKERS and saved.get("cpu_workers") is not None:
-            args.cpu_workers = saved["cpu_workers"]
-        args.no_calibration = bool(args.no_calibration or saved.get("no_calibration"))
+        # Restore only omitted options. An explicit override, including a parser
+        # default, must reach the identity comparison rather than be silently lost.
+        for key in ("n", "seed", "agent_command", "cli", "executor", "oracle_tolerance",
+                    "max_attempts", "venv", "taskenv", "plugin", "agent_env", "bind",
+                    "gpu_prefix", "cpu_prefix", "pythonpath", "proot", "gpu_workers",
+                    "cpu_workers", "no_calibration"):
+            if f"--{key.replace('_', '-')}" not in explicit and key in saved:
+                value = saved[key]
+                if key in ("venv", "taskenv", "plugin") and value is not None:
+                    value = Path(value)
+                setattr(args, key, value)
     try:
         plan = load_plan(args.root)
         chosen = select(plan, args.n, args.seed)
     except ValueError as error:
         parser.error(str(error))
     if not args.score_only:
+        if args.taskenv and not Path(args.taskenv).is_file():
+            parser.error("--taskenv must be a readable JSON file")
         if not args.agent_command:
             parser.error("--agent-command is required for a run")
         if args.plugin is None:
@@ -530,7 +527,7 @@ def main(argv=None) -> int:
         if args.resume:
             current = identity(args, chosen, plugin_sha)
             if saved.get("plan_sha256") != current["plan_sha256"]:
-                parser.error("--resume arguments or task index differ from the saved plan; "
+                parser.error("--resume arguments, taskenv or task index differ from saved plan; "
                              "use a new --out for changed or legacy plans")
         elif saved.get("task_entries"):
             chosen = saved["task_entries"]
