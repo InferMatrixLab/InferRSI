@@ -25,6 +25,9 @@ SELF_CONTAINED = sorted(
     ref for ref, row in BASELINE["records"].items() if row["old_required_count"] == 1
 )
 RECORD_PATH = "src/inferrsi/knowledge/data/skill_library/records"
+ATTACHED = "package:mlx.mlx.execution.cross_stream_dependency"
+ATTACHMENT = "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md"
+ATTACHMENT_SHA = "2545b8694a7b1a2ad30f1c95529b177b4117695e0b55fd748c3599975561f19a"
 
 
 def canonical(value):
@@ -85,6 +88,21 @@ def record_sources(root, originals, refs):
             shutil.copyfile(LIBRARY / file, author / file)
         (release / RECORD_PATH / (name + ".json")).write_bytes(originals[ref])
     return author, release
+
+
+def attached_sources(root, originals):
+    author, release = record_sources(root, originals, [ATTACHED])
+    files = ("atoms/lazy-evaluation-stream-lifetimes.original.json",
+             "atoms/frameworks/lazy-evaluation-stream-lifetimes.md")
+    for name in files:
+        (author / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(LIBRARY / name, author / name)
+    attachment = (LIBRARY / files[1]).read_bytes()
+    assert hashlib.sha256(attachment).hexdigest() == ATTACHMENT_SHA
+    original = release / "src/inferrsi/knowledge" / ATTACHMENT
+    original.parent.mkdir(parents=True, exist_ok=True)
+    original.write_bytes(attachment)
+    return author, release, attachment
 
 
 @pytest.fixture(scope="module")
@@ -239,6 +257,96 @@ def test_record_identity_and_required_permissions_are_atomic(installed_records):
         result = read_selection(installed_records, reference, **{**request, **change})
         assert result.receipt["status"] == reason and result.receipt["body_bytes"] == 0
         assert not result.bodies and not result.receipt["delivered"]
+
+
+def test_attached_record_public_decision_and_required_resource_grants(tmp_path, originals):
+    raw = originals[ATTACHED]
+    row = BASELINE["records"][ATTACHED]
+    author, release, attachment = attached_sources(tmp_path, originals)
+    target = tmp_path / "install"
+    generation = build_generation(author, target, permits=allow, source_roots={RELEASE: release})
+    cli = AtomicKnowledgeCLI(InstalledGeneration(target, expected=generation))
+    (document,) = cli.corpus(("record",)).documents
+    hit = cli.find_view(document, 1.0, ["mlx"], True)
+    decision = hit["decision_card"]
+    ref, revision = decision["ref"], decision["revision"]
+    assert ref == ATTACHED
+    assert decision["read_args"] == ["read", ref, "--revision", revision, "--layer", "L1"]
+    assert decision["status"] == "available"
+    assert hit["knowledge_generation"] == generation
+
+    def read(**overrides):
+        arguments = dict(id=ref, revision=revision, layer="L1", skill_root=None, store=None,
+                         resource=None, compact=False, material=False, omit_resources=False,
+                         finding=None, max_bytes=None, installed_library=False)
+        return cli.read(Namespace(**{**arguments, **overrides}))
+
+    size = decision["card_bytes"]
+    assert size == row["l1_card_bytes"]
+    exact = read(max_bytes=size)
+    assert exact["status"] == "complete" and exact["card_bytes"] == size
+    historical_card = canonical({**exact["card"], "revision": row["revision"]})
+    assert hashlib.sha256(historical_card).hexdigest() == row["l1_card_sha256"]
+    short = read(max_bytes=size - 1)
+    assert short["status"] == "over_budget" and "card" not in short
+    assert read(revision=row["revision"])["status"] == "unavailable_revision"
+    record_args = dict(layer=None, resource="record.json", omit_resources=True)
+    assert read(**record_args)["content"].encode() == canonical(json.loads(raw))
+    inventory = read(layer=None)
+    assert inventory["required_resources"] == [ATTACHMENT, "record.json"]
+    assert inventory["resources"][ATTACHMENT] == ATTACHMENT_SHA
+    attached_args = dict(layer=None, resource=ATTACHMENT, material=True, omit_resources=True)
+    assert read(**attached_args)["content"].encode() == attachment
+
+    exact_asset = read(layer="L3", resource=ATTACHMENT, max_bytes=len(attachment))
+    assert exact_asset["status"] == "delivered"
+    assert exact_asset["content"].encode() == attachment
+    (source,) = exact_asset["receipt"]["delivered"]
+    assert source["source"]["commit"] == RELEASE
+    assert source["source_range_verification"] == "verified_at_build"
+    assert source["source"]["sha256"] == ATTACHMENT_SHA
+    group_size = len(attachment) + len(raw)
+    exact_group = read(layer="L3", max_bytes=group_size)
+    assert exact_group["status"] == "delivered"
+    assert [item["text"].encode() for item in exact_group["bodies"]] == [attachment, raw]
+    short_group = read(layer="L3", max_bytes=group_size - 1)
+    assert short_group["status"] == "over_budget"
+    assert short_group["receipt"]["required_bytes"] == group_size
+    assert not short_group["bodies"] and not short_group["receipt"]["delivered"]
+
+    denied_pin = source["ref"]
+    cli.reader.permits = lambda pin, op: op == "read" and pin.ref != denied_pin
+    denied = read(layer="L3", max_bytes=group_size)
+    assert denied["status"] == "permission_denied"
+    assert denied["receipt"]["body_bytes"] == 0
+    assert not denied["bodies"] and not denied["receipt"]["delivered"]
+    denied_asset = read(layer="L3", resource=ATTACHMENT)
+    assert denied_asset["status"] == "permission_denied" and "content" not in denied_asset
+    with pytest.raises(ValueError, match="Installed Record resource denied"):
+        read(**attached_args)
+    with pytest.raises(ValueError, match="Installed Record resources denied"):
+        read(layer=None)
+    assert read(**record_args)["content"].encode() == canonical(json.loads(raw))
+    assert read(max_bytes=size) == exact
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    ("missing asset", "must cover its declared original resources"),
+    ("reverse group", "must deliver required resources in order"),
+])
+def test_attached_record_requires_exact_named_resource_group(tmp_path, originals, change, reason):
+    author, release, _ = attached_sources(tmp_path, originals)
+    path = author / "compositions" / (ATTACHED.removeprefix("package:") + ".json")
+    spec = json.loads(path.read_bytes())
+    if change == "missing asset":
+        del spec["record_resources"][ATTACHMENT]
+    else:
+        spec["metadata"]["composition"]["routes"]["source"]["required"].reverse()
+    write_json(path, spec)
+    target = tmp_path / "install"
+    with pytest.raises(ValueError, match=reason):
+        build_generation(author, target, permits=allow, source_roots={RELEASE: release})
+    assert not target.exists()
 
 
 def test_source_pointers_select_exact_members_in_the_original_utf8():

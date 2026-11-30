@@ -1,4 +1,4 @@
-"""Public CLI projection for self-contained Records in an installed generation."""
+"""Public CLI projection for Records in an installed generation."""
 
 from __future__ import annotations
 
@@ -23,29 +23,40 @@ class InstalledRecords:
         if not ref.startswith("package:") or entry is None or entry["kind"] != "knowledge":
             return False
         _, bundle = self.source.read_resolved(ref, revision=entry["revision"])
-        return (
-            bundle.metadata.get("entrypoint") == "record.json"
-            and set(bundle.content) == {"record.json"}
-            and not bundle.metadata.get("skill_documents")
-            and not bundle.dependencies
-            and bundle.metadata.get("required_resources") == ["record.json"]
-            and bundle.metadata.get("index_type") != "packaged-skill"
-        )
+        if (bundle.metadata.get("entrypoint") != "record.json" or bundle.dependencies
+                or bundle.metadata.get("index_type") == "packaged-skill"):
+            return False
+        documents = bundle.metadata.get("skill_documents") or {}
+        if not isinstance(documents, dict) or not all(
+            isinstance(alias, str) for alias in documents.values()
+        ):
+            return False
+        required = sorted({"record.json", *documents.values()})
+        aliases = bundle.metadata["composition"].get("resource_aliases", {})
+        return (bundle.metadata.get("required_resources") == required
+                and sorted(bundle.content) == required
+                and (not documents or set(aliases) == set(required)))
 
-    def _selection(self, ref: str, revision: str, layer: str) -> GroupDelivery:
+    def _selection(
+        self, ref: str, revision: str, layer: str, *, resource: str | None = None,
+    ) -> GroupDelivery:
         return self.reader.read_selection(
             ref,
             revision=revision,
             layer=layer,
             max_bytes=sys.maxsize,
             context={},
+            resource=resource,
         )
 
     def _material(self, ref: str, revision: str) -> dict | None:
-        delivery = self._selection(ref, revision, "L3")
-        if delivery.receipt["status"] != "delivered":
+        if revision != self.source.compositions[ref]["revision"]:
             return None
         _, bundle = self.source.read_resolved(ref, revision=revision)
+        resource = "record.json" if bundle.metadata.get("skill_documents") else None
+        delivery = self._selection(ref, revision, "L3", resource=resource)
+        if delivery.receipt["status"] != "delivered":
+            return None
         if len(delivery.bodies) != 1:
             raise ValueError(f"Installed Record material does not match its selection: {ref}")
         record = json.loads(delivery.bodies[0])
@@ -133,12 +144,27 @@ class InstalledRecords:
             return self._decision(args)
         if args.compact or args.finding is not None or args.max_bytes is not None:
             raise ValueError("--compact, --finding and --max-bytes require --layer L1")
-        if args.resource not in (None, "record.json"):
-            raise ValueError(f"Resource not found in {ref}: {args.resource}")
         record = self._material(ref, revision)
         if record is None:
             raise ValueError(f"Revision unavailable in this snapshot: {ref} at {revision}")
-        content = _json(record)
+        documents = record.get("skill_documents") or {}
+        required = sorted({"record.json", *documents.values()})
+        if args.resource is not None and args.resource not in required:
+            raise ValueError(f"Resource not found in {ref}: {args.resource}")
+        material = _json(record)
+        content = {"record.json": material}
+        if documents and not args.omit_resources:
+            # Authorize the entire ordered group before projecting its inventory.
+            delivery = self._selection(ref, revision, "L3")
+            if delivery.receipt["status"] != "delivered":
+                raise ValueError(f"Installed Record resources denied: {ref}")
+            content.update(zip(required, delivery.bodies, strict=True))
+            content["record.json"] = material
+        elif args.resource in documents.values():
+            delivery = self._selection(ref, revision, "L3", resource=args.resource)
+            if delivery.receipt["status"] != "delivered":
+                raise ValueError(f"Installed Record resource denied: {ref} {args.resource}")
+            (content[args.resource],) = delivery.bodies
         metadata = {
             "id": record["id"],
             "kind": "knowledge",
@@ -159,10 +185,10 @@ class InstalledRecords:
             "backend": record["backend"],
             "scenario": record["scenario"],
             "title": record["title"],
-            "skill_documents": record.get("skill_documents", {}),
-            "required_resources": ["record.json"],
+            "skill_documents": documents,
+            "required_resources": sorted(content),
         }
-        bundle = Bundle(metadata, {"record.json": content}, {})
+        bundle = Bundle(metadata, content, {})
         view = bundle.view(material=args.material and args.resource is None)
         view["revision"] = revision
         if args.resource is not None:

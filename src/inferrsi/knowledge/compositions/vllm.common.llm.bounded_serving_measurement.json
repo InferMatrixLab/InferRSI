@@ -1,0 +1,196 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "vLLM bounded serving experiments and workload controls",
+    "summary": "Compare batching, memory, prefix reuse, speculation or topology under fixed quality constraints and a sweep of offered load.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-project/vllm source snapshot 2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5"
+      ],
+      "conditions": [
+        "Establish a known-good baseline on the intended devices and interconnect.",
+        "Keep model/tokenizer, lengths, arrivals, sampling, cache state and quality objective fixed."
+      ]
+    },
+    "limitations": [
+      "Synthetic speculative acceptance is a performance experiment and does not establish output correctness.",
+      "An idle GPU or improved single-device microbenchmark does not identify the bottleneck or certify a service gain.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.bounded_serving_measurement.json",
+        "sha256": "f9711ecd3baf59f5f2e13fe9435c03c69961f706747220b3b51ca80258187b14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/parallel.py#L591-L629",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/parallel.py#L946-L965",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/speculative.py#L529-L549",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/parallel.py#L591-L629",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/parallel.py#L946-L965",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/speculative.py#L529-L549",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "vllm.common.llm.bounded_serving_measurement",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/vllm/sub-skills/operation-performance/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original",
+          "revision": "sha256:2716d11e3dacf8739a1a5d14c7666127a22c47b5f38052d9f23ac9f4591736c5"
+        },
+        "identity": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.identity",
+          "revision": "sha256:ec6465298abdf45d2d7fef72258b852d77029a6a95699ca9823e73c4f9d1b30e"
+        },
+        "status": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.status",
+          "revision": "sha256:17d728b948384d0fec3ea1ed7472aad6756f66cbb91a54f4da2a4dd3ade67c9b"
+        },
+        "summary": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.summary",
+          "revision": "sha256:8dea546ef900125d4e443290ea69a04c0d92201a62c0e0e416491b7072356514"
+        },
+        "translation": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.translation",
+          "revision": "sha256:e980526e86c14ecaad70e3a42246b5dd5ca28a2f34695756ed57b8a8f46e8be0"
+        },
+        "identity-2": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.identity-2",
+          "revision": "sha256:fe125bc71e478be7c96ee73a883419f5ec129d89708797ce97cfa30b3115ede8"
+        },
+        "sources": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.sources",
+          "revision": "sha256:35a4d6e5fdcb5ab378e7b2f010800f469fff8b781afa8dc382395ade2b7dfa8f"
+        },
+        "skill-documents": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.skill-documents",
+          "revision": "sha256:109656fab879678c50bce2de19780a32331f50d22600814600d2184e7b0e5413"
+        },
+        "scope": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.scope",
+          "revision": "sha256:8695e1595920218034636a8ce6c0d3bfd9ea4c033d1fe07e5d4e1606025f48cb"
+        },
+        "actions": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.actions",
+          "revision": "sha256:9a2121d958417b338f0f5157e058e2c184fa14961ab4b81097372723ec45b845",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "validation": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.validation",
+          "revision": "sha256:94dc732fea80cc87ca390b4eeba114239dfc20d73b510a288cbd45cc3c7687a2"
+        },
+        "limits": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.limits",
+          "revision": "sha256:2463cdeb7760e1034ae9d03469ffafc52b9433e068182b220c726ed5fa54eed0"
+        },
+        "verification": {
+          "ref": "package:vllm.common.llm.bounded_serving_measurement.original.verification",
+          "revision": "sha256:18fdc52aa3d704bfcf185512c5c6481dfe3f82c5db994e0730b555b966e52155"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.vllm.operations-guide.original",
+          "revision": "sha256:f9a26e19280706b9c80f6f85e63c415c1ecbf0347586156fc48c918e7c12a4a1"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary",
+            "identity-2",
+            "verification"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/vllm/sub-skills/operation-performance/SKILL.md": "attachment-1"
+  }
+}

@@ -1,0 +1,196 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang controlled tuning and model-quality gates",
+    "summary": "Filter invalid configurations before accelerator trials and rank only candidates that satisfy frozen quality, latency, error and memory constraints.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang source snapshot 16176278d0180f1a1a578e53e6eef432577876c2"
+      ],
+      "conditions": [
+        "Freeze workload distribution, trial budget, model/tokenizer, revision, topology and numerical tolerance.",
+        "Preserve arrival process, warmup, cache policy, output/EOS behavior and measurement duration."
+      ]
+    },
+    "limitations": [
+      "A single random-input throughput score or kernel parity test does not establish production performance.",
+      "Set tolerances from the reference and dtype before search; do not relax them to accept a candidate.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.common.llm.tuning_and_validation.json",
+        "sha256": "31f8cfbdc66bb0002e1622f8ec5e2a3a43239b6a59712667fdfd322bd4087eee"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/benchmark/serving.py#L1482-L1535",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/benchmark/serving.py#L2260-L2508",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/.agents/skills/kl-consistency-test/SKILL.md#L8-L88",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/benchmark/serving.py#L1482-L1535",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/benchmark/serving.py#L2260-L2508",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/.agents/skills/kl-consistency-test/SKILL.md#L8-L88",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "sglang.common.llm.tuning_and_validation",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/sglang/sub-skills/sglang-tuning-validation/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original",
+          "revision": "sha256:aaaf9658140a3459cf8b508d74c5cb8d9325d71bd7252d03aa4e94cf3f72f4b1"
+        },
+        "identity": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.identity",
+          "revision": "sha256:c5982bb156927976f62195ee5cab49b7cb53c0618d24d91f53df0b1a3fbe46bc"
+        },
+        "status": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.status",
+          "revision": "sha256:06a5b0124d1e6b282cce8d72a0e6c37e53a8a9e2e938e7adf8463e2f01cdbdab"
+        },
+        "summary": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.summary",
+          "revision": "sha256:68bc9a4c9bbd1dd02d227c9b53951fb9d2532fede8653610217412cd934e1612"
+        },
+        "translation": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.translation",
+          "revision": "sha256:8495a542ea6446caabc0742c54d53d327ec51a666c9d8a350d4674a3b92c671a"
+        },
+        "identity-2": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.identity-2",
+          "revision": "sha256:7f7c483ce11814fcf97466feb70654821b393fe2518aeb0540fda64fc13f38de"
+        },
+        "sources": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.sources",
+          "revision": "sha256:e7f2727e1271bffaedc90ce05359a3c999d2759548aab861f1c8e0a1fecbc355"
+        },
+        "skill-documents": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.skill-documents",
+          "revision": "sha256:2eac74d4d8dee7727c1d4ff882b62c9923d0e316b65de19160bde9e7bd859721"
+        },
+        "scope": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.scope",
+          "revision": "sha256:7664dcde7ef11c823b3b69403a569e6996aad7f6fb86e21bcd02461592ef1c26"
+        },
+        "actions": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.actions",
+          "revision": "sha256:ebcc87b6212d383a6ba83216a24a16605a7358cd4202f7107c2f11e1a54e8f2d",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "validation": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.validation",
+          "revision": "sha256:dd690e7975eb817b5d24d81b73e325478ad1b59fa28ba8fdb23e33ea5ccae4bf"
+        },
+        "limits": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.limits",
+          "revision": "sha256:49faec5f714166778391512e9da5565f8c5501b52d8f93f6fdf2dd1f635c10ed"
+        },
+        "verification": {
+          "ref": "package:sglang.common.llm.tuning_and_validation.original.verification",
+          "revision": "sha256:dbad49a5e5f548a94baca469ee8446cf81a5765cc7eb50d69ff512f3528c2857"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.sglang.sglang-tuning-validation",
+          "revision": "sha256:d29a74ff12ba6bd2f91b84580658faaa1d3720a5d4b2dc910158051d86cbae1e"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary",
+            "identity-2",
+            "verification"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/sglang/sub-skills/sglang-tuning-validation/SKILL.md": "attachment-1"
+  }
+}

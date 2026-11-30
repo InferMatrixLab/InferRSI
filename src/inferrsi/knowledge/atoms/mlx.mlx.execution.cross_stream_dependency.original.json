@@ -1,0 +1,320 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "MLX streams: preserve producer-consumer dependency ordering",
+    "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+    "applicability": {
+      "software": [
+        "ml-explore/mlx at bff10220c742907f0c68e55ff174aaea56f74e3d; later revisions require reinspection"
+      ],
+      "conditions": [
+        "Actual backend, streams, shapes/dtypes and evaluation boundary are recorded.",
+        "CPU, Metal and CUDA source paths are distinguished; discovery or catalog placement is not runtime qualification."
+      ]
+    },
+    "limitations": [
+      "Ordering a consumer does not itself prove a host-completion wait or permission to release its storage.",
+      "CPU/Metal/CUDA implementations require separate execution qualification; this source observation establishes neither cross-device compatibility nor throughput."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "mlx",
+    "backend": "mlx",
+    "scenario": "execution.stream_dependency",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/mlx.mlx.execution.cross_stream_dependency.json",
+        "sha256": "f113f4ffade1b63f84c742568a7a1c2446c3be4ab6e432674cccf19b3afed2cd"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/transforms.cpp#L130-L159",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-10-23",
+        "content_sha256": "f37ce2b416a38e75fe26ed1762f1bb99bb0e0475d925051a5abb5040bd8e56da"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/transforms.cpp#L255-L275",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-10-23",
+        "content_sha256": "f37ce2b416a38e75fe26ed1762f1bb99bb0e0475d925051a5abb5040bd8e56da"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/scheduler.cpp#L14-L32",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-10-23",
+        "content_sha256": "eb155cffd2b8715be847447037f3a0245ffc062d9b091e25d22647b801cebc63"
+      }
+    ],
+    "attribution": "Copyright © 2023 Apple Inc. Source observations are paraphrased; no implementation code is copied.",
+    "id": "mlx.mlx.execution.cross_stream_dependency.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/mlx.mlx.execution.cross_stream_dependency.json",
+        "byte_range": [
+          0,
+          3817
+        ],
+        "sha256": "f113f4ffade1b63f84c742568a7a1c2446c3be4ab6e432674cccf19b3afed2cd"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "path": "records/mlx.mlx.execution.cross_stream_dependency.json"
+    }
+  },
+  "parts": {
+    "identity": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — schema_version, tier, repo, backend, component",
+      "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/tier",
+        "/repo",
+        "/backend",
+        "/component"
+      ],
+      "byte_range": [
+        4,
+        112
+      ],
+      "sha256": "07d3f5a4a0eed80831876705cf9bd2ac24555e63c9479373f37334a1bf42ef1b"
+    },
+    "status": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — status",
+      "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+      "layer": "L1",
+      "pointers": [
+        "/status"
+      ],
+      "byte_range": [
+        116,
+        136
+      ],
+      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+    },
+    "license": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — license",
+      "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+      "layer": "L1",
+      "pointers": [
+        "/license"
+      ],
+      "byte_range": [
+        140,
+        156
+      ],
+      "sha256": "5edff0d3404e97f7ff84b9b063c9e417abeb7f83e2fb88d3d3bbfc82d5f0ea63"
+    },
+    "attribution": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — attribution",
+      "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+      "layer": "L1",
+      "pointers": [
+        "/attribution"
+      ],
+      "byte_range": [
+        160,
+        276
+      ],
+      "sha256": "9d34e7d93014c46fbd474ef0f8f976cc9d19ee8244bb1a2a69fcb92e21bace7d"
+    },
+    "skill-documents": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — skill_documents",
+      "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        280,
+        406
+      ],
+      "sha256": "b6d59e9df32307959f8d1c94b9bc02d8f4614b59456fd9d2a11f3f5aa4664de7"
+    },
+    "verification": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — verification",
+      "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+      "layer": "L1",
+      "pointers": [
+        "/verification"
+      ],
+      "byte_range": [
+        410,
+        495
+      ],
+      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+    },
+    "identity-2": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — id, scenario, title",
+      "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+      "layer": "L0",
+      "pointers": [
+        "/id",
+        "/scenario",
+        "/title"
+      ],
+      "byte_range": [
+        499,
+        667
+      ],
+      "sha256": "aad8808d454a35de63fe28538821075a04104154b5faec391fecbfcb7fc50e7a"
+    },
+    "summary": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — summary",
+      "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        671,
+        861
+      ],
+      "sha256": "ac3e4ad953fb7ba32412229b4e9aab4db7adf688d4f6bebcb79664b5f0bf9c03"
+    },
+    "identity-3": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — tags",
+      "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+      "layer": "L0",
+      "pointers": [
+        "/tags"
+      ],
+      "byte_range": [
+        865,
+        928
+      ],
+      "sha256": "7183d6c04e3cf85813184ef9ab03e39a84ae3d0a60f4e4ab28a2663e1f2f99e7"
+    },
+    "sources": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — sources",
+      "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+      "layer": "L1",
+      "pointers": [
+        "/sources"
+      ],
+      "byte_range": [
+        932,
+        2111
+      ],
+      "sha256": "1bb73bc4976c1b93acbc2d0a0f8f38ff8c8c11c642606cedda417e5be31f940f"
+    },
+    "scope": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — applicability",
+      "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+      "layer": "L1",
+      "pointers": [
+        "/applicability"
+      ],
+      "byte_range": [
+        2115,
+        2500
+      ],
+      "sha256": "627e99c3fb653f3555bd5bc6db3353ffc556110a46401023f743263983e2c13f"
+    },
+    "claim-0": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — claims/0",
+      "summary": "Dependency collection records stream differences and tracks device switches separately. Consumers wait on a same-evaluation fence or an unfinished event from a different stream before primitive dispatch.",
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        2520,
+        2790
+      ],
+      "sha256": "c5e503714bc6264659044f0fb64157fdcc9df2c2fa15f1d234fc9d38e691a38f"
+    },
+    "claim-1": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — claims/1",
+      "summary": "synchronize(Stream) selects one stream; the no-argument overload selects the default stream of the default device.",
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        2796,
+        2977
+      ],
+      "sha256": "cb1f080417040239b45c15f5f0ec69e4efd17c6a112c376e1c812d79c92ad5b1"
+    },
+    "transfer": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — downstream_impact",
+      "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+      "layer": "L1",
+      "pointers": [
+        "/downstream_impact"
+      ],
+      "byte_range": [
+        2985,
+        3145
+      ],
+      "sha256": "1dacd360533275405a8cd19b89936826e5efe1b041a889e3e880aee02f7a7ad9"
+    },
+    "actions": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — recommendations",
+      "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        3149,
+        3293
+      ],
+      "sha256": "a81532811378f8c83309ea67326d533b784d0c6b3ebf6f937eba936b9a20dc51"
+    },
+    "validation": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — validation_plan",
+      "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        3297,
+        3514
+      ],
+      "sha256": "e310f27eac2dc9557b5a9efee8e127e5405ead175e88c847b53c9eb07494babf"
+    },
+    "limits": {
+      "title": "MLX streams: preserve producer-consumer dependency ordering — limitations",
+      "summary": "The pinned evaluation path uses fences within one evaluation and unfinished events across asynchronous evaluations; a device label alone does not identify the stream dependency.",
+      "layer": "L1",
+      "pointers": [
+        "/limitations"
+      ],
+      "byte_range": [
+        3518,
+        3814
+      ],
+      "sha256": "2dcae4ef830b4e90e9df41d1e5be73faec2213cad95fa0e57a5fe79e79bbc39c"
+    }
+  }
+}
