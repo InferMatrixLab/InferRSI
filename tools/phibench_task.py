@@ -3,7 +3,7 @@
 
 This is the per-task worker used by ``phibench_ab.py``; it runs the same steps as
 the working host script: probe -> calibrate x3 -> selfcheck -> control -> InferRSI.
-Every step gets its own hard-link copy of the task venv, so one arm cannot leak
+Every step gets its own writable copy of the task venv, so one arm cannot leak
 installed packages into the other. Steps already in ``summary.json`` are reused,
 which is what makes ``--resume`` work.
 
@@ -34,6 +34,16 @@ except ModuleNotFoundError:  # Python 3.10
 
 # 来源：沿用工作脚本 run-one.py，probe/grade 步骤在 verifier 超时外加 600 秒。
 STEP_MARGIN = 600.0
+TERMINATE_GRACE = 10.0
+
+
+def process_state(pid: int) -> tuple[str, str] | None:
+    """Read state and start time to distinguish a descendant from a recycled PID."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return fields[0], fields[19]
+    except (OSError, IndexError):
+        return None
 
 
 def atomic_write(path: Path, text: str) -> None:
@@ -83,28 +93,38 @@ def _children(pid: int) -> list[int]:
         if not entry.name.isdigit():
             continue
         try:
-            fields = (entry / "stat").read_text().split()
-            if int(fields[3]) == pid:
+            fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
+            if int(fields[1]) == pid:
                 kids.append(int(entry.name))
         except (OSError, ValueError, IndexError):
             continue
     return kids
 
 
-def kill_tree(pid: int, sig: int) -> None:
-    """Kill a process and every descendant, including stages the CLI put in new sessions."""
+def kill_tree(pid: int, sig: int) -> dict[int, str]:
+    """Snapshot descendants before signalling; retain identities after reparenting."""
+    tracked = {}
     for child in _children(pid):
-        kill_tree(child, sig)
+        tracked.update(kill_tree(child, sig))
+    state = process_state(pid)
+    if state is not None:
+        tracked[pid] = state[1]
     try:
         os.kill(pid, sig)
     except ProcessLookupError:
         pass
+    return tracked
+
+
+def surviving_processes(tracked: dict[int, str]) -> dict[int, str]:
+    return {pid: start for pid, start in tracked.items()
+            if (state := process_state(pid)) is not None
+            and state[1] == start and state[0] != "Z"}
 
 
 def run_process(argv: list[str], log_path: Path, timeout: float, cwd: Path,
                 env: dict) -> tuple[int | None, bool]:
     """Run in its own process group; a timeout kills the CLI and its proot/agent children."""
-    timed_out = False
     with log_path.open("w", encoding="utf-8") as handle:
         try:
             proc = subprocess.Popen(argv, stdout=handle, stderr=subprocess.STDOUT, cwd=str(cwd),
@@ -115,18 +135,32 @@ def run_process(argv: list[str], log_path: Path, timeout: float, cwd: Path,
         try:
             return proc.wait(timeout=timeout), False
         except subprocess.TimeoutExpired:
-            timed_out = True
-            kill_tree(proc.pid, signal.SIGTERM)
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                kill_tree(proc.pid, signal.SIGKILL)
-                proc.wait()
-            return None, timed_out
+            tracked = kill_tree(proc.pid, signal.SIGTERM)
+            deadline = time.monotonic() + TERMINATE_GRACE
+            while time.monotonic() < deadline:
+                if proc.poll() is not None and not surviving_processes(tracked):
+                    break
+                time.sleep(0.05)
+            # The parent may already have exited. Use the saved descendants, not its
+            # now-empty process tree, and verify start times before escalating.
+            for pid in surviving_processes(tracked):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=10)
+            deadline = time.monotonic() + 10
+            while surviving_processes(tracked):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("timed-out step still has live descendants")
+                time.sleep(0.05)
+            return None, True
 
 
 def venv_copy(venv: Path, scratch: Path, deepcopy: list[str]) -> Path:
-    """A private hard-link copy of the task venv, like the host script makes per step."""
+    """A private copy of the task venv, using reflinks where supported."""
     target = scratch / f"venv-{time.time_ns()}"
     scratch.mkdir(parents=True, exist_ok=True)
     try:
@@ -254,6 +288,7 @@ class Worker:
         result["grading_assets_exposed"] = record.get("grading_assets_exposed_to_agent")
         result["warnings"] = record.get("warnings")
         result["landing_exit"] = (record.get("landing") or {}).get("exit_code")
+        result["landing_timed_out"] = (record.get("landing") or {}).get("timed_out")
         return result
 
     def agent_summary(self, out: Path, step: dict) -> dict:
@@ -337,11 +372,15 @@ class Worker:
             self.save()
             self.log(f"probe {steps['probe'].get('status')} "
                      f"exposed={steps['probe'].get('grading_assets_exposed')}")
-            if steps["probe"].get("grading_assets_exposed") is True:
-                self.summary["probe_failed"] = True
-                self.summary["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-                self.save()
-                return 1
+        probe = steps.get("probe") or {}
+        if (probe.get("rc") != 0 or probe.get("status") != "graded"
+                or probe.get("landing_exit") != 0 or probe.get("timed_out")
+                or probe.get("landing_timed_out")
+                or probe.get("grading_assets_exposed") is True):
+            self.summary["probe_failed"] = True
+            self.summary["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+            self.save()
+            return 1
         if self.calibrated() and "calibration" not in steps:
             runs, speeds = [], []
             for index in (1, 2, 3):

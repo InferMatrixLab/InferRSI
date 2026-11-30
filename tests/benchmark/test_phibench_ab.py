@@ -3,6 +3,9 @@
 import importlib.util
 import json
 import os
+import shlex
+import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -86,7 +89,8 @@ def write_summary(out, task, *, run_id="run", plan_sha="plan", plugin_sha="plugi
     summary = {
         "task": task, "run_id": run_id, "plan_sha256": plan_sha,
         "plugin_sha256": plugin_sha,
-        "steps": {"selfcheck": {"verdict": selfcheck}, "calibration": {"median": ref}},
+        "steps": {"selfcheck": {"verdict": selfcheck}, "calibration": {"median": ref},
+                  "probe": {"rc": 0, "status": "graded", "landing_exit": 0}},
     }
     if control is not None:
         summary["steps"]["control"] = arm(control, patch)
@@ -192,7 +196,7 @@ def test_task_worker_runs_the_whole_sequence_with_a_fake_cli(tmp_path, monkeypat
         "--root", str(root), "--runs", str(runs), "--task", "kfc/fake",
         "--plugin", str(plugin), "--executor", "docker",
         "--agent-command", "true",
-        "--cli", f"{sys.executable} {fake}", "--run-id", "run", "--plan-sha", "plan",
+        "--cli", shlex.join([sys.executable, str(fake)]), "--run-id", "run", "--plan-sha", "plan",
         "--plugin-sha", "plugin",
     ])
     assert code == 0
@@ -348,11 +352,11 @@ def test_task_worker_retries_the_failed_arm_on_the_next_invocation(tmp_path, mon
         "    target = out / mode\n"
         "    target.mkdir(parents=True, exist_ok=True)\n"
         "    arm = '--inferrsi-plugin' in args\n"
-        "    count = Path('" + str(counter) + "').read_text()\n"
+        f"    count = Path({str(counter)!r}).read_text()\n"
         "    status = 'graded'\n"
         "    if arm and count == '0':\n"
         "        status = 'error'\n"
-        "        Path('" + str(counter) + "').write_text('1')\n"
+        f"        Path({str(counter)!r}).write_text('1')\n"
         "    (target / 'result.json').write_text(json.dumps({\n"
         "        'status': status,\n"
         "        'score': {'reward': 0.5, 'speedup': 1.0, 'hard_fail_reasons': []},\n"
@@ -368,7 +372,7 @@ def test_task_worker_retries_the_failed_arm_on_the_next_invocation(tmp_path, mon
     argv = [
         "--root", str(root), "--runs", str(runs), "--task", "kfc/fake",
         "--plugin", str(plugin), "--executor", "docker", "--agent-command", "true",
-        "--cli", f"{sys.executable} {fake}", "--run-id", "run", "--plan-sha", "plan",
+        "--cli", shlex.join([sys.executable, str(fake)]), "--run-id", "run", "--plan-sha", "plan",
         "--plugin-sha", "plugin", "--max-attempts", "2",
     ]
     assert TASK.main(argv) == 1
@@ -393,25 +397,31 @@ def test_main_refuses_a_non_empty_out_without_a_run(tmp_path):
     assert (out / "keep.txt").read_text() == "do not clobber"
 
 
-def test_run_process_kills_the_whole_group_on_timeout(tmp_path):
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="requires Linux /proc and signals")
+@pytest.mark.parametrize("ignore_term,detached", [(False, False), (True, False), (True, True)])
+def test_run_process_kills_the_whole_group_on_timeout(tmp_path, monkeypatch, ignore_term, detached):
+    monkeypatch.setattr(TASK, "TERMINATE_GRACE", 0.1)
     pid_file = tmp_path / "child.pid"
     script = tmp_path / "hang.py"
-    script.write_text(
-        f"""import subprocess, sys, time
-subprocess.Popen([sys.executable, "-c",
-                  "import os,time;open(r'{pid_file}','w').write(str(os.getpid()));time.sleep(30)"])
-time.sleep(30)
-""",
-        encoding="utf-8",
-    )
+    child = ("import os,signal,time;"
+             + ("signal.signal(signal.SIGTERM, signal.SIG_IGN);" if ignore_term else "")
+             + f"open({str(pid_file)!r},'w').write(str(os.getpid()));time.sleep(30)")
+    script.write_text("import subprocess,sys,time\n"
+                      f"subprocess.Popen([sys.executable, '-c', {child!r}], "
+                      f"start_new_session={detached!r})\n"
+                      "time.sleep(30)\n", encoding="utf-8")
     code, timed_out = TASK.run_process([sys.executable, str(script)], tmp_path / "hang.log",
                                        1.0, tmp_path, dict(os.environ))
     assert code is None and timed_out
     pid = int(pid_file.read_text())
     time.sleep(0.5)
-    state = Path(f"/proc/{pid}/stat")
-    if state.exists():
-        assert state.read_text().split()[2] == "Z"
+    try:
+        state = TASK.process_state(pid)
+        assert state is None or state[0] == "Z"
+    finally:
+        state = TASK.process_state(pid)
+        if state is not None and state[0] != "Z":
+            os.kill(pid, signal.SIGKILL)
 
 
 def test_a_probe_that_exposes_grading_assets_is_not_scored(tmp_path):
@@ -528,3 +538,122 @@ def test_venv_copy_does_not_share_writable_files(tmp_path):
     copy = TASK.venv_copy(venv, tmp_path / "scratch", [])
     (copy / "lib" / "value.py").write_text("changed in the step")
     assert (venv / "lib" / "value.py").read_text() == "original"
+
+
+def test_timeout_escalates_after_parent_exit_without_killing_a_recycled_pid(tmp_path, monkeypatch):
+    class Process:
+        pid = 10
+
+        def __init__(self):
+            self.waits = 0
+
+        def wait(self, timeout=None):
+            self.waits += 1
+            if self.waits == 1:
+                raise subprocess.TimeoutExpired("fake-cli", timeout)
+            return 0
+
+        def poll(self):
+            return 0  # The CLI has exited, but its detached child is alive.
+
+    states = {10: ("Z", "parent"), 11: ("S", "child"), 12: ("S", "recycled")}
+    signals = []
+
+    def send(pid, sig):
+        signals.append((pid, sig))
+        states[pid] = ("Z", states[pid][1])
+
+    monkeypatch.setattr(TASK.subprocess, "Popen", lambda *a, **kw: Process())
+    monkeypatch.setattr(TASK, "kill_tree", lambda *a: {10: "parent", 11: "child", 12: "old"})
+    monkeypatch.setattr(TASK, "process_state", states.get)
+    monkeypatch.setattr(TASK, "TERMINATE_GRACE", 0)
+    monkeypatch.setattr(signal, "SIGKILL", 9, raising=False)
+    monkeypatch.setattr(TASK.os, "kill", send)
+    assert TASK.run_process(["fake-cli"], tmp_path / "step.log", 1, tmp_path, {}) == (None, True)
+    assert signals == [(11, signal.SIGKILL)]
+
+
+@pytest.mark.parametrize("change", [
+    {"landing_exit": 1}, {"landing_exit": None}, {"rc": 1}, {"rc": None},
+    {"timed_out": True}, {"landing_timed_out": True}, {"status": "error"},
+    {"grading_assets_exposed": True},
+])
+@pytest.mark.parametrize("resume", [False, True])
+def test_failed_probe_stops_new_and_resumed_workers(tmp_path, monkeypatch, change, resume):
+    root = make_suite(tmp_path)
+    runs = tmp_path / "runs"
+    probe = {"rc": 0, "status": "graded", "landing_exit": 0,
+             "grading_assets_exposed": False, **change}
+    if resume:
+        path = runs / "kfc__fake" / "summary.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"run_id": "run", "plan_sha256": "plan",
+                                    "steps": {"probe": probe}}))
+    calls = []
+
+    def mode(self, mode, out, extra, step, timeout):
+        calls.append(step)
+        assert step == "probe", "failed probe must never launch an arm or calibration"
+        return probe
+
+    monkeypatch.setattr(TASK.Worker, "mode", mode)
+    assert TASK.main(["--root", str(root), "--runs", str(runs), "--task", "kfc/fake",
+                      "--executor", "docker", "--agent-command", "true",
+                      "--run-id", "run", "--plan-sha", "plan"]) == 1
+    assert calls == ([] if resume else ["probe"])
+    saved = json.loads((runs / "kfc__fake" / "summary.json").read_text())
+    assert saved["probe_failed"] is True
+    assert set(saved["steps"]) == {"probe"}
+
+
+@pytest.mark.parametrize("probe", [None, {}, {"rc": 0, "status": "graded", "landing_exit": 1},
+                                      {"rc": 0, "status": "graded", "landing_exit": 0,
+                                       "landing_timed_out": True}])
+def test_scoring_rejects_failed_or_missing_probe_even_with_graded_arms(tmp_path, probe):
+    write_summary(tmp_path, "kfc/g0", control=0.1, inferrsi=0.9)
+    path = tmp_path / "runs" / "kfc__g0" / "summary.json"
+    summary = json.loads(path.read_text())
+    summary["steps"]["probe"] = probe
+    path.write_text(json.dumps(summary))
+    result = AB.score_tasks(plan()[:1], tmp_path)
+    assert result["scored"] == 0 and result["score"] is None
+    assert result["unscored"][0]["state"] == "probe_failed"
+
+
+@pytest.mark.parametrize("field,value", [("gpus", 1), ("package_root", "tasks/changed"),
+                                         ("reward_class", "changed"), ("revision", "new")])
+def test_resume_rejects_same_name_task_index_drift(tmp_path, monkeypatch, field, value):
+    root = make_suite(tmp_path)
+    plugin = tmp_path / "plugin"
+    plugin.mkdir()
+    out = tmp_path / "run"
+    calls = []
+
+    def fake_run_pool(args, tasks, run_dir, ident, workers, prefix):
+        calls.extend(tasks)
+        for item in tasks:
+            write_summary(run_dir, item["task"], run_id=ident["run_id"],
+                          plan_sha=ident["plan_sha256"], plugin_sha=ident["plugin_sha256"])
+
+    monkeypatch.setattr(AB, "run_pool", fake_run_pool)
+    assert AB.main(["--root", str(root), "--out", str(out), "--plugin", str(plugin),
+                    "--agent-command", "true"]) == 0
+    saved = json.loads((out / "run.json").read_text())
+    assert saved["task_entries"][0]["gpus"] == 0
+    assert saved["task_index_sha256"]
+    index_path = root / "tasks_index.json"
+    index = json.loads(index_path.read_text())
+    if field == "revision":
+        index[field] = value  # Top-level suite identity is covered too.
+    else:
+        index["tasks"][0][field] = value
+    index_path.write_text(json.dumps(index))
+    calls.clear()
+    with pytest.raises(SystemExit, match="2"):
+        AB.main(["--resume", "--out", str(out)])
+    assert not calls
+    assert json.loads((out / "run.json").read_text()) == saved
+    assert AB.main(["--score-only", "--out", str(out)]) == 0
+    score = json.loads((out / "score.json").read_text())
+    assert score["rows"][0]["device"] == "CPU"
+    assert score["rows"][0]["class"] == "performance"

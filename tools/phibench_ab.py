@@ -161,6 +161,9 @@ def execution_settings(args) -> dict:
 def identity(args, chosen: list[dict], plugin_sha: str | None) -> dict:
     body = {
         "tasks": [entry["task"] for entry in chosen],
+        "task_entries": chosen,
+        "task_index_sha256": hashlib.sha256(
+            (args.root / "tasks_index.json").read_bytes()).hexdigest(),
         "n": args.n, "seed": args.seed, "plugin_sha256": plugin_sha,
         "agent_command": args.agent_command, "cli": args.cli,
         "executor": args.executor, "oracle_tolerance": args.oracle_tolerance,
@@ -296,7 +299,11 @@ def score_tasks(chosen: list[dict], run_dir: Path, ident: dict | None = None) ->
         if not summary:
             rows.append(row)
             continue
-        if row["probe_exposed"] is True:
+        probe = steps.get("probe") or {}
+        if (summary.get("probe_failed") or probe.get("rc") != 0
+                or probe.get("status") != "graded" or probe.get("landing_exit") != 0
+                or probe.get("timed_out") or probe.get("landing_timed_out")
+                or row["probe_exposed"] is True):
             row["state"] = "probe_failed"
             rows.append(row)
             continue
@@ -523,8 +530,10 @@ def main(argv=None) -> int:
         if args.resume:
             current = identity(args, chosen, plugin_sha)
             if saved.get("plan_sha256") != current["plan_sha256"]:
-                parser.error("--resume arguments differ from the saved plan "
-                             "(n/seed/plugin/agent)")
+                parser.error("--resume arguments or task index differ from the saved plan; "
+                             "use a new --out for changed or legacy plans")
+        elif saved.get("task_entries"):
+            chosen = saved["task_entries"]
     else:
         if args.resume or args.score_only:
             parser.error(f"{run_dir} has no run.json to resume or score")

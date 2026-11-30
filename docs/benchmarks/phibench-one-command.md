@@ -66,17 +66,28 @@ python3 tools/phibench_ab.py --score-only --out ab-20261128
 ## Isolation and reuse
 
 Each run owns `<out>/runs/`. A task's `summary.json` records the run id, the
-plan hash (selected tasks, `--n`, `--seed`, plugin hash, agent command and CLI)
+plan hash (selected task metadata, task-index digest, `--n`, `--seed`, plugin
+hash, agent command and CLI)
 and the plugin hash. The orchestrator reuses a summary only when all three
 match and the task is finished. A second `--out` with different `--n`, seed or
 plugin is refused instead of silently mixing old results; `--resume` verifies
-the same identity. This is the fix for the earlier failure where `--n 20
+the same identity, including changes to a task's device, package or reward
+metadata even when its name is unchanged. Legacy plans without the task-index
+snapshot cannot resume; start a new `--out`. Score-only uses the saved task
+metadata when available. This is the fix for the earlier failure where `--n 20
 --seed 1` found 20 finished tasks and scored their old summaries without
 running anything.
 
 `--out` is required to be new, or to belong to the same run and be used with
 `--resume` or `--score-only`; the tool does not overwrite an unrelated
 directory. It prints how many tasks were newly run, reused and left unfinished.
+
+A probe must exit successfully before calibration or either arm, including when
+reusing a saved probe. Missing results, timeouts and nonzero exits stop the task
+and exclude its rewards from scoring. On Linux, timeout cleanup retains each
+descendant's PID and start time before sending SIGTERM, then kills survivors
+even if the CLI has exited or a child created its own session. Cleanup waits for
+those processes to terminate; a cleanup failure aborts the worker.
 
 ## Exit status
 
@@ -104,6 +115,9 @@ inclusion rule changes its sign. The same facts are in `score.json`; per-task
 rows are in `compare.json`.
 
 ## Validation on the 78-task snapshot
+
+The reproduction below predates strict probe-result validation. Historical
+summaries without a successful probe record are now excluded from scoring.
 
 The 2026-11-27 snapshot (78 tasks with both arms graded) was re-scored with
 this module's scoring code. It reproduces the earlier numbers: score
