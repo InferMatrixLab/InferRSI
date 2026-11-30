@@ -456,7 +456,7 @@ def _check_baseline_revision(task: dict, environment: dict) -> None:
         )
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, bundled_seal: str | None = None) -> int:
     argument_parser = parser()
     args = argument_parser.parse_args(argv)
     task = None
@@ -660,13 +660,19 @@ def main(argv: list[str] | None = None) -> int:
             unknown = [k for k in kinds if k not in ("case", "skill", "record")]
             if unknown or not kinds:
                 raise ValueError("--kinds takes a subset of case,skill,record")
-            atomic = AtomicKnowledgeCLI.installed()
-            if atomic and (
+            alternate_source = (
                 args.skill_root is not None
                 or args.searchspace_coordinate is not None
                 or args.show_searchspace_coordinates
                 or (args.external_source and not args.no_external)
+            )
+            if bundled_seal is not None and not (
+                alternate_source or (args.backend and not args.no_external)
             ):
+                atomic = AtomicKnowledgeCLI.bundled(bundled_seal)
+            else:
+                atomic = AtomicKnowledgeCLI.installed()
+            if atomic and alternate_source:
                 raise ValueError("Pinned generation find only supports the installed catalog")
             if args.external_source and not args.no_external:
                 if args.backend != "ascend":
@@ -713,23 +719,33 @@ def main(argv: list[str] | None = None) -> int:
                 _print_find(result)
             return 0
         if args.command == "collect":
-            result = _knowledge_reader(args).collect(
-                args.query,
-                ids=args.ids,
-                revisions=_revisions(args.revisions or []),
-                kind=args.kind,
-                repo=args.repo_type,
-                tier=args.tier,
-                backend=args.backend,
-                scenario=args.scenario,
-                limit=args.limit,
-                max_bytes=args.max_bytes,
-                material=args.material,
-                relevance=args.relevance,
-                relevance_method=args.relevance_method,
-                context_bytes=args.context_bytes,
-                decision_cards=_decision_cards(args.decision_card or []),
-            )
+            revisions = _revisions(args.revisions or [])
+            if bundled_seal is not None and args.skill_root is None and args.store is None:
+                from .atomic_collect import collect_inventory
+                from .atomic_knowledge import AtomicKnowledgeCLI
+
+                atomic = AtomicKnowledgeCLI.bundled(bundled_seal)
+                result = collect_inventory(atomic, args, revisions)
+            else:
+                result = _knowledge_reader(args).collect(
+                    args.query,
+                    ids=args.ids,
+                    revisions=revisions,
+                    kind=args.kind,
+                    repo=args.repo_type,
+                    tier=args.tier,
+                    backend=args.backend,
+                    scenario=args.scenario,
+                    limit=args.limit,
+                    max_bytes=args.max_bytes,
+                    material=args.material,
+                    relevance=args.relevance,
+                    relevance_method=args.relevance_method,
+                    context_bytes=args.context_bytes,
+                    decision_cards=_decision_cards(args.decision_card or []),
+                    # Sealed plugin runtimes omit the legacy package catalog.
+                    include_package=bundled_seal is None,
+                )
             if args.relevance_method is None and result.get("selection", {}).get("ranking_applied"):
                 print("collect text queries use Find ranking. "
                       "Use --id and --revision for exact material.", file=sys.stderr)
@@ -787,7 +803,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "read":
             from .atomic_knowledge import AtomicKnowledgeCLI
 
-            atomic = AtomicKnowledgeCLI.installed()
+            exact_default_read = (
+                args.revision is not None and args.skill_root is None and args.store is None
+            )
+            atomic = (
+                AtomicKnowledgeCLI.bundled(bundled_seal)
+                if bundled_seal is not None and (args.layer == "L0" or exact_default_read)
+                else AtomicKnowledgeCLI.installed()
+            )
             if atomic:
                 _print(atomic.read(args), compact=True)
                 return 0

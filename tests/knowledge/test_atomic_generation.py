@@ -556,6 +556,22 @@ def test_concurrent_identical_builders_share_one_complete_destination(author_roo
     assert first.result() == second.result() == InstalledGeneration(destination).generation
 
 
+@pytest.mark.parametrize("resource", ["skills/task-day-0/SKILL.md", "skills/task-day-0"])
+def test_installed_inventory_does_not_follow_linked_resources(author_root, tmp_path, resource):
+    destination = tmp_path / "install"
+    generation = build_release(author_root, destination, permits=allow)
+    entry = destination / resource
+    directory = entry.is_dir()
+    original = entry.rename(tmp_path / "original")
+    try:
+        entry.symlink_to(original, target_is_directory=directory)
+    except OSError as exc:
+        pytest.skip(f"Symbolic links are unavailable: {exc.strerror}")
+
+    with pytest.raises(ValueError, match=f"Linked generation resource: {resource}"):
+        InstalledGeneration(destination, expected=generation)
+
+
 def test_installed_catalog_must_match_the_exporter_even_if_resealed(author_root, tmp_path):
     destination = tmp_path / "generation"
     build_release(author_root, destination, permits=allow)

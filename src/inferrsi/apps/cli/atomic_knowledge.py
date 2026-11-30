@@ -11,7 +11,7 @@ from argparse import Namespace
 from pathlib import Path, PurePosixPath
 
 from ...knowledge.atomic_composition import select_routes
-from ...knowledge.atomic_generation import InstalledGeneration
+from ...knowledge.atomic_generation import SEAL, InstalledGeneration, digest, filesystem_root
 from ...knowledge.atomic_reader import AtomicReader, GroupDelivery
 from ...knowledge.catalog import _skill_search_source
 from ...knowledge.decision_cards import DecisionSource
@@ -45,6 +45,19 @@ class AtomicKnowledgeCLI:
             raise ValueError("INFERRSI_KNOWLEDGE_GENERATION requires a full SHA-256 generation")
         root = Path(__file__).resolve().parents[2] / "_atomic"
         return cls(InstalledGeneration(root, expected=expected))
+
+    @classmethod
+    def bundled(cls, seal_sha256: str) -> AtomicKnowledgeCLI:
+        """Bind a hosted read to the seal bytes recorded in that plugin manifest."""
+        root = filesystem_root(Path(__file__).resolve().parents[2] / "_atomic")
+        try:
+            seal = (root / SEAL).read_bytes()
+            if digest(seal) != seal_sha256:
+                raise ValueError("Knowledge seal checksum differs from the plugin manifest")
+            expected = json.loads(seal)["generation"]
+            return cls(InstalledGeneration(root, expected=expected))
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"Cannot open bundled Knowledge generation: {exc}") from exc
 
     def corpus(self, kinds: tuple[str, ...]) -> Corpus:
         documents = []
