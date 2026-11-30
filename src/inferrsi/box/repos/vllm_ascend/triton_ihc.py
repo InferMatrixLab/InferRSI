@@ -279,6 +279,7 @@ class RegisteredIHC:
         self.code = {
             name: _code(compiled, _node(tree, name)) for name in (IHC_CALL, IHC_KERNEL, IHC_OWNER)
         }
+        self.owner = _resolve(module, IHC_OWNER.rsplit(".", 1)[0])
         jit = vars(module)[IHC_KERNEL]
         runtime.verify_jit(jit)
         if not (
@@ -309,15 +310,36 @@ class RegisteredIHC:
         return self.bindings[IHC_CALL].code
 
     def _native_code(self, function, target):
-        return (
+        if not (
             type(function) is FunctionType
             and function.__globals__ is vars(self.module)
             and Path(function.__code__.co_filename).resolve() == self.path
             and function.__code__ == self.code[target]
             and function.__defaults__ is None
             and function.__kwdefaults__ is None
-            and function.__closure__ is None
-        )
+        ):
+            return False
+        closure = function.__closure__
+        freevars = self.code[target].co_freevars
+        if not freevars:
+            return closure is None
+        if (
+            target != IHC_OWNER
+            or freevars != ("__class__",)
+            or closure is None
+            or len(closure) != 1
+        ):
+            return False
+        # The native fallback's zero-argument super() closes over its declaring class.
+        owner = _resolve(self.module, IHC_OWNER.rsplit(".", 1)[0])
+        try:
+            return (
+                isinstance(owner, type)
+                and owner is self.owner
+                and closure[0].cell_contents is owner
+            )
+        except ValueError:
+            return False
 
     def _verify_aliases(self, generation):
         for ref in gc.get_referrers(generation.function):

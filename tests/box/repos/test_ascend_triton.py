@@ -5,7 +5,7 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, replace
 from pathlib import Path
 from time import monotonic, sleep
-from types import ModuleType, SimpleNamespace
+from types import CellType, FunctionType, ModuleType, SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -70,6 +70,22 @@ CANDIDATE = CANDIDATE.replace(
     "    if token == 0 and channel == 0 and tl.program_id(2) == 0:\n"
     "        tl.store(marker, 17)\n",
 )
+NATIVE_FALLBACK = PARENT.split("\n\nclass FlashHCLayer:", 1)[0] + """
+
+
+class BaseHCLayer:
+    def post(self, hidden, residual, gates):
+        return "fallback"
+
+
+class FlashHCLayer(BaseHCLayer):
+    enable_ihc = True
+
+    def post(self, hidden, residual, gates):
+        if HAS_TRITON and self.enable_ihc and gates is not None:
+            return fused_ihc_post(hidden, residual, gates)
+        return super().post(hidden, residual, gates)
+"""
 
 
 class FakeJIT:
@@ -335,23 +351,79 @@ def test_enrolled_hy4_worker_checks_product_name_and_communication_groups(
 
 @pytest.fixture
 def registered(tmp_path, monkeypatch):
-    def make(graph=None):
+    def make(graph=None, *, source=PARENT, change_owner=None):
         runtime = FakeTriton()
         runtime.subject_graph = graph
         profile = _profile(runtime, graph=graph is not None)
         path = tmp_path.joinpath(*IHC_MODULE.split(".")).with_suffix(".py")
         path.parent.mkdir(parents=True, exist_ok=True)
-        monkeypatch.setattr(triton_profile, "IHC_SOURCE", source_hash(PARENT))
+        digest = source_hash(source)
+        if source != PARENT:
+            profile = replace(
+                profile, parent=replace(profile.parent, source_sha256=digest), references=()
+            )
+        monkeypatch.setattr(triton_profile, "IHC_SOURCE", digest)
         profile.validate()
-        module, _ = runtime.clone(path, PARENT, IHC_MODULE)
+        module, _ = runtime.clone(path, source, IHC_MODULE)
         module.__file__ = str(path)
         module.HAS_TRITON = True
         monkeypatch.setitem(sys.modules, IHC_MODULE, module)
         del _
+        if change_owner is not None:
+            change_owner(module.FlashHCLayer)
         request_guard = None if graph is not None else lambda command: None
         return RegisteredIHC(tmp_path, module, profile, runtime, graph, request_guard)
 
     return make
+
+
+def test_native_post_accepts_its_declaring_class_cell_for_super(registered):
+    subject = registered(source=NATIVE_FALLBACK)
+    owner = subject.module.FlashHCLayer
+    assert owner.post.__code__.co_freevars == ("__class__",)
+    assert owner.post.__closure__[0].cell_contents is owner
+    subject.verify(quiescent=True)
+    layer = owner()
+    assert layer.post(1, 0, 0) == ["model output"]
+    assert layer.post(1, 0, None) == "fallback"
+
+
+@pytest.mark.parametrize("fault", ["wrong", "empty", "missing", "extra"])
+def test_native_post_rejects_altered_class_closure_at_enrollment(registered, fault):
+    def change_owner(owner):
+        native = owner.post
+        code = native.__code__
+        if fault == "wrong":
+            closure = (CellType(owner.__base__),)
+        elif fault == "empty":
+            closure = (CellType(),)
+        elif fault == "missing":
+            code, closure = code.replace(co_freevars=()), None
+        else:
+            code = code.replace(co_freevars=("__class__", "extra"))
+            closure = (*native.__closure__, CellType(None))
+        owner.post = FunctionType(code, native.__globals__, closure=closure)
+
+    with pytest.raises(BoxError, match="iHC call or kernel owner") as rejection:
+        registered(source=NATIVE_FALLBACK, change_owner=change_owner)
+    assert rejection.value.code == "binding_mismatch"
+
+
+@pytest.mark.parametrize("rebound_class", [False, True])
+def test_native_post_rechecks_the_class_cell_after_enrollment(registered, rebound_class):
+    subject = registered(source=NATIVE_FALLBACK)
+    owner = subject.module.FlashHCLayer
+    if rebound_class:
+        native = owner.post
+        replacement = type("FlashHCLayer", (owner.__base__,), {})
+        replacement.post = FunctionType(
+            native.__code__, native.__globals__, closure=(CellType(replacement),)
+        )
+        subject.module.FlashHCLayer = replacement
+    else:
+        owner.post.__closure__[0].cell_contents = owner.__base__
+    with pytest.raises(BoxError, match="live iHC source or call ownership changed"):
+        subject.verify()
 
 
 def command(phase="observe"):
