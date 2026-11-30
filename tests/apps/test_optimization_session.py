@@ -431,6 +431,30 @@ def test_missing_usage_remains_unknown_and_baseline_noise_is_not_a_gain(session,
     assert report["optimization_speedup"] == 1
 
 
+def test_dashboard_binds_ordinary_round_usage_to_its_export(session, capsys):
+    from inferrsi.apps.views.dashboard import dashboard_snapshot
+
+    recorded = submit(session, 2, capsys, {
+        "input_tokens": 24, "cached_input_tokens": 12, "output_tokens": 3,
+    })["latest_observation"]
+    submit(session, 3, capsys)
+    submit(session, 4, capsys, {"input_tokens": 0, "output_tokens": 0})
+    state = (session / "state.json").read_bytes()
+    first, missing, zero = dashboard_snapshot(session)["data"]["round_token_usage"]
+    assert first == {
+        "round": 1, "attempt_id": Path(recorded["path"]).name,
+        "source": recorded["path"] + "/agent-usage.json",
+        "tokens": {"input_tokens": 24, "cached_input_tokens": 12, "uncached_input_tokens": 12,
+                   "output_tokens": 3, "total_tokens": 27},
+    }
+    assert missing["round"] == 2 and missing["tokens"] is None and missing["source"] is None
+    assert zero["round"] == 3 and zero["tokens"] == {
+        "input_tokens": 0, "cached_input_tokens": None, "uncached_input_tokens": None,
+        "output_tokens": 0, "total_tokens": 0,
+    }
+    assert (session / "state.json").read_bytes() == state
+
+
 def test_round_budget_is_enforced(session, capsys):
     for factor in (2, 3, 4):
         submit(session, factor, capsys)

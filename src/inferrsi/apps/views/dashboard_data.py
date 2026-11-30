@@ -27,6 +27,7 @@ from inferrsi.harness.records.evidence import (
 from inferrsi.harness.records.optimization_trace import read_optimization_trace
 
 from .dashboard_workflow import command_state, run_workflow, validation_progress
+from .round_usage import round_token_usage
 
 PHASE_STAGES = {
     "source_snapshot": "execution",
@@ -810,6 +811,11 @@ def _managed_dashboard(root: Path, campaign: dict) -> dict:
         "campaign_id": sanitized_text(campaign["campaign_id"]), "synthetic": False,
         "rounds": rounds, "rounds_state": "present", "corrupt_round_lines": [],
         "candidates": rows, "optimization_session": displayed_summary,
+        "round_token_usage": [
+            round_token_usage(root, record, round_number=number,
+                              attempt_id=Path(record["path"]).name)
+            for number, record in enumerate(state["rounds"], 1)
+        ],
         "managed_retrievals": retrievals, "pending_candidate": pending_candidate,
         "managed_diagnoses": _managed_diagnoses(state, submissions),
         "integration": {"state": "connected" if rows else "not_connected",
@@ -862,6 +868,11 @@ def load_dashboard(source: Path) -> dict:
                 "campaign_id": sanitized_text(header["campaign_id"]),
                 "evaluation_mode": "service_reuse",
                 "service_optimization": public_value(summary),
+                "round_token_usage": [
+                    round_token_usage(root, attempt, round_number=attempt["round_number"],
+                                      attempt_id=attempt["attempt_id"])
+                    for attempt in state["attempts"] if attempt["kind"] == "round"
+                ],
                 **service_inputs(plan, state, captures),
             }
     single = (root / "run.lock.json").is_file()
