@@ -85,7 +85,7 @@ def _finite_float(literal: str) -> float:
     return value
 
 
-def decode(data: bytes) -> dict:
+def decode(data: bytes, *, schema_version: int = SCHEMA_VERSION) -> dict:
     if not isinstance(data, bytes):
         raise BoxError("malformed", "JSON message must be bytes")
     if len(data) > MAX_MESSAGE_BYTES:
@@ -101,7 +101,7 @@ def decode(data: bytes) -> dict:
         raise BoxError("malformed", "invalid JSON message") from exc
     if not isinstance(value, dict):
         raise BoxError("malformed", "JSON envelope must be an object")
-    if type(value.get("schema_version")) is not int or value["schema_version"] != SCHEMA_VERSION:
+    if type(value.get("schema_version")) is not int or value["schema_version"] != schema_version:
         raise BoxError("unsupported_version", "unsupported Box schema version")
     return value
 

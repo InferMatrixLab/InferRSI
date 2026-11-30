@@ -1,0 +1,270 @@
+"""Private frontend and request ingress for an owned Ascend group."""
+
+import asyncio
+import json
+import os
+import sys
+from dataclasses import replace
+from pathlib import Path
+from time import monotonic
+
+from ...group_protocol import GROUP_SCHEMA_VERSION, GroupCommand, Member, collect
+from ...protocol import MAX_MESSAGE_BYTES, BoxError, Identity, decode, encode, fields
+from .group_engine import OPT_IN, UTILITY, WORKER_EXTENSION
+from .group_profile import GroupProfile
+from .group_witness import completion_payload, external_id
+
+
+def frame(**kwargs):
+    return encode({"schema_version": GROUP_SCHEMA_VERSION, **kwargs})
+
+
+class Frontend:
+    def __init__(self, engine, params, identity, members):
+        self.engine = engine
+        self.params = params
+        self.identity = identity
+        self.members = {member.participant: member for member in members}
+        self.lock = asyncio.Lock()
+        self.pending = self.last_phase = None
+        self.isolated = False
+
+    async def utility(self, data, output=None):
+        return await self.engine.engine_core.call_utility_async(
+            UTILITY,
+            frame(
+                instance_id=self.identity.instance_id,
+                action="exchange",
+                data=data.decode("ascii"),
+                output=output,
+            ),
+        )
+
+    def same_transaction(self, command):
+        if self.pending is None or replace(self.pending, phase=command.phase) != command:
+            raise BoxError("in_doubt", "frontend operation differs from the active transaction")
+
+    async def exchange(self, command):
+        if command.expected != self.identity:
+            raise BoxError("in_doubt", "frontend activation differs from the operation")
+        phase = command.phase
+        if phase == "observe":
+            if self.pending is not None:
+                raise BoxError(
+                    "in_doubt", "frontend admission is closed for the active transaction"
+                )
+            if command.operation == "check":
+                return await self.generate(command)
+        elif phase == "prepare":
+            if self.pending is not None:
+                raise BoxError("in_doubt", "frontend already holds an active transaction")
+            self.pending = command
+            await self.engine.pause_generation(mode="wait", clear_cache=False)
+            if self.engine.get_num_unfinished_requests() != 0 or not await self.engine.is_paused():
+                raise BoxError(
+                    "in_doubt", "frontend could not prove that admitted requests drained"
+                )
+        else:
+            self.same_transaction(command)
+        rows = await self.utility(command.wire())
+        proofs = collect(command, self.members, rows)
+        if self.pending is not None and (
+            phase == "prepare" or all(row["code"] == "ok" for row in proofs.values())
+        ):
+            self.last_phase = phase
+        return rows
+
+    async def resume(self, command):
+        self.same_transaction(command)
+        if self.last_phase not in {"commit", "rollback", "discard"}:
+            raise BoxError("in_doubt", "frontend cannot resume an unsettled group")
+        await self.engine.resume_generation()
+        if await self.engine.is_paused():
+            raise BoxError("in_doubt", "EngineCore did not reopen its request ingress")
+        if self.last_phase != "discard":
+            self.identity = replace(
+                self.identity,
+                generation=self.identity.generation + 1,
+                activation_id=command.activation_id,
+            )
+        self.pending = self.last_phase = None
+
+    async def generate(self, command):
+        request = fields(command.payload, {"workload", "input"})
+        prompt = fields(request["input"], {"prompt"})["prompt"]
+        if (
+            request["workload"] != "generate"
+            or not isinstance(prompt, str)
+            or not 1 <= len(prompt) <= 1024
+        ):
+            raise BoxError("invalid_request", "request is outside the frozen group workload")
+        arm = replace(command, phase="arm")
+        rows = collect(arm, self.members, await self.utility(arm.wire()))
+        issued = external_id(command)
+        if any(
+            row["code"] != "ok"
+            or row["details"]
+            != {
+                "external_id": issued,
+                "request_id": command.operation_id,
+            }
+            for row in rows.values()
+        ):
+            raise BoxError("in_doubt", "some participants did not arm the actual request")
+        collector = None
+        try:
+            collector = await self.engine.add_request(issued, prompt, self.params)
+            result = await collector.get()
+            while not result.finished:
+                result = await collector.get()
+            if result.request_id != issued or len(result.outputs) != 1:
+                raise BoxError("in_doubt", "frontend received an unrelated request output")
+            output = completion_payload(result, collector.request_id)
+            return await self.utility(command.wire(), output)
+        finally:
+            if collector is not None:
+                collector.close()
+
+    async def route(self, action, command):
+        if action == "exchange":
+            rows = await self.exchange(command)
+            return frame(rows=[row.decode("ascii") for row in rows])
+        if action == "resume":
+            await self.resume(command)
+            return frame(resumed=True)
+        raise BoxError("invalid_request", "unknown private group route")
+
+    async def connection(self, reader, writer):
+        try:
+            async with self.lock:
+                if self.isolated:
+                    return
+                line = await reader.readline()
+                if not line.endswith(b"\n"):
+                    return
+                value = decode(line[:-1], schema_version=GROUP_SCHEMA_VERSION)
+                fields(value, {"schema_version", "action", "data"})
+                command = GroupCommand.parse(value["data"].encode("ascii"))
+                command.require_live()
+                operation = asyncio.create_task(self.route(value["action"], command))
+                disconnected = asyncio.create_task(reader.read(1))
+                try:
+                    done, _ = await asyncio.wait(
+                        (operation, disconnected),
+                        timeout=command.deadline - monotonic(),
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if operation not in done or disconnected in done:
+                        self.isolated = True
+                        return
+                    reply = operation.result()
+                    command.require_live()
+                    writer.write(reply + b"\n")
+                    await writer.drain()
+                finally:
+                    for task in (operation, disconnected):
+                        task.cancel()
+                    await asyncio.gather(operation, disconnected, return_exceptions=True)
+        except Exception:
+            self.isolated = True
+            raise
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
+def start_engine(profile, identity):
+    os.environ[OPT_IN] = identity.instance_id
+    os.environ["VLLM_USE_V2_MODEL_RUNNER"] = "1"
+    os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
+    if plugins := os.environ.get("VLLM_PLUGINS"):
+        os.environ["VLLM_PLUGINS"] = ",".join(
+            dict.fromkeys([*plugins.split(","), "inferrsi_box_ascend_group"])
+        )
+    from vllm import AsyncEngineArgs, SamplingParams
+    from vllm.sampling_params import RequestOutputKind
+    from vllm.v1.engine.async_llm import AsyncLLM
+
+    profile.check_imports()
+    required = {
+        "model": profile.model,
+        "dtype": "bfloat16",
+        "enforce_eager": True,
+        "tensor_parallel_size": profile.tensor_parallel_size,
+        "data_parallel_size": 1,
+        "pipeline_parallel_size": 1,
+        "prefill_context_parallel_size": 1,
+        "decode_context_parallel_size": 1,
+        "enable_expert_parallel": profile.expert_parallel,
+        "enable_eplb": False,
+        "distributed_executor_backend": "mp",
+        "speculative_config": None,
+        "enable_prefix_caching": True,
+        "compilation_config": {"mode": 0, "cudagraph_mode": "NONE"},
+        "additional_config": {"ascend_compilation_config": {"enable_npugraph_ex": False}},
+        "worker_extension_cls": WORKER_EXTENSION,
+        "max_num_seqs": 1,
+        "seed": 1024,
+        "disable_log_stats": True,
+    }
+    if set(required) & profile.engine_options.keys():
+        raise BoxError("invalid_request", "engine options override a frozen group parameter")
+    engine = AsyncLLM.from_engine_args(AsyncEngineArgs(**profile.engine_options, **required))
+    params = SamplingParams(
+        temperature=0,
+        max_tokens=4,
+        min_tokens=4,
+        ignore_eos=True,
+        output_kind=RequestOutputKind.FINAL_ONLY,
+    )
+    return engine, params
+
+
+def write_ready(directory, **details):
+    temporary = directory / "ready.tmp"
+    temporary.write_text(
+        json.dumps({"pid": os.getpid(), **details}),
+        encoding="utf-8",
+    )
+    temporary.replace(directory / "ready.json")
+
+
+async def serve(path):
+    config = json.loads(path.read_text(encoding="utf-8"))
+    profile = GroupProfile(**config["profile"])
+    identity = Identity.parse(config["identity"])
+    engine = None
+    try:
+        engine, params = start_engine(profile, identity)
+        boot = frame(**config)
+        rows = await engine.engine_core.call_utility_async(
+            UTILITY,
+            frame(
+                instance_id=identity.instance_id,
+                action="boot",
+                data=boot.decode("ascii"),
+                output=None,
+            ),
+        )
+        members = [
+            Member.parse(decode(row, schema_version=GROUP_SCHEMA_VERSION)["member"]) for row in rows
+        ]
+        frontend = Frontend(engine, params, identity, members)
+        server = await asyncio.start_unix_server(
+            frontend.connection,
+            path=path.parent / "control.sock",
+            limit=MAX_MESSAGE_BYTES + 1,
+        )
+        async with server:
+            write_ready(path.parent, rows=[row.decode("ascii") for row in rows])
+            await server.serve_forever()
+    except BoxError as exc:
+        write_ready(path.parent, error={"code": exc.code, "reason": str(exc)})
+        raise
+    finally:
+        if engine is not None:
+            engine.shutdown()
+
+
+if __name__ == "__main__":
+    asyncio.run(serve(Path(sys.argv[1])))

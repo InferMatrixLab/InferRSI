@@ -1,0 +1,189 @@
+"""The fixed eager engine and rank identities enrolled by the Ascend group."""
+
+from dataclasses import dataclass
+from hashlib import sha256
+from importlib.metadata import version
+from pathlib import Path
+
+from ...protocol import BoxError, encode, source_hash
+
+CORE_MODULE = "vllm.v1.engine.core"
+CORE_TARGET = "EngineCore._attach_weight_version"
+WORKER_MODULE = "vllm_ascend.worker.v2.model_runner"
+WORKER_TARGET = "NPUModelRunner.sample"
+DISTRIBUTIONS = frozenset({"vllm", "vllm-ascend", "torch", "torch-npu"})
+CORE_RESET_ITEMS = ("requests", "prefix_cache")
+WORKER_RESET_ITEMS = ("requests", "device_sync")
+
+
+@dataclass(frozen=True)
+class GroupProfile:
+    model: str
+    vllm_root: str
+    ascend_root: str
+    versions: dict[str, str]
+    device_name: str
+    tensor_parallel_size: int
+    expert_parallel: bool
+    engine_options: dict
+
+    def validate(self):
+        if (
+            not isinstance(self.device_name, str)
+            or not self.device_name
+            or type(self.tensor_parallel_size) is not int
+            or self.tensor_parallel_size < 2
+            or type(self.expert_parallel) is not bool
+            or (self.expert_parallel and self.tensor_parallel_size != 8)
+            or set(self.versions) != DISTRIBUTIONS
+        ):
+            raise BoxError("restart_required", "unregistered Ascend group profile")
+
+    def check_imports(self):
+        import vllm
+        import vllm_ascend
+
+        self.validate()
+        if any(version(name) != self.versions[name] for name in DISTRIBUTIONS):
+            raise BoxError("restart_required", "loaded engine pair differs from the group profile")
+        for module, root in ((vllm, self.vllm_root), (vllm_ascend, self.ascend_root)):
+            if (
+                not Path(module.__file__)
+                .resolve(strict=True)
+                .is_relative_to(Path(root).resolve(strict=True))
+            ):
+                raise BoxError("binding_mismatch", "engine package loaded outside its source root")
+
+    def expected_sources(self):
+        return {
+            name: source_hash(
+                Path(root, *name.split(".")).with_suffix(".py").read_text(encoding="utf-8")
+            )
+            for name, root in ((CORE_MODULE, self.vllm_root), (WORKER_MODULE, self.ascend_root))
+        }
+
+    def expected_members(self):
+        return {
+            "core": "core",
+            **{f"worker-{rank}": "worker" for rank in range(self.tensor_parallel_size)},
+        }
+
+    def validate_config(self, config):
+        from vllm.config import CompilationMode, CUDAGraphMode
+
+        parallel = config.parallel_config
+        compilation = config.compilation_config
+        if (
+            parallel.tensor_parallel_size != self.tensor_parallel_size
+            or parallel.world_size != self.tensor_parallel_size
+            or parallel.enable_expert_parallel is not self.expert_parallel
+            or parallel.enable_eplb
+            or parallel.enable_elastic_ep
+            or parallel.distributed_executor_backend != "mp"
+            or parallel.nnodes_within_dp != 1
+            or config.model_config.is_moe is not self.expert_parallel
+            or not config.use_v2_model_runner
+            or config.speculative_config is not None
+            or config.kv_transfer_config is not None
+            or config.ec_transfer_config is not None
+            or not config.cache_config.enable_prefix_caching
+            or any(
+                getattr(parallel, name) != 1
+                for name in (
+                    "pipeline_parallel_size",
+                    "data_parallel_size",
+                    "prefill_context_parallel_size",
+                    "decode_context_parallel_size",
+                )
+            )
+        ):
+            raise BoxError("restart_required", "engine configuration is outside fixed TP/EP")
+        if (
+            not config.model_config.enforce_eager
+            or compilation.cudagraph_mode != CUDAGraphMode.NONE
+            or compilation.mode != CompilationMode.NONE
+        ):
+            raise BoxError("restart_required", "engine retains unregistered graph or compilation")
+
+    def worker_proof(self, worker):
+        import torch
+        from vllm.distributed.parallel_state import (
+            get_ep_group,
+            get_etp_group,
+            get_tp_group,
+            get_world_group,
+        )
+        from vllm_ascend.distributed.parallel_state import get_mc2_group
+
+        self.validate_config(worker.vllm_config)
+        runner = worker.model_runner
+        graph_manager = getattr(runner, "cudagraph_manager", None)
+        ascend = runner.ascend_config
+        if (
+            worker.device.type != "npu"
+            or torch.npu.get_device_name(worker.device) != self.device_name
+            or torch.npu.device_count() != self.tensor_parallel_size
+            or runner.is_pooling_model
+            or ascend.eplb_config.dynamic_eplb
+            or ascend.ascend_compilation_config.enable_npugraph_ex
+            or getattr(ascend, "xlite_graph_config", None)
+            and ascend.xlite_graph_config.enabled
+            or getattr(graph_manager, "graphs", None)
+        ):
+            raise BoxError("restart_required", "worker could not prove the fixed eager runtime")
+        rank = torch.distributed.get_rank()
+        if rank != worker.rank or not 0 <= rank < self.tensor_parallel_size:
+            raise BoxError("in_doubt", "worker rank differs from its initialized world")
+        expected = list(range(self.tensor_parallel_size))
+
+        def describe(group, expected_ranks):
+            proof = {
+                "ranks": list(group.ranks),
+                "index": group.rank_in_group,
+                "backend": str(torch.distributed.get_backend(group.device_group)),
+            }
+            if (
+                group.rank != rank
+                or group.world_size != len(proof["ranks"])
+                or (expected_ranks is not None and proof["ranks"] != expected_ranks)
+                or not 0 <= proof["index"] < len(proof["ranks"])
+                or proof["ranks"][proof["index"]] != rank
+                or proof["backend"] != "hccl"
+            ):
+                raise BoxError("in_doubt", "live communication group differs from the profile")
+            return proof
+
+        groups = {
+            "world": describe(get_world_group(), expected),
+            "tp": describe(get_tp_group(), expected),
+        }
+        if self.expert_parallel:
+            groups.update(
+                ep=describe(get_ep_group(), expected),
+                mc2=describe(get_mc2_group(), expected),
+                etp=describe(get_etp_group(), None),
+            )
+        model = worker.get_model()
+        layout = sha256()
+        for name, parameter in model.named_parameters():
+            layout.update(
+                encode(
+                    [
+                        name,
+                        parameter.untyped_storage().data_ptr(),
+                        parameter.storage_offset(),
+                        list(parameter.shape),
+                        list(parameter.stride()),
+                        str(parameter.dtype),
+                        parameter.device.type,
+                        parameter.device.index,
+                    ]
+                )
+            )
+        return {
+            "rank": rank,
+            "local_rank": worker.local_rank,
+            "device": str(worker.device),
+            "groups": groups,
+            "layout": layout.hexdigest(),
+        }

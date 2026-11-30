@@ -118,26 +118,30 @@ class AscendEagerLab:
         return self.cleanup_proof is None or self.cleanup_proof["domain_empty"]
 
     def exchange(self, data, deadline, cancellation):
-        def remaining():
-            if cancellation is not None and cancellation.is_set() or monotonic() >= deadline:
-                raise TimeoutError("Ascend control command expired")
-            return deadline - monotonic()
+        return exchange_on_socket(self._socket, data, deadline, cancellation)
 
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
-            channel.settimeout(remaining())
-            channel.connect(str(self._socket))
-            channel.settimeout(remaining())
-            channel.sendall(data + b"\n")
-            result = bytearray()
-            while not result.endswith(b"\n"):
-                channel.settimeout(min(remaining(), 0.05))
-                try:
-                    block = channel.recv(min(65536, MAX_MESSAGE_BYTES + 2 - len(result)))
-                except TimeoutError:
-                    continue
-                if not block:
-                    raise OSError("Ascend response ended before the frame")
-                result.extend(block)
-                if len(result) > MAX_MESSAGE_BYTES + 1:
-                    raise OSError("Ascend response exceeded the frame limit")
-            return bytes(result[:-1])
+
+def exchange_on_socket(path, data, deadline, cancellation):
+    def remaining():
+        if cancellation is not None and cancellation.is_set() or monotonic() >= deadline:
+            raise TimeoutError("Ascend control command expired")
+        return deadline - monotonic()
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+        channel.settimeout(remaining())
+        channel.connect(str(path))
+        channel.settimeout(remaining())
+        channel.sendall(data + b"\n")
+        result = bytearray()
+        while not result.endswith(b"\n"):
+            channel.settimeout(min(remaining(), 0.05))
+            try:
+                block = channel.recv(min(65536, MAX_MESSAGE_BYTES + 2 - len(result)))
+            except TimeoutError:
+                continue
+            if not block:
+                raise OSError("Ascend response ended before the frame")
+            result.extend(block)
+            if len(result) > MAX_MESSAGE_BYTES + 1:
+                raise OSError("Ascend response exceeded the frame limit")
+        return bytes(result[:-1])
