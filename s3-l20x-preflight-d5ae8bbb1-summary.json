@@ -1,0 +1,1309 @@
+{
+  "exit_codes": {
+    "env-versions": "0",
+    "canhazgpu-status-start": "0",
+    "git-system": "0",
+    "init": "0",
+    "hot-system-git": "0",
+    "git-local": "0",
+    "hot": "0",
+    "cold": "0",
+    "interrupted": "130",
+    "manifest-0": "0",
+    "status-pending": "0",
+    "recover-missing": "2",
+    "manifest-1": "0",
+    "prove": "0",
+    "forge-attempt": "0",
+    "forge-pid": "0",
+    "recover-foreign-attempt": "2",
+    "manifest-2": "0",
+    "recover-wrong-pid": "2",
+    "manifest-3": "0",
+    "recover-matching": "0",
+    "manifest-4": "0",
+    "recover-repeat": "0",
+    "manifest-5": "0",
+    "canhazgpu-status-end": "0",
+    "canhazgpu-violations": "0"
+  },
+  "runs": {
+    "cold": {
+      "attempt_id": "79e407e418f64c018502d6bce6e94f09",
+      "mode": "cold",
+      "device_id": "l20x-ba53a768da96",
+      "plan_sha256": "61a2afde7a904b0af8744ecf9465d0544ca3675f4a57af5275a8aba753c9ced0",
+      "workload_sha256": "4cf2796f5ae3fcd224fc268aad2f72b3b9e49b7ada8c6f61c32026fe2365f376",
+      "host": "dedicated-developjob-8gpu2-e0876-7556b5c666-z6wvs",
+      "pending": null,
+      "verdict": [
+        "PASS"
+      ],
+      "reason": [
+        "lifecycle_verified"
+      ],
+      "ledger": [
+        {
+          "event": "admitted",
+          "attempt_id": "79e407e418f64c018502d6bce6e94f09",
+          "attempt_debit": 1
+        },
+        {
+          "event": "settled",
+          "attempt_id": "79e407e418f64c018502d6bce6e94f09",
+          "attempt_debit": 0,
+          "verdict": "PASS"
+        }
+      ],
+      "budget": {
+        "attempts_debited": 1,
+        "run_seconds": 3600
+      },
+      "interrupted_at": null,
+      "unconfirmed_adapters": [],
+      "preflight": {
+        "exclusive": true,
+        "device_empty": true,
+        "reservation": {
+          "gpu_id": 7,
+          "status": "IN_USE",
+          "user": "dxw",
+          "type": "RUN",
+          "note": "inferrsi-766-s3-l20x-round2"
+        }
+      },
+      "starts": 4,
+      "samples_count": 4,
+      "reuses": 0,
+      "services": [
+        {
+          "service_id": "9c64f37c5ff14fcf81d3edd5dc6ed350",
+          "revision": "d6e02dbc9ba62b9b93a2bf2cb8a4bdc60530cccf",
+          "max_num_seqs": 32,
+          "pid": 1410479,
+          "process_group_id": 1410479,
+          "started_at": "2026-11-30T10:02:58.509005Z",
+          "ended_at": "2026-11-30T10:03:46.320964Z",
+          "returncode": 0,
+          "domain_empty": true,
+          "cleaned": true,
+          "ready": {
+            "ready": true,
+            "observed_at": "2026-11-30T10:03:39.656454+00:00",
+            "device_apps": [
+              [
+                1411106,
+                1410479,
+                "VLLM::EngineCor",
+                29388
+              ]
+            ],
+            "owned_by_group": true,
+            "fresh_probe_hits": 0.0,
+            "fresh_probe_queries": 441.0
+          },
+          "stop": {
+            "acknowledged": true,
+            "signal": {
+              "name": "SIGTERM",
+              "pid": 1410479,
+              "sent_at": "2026-11-30T10:03:45.110754+00:00"
+            },
+            "waited_seconds": 1.108,
+            "members_before": 3,
+            "live_after": []
+          },
+          "cleanup": {
+            "device_empty": true,
+            "pid_absent": true,
+            "group_members": [],
+            "device_apps": [],
+            "memory_used_mib": 124,
+            "observed_at": "2026-11-30T10:03:46.628355+00:00"
+          }
+        },
+        {
+          "service_id": "6ff7cc0ddc9648f58710ed051ebe6323",
+          "revision": "dc9f3068238a09d0ba7269b52312448c8993fd0a",
+          "max_num_seqs": 64,
+          "pid": 1414145,
+          "process_group_id": 1414145,
+          "started_at": "2026-11-30T10:03:47.139752Z",
+          "ended_at": "2026-11-30T10:04:33.323101Z",
+          "returncode": 0,
+          "domain_empty": true,
+          "cleaned": true,
+          "ready": {
+            "ready": true,
+            "observed_at": "2026-11-30T10:04:27.288723+00:00",
+            "device_apps": [
+              [
+                1414882,
+                1414145,
+                "VLLM::EngineCor",
+                29480
+              ]
+            ],
+            "owned_by_group": true,
+            "fresh_probe_hits": 0.0,
+            "fresh_probe_queries": 441.0
+          },
+          "stop": {
+            "acknowledged": true,
+            "signal": {
+              "name": "SIGTERM",
+              "pid": 1414145,
+              "sent_at": "2026-11-30T10:04:32.643725+00:00"
+            },
+            "waited_seconds": 0.576,
+            "members_before": 3,
+            "live_after": []
+          },
+          "cleanup": {
+            "device_empty": true,
+            "pid_absent": true,
+            "group_members": [],
+            "device_apps": [],
+            "memory_used_mib": 124,
+            "observed_at": "2026-11-30T10:04:33.639731+00:00"
+          }
+        },
+        {
+          "service_id": "e11ca8b5b0514434869c95f358c36f10",
+          "revision": "dc9f3068238a09d0ba7269b52312448c8993fd0a",
+          "max_num_seqs": 64,
+          "pid": 1416595,
+          "process_group_id": 1416595,
+          "started_at": "2026-11-30T10:04:34.070340Z",
+          "ended_at": "2026-11-30T10:05:21.876389Z",
+          "returncode": 0,
+          "domain_empty": true,
+          "cleaned": true,
+          "ready": {
+            "ready": true,
+            "observed_at": "2026-11-30T10:05:15.223450+00:00",
+            "device_apps": [
+              [
+                1418359,
+                1416595,
+                "VLLM::EngineCor",
+                29480
+              ]
+            ],
+            "owned_by_group": true,
+            "fresh_probe_hits": 0.0,
+            "fresh_probe_queries": 441.0
+          },
+          "stop": {
+            "acknowledged": true,
+            "signal": {
+              "name": "SIGTERM",
+              "pid": 1416595,
+              "sent_at": "2026-11-30T10:05:20.650325+00:00"
+            },
+            "waited_seconds": 1.12,
+            "members_before": 3,
+            "live_after": []
+          },
+          "cleanup": {
+            "device_empty": true,
+            "pid_absent": true,
+            "group_members": [],
+            "device_apps": [],
+            "memory_used_mib": 124,
+            "observed_at": "2026-11-30T10:05:22.200099+00:00"
+          }
+        },
+        {
+          "service_id": "0bface08377e441d98f0fb049cdfeada",
+          "revision": "d6e02dbc9ba62b9b93a2bf2cb8a4bdc60530cccf",
+          "max_num_seqs": 32,
+          "pid": 1422573,
+          "process_group_id": 1422573,
+          "started_at": "2026-11-30T10:05:22.619104Z",
+          "ended_at": "2026-11-30T10:06:09.589597Z",
+          "returncode": 0,
+          "domain_empty": true,
+          "cleaned": true,
+          "ready": {
+            "ready": true,
+            "observed_at": "2026-11-30T10:06:02.775460+00:00",
+            "device_apps": [
+              [
+                1423184,
+                1422573,
+                "VLLM::EngineCor",
+                29388
+              ]
+            ],
+            "owned_by_group": true,
+            "fresh_probe_hits": 0.0,
+            "fresh_probe_queries": 441.0
+          },
+          "stop": {
+            "acknowledged": true,
+            "signal": {
+              "name": "SIGTERM",
+              "pid": 1422573,
+              "sent_at": "2026-11-30T10:06:08.352073+00:00"
+            },
+            "waited_seconds": 1.142,
+            "members_before": 3,
+            "live_after": []
+          },
+          "cleanup": {
+            "device_empty": true,
+            "pid_absent": true,
+            "group_members": [],
+            "device_apps": [],
+            "memory_used_mib": 124,
+            "observed_at": "2026-11-30T10:06:09.911165+00:00"
+          }
+        }
+      ],
+      "samples": [
+        {
+          "slot": "A1",
+          "sample_id": "75414d00f3a146699de55ab3ca9b34dc",
+          "service_id": "9c64f37c5ff14fcf81d3edd5dc6ed350",
+          "revision": "d6e02dbc9ba62b9b93a2bf2cb8a4bdc60530cccf",
+          "pid": 1410479,
+          "process_group_id": 1410479,
+          "raw": "execution/9c64f37c5ff14fcf81d3edd5dc6ed350/A1/measure/result.json",
+          "raw_sha256": "34a46363c7cf8de961b6d39950a11669408160767091aad2121bb26ccab72a52",
+          "metrics": {
+            "latency": 289.56080973148346
+          },
+          "quality_passed": true,
+          "window": [
+            "2026-11-30T10:03:42.161544+00:00",
+            "2026-11-30T10:03:44.478278+00:00"
+          ],
+          "successes": 8,
+          "quality_score": 1.0,
+          "text_sha256": [
+            "a86951e80f5e517e4f8d2ee3d72160c12ea009f0d4e5cd57ad31049e4d1a7056"
+          ],
+          "measure_prefix_hits": 4096.0,
+          "measure_prefix_queries": 4104.0,
+          "raw_sha256_recomputed": "34a46363c7cf8de961b6d39950a11669408160767091aad2121bb26ccab72a52",
+          "warmup": {
+            "completed": 4,
+            "window": [
+              "2026-11-30T10:03:40.241093+00:00",
+              "2026-11-30T10:03:41.943741+00:00"
+            ],
+            "prefix_hits": [
+              0.0,
+              512.0,
+              512.0,
+              512.0
+            ]
+          }
+        },
+        {
+          "slot": "B1",
+          "sample_id": "2737d200300e4a2cbbaddc8387bb2fd6",
+          "service_id": "6ff7cc0ddc9648f58710ed051ebe6323",
+          "revision": "dc9f3068238a09d0ba7269b52312448c8993fd0a",
+          "pid": 1414145,
+          "process_group_id": 1414145,
+          "raw": "execution/6ff7cc0ddc9648f58710ed051ebe6323/B1/measure/result.json",
+          "raw_sha256": "3abcc415fe67e43d25595eddb1a447a699832fb246aaf9ccd07993bf567c2b74",
+          "metrics": {
+            "latency": 298.9518167451024
+          },
+          "quality_passed": true,
+          "window": [
+            "2026-11-30T10:04:29.767078+00:00",
+            "2026-11-30T10:04:32.162734+00:00"
+          ],
+          "successes": 8,
+          "quality_score": 1.0,
+          "text_sha256": [
+            "a86951e80f5e517e4f8d2ee3d72160c12ea009f0d4e5cd57ad31049e4d1a7056"
+          ],
+          "measure_prefix_hits": 4096.0,
+          "measure_prefix_queries": 4104.0,
+          "raw_sha256_recomputed": "3abcc415fe67e43d25595eddb1a447a699832fb246aaf9ccd07993bf567c2b74",
+          "warmup": {
+            "completed": 4,
+            "window": [
+              "2026-11-30T10:04:27.869611+00:00",
+              "2026-11-30T10:04:29.558171+00:00"
+            ],
+            "prefix_hits": [
+              0.0,
+              512.0,
+              512.0,
+              512.0
+            ]
+          }
+        },
+        {
+          "slot": "B2",
+          "sample_id": "882a12c3aed6439ba297b808699f2b17",
+          "service_id": "e11ca8b5b0514434869c95f358c36f10",
+          "revision": "dc9f3068238a09d0ba7269b52312448c8993fd0a",
+          "pid": 1416595,
+          "process_group_id": 1416595,
+          "raw": "execution/e11ca8b5b0514434869c95f358c36f10/B2/measure/result.json",
+          "raw_sha256": "bbaa48f5a4c125341162bdd87979982eca3a48dfce127e53cda0b37db9603a14",
+          "metrics": {
+            "latency": 304.6016590669751
+          },
+          "quality_passed": true,
+          "window": [
+            "2026-11-30T10:05:17.713817+00:00",
+            "2026-11-30T10:05:20.157513+00:00"
+          ],
+          "successes": 8,
+          "quality_score": 1.0,
+          "text_sha256": [
+            "a86951e80f5e517e4f8d2ee3d72160c12ea009f0d4e5cd57ad31049e4d1a7056"
+          ],
+          "measure_prefix_hits": 4096.0,
+          "measure_prefix_queries": 4104.0,
+          "raw_sha256_recomputed": "bbaa48f5a4c125341162bdd87979982eca3a48dfce127e53cda0b37db9603a14",
+          "warmup": {
+            "completed": 4,
+            "window": [
+              "2026-11-30T10:05:15.813819+00:00",
+              "2026-11-30T10:05:17.525061+00:00"
+            ],
+            "prefix_hits": [
+              0.0,
+              512.0,
+              512.0,
+              512.0
+            ]
+          }
+        },
+        {
+          "slot": "A2",
+          "sample_id": "b7628856781c42b6b3f92a84e9d706ee",
+          "service_id": "0bface08377e441d98f0fb049cdfeada",
+          "revision": "d6e02dbc9ba62b9b93a2bf2cb8a4bdc60530cccf",
+          "pid": 1422573,
+          "process_group_id": 1422573,
+          "raw": "execution/0bface08377e441d98f0fb049cdfeada/A2/measure/result.json",
+          "raw_sha256": "30cdf333f893f58801cc14f61ac50c56f7fb26f139ec64f63c254786e85ac07b",
+          "metrics": {
+            "latency": 301.6306795179844
+          },
+          "quality_passed": true,
+          "window": [
+            "2026-11-30T10:06:05.391567+00:00",
+            "2026-11-30T10:06:07.809960+00:00"
+          ],
+          "successes": 8,
+          "quality_score": 1.0,
+          "text_sha256": [
+            "a86951e80f5e517e4f8d2ee3d72160c12ea009f0d4e5cd57ad31049e4d1a7056"
+          ],
+          "measure_prefix_hits": 4096.0,
+          "measure_prefix_queries": 4104.0,
+          "raw_sha256_recomputed": "30cdf333f893f58801cc14f61ac50c56f7fb26f139ec64f63c254786e85ac07b",
+          "warmup": {
+            "completed": 4,
+            "window": [
+              "2026-11-30T10:06:03.388393+00:00",
+              "2026-11-30T10:06:05.167573+00:00"
+            ],
+            "prefix_hits": [
+              0.0,
+              512.0,
+              512.0,
+              512.0
+            ]
+          }
+        }
+      ]
+    },
+    "hot": {
+      "attempt_id": "c1239e27521f483a9e682c06c886fc5a",
+      "mode": "hot",
+      "device_id": "l20x-ba53a768da96",
+      "plan_sha256": "ce41cc7720258a4165390c9fda491bfd2d4e6b847fd9260a557fa3c7bfd43e12",
+      "workload_sha256": "4cf2796f5ae3fcd224fc268aad2f72b3b9e49b7ada8c6f61c32026fe2365f376",
+      "host": "dedicated-developjob-8gpu2-e0876-7556b5c666-z6wvs",
+      "pending": null,
+      "verdict": [
+        "PASS"
+      ],
+      "reason": [
+        "lifecycle_verified"
+      ],
+      "ledger": [
+        {
+          "event": "admitted",
+          "attempt_id": "c1239e27521f483a9e682c06c886fc5a",
+          "attempt_debit": 1
+        },
+        {
+          "event": "settled",
+          "attempt_id": "c1239e27521f483a9e682c06c886fc5a",
+          "attempt_debit": 0,
+          "verdict": "PASS"
+        }
+      ],
+      "budget": {
+        "attempts_debited": 1,
+        "run_seconds": 3600
+      },
+      "interrupted_at": null,
+      "unconfirmed_adapters": [],
+      "preflight": {
+        "exclusive": true,
+        "device_empty": true,
+        "reservation": {
+          "gpu_id": 7,
+          "status": "IN_USE",
+          "user": "dxw",
+          "type": "RUN",
+          "note": "inferrsi-766-s3-l20x-round2"
+        }
+      },
+      "starts": 3,
+      "samples_count": 4,
+      "reuses": 1,
+      "services": [
+        {
+          "service_id": "ea8e70a6e4a347549362a9050c89b807",
+          "revision": "d6e02dbc9ba62b9b93a2bf2cb8a4bdc60530cccf",
+          "max_num_seqs": 32,
+          "pid": 1397898,
+          "process_group_id": 1397898,
+          "started_at": "2026-11-30T10:00:30.208614Z",
+          "ended_at": "2026-11-30T10:01:18.144884Z",
+          "returncode": 0,
+          "domain_empty": true,
+          "cleaned": true,
+          "ready": {
+            "ready": true,
+            "observed_at": "2026-11-30T10:01:11.360280+00:00",
+            "device_apps": [
+              [
+                1398768,
+                1397898,
+                "VLLM::EngineCor",
+                29388
+              ]
+            ],
+            "owned_by_group": true,
+            "fresh_probe_hits": 0.0,
+            "fresh_probe_queries": 441.0
+          },
+          "stop": {
+            "acknowledged": true,
+            "signal": {
+              "name": "SIGTERM",
+              "pid": 1397898,
+              "sent_at": "2026-11-30T10:01:16.952537+00:00"
+            },
+            "waited_seconds": 1.119,
+            "members_before": 3,
+            "live_after": []
+          },
+          "cleanup": {
+            "device_empty": true,
+            "pid_absent": true,
+            "group_members": [],
+            "device_apps": [],
+            "memory_used_mib": 124,
+            "observed_at": "2026-11-30T10:01:18.450383+00:00"
+          }
+        },
+        {
+          "service_id": "45e3cec944b944d59ecb169a149bb07c",
+          "revision": "dc9f3068238a09d0ba7269b52312448c8993fd0a",
+          "max_num_seqs": 64,
+          "pid": 1404431,
+          "process_group_id": 1404431,
+          "started_at": "2026-11-30T10:01:18.942099Z",
+          "ended_at": "2026-11-30T10:02:10.516582Z",
+          "returncode": 0,
+          "domain_empty": true,
+          "cleaned": true,
+          "ready": {
+            "ready": true,
+            "observed_at": "2026-11-30T10:01:59.132825+00:00",
+            "device_apps": [
+              [
+                1405110,
+                1404431,
+                "VLLM::EngineCor",
+                29480
+              ]
+            ],
+            "owned_by_group": true,
+            "fresh_probe_hits": 0.0,
+            "fresh_probe_queries": 441.0
+          },
+          "stop": {
+            "acknowledged": true,
+            "signal": {
+              "name": "SIGTERM",
+              "pid": 1404431,
+              "sent_at": "2026-11-30T10:02:09.849231+00:00"
+            },
+            "waited_seconds": 0.582,
+            "members_before": 3,
+            "live_after": []
+          },
+          "cleanup": {
+            "device_empty": true,
+            "pid_absent": true,
+            "group_members": [],
+            "device_apps": [],
+            "memory_used_mib": 124,
+            "observed_at": "2026-11-30T10:02:10.844853+00:00"
+          }
+        },
+        {
+          "service_id": "b6a9e5889e154e8499de9e8a5e4ecd9f",
+          "revision": "d6e02dbc9ba62b9b93a2bf2cb8a4bdc60530cccf",
+          "max_num_seqs": 32,
+          "pid": 1407697,
+          "process_group_id": 1407697,
+          "started_at": "2026-11-30T10:02:11.205638Z",
+          "ended_at": "2026-11-30T10:02:56.851350Z",
+          "returncode": 0,
+          "domain_empty": true,
+          "cleaned": true,
+          "ready": {
+            "ready": true,
+            "observed_at": "2026-11-30T10:02:50.353164+00:00",
+            "device_apps": [
+              [
+                1408426,
+                1407697,
+                "VLLM::EngineCor",
+                29388
+              ]
+            ],
+            "owned_by_group": true,
+            "fresh_probe_hits": 0.0,
+            "fresh_probe_queries": 441.0
+          },
+          "stop": {
+            "acknowledged": true,
+            "signal": {
+              "name": "SIGTERM",
+              "pid": 1407697,
+              "sent_at": "2026-11-30T10:02:55.637068+00:00"
+            },
+            "waited_seconds": 1.112,
+            "members_before": 3,
+            "live_after": []
+          },
+          "cleanup": {
+            "device_empty": true,
+            "pid_absent": true,
+            "group_members": [],
+            "device_apps": [],
+            "memory_used_mib": 124,
+            "observed_at": "2026-11-30T10:02:57.193637+00:00"
+          }
+        }
+      ],
+      "samples": [
+        {
+          "slot": "A1",
+          "sample_id": "a950ccb2515d4903aa486163e6149285",
+          "service_id": "ea8e70a6e4a347549362a9050c89b807",
+          "revision": "d6e02dbc9ba62b9b93a2bf2cb8a4bdc60530cccf",
+          "pid": 1397898,
+          "process_group_id": 1397898,
+          "raw": "execution/ea8e70a6e4a347549362a9050c89b807/A1/measure/result.json",
+          "raw_sha256": "89b75fa3ed3ebbba3b66bd3ebd387c83e92883d494eec8d023dccdb068d9e860",
+          "metrics": {
+            "latency": 315.11597614735365
+          },
+          "quality_passed": true,
+          "window": [
+            "2026-11-30T10:01:13.910017+00:00",
+            "2026-11-30T10:01:16.429434+00:00"
+          ],
+          "successes": 8,
+          "quality_score": 1.0,
+          "text_sha256": [
+            "a86951e80f5e517e4f8d2ee3d72160c12ea009f0d4e5cd57ad31049e4d1a7056"
+          ],
+          "measure_prefix_hits": 4096.0,
+          "measure_prefix_queries": 4104.0,
+          "raw_sha256_recomputed": "89b75fa3ed3ebbba3b66bd3ebd387c83e92883d494eec8d023dccdb068d9e860",
+          "warmup": {
+            "completed": 4,
+            "window": [
+              "2026-11-30T10:01:11.943860+00:00",
+              "2026-11-30T10:01:13.709709+00:00"
+            ],
+            "prefix_hits": [
+              0.0,
+              512.0,
+              512.0,
+              512.0
+            ]
+          }
+        },
+        {
+          "slot": "B1",
+          "sample_id": "6c77239b5f6a47a5b85129dde34f8de8",
+          "service_id": "45e3cec944b944d59ecb169a149bb07c",
+          "revision": "dc9f3068238a09d0ba7269b52312448c8993fd0a",
+          "pid": 1404431,
+          "process_group_id": 1404431,
+          "raw": "execution/45e3cec944b944d59ecb169a149bb07c/B1/measure/result.json",
+          "raw_sha256": "e54e05c1e40ff384b0ff6a876bf723d5c09af39c7816748df7f1cef7c93d5b40",
+          "metrics": {
+            "latency": 293.8368497416377
+          },
+          "quality_passed": true,
+          "window": [
+            "2026-11-30T10:02:01.651187+00:00",
+            "2026-11-30T10:02:04.021246+00:00"
+          ],
+          "successes": 8,
+          "quality_score": 1.0,
+          "text_sha256": [
+            "a86951e80f5e517e4f8d2ee3d72160c12ea009f0d4e5cd57ad31049e4d1a7056"
+          ],
+          "measure_prefix_hits": 4096.0,
+          "measure_prefix_queries": 4104.0,
+          "raw_sha256_recomputed": "e54e05c1e40ff384b0ff6a876bf723d5c09af39c7816748df7f1cef7c93d5b40",
+          "warmup": {
+            "completed": 4,
+            "window": [
+              "2026-11-30T10:01:59.692607+00:00",
+              "2026-11-30T10:02:01.461412+00:00"
+            ],
+            "prefix_hits": [
+              0.0,
+              512.0,
+              512.0,
+              512.0
+            ]
+          }
+        },
+        {
+          "slot": "B2",
+          "sample_id": "d77bd98ff976423ba4e9a56340b7af25",
+          "service_id": "45e3cec944b944d59ecb169a149bb07c",
+          "revision": "dc9f3068238a09d0ba7269b52312448c8993fd0a",
+          "pid": 1404431,
+          "process_group_id": 1404431,
+          "raw": "execution/45e3cec944b944d59ecb169a149bb07c/B2/measure/result.json",
+          "raw_sha256": "076a596e45830925322f009600690bcb6a9c0b984e495be6f56e70d038cc74fe",
+          "metrics": {
+            "latency": 298.7847179174423
+          },
+          "quality_passed": true,
+          "window": [
+            "2026-11-30T10:02:06.966322+00:00",
+            "2026-11-30T10:02:09.354820+00:00"
+          ],
+          "successes": 8,
+          "quality_score": 1.0,
+          "text_sha256": [
+            "a86951e80f5e517e4f8d2ee3d72160c12ea009f0d4e5cd57ad31049e4d1a7056"
+          ],
+          "measure_prefix_hits": 4096.0,
+          "measure_prefix_queries": 4104.0,
+          "raw_sha256_recomputed": "076a596e45830925322f009600690bcb6a9c0b984e495be6f56e70d038cc74fe",
+          "reset": {
+            "queued": 0,
+            "in_flight": 0,
+            "checks": {
+              "queue_drained": true,
+              "prefix_cache_reset": true
+            },
+            "probe_before_hits": 432.0,
+            "reset_requested_at": "2026-11-30T10:02:04.648354+00:00",
+            "reset_reply": {
+              "success": true
+            },
+            "probe_after_hits": 0.0,
+            "probe_after_queries": 441.0,
+            "window": [
+              "2026-11-30T10:02:04.504004+00:00",
+              "2026-11-30T10:02:04.933477+00:00"
+            ]
+          },
+          "warmup": {
+            "completed": 4,
+            "window": [
+              "2026-11-30T10:02:05.096633+00:00",
+              "2026-11-30T10:02:06.774306+00:00"
+            ],
+            "prefix_hits": [
+              0.0,
+              512.0,
+              512.0,
+              512.0
+            ]
+          }
+        },
+        {
+          "slot": "A2",
+          "sample_id": "ddca233b9f7543b28ffad23568cbcb4b",
+          "service_id": "b6a9e5889e154e8499de9e8a5e4ecd9f",
+          "revision": "d6e02dbc9ba62b9b93a2bf2cb8a4bdc60530cccf",
+          "pid": 1407697,
+          "process_group_id": 1407697,
+          "raw": "execution/b6a9e5889e154e8499de9e8a5e4ecd9f/A2/measure/result.json",
+          "raw_sha256": "9213b127a461b447321e890d03eb03e30101abca3e852f0bdca8955f17f0e55a",
+          "metrics": {
+            "latency": 289.6498488262296
+          },
+          "quality_passed": true,
+          "window": [
+            "2026-11-30T10:02:52.796800+00:00",
+            "2026-11-30T10:02:55.128471+00:00"
+          ],
+          "successes": 8,
+          "quality_score": 1.0,
+          "text_sha256": [
+            "a86951e80f5e517e4f8d2ee3d72160c12ea009f0d4e5cd57ad31049e4d1a7056"
+          ],
+          "measure_prefix_hits": 4096.0,
+          "measure_prefix_queries": 4104.0,
+          "raw_sha256_recomputed": "9213b127a461b447321e890d03eb03e30101abca3e852f0bdca8955f17f0e55a",
+          "warmup": {
+            "completed": 4,
+            "window": [
+              "2026-11-30T10:02:50.891084+00:00",
+              "2026-11-30T10:02:52.584634+00:00"
+            ],
+            "prefix_hits": [
+              0.0,
+              512.0,
+              512.0,
+              512.0
+            ]
+          }
+        }
+      ]
+    },
+    "hot-system-git": {
+      "attempt_id": "54965ec6fbf34404b178b54071b62f8b",
+      "mode": "hot",
+      "device_id": "l20x-ba53a768da96",
+      "plan_sha256": "ce41cc7720258a4165390c9fda491bfd2d4e6b847fd9260a557fa3c7bfd43e12",
+      "workload_sha256": "4cf2796f5ae3fcd224fc268aad2f72b3b9e49b7ada8c6f61c32026fe2365f376",
+      "host": "dedicated-developjob-8gpu2-e0876-7556b5c666-z6wvs",
+      "pending": null,
+      "verdict": [
+        "INCONCLUSIVE"
+      ],
+      "reason": [
+        "Incomplete comparison evidence: Command '['git', '-C', '/data/dxw/s3-766-l20x-20261130/round2/variants', 'ls-tree', '-rz', '--full-tree', '--format=%(objectmode) %(objecttype)%x09%(path)', 'd6e02dbc9ba62b9b93a2bf2cb8a4bdc60530cccf', '--', 'serve_config.json']' returned non-zero exit status 129."
+      ],
+      "ledger": [
+        {
+          "event": "admitted",
+          "attempt_id": "54965ec6fbf34404b178b54071b62f8b",
+          "attempt_debit": 1
+        },
+        {
+          "event": "settled",
+          "attempt_id": "54965ec6fbf34404b178b54071b62f8b",
+          "attempt_debit": 0,
+          "verdict": "INCONCLUSIVE"
+        }
+      ],
+      "budget": {
+        "attempts_debited": 1,
+        "run_seconds": 3600
+      },
+      "interrupted_at": null,
+      "unconfirmed_adapters": [],
+      "preflight": {
+        "exclusive": true,
+        "device_empty": true,
+        "reservation": {
+          "gpu_id": 7,
+          "status": "IN_USE",
+          "user": "dxw",
+          "type": "RUN",
+          "note": "inferrsi-766-s3-l20x-round2"
+        }
+      },
+      "starts": 0,
+      "samples_count": 0,
+      "reuses": 0,
+      "services": [],
+      "samples": []
+    },
+    "interrupted": {
+      "attempt_id": "0b67a14404364630acc31b70ad120553",
+      "mode": "hot",
+      "device_id": "l20x-ba53a768da96",
+      "plan_sha256": "ce41cc7720258a4165390c9fda491bfd2d4e6b847fd9260a557fa3c7bfd43e12",
+      "workload_sha256": "4cf2796f5ae3fcd224fc268aad2f72b3b9e49b7ada8c6f61c32026fe2365f376",
+      "host": "dedicated-developjob-8gpu2-e0876-7556b5c666-z6wvs",
+      "pending": null,
+      "verdict": [
+        "INCONCLUSIVE"
+      ],
+      "reason": [
+        "L20X vLLM comparison interrupted after durable B2; A2 was not started"
+      ],
+      "ledger": [
+        {
+          "event": "admitted",
+          "attempt_id": "0b67a14404364630acc31b70ad120553",
+          "attempt_debit": 1
+        },
+        {
+          "event": "settled",
+          "attempt_id": "0b67a14404364630acc31b70ad120553",
+          "attempt_debit": 0,
+          "verdict": "INCONCLUSIVE"
+        }
+      ],
+      "budget": {
+        "attempts_debited": 1,
+        "run_seconds": 3600
+      },
+      "interrupted_at": "2026-11-30T10:07:50.448845+00:00",
+      "unconfirmed_adapters": [],
+      "preflight": {
+        "exclusive": true,
+        "device_empty": true,
+        "reservation": {
+          "gpu_id": 7,
+          "status": "IN_USE",
+          "user": "dxw",
+          "type": "RUN",
+          "note": "inferrsi-766-s3-l20x-round2"
+        }
+      },
+      "starts": 2,
+      "samples_count": 3,
+      "reuses": 1,
+      "services": [
+        {
+          "service_id": "26278c916113453fa69a599557f91cc9",
+          "revision": "d6e02dbc9ba62b9b93a2bf2cb8a4bdc60530cccf",
+          "max_num_seqs": 32,
+          "pid": 1425469,
+          "process_group_id": 1425469,
+          "started_at": "2026-11-30T10:06:11.341432Z",
+          "ended_at": "2026-11-30T10:06:58.370073Z",
+          "returncode": 0,
+          "domain_empty": true,
+          "cleaned": true,
+          "ready": {
+            "ready": true,
+            "observed_at": "2026-11-30T10:06:51.513464+00:00",
+            "device_apps": [
+              [
+                1426481,
+                1425469,
+                "VLLM::EngineCor",
+                29388
+              ]
+            ],
+            "owned_by_group": true,
+            "fresh_probe_hits": 0.0,
+            "fresh_probe_queries": 441.0
+          },
+          "stop": {
+            "acknowledged": true,
+            "signal": {
+              "name": "SIGTERM",
+              "pid": 1425469,
+              "sent_at": "2026-11-30T10:06:57.158146+00:00"
+            },
+            "waited_seconds": 1.119,
+            "members_before": 3,
+            "live_after": []
+          },
+          "cleanup": {
+            "device_empty": true,
+            "pid_absent": true,
+            "group_members": [],
+            "device_apps": [],
+            "memory_used_mib": 124,
+            "observed_at": "2026-11-30T10:06:58.685124+00:00"
+          }
+        },
+        {
+          "service_id": "b246c676372d495e9a64a75f1cea5d28",
+          "revision": "dc9f3068238a09d0ba7269b52312448c8993fd0a",
+          "max_num_seqs": 64,
+          "pid": 1428902,
+          "process_group_id": 1428902,
+          "started_at": "2026-11-30T10:06:59.053415Z",
+          "ended_at": "2026-11-30T10:07:51.823100Z",
+          "returncode": 0,
+          "domain_empty": true,
+          "cleaned": true,
+          "ready": {
+            "ready": true,
+            "observed_at": "2026-11-30T10:07:39.228941+00:00",
+            "device_apps": [
+              [
+                1429418,
+                1428902,
+                "VLLM::EngineCor",
+                29480
+              ]
+            ],
+            "owned_by_group": true,
+            "fresh_probe_hits": 0.0,
+            "fresh_probe_queries": 441.0
+          },
+          "stop": {
+            "acknowledged": true,
+            "signal": {
+              "name": "SIGTERM",
+              "pid": 1428902,
+              "sent_at": "2026-11-30T10:07:50.605033+00:00"
+            },
+            "waited_seconds": 1.111,
+            "members_before": 3,
+            "live_after": []
+          },
+          "cleanup": {
+            "device_empty": true,
+            "pid_absent": true,
+            "group_members": [],
+            "device_apps": [],
+            "memory_used_mib": 124,
+            "observed_at": "2026-11-30T10:07:52.230282+00:00"
+          }
+        }
+      ],
+      "samples": [
+        {
+          "slot": "A1",
+          "sample_id": "dd89626f34bb4e8c898b96d691c31302",
+          "service_id": "26278c916113453fa69a599557f91cc9",
+          "revision": "d6e02dbc9ba62b9b93a2bf2cb8a4bdc60530cccf",
+          "pid": 1425469,
+          "process_group_id": 1425469,
+          "raw": "execution/26278c916113453fa69a599557f91cc9/A1/measure/result.json",
+          "raw_sha256": "37bd7918497c89505fe823378f29382897f4107219d193048f18b3942b0aaf6e",
+          "metrics": {
+            "latency": 307.84492939710617
+          },
+          "quality_passed": true,
+          "window": [
+            "2026-11-30T10:06:54.200383+00:00",
+            "2026-11-30T10:06:56.657640+00:00"
+          ],
+          "successes": 8,
+          "quality_score": 1.0,
+          "text_sha256": [
+            "a86951e80f5e517e4f8d2ee3d72160c12ea009f0d4e5cd57ad31049e4d1a7056"
+          ],
+          "measure_prefix_hits": 4096.0,
+          "measure_prefix_queries": 4104.0,
+          "raw_sha256_recomputed": "37bd7918497c89505fe823378f29382897f4107219d193048f18b3942b0aaf6e",
+          "warmup": {
+            "completed": 4,
+            "window": [
+              "2026-11-30T10:06:52.213838+00:00",
+              "2026-11-30T10:06:53.982954+00:00"
+            ],
+            "prefix_hits": [
+              0.0,
+              512.0,
+              512.0,
+              512.0
+            ]
+          }
+        },
+        {
+          "slot": "B1",
+          "sample_id": "458c4a0cc7b7426fb0e5076bbf80d0ef",
+          "service_id": "b246c676372d495e9a64a75f1cea5d28",
+          "revision": "dc9f3068238a09d0ba7269b52312448c8993fd0a",
+          "pid": 1428902,
+          "process_group_id": 1428902,
+          "raw": "execution/b246c676372d495e9a64a75f1cea5d28/B1/measure/result.json",
+          "raw_sha256": "22e3674c1ef49eb83a7b6c0caef3c16234284d00aa5478246d13445a82034517",
+          "metrics": {
+            "latency": 299.46599807590246
+          },
+          "quality_passed": true,
+          "window": [
+            "2026-11-30T10:07:41.743147+00:00",
+            "2026-11-30T10:07:44.150820+00:00"
+          ],
+          "successes": 8,
+          "quality_score": 1.0,
+          "text_sha256": [
+            "a86951e80f5e517e4f8d2ee3d72160c12ea009f0d4e5cd57ad31049e4d1a7056"
+          ],
+          "measure_prefix_hits": 4096.0,
+          "measure_prefix_queries": 4104.0,
+          "raw_sha256_recomputed": "22e3674c1ef49eb83a7b6c0caef3c16234284d00aa5478246d13445a82034517",
+          "warmup": {
+            "completed": 4,
+            "window": [
+              "2026-11-30T10:07:39.791318+00:00",
+              "2026-11-30T10:07:41.523392+00:00"
+            ],
+            "prefix_hits": [
+              0.0,
+              512.0,
+              512.0,
+              512.0
+            ]
+          }
+        },
+        {
+          "slot": "B2",
+          "sample_id": "ae935a4176f44e1389e9af7ba6638174",
+          "service_id": "b246c676372d495e9a64a75f1cea5d28",
+          "revision": "dc9f3068238a09d0ba7269b52312448c8993fd0a",
+          "pid": 1428902,
+          "process_group_id": 1428902,
+          "raw": "execution/b246c676372d495e9a64a75f1cea5d28/B2/measure/result.json",
+          "raw_sha256": "680bb9dfddb11a5e75d025a0f587abd1e21682590119fdb0ec8d60383b3068f0",
+          "metrics": {
+            "latency": 300.56184250861406
+          },
+          "quality_passed": true,
+          "window": [
+            "2026-11-30T10:07:47.248303+00:00",
+            "2026-11-30T10:07:49.684374+00:00"
+          ],
+          "successes": 8,
+          "quality_score": 1.0,
+          "text_sha256": [
+            "a86951e80f5e517e4f8d2ee3d72160c12ea009f0d4e5cd57ad31049e4d1a7056"
+          ],
+          "measure_prefix_hits": 4096.0,
+          "measure_prefix_queries": 4104.0,
+          "raw_sha256_recomputed": "680bb9dfddb11a5e75d025a0f587abd1e21682590119fdb0ec8d60383b3068f0",
+          "reset": {
+            "queued": 0,
+            "in_flight": 0,
+            "checks": {
+              "queue_drained": true,
+              "prefix_cache_reset": true
+            },
+            "probe_before_hits": 432.0,
+            "reset_requested_at": "2026-11-30T10:07:44.797032+00:00",
+            "reset_reply": {
+              "success": true
+            },
+            "probe_after_hits": 0.0,
+            "probe_after_queries": 441.0,
+            "window": [
+              "2026-11-30T10:07:44.651208+00:00",
+              "2026-11-30T10:07:45.202952+00:00"
+            ]
+          },
+          "warmup": {
+            "completed": 4,
+            "window": [
+              "2026-11-30T10:07:45.396551+00:00",
+              "2026-11-30T10:07:47.075801+00:00"
+            ],
+            "prefix_hits": [
+              0.0,
+              512.0,
+              512.0,
+              512.0
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "recovery": {
+    "manifest-0": {
+      "files": 85,
+      "difference": null
+    },
+    "manifest-1": {
+      "files": 85,
+      "difference": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      }
+    },
+    "manifest-2": {
+      "files": 85,
+      "difference": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      }
+    },
+    "manifest-3": {
+      "files": 85,
+      "difference": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      }
+    },
+    "manifest-4": {
+      "files": 85,
+      "difference": {
+        "added": [],
+        "removed": [],
+        "changed": [
+          "state.json"
+        ]
+      }
+    },
+    "manifest-5": {
+      "files": 85,
+      "difference": {
+        "added": [],
+        "removed": [],
+        "changed": []
+      }
+    },
+    "recover-missing": {
+      "exit": 2,
+      "stderr": "Independent cleanup proof is required"
+    },
+    "recover-foreign-attempt": {
+      "exit": 2,
+      "stderr": "Cleanup proof does not match the pending comparison"
+    },
+    "recover-wrong-pid": {
+      "exit": 2,
+      "stderr": "Cleanup proof does not match the original service process"
+    },
+    "recover-matching": {
+      "exit": 0,
+      "stderr": ""
+    },
+    "recover-repeat": {
+      "exit": 0,
+      "stderr": ""
+    },
+    "state-0-after-interrupt": {
+      "sha256": "5b6d8df0ff44c1cb7f1353a2bbddf20f0a74b4f3eaa73fc4e5b05c3199eb06e1",
+      "pending": {
+        "attempt_id": "0b67a14404364630acc31b70ad120553",
+        "admitted_at": "2026-11-30T10:06:10.560484+00:00"
+      },
+      "budget": {
+        "attempts_debited": 1,
+        "run_seconds": 3600
+      },
+      "ledger": [
+        {
+          "event": "admitted",
+          "attempt_id": "0b67a14404364630acc31b70ad120553",
+          "attempt_debit": 1
+        }
+      ],
+      "attempts": []
+    },
+    "state-3-before-matching": {
+      "sha256": "5b6d8df0ff44c1cb7f1353a2bbddf20f0a74b4f3eaa73fc4e5b05c3199eb06e1",
+      "pending": {
+        "attempt_id": "0b67a14404364630acc31b70ad120553",
+        "admitted_at": "2026-11-30T10:06:10.560484+00:00"
+      },
+      "budget": {
+        "attempts_debited": 1,
+        "run_seconds": 3600
+      },
+      "ledger": [
+        {
+          "event": "admitted",
+          "attempt_id": "0b67a14404364630acc31b70ad120553",
+          "attempt_debit": 1
+        }
+      ],
+      "attempts": []
+    },
+    "state-4-after-matching": {
+      "sha256": "49c21abcddb0113b470b1cd9c6a6fe6972328316c969fa1495cc66a01fce6c08",
+      "pending": null,
+      "budget": {
+        "attempts_debited": 1,
+        "run_seconds": 3600
+      },
+      "ledger": [
+        {
+          "event": "admitted",
+          "attempt_id": "0b67a14404364630acc31b70ad120553",
+          "attempt_debit": 1
+        },
+        {
+          "event": "settled",
+          "attempt_id": "0b67a14404364630acc31b70ad120553",
+          "attempt_debit": 0,
+          "verdict": "INCONCLUSIVE"
+        }
+      ],
+      "attempts": [
+        {
+          "attempt_id": "0b67a14404364630acc31b70ad120553",
+          "verdict": "INCONCLUSIVE",
+          "reason": "L20X vLLM comparison interrupted after durable B2; A2 was not started",
+          "cleanup_proof_sha256": "49f7871e9540d8893d1b43c9195480454960d216c11a8535509b4fcfa99b8c2d"
+        }
+      ]
+    },
+    "state-5-after-repeat": {
+      "sha256": "49c21abcddb0113b470b1cd9c6a6fe6972328316c969fa1495cc66a01fce6c08",
+      "pending": null,
+      "budget": {
+        "attempts_debited": 1,
+        "run_seconds": 3600
+      },
+      "ledger": [
+        {
+          "event": "admitted",
+          "attempt_id": "0b67a14404364630acc31b70ad120553",
+          "attempt_debit": 1
+        },
+        {
+          "event": "settled",
+          "attempt_id": "0b67a14404364630acc31b70ad120553",
+          "attempt_debit": 0,
+          "verdict": "INCONCLUSIVE"
+        }
+      ],
+      "attempts": [
+        {
+          "attempt_id": "0b67a14404364630acc31b70ad120553",
+          "verdict": "INCONCLUSIVE",
+          "reason": "L20X vLLM comparison interrupted after durable B2; A2 was not started",
+          "cleanup_proof_sha256": "49f7871e9540d8893d1b43c9195480454960d216c11a8535509b4fcfa99b8c2d"
+        }
+      ]
+    },
+    "proof": {
+      "attempt_id": "0b67a14404364630acc31b70ad120553",
+      "observed_at": "2026-11-30T10:07:54.497395+00:00",
+      "reason": "L20X vLLM comparison interrupted after durable B2; A2 was not started",
+      "cleanup_complete": true,
+      "device_empty": true,
+      "device_id": "l20x-ba53a768da96",
+      "services": {
+        "26278c916113453fa69a599557f91cc9": {
+          "pid": 1425469,
+          "process_group_id": 1425469,
+          "started_at": "2026-11-30T10:06:11.341432Z",
+          "pid_absent": true,
+          "domain_empty": true,
+          "group_members": []
+        },
+        "b246c676372d495e9a64a75f1cea5d28": {
+          "pid": 1428902,
+          "process_group_id": 1428902,
+          "started_at": "2026-11-30T10:06:59.053415Z",
+          "pid_absent": true,
+          "domain_empty": true,
+          "group_members": []
+        }
+      }
+    }
+  }
+}
