@@ -1432,6 +1432,21 @@ def test_required_measurement_timeout_still_uses_bounded_cleanup(campaign):
     assert "capture" not in execution
 
 
+def test_snapshot_batches_binary_and_empty_git_blobs(campaign):
+    repo = campaign["repo"]
+    inputs = repo / "inputs"
+    inputs.mkdir()
+    blobs = {"a empty": b"", "b large": b"\0" * (8 * 1024 * 1024), "c tail": b"\n\0\r\n"}
+    for name, content in blobs.items():
+        (inputs / name).write_bytes(content)
+    subprocess.run(["git", "-C", str(repo), "add", "inputs"], check=True)
+    commit(repo)
+    revision = executor.service_revision(repo, ["inputs"])
+    destination = repo.parent / "snapshot"
+    executor.retain_service_revision(repo, destination, ["inputs", "inputs/c tail"], revision)
+    assert {p.name: p.read_bytes() for p in (destination / "inputs").iterdir()} == blobs
+
+
 @pytest.mark.parametrize("attribute", ["export-ignore", "export-subst"])
 def test_execution_preserves_tree_inputs_despite_export_attributes(campaign, attribute):
     repo = campaign["repo"]
