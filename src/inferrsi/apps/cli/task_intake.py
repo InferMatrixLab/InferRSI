@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import tempfile
 import uuid
 from importlib.resources import files
@@ -18,6 +19,10 @@ from pathlib import Path
 
 from ..storage.artifacts import file_lock
 from . import intake_contract as intake
+from .atomic_knowledge import AtomicKnowledgeCLI
+
+_SCHEMA_RESOURCE = "references/intake.json"
+_TASKS_SOURCE = "src/inferrsi/knowledge/data/skill_library/tasks/"
 
 
 def _spec_root() -> Path:
@@ -28,7 +33,39 @@ def spec_path(task: str) -> Path:
     return _spec_root() / task / "intake.json"
 
 
+def _sealed_spec(task: str, atomic: AtomicKnowledgeCLI) -> dict:
+    reference = atomic.source.tasks.get(task)
+    if reference is None:
+        raise intake.IntakeError("unknown_task", f"No installed task composition for {task}")
+    delivery = atomic.reader.read_selection(
+        reference, revision=atomic.catalog[reference]["revision"], layer="L3",
+        resource=_SCHEMA_RESOURCE, max_bytes=sys.maxsize, context={},
+    )
+    if delivery.receipt["status"] != "delivered" or len(delivery.bodies) != 1:
+        raise intake.IntakeError("unavailable_spec", f"No sealed intake schema for {task}")
+    (body,) = delivery.bodies
+    (receipt,) = delivery.receipt["delivered"]
+    if (receipt["source_path"] != f"{_TASKS_SOURCE}{task}/intake.json"
+            or receipt["source_range_verification"] != "verified_at_build"
+            or receipt["source_byte_range"] != [0, len(body)]
+            or receipt["source"]["sha256"] != receipt["sha256"]):
+        raise intake.IntakeError("unavailable_spec", f"Unverified sealed intake schema for {task}")
+    try:
+        spec = intake.load_spec(json.loads(body))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise intake.IntakeError("invalid_spec", f"{task}/intake.json: {exc}") from exc
+    if spec["task"] != task:
+        raise intake.IntakeError("invalid_spec", f"Sealed intake schema belongs to {spec['task']}")
+    return spec
+
+
 def load_spec(task: str) -> dict:
+    try:
+        atomic = AtomicKnowledgeCLI.installed()
+    except (KeyError, OSError, ValueError) as exc:
+        raise intake.IntakeError("unavailable_generation", str(exc)) from exc
+    if atomic is not None:
+        return _sealed_spec(task, atomic)
     path = spec_path(task)
     if not path.is_file():
         raise intake.IntakeError("unknown_task", f"No intake spec is packaged for {task}")

@@ -262,7 +262,8 @@ class AtomicReader:
         case = None
         if view["kind"] == "case":
             case = DecisionSource.from_bundle(reference, bundle, view)
-        plan = select_routes(composition, layer=layer, context=context, case=case, finding=finding)
+        plan = select_routes(composition, layer=layer, context=context, case=case, finding=finding,
+                             resource=resource)
         if resource_node is not None and not plan.refusal:
             plan = plan.for_resource(resource_node)
         if plan.refusal:
