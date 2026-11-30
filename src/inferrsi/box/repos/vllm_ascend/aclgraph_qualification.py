@@ -23,7 +23,8 @@ from .aclgraph_profile import (
     candidate_source,
 )
 from .group_engine import OPT_IN
-from .group_profile import GroupProfile
+from .group_profile import GroupProfile, reject_model_redirect
+from .group_profile import verify_model_inputs as _verify_model_inputs
 from .group_witness import external_id, matches_request
 
 _BOOT = "INFERRSI_BOX_HY4_GRAPH_QUALIFICATION"
@@ -52,19 +53,9 @@ def validate_qualification_options(options):
         not isinstance(engram, dict)
         or set(engram) - _ENGRAM_OPTIONS
         or any(type(value) is not bool for value in engram.values())
-        or os.environ.get("VLLM_MODEL_REDIRECT_PATH")
     ):
         raise BoxError("restart_required", "qualification has unsupported local model overrides")
-
-
-def _verify_model_inputs(model, config):
-    if (
-        config.model != model
-        or config.tokenizer != model
-        or config.hf_config_path not in (None, model)
-        or config.trust_remote_code is not False
-    ):
-        raise BoxError("binding_mismatch", "live engine input differs from the attested mount")
+    reject_model_redirect()
 
 
 @dataclass(frozen=True)
