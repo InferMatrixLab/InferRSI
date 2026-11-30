@@ -421,3 +421,46 @@ Register a deployment with Harness only after independent profile qualification
 for the exact model, versions, device, and serving workload. The device-free
 bridge test exercises routing and drain behavior. It records no Ascend device
 qualification.
+
+### Qualify the eager Harness lifecycle
+
+Run `tests/box/repos/run_ascend_eager_harness.py` in a new owned container with
+one visible NPU after the six #866 receipts have been independently reviewed.
+Use the same model input attestation and exclusive lease. Put the ended
+receipts at `<EAGER_PROOFS>/<ARM>/evidence.json` for `hot`, `cold-parent`,
+`cold-equivalent`, `cold-zeroed`, `late`, and `graph`. Prepare a tracked-clean
+parent checkout at the attested Ascend source revision and two direct child
+commits that differ only in the runner file. Their contents must match
+`equivalent.py` and `zeroed.py` retained by the hot arm.
+
+Freeze a Harness service-reuse settings document with a single latency scenario,
+`latency_ms` measured in `ms`, and an absolute exact-output check
+(`key: exact`, `threshold: 1`). Supply the approved latency gates in that
+document. The runner provides the frozen stage commands. Set
+`conditions.model` to the attested model revision and
+`conditions.effective_config` to an object containing the `lease_id`.
+The plan pins `settings_sha256`, `proofs` (all six receipt SHA-256 values),
+`attestation_sha256`, `lease_id`, `device`, `vllm_revision`,
+`ascend_revision`, `native_files` and `budget` (`max_minutes`,
+`attempt_seconds`, and `final_reserve_seconds`). The native inventory maps
+package-relative paths to size and SHA-256. Use the image's `_build_info.py`,
+extension, `libengram_hixl.so` and every runtime file in the
+`_cann_ops_custom` tree. The tracked root `.gitkeep` stays in the workspace.
+The runner copies verified native files without replacing retained source.
+
+```sh
+python tests/box/repos/run_ascend_eager_harness.py \
+  --plan <PLAN_JSON> --plan-sha256 <PLAN_SHA256> --settings <SETTINGS_JSON> \
+  --eager-proofs <EAGER_PROOFS> --input-attestation <INPUTS_JSON> \
+  --owner-proof <OWNER_JSON> --model <MODEL_MOUNT> --lease <LEASE_ID> \
+  --lease-directory <DEVICE_LOCK_DIRECTORY> --vllm-root <VLLM_ROOT> \
+  --native-root <ASCEND_IMAGE_SOURCE> --parent <PARENT_CHECKOUT> \
+  --equivalent <EQUIVALENT_CHECKOUT> --zeroed <ZEROED_CHECKOUT> --output <NEW_OUTPUT_DIR>
+```
+
+The first two hot candidates go through one owned service. A third activation
+resubmits the first candidate and uses a previous request receipt to exercise
+the stale-sample check. The run compares native outputs with the #866
+references and retains the Harness assessments and owner cleanup evidence.
+The round and final use their own services. A formal gain-gate failure stays
+a failure, and measured outputs remain available for the functional comparison.
