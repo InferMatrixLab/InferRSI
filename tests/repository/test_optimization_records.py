@@ -118,6 +118,11 @@ def checkout(tmp_path, monkeypatch):
     root = tmp_path / "checkout"
     root.mkdir()
     monkeypatch.chdir(root)
+    # A developer's own insteadOf rules would change the effective push URL.
+    isolated = tmp_path / "gitconfig"
+    isolated.write_text("", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(isolated))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     submit.git("init", "-b", "main")
     submit.git("config", "user.name", "Example Contributor")
     submit.git("config", "user.email", "contributor@example.invalid")
@@ -324,6 +329,66 @@ def test_retry_refuses_unapproved_commit_metadata(tmp_path, checkout, monkeypatc
     monkeypatch.setattr(submit, "command", checked)
     with pytest.raises(submit.SubmissionError, match="Commit metadata differs"):
         submit.publish(prepared.name, review["review_digest"], None)
+
+
+def staged_record(tmp_path):
+    prepared = records.prepare_record(export_for_record(tmp_path), tmp_path, facts=FACTS)
+    submit.git("switch", "-c", submit.branch_name(prepared.name))
+    submit.stage(prepared)
+    return prepared.name
+
+
+def failed_cli(capsys, *argv):
+    with pytest.raises(SystemExit) as exited:
+        submit.main(list(argv))
+    assert exited.value.code == 2
+    return capsys.readouterr().err
+
+
+ALIAS = "git@github-work:example-user/InferRSI.git"
+NOT_DIRECT = "Record review failed. The push URL must name github.com directly"
+
+
+def test_review_shows_why_an_ssh_alias_remote_is_rejected(tmp_path, checkout, capsys):
+    record_id = staged_record(tmp_path)
+    submit.git("remote", "set-url", "origin", ALIAS)
+    error = failed_cli(capsys, "review", record_id)
+    assert error.startswith(NOT_DIRECT)
+    assert "github-work" not in error and "example-user" not in error
+
+
+def test_review_checks_the_url_after_insteadof(tmp_path, checkout, capsys):
+    record_id = staged_record(tmp_path)
+    submit.git("config", "url.git@github-work:.insteadOf", "https://github.com/")
+    assert submit.git("remote", "get-url", "--push", "--all", "origin").decode().strip() == ALIAS
+    assert failed_cli(capsys, "review", record_id).startswith(NOT_DIRECT)
+
+    # The documented remedy: a direct push URL that the rule does not rewrite.
+    submit.git("remote", "set-url", "--push", "origin", "git@github.com:example-user/InferRSI.git")
+    assert submit.review(record_id, None)["push_repository"] == "example-user/InferRSI"
+
+
+def test_review_rejects_a_remote_with_two_push_urls(tmp_path, checkout, capsys):
+    record_id = staged_record(tmp_path)
+    for owner in ("example-user", "other-user"):
+        submit.git("config", "--add", "remote.origin.pushurl",
+                   f"https://github.com/{owner}/InferRSI.git")
+    error = failed_cli(capsys, "review", record_id)
+    assert error == "Record review failed. The push remote must have exactly one push URL\n"
+
+
+def test_cli_shows_fixed_workflow_errors_and_hides_path_errors(tmp_path, checkout, capsys):
+    bundle = export_for_record(tmp_path)
+    error = failed_cli(capsys, "prepare", str(bundle), str(checkout / "scratch"),
+                       "--withhold-prompt")
+    assert error == (
+        "Record prepare failed. Prepare records in private scratch space outside the worktree\n"
+    )
+    missing = tmp_path / "missing-record"
+    error = failed_cli(capsys, "stage", str(missing))
+    assert error == (
+        "Record stage failed. Check the source, record layout, and workflow prerequisites.\n"
+    )
 
 
 @pytest.mark.parametrize("damage", [None, "traversal", "tampered", "stray", "symlink"])

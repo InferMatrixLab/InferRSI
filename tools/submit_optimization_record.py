@@ -52,7 +52,7 @@ def branch_name(record_id):
 
 def require_branch(record_id):
     if git("symbolic-ref", "--short", "HEAD").decode().strip() != branch_name(record_id):
-        raise ValueError("Use this record's dedicated submission branch")
+        raise SubmissionError("Use this record's dedicated submission branch")
 
 
 def clean_changes():
@@ -67,12 +67,12 @@ def stage(prepared):
     destination = RECORD_ROOT / prepared.name
     if destination.exists():
         if records.load_record(destination)[1] != files:
-            raise ValueError("A different record already exists on this branch")
+            raise SubmissionError("A different record already exists on this branch")
     else:
         if clean_changes():
-            raise ValueError("Use a clean submission worktree")
+            raise SubmissionError("Use a clean submission worktree")
         if git("merge-base", BASE_REF, "HEAD") != git("rev-parse", "HEAD"):
-            raise ValueError("The submission branch must start from the fetched upstream main")
+            raise SubmissionError("The submission branch must start from the fetched upstream main")
         records.publish_files(RECORD_ROOT, prepared.name, files)
     git("add", "--", destination.as_posix())
     return destination
@@ -80,11 +80,17 @@ def stage(prepared):
 
 def push_repository(push_remote):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", push_remote):
-        raise ValueError("Invalid submission remote name")
-    url = git("remote", "get-url", "--push", "--all", push_remote).decode().strip()
-    parsed = FORK_URL.fullmatch(url)
+        raise SubmissionError("Invalid submission remote name")
+    # Git applies insteadOf rewrites here, so these are the URLs a push would use.
+    urls = git("remote", "get-url", "--push", "--all", push_remote).decode().splitlines()
+    if len(urls) != 1:
+        raise SubmissionError("The push remote must have exactly one push URL")
+    parsed = FORK_URL.fullmatch(urls[0])
     if not parsed or ".." in parsed[2]:
-        raise ValueError("Select a remote for InferRSI or your GitHub fork")
+        raise SubmissionError(
+            "The push URL must name github.com directly (https://github.com/, git@github.com: "
+            "or ssh://git@github.com/). SSH host aliases are not accepted"
+        )
     return f"{parsed[1]}/{parsed[2].removesuffix('.git')}"
 
 
@@ -131,20 +137,20 @@ def _check_entries(entries, paths, *, tree):
         meta, name = item.split(b"\t", 1)
         fields = meta.split()
         if fields[0] != b"100644" or fields[1 if tree else 2] != (b"blob" if tree else b"0"):
-            raise ValueError("Only ordinary non-executable record files may be published")
+            raise SubmissionError("Only ordinary non-executable record files may be published")
         parsed[name.decode()] = True
     if set(parsed) != set(paths):
-        raise ValueError("The selected record has unexpected index entries")
+        raise SubmissionError("The selected record has unexpected index entries")
 
 
 def review(record_id, attribution, push_remote="origin"):
     if not re.fullmatch(records.RECORD_ID, record_id):
-        raise ValueError("Invalid record ID")
+        raise SubmissionError("Invalid record ID")
     if attribution is not None and (
         not attribution or len(attribution) > 180 or any(ord(c) < 32 for c in attribution)
         or records.sanitize_prompt(attribution) != attribution
     ):
-        raise ValueError("Provide only public agent attribution")
+        raise SubmissionError("Provide only public agent attribution")
     require_branch(record_id)
     directory = RECORD_ROOT / record_id
     records.regular(RECORD_ROOT.parent, directory=True)
@@ -165,13 +171,13 @@ def review(record_id, attribution, push_remote="origin"):
         entries = git("ls-tree", "-r", "-z", head, "--", directory.as_posix())
         spec = f"{head}:"
     else:
-        raise ValueError("Submission must contain exactly one staged or committed record")
+        raise SubmissionError("Submission must contain exactly one staged or committed record")
     expected = b"".join(b"A\0" + path.encode() + b"\0" for path in sorted(paths))
     if changes != expected:
-        raise ValueError("The PR diff must add only the exact files for the selected record")
+        raise SubmissionError("The PR diff must add only the exact files for the selected record")
     _check_entries(entries, paths, tree=count == 1)
     if any(git("show", f"{spec}{path}") != content for path, content in paths.items()):
-        raise ValueError("Git contains different bytes from the validated record")
+        raise SubmissionError("Git contains different bytes from the validated record")
     title, body = pr_text(record_id, manifest["acceptance_issue"])
     details = {
         "repository": records.REPOSITORY, "base": "main", "base_commit": base,
@@ -225,7 +231,7 @@ def publish(record_id, approval, attribution, push_remote="origin"):
         if (remote["nameWithOwner"].lower() != fork.lower()
                 or (remote["parent"] or {}).get("nameWithOwner", "").lower()
                 != records.REPOSITORY.lower()):
-            raise ValueError("The push destination must be InferRSI or its GitHub fork")
+            raise SubmissionError("The push destination must be InferRSI or its GitHub fork")
     if not checked["committed_head"]:
         with TemporaryDirectory(prefix="inferrsi-record-commit-") as directory:
             message = Path(directory) / "message.txt"
@@ -235,7 +241,7 @@ def publish(record_id, approval, attribution, push_remote="origin"):
     committed = review(record_id, attribution, push_remote)
     head = committed["committed_head"]
     if not head or committed["review_digest"] != approval:
-        raise ValueError("Committed content differs from the approved review")
+        raise SubmissionError("Committed content differs from the approved review")
     lookup = (fork, branch, head, checked["title"], checked["body"])
     if url := _find_pr(*lookup):
         return url
@@ -288,7 +294,9 @@ def main(argv=None):
         if args.action == "prepare":
             checkout = Path(git("rev-parse", "--show-toplevel").decode().strip()).resolve()
             if args.scratch.resolve().is_relative_to(checkout):
-                raise ValueError("Prepare records in private scratch space outside the worktree")
+                raise SubmissionError(
+                    "Prepare records in private scratch space outside the worktree"
+                )
             path = records.prepare_record(
                 args.delivery, args.scratch,
                 facts=records.read_object(args.facts) if args.facts else {},
