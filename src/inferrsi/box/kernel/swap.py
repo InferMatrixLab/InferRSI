@@ -144,18 +144,50 @@ def _body(body: list[ast.stmt]) -> tuple[str, ...]:
     return tuple(ast.dump(statement) for statement in body)
 
 
-def _normalized_code(code: CodeType) -> CodeType:
-    return code.replace(
-        co_filename="<module>",
-        co_consts=tuple(
-            _normalized_code(item) if isinstance(item, CodeType) else item
-            for item in code.co_consts
-        ),
+# Format 2 serializes values without the reference table introduced in format 3.
+_MARSHAL_VALUE_FORMAT = 2
+
+
+def _constant_value(value: object) -> tuple[str, object]:
+    if isinstance(value, CodeType):
+        return "code", _code_value(value)
+    if isinstance(value, tuple):
+        return "tuple", tuple(_constant_value(item) for item in value)
+    if isinstance(value, frozenset):
+        # Python 3.10 writes set members in hash-dependent iteration order.
+        members = (marshal.dumps(_constant_value(item), _MARSHAL_VALUE_FORMAT) for item in value)
+        return "frozenset", tuple(sorted(members))
+    if isinstance(value, slice):
+        bounds = (value.start, value.stop, value.step)
+        return "slice", tuple(_constant_value(item) for item in bounds)
+    return "scalar", value
+
+
+def _code_value(code: CodeType) -> tuple:
+    # Compare code from separate source roots within the same Python version.
+    return (
+        code.co_argcount,
+        code.co_posonlyargcount,
+        code.co_kwonlyargcount,
+        code.co_nlocals,
+        code.co_stacksize,
+        code.co_flags,
+        code.co_code,
+        tuple(_constant_value(item) for item in code.co_consts),
+        code.co_names,
+        code.co_varnames,
+        code.co_freevars,
+        code.co_cellvars,
+        code.co_name,
+        getattr(code, "co_qualname", None),
+        code.co_firstlineno,
+        code.co_linetable,
+        getattr(code, "co_exceptiontable", b""),
     )
 
 
 def _code_hash(code: CodeType) -> str:
-    return hashlib.sha256(marshal.dumps(_normalized_code(code))).hexdigest()
+    return hashlib.sha256(marshal.dumps(_code_value(code), _MARSHAL_VALUE_FORMAT)).hexdigest()
 
 
 def _resolve(module: ModuleType, name: str):
