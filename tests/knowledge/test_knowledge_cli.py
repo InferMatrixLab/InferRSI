@@ -126,8 +126,9 @@ def test_collect_selects_explicit_checkout_identity():
 
 @pytest.mark.parametrize("authority", ["checkout", "store"])
 @pytest.mark.parametrize("ranked", [False, True], ids=["exact", "ranked"])
+@pytest.mark.parametrize("bundled_seal", [f"sha256:{'1' * 64}", None], ids=["host", "standalone"])
 def test_collect_explicit_source_uses_its_own_authority(
-    authority, ranked, capsys, monkeypatch, tmp_path,
+    authority, ranked, bundled_seal, capsys, monkeypatch, tmp_path,
 ):
     identity = f"checkout:{SOURCE}"
     source_args = ["--skill-root", str(SKILLS)]
@@ -139,7 +140,7 @@ def test_collect_explicit_source_uses_its_own_authority(
         source_args = ["--store", str(tmp_path)]
 
     def missing_records():
-        raise FileNotFoundError("The sealed plugin omits the legacy Record catalog")
+        pytest.fail("Explicit Collect must not consult the legacy package catalog")
 
     monkeypatch.setattr(knowledge_operations, "knowledge_records", missing_records)
     monkeypatch.setattr(knowledge_find, "installed_skill_root", lambda: tmp_path / "absent-library")
@@ -150,7 +151,7 @@ def test_collect_explicit_source_uses_its_own_authority(
     )
     assert main(
         ["collect", *selectors, *source_args, "--json"],
-        bundled_seal=f"sha256:{'1' * 64}",
+        bundled_seal=bundled_seal,
     ) == 0
     streams = capsys.readouterr()
     assert not streams.err

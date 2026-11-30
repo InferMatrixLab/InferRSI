@@ -1,4 +1,4 @@
-"""The host's bounded public inventory of its installed Knowledge generation."""
+"""Bounded public inventory of an installed Knowledge generation."""
 
 import sys
 from argparse import Namespace
@@ -15,7 +15,7 @@ def collect_inventory(atomic: AtomicKnowledgeCLI, args: Namespace, revisions: di
         args.skill_root is not None, args.store is not None,
     )):
         raise ValueError(
-            "Bundled generation Collect supports inventory with --id, --revision, --kind, "
+            "Installed generation Collect supports inventory with --id, --revision, --kind, "
             "--limit and --max-bytes. Use the returned pinned read for L0 content."
         )
     if args.limit < 1 or (args.max_bytes is not None and args.max_bytes < 1):

@@ -28,14 +28,23 @@ def bundled(tmp_path, monkeypatch):
     )
 
     def legacy_reader(_args):
-        pytest.fail("A bundled generation must never fall back to the legacy Collect source")
+        pytest.fail("Installed Collect must never fall back to the legacy Collect source")
 
     monkeypatch.setattr(cli, "_knowledge_reader", legacy_reader)
     return target, generation, digest((target / SEAL).read_bytes())
 
 
-def test_default_collect_and_next_read_share_one_host_generation(bundled, capsys):
+@pytest.fixture(params=["host", "standalone"])
+def installed_selection(request, bundled, monkeypatch):
     target, generation, seal = bundled
+    if request.param == "standalone":
+        monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", generation)
+        seal = None
+    return target, generation, seal
+
+
+def test_collect_and_next_read_share_one_installed_generation(installed_selection, capsys):
+    target, generation, seal = installed_selection
     before = file_bytes(target)
 
     assert cli.main(DEFAULT_COLLECT, bundled_seal=seal) == 0
@@ -138,8 +147,8 @@ def test_host_find_keeps_an_explicit_checkout_source(bundled, tmp_path, monkeypa
     assert "knowledge_generation" not in result and not result["items"]
 
 
-def test_inventory_limits_and_exact_revisions_use_the_bundled_source(bundled, capsys):
-    _, generation, seal = bundled
+def test_inventory_limits_and_exact_revisions_use_the_installed_source(installed_selection, capsys):
+    _, generation, seal = installed_selection
     assert cli.main(DEFAULT_COLLECT, bundled_seal=seal) == 0
     result = json.loads(capsys.readouterr().out)
     [item] = result["items"]
@@ -165,8 +174,8 @@ def test_inventory_limits_and_exact_revisions_use_the_bundled_source(bundled, ca
         assert empty["omissions"] == [{"id": ref, "reason": reason}]
 
 
-def test_host_collect_obeys_reader_authorization(bundled, monkeypatch, capsys):
-    _, _, seal = bundled
+def test_installed_collect_obeys_reader_authorization(installed_selection, monkeypatch, capsys):
+    _, _, seal = installed_selection
     ref = "package:entry-analysis-example"
     original = AtomicReader.__init__
 
@@ -202,6 +211,34 @@ def test_unavailable_host_generation_fails_closed(bundled, problem, capsys):
         assert rejected.value.code == 2
         output = capsys.readouterr()
         assert not output.out and "Cannot open bundled Knowledge generation" in output.err
+
+
+@pytest.mark.parametrize(("problem", "diagnostic"), [
+    ("empty-selector", "requires a full SHA-256 generation"),
+    ("stale-selector", "Requested generation is unavailable"),
+    ("missing-seal", Path(SEAL).name),
+    ("changed-payload", "differ from the sealed generation"),
+])
+def test_unavailable_standalone_collect_generation_fails_closed(
+    bundled, problem, diagnostic, monkeypatch, capsys,
+):
+    target, generation, _ = bundled
+    if problem == "empty-selector":
+        generation = ""
+    elif problem == "stale-selector":
+        generation = f"sha256:{'0' * 64}"
+    elif problem == "missing-seal":
+        (target / SEAL).unlink()
+    else:
+        payload = target / "skills/task-day-0/SKILL.md"
+        payload.write_bytes(payload.read_bytes() + b"\n")
+    monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", generation)
+
+    with pytest.raises(SystemExit) as rejected:
+        cli.main(DEFAULT_COLLECT)
+    assert rejected.value.code == 2
+    output = capsys.readouterr()
+    assert not output.out and diagnostic in output.err
 
 
 def test_host_manifest_preserves_the_legacy_default_until_cutover():

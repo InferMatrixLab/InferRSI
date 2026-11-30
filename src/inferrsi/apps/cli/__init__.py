@@ -719,12 +719,18 @@ def main(argv: list[str] | None = None, *, bundled_seal: str | None = None) -> i
                 _print_find(result)
             return 0
         if args.command == "collect":
-            revisions = _revisions(args.revisions or [])
-            if bundled_seal is not None and args.skill_root is None and args.store is None:
-                from .atomic_collect import collect_inventory
-                from .atomic_knowledge import AtomicKnowledgeCLI
+            from .atomic_knowledge import GENERATION_SELECTOR, AtomicKnowledgeCLI
 
+            revisions = _revisions(args.revisions or [])
+            if args.skill_root is not None or args.store is not None:
+                atomic = None
+            elif bundled_seal is not None:
                 atomic = AtomicKnowledgeCLI.bundled(bundled_seal)
+            else:
+                atomic = AtomicKnowledgeCLI.installed()
+            if atomic is not None:
+                from .atomic_collect import collect_inventory
+
                 result = collect_inventory(atomic, args, revisions)
             else:
                 result = _knowledge_reader(args).collect(
@@ -743,8 +749,8 @@ def main(argv: list[str] | None = None, *, bundled_seal: str | None = None) -> i
                     relevance_method=args.relevance_method,
                     context_bytes=args.context_bytes,
                     decision_cards=_decision_cards(args.decision_card or []),
-                    # Sealed plugin runtimes omit the legacy package catalog.
-                    include_package=bundled_seal is None,
+                    # Sealed installs can omit the legacy package catalog.
+                    include_package=bundled_seal is None and GENERATION_SELECTOR not in os.environ,
                 )
             if args.relevance_method is None and result.get("selection", {}).get("ranking_applied"):
                 print("collect text queries use Find ranking. "

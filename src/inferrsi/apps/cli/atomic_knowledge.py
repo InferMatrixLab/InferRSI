@@ -21,6 +21,7 @@ from .atomic_findings import InstalledFindings
 from .atomic_records import InstalledRecords
 
 _SKILL_LIBRARY_SOURCE = "src/inferrsi/knowledge/data/skill_library/"
+GENERATION_SELECTOR = "INFERRSI_KNOWLEDGE_GENERATION"
 
 
 class AtomicKnowledgeCLI:
@@ -38,11 +39,11 @@ class AtomicKnowledgeCLI:
 
     @classmethod
     def installed(cls) -> AtomicKnowledgeCLI | None:
-        expected = os.environ.get("INFERRSI_KNOWLEDGE_GENERATION")
+        expected = os.environ.get(GENERATION_SELECTOR)
         if expected is None:
             return None
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected):
-            raise ValueError("INFERRSI_KNOWLEDGE_GENERATION requires a full SHA-256 generation")
+            raise ValueError(f"{GENERATION_SELECTOR} requires a full SHA-256 generation")
         root = Path(__file__).resolve().parents[2] / "_atomic"
         return cls(InstalledGeneration(root, expected=expected))
 
