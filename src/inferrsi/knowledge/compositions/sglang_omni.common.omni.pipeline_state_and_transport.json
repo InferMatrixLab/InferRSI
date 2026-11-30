@@ -1,0 +1,196 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang-Omni stage DAG, process replicas and transport lifetime",
+    "summary": "Map normal, fan-in, streaming and terminal edges separately while preserving request identity, abort state and sender-buffer ownership.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang-omni source snapshot 2cfb3b67becb437b70751defe37e63d3af4eedb0"
+      ],
+      "conditions": [
+        "Resolve the exact PipelineConfig, model variant, process placement and device topology.",
+        "Annotate scheduler, process replica, TP ranks, tensor device and state owner per stage."
+      ]
+    },
+    "limitations": [
+      "This revision has no generic public transport selector and no supported OmniScheduler.event_loop_overlap toggle.",
+      "Stage-list order need not equal execution order; transport implementation files do not imply selectable production support.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang_omni",
+    "backend": "common",
+    "scenario": "omni.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.omni.pipeline_state_and_transport.json",
+        "sha256": "f91c05821a0f0db079b5d00a13761e972311c4752c82ea510a49e304a410af71"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/config/schema.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/comm/router.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/omni_scheduler.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/config/schema.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/comm/router.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/omni_scheduler.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "sglang_omni.common.omni.pipeline_state_and_transport",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/sglang-omni/sub-skills/sglang-omni-architecture/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:sglang_omni.common.omni.pipeline_state_and_transport.original",
+          "revision": "sha256:11d352920408531eb753bae3913ea4ac54eb5eb25ae3cc2dfe8359bc41537e76"
+        },
+        "identity": {
+          "ref": "package:sglang_omni.common.omni.pipeline_state_and_transport.original.identity",
+          "revision": "sha256:48a38422a04463ebe27114ac2893c6d62fb3111f87bf9282491e8fdefb798b1a"
+        },
+        "status": {
+          "ref": "package:sglang_omni.common.omni.pipeline_state_and_transport.original.status",
+          "revision": "sha256:d6c7aa6dea762578e3e7841db9937ed14fdec9b5c690b01a35b5b71968cc6437"
+        },
+        "summary": {
+          "ref": "package:sglang_omni.common.omni.pipeline_state_and_transport.original.summary",
+          "revision": "sha256:ed6d96daf588e9aa84a3c3bd55d3f505ac2a52b8cd77b6aa38cdc43c56a3c642"
+        },
+        "translation": {
+          "ref": "package:sglang_omni.common.omni.pipeline_state_and_transport.original.translation",
+          "revision": "sha256:dc0a0449c04e9d2f5a9c69000c1b26b65353594da6fb8b07f3f7ae9d714b80b0"
+        },
+        "identity-2": {
+          "ref": "package:sglang_omni.common.omni.pipeline_state_and_transport.original.identity-2",
+          "revision": "sha256:837e14380242944a5b4da65956377100855023080af9e86fe1a77247cb68c6fa"
+        },
+        "sources": {
+          "ref": "package:sglang_omni.common.omni.pipeline_state_and_transport.original.sources",
+          "revision": "sha256:0f15b0678c79bd6ecf7e601208f7e5d9beb84b9d0b7372883c87ac06a7955c46"
+        },
+        "skill-documents": {
+          "ref": "package:sglang_omni.common.omni.pipeline_state_and_transport.original.skill-documents",
+          "revision": "sha256:a21b3ce90969436bebc9fb30fe937f378212e72764fdaa1b6a7ec6d263f65816"
+        },
+        "scope": {
+          "ref": "package:sglang_omni.common.omni.pipeline_state_and_transport.original.scope",
+          "revision": "sha256:44ee6d5700e2766ca90107e34296bf66b24764dc6c5ef2435dcd4df2568dd6a1"
+        },
+        "actions": {
+          "ref": "package:sglang_omni.common.omni.pipeline_state_and_transport.original.actions",
+          "revision": "sha256:c8c7690d655a3ed41e84e0daf6c537e70cde14a2a7def81bb6a0139b053dc29d",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "validation": {
+          "ref": "package:sglang_omni.common.omni.pipeline_state_and_transport.original.validation",
+          "revision": "sha256:34d998d93e0bc7f69515414762f0352acc43c9907399bc57cac89c11c303a84c"
+        },
+        "limits": {
+          "ref": "package:sglang_omni.common.omni.pipeline_state_and_transport.original.limits",
+          "revision": "sha256:a039124cab0bc1d6fbbd5f18ec0561b43735f73690bfcb984792f9e97ba2a384"
+        },
+        "verification": {
+          "ref": "package:sglang_omni.common.omni.pipeline_state_and_transport.original.verification",
+          "revision": "sha256:42e67cdf25518c82367528091c8f5f15b26feba2f8098135e37b03ceb7791777"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.sglang-omni.architecture-guide.original",
+          "revision": "sha256:ff8e18cb2bb722448318ddc34e8359c24496597f9dcdbe1e8e1ed00b8e401d5c"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary",
+            "identity-2",
+            "verification"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/sglang-omni/sub-skills/sglang-omni-architecture/SKILL.md": "attachment-1"
+  }
+}

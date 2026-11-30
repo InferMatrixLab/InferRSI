@@ -1,0 +1,196 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "vLLM-Omni stage ownership and constrained execution search",
+    "summary": "Trace pipeline contracts, replica affinity and transfer lifetimes before changing placement, parallelism, batching or execution modes.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-project/vllm-omni source snapshot 52194f24fa42e14d1c5e096f4bea4dc7f95cffa1"
+      ],
+      "conditions": [
+        "Choose one concrete model pipeline and record input/output, state, schedule unit, device and termination per stage.",
+        "Separate immutable model topology from resolved deployment configuration."
+      ]
+    },
+    "limitations": [
+      "Lower resolution, fewer diffusion steps, quantization and approximate caches require their own quality budgets.",
+      "A schema field or accepted configuration is not proof of runtime support for every model/backend combination.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm_omni",
+    "backend": "common",
+    "scenario": "omni.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.omni.stage_ownership_and_search.json",
+        "sha256": "1d82d50dfdfa694e9a4207e4da2da935854e1fdd632a0fbe22c076cbaf7c9bcb"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/config/stage_config.py#L229-L399",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/engine/stage_pool.py#L465-L509",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/distributed/omni_connectors/connectors/base.py#L12-L103",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/config/stage_config.py#L229-L399",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/engine/stage_pool.py#L465-L509",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/distributed/omni_connectors/connectors/base.py#L12-L103",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "vllm_omni.common.omni.stage_ownership_and_search",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-architecture/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original",
+          "revision": "sha256:441bc5c70f62057f642e42c27df452db395c4b6dfec1d4be0337ed5aeda5c903"
+        },
+        "identity": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.identity",
+          "revision": "sha256:eaca799720f846acafb8685ac3cd22047b4abe7ad322d74a7b35134d81da3df0"
+        },
+        "status": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.status",
+          "revision": "sha256:d83258be5f08e5b72f7dc6c8cd35b41d90a7d19aace907d6506c2c4cb72a2de7"
+        },
+        "summary": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.summary",
+          "revision": "sha256:51c72f8a5ac58a0c1a28940d760d1d6304f728c6dec34edbf92cfb2029ab230b"
+        },
+        "translation": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.translation",
+          "revision": "sha256:5200024b133b13ad7a7fd235d64b0cde57c15347de1c0aaec3f065d324ada250"
+        },
+        "identity-2": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.identity-2",
+          "revision": "sha256:47c14ee6081ca644f3126ecc341b1a44afff7aeda76ad2ac2f7ce704ab57781a"
+        },
+        "sources": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.sources",
+          "revision": "sha256:0bad7127a6cb2142f45e33afab9f810243c08f971634cc2583cea96611448c31"
+        },
+        "skill-documents": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.skill-documents",
+          "revision": "sha256:6183696a9d610226a4e8d01f32f7a8150d21c311afc600f204ead23e6a97cd48"
+        },
+        "scope": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.scope",
+          "revision": "sha256:47343c7abaa999be9b1523cd7007348bc43113d69b2998174396b9b8f8eef2c3"
+        },
+        "actions": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.actions",
+          "revision": "sha256:2e4e90145c746c05fc598c32a5f0bc5f0ce1cb800e6739c47c617fc1d3aad008",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "validation": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.validation",
+          "revision": "sha256:a8e789116ba053a6a3126a2f9dfaafffb61fb0618363657c2f1089bb5192ff82"
+        },
+        "limits": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.limits",
+          "revision": "sha256:15be04738baf44ef98b6014445cadad9eecd4d967ce28829be8a71d1ff0f1192"
+        },
+        "verification": {
+          "ref": "package:vllm_omni.common.omni.stage_ownership_and_search.original.verification",
+          "revision": "sha256:10dce94f7f17344fd0fa0c74ec87bed833a55de20d2dfdffd0d2fe80e8d0e67e"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.vllm-omni.architecture-guide.original",
+          "revision": "sha256:8281b3ccac3fa3468c9e79492f4fa9daa3f82270e1f45d8017e53d61da928800"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary",
+            "identity-2",
+            "verification"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-architecture/SKILL.md": "attachment-1"
+  }
+}
