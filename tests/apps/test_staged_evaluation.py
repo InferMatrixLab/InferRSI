@@ -558,7 +558,7 @@ def test_first_round_retry_budget(campaign, monkeypatch):
     change_formal(campaign, commands=settings()["commands"])
     begin(campaign)
     submit(campaign, version="quick", a=90)
-    entered = switch(campaign)
+    switch(campaign)
     diagnose(campaign)
     failed = submit(campaign, version="missing", a=80, quality_missing=True, expected=2)
     attempt = failed["latest_observation"]
@@ -575,7 +575,9 @@ def test_first_round_retry_budget(campaign, monkeypatch):
         "--repair-reason",
         "fix scorer input",
     )
-    instant = time.time() + entered["remaining_search_seconds"] - 5
+    plan, state = _state._control(campaign["root"])
+    # Leave five seconds at retry admission, regardless of earlier fixture runtime.
+    instant = _state._service_deadline(state) - plan["final_reserve_seconds"] - 5
     with monkeypatch.context() as patch:
         patch.setattr(_state, "time", SimpleNamespace(time=lambda: instant))
         with pytest.raises(SystemExit):

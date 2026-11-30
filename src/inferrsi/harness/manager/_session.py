@@ -11,6 +11,7 @@ from functools import partial
 from pathlib import Path
 
 from ._requests import SessionRequest, StartBenchmarkSession, StartProjectSession
+from ._static_round import CONFIG, configuration
 
 
 def run_session(
@@ -30,6 +31,10 @@ def run_session(
     root = request.session.resolve()
     if isinstance(request, (StartProjectSession, StartBenchmarkSession)):
         project = isinstance(request, StartProjectSession)
+        static_check = configuration(
+            request.candidate_static_check, request.static_check_timeout_seconds,
+        )
+        static_settings = {CONFIG: static_check} if static_check else {}
         initialize = state.initialize
         if project and complete_project is not None:
             initialize = partial(complete_project, initialize=state.initialize)
@@ -117,6 +122,7 @@ def run_session(
                     "python": request.python,
                     **state._service_execution_policy(),
                     **({"allow_final_continuation": True} if allow_continuation else {}),
+                    **static_settings,
                     **settings,
                 }
                 result = initialize(root, plan)
@@ -124,7 +130,8 @@ def run_session(
                     "Run session baseline before candidate search. Record the measured "
                     "bottleneck with session diagnose before knowledge or rounds. "
                     "Use session round for each "
-                    "committed candidate; investigate INCONCLUSIVE results before explicit retry. "
+                    + ("candidate snapshot; " if static_check else "committed candidate; ")
+                    + "investigate INCONCLUSIVE results before explicit retry. "
                     "Finish with session final; final does not collect a profile."
                 )
                 return result
@@ -183,7 +190,8 @@ def run_session(
                 "ranking_policy": ranking_policy.receipt(),
                 "evaluation_timeout_seconds": request.evaluation_timeout_seconds,
                 "evaluation_prefix": evaluation_prefix, "python": request.python,
-                "runtime_identity": session_runtime_identity(), **candidate, **settings}
+                "runtime_identity": session_runtime_identity(), **candidate, **settings,
+                **static_settings}
         plan["comparison"] = (
             {"protocol": "abba", "decision": request.decision,
              "require_explanation": request.require_explanation}
@@ -247,7 +255,12 @@ def run_session(
             raise ValueError("Round decision declarations require a benchmark or AB/BA campaign")
         if getattr(request, "knowledge_ref", None) is not None:
             raise ValueError("Round knowledge references require a benchmark or AB/BA campaign")
-        return state.service_command(root, request, ranking_policy_for=ranking_policy_for)
+        result = state.service_command(root, request, ranking_policy_for=ranking_policy_for)
+        if request.action in ("round", "recover"):
+            return state.continue_static_round(
+                root, result, cancel=getattr(request, "cancel_static_check", None),
+            )
+        return result
     if (
         request.action in ("baseline", "refresh-references", "resume", "profile")
         or getattr(request, "end_search", False)
@@ -275,9 +288,11 @@ def run_session(
         )
     assess = partial(evaluator.assess_ordinary, assess_packaged=assess_packaged)
     if request.action == "recover":
-        return state.recover(
-            root, assess, confirm_domain_empty=getattr(request, "confirm_domain_empty", False)
+        result = state.recover(
+            root, assess, confirm_domain_empty=request.confirm_domain_empty,
+            cancel_static_check=request.cancel_static_check,
         )
+        return state.continue_static_round(root, result, assess, cancel=request.cancel_static_check)
     final = request.action == "final"
     mechanism = None
     if not final and getattr(request, "mechanism_file", None) is not None:
@@ -295,7 +310,7 @@ def run_session(
                 f"{len(mechanism['expect'])} expectations need {needed} repetitions under "
                 f"--require-explanation; the campaign froze {settings['repetitions']}. "
                 "Declare fewer expectations")
-    return state.evaluate_round(
+    result = state.evaluate_round(
         root, candidate=None if final else request.candidate,
         hypothesis="Independent final of the selected candidate" if final else request.hypothesis,
         usage=request.usage_export, execute=executor.execute_ordinary, assess=assess, final=final,
@@ -306,3 +321,4 @@ def run_session(
         knowledge_refs=getattr(request, "knowledge_ref", None),
         mechanism=mechanism,
     )
+    return state.continue_static_round(root, result, assess) if not final else result
