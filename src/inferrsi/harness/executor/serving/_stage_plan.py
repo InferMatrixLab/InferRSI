@@ -34,7 +34,10 @@ def service_stage_descriptor(row, previous, protocol, *, appended=False, parent_
         raise ValueError("Stage cannot nest transitions or change model, precision or topology")
     if appended:
         # Keep existing gates, workload definitions and their scoring order intact.
-        variable = {"staged_evaluation", "protocol_id", "scenarios", "objectives", "ranking"}
+        variable = {
+            "staged_evaluation", "protocol_id", "scenarios", "objectives", "ranking",
+            "reference_guard",
+        }
         if (
             any(
                 settings.get(k) != previous.get(k)

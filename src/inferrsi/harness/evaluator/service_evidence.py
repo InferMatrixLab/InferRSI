@@ -3,7 +3,62 @@
 from pathlib import Path
 
 from ..records import service_io
-from . import service
+from . import reference_guard, service
+
+
+def service_short_check(plan, job):
+    guard = plan.get("comparison", {}).get("reference_guard", {})
+    if job["role"] == "candidate" or (
+        job["role"] == "baseline"
+        and job.get("reference_kind") not in ("parent", "stage_parent", "final_baseline")
+    ):
+        return guard.get("short_check")
+    return None
+
+
+def service_short_check_receipt(root, directory, check, job, execution):
+    """Check the baseline probe's process record and the bound metric receipt."""
+    step = next(item for item in execution["steps"] if item["id"] == "short-check")
+    binding = execution["binding"]
+    relative = "execution/short-check/result.json"
+    document = None
+    if step.get("cleanup_verified") is True and step["status"] == "completed":
+        try:
+            process = service_io.read(service_io.safe_path(
+                directory, "execution/short-check/execution.json",
+            ))
+            result = service_io.read(service_io.safe_path(directory, relative))
+            if (result.get("binding") == binding and process.get("status") == "completed"
+                    and process.get("cleanup_verified") is True
+                    and all(step.get(k) == v for k, v in process.items())):
+                document = result
+        except (OSError, ValueError):
+            pass
+    comparison = job["role"] == "candidate"
+    ledger = job.get("reference_guard_before") or {}
+    anchor = ledger.get("short_check_anchor", {}).get("value")
+    reason, value, drift = reference_guard.evaluate_short_check_result(
+        check, step["status"], document, anchor=anchor if comparison else None,
+    )
+    if comparison and anchor is None:
+        reason = reference_guard.REFERENCE_CHECK_UNAVAILABLE
+    return reason, {
+        "value": value, "unit": check["unit"], "metric_key": check["metric_key"],
+        "measured_at": step["ended_at"],
+        "receipt_path": (directory / relative).relative_to(root).as_posix(),
+        "binding": binding, "attempt_id": binding["attempt_id"],
+        **({"current": value, "anchor": anchor, "drift_pct": drift,
+            "max_drift_pct": check["max_drift_pct"]} if comparison else {}),
+        **({"reason": reason} if reason else {}),
+    }
+
+
+def _guard_rejected(directory, execution, assessed, reason):
+    return (reason in reference_guard.REFERENCE_BLOCK_REASONS
+            and assessed["reason"] == reason and assessed["verdict"] == "INCONCLUSIVE"
+            and not (directory / "service").exists()
+            and all(step["id"] in ("precheck", "short-check") or step["status"] == "skipped"
+                    for step in execution.get("steps", ())))
 
 
 def service_reference_snapshot(reference):
@@ -23,7 +78,9 @@ def service_choice(pending, execution):
     return {
         **({k: pending[k] for k in ("stage_id", "stage_protocol", "protocol_id")}
            if "stage_id" in pending else {}),
-        "kind": "candidate" if pending["role"] == "candidate" else "baseline",
+        "kind": pending.get("candidate_kind", (
+            "candidate" if pending["role"] == "candidate" else "baseline"
+        )),
         "attempt_id": pending["attempt_id"],
         "candidate_id": pending["candidate_id"],
         "path": pending["path"] + "/candidate",
@@ -34,6 +91,8 @@ def service_choice(pending, execution):
         "effective_config_path": pending["path"] + "/effective-config.json",
         "measurements": execution["measurements"],
         "quality_score": execution["quality_score"],
+        **({"short_check_anchor": execution["short_check"]}
+           if pending["role"] == "baseline" and "short_check" in execution else {}),
         "protocol_path": pending["protocol_path"],
         "binding": execution["binding"],
         "parent_reference_at_acceptance": (
@@ -50,6 +109,13 @@ def service_choice(pending, execution):
 
 def service_reference_result(root, directory, plan, job, result):
     """Verify cleanup independently of the quality and performance receipts."""
+    assessment = result.get("assessment") or {}
+    if (isinstance(assessment, dict)
+            and assessment.get("reason") == reference_guard.REFERENCE_CHECK_UNAVAILABLE):
+        cleaned = (result.get("cleanup_verified") is True and not evaluation_reason(
+            root, plan, {**job, "execution": result, "assessment": assessment},
+        ))
+        return cleaned, False
     try:
         binding = result["binding"]
         owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
@@ -63,8 +129,7 @@ def service_reference_result(root, directory, plan, job, result):
         )
     except (KeyError, ValueError, OSError, TypeError, AttributeError):
         return False, False
-    assessment = result.get("assessment") or {}
-    performance_only = job.get("reference_kind") == "final_baseline"
+    performance_only = job.get("reference_kind") in ("parent", "final_baseline")
     valid = (
         cleaned
         and result.get("status") == "completed"
@@ -96,6 +161,25 @@ def evaluation_reason(root, plan, record):
     execution, assessed = record["execution"], record["assessment"]
     try:
         directory = service_io.safe_path(root, record["path"])
+        guard = plan.get("comparison", {}).get("reference_guard")
+        if execution.get("reference_guard_precheck") or (
+            record["role"] == "candidate" and guard and not guard.get("disabled")
+        ):
+            ledger = record.get("reference_guard_before")
+            reason = reference_guard.evaluate_reference_guard_precheck(
+                guard, ledger, now=record["started_at"],
+            )
+            recorded_reason = execution.get("reference_guard_precheck")
+            if reason or recorded_reason:
+                if (record["role"] == "candidate" and reason == recorded_reason
+                        and _guard_rejected(directory, execution, assessed, reason)):
+                    return None
+                return "unverifiable_reference_guard"
+            if guard and not guard.get("disabled") and (
+                ledger["epoch"] != record["reference_epoch"]
+                or ledger.get("short_check_anchor") != record["initial"].get("short_check_anchor")
+            ):
+                return "unverifiable_reference_guard"
         expected = execution["binding"]
         if (
             any(expected[key] != record[key] for key in ("attempt_id", "revision", "conditions"))
@@ -143,6 +227,16 @@ def evaluation_reason(root, plan, record):
             if not rejected or retained != precheck or assessed["verdict"] != "FAIL":
                 return "unverifiable_evaluation_evidence"
             return None
+        if check := service_short_check(plan, record):
+            reason, probe = service_short_check_receipt(root, directory, check, record, execution)
+            if (probe != execution.get("short_check") or precheck.get("passed") is not True
+                    or precheck.get("status") != "completed"):
+                return "unverifiable_reference_guard"
+            if reason:
+                return (None if _guard_rejected(directory, execution, assessed, reason)
+                        else "unverifiable_reference_guard")
+        if assessed["reason"] in reference_guard.REFERENCE_BLOCK_REASONS:
+            return "unverifiable_reference_guard"
         owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
         ready = receipt("ready")
         if (
@@ -204,7 +298,7 @@ def evaluation_reason(root, plan, record):
                 return "unverifiable_evaluation_evidence"
         if assessed["verdict"] != ("PASS" if passed and gate["passed"] else "FAIL"):
             return "unverifiable_evaluation_evidence"
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
         return "unverifiable_evaluation_evidence"
     return None
 
@@ -224,6 +318,7 @@ def _reference_records(state):
             for i, (ref, run) in enumerate(zip(execution["references"], execution["runs"])):
                 yield {
                     **ref,
+                    "candidate_kind": ref["kind"],
                     "role": "baseline",
                     "path": Path(ref["path"]).parent.as_posix(),
                     "reference_kind": (
@@ -285,6 +380,9 @@ def service_settlement_reason(root, plan, state, record):
     """Recheck the evidence needed to settle this attempt's verdict."""
     kind = record["kind"]
     assessed = record["assessment"]
+    if (kind in ("baseline", "round")
+            and assessed["reason"] in reference_guard.REFERENCE_BLOCK_REASONS):
+        return evaluation_reason(root, plan, record)
     if kind not in ("baseline", "round", "final") or assessed["verdict"] not in ("PASS", "FAIL"):
         return None
     if (kind == "round" and assessed["verdict"] == "FAIL"

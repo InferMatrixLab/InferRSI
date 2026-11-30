@@ -7,6 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from ...evaluator.reference_guard import validate_reference_guard
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, private_git_environment, retain
@@ -25,8 +26,14 @@ def validate_service_conditions(conditions):
     service_io.no_fingerprints(conditions)
 
 
-def validate_service_settings(settings, *, new_campaign=False, staged=False):
+def validate_service_settings(
+    settings, *, new_campaign=False, staged=False, require_reference_guard=False,
+):
     service_io.no_fingerprints(settings)
+    if "reference_guard" in settings:
+        validate_reference_guard(settings["reference_guard"], allow_disabled_without_intake=True)
+    elif require_reference_guard:
+        raise ValueError("Sequential managed evaluation requires reference_guard in the config")
     for name in ("conditions", "commands", "sampling", "quality", "stagnation"):
         if not isinstance(settings.get(name), dict):
             raise ValueError(f"{name} must be an explicit object")
@@ -270,11 +277,13 @@ def validate_retained_service_protocol(root, plan, protocol_path):
     members(service_io.safe_path(root, protocol_path))
 
 
-def prepare_service(root, args):
+def prepare_service(root, args, *, require_reference_guard=False):
     from inferrsi import __version__
 
     settings = service_io.read(args.evaluation_config)
-    validate_service_settings(settings, new_campaign=True)
+    validate_service_settings(
+        settings, new_campaign=True, require_reference_guard=require_reference_guard,
+    )
     source, protocol = args.repo.resolve(), args.protocol.resolve()
     if args.repo.is_symlink() or args.protocol.is_symlink():
         raise ValueError("Project and protocol roots cannot be symbolic")
@@ -283,6 +292,10 @@ def prepare_service(root, args):
     from ._stage_plan import stages
 
     transitions = stages(settings, protocol, args.rounds)
+    if any("reference_guard" in row["settings"]
+           and row["settings"]["reference_guard"] != settings.get("reference_guard")
+           for row in transitions):
+        raise ValueError("A stage cannot change the frozen reference guard")
     commit = service_revision(source, args.include)
     members(protocol)
     if not args.instructions.is_file() or args.instructions.is_symlink():
