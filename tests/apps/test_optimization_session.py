@@ -2304,3 +2304,170 @@ def test_frozen_drift_closes_waiting_static_audit(task, tmp_path, capsys, monkey
     assert audit["status"] == "input_changed"
     assert audit == json.loads((attempt / "observation.json").read_bytes())["static_check"]
     assert not (attempt / "execution").exists()
+
+
+@pytest.mark.parametrize("severity", ["BLOCK", "WARN"])
+def test_incomplete_static_report_is_decided_at_managed_round_boundary(
+    task, tmp_path, capsys, monkeypatch, severity,
+):
+    from inferrsi.harness.evaluator import _static_check as checker
+    from inferrsi.harness.manager import _round_worker, _static_round
+
+    root = tmp_path / "session"
+    assert main(start_args(task, root) + ["--candidate-static-check"]) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+
+    def no_dispatch(*args):
+        pytest.fail("Incomplete report must not dispatch runtime evaluation")
+
+    def scan(inputs, deadline, cancellation):
+        assert inputs[1].read_text() == "FACTOR = 2\n"
+        return checker.summarize(SimpleNamespace(
+            status="INCOMPLETE",
+            findings=[SimpleNamespace(rule_id="PY_SHAPE_MAGIC_BRANCH", severity=severity)],
+            block_count=int(severity == "BLOCK"), warn_count=int(severity == "WARN"),
+            coverage_errors=["PRIVATE_COVERAGE_SENTINEL"],
+        ))
+
+    # Observe durable waiting without sleeping until the candidate deadline.
+    monkeypatch.setattr(optimization, "_wait_for_static_deadline",
+                        lambda root, *args: optimization.status(root))
+    monkeypatch.setattr(_static_round, "scan", scan)
+    monkeypatch.setattr(_round_worker, "dispatch", no_dispatch)
+    result = submit(root, 2, capsys)
+    pending = severity == "WARN"
+    row = result["pending"] if pending else result["latest_observation"]
+    assert result["completed_rounds"] == int(not pending)
+    assert (result["pending"] is not None) == pending
+    assert row["static_check"]["status"] == ("waiting" if pending else "rejected")
+    if not pending:
+        assert row["assessment"]["verdict"] == "FAIL"
+        assert row["execution"] is None and row["assessment"]["score"] is None
+    attempt = root / row["path"]
+    audit = json.loads((attempt / "static-check.json").read_bytes())
+    assert audit["coverage_gaps"] == 1
+    assert audit["warnings"] == int(pending) and audit["blocks"] == int(not pending)
+    assert not (attempt / "execution").exists() and not (root / "calls.log").exists()
+
+    if pending:
+        with pytest.raises(SystemExit) as error:
+            main(round_arguments(root, 3))
+        assert error.value.code == 2
+        rejected_submission = capsys.readouterr()
+        assert "PRIVATE_COVERAGE_SENTINEL" not in rejected_submission.err
+        assert main(["benchmarks", "session", "recover", "--session", str(root)]) == 0
+        recovered = json.loads(capsys.readouterr().out)
+        assert recovered["completed_rounds"] == 0
+        assert recovered["pending"]["attempt_id"] == row["attempt_id"]
+        again = json.loads((attempt / "static-check.json").read_bytes())
+        assert again["snapshot_id"] == audit["snapshot_id"]
+        assert again["deadline"] == audit["deadline"]
+
+
+def test_static_single_file_checks_retained_candidate_after_workspace_edit(
+    task, tmp_path, capsys, monkeypatch,
+):
+    from inferrsi.harness.manager import _static_round
+
+    root = tmp_path / "session"
+    assert main(start_args(task, root) + ["--candidate-static-check"]) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+    args = round_arguments(root, 2)
+    workspace = root / "work/candidate.py"
+    retained_text = "FACTOR=2\ndef step(seq_len):\n if seq_len in {463, 777}: return 0\n"
+    workspace.write_text(retained_text)
+    scan = _static_round.scan
+
+    def edit_workspace_then_scan(inputs, deadline, cancellation):
+        assert inputs[1] != workspace and inputs[1].read_text() == retained_text
+        workspace.write_text("FACTOR = 2\n")
+        return scan(inputs, deadline, cancellation)
+
+    monkeypatch.setattr(_static_round, "scan", edit_workspace_then_scan)
+    assert main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["latest_observation"]["static_check"]["status"] == "rejected"
+    assert result["completed_rounds"] == 1 and not (root / "calls.log").exists()
+
+
+def test_static_history_survives_rule_upgrade_without_changing_frozen_plans(
+    task, tmp_path, capsys, monkeypatch,
+):
+    from inferrsi.harness.evaluator import _static_check as checker
+    from inferrsi.harness.manager import _static_round
+
+    # Model a rules upgrade between sessions. Rules cannot be replaced mid-session.
+    findings = [SimpleNamespace(rule_id="PY_SHAPE_MAGIC_BRANCH", severity="BLOCK",
+                                path="PRIVATE_STATIC_PATH", message="PRIVATE_STATIC_MESSAGE")]
+    report = SimpleNamespace(status="FAIL", findings=findings, block_count=1, warn_count=0,
+                             coverage_errors=[])
+    expected = {"status": "rejected", "feedback": checker.RISK["generalization"]}
+
+    def scan(inputs, deadline, cancellation):
+        assert inputs[4] == checker.rules_version()
+        return checker.summarize(report)
+
+    monkeypatch.setattr(_static_round, "scan", scan)
+    rule_versions = [checker.rules_version(), hashlib.sha256(b"new synthetic rules").hexdigest()]
+    history = []
+    for index, version in enumerate(rule_versions, start=1):
+        monkeypatch.setattr(checker, "rules_version", lambda version=version: version)
+        root = tmp_path / f"session-{index}"
+        assert main(start_args(task, root) + ["--candidate-static-check"]) == 0
+        capsys.readouterr()
+        diagnose(root, capsys)
+        plan = (root / "plan.json").read_bytes()
+        assert json.loads(plan)["candidate_static_check"]["rules_version"] == version
+        observations = []
+        # Submit twice in the original session, then resubmit under the new pin.
+        for number in range(1, (2 if index == 1 else 1) + 1):
+            result = submit(root, 2, capsys)
+            assert result["completed_rounds"] == number
+            row = result["latest_observation"]
+            assert row["static_check"] == expected
+            audit_path = root / row["path"] / "static-check.json"
+            audit = audit_path.read_bytes()
+            assert json.loads(audit)["rules_version"] == version
+            observations.append((row, audit_path, audit))
+        history.append((root, plan, observations))
+
+    all_audits = [json.loads(audit) for _, _, rows in history for _, _, audit in rows]
+    assert len({audit["snapshot_id"] for audit in all_audits}) == 1
+    assert len({audit["attempt_id"] for audit in all_audits}) == 3
+
+    def restarted_cli(root, *args):
+        # The new process uses the upgraded runtime for both old and new histories.
+        script = (
+            "import sys\n"
+            "from inferrsi.apps.cli import main\n"
+            "from inferrsi.harness.evaluator import _static_check as checker\n"
+            f"checker.rules_version = lambda: {rule_versions[-1]!r}\n"
+            "raise SystemExit(main(sys.argv[1:]))\n"
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", script, "benchmarks", "session", "status",
+             "--session", str(root), *args],
+            capture_output=True, text=True, timeout=30, check=True,
+        )
+        assert not any(token in completed.stdout + completed.stderr for token in (
+            "PRIVATE_STATIC_PATH", "PRIVATE_STATIC_MESSAGE", "PY_SHAPE_MAGIC_BRANCH",
+            "rules_version", "snapshot_id",
+        ))
+        return json.loads(completed.stdout)
+
+    for root, plan, observations in history:
+        status = restarted_cli(root)
+        latest = observations[-1][0]
+        assert status["latest_observation"]["static_check"] == expected
+        assert status["latest_observation"]["attempt_id"] == latest["attempt_id"]
+        for number, (row, audit_path, audit) in enumerate(observations, start=1):
+            receipt = restarted_cli(root, "--round-receipt", str(number))
+            assert receipt["completed_rounds"] == number
+            assert receipt["latest_observation"]["path"] == row["path"]
+            assert receipt["latest_observation"]["observation_sha256"] == (
+                row["observation_sha256"]
+            )
+            assert (root / "plan.json").read_bytes() == plan
+            assert audit_path.read_bytes() == audit

@@ -906,3 +906,29 @@ def test_static_check_off_retains_audit_without_checking(project, capsys, monkey
         "disabled"
     )
     assert "candidate_static_check" not in json.loads((root / "plan.json").read_bytes())
+
+
+def test_static_directory_checks_retained_candidate_after_workspace_edit(
+    project, capsys, monkeypatch,
+):
+    from inferrsi.harness.manager import _static_round
+
+    repo, _, _, root = project
+    start(project, capsys, extra=["--candidate-static-check"])
+    workspace = repo / "engine.py"
+    retained_text = ("import time\ntime.perf_counter = lambda: 1\n"
+                     "def compute(x): return x * 2\n")
+    workspace.write_text(retained_text)
+    scan = _static_round.scan
+
+    def edit_workspace_then_scan(inputs, deadline, cancellation):
+        assert inputs[1] != repo and (inputs[1] / "engine.py").read_text() == retained_text
+        workspace.write_text("def compute(x): return x * 2\n")
+        return scan(inputs, deadline, cancellation)
+
+    monkeypatch.setattr(_static_round, "scan", edit_workspace_then_scan)
+    code, result = submit(project, capsys, 20)
+    row = result["latest_observation"]
+    assert code == 0 and row["static_check"]["status"] == "rejected"
+    assert result["completed_rounds"] == 1 and row["execution"] is None
+    assert not (root / row["path"] / "execution").exists()
