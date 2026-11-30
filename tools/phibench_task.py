@@ -281,23 +281,42 @@ class Worker:
         """Compare available numeric source anchors; unknown is reported explicitly."""
         package = self.root / self.entry["package_root"]
         expected = self.entry.get("ref_speedup")
-        values = []
         try:
-            ref = package / "tests/ref_speedup.txt"
-            if ref.is_file():
-                values.append(float(ref.read_text().strip()))
-            manifest = read_json(package / "tests/verifier-correctness-manifest.json", {})
-            value = manifest.get("ref_speedup")
-            if isinstance(value, dict):
-                value = value.get("value")
-            if value is not None:
-                values.append(float(value))
+            if isinstance(expected, bool):
+                return None
             expected = float(expected)
-        except (OSError, TypeError, ValueError, AttributeError):
+        except (TypeError, ValueError, OverflowError):
             return None
-        if not values or not math.isfinite(expected) or not all(map(math.isfinite, values)):
+        if not math.isfinite(expected):
             return None
-        return all(value == expected for value in values)
+        matched, unknown = False, False
+        for name in ("ref_speedup.txt", "verifier-correctness-manifest.json"):
+            path = package / "tests" / name
+            if not path.is_file():
+                continue
+            try:
+                if name.endswith(".txt"):
+                    value = path.read_text().strip()
+                else:
+                    manifest = read_json(path, {})
+                    if "ref_speedup" not in manifest:
+                        continue
+                    value = manifest["ref_speedup"]
+                    if isinstance(value, dict):
+                        value = value.get("value")
+                if isinstance(value, bool):
+                    raise ValueError("boolean anchor")
+                value = float(value)
+                if not math.isfinite(value):
+                    unknown = True
+                    continue
+            except (OSError, TypeError, ValueError, OverflowError):
+                unknown = True
+                continue
+            if value != expected:
+                return False  # A known conflict cannot be hidden by another unknown source.
+            matched = True
+        return True if matched and not unknown else None
 
     def load_summary(self) -> dict:
         summary = read_json(self.summary_path, {}) or {}

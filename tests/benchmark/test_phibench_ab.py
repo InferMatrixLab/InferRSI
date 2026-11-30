@@ -934,3 +934,47 @@ def test_existing_snapshot_without_anchor_receipt_refuses_resume(tmp_path, monke
     monkeypatch.setattr(TASK.Worker, "mode", lambda *args: pytest.fail("must not launch a step"))
     with pytest.raises(ValueError, match="no durable anchor receipt"):
         TASK.Worker(args).run()
+
+
+@pytest.mark.parametrize("unknown_source", ["ref", "manifest"])
+@pytest.mark.parametrize("unknown_value", ["not-a-number", float("nan"), float("inf"),
+                                          -float("inf"), None],
+                         ids=["malformed", "nan", "inf", "negative-inf", "missing-value"])
+def test_known_anchor_conflict_dominates_unknown_source(
+        tmp_path, monkeypatch, unknown_source, unknown_value):
+    root = make_suite(tmp_path)
+    package = root / "tasks/kfc/fake/task"
+    ref = package / "tests/ref_speedup.txt"
+    manifest = package / "tests/verifier-correctness-manifest.json"
+    ref.write_text(str(unknown_value) if unknown_source == "ref" else "4.0\n")
+    manifest.write_text(json.dumps({
+        "ref_speedup": unknown_value if unknown_source == "manifest" else 4.0}))
+    monkeypatch.setattr(TASK.Worker, "mode", lambda *a: pytest.fail("must not launch a step"))
+    runs = tmp_path / "runs"
+    assert TASK.main(["--root", str(root), "--runs", str(runs), "--task", "kfc/fake",
+                      "--executor", "docker", "--no-calibration", "--agent-command", "true",
+                      "--run-id", "run", "--plan-sha", "plan"]) == 1
+    path = runs / "kfc__fake/summary.json"
+    summary = json.loads(path.read_text())
+    assert summary["source_anchor_matches_index"] is False
+    assert summary["anchor_source_failed"] and not summary["steps"]
+    # A known conflict must reject scoring even if graded arm records already exist.
+    summary["steps"].update(control=arm(0.1), inferrsi=arm(0.9),
+                             probe={"rc": 0, "status": "graded", "landing_exit": 0})
+    path.write_text(json.dumps(summary))
+    result = AB.score_tasks([{"task": "kfc/fake"}], tmp_path)
+    assert result["scored"] == 0 and result["score"] is None
+    assert result["unscored"][0]["state"] == "anchor_source_failed"
+
+
+@pytest.mark.parametrize("unknown_source", ["ref", "manifest"])
+def test_unknown_anchor_without_conflict_stays_unknown(tmp_path, unknown_source):
+    root = make_suite(tmp_path)
+    package = root / "tasks/kfc/fake/task"
+    if unknown_source == "ref":
+        (package / "tests/ref_speedup.txt").write_text("NaN")
+    else:
+        (package / "tests/verifier-correctness-manifest.json").write_text(
+            json.dumps({"ref_speedup": "invalid"}))
+    worker = SimpleNamespace(root=root, entry=TASK.task_entry(root, "kfc/fake"))
+    assert TASK.Worker.anchors_match_index(worker) is None

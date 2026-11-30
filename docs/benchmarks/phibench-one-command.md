@@ -104,6 +104,8 @@ For `--no-calibration`, available numeric source anchors are compared with the
 task-index reference value. A mismatch stops the task. Missing/unsupported
 reference metadata is recorded as unknown and counted as an unverified source
 anchor in score quality; the actual file digests remain in the summary.
+Each source is parsed independently. A known finite conflict stops the task
+even when another source is malformed or non-finite; unknown never masks it.
 
 A probe must exit successfully before calibration or either arm, including when
 reusing a saved probe. Missing results, timeouts and nonzero exits stop the task
