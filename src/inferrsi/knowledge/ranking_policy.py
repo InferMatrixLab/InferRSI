@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import re
 import sys
 from collections.abc import Mapping
@@ -111,7 +110,9 @@ class RankingSpace:
         canonical = {}
         for name, bound in self.bounds.items():
             if not isinstance(bound, (tuple, list)) or len(bound) != 3 or any(
-                type(value) not in (float, int) or not math.isfinite(value) for value in bound
+                type(value) not in (float, int)
+                or not -sys.float_info.max <= value <= sys.float_info.max
+                for value in bound
             ):
                 raise ValueError(f"Ranking space for {name} needs finite minimum, maximum and step")
             low, high, step = (float(value) for value in bound)

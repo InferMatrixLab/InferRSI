@@ -107,8 +107,14 @@ def test_named_policy_receipts_are_unchanged():
         "config_sha256": RankingPolicy.from_configuration(
             DEFAULT_RANKING_POLICY.configuration()).receipt()["config_sha256"],
     }
-    applicability = MANAGED_RANKING_POLICIES["applicability"].configuration()
-    assert applicability["weights"]["applicability"] == 3.0
+    applicability = MANAGED_RANKING_POLICIES["applicability"]
+    assert applicability.receipt() == {
+        "id": "applicability", "version": 1,
+        "weights": {"title": 5.0, "summary": 4.0, "tags": 4.0, "findings": 4.0,
+                    "applicability": 3.0, "body": 1.0},
+        "config_sha256": RankingPolicy.from_configuration(
+            applicability.configuration()).receipt()["config_sha256"],
+    }
 
 
 def _receipt(**changes):
@@ -194,6 +200,10 @@ def test_ranking_space_rejects_out_of_range_off_grid_and_fixed_edits(weights, me
     ({"typo": (0, 1, 1)}, "Unknown ranking weight field"),
     ({"body": (0, 1)}, "finite minimum"),
     ({"body": (0, float("inf"), 1)}, "finite minimum"),
+    ({"body": (0, float("nan"), 1)}, "finite minimum"),
+    ({"body": (0, 10**400, 1)}, "finite minimum"),
+    ({"body": (0, 1, 10**400)}, "finite minimum"),
+    ({"body": (-10**400, 1, 1)}, "finite minimum"),
     ({"body": (0, 1, True)}, "finite minimum"),
     ({"body": (2, 1, 1)}, "minimum <= maximum"),
     ({"body": (-1, 1, 1)}, "minimum <= maximum"),
