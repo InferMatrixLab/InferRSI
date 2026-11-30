@@ -14,4 +14,4 @@ Two fresh unmodified-engine calibrations preceded the six paired engines. Each r
 
 ![Rounds 1–15](throughput-r1-r15.png)
 
-[Protocol](protocol.txt) · [Pair and token receipts](receipts.json) · [Prior incremental R14 measurement](../direct-moe-routing/README.md)
+[Protocol](protocol.txt) · [Pair receipts](receipts.json) · [Prior incremental R14 measurement](../direct-moe-routing/README.md)

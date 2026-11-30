@@ -33,7 +33,7 @@ The R12 requests that eventually changed a generated token first differed at an 
 
 For the R12 compiler prompt, decoder block index 2, TP rank 2, position 896, one of the 1,024 local attention-output elements differed by 0.00006103515625. For R13, comparison of the solo seed with the reference at block index 0, TP rank 3, position 419 for the wind-direction prompt found one element differing by 0.000000059604644775390625. Q, K and V at each witness matched exactly.
 
-Read the hashes of Q, K, V, the attention output, projection and router at the same row in [row-receipts.json](row-receipts.json). The per-rank counts and earliest observed taps are in [layer-summary.json](layer-summary.json). A tap locates a boundary in the traced model; attribution to an internal kernel reduction or a particular CANN tiling strategy would require operator-level replay.
+Read the hashes of Q, K, V, the attention output, projection and router at the same row in [row-receipts.json](row-receipts.json). The first observed taps are in the table above. A tap locates a boundary in the traced model; attribution to an internal kernel reduction or a particular CANN tiling strategy would require operator-level replay. The per-layer activation dump is not kept in this bundle.
 
 ## Greedy token selection
 
