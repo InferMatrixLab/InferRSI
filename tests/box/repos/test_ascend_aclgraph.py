@@ -1,9 +1,10 @@
 """Exercise the actual group ingress with controlled MRV2 and NPU surfaces."""
 
 import asyncio
+import os
 import sys
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +14,9 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+import run_ascend_aclgraph as qualification_runner
 
+from inferrsi.box import group_protocol
 from inferrsi.box.group_endpoint import GroupEndpoint
 from inferrsi.box.group_protocol import (
     GROUP_SCHEMA_VERSION,
@@ -26,6 +29,15 @@ from inferrsi.box.patch import PatchSpec
 from inferrsi.box.protocol import BoxError, Identity, decode, source_hash
 from inferrsi.box.repos.vllm_ascend.aclgraph import NativeGraph
 from inferrsi.box.repos.vllm_ascend.aclgraph_group import GraphBox, GraphCoordinator, GraphWorker
+from inferrsi.box.repos.vllm_ascend.aclgraph_hot_qualification import (
+    FAULT_RANK,
+    FAULTS,
+    INCOMPLETE_RECEIPTS,
+    MISSING_RANK,
+    RESOURCES,
+    UNDO_CAPTURE,
+    HotQualification,
+)
 from inferrsi.box.repos.vllm_ascend.aclgraph_profile import (
     MOE_MODULE,
     MOE_PATH,
@@ -826,3 +838,159 @@ def test_unproven_cleanup_does_not_report_empty_or_allow_next_request(managed, m
         assert box.reset("respawn")["code"] == "in_doubt"
     finally:
         monkeypatch.setattr(lab, "cleanup", cleanup)
+
+
+@pytest.fixture
+def runner_lab(managed, monkeypatch, tmp_path):
+    lab, box = managed
+    domain = os.getpgrp()
+    original_cleanup = lab.cleanup
+
+    def cleanup(deadline):
+        empty = original_cleanup(deadline)
+        lab.cleanup_proof = {"domain_empty": empty, "process_group_id": domain}
+        return empty
+
+    monkeypatch.setattr(lab, "cleanup", cleanup)
+
+    @contextmanager
+    def owned_box(_profile, _plan, _args, evidence, arm, selection):
+        lab.core._inferrsi_box_group_service.graph.qualification = selection
+        for worker in lab.workers:
+            worker.inferrsi_box_group_graph_service.qualification = selection
+        # The fixture runs the Core and rank delegates in one process.
+        members = [asdict(member) for member in lab.members]
+        for member in members:
+            member["proof"]["process"] = os.getpid()
+        history = {
+            "identity": asdict(box.identity),
+            "startup": {"members": members, "process_group_id": domain},
+            "receipts": {},
+            "checks": {},
+        }
+        evidence["arms"][arm] = history
+        try:
+            yield lab, box, history
+        finally:
+            assert box.close()
+            evidence["cleanup"][arm] = lab.cleanup_proof
+
+    monkeypatch.setattr(qualification_runner, "owned_box", owned_box)
+    plan = {"lease_id": "lease", "candidate_sha256": {}}
+    evidence = {"arms": {}, "cleanup": {}}
+    for variant in ("parent", "clone"):
+        worker = make_worker(lab.path, lab.module, lab.layer, 0, SimulatedNPU(), [], box.identity)
+        bound = worker.inferrsi_box_group_graph_service.module
+        if variant != "parent":
+            bound.apply({MOE_TARGET: variant})
+            bound.source = candidate_source(bound.base_source, variant)
+        bound_proof = bound.describe()
+        plan["candidate_sha256"][variant] = bound_proof["source_hash"]
+        evidence["arms"][variant] = {
+            "output": {"token_ids": [8, 9], "text": "x"},
+            "startup": [
+                {
+                    "rank": rank,
+                    "graph": {"candidate": bound.binding.code},
+                    "binding": bound_proof["bindings"][MOE_TARGET],
+                    "source_hash": bound_proof["source_hash"],
+                }
+                for rank in range(8)
+            ],
+        }
+    args = SimpleNamespace(output=tmp_path, plan_sha256="1" * 64)
+    return lab, box, plan, args, evidence
+
+
+@pytest.mark.parametrize("arm", FAULTS)
+def test_qualification_fault_runs_after_native_capture_and_isolates(runner_lab, arm):
+    lab, box, plan, args, evidence = runner_lab
+    qualification_runner.run_fault(None, plan, args, evidence, arm)
+    history = evidence["arms"][arm]
+    assert history["trace"]["core"]["details"]["withheld"] == (
+        f"worker-{FAULT_RANK}" if arm == MISSING_RANK else None
+    )
+    if arm == MISSING_RANK:
+        collector = history["trace"]["collector"]
+        assert collector["transaction_id"] == history["receipts"]["fault"]["transaction_id"]
+        assert collector["phase"] == "apply"
+        assert collector["details"]["reason"] == INCOMPLETE_RECEIPTS
+        assert collector["details"]["received"] == [f"worker-{rank}" for rank in range(7)]
+        assert collector["details"]["observed_monotonic"] < history["receipts"]["fault"]["deadline"]
+    assert (
+        history["receipts"]["fault"]["identity"]
+        == history["checks"]["clone" if arm == UNDO_CAPTURE else "parent"]["identity"]
+    )
+    assert evidence["cleanup"][arm]["domain_empty"] and lab.core.paused and box.isolated
+    assert lab.thread is None
+    assert [rank for event, rank, _ in lab.trace if event == "capture"] == list(range(8)) * (
+        3 if arm == UNDO_CAPTURE else 2
+    )
+    # Only the publication fault leaves an actual native graph unregistered at its rank.
+    fault = lab.workers[FAULT_RANK].inferrsi_box_group_graph_service.graph
+    assert fault.manager._graphs_captured and fault.recorded is (arm == MISSING_RANK)
+
+
+@pytest.mark.parametrize("failure", ["expiry", "interruption"])
+def test_missing_rank_requires_rejection_after_the_prepared_omission(
+    runner_lab, monkeypatch, failure
+):
+    lab, box, plan, args, evidence = runner_lab
+    capture_receipts = HotQualification.capture_receipts
+
+    def interrupt(self, command, workers, rows):
+        omitted = capture_receipts(self, command, workers, rows)
+        assert len(omitted) == 7
+        if failure == "interruption":
+            raise RuntimeError("fixture interrupted receipt delivery")
+        monkeypatch.setattr(group_protocol, "monotonic", lambda: command.deadline + 1)
+        return omitted
+
+    monkeypatch.setattr(HotQualification, "capture_receipts", interrupt)
+    with pytest.raises(RuntimeError, match="lacks its correlated capture evidence"):
+        qualification_runner.run_fault(None, plan, args, evidence, MISSING_RANK)
+    history = evidence["arms"][MISSING_RANK]
+    assert set(history["trace"]) == {"core"}
+    assert history["trace"]["core"]["details"]["withheld"] == f"worker-{FAULT_RANK}"
+    assert history["receipts"]["fault"]["code"] == "in_doubt"
+    assert evidence["cleanup"][MISSING_RANK]["domain_empty"] and lab.core.paused and box.isolated
+
+
+@pytest.mark.parametrize(
+    "growth,status", [(None, "unfrozen"), (0, "within_limits"), (1, "exceeded")]
+)
+def test_qualification_samples_live_and_released_memory_for_every_rank(runner_lab, growth, status):
+    lab, _, plan, args, evidence = runner_lab
+    npu = lab.workers[0].model_runner.npu
+    npu.mem_get_info = lambda: (500 + npu.current_device(), 1000)
+    npu.memory_reserved = lambda: 300
+
+    def allocated():
+        graph = lab.workers[npu.current_device()].inferrsi_box_group_graph_service.graph
+        return 200 + npu.current_device() + (growth or 0) * (graph.generation - 1)
+
+    npu.memory_allocated = allocated
+    plan["resources"] = {"cycles": 3}
+    if growth is not None:
+        plan["resources"]["max_restored_growth_bytes"] = dict.fromkeys(
+            qualification_runner.MEMORY_GROWTH, 0
+        )
+    if status == "exceeded":
+        with pytest.raises(RuntimeError, match="frozen rank growth gate"):
+            qualification_runner.run_resources(None, plan, args, evidence)
+    else:
+        qualification_runner.run_resources(None, plan, args, evidence)
+    resource = evidence["arms"][RESOURCES]
+    assert resource["memory_gates"] == status
+    assert evidence["cleanup"][RESOURCES]["domain_empty"]
+    for rank in range(8):
+        last = resource["checks"]["cycle-3-parent"]["details"]["participants"][f"worker-{rank}"]
+        assert last["graph"]["generation"] == 7
+        assert last["resources"]["allocated_bytes"] == 200 + rank + 6 * (growth or 0)
+        assert last["resources"]["device_used_bytes"] == 500 - rank
+        apply = resource["receipts"]["cycle-3-parent"]["details"]["apply"]
+        released = apply[f"worker-{rank}"]["details"]["aclgraph_probe"]["release"]
+        assert released["retired_graph"]["generation"] == 6
+        assert released["remaining_graphs"] == 0
+        assert released["reserved_pool"] == last["graph"]["pool"]
+        assert released["resources"]["device_index"] == rank

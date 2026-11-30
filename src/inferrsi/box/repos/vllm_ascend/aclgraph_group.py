@@ -41,6 +41,8 @@ def graph_write(command):
 
 class GraphWorker:
     triton = None
+    qualification = None
+    qualification_release = None
 
     def __init__(self, worker, profile, sources, state):
         from vllm_ascend.models.hy_v4_flash import moe
@@ -82,7 +84,12 @@ class GraphWorker:
 
     def finish(self, command, targets, output):
         self.inventory()
-        return (self.triton or self.graph).finish(command, targets, output)
+        details = (self.triton or self.graph).finish(command, targets, output)
+        if self.qualification is not None:
+            return self.qualification.observe(
+                command, self.graph, details, self.qualification_release
+            )
+        return details
 
     def auxiliary(self, endpoint, command, action, output):
         try:
@@ -91,7 +98,11 @@ class GraphWorker:
                 raise BoxError("in_doubt", "graph utility used outside a binding transition")
             if action == "release":
                 endpoint.require_prepared(command)
-                self.graph.release(command)
+                if self.qualification is None:
+                    self.graph.release(command)
+                else:
+                    released = self.qualification.release(command, self.graph)
+                    self.qualification_release = command, released
                 if self.triton is not None:
                     self.triton.module.graph_capture = None
                 details = {"released": True}
@@ -101,9 +112,19 @@ class GraphWorker:
                 if action == "capture":
                     self.state.snapshot()
                     self.module.verify()
+                    candidate = self.module.binding.code
+                    before_publish = (
+                        self.qualification.fail_capture(command, self.graph, candidate)
+                        if self.qualification is not None
+                        else None
+                    )
                     trace = self.triton.module.trace_capture() if self.triton else nullcontext()
                     with trace:
-                        details = {"graph": self.graph.capture(command, self.module.binding.code)}
+                        details = {
+                            "graph": self.graph.capture(
+                                command, candidate, before_publish=before_publish
+                            )
+                        }
                 elif action == "graph_arm":
                     details = self.arm(command, self.targets)
                 elif action == "graph_finish":
@@ -121,11 +142,12 @@ class GraphWorker:
 
 
 class GraphCoordinator:
-    def __init__(self, core, workers, core_state):
+    def __init__(self, core, workers, core_state, *, qualification=None):
         self.core = core
         self.workers = workers
         self.core_state = core_state
         self.captured = None
+        self.qualification = qualification
 
     def rpc(self, command, action, output=None):
         command.require_live()
@@ -134,7 +156,22 @@ class GraphCoordinator:
             timeout=command.deadline - monotonic(),
             args=(command.wire(), action, output),
         )
-        proofs = collect(command, self.workers, rows)
+        qualification = self.qualification
+        if qualification is not None and (
+            action != "capture" or not qualification.matches_fault(command)
+        ):
+            qualification = None
+        if qualification is not None:
+            self.core_state.snapshot()
+            rows = qualification.capture_receipts(command, self.workers, rows)
+            # The completeness check in collect precedes its deadline check.
+            command.require_live()
+        try:
+            proofs = collect(command, self.workers, rows)
+        except BoxError as rejection:
+            if qualification is not None:
+                qualification.record_collection_rejection(command, self.workers, rows, rejection)
+            raise
         if any(row["code"] != "ok" for row in proofs.values()):
             raise BoxError("in_doubt", f"ACLGraph {action} lacks a complete successful rank set")
         return {key: row["details"] for key, row in proofs.items()}

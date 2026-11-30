@@ -258,14 +258,14 @@ class NativeGraph:
             self._fresh_pool()
         self.transition = command
 
-    def capture(self, command, candidate):
+    def capture(self, command, candidate, *, before_publish=None):
         if command != self.transition or not self._empty() or self.recorded:
             raise BoxError("in_doubt", "capture lacks a verified target release")
         with self.api.npu.device(self.worker.device):
-            self._capture(candidate)
+            self._capture(candidate, before_publish=before_publish)
         return self.inventory()
 
-    def _capture(self, candidate):
+    def _capture(self, candidate, *, before_publish=None):
         self._verify_owner()
         self.generation += 1
         self.capture_visits = self.capture_launches = 0
@@ -285,6 +285,8 @@ class NativeGraph:
             or self.capture_launches != (0 if candidate is None else 1)
         ):
             raise BoxError("in_doubt", "native capture did not prove the enrolled HY4 forward")
+        if before_publish is not None:
+            before_publish()
         self.graph_ref = ref(graph)
         self.graph_id = uuid4().hex
         self.candidate = candidate

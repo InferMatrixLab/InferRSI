@@ -17,6 +17,7 @@ from ...group_protocol import (
 from ...kernel.swap import ManagedModule
 from ...protocol import BoxError, Identity, decode, encode, fields, source_hash
 from .aclgraph_group import GRAPH_OPT_IN, GraphCoordinator, GraphWorker, graph_write
+from .aclgraph_hot_qualification import read_hot_qualification
 from .aclgraph_profile import MOE_MODULE, validate_patch
 from .admission_qualification import (
     ARM,
@@ -231,7 +232,12 @@ class _CoreService:
                 raise BoxError("in_doubt", "startup did not prove the complete rank group")
             self.workers = workers
             if self.profile.aclgraph:
-                self.graph = GraphCoordinator(self.core, workers, self.state)
+                qualification = read_hot_qualification(
+                    self.profile, self.endpoint.identity, self.core.vllm_config
+                )
+                self.graph = GraphCoordinator(
+                    self.core, workers, self.state, qualification=qualification
+                )
         return [
             _versioned(
                 member=asdict(self.endpoint.member), identity=asdict(self.endpoint.identity)
@@ -334,6 +340,8 @@ class AscendGroupWorkerExtension:
             control = WorkerConfigState.native(self, profile, sources)
             controlled = _config_enrollment(control, sources)
         graph = GraphWorker(self, profile, sources, state) if profile.aclgraph else None
+        if graph is not None:
+            graph.qualification = read_hot_qualification(profile, identity, self.vllm_config)
         self.inferrsi_box_group_graph_service = graph
         if graph is None:
             witness = GroupWitness(self.model_runner, request_ids_from_worker)

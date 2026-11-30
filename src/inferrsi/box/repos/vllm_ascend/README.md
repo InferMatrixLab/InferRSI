@@ -222,11 +222,33 @@ After verifying that each old process domain is empty, the runner starts the
 regular hot Box profile. It compares both candidates and both restore steps
 against their independent cold references. The evidence records the per-rank
 captures, graph generations, device markers, and process cleanup for each arm.
-Its coverage is the independent cold and hot output comparison and forced-eager
-control. The missing-rank, candidate-create, and undo-create fault arms and
-repeated memory, pool, and bucket sampling remain pending. Retain supervisor
-logs and owner records privately. Review the evidence for private values
-before publication.
+
+Include a `resources` object in the frozen plan to enable the fault and
+resource arms. Set `cycles` to the number of complete clone install and undo
+cycles, with a minimum of two. The optional `max_restored_growth_bytes`
+contains the three issue-frozen byte limits `allocated_bytes`,
+`reserved_bytes`, and `device_used_bytes`. The runner compares every
+restored rank against its own second parent sample. A plan without limits
+records the raw measurements and reports the memory gates as `unfrozen`.
+A plan without the `resources` object runs the cold, hot, and forced-eager
+controls.
+
+| Arm | Evidence |
+| --- | --- |
+| Missing rank | The Core records all eight native capture receipts, withholds rank 7, and records the capture receipt collector's rejection of the seven remaining receipts before the transaction deadline. |
+| Candidate capture failure | Rank 7 finishes and synchronizes the actual clone capture, then raises before publishing its graph. |
+| Undo capture failure | The lab first installs and proves the clone. Rank 7 finishes and synchronizes the parent capture during uninstall, then raises before publication. |
+| Resource cycles | A fresh lab records both stable parent controls and each settled install and undo. Each rank reports TorchNPU allocated and reserved bytes and device free and total bytes. The transition receipt records the retired graph, empty manager, newly reserved pool, and memory at the detached boundary. |
+
+Each fault arm requires a correlated capture trace, closed admission, rejection
+of the previous request evidence, and Executor confirmation that the owned
+process domain is empty. The capture faults exercise the publication boundary
+after the affected rank's native capture and device synchronization return. The resource
+arm verifies the single enrolled bucket and a previously unused graph and
+pool on every transition. The host lease owner separately verifies container
+exit and device release. Retain supervisor logs and owner records privately
+and review the evidence before sharing it. Record device qualification and
+the independent review in the acceptance issue.
 
 ## Owned native rotary
 

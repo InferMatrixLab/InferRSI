@@ -23,7 +23,8 @@ from run_ascend_aclgraph import _compare, group_profile, manifest
 from test_ascend_aclgraph import Collector, SimulatedNPU, Worker, files, graph_api
 
 from inferrsi.box.group_protocol import GroupCommand
-from inferrsi.box.protocol import BoxError, Identity, source_hash
+from inferrsi.box.protocol import BoxError, Identity, encode, source_hash
+from inferrsi.box.repos.vllm_ascend import aclgraph_hot_qualification as hot_qualification
 from inferrsi.box.repos.vllm_ascend import aclgraph_qualification as qualification
 from inferrsi.box.repos.vllm_ascend.aclgraph import _install_startup_capture
 from inferrsi.box.repos.vllm_ascend.aclgraph_profile import (
@@ -277,6 +278,19 @@ def test_plan_requires_frozen_workload_and_pinned_registrations(tmp_path, monkey
     with pytest.raises(RuntimeError, match="registration pins differ"):
         group_profile(verified, args)
 
+    plan["resources"] = {
+        "cycles": 3,
+        "max_restored_growth_bytes": dict.fromkeys(runner.MEMORY_GROWTH, 1024),
+    }
+    raw = json.dumps(plan).encode()
+    path.write_bytes(raw)
+    assert manifest(path, sha256(raw).hexdigest())["resources"] == plan["resources"]
+    plan["resources"]["cycles"] = True
+    raw = json.dumps(plan).encode()
+    path.write_bytes(raw)
+    with pytest.raises(RuntimeError, match="two complete cycles"):
+        manifest(path, sha256(raw).hexdigest())
+
 
 def test_sharded_bytes_and_model_index_are_both_attested(tmp_path, monkeypatch):
     model = tmp_path / "model"
@@ -390,6 +404,60 @@ def test_qualification_boot_is_owned_and_leaves_group_plugin_disabled(tmp_path, 
     process.getpgrp = lambda: 999
     with pytest.raises(BoxError, match="outside its owned launch"):
         qualification._boot()
+
+
+def test_hot_qualification_opt_in_requires_its_process_owner_and_bound_model(tmp_path, monkeypatch):
+    trace = tmp_path / "fault"
+    trace.mkdir(mode=0o700)
+    identity = Identity("owned", "lease", "ascend-hy4-aclgraph", 0, "activated")
+    selection = hot_qualification.HotQualification(
+        hot_qualification.MISSING_RANK, "lease", "a" * 64, "operation", str(trace)
+    )
+    environment = {}
+    process = SimpleNamespace(
+        environ=environment,
+        getppid=lambda: 100,
+        getpid=lambda: 123,
+        getpgrp=lambda: 123,
+        getuid=lambda: trace.stat().st_uid,
+    )
+    monkeypatch.setattr(hot_qualification, "os", process)
+    profile = SimpleNamespace(
+        aclgraph=True,
+        triton=None,
+        tensor_parallel_size=8,
+        expert_parallel=True,
+        engine_options={},
+        model="/model",
+    )
+    config = SimpleNamespace(
+        model_config=SimpleNamespace(
+            model="/model",
+            tokenizer="/model",
+            hf_config_path=None,
+            trust_remote_code=False,
+        )
+    )
+    assert hot_qualification.read_hot_qualification(profile, identity, config) is None
+    data = {"schema_version": 1, "parent": 101, "selection": asdict(selection)}
+    environment[hot_qualification.HOT_LAUNCH] = encode(data).decode("ascii")
+    with pytest.raises(BoxError, match="its own process domain"):
+        hot_qualification.configure_hot_qualification(profile, identity, independent=False)
+    data["parent"] = 100
+    environment[hot_qualification.HOT_LAUNCH] = encode(data).decode("ascii")
+    hot_qualification.configure_hot_qualification(profile, identity, independent=False)
+    assert hot_qualification.HOT_LAUNCH not in environment
+    with pytest.raises(BoxError, match="outside its owned process"):
+        hot_qualification.read_hot_qualification(profile, identity, config)
+    process.getpid = lambda: 124
+    assert hot_qualification.read_hot_qualification(profile, identity, config) == selection
+    with pytest.raises(BoxError, match="outside its owned process"):
+        hot_qualification.read_hot_qualification(
+            profile, replace(identity, instance_id="foreign"), config
+        )
+    config.model_config.tokenizer = "/other/tokenizer"
+    with pytest.raises(BoxError, match="attested mount"):
+        hot_qualification.read_hot_qualification(profile, identity, config)
 
 
 @pytest.mark.parametrize("domain_empty", [True, False])
@@ -523,4 +591,24 @@ def test_runner_records_only_named_coverage(tmp_path, monkeypatch):
         "candidate_create_fault": "pending",
         "undo_create_fault": "pending",
         "repeated_memory_pool_bucket_sampling": "pending",
+    }
+
+    args.output = tmp_path / "full"
+    plan["resources"] = {"cycles": 2}
+    visits = []
+    monkeypatch.setattr(runner, "run_fault", lambda *parts: visits.append(parts[-1]))
+
+    def run_resources(*_):
+        visits.append(runner.RESOURCES)
+        raise RuntimeError("resource evidence rejected")
+
+    monkeypatch.setattr(runner, "run_resources", run_resources)
+    with pytest.raises(RuntimeError, match="resource evidence rejected"):
+        runner.run(args, plan, object())
+    result = json.loads((args.output / "evidence.json").read_bytes())
+    assert visits == [*runner.FAULTS, runner.RESOURCES]
+    assert result["coverage"] == {
+        runner.SLICE: "completed",
+        **dict.fromkeys(runner.FAULTS, "completed"),
+        runner.RESOURCES: "failed",
     }

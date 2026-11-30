@@ -11,6 +11,7 @@ from time import monotonic
 from ...group_protocol import GROUP_SCHEMA_VERSION, GroupCommand, Member, collect, group_receipt
 from ...protocol import MAX_MESSAGE_BYTES, BoxError, Identity, decode, encode, fields
 from .aclgraph_group import GRAPH_OPT_IN, graph_write
+from .aclgraph_hot_qualification import configure_hot_qualification
 from .admission_qualification import admission_request, frontend_admission
 from .group_engine import OPT_IN, UTILITY, WORKER_EXTENSION
 from .group_profile import GroupProfile
@@ -244,6 +245,9 @@ def start_engine(profile, identity, *, cold=False, cold_source=None, aclgraph_qu
         profile.triton.cold_artifact(cold_source)
     elif profile.triton is not None and not profile.triton.references:
         raise BoxError("restart_required", "hot iHC profile requires frozen fresh outputs")
+    configure_hot_qualification(
+        profile, identity, independent=cold or aclgraph_qualification is not None
+    )
     os.environ[OPT_IN] = identity.instance_id
     if profile.aclgraph:
         os.environ[GRAPH_OPT_IN] = identity.instance_id
