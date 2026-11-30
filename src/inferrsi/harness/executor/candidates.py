@@ -1,10 +1,18 @@
 """Retain declared candidate inputs; never copy an undeclared project environment."""
 
+import os
 import shutil
 import stat
 from pathlib import Path
 
 from ..records.artifact_primitives import digest, sha256
+
+
+def private_git_environment():
+    """Isolate Git commands that write or read a retained candidate repository."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    return {**env, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_ATTR_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
 
 
 def members(source: Path, includes: list[str] | None = None) -> dict[str, Path]:

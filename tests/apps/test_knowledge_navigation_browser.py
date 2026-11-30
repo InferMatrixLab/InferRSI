@@ -15,6 +15,36 @@ from tests.apps.test_retrieval_projection import FIXTURE
 playwright = pytest.importorskip("playwright.sync_api")
 
 
+def test_round_filter_shows_attempt_tokens_and_unknown_values(browser, tmp_path):
+    make_campaign(tmp_path)
+    snapshot = dashboard_snapshot(tmp_path)
+    snapshot["data"]["round_token_usage"] = [
+        {"round": 1, "attempt_id": "attempt-1", "source": "rounds/r1/agent-usage.json",
+         "tokens": {"input_tokens": 0, "cached_input_tokens": 0, "uncached_input_tokens": 0,
+                    "output_tokens": 0, "total_tokens": 0}},
+        {"round": 2, "attempt_id": "attempt-2", "source": None, "tokens": None},
+    ]
+    html = tmp_path / "dashboard.html"
+    html.write_text(render_dashboard(snapshot), encoding="utf-8")
+    page = browser.new_page()
+    try:
+        page.goto(html.as_uri())
+        page.get_by_role("link", name="Knowledge trace", exact=True).click()
+        usage = page.locator('[data-kt-key="round-usage"]')
+        usage.locator("summary").click()
+        rows = usage.get_by_role("row")
+        playwright.expect(rows).to_have_count(3)
+        playwright.expect(rows.nth(1).get_by_role("cell", name="0", exact=True)).to_have_count(5)
+        playwright.expect(rows.nth(1)).to_contain_text("rounds/r1/agent-usage.json")
+        page.get_by_role("combobox", name="Knowledge round").select_option("2")
+        playwright.expect(rows).to_have_count(2)
+        playwright.expect(rows.nth(1)).to_contain_text("attempt-2")
+        unknown = rows.nth(1).get_by_role("cell", name="Unknown", exact=True)
+        playwright.expect(unknown).to_have_count(5)
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("profile_first", [False, True])
 @pytest.mark.parametrize("live", [False, True])
 def test_redacted_context_tail_and_original_hash_note(browser, tmp_path, profile_first, live):

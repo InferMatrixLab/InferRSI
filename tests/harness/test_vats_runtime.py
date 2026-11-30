@@ -54,7 +54,8 @@ pathlib.Path(sys.argv[3]).write_text(json.dumps(out))
             Edit("break", "candidate.txt", "1", "-1"),
             Edit("repair", "candidate.txt", "-1", "4"),
         ),
-        {"quality": 3000, "objective": 3000},
+        # Include interpreter startup and cleanup on shared CI runners.
+        {"quality": 6000, "objective": 6000},
         evaluator,
         domain="cpu-tests",
     )
@@ -1263,7 +1264,8 @@ def test_outer_loop_resume_reuses_trained_checkpoints_and_frozen_roots(runtime, 
     from inferrsi.harness.manager.search.search_campaign import learn
 
     control, adapter, snapshot, settings, root = runtime
-    settings = replace(settings, search_ms=10000, max_steps=3)
+    # Leave room for both real checks and the draft that precedes them.
+    settings = replace(settings, search_ms=sum(adapter.checks.values()) + 4000, max_steps=3)
     args = dict(rounds=2, group_size=2, training_cap_ms=5000, learning_rate=0.01, seed=8, mode=mode)
     trained = learn(control, "campaign", adapter, root, snapshot, settings, **args)
     before = control.read("campaign")

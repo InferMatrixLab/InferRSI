@@ -12,6 +12,7 @@ from inferrsi.apps.views.dashboard import _bounded_chain, _chart, _round_trend, 
 from inferrsi.apps.views.dashboard_data import load_dashboard
 from inferrsi.apps.views.dashboard_service import service_dashboard_view, service_inputs
 from inferrsi.apps.views.dashboard_timeline import temporal_chart
+from inferrsi.apps.views.round_usage import round_token_usage
 from inferrsi.harness.records import evidence
 
 
@@ -25,6 +26,49 @@ def test_null_evaluation_labels_fall_back_to_frozen_metric_for_display(tmp_path)
     write_json(tmp_path / "evaluation.json", {"metric_key": None, "metric_unit": None})
     candidate, = load_dashboard(tmp_path)["candidates"]
     assert (candidate["metric_key"], candidate["metric_unit"]) == ("latency", "ms")
+
+
+@pytest.mark.parametrize("require_sha256", [True, False], ids=["ordinary", "service-reuse"])
+@pytest.mark.parametrize(
+    ("usage", "known_tokens"),
+    [
+        pytest.param({"input_tokens": 0}, {"input_tokens": 0}, id="input-only"),
+        pytest.param({"output_tokens": 3}, {"output_tokens": 3}, id="output-only"),
+        pytest.param(
+            {"input_tokens": 8, "cached_input_tokens": 0},
+            {"input_tokens": 8, "cached_input_tokens": 0, "uncached_input_tokens": 8},
+            id="uncached-input-without-output",
+        ),
+        pytest.param(
+            {"output_tokens": 0, "cached_input_tokens": 2},
+            {"output_tokens": 0, "cached_input_tokens": 2},
+            id="cached-input-without-input-total",
+        ),
+    ],
+)
+def test_attempt_token_usage_keeps_verified_partial_receipts(
+    tmp_path, require_sha256, usage, known_tokens,
+):
+    directory = "rounds/attempt-1"
+    relative = f"{directory}/agent-usage.json"
+    receipt = tmp_path / relative
+    write_json(receipt, usage)
+    source = {"kind": "caller_export"}
+    if require_sha256:
+        source["sha256"] = hashlib.sha256(receipt.read_bytes()).hexdigest()
+    attempt = {"path": directory, "observations": {"usage_source": source, "usage": usage}}
+
+    row = round_token_usage(
+        tmp_path, attempt, round_number=1, attempt_id="attempt-1", require_sha256=require_sha256,
+    )
+
+    assert row == {
+        "round": 1, "attempt_id": "attempt-1", "source": relative,
+        "tokens": {
+            "input_tokens": None, "cached_input_tokens": None, "uncached_input_tokens": None,
+            "output_tokens": None, "total_tokens": None, **known_tokens,
+        },
+    }
 
 
 def test_service_dashboard_keeps_reference_epochs_separate_and_missing_values_unknown():
