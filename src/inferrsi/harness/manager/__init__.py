@@ -32,7 +32,7 @@ from ._requests import (
 )
 from ._runner import run_experiment
 from ._runtime import session_runtime_identity
-from ._session import run_session
+from ._session import MissingManagedReferenceGuard, resolve_project_start, run_session
 from ._state import (
     inspect_session_status,
     knowledge_operation,
@@ -48,7 +48,7 @@ __all__ = [
     "ResumeSession", "SessionRequest", "SessionStatus",
     "StartBenchmarkSession", "StartProjectSession",
     "inspect_session_status", "knowledge_operation", "observe_service_records",
-    "read_session_records", "run_session",
+    "MissingManagedReferenceGuard", "read_session_records", "resolve_project_start", "run_session",
     "AGENT_TERMINAL_STATES", "agent_session_status", "bind_agent_session",
     "dispatch_agent_session", "prepare_agent_session", "record_agent_session",
     "EngineSearchPlan", "read_engine_search", "run_engine_search", "run_experiment",

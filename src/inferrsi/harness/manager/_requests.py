@@ -41,8 +41,11 @@ class StartProjectSession(_StartSession):
     protocol: Path
     instructions: Path
     round_mode: Literal["exact", "up_to"] = "up_to"
-    evaluation_mode: Literal["abba", "service_reuse"] = "abba"
+    comparison: Literal["reference_then_candidate", "abba"] | None = None
+    evaluation_mode: Literal["abba", "service_reuse"] | None = None
     evaluation_config: Path | None = None
+    reference_guard: Path | dict | None = None
+    cumulative_regression_limit: float = 0.0
     allow_final_continuation: bool = False
     measure_command: str | None = None
     quality_command: str | None = None
@@ -135,6 +138,7 @@ class RefreshSessionReferences(_Retryable):
     conditions: Path | None = None
     next_stage: bool = False
     stage_config: Path | None = None
+    drift: bool = False
     reason: str
 
 

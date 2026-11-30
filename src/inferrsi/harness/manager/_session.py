@@ -7,11 +7,87 @@ projects and all subsequent operations use Harness and the retained inputs.
 import json
 import shlex
 import sys
+import warnings
 from functools import partial
 from pathlib import Path
 
 from ._requests import SessionRequest, StartBenchmarkSession, StartProjectSession
 from ._static_round import CONFIG, configuration
+
+_PROJECT_OPTIONS = (
+    "metric_key", "metric_unit", "quality_key", "quality_benchmark", "scope", "direction",
+    "min_improvement_pct", "repetitions", "warmups", "measure_command", "quality_command",
+)
+
+
+class MissingManagedReferenceGuard(ValueError):
+    """A managed launch has not declared its required guard."""
+
+
+def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict | None]:
+    """Resolve project policy and reject incompatible inputs without writing campaign data."""
+    from ..evaluator import validate_reference_guard
+    from ..records import service_io
+
+    mode, comparison = request.evaluation_mode, request.comparison
+    if mode is not None and comparison is not None:
+        raise ValueError("Cannot combine deprecated --evaluation-mode with --comparison")
+    if (
+        mode not in (None, "abba", "service_reuse")
+        or comparison not in (None, "abba", "reference_then_candidate")
+        or request.decision not in ("point", "paired")
+        or type(request.require_explanation) is not bool
+        or type(request.allow_final_continuation) is not bool
+    ):
+        raise ValueError("Choose valid project evaluation settings")
+    comparison = comparison or ("abba" if mode == "abba" else "reference_then_candidate")
+    managed = request.evaluation_config is not None
+    if comparison == "abba" and managed:
+        if mode == "abba":
+            raise ValueError("AB/BA does not accept --evaluation-config")
+        raise ValueError(
+            "AB/BA with managed service requires verified hot reset (#766 Slice 3) "
+            "and is not admitted yet"
+        )
+    if ((mode == "service_reuse" and not managed)
+            or (managed and any(getattr(request, key) is not None for key in _PROJECT_OPTIONS))):
+        raise ValueError("Service reuse requires --evaluation-config without AB/BA options")
+    if not managed and any(getattr(request, key) is None for key in _PROJECT_OPTIONS):
+        raise ValueError("One-shot projects require metric, quality, command and sampling options")
+    if comparison != "abba" and (request.decision != "point" or request.require_explanation):
+        raise ValueError("--decision paired and --require-explanation apply to AB/BA campaigns")
+    if not managed and comparison != "abba" and request.candidate_static_check:
+        raise ValueError(
+            "Candidate static checks are not yet supported for one-shot sequential projects"
+        )
+    if request.allow_final_continuation and (not managed or request.round_mode != "up_to"):
+        raise ValueError("Final continuation requires an up-to-budget service-reuse campaign")
+    limit = request.cumulative_regression_limit
+    if not service_io.finite_number(limit) or limit < 0:
+        raise ValueError("An explicit finite nonnegative cumulative regression limit is required")
+    if limit != 0 and (managed or comparison == "abba"):
+        raise ValueError("--cumulative-regression-limit applies to one-shot sequential campaigns")
+    raw = request.reference_guard
+    if raw is not None and (managed or comparison == "abba"):
+        raise ValueError("--reference-guard applies to one-shot sequential campaigns")
+    if managed:
+        settings = service_io.read(request.evaluation_config)
+        if "reference_guard" not in settings:
+            if mode != "service_reuse":
+                raise MissingManagedReferenceGuard(
+                    "Managed sequential evaluation requires a config reference_guard"
+                )
+            return comparison, "attempt", None
+        raw = settings["reference_guard"]
+    elif comparison == "abba":
+        return comparison, "task_protocol", None
+    elif isinstance(raw, Path):
+        try:
+            raw = service_io.read(raw)
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Invalid reference_guard file: {error}") from error
+    return (comparison, "attempt" if managed else "task_protocol",
+            validate_reference_guard(raw, allow_disabled_without_intake=True))
 
 
 def run_session(
@@ -53,11 +129,9 @@ def run_session(
             raise ValueError("The session time budget must be finite in seconds")
         if request.round_mode not in ("exact", "up_to") or request.knowledge not in ("on", "off"):
             raise ValueError("Choose a supported round mode and knowledge setting")
-        if project and (request.evaluation_mode not in ("abba", "service_reuse")
-                        or request.decision not in ("point", "paired")
-                        or type(request.allow_final_continuation) is not bool
-                        or type(request.require_explanation) is not bool):
-            raise ValueError("Choose valid project evaluation settings")
+        comparison, lifetime, guard = resolve_project_start(request) if project else (
+            "task_protocol", "task_protocol", None,
+        )
         if root.exists():
             raise ValueError("Session directory must be new")
         ranking_policy = ranking_policy_for(request.ranking_policy)
@@ -68,45 +142,25 @@ def run_session(
         evaluation_prefix = shlex.split(request.evaluation_prefix)
         if external_knowledge and request.knowledge != "on":
             raise ValueError("External knowledge requires --knowledge on")
-        if (external_knowledge and project
-                and request.evaluation_mode == "service_reuse"):
-            raise ValueError("External round knowledge requires a benchmark or AB/BA campaign")
-        allow_continuation = getattr(request, "allow_final_continuation", False)
-        if allow_continuation and (
-            request.evaluation_mode != "service_reuse" or request.round_mode != "up_to"
-        ):
-            raise ValueError("Final continuation requires an up-to-budget service-reuse campaign")
+        if external_knowledge and lifetime == "attempt":
+            raise ValueError("External round knowledge requires a one-shot campaign")
         if project:
-            names = (
-                "metric_key",
-                "metric_unit",
-                "quality_key",
-                "quality_benchmark",
-                "scope",
-                "direction",
-                "min_improvement_pct",
-                "repetitions",
-                "warmups",
-                "measure_command",
-                "quality_command",
-            )
-            if request.evaluation_mode == "service_reuse":
+            if request.evaluation_mode is not None:
+                replacement = ("--comparison abba" if comparison == "abba"
+                               else "--evaluation-config with an explicit reference_guard")
+                detail = (" The unguarded compatibility path will be removed with this flag."
+                          if comparison != "abba" and guard is None else "")
+                warnings.warn(
+                    f"--evaluation-mode {request.evaluation_mode} is deprecated. "
+                    f"Use {replacement}.{detail}", DeprecationWarning, stacklevel=2,
+                )
+            if lifetime == "attempt":
                 from inferrsi.harness.executor import prepare_service
 
-                if request.evaluation_config is None or any(
-                    getattr(request, key) is not None for key in names
-                ):
-                    raise ValueError(
-                        "Service reuse requires --evaluation-config without AB/BA options"
-                    )
-                if request.decision != "point" or request.require_explanation:
-                    # Both switches read AB/BA pairs and per-measurement breakdown/counters;
-                    # this mode's optional profiling stage does not produce those inputs.
-                    raise ValueError(
-                        "--decision paired and --require-explanation apply to AB/BA campaigns"
-                    )
                 runtime_identity = session_runtime_digest()
-                settings = prepare_service(root, request)
+                settings = prepare_service(
+                    root, request, require_reference_guard=request.evaluation_mode is None,
+                )
                 plan = {
                     "schema_version": 3,
                     "runtime_identity": runtime_identity,
@@ -120,8 +174,11 @@ def run_session(
                     "evaluation_timeout_seconds": request.evaluation_timeout_seconds,
                     "evaluation_prefix": evaluation_prefix,
                     "python": request.python,
-                    **state._service_execution_policy(),
-                    **({"allow_final_continuation": True} if allow_continuation else {}),
+                    **state._service_execution_policy(
+                        settings["evaluation_settings"].get("reference_guard")
+                    ),
+                    **({"allow_final_continuation": True} if request.allow_final_continuation
+                       else {}),
                     **static_settings,
                     **settings,
                 }
@@ -135,12 +192,6 @@ def run_session(
                     "Finish with session final; final does not collect a profile."
                 )
                 return result
-            if request.evaluation_config is not None or any(
-                getattr(request, key) is None for key in names
-            ):
-                raise ValueError(
-                    "AB/BA requires its existing metric, quality, command and sampling options"
-                )
             from inferrsi.harness.executor import prepare_project
 
             repo = request.repo.resolve()
@@ -154,8 +205,11 @@ def run_session(
                 "require_explanation")}
             specification.update(measure_command=shlex.split(request.measure_command),
                                  quality_command=shlex.split(request.quality_command))
+            if guard is not None:
+                specification["cumulative_regression_limit"] = request.cumulative_regression_limit
             settings = prepare_project(root / "frozen", request.protocol.resolve(),
-                                       request.instructions.resolve(), specification)
+                                       request.instructions.resolve(), specification,
+                                       reference_guard=guard)
             retain(repo, root / "frozen/baseline", request.include)
             settings["frozen_files"].update({p.relative_to(root / "frozen").as_posix(): sha256(p)
                 for p in (root / "frozen/baseline").rglob("*") if p.is_file()})
@@ -183,7 +237,7 @@ def run_session(
                          "working_candidate": "work/candidate.py",
                          "selection": {"direction": "maximize", "initial_score": 1.0,
                                        "metric": "speedup"}}
-        plan = {"schema_version": 2, "condition": request.condition,
+        plan = {"schema_version": 4 if guard is not None else 2, "condition": request.condition,
                 "round_limit": request.rounds, "max_seconds": max_seconds,
                 "round_mode": request.round_mode, "final_reserve_seconds": reserve,
                 "knowledge_allowed": request.knowledge == "on",
@@ -192,11 +246,12 @@ def run_session(
                 "evaluation_prefix": evaluation_prefix, "python": request.python,
                 "runtime_identity": session_runtime_identity(), **candidate, **settings,
                 **static_settings}
-        plan["comparison"] = (
-            {"protocol": "abba", "decision": request.decision,
-             "require_explanation": request.require_explanation}
-            if project else {"protocol": "task_protocol"}
-        )
+        plan["comparison"] = {"protocol": comparison}
+        if guard is not None:
+            plan["comparison"]["reference_guard"] = guard
+        elif project:
+            plan["comparison"].update(decision=request.decision,
+                                      require_explanation=request.require_explanation)
         plan["service_lifetime"] = {"scope": "task_protocol"}
         if external_knowledge:
             plan["external_knowledge"] = external_knowledge
@@ -216,6 +271,8 @@ def run_session(
             "Follow the frozen round policy, then run session final to retest independently. "
             "Report summary.json and its curve. Import actual usage exports when available."
         )
+        if guard is not None:
+            result["instructions"] = "Run session baseline once. " + result["instructions"]
         if external_knowledge:
             result["instructions"] += (
                 " Use the returned read_args for external hits. Cite the delivered "
@@ -225,11 +282,7 @@ def run_session(
 
     plan = json.loads((root / "plan.json").read_text(encoding="utf-8"))
     manifest = json.loads((root / "campaign.json").read_text(encoding="utf-8"))
-    if (
-        plan.get("evaluation_mode") == "service_reuse"
-        or plan.get("schema_version") == 3
-        or manifest.get("evaluation_mode") == "service_reuse"
-    ):
+    if state._uses_managed_service(plan) or state._uses_managed_service(manifest):
         if getattr(request, "confirm_domain_empty", False):
             raise ValueError("Service-reuse cleanup requires --cleanup-receipt")
         if request.action == "profile":
@@ -261,6 +314,22 @@ def run_session(
                 root, result, cancel=getattr(request, "cancel_static_check", None),
             )
         return result
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        if getattr(request, "mechanism_file", None) is not None:
+            raise ValueError("Mechanism checks apply to AB/BA project campaign rounds only")
+        if request.action not in ("diagnose", "knowledge-read"):
+            return sequential.run_command(root, request, ranking_policy_for=ranking_policy_for)
+        if plan["runtime_identity"] != session_runtime_identity():
+            raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
+        indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+        if request.action == "diagnose":
+            return state.record_diagnosis(root, request.bottleneck, request.evidence)
+        return state.read_external_context(
+            root, external_provider, search_ref=request.search_ref, locator=request.locator,
+            page=request.page, external_provider_for=external_provider_for,
+        )
     if (
         request.action in ("baseline", "refresh-references", "resume", "profile")
         or getattr(request, "end_search", False)
