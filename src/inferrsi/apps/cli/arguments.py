@@ -223,6 +223,11 @@ def _optimization_start(start, *, project):
     start.add_argument("--rounds", type=int, required=True)
     start.add_argument("--max-minutes", type=float, required=True)
     start.add_argument("--evaluation-timeout-seconds", type=float, required=True)
+    start.add_argument("--candidate-static-check", action=argparse.BooleanOptionalAction,
+                       default=False,
+                       help="Check retained candidate snapshots before runtime evaluation")
+    start.add_argument("--static-check-timeout-seconds", type=float,
+                       help="Static check wall-clock budget per candidate (default 60)")
     start.add_argument("--final-reserve-seconds", type=float)
     start.add_argument("--condition", default="current-agent" if project else None,
                        required=not project)
@@ -293,6 +298,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                                    help="Close an unqualified staged search as INCONCLUSIVE")
             stage.add_argument("--reason", help="Why the caller stopped an up-to-budget search")
         if name == "recover":
+            stage.add_argument("--cancel-static-check", metavar="REASON",
+                               help="End a waiting static check and discard that submission")
             stage.add_argument(
                 "--confirm-domain-empty", action="store_true",
                 help="Attest that the interrupted optimization attempt has no live processes",

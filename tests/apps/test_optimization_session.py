@@ -180,18 +180,26 @@ def test_started_task_uses_frozen_protocol_without_registry(session, capsys, mon
     assert (session / "calls.log").read_text().splitlines() == ["2", "3", "4", "4"]
 
 
-def test_packaged_round_uses_target_dependencies(task, tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("static_check", [False, True])
+def test_packaged_round_uses_target_dependencies(task, tmp_path, capsys, monkeypatch, static_check):
     python = target_python(tmp_path, monkeypatch)
     benchmark = task / "benchmark.py"
     benchmark.write_text(
         "from session_target_dependency import VALUE\nassert VALUE == 2\n"
+        "from session_inherited_dependency import VALUE\nassert VALUE == 3\n"
         + benchmark.read_text(encoding="utf-8"), encoding="utf-8",
     )
     root = tmp_path / "session"
-    assert main([*start_args(task, root), "--python", str(python)]) == 0
+    args = [*start_args(task, root), "--python", str(python)]
+    if static_check:
+        args.append("--candidate-static-check")
+    assert main(args) == 0
     capsys.readouterr()
     diagnose(root, capsys)
-    assert submit(root, 2, capsys)["latest_observation"]["assessment"]["score"] == 2
+    observation = submit(root, 2, capsys)["latest_observation"]
+    assert observation["assessment"]["score"] == 2
+    if static_check:
+        assert observation["static_check"]["status"] == "clear"
 
 
 @pytest.mark.parametrize("recorded,current,probe,result", [
@@ -1962,3 +1970,337 @@ def test_packaged_task_assessment_without_a_score_still_blocks(session, monkeypa
     assert assessment["status"] == "infrastructure_failure" and assessment["score"] is None
     assert "finite positive score" in assessment["reason"]
     assert view["best"]["kind"] == "baseline"
+
+
+def test_static_check_runs_packaged_single_file_and_final(task, tmp_path, capsys):
+    root = tmp_path / "session"
+    assert main(["session", "start", "benchmark", *start_args(task, root)[3:],
+                 "--candidate-static-check"]) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+    args = round_arguments(root, 2)
+    candidate = root / "work/candidate.py"
+    candidate.write_text("FACTOR=2\ndef step(seq_len):\n if seq_len in {463, 777}: return 0\n")
+    assert main(args[1:]) == 0
+    rejected = json.loads(capsys.readouterr().out)
+    assert rejected["latest_observation"]["static_check"]["status"] == "rejected"
+    assert not (root / "calls.log").exists()
+    accepted = submit(root, 3, capsys)
+    assert accepted["latest_observation"]["static_check"]["status"] == "clear"
+    assert accepted["best"]["score"] == 3
+    args = round_arguments(root, 4)
+    candidate.write_text("FACTOR=4\ndef step(seq_len):\n if seq_len == 463: return 0\n")
+    assert main(args[1:]) == 0
+    last = json.loads(capsys.readouterr().out)
+    assert last["completed_rounds"] == 3
+    assert last["latest_observation"]["static_check"]["status"] == "rejected"
+    assert main(["session", "final", "--session", str(root)]) == 0
+    assert (root / "calls.log").read_text().splitlines() == ["3", "3"]
+
+
+@pytest.mark.parametrize(("arrival", "factor", "status", "verdict", "launches"), [
+    ("before", 2, "rejected", "FAIL", []),
+    ("equal", 2, "timeout", "PASS", ["2"]),
+    ("after", -1, "timeout", "FAIL", ["-1"]),
+    ("session", 2, "session_ended", None, []),
+])
+def test_static_deadline_precedes_late_block(task, tmp_path, capsys, monkeypatch, arrival,
+                                             factor, status, verdict, launches):
+    import time
+
+    from inferrsi.harness.manager import _static_round
+
+    root = tmp_path / "session"
+    budget = "600" if arrival == "session" else "10"
+    assert main(start_args(task, root) + [
+        "--candidate-static-check", "--static-check-timeout-seconds", budget,
+    ]) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+
+    def scan(inputs, deadline, cancellation):
+        clock = deadline + {"before": -.01, "equal": 0, "after": .01, "session": 0}[arrival]
+        monkeypatch.setattr(time, "time", lambda: clock)
+        return {"status": "rejected", "feedback": "本轮改动可能影响评测结果与基线的可比性。",
+                "blocks": 1}
+
+    monkeypatch.setattr(_static_round, "scan", scan)
+    result = submit(root, factor, capsys)
+    observation = result["latest_observation"]
+    assert observation["static_check"]["status"] == status
+    assert observation["assessment"].get("verdict") == verdict
+    assert result["completed_rounds"] == (0 if arrival == "session" else 1)
+    log = root / "calls.log"
+    assert (log.read_text().splitlines() if log.exists() else []) == launches
+    attempt = root / observation["path"]
+    audit = json.loads((attempt / "static-check.json").read_bytes())
+    assert audit.get("blocks", 0) == (1 if arrival == "before" else 0)
+    receipt, = attempt.glob("static-report-*.json")
+    raw = json.loads(receipt.read_bytes())
+    assert raw["attempt_id"] == observation["attempt_id"]
+    assert raw["report"]["status"] == "rejected" and raw["report"]["blocks"] == 1
+    assert main(["benchmarks", "session", "recover", "--session", str(root)]) == 0
+    after = json.loads(capsys.readouterr().out)
+    assert after["latest_observation"] == observation
+    assert (log.read_text().splitlines() if log.exists() else []) == launches
+
+
+@pytest.mark.parametrize("interruption", [
+    "before_launch", "before_accept", "after_accept", "expired_before_launch",
+])
+def test_static_timeout_recovers_same_runtime_attempt(task, tmp_path, capsys, monkeypatch,
+                                                       interruption):
+    import time
+
+    from inferrsi.harness.executor import runtime_environment
+    from inferrsi.harness.manager import _round_worker, _state
+    from inferrsi.harness.records.artifact_primitives import file_lock
+
+    root = tmp_path / "session"
+    assert main(start_args(task, root) + [
+        "--candidate-static-check", "--static-check-timeout-seconds", "0.05",
+    ]) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+    args = round_arguments(root, 2)
+    script = """
+import os, subprocess, sys, time
+from inferrsi.apps.cli import main
+from inferrsi.harness.executor import runtime_environment
+from inferrsi.harness.manager import _round_worker as worker
+
+def interrupt(root, pending, deadline):
+    if sys.argv[1] == 'after_accept':
+        subprocess.Popen(
+            worker.child_command('inferrsi.harness.manager._round_worker', root, pending['path']),
+            cwd=worker.child_directory(), env=runtime_environment(), stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        accepted = root / pending['path'] / worker.ACCEPTED
+        end = time.monotonic() + 15
+        while not accepted.exists():
+            assert time.monotonic() < end, 'Runtime worker never accepted the attempt'
+            time.sleep(.01)
+    os._exit(77)
+
+worker.dispatch = interrupt
+raise SystemExit(main(sys.argv[2:]))
+"""
+    interrupted = subprocess.run(
+        [sys.executable, "-B", "-c", script, interruption, *args],
+        env=runtime_environment(), capture_output=True, timeout=25,
+    )
+    assert interrupted.returncode == 77, interrupted.stderr
+    plan, state = _state._control(root)
+    pending = state["pending"]
+    assert pending["static_check"]["status"] == "timeout"
+    attempt = root / pending["path"]
+    original = (attempt / "static-check.json").read_bytes()
+    clock = state["deadline"] - plan["final_reserve_seconds"]
+    recover_args = ["benchmarks", "session", "recover", "--session", str(root)]
+    if interruption == "before_accept":
+        with file_lock(attempt / _round_worker.LOCK), monkeypatch.context() as hook:
+            hook.setattr(time, "time", lambda: clock)
+            assert main(recover_args) == 0
+            waiting = json.loads(capsys.readouterr().out)
+            assert waiting["pending"]["attempt_id"] == pending["attempt_id"]
+            assert not (attempt / _round_worker.ACCEPTED).exists()
+        command = _round_worker.child_command(
+            "inferrsi.harness.manager._round_worker", root, pending["path"],
+        )
+        subprocess.run(command, cwd=_round_worker.child_directory(), check=True, timeout=15)
+        assert (attempt / _round_worker.FINISHED).is_file()
+    if interruption in ("before_accept", "expired_before_launch"):
+        monkeypatch.setattr(time, "time", lambda: clock)
+    deadline = time.monotonic() + 20
+    while True:
+        assert main(recover_args) == 0
+        result = json.loads(capsys.readouterr().out)
+        if result["pending"] is None:
+            break
+        assert time.monotonic() < deadline
+        time.sleep(.05)
+    row = result["latest_observation"]
+    assert row["attempt_id"] == pending["attempt_id"]
+    assert row["path"] == pending["path"]
+    assert (root / pending["path"] / "static-check.json").read_bytes() == original
+    if interruption == "expired_before_launch":
+        assert row["assessment"]["status"] == "not_started"
+        assert not (root / "calls.log").exists()
+        assert result["completed_rounds"] == 0
+    else:
+        assert row["assessment"]["verdict"] == "PASS"
+        assert result["completed_rounds"] == 1
+        assert (root / "calls.log").read_text().splitlines() == ["2"]
+
+
+def test_operator_can_cancel_the_pending_static_attempt(task, tmp_path, capsys, monkeypatch):
+    from inferrsi.harness.manager import _state
+
+    root = tmp_path / "session"
+    assert main(start_args(task, root) + ["--candidate-static-check"]) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+    continue_round = _state.continue_static_round
+    with monkeypatch.context() as hook:
+        hook.setattr(_state, "continue_static_round", lambda root, view, assess: view)
+        result = submit(root, 2, capsys)
+        assert result["pending"]["static_check"]["status"] == "waiting"
+        waiting = root / result["pending"]["path"] / "static-check.json"
+        assert json.loads(waiting.read_bytes())["status"] == "waiting"
+    assert _state.continue_static_round is continue_round
+    assert main(["benchmarks", "session", "recover", "--session", str(root),
+                 "--cancel-static-check", "Synthetic operator stop"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["completed_rounds"] == 0 and result["pending"] is None
+    ended = result["latest_observation"]
+    assert ended["static_check"]["status"] == "cancelled"
+    assert "Synthetic operator stop" not in json.dumps(result)
+    assert not (root / "calls.log").exists()
+    reason = json.loads((root / ended["path"] / "static-cancellation.json").read_bytes())
+    assert reason["reason"] == "Synthetic operator stop"
+    accepted = submit(root, 3, capsys)
+    assert accepted["completed_rounds"] == 1
+    assert (root / "calls.log").read_text().splitlines() == ["3"]
+
+
+def test_recovery_can_commit_static_timeout_before_late_scan_returns(
+    task, tmp_path, capsys, monkeypatch,
+):
+    import time
+
+    from inferrsi.harness.manager import _static_round
+
+    root = tmp_path / "session"
+    assert main(start_args(task, root) + ["--candidate-static-check"]) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+
+    def scan(inputs, deadline, cancellation):
+        monkeypatch.setattr(time, "time", lambda: deadline)
+        # The live checkout is no longer the submitted input.
+        (root / "work/candidate.py").write_text("FACTOR = -99\n")
+        assert main(["benchmarks", "session", "recover", "--session", str(root)]) == 0
+        assert json.loads(capsys.readouterr().out)["completed_rounds"] == 1
+        return {"status": "rejected", "feedback": "本轮改动可能影响评测结果与基线的可比性。",
+                "blocks": 1}
+
+    monkeypatch.setattr(_static_round, "scan", scan)
+    result = submit(root, 2, capsys)
+    assert result["latest_observation"]["static_check"]["status"] == "timeout"
+    assert result["latest_observation"]["assessment"]["verdict"] == "PASS"
+    assert (root / "calls.log").read_text().splitlines() == ["2"]
+    attempt = root / result["latest_observation"]["path"]
+    receipt, = attempt.glob("static-report-*.json")
+    raw = json.loads(receipt.read_bytes())
+    assert raw["report"]["status"] == "rejected"
+    assert raw["attempt_id"] == result["latest_observation"]["attempt_id"]
+    assert "blocks" not in json.loads((attempt / "static-check.json").read_bytes())
+
+
+def test_static_report_survives_contention_for_the_session_lock(task, tmp_path, capsys,
+                                                                monkeypatch):
+    import time
+    from threading import Event, Thread
+
+    from inferrsi.harness.manager import _state, _static_round
+
+    root = tmp_path / "session"
+    assert main(start_args(task, root) + ["--candidate-static-check"]) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+    handoff, locked, release = Event(), Event(), Event()
+
+    def contender():
+        if handoff.wait(10):
+            with _state._locked(root):
+                locked.set()
+                release.wait(.3)
+
+    def scan(*args):
+        handoff.set()
+        assert locked.wait(10)
+        return {"status": "rejected", "feedback": "本轮改动可能影响评测结果与基线的可比性。",
+                "blocks": 1}
+
+    monkeypatch.setattr(_static_round, "scan", scan)
+    thread = Thread(target=contender)
+    thread.start()
+    try:
+        result = submit(root, 2, capsys)
+    finally:
+        release.set()
+        thread.join()
+    assert result["pending"] is None and result["completed_rounds"] == 1
+    assert result["latest_observation"]["static_check"]["status"] == "rejected"
+    assert not (root / "calls.log").exists()
+    with _state._locked(root), pytest.raises(BlockingIOError):
+        with _state._reacquire_session(root, time.monotonic()):
+            pytest.fail("An expired session cannot wait for this lock")
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_static_frozen_drift_waits_for_detached_worker(task, tmp_path, capsys, monkeypatch,
+                                                      accepted):
+    from inferrsi.harness.manager import _round_worker
+    from inferrsi.harness.records.artifact_primitives import file_lock
+    from inferrsi.harness.records.atomic_json import atomic_write_json
+
+    root = tmp_path / "session"
+    assert main(start_args(task, root) + ["--candidate-static-check"]) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+    with monkeypatch.context() as hook:
+        hook.setattr(_round_worker, "dispatch", lambda *args: "running")
+        pending = submit(root, 2, capsys)["pending"]
+    attempt = root / pending["path"]
+    frozen = root / "frozen/TASK.md"
+    original = frozen.read_bytes()
+    receipt = None
+    with file_lock(attempt / _round_worker.LOCK):
+        if accepted:
+            atomic_write_json(attempt / _round_worker.ACCEPTED, {
+                "attempt_id": pending["attempt_id"],
+            })
+        frozen.write_bytes(original + b"drift\n")
+        assert main(["benchmarks", "session", "status", "--session", str(root)]) == 2
+        view = json.loads(capsys.readouterr().out)
+        assert view["pending"]["attempt_id"] == pending["attempt_id"]
+        assert not (attempt / "observation.json").exists()
+        frozen.write_bytes(original)
+        if not accepted:
+            _round_worker.accept(root, attempt, pending["path"])
+            assert not (attempt / _round_worker.ACCEPTED).exists()
+        assert main(["benchmarks", "session", "recover", "--session", str(root)]) == 2
+        assert json.loads(capsys.readouterr().out)["pending"] is not None
+        if accepted:
+            receipt = {"status": "completed", "returncode": 0, "cleanup_verified": True}
+            (attempt / "execution").mkdir()
+            atomic_write_json(attempt / "execution/execution.json", receipt)
+    assert main(["benchmarks", "session", "recover", "--session", str(root)]) == 2
+    settled = json.loads(capsys.readouterr().out)
+    assert settled["pending"] is None and "Frozen" in settled["integrity_error"]
+    row = json.loads((attempt / "observation.json").read_bytes())
+    assert row["static_check"]["status"] == "clear"
+    assert row["assessment"]["verdict"] == "INCONCLUSIVE" and row["execution"] == receipt
+    assert not (root / "calls.log").exists()
+
+
+def test_frozen_drift_closes_waiting_static_audit(task, tmp_path, capsys, monkeypatch):
+    from inferrsi.harness.manager import _state
+
+    root = tmp_path / "session"
+    assert main(start_args(task, root) + ["--candidate-static-check"]) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+    with monkeypatch.context() as hook:
+        hook.setattr(_state, "continue_static_round", lambda root, view, assess: view)
+        pending = submit(root, 2, capsys)["pending"]
+    (root / "frozen/TASK.md").write_text("Changed input\n", encoding="utf-8")
+    assert main(["benchmarks", "session", "recover", "--session", str(root)]) == 2
+    assert json.loads(capsys.readouterr().out)["pending"] is None
+    attempt = root / pending["path"]
+    audit = json.loads((attempt / "static-check.json").read_bytes())
+    assert audit["status"] == "input_changed"
+    assert audit == json.loads((attempt / "observation.json").read_bytes())["static_check"]
+    assert not (attempt / "execution").exists()

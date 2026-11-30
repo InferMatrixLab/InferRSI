@@ -3,6 +3,7 @@
 import os
 import time
 import uuid
+from pathlib import Path
 
 from ... import evaluator
 from ...records import service_io
@@ -343,8 +344,13 @@ def execute_service_attempt(root, directory, plan, pending, deadline, *, final_b
         repository = pending.get("source_repo")
         if not repository:
             raise ValueError("Authoritative source repository is unavailable")
+        source_path = Path(repository)
+        private_snapshot = source_path.is_relative_to(root) and source_path.name == "source-git"
+        if private_snapshot:
+            source_path = service_io.safe_path(root, source_path.relative_to(root).as_posix())
         retain_service_revision(
-            repository, workspace, plan["candidate_includes"], pending["revision"],
+            source_path, workspace, None if private_snapshot else plan["candidate_includes"],
+            pending["revision"], private_snapshot=private_snapshot,
             deadline=capture_started + profile_timeout if standalone else None,
         )
         if not standalone and not source.exists():
