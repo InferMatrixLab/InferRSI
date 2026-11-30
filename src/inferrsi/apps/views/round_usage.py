@@ -9,7 +9,9 @@ from inferrsi.harness.records.service_io import JSON_SIZE_LIMIT
 from inferrsi.harness.records.usage import normalize_usage
 
 
-def round_token_usage(root: Path, attempt: dict, *, round_number: int, attempt_id: str) -> dict:
+def round_token_usage(
+    root: Path, attempt: dict, *, round_number: int, attempt_id: str, require_sha256: bool = True,
+) -> dict:
     """Keep usage on its recorded attempt, including failed attempts and retries."""
     result = {"round": round_number, "attempt_id": attempt_id, "tokens": None, "source": None}
     observations = attempt.get("observations") or {}
@@ -22,7 +24,7 @@ def round_token_usage(root: Path, attempt: dict, *, round_number: int, attempt_i
     if raw is None:
         return result
     # Ordinary records pin the bytes. Service reuse records the values without a hash.
-    if "sha256" in source and sha256(raw).hexdigest() != source["sha256"]:
+    if require_sha256 and sha256(raw).hexdigest() != source.get("sha256"):
         return result
     try:
         usage = normalize_usage(json.loads(raw))

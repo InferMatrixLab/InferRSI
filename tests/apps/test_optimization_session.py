@@ -455,6 +455,32 @@ def test_dashboard_binds_ordinary_round_usage_to_its_export(session, capsys):
     assert (session / "state.json").read_bytes() == state
 
 
+@pytest.mark.parametrize("damage", ["changed_bytes", "missing_hash"])
+def test_dashboard_drops_unverifiable_ordinary_usage(
+    session, capsys, monkeypatch, damage,
+):
+    from inferrsi.apps.views.dashboard import dashboard_snapshot
+
+    attempt = submit(session, 2, capsys, {"input_tokens": 8, "output_tokens": 3})[
+        "latest_observation"
+    ]
+    receipt = session / attempt["path"] / "agent-usage.json"
+    read = manager.read_session_records
+
+    def load_then_damage_receipt(root):
+        plan, state, summary = read(root)
+        if damage == "changed_bytes":
+            receipt.write_bytes(receipt.read_bytes() + b"\n")
+        else:
+            del state["rounds"][0]["observations"]["usage_source"]["sha256"]
+        return plan, state, summary
+
+    monkeypatch.setattr(manager, "read_session_records", load_then_damage_receipt)
+    usage, = dashboard_snapshot(session)["data"]["round_token_usage"]
+    assert usage == {"round": 1, "attempt_id": Path(attempt["path"]).name,
+                     "source": None, "tokens": None}
+
+
 def test_round_budget_is_enforced(session, capsys):
     for factor in (2, 3, 4):
         submit(session, factor, capsys)

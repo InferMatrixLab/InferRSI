@@ -870,7 +870,7 @@ def load_dashboard(source: Path) -> dict:
                 "service_optimization": public_value(summary),
                 "round_token_usage": [
                     round_token_usage(root, attempt, round_number=attempt["round_number"],
-                                      attempt_id=attempt["attempt_id"])
+                                      attempt_id=attempt["attempt_id"], require_sha256=False)
                     for attempt in state["attempts"] if attempt["kind"] == "round"
                 ],
                 **service_inputs(plan, state, captures),
