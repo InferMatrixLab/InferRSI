@@ -9,7 +9,7 @@ from argparse import Namespace
 from ...knowledge.atomic_generation import InstalledGeneration
 from ...knowledge.atomic_reader import AtomicReader, GroupDelivery
 from ...knowledge.decision_cards import DecisionSource
-from ...knowledge.knowledge_find import Document, _record_documents, launcher
+from ...knowledge.knowledge_find import Document, launcher, load_documents
 from ...knowledge.knowledge_operations import Bundle, _json, _sources
 
 
@@ -70,7 +70,7 @@ class InstalledRecords:
         record = self._material(ref, revision)
         if record is None:
             return None
-        documents = _record_documents((record,))
+        documents = load_documents(kinds=("record",), records=(record,))
         return (documents[0], len(_json(record))) if documents else None
 
     def decision_source(self, ref: str, revision: str) -> DecisionSource | None:

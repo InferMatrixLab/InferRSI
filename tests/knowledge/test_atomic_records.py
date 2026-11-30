@@ -114,6 +114,31 @@ def installed_records(tmp_path_factory, originals):
     return InstalledGeneration(target, expected=generation)
 
 
+def test_public_find_opens_an_installed_record_card(installed_records, monkeypatch, capsys):
+    from inferrsi.apps import cli as commands
+
+    monkeypatch.setattr(AtomicKnowledgeCLI, "installed",
+                        lambda: AtomicKnowledgeCLI(installed_records))
+    ref = "package:cache_dit.common.diffusion.residual_cache_calibration"
+    revision = installed_records.compositions[ref]["revision"]
+
+    assert commands.main([
+        "find", "residual cache calibration diffusion schedule", "--kinds", "record",
+        "--limit", "5", "--decision-cards", "--no-external", "--json",
+    ]) == 0
+    found = json.loads(capsys.readouterr().out)
+    assert found["knowledge_generation"] == installed_records.generation
+    selected = found["items"][0]["decision_card"]
+    assert selected["status"] == "available"
+    assert selected["read_args"] == ["read", ref, "--revision", revision, "--layer", "L1"]
+
+    assert commands.main([*selected["read_args"], "--max-bytes", str(selected["card_bytes"])]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "complete"
+    assert result["card"]["revision"] == revision
+    assert len(canonical(result["card"])) == selected["card_bytes"]
+
+
 def delivered_record_fields(installed, delivery, raw):
     """Reconstruct only fields present in the returned, independently pinned source spans."""
     assert delivery.receipt["status"] == "delivered"
