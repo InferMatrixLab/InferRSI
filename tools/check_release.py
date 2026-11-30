@@ -244,14 +244,14 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
             archive.extractall(destination)
             launcher = destination / plugin / "skills/inferrsi/scripts/inferrsi.py"
             command = [sys.executable, "-I", "-S", "-X", "utf8", str(launcher)]
+            env = dict(os.environ, LOCALAPPDATA=str(destination / "runtime-cache"))
+            env.pop("INFERRSI_KNOWLEDGE_GENERATION", None)
 
             def invoke(*args):
                 try:
                     result = subprocess.run(command + list(args), cwd=staging, check=True,
                                             capture_output=True, text=True, encoding="utf-8",
-                                            timeout=45,
-                                            env=dict(os.environ, LOCALAPPDATA=str(
-                                                destination / "runtime-cache")))
+                                            timeout=45, env=env)
                 except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                     raise ValueError(
                         f"Extracted {host} plugin failed isolated validation"
@@ -262,11 +262,23 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
             check_versions(tag, info["plugin_version"], info["runtime_version"])
             if info["runtime"] != "bundled" or info["content_sha256"] != manifest["content_sha256"]:
                 raise ValueError("Plugin launcher did not select the verified bundled runtime")
-            items = invoke("collect", "--limit", "1", "--json")["items"]
+            collected = invoke("collect", "--limit", "1", "--json")
+            items = collected["items"]
             if not items:
                 raise ValueError("Plugin has no bundled knowledge")
             item = items[0]
-            material = invoke("read", item["ref"], "--revision", item["revision"], "--material")
+            read = ["read", item["ref"], "--revision", item["revision"]]
+            if generation := collected.get("knowledge_generation"):
+                read += ["--layer", "L0"]
+                if item.get("read_args") != read or item.get("knowledge_generation") != generation:
+                    raise ValueError("Plugin Collect lost its installed generation read locator")
+                material = invoke(*read)
+                if (material.get("knowledge_generation") != generation
+                        or material.get("receipt") != item.get("receipt")
+                        or material.get("status") != "delivered"):
+                    raise ValueError("Plugin Collect and Read used different generation receipts")
+            else:
+                material = invoke(*read, "--material")
             if material["revision"] != item["revision"]:
                 raise ValueError("Plugin knowledge read lost its revision identity")
 

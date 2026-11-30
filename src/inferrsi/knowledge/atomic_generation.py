@@ -41,27 +41,41 @@ def directory_skill_path(metadata: dict, name: str) -> str:
     return f"skills/{safe_path(metadata['id'])}/{relative.as_posix()}"
 
 
+def _check_owned_resource(path: Path, name: str) -> None:
+    if path.is_symlink() or path.resolve() != path:
+        raise ValueError(f"Linked generation resource: {name}")
+
+
 def owned_path(root: Path, name: str) -> Path:
     """Resolve a portable resource within its owner, rejecting links and Windows junctions."""
     path = root
     for part in safe_path(name).split("/"):
         path = path / part
-        if path.is_symlink() or path.resolve() != path:
-            raise ValueError(f"Linked generation resource: {name}")
+        _check_owned_resource(path, name)
     return path
 
 
 def inventory(root: Path) -> dict[str, bytes]:
     result = {}
+
+    def visit(directory: Path, relative: str) -> None:
+        # Check each directory before descent and each file before opening it.
+        # The parent paths have already been checked by the traversal.
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                name = safe_path(f"{relative}/{entry.name}")
+                path = Path(entry.path)
+                _check_owned_resource(path, name)
+                if entry.is_dir(follow_symlinks=False):
+                    visit(path, name)
+                elif name != SEAL and entry.is_file(follow_symlinks=False):
+                    result[name] = path.read_bytes()
+
     for family in ("knowledge", "skills"):
         directory = owned_path(root, family)
         if not directory.is_dir():
             raise ValueError(f"Missing generation directory: {family}")
-        for path in directory.rglob("*"):
-            name = path.relative_to(root).as_posix()
-            owned_path(root, name)
-            if path.is_file() and name != SEAL:
-                result[name] = path.read_bytes()
+        visit(directory, family)
     return result
 
 
