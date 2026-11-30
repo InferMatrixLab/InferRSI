@@ -18,10 +18,10 @@ MAX_SKILL_BODY_BYTES = 24_000
 
 
 def _skill_body_bytes(skill_md: Path) -> int:
-    text = skill_md.read_text(encoding="utf-8")
-    parts = text.split("---", 2)
-    body = parts[2].lstrip("\r\n") if len(parts) == 3 else text
-    return len(body.encode("utf-8"))
+    raw = skill_md.read_bytes()
+    parts = raw.split(b"---", 2)
+    body = parts[2].lstrip(b"\r\n") if len(parts) == 3 else raw
+    return len(body)
 
 
 def build_plugin(

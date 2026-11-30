@@ -84,8 +84,7 @@ def build_bundle(output: Path) -> dict:
         for relative in ("SKILL.md", "scripts/inferrsi.py"):
             shutil.copyfile(PROJECT / "plugins" / "inferrsi" / skill / relative, asset / relative)
         references = PROJECT / "plugins" / "inferrsi" / skill / "references"
-        if references.is_dir():
-            shutil.copytree(references, asset / "references")
+        shutil.copytree(references, asset / "references")
         (asset / "docs").mkdir()
         shutil.copyfile(PROJECT / "docs" / "dashboard.md", asset / "docs" / "dashboard.md")
         shutil.copyfile(PROJECT / "LICENSE", package / "LICENSE")

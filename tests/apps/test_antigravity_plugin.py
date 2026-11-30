@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
 
-from tools.build_antigravity_plugin import MAX_SKILL_BODY_BYTES, _skill_body_bytes, build_plugin
+import pytest
+
+from tools.build_antigravity_plugin import MAX_SKILL_BODY_BYTES, build_plugin
 from tools.plugin_bundle import PROJECT, _io_path
 
 ALLOWED_PLUGIN_JSON_KEYS = {
@@ -77,7 +80,10 @@ def test_antigravity_plugin_bundle_layout_and_manifest(tmp_path):
 
     plugin = extracted / "inferrsi"
     entry_skill = plugin / "skills/inferrsi/SKILL.md"
-    assert _skill_body_bytes(entry_skill) <= MAX_SKILL_BODY_BYTES
+    raw_entry = entry_skill.read_bytes()
+    raw_parts = raw_entry.split(b"---", 2)
+    raw_body = raw_parts[2].lstrip(b"\r\n") if len(raw_parts) == 3 else raw_entry
+    assert len(raw_body) <= MAX_SKILL_BODY_BYTES
     for rel_link in set(re.findall(
         r"\]\((references/[^)#\s]+)\)",
         entry_skill.read_text(encoding="utf-8"),
@@ -121,3 +127,32 @@ def test_antigravity_plugin_bundle_layout_and_manifest(tmp_path):
     entered = json.loads(enter_run.stdout)
     assert entered["name"] == "task-performance"
     assert entered["instructions"]
+
+
+def test_antigravity_build_counts_raw_crlf_body_bytes(tmp_path):
+    project = tmp_path / "repo"
+    for rel in ("plugins/inferrsi", "plugins/inferrsi-antigravity", "src/inferrsi"):
+        shutil.copytree(_io_path(PROJECT / rel), _io_path(project / rel))
+    shutil.copyfile(PROJECT / "LICENSE", project / "LICENSE")
+    guide = project / "docs/guides/plugins/antigravity-plugin.md"
+    guide.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(PROJECT / "docs/guides/plugins/antigravity-plugin.md", guide)
+
+    skill_md = project / "plugins/inferrsi/skills/inferrsi/SKILL.md"
+    header = b"---\r\nname: inferrsi\r\ndescription: test\r\n---\r\n"
+
+    # 24,000 raw CRLF bytes (12,000 * b"a\r\n" is 36k, so use 200 CRLF lines + padding = 24,000)
+    crlf_block = b"x" * 78 + b"\r\n"  # 80 raw bytes (79 LF bytes)
+    body_24000 = crlf_block * 300  # 24,000 raw bytes, 23,700 LF bytes
+    assert len(body_24000) == MAX_SKILL_BODY_BYTES
+    skill_md.write_bytes(header + body_24000)
+    ok_result = build_plugin(tmp_path / "out-ok", project=project)
+    assert Path(ok_result["archive"]).is_file()
+
+    # 24,001 raw CRLF bytes (23,701 LF bytes) must fail even though LF-folded < 24,000
+    body_24001 = body_24000 + b"z"
+    assert len(body_24001) == MAX_SKILL_BODY_BYTES + 1
+    assert len(body_24001.replace(b"\r\n", b"\n")) < MAX_SKILL_BODY_BYTES
+    skill_md.write_bytes(header + body_24001)
+    with pytest.raises(ValueError, match="exceeding Antigravity's 24000-byte cap"):
+        build_plugin(tmp_path / "out-fail", project=project)

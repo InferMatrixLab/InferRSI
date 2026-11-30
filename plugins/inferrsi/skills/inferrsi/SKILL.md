@@ -165,7 +165,8 @@ when reading did not affect it.
 For a Codex rollout, record the line boundary in its own tool call before
 retrieval. Run each Find and each emitted `read_args` as a simple command in
 its own tool call. Keep the full output visible. At round close, import both
-receipts and the round response as described under search attribution below.
+receipts and the round response as described in
+[Record research and campaign evidence](references/evidence-and-attribution.md).
 If a submitted AB/BA round finished asynchronously and its response was clipped,
 run `session status --session <dir> --round-receipt <round>` after completion
 and include its short return in the same import window. A benchmark uses
