@@ -415,6 +415,16 @@
       "references/sources.md": "53436e0de4e6dda2d29426591bf61f8526378cdc6f9ec7967b88b1bcd4c61e6f"
     }
   },
+  "diagnose-inference-bottleneck": {
+    "header": {
+      "name": "diagnose-inference-bottleneck",
+      "description": "Attribute an inference latency, throughput or batch RTF limit to a measured dependency. Use when a profile shows a hotspot but its impact on the target metric is uncertain, or a candidate improves a local signal without moving the objective."
+    },
+    "files": {
+      "SKILL.md": "bb08d0a2f94d38a47ff23fe033ded956e6fb347ce419d989a8809241ace972ad",
+      "references/trace-evidence.md": "c00e7c31a4163ba8b83509dbf44e5f14ea4c1768ae31a4fbb72cf3d9b3c8474e"
+    }
+  },
   "diagnose-vllm-admission-pressure": {
     "header": {
       "name": "diagnose-vllm-admission-pressure",
@@ -1208,7 +1218,7 @@
       "description": "Use when a correct inference baseline misses a latency, throughput, memory or cost target. Compare compatible changes under the user's workload and quality gate."
     },
     "files": {
-      "SKILL.md": "23eeeb6ef4f739e8e3b08456c59d1ad79940ad7cda1ec3eb34d4079e48c528dc",
+      "SKILL.md": "1c967ac998d144bd497401d4e0866c442dd032fd3c6127eb9a9489b4092b99dd",
       "intake.json": "8eaa2401914ac4146b324c652353b8cb3b44c6730fadbbb090b959a32fa1a43b"
     }
   },

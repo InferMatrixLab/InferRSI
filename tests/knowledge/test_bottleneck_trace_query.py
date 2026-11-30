@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-
 REFERENCE = (
     Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/data/skill_library"
     / "playbooks/measurement/diagnose-inference-bottleneck/references/trace-evidence.md"

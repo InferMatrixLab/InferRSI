@@ -312,7 +312,7 @@ def test_index_cli_search_show_context_and_execution_boundary(capsys):
 
 
 def test_hardware_filters_include_only_matching_and_shared_skills():
-    for backend, count in (("ascend", 84), ("cuda", 73), ("cpu", 68)):
+    for backend, count in (("ascend", 85), ("cuda", 74), ("cpu", 69)):
         records = search_knowledge(repo="inferrsi", backend=backend, limit=100)
         assert len(records) == count
         assert all(record["backend"] in (backend, "common") for record in records)
