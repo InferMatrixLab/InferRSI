@@ -130,6 +130,21 @@ class AtomicReader:
         view = bundle.view()
         return (bundle, view) if view["revision"] == pin.revision else None
 
+    def _legacy_package_snapshot(self, pin: AtomPin) -> tuple[Bundle, dict] | None:
+        if (not isinstance(self.source, InstalledGeneration) or not self.source.release_pinned
+                or not pin.ref.startswith("package:")):
+            return None
+        entry = self.source.compositions.get(pin.ref)
+        if entry is None:
+            return None
+        snapshot = self._snapshot(AtomPin(pin.ref, entry["revision"]))
+        if snapshot is None:
+            return None
+        _, view = snapshot
+        if view["composition"].get("legacy_package_revision") != pin.revision:
+            return None
+        return snapshot
+
     def _materialize(self, required, optional, *, max_bytes, context, actions,
                      layer=None) -> GroupDelivery:
         cached: dict[AtomPin, tuple[bytes, dict]] = {}
@@ -208,7 +223,7 @@ class AtomicReader:
     def read_selection(
         self, reference: str, *, revision: str, layer: str, max_bytes: int,
         context: Mapping[str, str], finding: str | None = None, operations: Iterable[str] = (),
-        resource: str | None = None,
+        resource: str | None = None, legacy_package: bool = False,
     ) -> GroupDelivery:
         """Read a pinned layer, a Case finding, or one exact original L3 resource."""
         pin = AtomPin(reference, revision)
@@ -220,13 +235,17 @@ class AtomicReader:
             requested["resource"] = resource
         if not all(self.permits(pin, action) for action in actions):
             return _selected(_refused("permission_denied"), requested)
-        snapshot = self._snapshot(pin)
+        if legacy_package and (resource is None or layer != "L3" or finding is not None):
+            return _selected(_refused("not_applicable"), requested)
+        snapshot = self._legacy_package_snapshot(pin) if legacy_package else self._snapshot(pin)
         if snapshot is None:
             return _selected(_refused("unavailable_revision"), requested)
         bundle, view = snapshot
         composition = view.get("composition")
         if not isinstance(composition, dict):
             raise ValueError("Expected a pinned composition")
+        if "legacy_package_revision" in composition and not legacy_package:
+            return _selected(_refused("unavailable_revision"), requested)
         reason = _restriction(composition, actions, context)
         if reason:
             return _selected(_refused(reason), requested)

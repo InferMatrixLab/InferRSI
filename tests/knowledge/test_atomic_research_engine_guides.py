@@ -9,6 +9,8 @@ from posixpath import normpath
 
 import pytest
 
+from inferrsi.apps.cli import main
+from inferrsi.apps.cli.atomic_knowledge import AtomicKnowledgeCLI
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
@@ -16,9 +18,13 @@ from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_roo
 from tests.knowledge.test_atomic_reader import RELEASE, allow
 
 ATOMS = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/atoms"
+COMPOSITIONS = ATOMS.parent / "compositions"
 LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
 RESEARCH = "workflows/research/inference-engine-research"
 H3 = "h3-c/audit-h3-runtime-residency"
+LEGACY_REF = "package:inferrsi.common.skills.rsi_evidence"
+LEGACY_REV = "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+RESEARCH_SHA = "a94102df1790f51d673f2dfe4b047fa6a70b2ead2a12b1a73393ea3765984b6a"
 # The order and hashes come from six material receipts from the installed v0.3.4 wheel.
 RELEASED = {
     H3: "dd9539c5189582df0ffac7cf24461e377298507566cec44ca3bb9dec1def4b8d",
@@ -43,6 +49,18 @@ def reference(engine):
     return f"package:engine-directory.{engine}.original"
 
 
+def copy_original(source, release, descriptor, original, checksum):
+    author = json.loads((ATOMS / descriptor).read_bytes())
+    local = author["content"]["guide.md"]["path"]
+    body = (ATOMS / local).read_bytes()
+    assert hashlib.sha256(body).hexdigest() == checksum
+    shutil.copyfile(ATOMS / descriptor, source / "atoms" / descriptor)
+    for path in (source / "atoms" / local, release / LIBRARY / original):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+    return body
+
+
 @pytest.fixture(scope="module")
 def guides(tmp_path_factory):
     root = tmp_path_factory.mktemp("engine-guides")
@@ -52,16 +70,15 @@ def guides(tmp_path_factory):
     bodies = []
     for engine, checksum in RELEASED.items():
         descriptor = reference(engine).split(":")[1] + ".json"
-        author = json.loads((ATOMS / descriptor).read_bytes())
-        local = author["content"]["guide.md"]["path"]
-        body = (ATOMS / local).read_bytes()
-        assert hashlib.sha256(body).hexdigest() == checksum
-        shutil.copyfile(ATOMS / descriptor, source / "atoms" / descriptor)
-        original = release / LIBRARY / "systems/engines" / engine / "SKILL.md"
-        for path in (source / "atoms" / local, original):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(body)
-        bodies.append(body)
+        bodies.append(copy_original(
+            source, release, descriptor, f"systems/engines/{engine}/SKILL.md", checksum,
+        ))
+    copy_original(
+        source, release, "inference-engine-research.original.json", f"{RESEARCH}/SKILL.md",
+        RESEARCH_SHA,
+    )
+    caller = LEGACY_REF.removeprefix("package:") + ".json"
+    shutil.copyfile(COMPOSITIONS / caller, source / "compositions" / caller)
 
     target = root / "installed"
     generation = build_generation(source, target, source_roots={RELEASE: release}, permits=allow)
@@ -137,3 +154,78 @@ def test_each_target_retains_its_own_authorization_revision_and_byte_budget(guid
         assert reader.read_group(stale, max_bytes=33_588, context={}).receipt == {
             "status": "unavailable_revision", "body_bytes": 0, "delivered": [],
         }
+
+
+def test_frozen_public_package_calls_follow_the_released_research_links(
+    guides, monkeypatch, capsys,
+):
+    installed, uses, bodies = guides
+    cli = AtomicKnowledgeCLI(installed)
+    monkeypatch.setattr(AtomicKnowledgeCLI, "installed", classmethod(lambda cls: cli))
+    frozen = ["read", LEGACY_REF, "--revision", LEGACY_REV,
+              "--installed-library", "--material", "--omit-resources"]
+    library = "data/skill_library/"
+    router = library + f"{RESEARCH}/SKILL.md"
+    assert main([*frozen, "--resource", router]) == 0
+    root = json.loads(capsys.readouterr().out)
+    assert (root["ref"], root["revision"]) == (LEGACY_REF, LEGACY_REV)
+    assert root["content_resource"] == router
+    assert root["status"] == "delivered" and root["receipt"]["body_bytes"] == 5755
+    assert hashlib.sha256(root["content"].encode()).hexdigest() == RESEARCH_SHA
+    links = re.findall(r"\]\(([^)]+/systems/engines/[^)]+/SKILL\.md)\)", root["content"])
+    targets = [normpath(library + RESEARCH + "/" + link) for link in links]
+    assert targets == [library + f"systems/engines/{engine}/SKILL.md" for engine in RELEASED]
+
+    for resource, use, body in zip(targets, uses, bodies, strict=True):
+        args = [*frozen, "--resource", resource, "--max-bytes"]
+        assert main([*args, str(len(body))]) == 0
+        result = json.loads(capsys.readouterr().out)
+        receipt = result["receipt"]
+        assert (result["ref"], result["revision"], result["content_resource"]) == (
+            LEGACY_REF, LEGACY_REV, resource,
+        )
+        assert result["status"] == "delivered" and result["content"].encode() == body
+        assert receipt["body_bytes"] == len(body)
+        item, = receipt["delivered"]
+        assert (item["ref"], item["revision"]) == (use.pin.ref, use.pin.revision)
+        assert item["source_range_verification"] == "verified_at_build"
+        assert item["source"]["commit"] == RELEASE
+        assert item["source"]["path"] == "src/inferrsi/knowledge/" + resource
+        assert item["source_byte_range"] == [0, len(body)]
+
+        assert main([*args, str(len(body) - 1)]) == 0
+        refused = json.loads(capsys.readouterr().out)
+        assert refused["status"] == "over_budget" and "content" not in refused
+        assert refused["receipt"]["required_bytes"] == len(body)
+        assert refused["receipt"]["body_bytes"] == 0 and refused["receipt"]["delivered"] == []
+
+    canonical = installed.compositions[LEGACY_REF]["revision"]
+    stale = "sha256:" + "0" * 64
+    controls = (
+        ([*frozen, "--resource", "record.json"], "resource_unavailable"),
+        ([*frozen[:3], stale, *frozen[4:], "--resource", router], "unavailable_revision"),
+        ([*frozen[:3], canonical, *frozen[4:], "--resource", router], "unavailable_revision"),
+        (["read", LEGACY_REF, "--revision", canonical, "--layer", "L3", "--resource", router],
+         "unavailable_revision"),
+    )
+    for args, status in controls:
+        assert main(args) == 0
+        refusal = json.loads(capsys.readouterr().out)
+        assert refusal["status"] == status and "content" not in refusal
+        assert refusal["receipt"]["body_bytes"] == 0
+
+    denied_pins = (AtomPin(LEGACY_REF, LEGACY_REV), uses[0].pin)
+    for denied_pin in denied_pins:
+        denied = AtomicReader(installed, permits=lambda pin, op: pin != denied_pin and op == "read")
+        refusal = denied.read_selection(
+            LEGACY_REF, revision=LEGACY_REV, layer="L3", resource=targets[0],
+            max_bytes=len(bodies[0]), context={}, legacy_package=True,
+        )
+        assert not refusal.bodies and refusal.receipt["status"] == "permission_denied"
+
+    for operation in ("retain", "redistribute"):
+        refusal = cli.reader.read_selection(
+            LEGACY_REF, revision=LEGACY_REV, layer="L3", resource=targets[0],
+            max_bytes=len(bodies[0]), context={}, operations=(operation,), legacy_package=True,
+        )
+        assert not refusal.bodies and refusal.receipt["status"] == "permission_denied"
