@@ -32,13 +32,17 @@ class HotQualification:
     def validate(self, profile, identity):
         from .aclgraph_qualification import validate_qualification_options
 
+        participant = "ascend-hy4-aclgraph"
+        if self.arm == RESOURCES and profile.triton is not None:
+            participant = "ascend-hy4-ihc-aclgraph"
         if (
             self.arm not in (*FAULTS, RESOURCES)
             or self.lease_id != identity.lease_id
-            or identity.participant != "ascend-hy4-aclgraph"
+            or identity.participant != participant
             or identity.generation != 0
             or not profile.aclgraph
             or profile.triton is not None
+            and (self.arm != RESOURCES or profile.triton.mode != "aclgraph")
             or profile.tensor_parallel_size != 8
             or not profile.expert_parallel
             or not isinstance(self.plan_sha256, str)

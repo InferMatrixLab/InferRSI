@@ -132,6 +132,63 @@ simulated runtime boundaries. Device qualification requires the exclusive
 lease, the native loaded binary and execution receipts, the independent
 outputs, and repeated resource measurements on the frozen run combination.
 
+### Run the HY4 iHC qualification
+
+Use the lease owner's pinned image and editable source trees. Calibrate on
+one explicitly mapped Ascend950DT using the native iHC source. Freeze the
+single-token decode extent and the actual eager iHC prefill extent for
+`IHC_PROMPT` with the chosen scheduler options. Supply each covered token
+extent exactly once. The calibration measures the real driver SoC, compiler
+and backend fingerprints, and the native binder and compiled `npubin`
+identity for both sources.
+
+```sh
+PYTHONPATH=src python tests/box/repos/run_ascend_triton.py calibrate \
+  --ascend-root <ASCEND_ROOT> --lease <LEASE_ID> --device <LOGICAL_NPU> \
+  --marker <FROZEN_NONZERO_I32> --tokens 1 --tokens <PREFILL_EXTENT> \
+  --output <NEW_CALIBRATION_DIR>
+```
+
+The command produces `candidate.py` and `calibration.json`. The candidate
+retains the parent output and writes the marker. Treat the synthetic-input
+compiler record as preflight. Retain both full-module source identities and
+their source revisions before freezing the run.
+
+Prepare a sharded input attestation and the read-only Docker owner proof
+using `ascend_eager_attestation.py --sharded-model`. Use a fresh owned
+container with all eight leased devices for the qualification. Freeze the
+schema-version-1 plan with the following fields.
+
+- `lease_id`, `attestation_sha256`, and the fixed `prompt` from `IHC_PROMPT`.
+- `versions` and `engine_options` for the pinned engine pair. Use the
+  attested local model configuration, tokenizer and weights.
+- `cycles` for repeated install and undo, with a minimum of two complete
+  cycles. Record the time allowance for the lease.
+- `triton` containing `image_sha256`, `model_sha256`, `runtime`,
+  `token_counts`, `parent`, and the one-element `candidates` list. Use the
+  registered image SHA-256 and the sharded model content identity from the
+  attestation without its `sha256:` prefix. Use the calibration runtime,
+  token counts, and artifact rows, adding the actual distinct 40-hex source
+  `revision` to each artifact.
+- `sources` mapping `eager` and `aclgraph` to the corresponding
+  `GroupProfile.expected_sources()` results for the same TP8/EP runtime.
+
+```sh
+PYTHONPATH=src python tests/box/repos/run_ascend_triton.py qualify \
+  --plan <PLAN_JSON> --plan-sha256 <PLAN_SHA256> \
+  --input-attestation <INPUT_ATTESTATION> --owner-proof <OWNER_PROOF> \
+  --model <MODEL_MOUNT> --vllm-root <VLLM_ROOT> --ascend-root <ASCEND_ROOT> \
+  --candidate <CALIBRATION_DIR>/candidate.py --timeout <SECONDS> --output <NEW_OUTPUT_DIR>
+```
+
+The runner serves the fixed prompt in fresh owned parent, candidate, and
+hot instances for each mode. It retains the native per-rank binary, marker,
+replay and output receipts, and checks that undo restores the original
+resident generation. The ACLGraph arm also records memory, retired graph
+ownership and new pools on every transition. The lease owner verifies
+container exit and device release independently. Use the device record,
+frozen criteria and independent review to adjudicate the acceptance issue.
+
 ## HY4 selective ACLGraph profile
 
 Set `aclgraph=True` in `GroupProfile` and launch it with `AscendGroupLab`

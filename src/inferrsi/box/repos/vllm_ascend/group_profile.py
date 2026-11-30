@@ -21,6 +21,12 @@ CORE_RESET_ITEMS = ("requests", "prefix_cache")
 WORKER_RESET_ITEMS = ("requests", "device_sync")
 
 
+def matches_device_name(observed, expected, *, hy4):
+    return observed == expected or (
+        hy4 and expected == DEVICE and observed == "Ascend950DT_9574"
+    )
+
+
 def reject_model_redirect():
     if os.environ.get("VLLM_MODEL_REDIRECT_PATH"):
         raise BoxError("restart_required", "qualification has unsupported local model overrides")
@@ -247,12 +253,13 @@ class GroupProfile:
         runner = worker.model_runner
         graph_manager = getattr(runner, "cudagraph_manager", None)
         ascend = runner.ascend_config
-        device_names = {self.device_name}
-        if self.device_name == DEVICE and (self.aclgraph or self.triton is not None):
-            device_names.add("Ascend950DT_9574")
         if (
             worker.device.type != "npu"
-            or torch.npu.get_device_name(worker.device) not in device_names
+            or not matches_device_name(
+                torch.npu.get_device_name(worker.device),
+                self.device_name,
+                hy4=self.aclgraph or self.triton is not None,
+            )
             or torch.npu.device_count() != self.tensor_parallel_size
             or runner.is_pooling_model
             or ascend.eplb_config.dynamic_eplb

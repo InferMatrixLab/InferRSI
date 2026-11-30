@@ -34,21 +34,62 @@ def _file_hash(path):
     return digest.hexdigest()
 
 
+def _toolchain():
+    from triton.backends.ascend.utils import (
+        _get_bisheng_path,
+        _get_bishengir_opt_path,
+        _get_npucompiler_path,
+        _get_triton_mlir_opt_path,
+    )
+
+    return (
+        _get_bisheng_path(),
+        _get_npucompiler_path()[0],
+        _get_bishengir_opt_path()[0],
+        _get_triton_mlir_opt_path(),
+    )
+
+
+def _compiler_hash():
+    return source_hash(":".join(_file_hash(path) for path in _toolchain()))
+
+
+def _live_target():
+    from triton.backends.ascend.driver import NPUDriver
+    from triton.backends.ascend.utils import get_cann_version
+    from triton.compiler.compiler import make_backend
+    from triton.runtime.driver import driver
+
+    target = driver.active.get_current_target()
+    if not isinstance(driver.active, NPUDriver) or target.backend != "npu":
+        raise BoxError("restart_required", "active driver is outside Triton-Ascend")
+    backend = make_backend(target)
+    cann = get_cann_version()
+    runtime = TritonRuntime(
+        target.arch,
+        _compiler_hash(),
+        source_hash(backend.hash()),
+        ".".join(map(str, cann)) if cann else "",
+        version("triton-ascend"),
+        version("torch-npu"),
+    )
+    return target, type(backend), runtime
+
+
+def measure_triton_runtime():
+    """Measure the same live device and compiler identity enrollment will require."""
+    runtime = _live_target()[2]
+    runtime.validate()
+    return runtime
+
+
 class NativeTriton:
     """Load Triton only inside the owned worker's device context."""
 
     def __init__(self, worker, profile):
         import torch
         import triton
-        from triton.backends.ascend.driver import NPUDriver
-        from triton.backends.ascend.utils import (
-            _get_bisheng_path,
-            _get_bishengir_opt_path,
-            _get_npucompiler_path,
-            _get_triton_mlir_opt_path,
-            get_cann_version,
-        )
-        from triton.compiler.compiler import ASTSource, CompiledKernel, make_backend
+        from triton.compiler.compiler import ASTSource, CompiledKernel
         from triton.runtime.cache import FileCacheManager
         from triton.runtime.driver import driver
         from triton.runtime.jit import JITFunction
@@ -59,28 +100,10 @@ class NativeTriton:
         self.jit_type, self.binary_type, self.source_type = JITFunction, CompiledKernel, ASTSource
         self.cache_type = FileCacheManager
         self.device = worker.device.index
-        self.target = driver.active.get_current_target()
-        self.backend_type = type(make_backend(self.target))
-        if not isinstance(driver.active, NPUDriver) or self.target.backend != "npu":
-            raise BoxError("restart_required", "active driver is outside Triton-Ascend")
-        self.toolchain = lambda: (
-            _get_bisheng_path(),
-            _get_npucompiler_path()[0],
-            _get_bishengir_opt_path()[0],
-            _get_triton_mlir_opt_path(),
-        )
+        self.target, self.backend_type, self.runtime = _live_target()
         self.cache_root = Path(self.knobs.cache.dir).resolve()
         self.launcher = None
         self.sources = {}
-        cann = get_cann_version()
-        self.runtime = TritonRuntime(
-            self.target.arch,
-            self._compiler_hash(),
-            source_hash(make_backend(self.target).hash()),
-            ".".join(map(str, cann)) if cann else "",
-            version("triton-ascend"),
-            version("torch-npu"),
-        )
         if self.runtime != profile.runtime:
             raise BoxError("restart_required", "live compiler, CANN or native SoC differs")
         # The pinned NPU driver has already loaded this CANN library.
@@ -94,12 +117,9 @@ class NativeTriton:
         self.context = self._context()
         self.verify_context()
 
-    def _compiler_hash(self):
-        return source_hash(":".join(_file_hash(path) for path in self.toolchain()))
-
     def verify_compiler(self):
         self.verify_context()
-        if self._compiler_hash() != self.runtime.compiler_sha256:
+        if _compiler_hash() != self.runtime.compiler_sha256:
             raise BoxError("restart_required", "Triton toolchain changed since enrollment")
 
     def _context(self):
