@@ -1,10 +1,11 @@
 # Service-reuse project campaigns
 
-Ordinary projects can explicitly choose `--evaluation-mode service_reuse`.
-AB/BA remains the default, and packaged `benchmarks session` tasks keep their
-existing protocol. Before search, supply the model, workload, quality task and
-numerical acceptance thresholds. To collect supplementary profiling evidence,
-include a profiler in the same protocol.
+Start a managed service project with `--evaluation-config`. It uses the default
+reference-then-candidate comparison and owns one service per attempt. It is
+independent of `--comparison abba`, which is available only with one-shot commands.
+Packaged `benchmarks session` tasks keep their existing protocol. Before search,
+supply the model, workload, quality task and numerical acceptance thresholds.
+Include a profiler in the protocol if you need supplementary profiling evidence.
 
 The CLI sends typed operations to `inferrsi.harness.manager.run_session`.
 Manager owns the campaign lock, frozen plan and session state. Apps reads these
@@ -42,6 +43,7 @@ Supply a JSON file with these fields; every threshold and workload is explicit:
 | `ranking` | Unique objective IDs in priority order |
 | `quality` | `mode`, `dataset`, `scorer`, `key`, `unit`, `direction`, positive integer `samples`, plus the corresponding quality gate |
 | `stagnation` | `{"disabled": true}`, or positive integer `rounds` and `action` equal to `advisory` or `pause` |
+| `reference_guard` | Positive `max_age_seconds`, positive integer `max_rounds_without_refresh`, or both. Optional `short_check`. Disabling requires Intake approval and a nonempty `reason` |
 | `screening` | Optional argv `command` and positive `estimated_gain`; the estimate never replaces a formal gate |
 
 An objective declares `id`, `scenario`, dotted JSON `key`, `unit`, finite inclusive
@@ -72,6 +74,16 @@ reviewed project scripts. Available replacements are `{python}`, `{protocol}`,
 `{service_receipt}`, and, for finite client commands, `{result}`. Scripts also
 receive `INFERRSI_ATTEMPT_REQUEST`, identifying the retained request document.
 Use runtime secret injection; do not put credentials into these records.
+
+An optional `reference_guard.short_check` declares its argv `command`, dotted
+`metric_key`, `unit`, nonnegative `max_drift_pct` and
+`check_point: "before_comparison"`. Include `{protocol}` and `{result}` in its
+command. Supply `timeout_seconds` if it needs a different limit from
+`sampling.stage_timeout_seconds`. The probe writes a completed result with the
+declared finite metric, exact unit and attempt binding. It runs against the
+frozen A workspace, outside the candidate service. Baseline and refresh retain
+an anchor for later probes. Missing probe evidence or excessive drift blocks
+comparison before launching the candidate service.
 
 ## Service and result interfaces
 
@@ -129,7 +141,7 @@ quality-command and sampling flags. Mixing both parameter sets is an error.
 Prepare the executable brief and confirm the final card using the [campaign hand-off](task-intake.md#campaign-hand-off).
 
 ```text
-inferrsi session start project --intake <approved-record.json> --evaluation-mode service_reuse --evaluation-config <protocol.json> ...
+inferrsi session start project --intake <approved-record.json> --evaluation-config <protocol.json> ...
 inferrsi session baseline --session <campaign>
 inferrsi session diagnose --session <campaign> --bottleneck <description> --evidence <summary.txt>
 inferrsi find "<question>" --session <campaign>
@@ -189,6 +201,7 @@ retry of an inconclusive round starts a fresh evaluation in the same logical
 round. Use optional `--repair-protocol <directory>` on that retry to retain
 repaired execution scripts. Later rounds use the retained repair, while final
 uses its selected attempt's scripts, revision and effective configuration.
+The reference short check always uses the original frozen probe scripts.
 Changes to the numeric gates or quality declaration require a new protocol.
 
 Inline capture has its own `sampling.profile_timeout_seconds`, which defaults
@@ -209,22 +222,36 @@ and `services`, covering each recorded owner with `service_id`, `pid`, and
 For a pending candidate with static checks enabled, the runtime worker must
 have accepted the attempt and stopped before Harness accepts an inspection.
 Recovery checks that the inspection still covers the current owners.
+An interrupted short check also requires its own launch record or local
+observation to prove the process domain is empty. An inspection that covers
+only service owners cannot replace this proof.
 This is explicit investigation evidence; no automatic cleanup or measurement
 retry is inferred. `resume --reason <text>` records an advisory-pause or explicit
 abandonment decision; it does not make an incomplete attempt pass or satisfy an
 exact-round policy.
 
 If conditions change, use `refresh-references --conditions <json> --reason <text>`.
+To refresh stale or drifted references under unchanged conditions, use
+`refresh-references --drift --reason <text>`. `resume` and `round --retry-of`
+cannot bypass stale references. Retry is available for an unavailable probe
+after cleanup is verified. If the refresh fails, retry that attempt with
+`--retry-of`. After a stagnation pause, record your analysis with `resume`
+before refreshing. If search cannot continue, use
+`final --end-search --reason <text>` to close without a new final measurement
+and retain any earlier final evidence. The close records a structured
+`terminal_inconclusive` code and preserves the caller's text in `stop_reason`.
 This requires room for a new candidate round; when the round budget is exhausted,
 the command rejects the refresh before changing conditions or starting a service.
 It measures the original baseline and comparison parent under the new conditions
 (one run when they are the same version), retains both old/new records, and does
-not collect another parent profile. This restores comparison references only.
+not collect another parent profile. The remeasured parent is also the new
+incumbent, not an empty selection. This restores comparison references only.
 The original baseline uses or collects compatible quality evidence as declared
 by the quality protocol. A distinct parent's refresh runs performance only; it
 does not consume the baseline quality cache or require another quality test.
-Final requires a new candidate to pass performance and quality under the current
-conditions. This also applies when returning to earlier conditions. Captures from
+Final requires a new candidate to pass performance and quality and strictly beat
+the incumbent in the current reference epoch. A tie leaves the incumbent in
+place. This also applies when returning to earlier conditions. Captures from
 earlier rounds remain associated with their original conditions.
 
 Final selects only from current-condition acceptances after a condition change.
@@ -315,6 +342,13 @@ includes `can_finalize: false` and names the mismatch in
 
 ## Records, compatibility and validation
 
+The deprecated `--evaluation-mode service_reuse` still selects this protocol.
+When an old call omits the guard it keeps its old unguarded behavior and emits
+a warning to stderr. Use this flag to launch an already approved legacy Intake
+without rewriting it. To switch to the new default, add the guard to Intake and
+obtain fresh approval. New campaigns should use `--evaluation-config` without
+the deprecated flag.
+
 The separate intake receipt in `plan/` identifies the approved brief.
 Plan schema 3/state schema 2 are specific to service reuse. Missing mode means
 legacy AB/BA. New service-reuse plans retain the package version and a digest
@@ -363,7 +397,7 @@ The synthetic CPU controls are `tests/harness/test_project_objectives.py`,
 The service tests use temporary loopback services and guard fingerprint helpers
 from before campaign creation. Run them where loopback sockets are available.
 They require only CPU resources. In a workspace forbidding fingerprints, run
-unchanged-default AB/BA and packaged-task regressions in a separately authorized
+explicit AB/BA and packaged-task regressions in a separately authorized
 environment. CPU controls cannot establish real-model quality or service gains.
 
 ## Staged evaluation
