@@ -1,0 +1,449 @@
+"""Assemble deterministic CPU Indexer comparisons from Knowledge and Benchmark."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import tempfile
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+
+from inferrsi.benchmark.indexer_comparison import (
+    DEFAULT_COMPARISON_POLICY,
+    compare_arms,
+    matches_any_label,
+    validate_comparison_policy,
+    validate_query_suite,
+)
+from inferrsi.knowledge.knowledge_find import find, installed_skill_root, load_corpus
+from inferrsi.knowledge.knowledge_operations import KnowledgeReader
+from inferrsi.knowledge.ranking_policy import (
+    DEFAULT_RANKING_POLICY,
+    MANAGED_RANKING_POLICIES,
+    RANKING_VERSION,
+    RankingPolicy,
+    RankingSpace,
+)
+from inferrsi.knowledge.ranking_replay import (
+    corpus_digest,
+    delivery_difference,
+    ranked_items,
+    replay_binding,
+)
+
+from .knowledge import open_knowledge_store
+
+MAX_POLICY_BYTES = 64 * 1024
+MAX_SUITE_BYTES = 2 * 1024 * 1024
+
+
+def _write_json_exclusive(path: Path, value: object) -> None:
+    """Publish a complete JSON report atomically without overwriting an existing path."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    staged = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent,
+        prefix=f"{path.name}.", suffix=".tmp", delete=False,
+    )
+    temporary = Path(staged.name)
+    try:
+        with staged as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(temporary, path)
+        except FileExistsError as exc:
+            raise ValueError("Output path must not already exist") from exc
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _read_json_object(path: Path, *, label: str, max_bytes: int) -> tuple[dict, str]:
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"{label} must name a regular JSON file")
+    with path.open("rb") as stream:
+        raw = stream.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError(f"{label} exceeds {max_bytes} bytes")
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
+        raise ValueError(f"{label} must contain a UTF-8 JSON object") from error
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{label} must contain a UTF-8 JSON object")
+    return parsed, _sha256_bytes(raw)
+
+
+def _item_id(item: Mapping) -> str:
+    ref = item.get("material_ref") or item.get("ref") or item.get("id", "")
+    return str(ref)
+
+
+def _resolve_policy(
+    *,
+    name: str | None = None,
+    config_path: Path | None = None,
+    policy: RankingPolicy | None = None,
+    role: str,
+) -> tuple[RankingPolicy, dict]:
+    provided = sum(value is not None for value in (name, config_path, policy))
+    if provided != 1:
+        raise ValueError(f"Supply exactly one {role} ranking policy source")
+    if policy is not None:
+        if not isinstance(policy, RankingPolicy):
+            raise ValueError(f"{role} policy must be a RankingPolicy")
+        source = "registry" if policy.policy_id in MANAGED_RANKING_POLICIES else "configuration"
+        return policy, {"source": source, "receipt": policy.receipt()}
+    if name is not None:
+        if name not in MANAGED_RANKING_POLICIES:
+            raise ValueError(
+                f"Unknown registered {role} ranking policy: {name}. "
+                f"Choose one of: {', '.join(sorted(MANAGED_RANKING_POLICIES))}"
+            )
+        resolved = MANAGED_RANKING_POLICIES[name]
+        return resolved, {"source": "registry", "receipt": resolved.receipt()}
+    assert config_path is not None
+    config, digest = _read_json_object(
+        config_path, label=f"--{role}-file", max_bytes=MAX_POLICY_BYTES,
+    )
+    resolved = RankingPolicy.from_configuration(config)
+    if role == "candidate" and resolved.policy_id in MANAGED_RANKING_POLICIES:
+        raise ValueError(
+            f"Candidate ranking policy cannot reuse a registered policy id: {resolved.policy_id}"
+        )
+    return resolved, {
+        "source": "configuration",
+        "file_sha256": digest,
+        "receipt": resolved.receipt(),
+    }
+
+
+def _space_from_document(document: Mapping) -> RankingSpace:
+    allowed = {"version", "bounds", "base", "fixed", "space_sha256"}
+    if not isinstance(document, Mapping) or document.keys() - allowed:
+        raise ValueError("Ranking space document contains unknown fields")
+    if "version" in document and (
+        type(document["version"]) is not int or document["version"] != RANKING_VERSION
+    ):
+        raise ValueError(f"Unsupported ranking space version: {document['version']!r}")
+    if "bounds" not in document:
+        raise ValueError("Ranking space document requires bounds")
+    base = (
+        RankingPolicy.from_configuration(document["base"])
+        if "base" in document
+        else DEFAULT_RANKING_POLICY
+    )
+    space = RankingSpace(bounds=document["bounds"], base=base)
+    if "fixed" in document:
+        expected_fixed = space.document()["fixed"]
+        if not isinstance(document["fixed"], Mapping) or dict(document["fixed"]) != expected_fixed:
+            raise ValueError("Ranking space fixed weights disagree with base and bounds")
+    if "space_sha256" in document:
+        expected_digest = space.digest()
+        if not isinstance(document["space_sha256"], str) or (
+            document["space_sha256"] != expected_digest
+        ):
+            raise ValueError("Ranking space digest mismatch")
+    return space
+
+
+def _scope_key(scope: Mapping) -> tuple[tuple[str, object], ...]:
+    items = []
+    for key in sorted(scope):
+        value = scope[key]
+        items.append((key, tuple(value) if isinstance(value, list) else value))
+    return tuple(items)
+
+
+def _scope_label(key: tuple[tuple[str, object], ...]) -> str:
+    if not key:
+        return "default"
+    return ",".join(
+        f"{name}={'|'.join(value) if isinstance(value, tuple) else value}"
+        for name, value in key
+    )
+
+
+def _verify_context_complete(
+    reader: KnowledgeReader,
+    context: Mapping,
+    required_suffixes: list[str],
+) -> bool:
+    bundle = reader.read(context["ref"], revision=context["revision"])
+    if bundle.revision != context["revision"]:
+        return False
+    paths: list[str] = []
+    for resource in context.get("resources", ()):
+        path = resource["path"]
+        paths.append(path)
+        if path not in bundle.content:
+            return False
+        data = bundle.content[path]
+        if resource.get("locator") == "skill-procedure":
+            if _sha256_bytes(data) != resource["source_sha256"]:
+                return False
+            data = b"".join(data[start:end] for start, end in resource["source_byte_ranges"])
+        encoded = resource["content"].encode("utf-8")
+        if data != encoded or _sha256_bytes(data) != resource["sha256"]:
+            return False
+    return all(any(path.endswith(suffix) for path in paths) for suffix in required_suffixes)
+
+
+def _evaluate_arm(
+    cases: list[dict],
+    policy: RankingPolicy,
+    corpora: Mapping[tuple[tuple[str, object], ...], object],
+    reader: KnowledgeReader,
+) -> tuple[dict[str, dict], dict[str, list[dict]], dict[str, list[dict]]]:
+    observations: dict[str, dict] = {}
+    ranked_by_case: dict[str, list[dict]] = {}
+    delivered_by_case: dict[str, list[dict]] = {}
+    for case in cases:
+        cid = case["id"]
+        corpus = corpora[_scope_key(case["scope"])]
+        backend = case["scope"].get("backend")
+        unreadable: list[dict] = []
+        found = find(
+            case["question"],
+            corpus,
+            limit=case["limit"],
+            pin_material=True,
+            unreadable_hits=unreadable,
+            ranking_policy=policy,
+            backend=backend,
+        )
+        hits = [item for item in found["items"] if "revision" in item]
+        packed = reader.pack_find_hits(
+            hits,
+            cue=case["question"],
+            limit=case["limit"],
+            context_bytes=case["context_bytes"],
+            ranking_policy=policy,
+        )
+        relevant_ids = case["relevant_ids"]
+        delivered_ids: list[str] = []
+        complete_relevant_ids: list[str] = []
+        delivered_refs: list[dict] = []
+        delivered_ref_strs: list[str] = []
+        for context in packed["contexts"]:
+            ref = context["ref"]
+            delivered_ids.append(ref)
+            delivered_ref_strs.append(ref)
+            delivered_refs.append({"ref": ref})
+            if matches_any_label(ref, relevant_ids) and _verify_context_complete(
+                reader, context, case["required_resource_suffixes"],
+            ):
+                complete_relevant_ids.append(ref)
+        omitted_ref_strs = [item["ref"] for item in packed["context_omissions"]]
+
+        binding = replay_binding(
+            query=case["question"],
+            limit=case["limit"],
+            ranking_policy=policy.receipt(),
+            corpus=corpus,
+            backend=backend,
+            context_bytes=case["context_bytes"],
+        )
+        items_projection = ranked_items(found["items"])
+        ranked_by_case[cid] = items_projection
+        delivered_by_case[cid] = delivered_refs
+        observations[cid] = {
+            "returned_ids": [_item_id(item) for item in found["items"]],
+            "delivered_ids": delivered_ids,
+            "omitted_ids": omitted_ref_strs,
+            "complete_relevant_ids": complete_relevant_ids,
+            "context_bytes_used": packed["context_bytes"],
+            "ranked_items": items_projection,
+            "delivered_refs": delivered_ref_strs,
+            "omitted_refs": omitted_ref_strs,
+            "replay_binding": binding,
+        }
+    return observations, ranked_by_case, delivered_by_case
+
+
+def compare_indexer_policies(
+    *,
+    queries_path: Path | None = None,
+    query_suite: Mapping | None = None,
+    baseline_name: str | None = None,
+    baseline_file: Path | None = None,
+    baseline_policy: RankingPolicy | None = None,
+    candidate_name: str | None = None,
+    candidate_file: Path | None = None,
+    candidate_policy: RankingPolicy | None = None,
+    space_file: Path | None = None,
+    space: RankingSpace | None = None,
+    context_bytes_override: int | None = None,
+    allowed_splits: Iterable[str] | None = None,
+    comparison_policy: Mapping | None = None,
+    skill_root: Path | None = None,
+    installed_library: bool = False,
+    store_root: Path | None = None,
+    output_path: Path | None = None,
+) -> dict:
+    """Compare two Indexer RankingPolicies on CPU against a pinned corpus and query suite."""
+    if (queries_path is None) == (query_suite is None):
+        raise ValueError("Supply exactly one of queries_path or query_suite")
+    if installed_library and skill_root is not None:
+        raise ValueError("Specify at most one of --skill-root and --installed-library")
+    if context_bytes_override is not None and (
+        type(context_bytes_override) is not int or context_bytes_override < 0
+    ):
+        raise ValueError("--context-bytes must be a nonnegative integer")
+    if space_file is not None and space is not None:
+        raise ValueError("Specify at most one of space_file and space")
+    if output_path is not None:
+        if output_path.is_symlink() or output_path.exists():
+            raise ValueError("Comparison --output path must not already exist")
+        if output_path.parent.exists() and not output_path.parent.is_dir():
+            raise ValueError("Comparison --output parent must be a directory")
+
+    validated_policy = validate_comparison_policy(comparison_policy)
+
+    suite_sha256: str | None = None
+    if queries_path is not None:
+        raw_suite, suite_sha256 = _read_json_object(
+            queries_path, label="--queries", max_bytes=MAX_SUITE_BYTES,
+        )
+    else:
+        assert query_suite is not None
+        raw_suite = dict(query_suite)
+    suite = validate_query_suite(raw_suite, allowed_splits=allowed_splits)
+
+    if context_bytes_override is not None:
+        suite = {
+            **suite,
+            "cases": [{**case, "context_bytes": context_bytes_override} for case in suite["cases"]],
+        }
+
+    base_policy, base_meta = _resolve_policy(
+        name=baseline_name, config_path=baseline_file, policy=baseline_policy, role="baseline",
+    )
+    cand_policy, cand_meta = _resolve_policy(
+        name=candidate_name, config_path=candidate_file, policy=candidate_policy, role="candidate",
+    )
+
+    space_meta: dict | None = None
+    if space_file is not None:
+        space_doc, space_sha = _read_json_object(
+            space_file, label="--space-file", max_bytes=MAX_POLICY_BYTES,
+        )
+        space = _space_from_document(space_doc)
+        space_meta = {
+            "file_sha256": space_sha,
+            "space_sha256": space.digest(),
+            "document": space.document(),
+        }
+    elif space is not None:
+        if not isinstance(space, RankingSpace):
+            raise ValueError("space must be a RankingSpace")
+        space_meta = {
+            "space_sha256": space.digest(),
+            "document": space.document(),
+        }
+
+    if space is not None:
+        space.check(cand_policy)
+
+    effective_skill_root = installed_skill_root() if installed_library else skill_root
+    store = (
+        open_knowledge_store(store_root=store_root, skill_root=effective_skill_root, writable=False)
+        if store_root is not None
+        else None
+    )
+    reader_root = (
+        installed_skill_root()
+        if effective_skill_root is None and store is None
+        else effective_skill_root
+    )
+    reader = KnowledgeReader(skill_root=reader_root, store=store)
+
+    corpora = {}
+    corpora_meta = {}
+    for case in suite["cases"]:
+        key = _scope_key(case["scope"])
+        if key not in corpora:
+            kwargs = {
+                name: (tuple(val) if isinstance(val, list) else val)
+                for name, val in case["scope"].items()
+            }
+            corpus = load_corpus(effective_skill_root, store=store, **kwargs)
+            corpora[key] = corpus
+            corpora_meta[_scope_label(key)] = {
+                "document_count": len(corpus.documents),
+                "corpus_sha256": corpus_digest(corpus),
+                "sources": list(corpus.sources),
+            }
+
+    base_obs, base_ranked, base_delivered = _evaluate_arm(
+        suite["cases"], base_policy, corpora, reader,
+    )
+    cand_obs, cand_ranked, cand_delivered = _evaluate_arm(
+        suite["cases"], cand_policy, corpora, reader,
+    )
+
+    diffs = {
+        case["id"]: {
+            "ranked": delivery_difference(base_ranked[case["id"]], cand_ranked[case["id"]]),
+            "delivered": delivery_difference(
+                base_delivered[case["id"]], cand_delivered[case["id"]],
+            ),
+        }
+        for case in suite["cases"]
+    }
+
+    metadata = {
+        "scoring_version": RANKING_VERSION,
+        "baseline_policy": base_meta,
+        "candidate_policy": cand_meta,
+        "corpora": corpora_meta,
+        "context_bytes_override": context_bytes_override,
+    }
+    if suite_sha256 is not None:
+        metadata["query_set_sha256"] = suite_sha256
+    if space_meta is not None:
+        metadata["ranking_space"] = space_meta
+
+    result = compare_arms(
+        suite,
+        base_obs,
+        cand_obs,
+        policy=validated_policy,
+        delivery_differences=diffs,
+        metadata=metadata,
+    )
+    if output_path is not None:
+        _write_json_exclusive(output_path, result)
+    return result
+
+
+def indexer_compare_command(args) -> dict:
+    """CLI entry point for ``inferrsi benchmarks indexer-compare``."""
+    policy = {
+        "metrics": list(args.metric) if args.metric else list(DEFAULT_COMPARISON_POLICY["metrics"]),
+        "tolerance": args.tolerance,
+    }
+    baseline_name = None if args.baseline_file is not None else args.baseline
+    candidate_name = None if args.candidate_file is not None else args.candidate
+    return compare_indexer_policies(
+        queries_path=args.queries,
+        baseline_name=baseline_name,
+        baseline_file=args.baseline_file,
+        candidate_name=candidate_name,
+        candidate_file=args.candidate_file,
+        space_file=args.space_file,
+        context_bytes_override=args.context_bytes,
+        allowed_splits=args.allowed_split or None,
+        comparison_policy=policy,
+        skill_root=args.skill_root,
+        installed_library=args.installed_library,
+        store_root=args.store,
+        output_path=args.output,
+    )
