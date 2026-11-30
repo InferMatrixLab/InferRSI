@@ -673,10 +673,37 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
                      "unsuccessful attempt opens a fresh one and retains the earlier attempt; "
                      "retries are never automatic. No dedicated skill is required."),
     )
-    compare.add_argument("--focus", choices=("knowledge",), default="knowledge")
+    from ...knowledge.ranking_policy import MANAGED_RANKING_POLICIES
+
+    compare.add_argument(
+        "--focus", choices=("knowledge", "indexer"), default="knowledge",
+        help="Comparison focus: knowledge on/off (default) or indexer candidate vs baseline policy",
+    )
     compare.add_argument("--action", choices=("prepare", "status", "dispatch", "bind", "record",
                                               "collect", "retry", "report"), default="prepare",
                          help="Prepare a new experiment; use its --output for later operations")
+    compare_base = compare.add_mutually_exclusive_group()
+    compare_base.add_argument(
+        "--baseline-ranking-policy", choices=tuple(MANAGED_RANKING_POLICIES),
+        help="Registered baseline H0 ranking policy for --focus indexer (default: default)",
+    )
+    compare_base.add_argument(
+        "--baseline-ranking-policy-file", type=Path,
+        help="Baseline H0 ranking configuration JSON for --focus indexer",
+    )
+    compare_cand = compare.add_mutually_exclusive_group()
+    compare_cand.add_argument(
+        "--candidate-ranking-policy", choices=tuple(MANAGED_RANKING_POLICIES),
+        help="Registered candidate H1 ranking policy for --focus indexer",
+    )
+    compare_cand.add_argument(
+        "--candidate-ranking-policy-file", type=Path,
+        help="Candidate H1 ranking configuration JSON for --focus indexer",
+    )
+    compare.add_argument(
+        "--evolution-report", type=Path,
+        help="Optional indexer_evolution_report JSON to record Evolver search overhead separately",
+    )
     compare.add_argument("--config", type=Path, help="Non-secret project configuration JSON")
     compare.add_argument("--output", type=Path,
                          help="New comparison directory, or existing to resume")
@@ -699,7 +726,6 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     compare.add_argument("--session-id")
     compare.add_argument("--receipt", type=Path, help="Original host creation receipt for bind")
     compare.add_argument("--observation", type=Path, help="Native host observation JSON")
-    from ...knowledge.ranking_policy import MANAGED_RANKING_POLICIES
 
     indexer_compare = actions.add_parser(
         "indexer-compare",
