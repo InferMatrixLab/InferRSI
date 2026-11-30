@@ -117,35 +117,43 @@ def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_
     assert settings["quality_bound"] == frozen
 
     cli(*diagnosis_args(campaign, "campaign"))
-    found = cli("find", "cgroupv2", "--session", str(campaign), "--limit", "1", "--json")
+    query = "cgroupv2"
+    found = cli("find", query, "--limit", "1", "--no-external", "--json")
     hit, = found["items"]
-    assert found["reference"]["kind"] == "knowledge_search"
+    read_args = hit["read_args"]
+    opened = cli(*read_args)
+    assert opened["revision"] == read_args[read_args.index("--revision") + 1]
+
     (repo / "config.json").write_text('{"metric": 12}', encoding="utf-8")
     args = ["campaign", "round", "--session", str(campaign), "--candidate", str(repo),
             "--hypothesis", "Synthetic configuration with a larger measured value",
             "--knowledge-ref"]
-    rejected = invoke(distribution, repo, *args, found["reference"]["path"])
+    rejected = invoke(distribution, repo, *args, opened["ref"])
     assert rejected.returncode == 2
     assert "Cite a delivered context" in rejected.stderr
     assert cli("campaign", "status", "--session", str(campaign))["completed_rounds"] == 0
 
-    opened = cli(*hit["read_args"])
-    assert opened["revision"] == hit["revision"]
-    assert opened["reference"]["kind"] == "delivered_context"
-    citation = opened["reference"]["path"]
+    delivered = cli("campaign", "knowledge", "--session", str(campaign), "--query", query,
+                    "--limit", "1", "--context-bytes", "65536")
+    reference = delivered["reference"]
+    assert reference["kind"] == "delivered_context"
+    context, = delivered["context"]["contexts"]
+    assert (context["ref"], context["revision"]) == (opened["ref"], opened["revision"])
+    assert context["resources"]
+    citation = reference["path"]
     result = cli(*args, citation)
     assert result["completed_rounds"] == 1
     latest = result["latest_observation"]
     assert latest["assessment"]["quality_passed"] is True
-    observation = json.loads((campaign / latest["path"] / "observation.json").read_bytes())
-    assert observation["knowledge_refs"] == [citation]
+    observation = (campaign / latest["path"] / "observation.json").read_bytes()
+    assert json.loads(observation)["knowledge_refs"] == [citation]
+    assert latest["observation_sha256"] == hashlib.sha256(observation).hexdigest()
 
     state = campaign / "state.json"
     previous = state.read_bytes()
-    receipt = cli("campaign", "status", "--session", str(campaign), "--round-receipt", "1")
-    assert receipt["latest_observation"] == {
-        "path": latest["path"], "observation_sha256": latest["observation_sha256"],
-    }
+    status = cli("campaign", "status", "--session", str(campaign))
+    assert status["completed_rounds"] == 1
+    assert status["latest_observation"] == latest
     assert state.read_bytes() == previous
 
 
