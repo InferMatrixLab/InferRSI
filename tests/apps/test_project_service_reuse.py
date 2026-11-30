@@ -186,6 +186,9 @@ def test_frozen_blocked_service_guidance_is_live_and_read_only(
     assert cli["blocked_action"] == action
     dashboard = dashboard_snapshot(root)
     assert dashboard["data"]["service_optimization"]["blocked_action"] == action
+    historical, = dashboard["data"]["round_token_usage"]
+    assert historical["round"] == 1 and historical["tokens"] is None
+    assert historical["source"] is None
     assert action in render_dashboard(dashboard, live=True)
 
     monkeypatch.setattr(inferrsi, "__version__", plan["runtime_version"] + ".999")
@@ -1294,6 +1297,37 @@ def test_round_usage_export_is_retained_without_fingerprint(campaign):
     assert result["latest_observation"]["observations"]["usage_source"] == {"kind": "caller_export"}
     call(campaign, "recover")
     assert optimization.read_session_records(campaign["root"])[2]["usage"]["total_tokens"] == 12
+
+
+def test_dashboard_preserves_service_attempt_usage_on_retry(campaign):
+    from inferrsi.apps.views.dashboard import dashboard_snapshot
+
+    begin(campaign)
+    root = campaign["root"]
+    export = root.parent / "usage.json"
+    export.write_text('{"input_tokens":10,"output_tokens":2,"cached_input_tokens":0}')
+    commit(campaign["repo"], version="missing", missing_metric=True)
+    first = call(
+        campaign, "round", "--candidate", campaign["repo"], "--hypothesis", "Incomplete fixture",
+        "--usage-export", export, expected=2,
+    )["latest_observation"]
+    retry = submit(campaign, version="rejected", a=110, retry=first["attempt_id"])[
+        "latest_observation"
+    ]
+    attempts = dashboard_snapshot(root)["data"]["round_token_usage"]
+    assert attempts == [
+        {"round": 1, "attempt_id": first["attempt_id"],
+         "source": first["path"] + "/agent-usage.json",
+         "tokens": {"input_tokens": 10, "cached_input_tokens": 0, "uncached_input_tokens": 10,
+                    "output_tokens": 2, "total_tokens": 12}},
+        {"round": 1, "attempt_id": retry["attempt_id"], "source": None, "tokens": None},
+    ]
+    service_io.no_fingerprints(attempts)
+
+    retained = root / attempts[0]["source"]
+    retained.write_text('{"input_tokens":11,"output_tokens":2,"cached_input_tokens":0}')
+    after = dashboard_snapshot(root)["data"]["round_token_usage"]
+    assert after == [{**attempts[0], "source": None, "tokens": None}, attempts[1]]
 
 
 def test_exact_round_policy_and_legacy_argument_validation(campaign):

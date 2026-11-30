@@ -9,7 +9,7 @@ from pathlib import Path
 
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
-from ..candidates import members, retain
+from ..candidates import members, private_git_environment, retain
 
 
 def validate_service_conditions(conditions):
@@ -211,9 +211,12 @@ def _blob_batches(entries):
         yield batch
 
 
-def retain_service_revision(source, destination, includes, commit, *, deadline=None):
+def retain_service_revision(source, destination, includes, commit, *, deadline=None,
+                            private_snapshot=False):
     if not isinstance(commit, str) or not re.fullmatch(r"[a-f0-9]{40,64}", commit):
         raise ValueError("Candidate requires an existing Git commit")
+
+    options = {"env": private_git_environment()} if private_snapshot else {}
 
     def git(*args, input_bytes=None):
         timeout = None if deadline is None else deadline - time.monotonic()
@@ -221,7 +224,8 @@ def retain_service_revision(source, destination, includes, commit, *, deadline=N
             raise TimeoutError("Profiling timeout while restoring the recorded revision")
         try:
             return subprocess.check_output(
-                ["git", "-C", str(source), *args], input=input_bytes, timeout=timeout
+                ["git", "--no-replace-objects", "-C", str(source), *args],
+                input=input_bytes, timeout=timeout, **options,
             )
         except subprocess.TimeoutExpired as error:
             raise TimeoutError("Profiling timeout while restoring the recorded revision") from error
@@ -258,6 +262,12 @@ def retain_service_revision(source, destination, includes, commit, *, deadline=N
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
             target.chmod(mode)
+
+
+def validate_retained_service_protocol(root, plan, protocol_path):
+    if service_io.read(root / "frozen/evaluation.json") != plan["evaluation_settings"]:
+        raise ValueError("Retained protocol and plan disagree")
+    members(service_io.safe_path(root, protocol_path))
 
 
 def prepare_service(root, args):
