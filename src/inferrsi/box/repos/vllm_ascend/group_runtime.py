@@ -13,8 +13,9 @@ from ...protocol import MAX_MESSAGE_BYTES, BoxError, Identity, decode, encode, f
 from .aclgraph_group import GRAPH_OPT_IN, graph_write
 from .aclgraph_hot_qualification import configure_hot_qualification
 from .admission_qualification import admission_request, frontend_admission
+from .encoder_qualification import OUTPUT_TOKENS, encoder_request
 from .group_engine import OPT_IN, UTILITY, WORKER_EXTENSION
-from .group_profile import GroupProfile
+from .group_profile import GroupProfile, verify_model_inputs
 from .group_witness import completion_payload, external_id
 from .triton_group import IHC_BOOT
 from .triton_profile import IHC_PROMPT
@@ -37,6 +38,7 @@ class Frontend:
         aclgraph=False,
         triton=False,
         qualify_admission=False,
+        image_request=None,
     ):
         self.engine = engine
         self.params = params
@@ -48,6 +50,7 @@ class Frontend:
         self.aclgraph = aclgraph
         self.triton = triton
         self.qualify_admission = qualify_admission
+        self.image_request = image_request
 
     async def utility(self, data, output=None, *, action="exchange"):
         return await self.engine.engine_core.call_utility_async(
@@ -129,13 +132,19 @@ class Frontend:
 
     async def generate(self, command):
         request = fields(command.payload, {"workload", "input"})
-        prompt = fields(request["input"], {"prompt"})["prompt"]
-        if (
-            request["workload"] != "generate"
-            or not isinstance(prompt, str)
-            or not 1 <= len(prompt) <= 1024
-        ):
-            raise BoxError("invalid_request", "request is outside the frozen group workload")
+        if encoder_request(command) and self.image_request is not None and request["input"] is None:
+            prompt = {
+                "prompt": self.image_request["prompt"],
+                "multi_modal_data": {"image": self.image_request["image"].copy()},
+            }
+        else:
+            prompt = fields(request["input"], {"prompt"})["prompt"]
+            if (
+                request["workload"] != "generate"
+                or not isinstance(prompt, str)
+                or not 1 <= len(prompt) <= 1024
+            ):
+                raise BoxError("invalid_request", "request is outside the frozen group workload")
         arm = replace(command, phase="arm")
         rows = collect(arm, self.members, await self.utility(arm.wire()))
         issued = external_id(command)
@@ -321,13 +330,32 @@ def start_engine(profile, identity, *, cold=False, cold_source=None, aclgraph_qu
             scheduler_cls=None,
             mm_processor_cache_gb=0,
         )
+    if profile.qualify_encoder is not None:
+        required.update(
+            model_weights="",
+            tokenizer=profile.model,
+            hf_config_path=None,
+            load_format="safetensors",
+            trust_remote_code=False,
+        )
     if set(required) & profile.engine_options.keys():
         raise BoxError("invalid_request", "engine options override a frozen group parameter")
-    engine = AsyncLLM.from_engine_args(AsyncEngineArgs(**profile.engine_options, **required))
+    engine_args = AsyncEngineArgs(**profile.engine_options, **required)
+    if profile.qualify_encoder is not None:
+        model = engine_args.create_model_config()
+        verify_model_inputs(profile.model, model)
+        if model.is_moe or not model.supports_multimodal_inputs:
+            raise BoxError(
+                "restart_required", "image qualification requires a dense multimodal model"
+            )
+    engine = AsyncLLM.from_engine_args(engine_args)
+    tokens = (
+        OUTPUT_TOKENS if profile.qualify_encoder is not None else (2 if profile.aclgraph else 4)
+    )
     params = SamplingParams(
         temperature=0,
-        max_tokens=2 if profile.aclgraph else 4,
-        min_tokens=2 if profile.aclgraph else 4,
+        max_tokens=tokens,
+        min_tokens=tokens,
         ignore_eos=True,
         output_kind=RequestOutputKind.FINAL_ONLY,
     )
@@ -355,6 +383,12 @@ async def serve(path):
             cold=config.get("cold", False),
             cold_source=config.get("cold_source"),
         )
+        image_request = None
+        if profile.qualify_encoder is not None:
+            image_request = {
+                "prompt": profile.qualify_encoder.prompt,
+                "image": profile.qualify_encoder.load_image(),
+            }
         boot = frame(**config)
         rows = await engine.engine_core.call_utility_async(
             UTILITY,
@@ -376,6 +410,7 @@ async def serve(path):
             aclgraph=profile.aclgraph,
             triton=profile.triton is not None,
             qualify_admission=profile.qualify_admission,
+            image_request=image_request,
         )
         server = await asyncio.start_unix_server(
             frontend.connection,

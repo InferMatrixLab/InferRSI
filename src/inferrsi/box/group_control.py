@@ -11,7 +11,14 @@ from time import monotonic
 from typing import Protocol
 from uuid import uuid4
 
-from .group_protocol import GROUP_SCHEMA_VERSION, CompoundPatch, GroupCommand, Member, collect
+from .group_protocol import (
+    GROUP_SCHEMA_VERSION,
+    CompoundPatch,
+    GroupCommand,
+    Member,
+    MissingPhaseReceipts,
+    collect,
+)
 from .protocol import MUTATIONS, BoxError, Identity, decode, encode, identifier, source_hash
 
 _CLEAN_REJECTIONS = frozenset(
@@ -272,7 +279,7 @@ class GroupBox:
         try:
             self._require_live(command, cancellation)
             return collect(command, self._members, rows)
-        except BoxError:
+        except BoxError as exc:
             if monotonic() >= command.deadline or (
                 cancellation is not None and cancellation.is_set()
             ):
@@ -286,6 +293,16 @@ class GroupBox:
                         "phase": phase,
                         "transaction_id": command.transaction_id,
                         "results": {key: row["code"] for key, row in late.items()},
+                    }
+                )
+            elif isinstance(exc, MissingPhaseReceipts):
+                self._diagnostics.append(
+                    {
+                        "reason": "missing_phase_receipts",
+                        "phase": command.phase,
+                        "operation_id": command.operation_id,
+                        "transaction_id": command.transaction_id,
+                        "missing": exc.missing,
                     }
                 )
             raise
