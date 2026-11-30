@@ -1,6 +1,6 @@
 ---
 name: review-pr
-description: Independently review a pull request targeting InferMatrixLab/InferRSI main and return a clear PASS or DO NOT PASS verdict with evidence. Use for reviewer-side review and re-review.
+description: Independently review a pull request targeting InferMatrixLab/InferRSI main and give an evidence-backed verdict. Use for reviewer-side review, re-review, or scoring an unpublished candidate.
 ---
 
 # Review an InferRSI pull request
@@ -13,6 +13,19 @@ comments and other reviews. Use the Approve format below for a PASS. If you
 authored or materially contributed to the change or were its accountable
 parent, label your assessment as a self-check and hand the formal review to an
 independent reviewer.
+
+## Score an unpublished candidate
+
+For author-delegated pre-review, use the review guidance and rubric from
+the pinned target base. Read the governing Issue, the committed diff
+between the supplied base and head, the draft PR body, and matching
+evidence. Apply the assessment criteria and campaign checks below to
+these inputs. Record the checks actually observed and any unknowns.
+
+Keep this review read-only. Return findings and the
+[advisory score](references/review-score.md) to the author for the
+supplied SHAs. Withhold the total on a stale or materially incomplete
+snapshot. Use the live PR workflow below for formal GitHub reviews.
 
 ## Assess the revision
 

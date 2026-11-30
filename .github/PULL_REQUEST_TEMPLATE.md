@@ -51,6 +51,7 @@ work, map each requirement to the actual artifact and relevant check. -->
 
 - **Checks actually run (result and tested scope):**
 - **Failed, skipped, timed-out or not-run checks (if applicable):**
+- **Independent pre-review (AI-authored PRs)** Give the subagent score, reviewed base and head, and remaining validation gaps.
 - **Dependencies / shared interfaces / integration assumptions (if applicable):**
 
 <!-- Existing check links can identify head/base/tested content. Add an H/B/T

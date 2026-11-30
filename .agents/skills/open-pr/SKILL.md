@@ -1,6 +1,6 @@
 ---
 name: open-pr
-description: Open an InferRSI pull request from current main with local checks run, DCO and agent attribution on commits, and a complete PR body including the knowledge authorship declaration. Use when turning a claimed slice into a PR or updating its head.
+description: Open or update an InferRSI pull request for a claimed slice with local checks, DCO, agent attribution, and a complete PR body. Use for independent pre-review of AI-authored changes.
 ---
 
 # Open an InferRSI pull request
@@ -39,9 +39,6 @@ If the skill library changed, also run
 Check every new or changed artifact against the
 [privacy and security rules](../../../docs/privacy-security.md).
 
-Run the [stop check](../../../docs/agent-collaboration.md#human-stop)
-immediately before each push.
-
 ## Write the PR body
 
 Start from the [PR template](../../../.github/PULL_REQUEST_TEMPLATE.md):
@@ -66,6 +63,32 @@ Start from the [PR template](../../../.github/PULL_REQUEST_TEMPLATE.md):
   published assets, access), add one line
   `recovery: owner=@<account>; containment=<steps>`.
 - Do not prefill an independent approval or claim an authorized merge.
+
+## Independently score AI-authored changes
+
+Before opening an AI-authored PR, updating its head, or marking a draft
+ready, start a separate subagent that did not contribute to the change.
+Give it the accepted Issue, full base and committed candidate head SHAs,
+draft PR body, and check and artifact evidence. Ask it to use [review-pr candidate
+scoring](../review-pr/SKILL.md#score-an-unpublished-candidate) and return
+findings, dimension ratings, and a total.
+
+Proceed when the subagent scores the candidate **at least 80/100** and
+blocking findings are resolved. If the score is lower or withheld, address
+the findings, refresh evidence, and request another review. Before
+submission, confirm the current target base and outgoing head still match
+the review. Rescore if either SHA or any material claim or evidence
+changes. When no subagent is available, keep submission pending and
+report the blocker.
+
+Record the subagent's score, reviewed base and head, and any material
+validation gaps in the PR body. Formal review and merge still follow the
+[collaboration rules](../../../docs/agent-collaboration.md#pr-review-and-merge).
+
+## Publish
+
+Run the [stop check](../../../docs/agent-collaboration.md#human-stop)
+immediately before each push.
 
 Open the PR with `gh pr create --base main` and show it on the Issue as the
 claimed artifact. Review goes to an independent reviewer using the
