@@ -57,6 +57,20 @@ class GroupEndpoint:
         with self._lock:
             return self._handle(command, output)
 
+    def retained_codes(self, module):
+        """Return undo states still owned by a settled adapter."""
+        with self._lock:
+            if self._prepare_attempt is not None:
+                raise BoxError("in_doubt", "adapter cannot retire a prepared generation")
+            self._safe_point()
+            return {
+                code
+                for changes in self._stack.values()
+                for change in changes
+                if change.module is module
+                for code in change.codes.values()
+            }
+
     def require_prepared(self, command: GroupCommand) -> None:
         """Prove the participant is staged before an adapter-owned resource write."""
         with self._lock:

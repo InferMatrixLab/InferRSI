@@ -387,7 +387,7 @@ class NativeGraph:
         }
 
 
-def register_startup_capture(worker):
+def register_startup_capture(worker, *, trace=None):
     """Reserve owner-local pool and markers before the normal MRV2 capture."""
     import torch
     from vllm.compilation.breakable_cudagraph import BreakableCUDAGraphWrapper
@@ -438,6 +438,9 @@ def register_startup_capture(worker):
             del runner.capture_model
         graph = NativeGraph(worker, api)
         worker.inferrsi_box_aclgraph = graph
+        if trace is not None:
+            with trace(graph):
+                return graph.startup()
         return graph.startup()
 
     if "capture_model" in vars(runner):

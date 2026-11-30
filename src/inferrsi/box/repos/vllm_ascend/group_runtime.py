@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import sys
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from time import monotonic
 
@@ -14,6 +14,8 @@ from .aclgraph_group import GRAPH_OPT_IN, graph_write
 from .group_engine import OPT_IN, UTILITY, WORKER_EXTENSION
 from .group_profile import GroupProfile
 from .group_witness import completion_payload, external_id
+from .triton_group import IHC_BOOT
+from .triton_profile import IHC_PROMPT
 
 _GRAPH_PROMPT = "Complete the phrase with a city: the capital of France is"
 
@@ -23,7 +25,7 @@ def frame(**kwargs):
 
 
 class Frontend:
-    def __init__(self, engine, params, identity, members, *, aclgraph=False):
+    def __init__(self, engine, params, identity, members, *, aclgraph=False, triton=False):
         self.engine = engine
         self.params = params
         self.identity = identity
@@ -32,6 +34,7 @@ class Frontend:
         self.pending = self.last_phase = None
         self.isolated = False
         self.aclgraph = aclgraph
+        self.triton = triton
 
     async def utility(self, data, output=None, *, action="exchange"):
         return await self.engine.engine_core.call_utility_async(
@@ -73,8 +76,11 @@ class Frontend:
         rows = await self.utility(command.wire())
         proofs = collect(command, self.members, rows)
         success = all(row["code"] == "ok" for row in proofs.values())
-        if success and self.aclgraph and graph_write(command):
-            graph_proofs = await self.probe_graph(command)
+        if success and (self.aclgraph or self.triton) and graph_write(command):
+            if self.aclgraph:
+                probes, name = await self.probe_graph(command), "aclgraph_probe"
+            else:
+                probes, name = await self.probe(command, "triton", IHC_PROMPT), "triton_probe"
             rows = [
                 group_receipt(
                     command,
@@ -82,7 +88,7 @@ class Frontend:
                     row["code"],
                     {
                         **row["details"],
-                        **({"aclgraph_probe": graph_proofs[key]} if key in graph_proofs else {}),
+                        **({name: probes[key]} if key in probes else {}),
                     },
                 )
                 for key, row in proofs.items()
@@ -132,19 +138,22 @@ class Frontend:
         return await self.utility(command.wire(), output)
 
     async def probe_graph(self, command):
-        await self.utility(command.wire(), action="graph_arm")
+        return await self.probe(command, "graph", _GRAPH_PROMPT)
+
+    async def probe(self, command, kind, prompt):
+        await self.utility(command.wire(), action=f"{kind}_arm")
         # The socket lock and active transaction keep client admission closed.
         # Only this exact request may run while the scheduler is resumed.
         await self.engine.resume_generation()
-        output = await self.complete_request(external_id(command), _GRAPH_PROMPT)
+        output = await self.complete_request(external_id(command), prompt)
         await self.engine.pause_generation(mode="wait", clear_cache=False)
         if (
             self.engine.get_num_unfinished_requests() != 0
             or not await self.engine.is_paused()
             or await self.engine.reset_prefix_cache() is not True
         ):
-            raise BoxError("in_doubt", "ACLGraph probe did not restore the clean request boundary")
-        return await self.utility(command.wire(), output, action="graph_finish")
+            raise BoxError("in_doubt", "private probe did not restore the clean request boundary")
+        return await self.utility(command.wire(), output, action=f"{kind}_finish")
 
     async def complete_request(self, issued, prompt):
         collector = None
@@ -208,12 +217,34 @@ class Frontend:
             await writer.wait_closed()
 
 
-def start_engine(profile, identity):
+def start_engine(profile, identity, *, cold=False, cold_source=None):
+    if (
+        type(cold) is not bool
+        or cold
+        and profile.triton is None
+        or not cold
+        and cold_source is not None
+    ):
+        raise BoxError("invalid_request", "invalid independent iHC launch")
+    if cold:
+        profile.triton.cold_artifact(cold_source)
+    elif profile.triton is not None and not profile.triton.references:
+        raise BoxError("restart_required", "hot iHC profile requires frozen fresh outputs")
     os.environ[OPT_IN] = identity.instance_id
     if profile.aclgraph:
         os.environ[GRAPH_OPT_IN] = identity.instance_id
     else:
         os.environ.pop(GRAPH_OPT_IN, None)
+    if profile.triton is not None:
+        os.environ[IHC_BOOT] = frame(
+            instance_id=identity.instance_id,
+            ascend_root=profile.ascend_root,
+            triton=asdict(profile.triton),
+            cold=cold,
+            cold_source=cold_source,
+        ).decode("ascii")
+    else:
+        os.environ.pop(IHC_BOOT, None)
     os.environ["VLLM_USE_V2_MODEL_RUNNER"] = "1"
     os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
     if plugins := os.environ.get("VLLM_PLUGINS"):
@@ -286,7 +317,12 @@ async def serve(path):
     identity = Identity.parse(config["identity"])
     engine = None
     try:
-        engine, params = start_engine(profile, identity)
+        engine, params = start_engine(
+            profile,
+            identity,
+            cold=config.get("cold", False),
+            cold_source=config.get("cold_source"),
+        )
         boot = frame(**config)
         rows = await engine.engine_core.call_utility_async(
             UTILITY,
@@ -300,7 +336,14 @@ async def serve(path):
         members = [
             Member.parse(decode(row, schema_version=GROUP_SCHEMA_VERSION)["member"]) for row in rows
         ]
-        frontend = Frontend(engine, params, identity, members, aclgraph=profile.aclgraph)
+        frontend = Frontend(
+            engine,
+            params,
+            identity,
+            members,
+            aclgraph=profile.aclgraph,
+            triton=profile.triton is not None,
+        )
         server = await asyncio.start_unix_server(
             frontend.connection,
             path=path.parent / "control.sock",

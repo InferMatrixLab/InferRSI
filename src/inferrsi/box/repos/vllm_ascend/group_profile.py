@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ...protocol import BoxError, encode, source_hash
 from .aclgraph_profile import DEVICE, MOE_MODULE
+from .triton_profile import IHC_MODULE, TritonProfile
 
 CORE_MODULE = "vllm.v1.engine.core"
 CORE_TARGET = "EngineCore._attach_weight_version"
@@ -28,6 +29,11 @@ class GroupProfile:
     expert_parallel: bool
     engine_options: dict
     aclgraph: bool = False
+    triton: TritonProfile | dict | None = None
+
+    def __post_init__(self):
+        if isinstance(self.triton, dict):
+            object.__setattr__(self, "triton", TritonProfile.parse(self.triton))
 
     def validate(self):
         if (
@@ -39,12 +45,20 @@ class GroupProfile:
             or (self.expert_parallel and self.tensor_parallel_size != 8)
             or set(self.versions) != DISTRIBUTIONS
             or type(self.aclgraph) is not bool
-            or (
-                self.aclgraph
-                and (not self.expert_parallel or self.device_name != DEVICE)
-            )
+            or (self.aclgraph and (not self.expert_parallel or self.device_name != DEVICE))
         ):
             raise BoxError("restart_required", "unregistered Ascend group profile")
+        if self.triton is not None:
+            if (
+                not isinstance(self.triton, TritonProfile)
+                or self.triton.mode != ("aclgraph" if self.aclgraph else "eager")
+                or self.device_name != DEVICE
+                or self.versions["torch-npu"] != self.triton.runtime.torch_npu
+            ):
+                raise BoxError(
+                    "restart_required", "iHC runtime differs from the Ascend group profile"
+                )
+            self.triton.validate()
 
     def check_imports(self):
         import vllm
@@ -74,6 +88,11 @@ class GroupProfile:
                     ("vllm_ascend.device_allocator.sleep_mem_optimized", self.ascend_root),
                 ]
             )
+        if self.triton is not None:
+            path = Path(self.ascend_root, *IHC_MODULE.split(".")).with_suffix(".py")
+            if sha256(path.read_bytes()).hexdigest() != self.triton.parent.source_sha256:
+                raise BoxError("binding_mismatch", "owned launch has a different HY4 iHC source")
+            modules.append((IHC_MODULE, self.ascend_root))
         return {
             name: source_hash(
                 Path(root, *name.split(".")).with_suffix(".py").read_text(encoding="utf-8")
@@ -160,7 +179,8 @@ class GroupProfile:
             or ascend.ascend_compilation_config.enable_npugraph_ex is not self.aclgraph
             or getattr(ascend, "xlite_graph_config", None)
             and ascend.xlite_graph_config.enabled
-            or not self.aclgraph and getattr(graph_manager, "graphs", None)
+            or not self.aclgraph
+            and getattr(graph_manager, "graphs", None)
         ):
             raise BoxError("restart_required", "worker could not prove the enrolled Ascend runtime")
         rank = torch.distributed.get_rank()

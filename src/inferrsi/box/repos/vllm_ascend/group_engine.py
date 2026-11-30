@@ -6,7 +6,14 @@ from pathlib import Path
 from time import monotonic
 
 from ...group_endpoint import GroupEndpoint
-from ...group_protocol import GROUP_SCHEMA_VERSION, CompoundPatch, GroupCommand, Member, collect
+from ...group_protocol import (
+    GROUP_SCHEMA_VERSION,
+    CompoundPatch,
+    GroupCommand,
+    Member,
+    collect,
+    group_receipt,
+)
 from ...kernel.swap import ManagedModule
 from ...protocol import BoxError, Identity, decode, encode, fields, source_hash
 from .aclgraph_group import GRAPH_OPT_IN, GraphCoordinator, GraphWorker, graph_write
@@ -21,6 +28,8 @@ from .group_profile import (
     GroupProfile,
 )
 from .group_witness import GroupWitness, request_ids_from_core, request_ids_from_worker
+from .triton_group import IHC_BOOT, TritonWitness, eager_probe, enroll_triton, validate_triton_patch
+from .triton_profile import IHC_MODULE, TritonProfile
 
 OPT_IN = "INFERRSI_BOX_ASCEND_GROUP"
 UTILITY = "inferrsi_box_ascend_group_utility"
@@ -45,15 +54,22 @@ def _versioned(**value):
 
 def _read_boot(data):
     value = decode(data, schema_version=GROUP_SCHEMA_VERSION)
-    fields(value, {"schema_version", "identity", "profile", "sources"})
+    expected = {"schema_version", "identity", "profile", "sources"}
+    cold = value.get("cold", False)
+    cold_source = value.get("cold_source")
+    fields(value, expected | ({"cold", "cold_source"} if cold is True else set()))
     identity = Identity.parse(value["identity"])
     if identity.generation != 0 or os.environ.get(OPT_IN) != identity.instance_id:
         raise BoxError("stale_instance", "group startup is outside its owned launch")
     profile = GroupProfile(**value["profile"])
     profile.check_imports()
+    if cold:
+        if profile.triton is None:
+            raise BoxError("restart_required", "independent launch has no registered iHC profile")
+        profile.triton.cold_artifact(cold_source)
     if profile.expected_sources() != value["sources"]:
         raise BoxError("binding_mismatch", "group source differs from the expected startup bytes")
-    return identity, profile, value["sources"]
+    return identity, profile, value["sources"], cold, cold_source
 
 
 class _CoreState:
@@ -117,18 +133,23 @@ class _WorkerState:
 
 
 class _CoreService:
+    triton_profile = None
+    cold = False
+
     def __init__(self, core, boot):
         from vllm.v1.engine import core as engine_core
 
-        identity, profile, sources = _read_boot(boot)
+        identity, profile, sources, self.cold, _ = _read_boot(boot)
         if type(core) is not engine_core.EngineCoreProc or core.engine_index != 0:
             raise BoxError("restart_required", "group requires one concrete EngineCoreProc")
         profile.validate_config(core.vllm_config)
         self.core = core
         self.profile = profile
+        self.triton_profile = profile.triton
         self.state = _CoreState(core)
         self.witness = GroupWitness(core, request_ids_from_core)
         self.graph = None
+        self.workers = {}
         modules = _managed(
             profile.vllm_root,
             engine_core,
@@ -163,7 +184,7 @@ class _CoreService:
 
     def boot_workers(self, boot):
         rows = self.core.collective_rpc("inferrsi_box_group_boot", timeout=60, args=(boot,))
-        if self.profile.aclgraph:
+        if self.profile.aclgraph or self.profile.triton is not None:
             workers = {}
             for data in rows:
                 proof = decode(data, schema_version=GROUP_SCHEMA_VERSION)
@@ -177,7 +198,9 @@ class _CoreService:
                 workers[member.participant] = member
             if workers.keys() != self.profile.expected_members().keys() - {"core"}:
                 raise BoxError("in_doubt", "graph startup did not prove the complete rank group")
-            self.graph = GraphCoordinator(self.core, workers, self.state)
+            self.workers = workers
+            if self.profile.aclgraph:
+                self.graph = GraphCoordinator(self.core, workers, self.state)
         return [
             _versioned(
                 member=asdict(self.endpoint.member), identity=asdict(self.endpoint.identity)
@@ -187,10 +210,17 @@ class _CoreService:
 
     def exchange(self, data, output):
         command = GroupCommand.parse(data)
+        if self.cold and command.operation not in {"source", "check"}:
+            raise BoxError(
+                "invalid_request", "independent iHC launch admits reference requests only"
+            )
         if command.phase not in {"arm", "observe"} and self.witness.command is not None:
             raise BoxError("in_doubt", "EngineCore request observation is still armed")
-        if self.graph is not None and command.operation == "install" and command.phase == "prepare":
-            validate_patch(CompoundPatch.parse(command.payload))
+        if command.operation == "install" and command.phase == "prepare":
+            if self.triton_profile is not None:
+                validate_triton_patch(self.triton_profile, command)
+            elif self.graph is not None:
+                validate_patch(CompoundPatch.parse(command.payload))
         write_graph = self.graph is not None and graph_write(command)
         if write_graph:
             self.endpoint.require_prepared(command)
@@ -217,13 +247,41 @@ class AscendGroupWorkerExtension:
         if os.environ.get(GRAPH_OPT_IN) == os.environ.get(OPT_IN) and os.environ.get(OPT_IN):
             from .aclgraph import register_startup_capture
 
-            register_startup_capture(self)
+            trace = None
+            if data := os.environ.get(IHC_BOOT):
+                boot = fields(
+                    decode(data.encode("ascii"), schema_version=GROUP_SCHEMA_VERSION),
+                    {
+                        "schema_version",
+                        "instance_id",
+                        "ascend_root",
+                        "triton",
+                        "cold",
+                        "cold_source",
+                    },
+                )
+                if boot["instance_id"] != os.environ[OPT_IN]:
+                    raise BoxError("stale_instance", "iHC startup capture has a different owner")
+
+                def trace(graph):
+                    profile = TritonProfile.parse(boot["triton"])
+                    triton = enroll_triton(
+                        self,
+                        boot["ascend_root"],
+                        profile,
+                        graph,
+                        cold_source=boot["cold_source"],
+                    )
+                    self.inferrsi_box_triton_startup = triton
+                    return triton.trace_capture()
+
+            register_startup_capture(self, **({"trace": trace} if trace is not None else {}))
 
     def inferrsi_box_group_boot(self, boot):
         from vllm_ascend.worker import worker
         from vllm_ascend.worker.v2 import model_runner
 
-        identity, profile, sources = _read_boot(boot)
+        identity, profile, sources, cold, cold_source = _read_boot(boot)
         if (
             type(self) is not worker.NPUWorker
             or type(self.model_runner) is not model_runner.NPUModelRunner
@@ -246,6 +304,33 @@ class AscendGroupWorkerExtension:
         else:
             witness = graph
             modules = {MOE_MODULE: graph.module}
+        triton = None
+        if profile.triton is not None:
+            if graph is None:
+                ihc = enroll_triton(
+                    self,
+                    profile.ascend_root,
+                    profile.triton,
+                    cold_source=cold_source,
+                )
+                triton = witness = TritonWitness(ihc, witness)
+            else:
+                ihc = getattr(self, "inferrsi_box_triton_startup", None)
+                if ihc is None or ihc.profile != profile.triton or ihc.graph is not graph.graph:
+                    raise BoxError("in_doubt", "initial ACLGraph lacks its matching iHC capture")
+                triton = TritonWitness(ihc, graph.graph)
+                graph.register_triton(triton)
+            expected = (
+                profile.triton.cold_artifact(cold_source).source_sha256
+                if cold
+                else sources[IHC_MODULE]
+            )
+            if ihc.describe()["source_hash"] != expected:
+                raise BoxError(
+                    "binding_mismatch", "worker did not enroll the registered iHC source"
+                )
+            modules[IHC_MODULE] = ihc
+        self.inferrsi_box_group_triton_service = triton
 
         def enrollment():
             proof = profile.worker_proof(self)
@@ -258,6 +343,7 @@ class AscendGroupWorkerExtension:
                     "reset_items": list(state.reset_items),
                     "source_hash": sources[WORKER_MODULE],
                     **({"aclgraph": graph.enrolled} if graph is not None else {}),
+                    **({"triton_runtime": asdict(ihc.runtime.runtime)} if triton else {}),
                 },
             )
 
@@ -281,16 +367,45 @@ class AscendGroupWorkerExtension:
     def inferrsi_box_group_exchange(self, data, output):
         endpoint = self.inferrsi_box_group_endpoint
         graph = self.inferrsi_box_group_graph_service
-        if graph is None:
+        triton = getattr(self, "inferrsi_box_group_triton_service", None)
+        if graph is None and triton is None:
             return endpoint.handle(data, output)
         command = GroupCommand.parse(data)
-        if command.phase in {"prepare", "arm", "observe", "discard", "commit"}:
+        if triton is not None and triton.retirement_failed:
+            return group_receipt(
+                command,
+                endpoint.member,
+                "in_doubt",
+                {"reason": "rank did not prove retired iHC resource release"},
+            )
+        if graph is not None and command.phase in {
+            "prepare",
+            "arm",
+            "observe",
+            "discard",
+            "commit",
+        }:
             graph.inventory()
         row = endpoint.handle(data, output)
-        if graph_write(command):
-            result = decode(row, schema_version=GROUP_SCHEMA_VERSION)
-            if result["code"] == "ok":
+        result = decode(row, schema_version=GROUP_SCHEMA_VERSION)
+        if result["code"] == "ok":
+            if graph is not None and graph_write(command):
                 graph.last_write = command
+            if triton is not None:
+                if graph_write(command):
+                    triton.last_write = command
+                if command.phase in {"discard", "commit", "rollback"}:
+                    try:
+                        triton.module.retire_unreferenced(endpoint.retained_codes(triton.module))
+                        command.require_live()
+                    except Exception:
+                        triton.retirement_failed = True
+                        return group_receipt(
+                            command,
+                            endpoint.member,
+                            "in_doubt",
+                            {"reason": "rank did not prove retired iHC resource release"},
+                        )
         return row
 
     def inferrsi_box_group_graph(self, data, action, output):
@@ -299,6 +414,17 @@ class AscendGroupWorkerExtension:
             raise BoxError("restart_required", "worker has no enrolled ACLGraph")
         return graph.auxiliary(
             self.inferrsi_box_group_endpoint, GroupCommand.parse(data), action, output
+        )
+
+    def inferrsi_box_group_triton(self, data, action, output):
+        service = self.inferrsi_box_group_triton_service
+        if service is None or service.module.graph is not None:
+            raise BoxError("restart_required", "worker has no enrolled eager iHC launch")
+        return service.eager_probe(
+            self.inferrsi_box_group_endpoint,
+            GroupCommand.parse(data),
+            action,
+            output,
         )
 
 
@@ -319,6 +445,19 @@ def _utility(core, frame):
     if service is not None and service.graph is not None:
         if action in {"graph_arm", "graph_finish"}:
             return service.graph.probe(GroupCommand.parse(data), action, value["output"])
+    if (
+        service is not None
+        and service.triton_profile is not None
+        and service.graph is None
+        and action in {"triton_arm", "triton_finish"}
+    ):
+        return eager_probe(
+            core,
+            service.workers,
+            GroupCommand.parse(data),
+            action,
+            value["output"],
+        )
     raise BoxError("invalid_request", "unregistered group utility action")
 
 

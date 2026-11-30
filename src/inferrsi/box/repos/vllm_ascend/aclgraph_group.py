@@ -1,5 +1,6 @@
 """ACLGraph-only extensions to the existing Ascend group transaction."""
 
+from contextlib import nullcontext
 from dataclasses import replace
 from time import monotonic
 
@@ -39,6 +40,8 @@ def graph_write(command):
 
 
 class GraphWorker:
+    triton = None
+
     def __init__(self, worker, profile, sources, state):
         from vllm_ascend.models.hy_v4_flash import moe
 
@@ -59,20 +62,27 @@ class GraphWorker:
         self.targets = {MOE_WITNESS: self.module.binding}
         self.last_write = None
 
+    def register_triton(self, witness):
+        self.triton = witness
+        self.targets.update(witness.targets)
+        self.inventory()
+
     def inventory(self):
         self.module.verify()
         graph = self.graph.inventory()
         if graph["candidate"] != self.module.binding.code:
             raise BoxError("in_doubt", "graph was recorded under a different MoE binding")
+        if self.triton is not None:
+            self.triton.module.verify_capture(graph)
         return graph
 
     def arm(self, command, targets):
         self.inventory()
-        return self.graph.arm(command, targets)
+        return (self.triton or self.graph).arm(command, targets)
 
     def finish(self, command, targets, output):
         self.inventory()
-        return self.graph.finish(command, targets, output)
+        return (self.triton or self.graph).finish(command, targets, output)
 
     def auxiliary(self, endpoint, command, action, output):
         try:
@@ -82,6 +92,8 @@ class GraphWorker:
             if action == "release":
                 endpoint.require_prepared(command)
                 self.graph.release(command)
+                if self.triton is not None:
+                    self.triton.module.graph_capture = None
                 details = {"released": True}
             else:
                 if command != self.last_write:
@@ -89,7 +101,9 @@ class GraphWorker:
                 if action == "capture":
                     self.state.snapshot()
                     self.module.verify()
-                    details = {"graph": self.graph.capture(command, self.module.binding.code)}
+                    trace = self.triton.module.trace_capture() if self.triton else nullcontext()
+                    with trace:
+                        details = {"graph": self.graph.capture(command, self.module.binding.code)}
                 elif action == "graph_arm":
                     details = self.arm(command, self.targets)
                 elif action == "graph_finish":

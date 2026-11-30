@@ -82,6 +82,56 @@ plugin checkout. The cold arm reads the module at startup and verifies the
 source hash, binding code hash, and output tokens against the hot arm. Use the
 same model, request, runtime, device lease, and flags across the comparison.
 
+## HY4 Triton-Ascend iHC replacement
+
+Set `GroupProfile.triton` to a trusted `TritonProfile` and choose its `eager`
+or `aclgraph` mode. The latter uses the independently owned HY4 decode
+domain described below. The registration matches the pinned HY4-Flash image,
+the native `fused_ihc_post` call and `_ihc_post_kernel`, CANN 9.3.0,
+Triton-Ascend 3.6.0.post2, and the live complete Ascend950DT SoC returned by
+the Triton driver. The declared model fingerprint identifies the frozen
+weight attestation. The owned launch must use those weights and the approved
+topology and flags throughout the comparison.
+
+Use the native full-module bytes and revision in the parent artifact. Each
+candidate receipt includes its full source SHA-256, source revision, nonzero
+unique integer marker, and the observed Triton specialization, compiler key,
+entry point, and SHA-256 of the `npubin`. The compiler fingerprint combines
+the SHA-256 of bisheng, bishengir-compile, bishengir-opt, and triton-mlir-opt
+in that order with colons, then hashes the combined string. The backend
+fingerprint is the SHA-256 of the current backend's `hash()` string. The
+specialization SHA-256 binds Triton's packed signature, constexprs, alignment
+attributes, and options hash. Freeze these fields from the actual target
+runtime. A compiler-only run with a synthetic whole-chip policy supplies
+preflight information.
+
+The replacement source may edit the registered kernel and add the i32 marker
+pointer after the output pointer. The output keeps the original BF16 residual
+shape. The kernel writes its marker with one program instance to a dedicated
+device buffer. In eager mode, an enrolled request uses the active device
+binary. In graph mode, the candidate is selected only inside the owned
+single-token decode capture. Eager prefill continues through a verified
+resident parent specialization and an unexpected decode fallback blocks the
+witness. Each graph transition reserves a new pool and proves real replay and
+the device marker on every rank. The MoE binding remains at its enrolled
+variant throughout the kernel transition.
+
+For the independent comparison, first construct a profile with empty
+`references`. Within the same frozen device and model conditions, create a
+fresh `AscendGroupLab(profile, lease_id, launch, cold=True)` for the parent and
+one fresh lab per candidate with `cold_source` set to its exact source text.
+`cold_reference(timeout=...)` returns a reference and the correlated native
+request receipt after the owned domain is empty. The independent candidate
+activates the same selector before the first graph capture or eager request.
+Supply the returned references when starting the hot profile. The controller
+checks the exact generated tokens and text against the matching fresh
+reference before admitting a new activation and after restoration.
+
+The CPU contract exercises the owned transaction and graph replay with
+simulated runtime boundaries. Device qualification requires the exclusive
+lease, the native loaded binary and execution receipts, the independent
+outputs, and repeated resource measurements on the frozen run combination.
+
 ## HY4 selective ACLGraph profile
 
 Set `aclgraph=True` in `GroupProfile` and launch it with `AscendGroupLab`
