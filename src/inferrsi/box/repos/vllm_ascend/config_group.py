@@ -9,6 +9,7 @@ from ...group_protocol import collect, group_receipt
 from ...protocol import BoxError, fields
 from .admission_qualification import admission_request, controller_admission
 from .config_profile import SCHEDULER_SETTING, SchedulerConfigPatch
+from .encoder_qualification import encoder_request, verify_image_observation
 
 
 def _check_reset_scope(payload, profile):
@@ -266,6 +267,12 @@ class ConfigBox(GroupBox):
         return super().reset(kind, **options)
 
     def _validate_request(self, command):
+        if encoder_request(command):
+            fields(command.payload, {"workload", "input"})
+            if command.payload["input"] is not None:
+                raise BoxError("invalid_request", "image qualification uses frozen input")
+            if getattr(self._lab.profile, "qualify_encoder", None) is None:
+                raise BoxError("restart_required", "image qualification is outside enrollment")
         if admission_request(command):
             fields(command.payload, {"workload", "input"})
             if command.payload["input"] is not None:
@@ -374,4 +381,6 @@ class ConfigBox(GroupBox):
         if command.operation == "check":
             for key, details in result["details"]["participants"].items():
                 self._verify_view(key, details.get("controlled_config"), self._value, drained=False)
+            if encoder_request(command):
+                verify_image_observation(result, self._lab.profile.qualify_encoder)
         return result

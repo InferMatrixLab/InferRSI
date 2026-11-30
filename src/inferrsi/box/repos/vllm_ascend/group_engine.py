@@ -28,6 +28,7 @@ from .admission_qualification import (
 )
 from .config_group import ConfigEndpoint, reset_encoder_group
 from .config_state import CoreConfigState, WorkerConfigState
+from .encoder_qualification import EncoderWitness
 from .group_profile import (
     CORE_MODULE,
     CORE_RESET_ITEMS,
@@ -175,7 +176,12 @@ class _CoreService:
             if profile.qualify_admission:
                 scheduler = core.scheduler
                 self.admission = AdmissionWitness(scheduler, scheduler.schedule.__func__, "core")
-        self.witness = GroupWitness(core, request_ids_from_core)
+        if profile.qualify_encoder is not None:
+            self.witness = EncoderWitness.core(
+                core, request_ids_from_core, self.control, profile, sources
+            )
+        else:
+            self.witness = GroupWitness(core, request_ids_from_core)
         self.graph = None
         self.workers = {}
         modules = _managed(
@@ -347,6 +353,10 @@ class AscendGroupWorkerExtension:
         else:
             witness = graph
             modules = {MOE_MODULE: graph.module}
+        if profile.qualify_encoder is not None:
+            witness = EncoderWitness.worker(
+                self, request_ids_from_worker, control, profile, sources
+            )
         triton = None
         if profile.triton is not None:
             if graph is None:

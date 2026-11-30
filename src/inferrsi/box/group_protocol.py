@@ -151,11 +151,19 @@ def group_receipt(command: GroupCommand, member: Member, code: str, details: dic
     )
 
 
+class MissingPhaseReceipts(BoxError):
+    """A valid phase receipt set lacks enrolled participants."""
+
+    def __init__(self, missing: tuple[str, ...]):
+        super().__init__("in_doubt", "incomplete group phase receipts")
+        self.missing = missing
+
+
 def collect(
     command: GroupCommand, enrolled: dict[str, Member], rows: list[bytes], *, check_deadline=True
 ) -> dict[str, dict]:
     """Validate independent replies and reject partial, duplicate, or stale sets."""
-    if not isinstance(rows, list) or len(rows) != len(enrolled):
+    if not isinstance(rows, list) or len(rows) > len(enrolled):
         raise BoxError("in_doubt", "incomplete group phase receipts")
     receipts = {}
     for row in rows:
@@ -173,6 +181,8 @@ def collect(
         if row != group_receipt(command, member, code, details):
             raise BoxError("in_doubt", "receipt refers to a different group phase")
         receipts[member.participant] = value
+    if missing := enrolled.keys() - receipts.keys():
+        raise MissingPhaseReceipts(tuple(sorted(missing)))
     if check_deadline:
         command.require_live()
     return receipts

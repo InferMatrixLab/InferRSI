@@ -279,8 +279,58 @@ python tests/box/repos/run_ascend_config_qualification.py \
 The runner writes the hot and cold receipts and domain cleanup evidence to the
 output directory. The threaded CPU test covers qualification orchestration and
 receipt failures. Device findings require the separately approved exclusive
-TP2 run and an independent evidence review. The multimodal cache rebuild has
-its own qualification workload.
+TP2 run and an independent evidence review.
+
+### Encoder cache qualification on an owned TP2 group
+
+The image runner uses three serial, independently owned launches of the same
+dense eager MRv2 profile. The first serves one pinned image through AsyncLLM,
+runs `reset("encoder_cache")`, verifies empty and drained scheduler and rank
+caches at apply and settlement, and serves the same image again. Each image
+request must start with empty caches. The scheduler must schedule its image
+feature and both ranks must run the native encoder on that feature and cache
+the tensor it returns. The runner compares the feature identifier, exact token
+IDs and text with the first request and an independent cold launch.
+
+The third launch drops worker 1's actual apply receipt at the controller after
+the native reset. The runner records the withheld receipt and requires the
+controller to identify worker 1's missing apply receipt for that transaction
+before its deadline. Box must keep the previous activation isolated without
+resuming ingress or serving another request. Each launch requires its process
+domain to be proven empty before another may start.
+
+Before measurement, record the exclusive device lease, immutable image, dense
+multimodal model snapshot and the plan SHA-256 in [Issue #875](https://github.com/InferMatrixLab/InferRSI/issues/875).
+Freeze a single public or synthetic RGB PNG and the model's rendered text
+prompt with its image marker. The model must support native MRv2 image
+generation and the enrolled cache owners. The available HY4 vision snapshot
+uses MoE and is outside the registered dense profile. Device qualification
+remains unverified pending compatible dense weights and a frozen lease.
+
+The plan contains `device_name`, `versions`, `runner_slots`, `active_cap`, the
+independently established scheduler `encoder_capacity`, `sources` from
+`GroupProfile.expected_sources()` for the encoder-enrolled profile,
+`lease_id`, `attestation_sha256`, `sharded_model`, `prompt`, `image_sha256`,
+`engine_options` and a per-operation `timeout` in seconds. Use the model's
+context and batch-token budgets and set `limit_mm_per_prompt` to one image and
+zero for each other modality the model supports. The runner accepts the existing
+single-file or sharded model attestation and verifies it against the Docker
+owner proof. Model, tokenizer and configuration must resolve on the attested
+mount. The runner rejects local model redirection. Use `--sharded-model` when
+producing the owner proof for a snapshot with indexed shards.
+
+```sh
+python tests/box/repos/run_ascend_encoder_qualification.py \
+  --plan <PLAN_JSON> --plan-sha256 <PLAN_SHA256> --image <PINNED_RGB_PNG> \
+  --input-attestation <INPUT_ATTESTATION_JSON> --owner-proof <OWNER_PROOF_JSON> \
+  --model <MODEL_MOUNT> --vllm-root <VLLM_ROOT> --ascend-root <ASCEND_ROOT> \
+  --output <NEW_OUTPUT_DIR>
+```
+
+The runner writes request, reset, isolation and cleanup evidence to the output
+directory. Run `python -m pytest tests/box/repos/test_ascend_encoder_qualification.py`
+for the controlled CPU coverage. Keep that result and the independent device
+evidence review separately recorded.
 
 ## Managed serving frontend
 

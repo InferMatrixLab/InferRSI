@@ -69,3 +69,27 @@ def test_independent_arms_require_identical_input_pins_and_distinct_container_id
         compare_inputs(hot, {**cold, "inputs": {"opaque": "another"}})
     with pytest.raises(RuntimeError, match="reuses the hot container"):
         compare_inputs(hot, {**cold, "owner": hot["owner"]})
+
+
+@pytest.mark.parametrize("revision", ["A" * 40, "a" * 39, "sha256:" + "c" * 64])
+def test_stage_one_still_requires_lowercase_git_revision(tmp_path, revision):
+    raw = json.dumps(
+        {
+            "image_id": "sha256:" + "1" * 64,
+            "oci_manifest": ["registry.example.com/engine@sha256:" + "2" * 64],
+            "model_revision": revision,
+            "files": {
+                name: {"size": 1, "sha256": "0" * 64}
+                for name in (
+                    "config.json",
+                    "model.safetensors",
+                    "tokenizer.json",
+                    "tokenizer_config.json",
+                )
+            },
+        }
+    ).encode("ascii")
+    path = tmp_path / "legacy.json"
+    path.write_bytes(raw)
+    with pytest.raises(ValueError, match="immutable image ID"):
+        load_inputs(path, hashlib.sha256(raw).hexdigest())
