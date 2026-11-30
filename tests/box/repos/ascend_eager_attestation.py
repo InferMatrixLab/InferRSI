@@ -12,6 +12,8 @@ _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _REVISION = re.compile(r"[0-9a-f]{40}\Z")
 _CONTAINER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*\Z")
 _REQUIRED_FILES = {"config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json"}
+_SHARD_INDEX = "model.safetensors.index.json"
+_HY4_REQUIRED_FILES = (_REQUIRED_FILES - {"model.safetensors"}) | {_SHARD_INDEX}
 _IGNORED_SIDECARS = {"verified-source.json"}
 
 
@@ -28,7 +30,15 @@ def _image_id(value):
     return isinstance(value, str) and value.startswith("sha256:") and _digest(value[7:])
 
 
-def load_inputs(path, expected_sha256):
+def model_content_identity(files):
+    """Identify every measured file by name, SHA256 and size in canonical JSON."""
+    raw = json.dumps(
+        files, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+    ).encode("ascii")
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+def load_inputs(path, expected_sha256, *, sharded=False):
     raw = path.read_bytes()
     require(_digest(expected_sha256), "input attestation requires a SHA256 pin")
     require(hashlib.sha256(raw).hexdigest() == expected_sha256, "input attestation digest differs")
@@ -42,8 +52,11 @@ def load_inputs(path, expected_sha256):
     revision = value["model_revision"]
     require(
         _image_id(value["image_id"])
-        and isinstance(revision, str)
-        and _REVISION.fullmatch(revision) is not None
+        and (
+            _image_id(revision)
+            if sharded
+            else isinstance(revision, str) and _REVISION.fullmatch(revision) is not None
+        )
         and isinstance(manifests, list)
         and bool(manifests)
         and all(
@@ -55,7 +68,9 @@ def load_inputs(path, expected_sha256):
     )
     files = value["files"]
     require(
-        isinstance(files, dict) and _REQUIRED_FILES <= files.keys(), "missing required model files"
+        isinstance(files, dict)
+        and (_HY4_REQUIRED_FILES if sharded else _REQUIRED_FILES) <= files.keys(),
+        "missing required model files",
     )
     for name, artifact in files.items():
         require(
@@ -68,13 +83,19 @@ def load_inputs(path, expected_sha256):
             and artifact["size"] > 0,
             "invalid model file attestation",
         )
+    if sharded:
+        require(
+            revision == model_content_identity(files),
+            "sharded model content identity differs from the attested file map",
+        )
     return {"attestation_sha256": expected_sha256, **value}
 
 
-def verify_model(directory, files):
+def verify_model(directory, files, *, sharded=False):
     require(directory.is_dir(), "missing mounted model directory")
+    ignored = frozenset() if sharded else _IGNORED_SIDECARS
     require(
-        {path.name for path in directory.iterdir()} - _IGNORED_SIDECARS == files.keys(),
+        {path.name for path in directory.iterdir()} - ignored == files.keys(),
         "mounted model contains missing or unpinned files",
     )
     for name, artifact in sorted(files.items()):
@@ -88,9 +109,21 @@ def verify_model(directory, files):
             for block in iter(lambda: stream.read(8 * 1024**2), b""):
                 digest.update(block)
         require(digest.hexdigest() == artifact["sha256"], f"model digest mismatch for {name}")
+    if sharded:
+        require(_SHARD_INDEX in files, "sharded model requires a pinned index")
+        index = json.loads((directory / _SHARD_INDEX).read_bytes())
+        indexed = index.get("weight_map") if isinstance(index, dict) else None
+        require(isinstance(indexed, dict) and bool(indexed), "missing indexed model shards")
+        require(
+            all(
+                isinstance(name, str) and name.endswith(".safetensors") and name in files
+                for name in indexed.values()
+            ),
+            "model index names an unpinned shard",
+        )
 
 
-def owner_proof(inputs, container, image, model_mount):
+def owner_proof(inputs, container, image, model_mount, *, sharded=False):
     """Accept only Docker inspect results for the single owned container."""
     container_id = container["Id"]
     require(_digest(container_id), "invalid owned container ID")
@@ -115,7 +148,7 @@ def owner_proof(inputs, container, image, model_mount):
         mount["Type"] == "bind" and mount["RW"] is False,
         "model must be an owned read-only bind mount",
     )
-    verify_model(Path(mount["Source"]), inputs["files"])
+    verify_model(Path(mount["Source"]), inputs["files"], sharded=sharded)
     return {
         "attestation_sha256": inputs["attestation_sha256"],
         "image_id": image["Id"],
@@ -125,7 +158,7 @@ def owner_proof(inputs, container, image, model_mount):
     }
 
 
-def verify_mounted_inputs(inputs, proof_path, model):
+def verify_mounted_inputs(inputs, proof_path, model, *, sharded=False):
     proof = json.loads(proof_path.read_bytes())
     require(
         isinstance(proof, dict)
@@ -142,7 +175,7 @@ def verify_mounted_inputs(inputs, proof_path, model):
         and str(model) == proof["model_mount"],
         "mounted inputs do not match the inspected container and input attestation",
     )
-    verify_model(model, inputs["files"])
+    verify_model(model, inputs["files"], sharded=sharded)
     return {
         key: proof[key]
         for key in ("container_id", "image_id", "oci_manifest", "attestation_sha256")
@@ -162,6 +195,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--container", required=True)
     parser.add_argument("--model-mount", required=True)
+    parser.add_argument("--sharded-model", action="store_true")
     parser.add_argument("--input-attestation", type=Path, required=True)
     parser.add_argument("--attestation-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -169,12 +203,14 @@ def main():
     args = parser.parse_args()
     require(_CONTAINER.fullmatch(args.container) is not None, "invalid container name or ID")
     require(Path(args.model_mount).is_absolute(), "model mount must be an absolute container path")
-    inputs = load_inputs(args.input_attestation, args.attestation_sha256)
+    inputs = load_inputs(
+        args.input_attestation, args.attestation_sha256, sharded=args.sharded_model
+    )
     docker = ["sudo", "-n", "docker"] if args.sudo else ["docker"]
     container = _inspect(docker, "inspect", "--type", "container", args.container)
     require(container["Image"] == inputs["image_id"], "owned container uses an unexpected image")
     image = _inspect(docker, "image", "inspect", container["Image"])
-    proof = owner_proof(inputs, container, image, args.model_mount)
+    proof = owner_proof(inputs, container, image, args.model_mount, sharded=args.sharded_model)
     args.output.write_text(json.dumps(proof, sort_keys=True) + "\n", encoding="utf-8")
 
 

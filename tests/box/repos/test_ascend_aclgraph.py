@@ -120,6 +120,7 @@ class Cleanup:
 
 
 FULL = object()
+EAGER = object()
 FULL_DECODE = object()
 
 
@@ -147,8 +148,10 @@ class Manager:
         self.graphs = {}
         self._graphs_captured = False
 
-    def dispatch(self, reqs, tokens, uniform, loras):
-        assert (reqs, tokens, uniform, loras) == (1, 1, 1, 0)
+    def dispatch(self, reqs, tokens, uniform, loras, max_query_len=None, num_ubatches=1):
+        if uniform is None:
+            return Descriptor(cg_mode=EAGER, num_reqs=reqs, num_tokens=tokens)
+        assert (reqs, tokens, uniform, loras, num_ubatches) == (1, 1, 1, 0, 1)
         return self.descriptor
 
     def release_graphs(self):
@@ -224,11 +227,12 @@ class Runner:
         ), None if scheduler_output.prefill else 1
 
     def execute_model(self, scheduler_output):
-        batch, _ = self.gather_batch_req_state(scheduler_output, False)
-        if batch.has_prefill or self.eager or self.eager_and_replay:
+        batch, uniform = self.gather_batch_req_state(scheduler_output, False)
+        manager = self.cudagraph_manager
+        descriptor = manager.dispatch(1, batch.num_tokens, uniform, 0)
+        if descriptor.cg_mode is EAGER or self.eager or self.eager_and_replay:
             self.layer()
-        if not batch.has_prefill and not self.eager:
-            manager = self.cudagraph_manager
+        if descriptor.cg_mode is FULL and not self.eager:
             graph = manager.graphs[manager.descriptor]
             graph.skip_operations = self.skip_replay
             graph.replay()
@@ -289,9 +293,9 @@ class Value:
     return Layer, SimpleNamespace(__file__=str(module))
 
 
-def graph_for(worker, npu, layer_type, *, wrappers=None):
+def graph_api(worker, npu, layer_type, *, wrappers=None):
     runner = worker.model_runner
-    api = SimpleNamespace(
+    return SimpleNamespace(
         npu=npu,
         zeros=npu.zeros,
         int32="i32",
@@ -302,6 +306,7 @@ def graph_for(worker, npu, layer_type, *, wrappers=None):
         moe=layer_type,
         graph=Graph,
         full=FULL,
+        eager=EAGER,
         full_decode=FULL_DECODE,
         graph_params=lambda: runner.params,
         graph_wrapper_registries=([] if wrappers is None else wrappers,),
@@ -311,7 +316,10 @@ def graph_for(worker, npu, layer_type, *, wrappers=None):
         inner_stub=State.capture_inner_cudagraphs,
         cleanup=Cleanup,
     )
-    return NativeGraph(worker, api)
+
+
+def graph_for(worker, npu, layer_type, *, wrappers=None):
+    return NativeGraph(worker, graph_api(worker, npu, layer_type, wrappers=wrappers))
 
 
 def make_worker(path, module, layer_type, rank, npu, trace, identity):

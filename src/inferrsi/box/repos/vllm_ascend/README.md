@@ -182,6 +182,52 @@ isolation. Force the single decode step to take the eager path on all eight
 ranks as a negative control. Replay qualification must fail even when output matches.
 Keep these records distinct from CPU fixture results.
 
+### Run the HY4 graph qualification
+
+The device entry point is `tests/box/repos/run_ascend_aclgraph.py`. Run it
+inside the owned exact-image container under the exclusive eight-device
+lease. Use the host-side `ascend_eager_attestation.py --sharded-model`
+before starting the container. It verifies the immutable Docker image ID,
+OCI digest, read-only model mount, and every pinned checkpoint file. For a
+sharded snapshot, set the attestation's `model_revision` to
+`model_content_identity(files)` from the attestation helper. This produces
+`sha256:<digest>` from the complete filename-to-size-and-SHA256 map serialized
+as ASCII JSON with sorted keys and compact separators. The in-container entry
+point verifies that proof, hashes the mounted inputs, and checks the shard
+index before launching the first arm.
+
+Pass `--plan` and `--plan-sha256` for the frozen qualification JSON. Its
+schema version is 1. Supply `versions` for the four installed distributions,
+the explicit `engine_options`, the fixed `lease_id`, `attestation_sha256`,
+and the prompt `Complete the phrase with a city: the capital of France is`.
+Supply `sources` from the fixed `GroupProfile.expected_sources()` and
+`candidate_sha256` for `parent`, `clone`, and `contiguous_clone` from the
+original MoE source and the corresponding `candidate_source` registrations.
+Choose the engine options and time budget in the qualification plan before
+starting. The allowed options set batch limits, KV cache dtype and memory,
+async scheduling, and the Engram CPU offload and shared-memory booleans. The
+engine resolves the config and tokenizer from the attested model directory and
+uses its native model code. Supply `--input-attestation`, `--owner-proof`, `--model`, both
+package source roots, `--timeout`, and a fresh private `--output` directory.
+
+The runner starts each cold variant in a new process domain and selects the
+registered instance binding before the first regular MRV2 capture. Each cold
+process serves one request through a read-only qualification worker. It
+records the generation-one capture, the binding fingerprint, and actual replay
+for all eight ranks. The forced-eager control retains the clone's resident
+graph, selects eager for the same request's only decode step on every rank,
+and records the equal output and the unchanged native replay check's refusal.
+
+After verifying that each old process domain is empty, the runner starts the
+regular hot Box profile. It compares both candidates and both restore steps
+against their independent cold references. The evidence records the per-rank
+captures, graph generations, device markers, and process cleanup for each arm.
+Its coverage is the independent cold and hot output comparison and forced-eager
+control. The missing-rank, candidate-create, and undo-create fault arms and
+repeated memory, pool, and bucket sampling remain pending. Retain supervisor
+logs and owner records privately. Review the evidence for private values
+before publication.
+
 ## Owned native rotary
 
 The [native rotary profile](NATIVE_ROTARY.md) switches enrolled Ascend C or

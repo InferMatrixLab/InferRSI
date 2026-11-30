@@ -10,6 +10,8 @@ from ...protocol import BoxError, fields
 from .aclgraph_profile import BUCKET, CANDIDATES, MOE_PATH, MOE_WITNESS
 from .group_witness import external_id, matches_request
 
+REPLAY_NOT_PROVEN = "request did not prove the enrolled native graph replay"
+
 
 class NativeGraph:
     def __init__(self, worker, api):
@@ -191,10 +193,10 @@ class NativeGraph:
         self.used_pools.add(pool)
         self.pool = self.manager.pool = pool
 
-    def startup(self):
+    def startup(self, candidate=None):
         with self.api.npu.device(self.worker.device):
             self._fresh_pool()
-            return self._capture(None)
+            return self._capture(candidate)
 
     def inventory(self):
         self._verify_owner()
@@ -365,7 +367,7 @@ class NativeGraph:
             or candidate != CANDIDATES.get(self.candidate, 0)
             or launches != 0
         ):
-            raise BoxError("in_doubt", "request did not prove the enrolled native graph replay")
+            raise BoxError("in_doubt", REPLAY_NOT_PROVEN)
         calls = active.calls[request_id]
         return {
             "request_id": command.operation_id,
@@ -387,7 +389,7 @@ class NativeGraph:
         }
 
 
-def register_startup_capture(worker, *, trace=None):
+def register_startup_capture(worker, *, trace=None, select=None):
     """Reserve owner-local pool and markers before the normal MRV2 capture."""
     import torch
     from vllm.compilation.breakable_cudagraph import BreakableCUDAGraphWrapper
@@ -403,8 +405,6 @@ def register_startup_capture(worker, *, trace=None):
     from vllm_ascend.models.hy_v4_flash.moe import AscendFlashMoE
     from vllm_ascend.models.hy_v4_flash.vl_model import HYV4FlashVLForConditionalGeneration
 
-    runner = worker.model_runner
-    original = runner.capture_model
     api = SimpleNamespace(
         npu=torch.npu,
         zeros=torch.zeros,
@@ -416,6 +416,7 @@ def register_startup_capture(worker, *, trace=None):
         moe=AscendFlashMoE,
         graph=UpdatableGraph,
         full=CUDAGraphMode.FULL,
+        eager=CUDAGraphMode.NONE,
         full_decode=CUDAGraphMode.FULL_DECODE_ONLY,
         graph_params=acl_graph.get_graph_params,
         graph_wrapper_registries=(
@@ -429,6 +430,14 @@ def register_startup_capture(worker, *, trace=None):
         inner_stub=ModelState.capture_inner_cudagraphs,
         cleanup=AclGraphSleepWakeupManager,
     )
+    _install_startup_capture(worker, api, trace=trace, select=select)
+
+
+def _install_startup_capture(worker, api, *, trace=None, select=None):
+    if trace is not None and select is not None:
+        raise BoxError("restart_required", "HY4 capture has conflicting startup owners")
+    runner = worker.model_runner
+    original = runner.capture_model
 
     @wraps(original)
     def first_capture(*, profile_only=False):
@@ -438,6 +447,8 @@ def register_startup_capture(worker, *, trace=None):
             del runner.capture_model
         graph = NativeGraph(worker, api)
         worker.inferrsi_box_aclgraph = graph
+        if select is not None:
+            return graph.startup(select(graph))
         if trace is not None:
             with trace(graph):
                 return graph.startup()

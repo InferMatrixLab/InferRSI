@@ -231,7 +231,7 @@ class Frontend:
             await writer.wait_closed()
 
 
-def start_engine(profile, identity, *, cold=False, cold_source=None):
+def start_engine(profile, identity, *, cold=False, cold_source=None, aclgraph_qualification=None):
     if (
         type(cold) is not bool
         or cold
@@ -265,6 +265,12 @@ def start_engine(profile, identity, *, cold=False, cold_source=None):
         os.environ["VLLM_PLUGINS"] = ",".join(
             dict.fromkeys([*plugins.split(","), "inferrsi_box_ascend_group"])
         )
+    worker_extension = WORKER_EXTENSION
+    if aclgraph_qualification is not None:
+        from .aclgraph_qualification import configure_launch
+
+        worker_extension = configure_launch(profile, identity, aclgraph_qualification)
+
     from vllm import AsyncEngineArgs, SamplingParams
     from vllm.sampling_params import RequestOutputKind
     from vllm.v1.engine.async_llm import AsyncLLM
@@ -286,7 +292,7 @@ def start_engine(profile, identity, *, cold=False, cold_source=None):
         "enable_prefix_caching": True,
         "compilation_config": {"mode": 0, "cudagraph_mode": "NONE"},
         "additional_config": {"ascend_compilation_config": {"enable_npugraph_ex": False}},
-        "worker_extension_cls": WORKER_EXTENSION,
+        "worker_extension_cls": worker_extension,
         "max_num_seqs": 1,
         "seed": 1024,
         "disable_log_stats": True,
