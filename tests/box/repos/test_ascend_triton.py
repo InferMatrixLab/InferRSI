@@ -1,3 +1,4 @@
+import gc
 import json
 import sys
 from collections import defaultdict
@@ -512,6 +513,41 @@ def test_unknown_owners_and_aliases_fail_before_write(registered, where):
         subject.path.write_text(PARENT + "# changed\n")
     with pytest.raises(BoxError, match="source|owner|alias"):
         subject.prepare(patch(subject))
+
+
+@pytest.mark.parametrize("live_alias", [False, True])
+def test_fresh_compile_collects_dead_jit_refs_and_rejects_live_refs(
+    registered, monkeypatch, live_alias
+):
+    warmup = FakeTriton.warmup
+    retained = []
+
+    def compile_with_cycle(runtime, jit, grid, args):
+        compiled = warmup(runtime, jit, grid, args)
+        compiler = SimpleNamespace(jit_fn=jit, globals={IHC_KERNEL: jit})
+        compiler.cycle = compiler
+        if live_alias and "tl.store(marker, 17)" in jit.src:
+            retained.append(compiler)
+        return compiled
+
+    monkeypatch.setattr(FakeTriton, "warmup", compile_with_cycle)
+    automatic = gc.isenabled()
+    gc.disable()
+    try:
+        subject = registered()
+        if live_alias:
+            with pytest.raises(BoxError, match="unregistered iHC kernel dependency or alias"):
+                install(subject)
+        else:
+            install(subject)
+            assert invoke(subject) == ["model output"]
+            assert subject.active.marker == [17]
+        assert subject.runtime.compiles == 2
+    finally:
+        retained.clear()
+        gc.collect()
+        if automatic:
+            gc.enable()
 
 
 def test_wrong_source_revision_candidate_binary_and_retained_cache_rejected(registered):

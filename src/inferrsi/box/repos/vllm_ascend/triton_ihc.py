@@ -73,6 +73,7 @@ class Generation:
             else nullcontext()
         )
         prepared = {}
+        compiled_fresh = False
         with isolation:
             for tokens in token_counts:
                 _, args, grid = runtime.arguments(*runtime.example(tokens), self.marker)
@@ -85,6 +86,7 @@ class Generation:
                 compiled = kernels.get(keys.get(selector))
                 if compiled is None:
                     compiled = runtime.warmup(self.jit, grid, args)
+                    compiled_fresh = True
                 if compiled is None or kernels.get(keys.get(selector)) is not compiled:
                     raise BoxError("restart_required", "iHC specialization is not resident")
                 receipt = runtime.binary(self.jit, compiled, binding)
@@ -104,6 +106,10 @@ class Generation:
             )
         self.selectors = dict(keys)
         self.verify()
+        if compiled_fresh:
+            # Triton code generation can leave unreachable cycles holding its JIT
+            # and globals. Clear those before the live alias checks at enrollment.
+            gc.collect()
 
     def retire(self):
         if self.directory is None or self.monitored:
