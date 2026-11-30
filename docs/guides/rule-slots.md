@@ -45,7 +45,7 @@ protocols, P0 distinguishes four record shapes explicitly:
 | Component | Rule | Inputs → output | Status |
 | --- | --- | --- | --- |
 | **Indexer** | [`RankingPolicy`](../../src/inferrsi/knowledge/ranking_policy.py) field weights for lexical ranking | Query, eligible corpus and byte budget → ranked hits, delivered context and omissions | Identity, digest and delivery receipts exist. Sessions still resolve the frozen ID through `MANAGED_RANKING_POLICIES`, so unregistered candidates cannot be resumed, and no editable space is declared. P0 closes these gaps. |
-| **Analyzer** | None yet. A future rule would order candidate bottlenecks | Critical-path timings, measured speedups and evidence references → an ordered bottleneck list with its basis, delivered to the agent as a suggestion | [`analyzer/`](../../src/inferrsi/harness/analyzer/__init__.py) validates the caller's bottleneck text and measurement summary (and replays retained profile evidence). A slot also needs a record of whether the agent followed the suggestion. |
+| **Analyzer** | None yet. A future rule would order candidate bottlenecks | Critical-path timings, measured speedups and evidence references → an ordered bottleneck list with its basis, delivered to the agent as a suggestion | [`analyzer/`](../../src/inferrsi/harness/analyzer/__init__.py) only validates the caller's bottleneck text and measurement summary. A slot also needs a record of whether the agent followed the suggestion. |
 | **Executor** | None yet. A future rule would decide when a running service may be reused | Candidate, configuration, startup cost and cold/warm measurement differences → reuse or restart | Reuse exists within one service-reuse attempt. Reuse across candidates needs its lifecycle and cleanup settled first. |
 | **Evaluator** | None yet. A future rule would choose screening cases and escalation conditions | Screening and full-measurement results → which cases to screen and when to escalate | Screening is diagnostic and formal assessment keeps its current owner. Only the development-stage screening and escalation choices would become a rule. |
 
@@ -54,7 +54,7 @@ protocols, P0 distinguishes four record shapes explicitly:
 | Slice | Delivers |
 | --- | --- |
 | S1 | This contract, the mode-specific freeze/verification table and the component status above. |
-| S2 | `RankingPolicy.from_configuration` and `RankingSpace` (with explicit `base` policy and exact rational step checks) in Knowledge: rebuild a frozen configuration with strict field, version and digest checks, and check or derive candidates against an experiment-declared space. |
+| S2 | `RankingPolicy.from_configuration` and `RankingSpace` (with explicit `base` policy and exact rational step checks) in Knowledge: rebuild a frozen configuration with strict field, version and (when present) `config_sha256` digest checks, and check or derive candidates against an experiment-declared space. |
 | S3 | Managed sessions accept a candidate ranking configuration (`--ranking-policy-file`), freeze it per the mode-specific table above (`ranking_policy_source: "configuration"`), record it in Search/Read receipts, and resume from the frozen configuration without a registry lookup. |
 | S4 | Exact replay of a bound Find and delivery from a frozen candidate rule over the frozen corpus, reported separately from archival capture verification. |
 
