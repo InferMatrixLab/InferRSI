@@ -720,7 +720,7 @@ def main(argv: list[str] | None = None, *, bundled_seal: str | None = None) -> i
             return 0
         if args.command == "collect":
             revisions = _revisions(args.revisions or [])
-            if bundled_seal is not None:
+            if bundled_seal is not None and args.skill_root is None and args.store is None:
                 from .atomic_collect import collect_inventory
                 from .atomic_knowledge import AtomicKnowledgeCLI
 

@@ -123,6 +123,23 @@ def test_collect_selects_explicit_checkout_identity():
     assert line[1].startswith("sha256:")
 
 
+@pytest.mark.parametrize("authority", ["checkout", "store"])
+def test_collect_explicit_source_uses_its_own_authority(authority, capsys, tmp_path):
+    identity = f"checkout:{SOURCE}"
+    source_args = ["--skill-root", str(SKILLS)]
+    if authority == "store":
+        source = KnowledgeReader(skill_root=SKILLS).read(identity)
+        KnowledgeStore(tmp_path, skill_root=None).create(local_candidate(source))
+        identity = f"store:{LOCAL}"
+        source_args = ["--store", str(tmp_path)]
+
+    assert main(
+        ["collect", "--id", identity, *source_args],
+        bundled_seal=f"sha256:{'1' * 64}",
+    ) == 0
+    assert capsys.readouterr().out.splitlines()[0].split("\t")[0] == identity
+
+
 def test_read_returns_bundle_view_and_rejects_wrong_revision():
     code, stdout, _ = run_cli("read", SOURCE, "--skill-root", str(SKILLS), "--material")
     assert code == 0
