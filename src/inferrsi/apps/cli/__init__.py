@@ -743,6 +743,8 @@ def main(argv: list[str] | None = None, *, bundled_seal: str | None = None) -> i
                     relevance_method=args.relevance_method,
                     context_bytes=args.context_bytes,
                     decision_cards=_decision_cards(args.decision_card or []),
+                    # Sealed plugin runtimes omit the legacy package catalog.
+                    include_package=bundled_seal is None,
                 )
             if args.relevance_method is None and result.get("selection", {}).get("ranking_applied"):
                 print("collect text queries use Find ranking. "

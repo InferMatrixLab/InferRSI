@@ -466,11 +466,12 @@ class KnowledgeReader:
             self._library = (library, "sha256:" + digest)
         return self._library
 
-    def owners(self) -> dict[str, list[str]]:
+    def owners(self, *, include_package: bool = True) -> dict[str, list[str]]:
         """Map each public ID to every authority that owns it."""
         result: dict[str, list[str]] = {}
-        for identity in self.records():
-            result.setdefault(identity, []).append("package")
+        if include_package:
+            for identity in self.records():
+                result.setdefault(identity, []).append("package")
         for identity in self._checkout_identities():
             result.setdefault(identity, []).append("checkout")
         if self.store is not None:
@@ -721,7 +722,7 @@ class KnowledgeReader:
 
     def _search_order(
         self, cue: str, matches, *, kind: str | None, package_only: bool, backend: str | None,
-        store_documents: list[Document], ranking_policy: RankingPolicy,
+        store_documents: list[Document], ranking_policy: RankingPolicy, include_package: bool,
     ) -> tuple[dict, int, dict[str, int]]:
         from .knowledge_find import (
             Corpus,
@@ -738,13 +739,16 @@ class KnowledgeReader:
             "knowledge": ("skill", "record"),
         }
         root = None if package_only else self.skill_root
-        records = self.records()
+        records = self.records() if include_package else {}
         search_kinds = kinds[kind]
         package_only_store = self.store is not None and self.skill_root is None
         if package_only_store:
             search_kinds = tuple(name for name in search_kinds if name != "case")
-        documents = load_documents(root, kinds=search_kinds, records=records.values())
-        if root is not None and root != installed_skill_root() and kind is None:
+        documents = (
+            load_documents(root, kinds=search_kinds, records=records.values())
+            if root is not None or include_package else []
+        )
+        if include_package and root is not None and root != installed_skill_root() and kind is None:
             # A selected custom library owns its registered skills. The package
             # supplies missing skills and remains available for exact reads.
             custom_skills = {
@@ -814,6 +818,7 @@ class KnowledgeReader:
         ranking_policy: RankingPolicy = DEFAULT_RANKING_POLICY,
         context_bytes: int | None = None,
         decision_cards: dict[str, str | None] | None = None,
+        include_package: bool = True,
     ) -> dict:
         if type(limit) is not int or limit < 1:
             raise ValueError("limit must be a positive integer")
@@ -867,8 +872,8 @@ class KnowledgeReader:
                 if finding is not None and (not isinstance(finding, str) or not finding.strip()):
                     raise ValueError("A finding must be a nonempty selector")
         checkout = self
-        owners = self.owners()
-        if find_ranking and self.skill_root is None and self.store is None:
+        owners = self.owners(include_package=include_package)
+        if find_ranking and include_package and self.skill_root is None and self.store is None:
             from .knowledge_find import installed_skill_root
 
             checkout = KnowledgeReader(skill_root=installed_skill_root())
@@ -957,6 +962,7 @@ class KnowledgeReader:
                 cue, matches, kind=kind, backend=backend,
                 package_only=package_filters or kind == "knowledge",
                 store_documents=store_documents, ranking_policy=ranking_policy,
+                include_package=include_package,
             )
             considered += len(omitted)
             requested = list(found)
@@ -1087,6 +1093,9 @@ class KnowledgeReader:
                     omitted.append({"id": reference, "reason": "filters"})
                 continue
             select(reference, bundle, view)
+        sources = (["package"] if include_package else []) + (
+            ["checkout"] if checkout.skill_root else []
+        ) + (["store"] if self.store is not None else [])
         result = {
             "items": selected,
             "omissions": omitted,
@@ -1100,10 +1109,13 @@ class KnowledgeReader:
             ],
         }
         if find_ranking:
+            scope = "-and-".join(sources)
+            if include_package:
+                scope = ("package-records-library-and-store" if self.store is not None
+                         else "package-records-and-library")
             result["selection"] = {
                 "method": FIND_RELEVANCE, "cue": cue,
-                "scope": ("package-records-library-and-store" if self.store is not None
-                          else "package-records-and-library"),
+                "scope": scope,
                 "ranking_applied": True,
                 "matched_count": len(found), "returned_count": len(selected),
             }
@@ -1168,8 +1180,7 @@ class KnowledgeReader:
                 "backend": backend, "scenario": scenario, "limit": limit,
                 "max_bytes": max_bytes, "context_bytes": context_bytes,
                 **({"decision_cards": dict(decision_cards)} if decision_cards else {}),
-                "sources": ["package"] + (["checkout"] if checkout.skill_root else [])
-                           + (["store"] if self.store is not None else []),
+                "sources": sources,
             }, selection={
                 "method": selection.get("method"),
                 "scope": selection.get("scope"),

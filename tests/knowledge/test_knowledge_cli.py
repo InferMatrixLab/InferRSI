@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps.cli import main
+from inferrsi.knowledge import knowledge_find, knowledge_operations
 from inferrsi.knowledge.knowledge_operations import Bundle, KnowledgeReader
 from inferrsi.knowledge.knowledge_store import KnowledgeStore
 
@@ -124,20 +125,40 @@ def test_collect_selects_explicit_checkout_identity():
 
 
 @pytest.mark.parametrize("authority", ["checkout", "store"])
-def test_collect_explicit_source_uses_its_own_authority(authority, capsys, tmp_path):
+@pytest.mark.parametrize("ranked", [False, True], ids=["exact", "ranked"])
+def test_collect_explicit_source_uses_its_own_authority(
+    authority, ranked, capsys, monkeypatch, tmp_path,
+):
     identity = f"checkout:{SOURCE}"
     source_args = ["--skill-root", str(SKILLS)]
+    source = KnowledgeReader(skill_root=SKILLS).read(identity)
     if authority == "store":
-        source = KnowledgeReader(skill_root=SKILLS).read(identity)
-        KnowledgeStore(tmp_path, skill_root=None).create(local_candidate(source))
+        source = local_candidate(source)
+        KnowledgeStore(tmp_path, skill_root=None).create(source)
         identity = f"store:{LOCAL}"
         source_args = ["--store", str(tmp_path)]
 
+    def missing_records():
+        raise FileNotFoundError("The sealed plugin omits the legacy Record catalog")
+
+    monkeypatch.setattr(knowledge_operations, "knowledge_records", missing_records)
+    monkeypatch.setattr(knowledge_find, "installed_skill_root", lambda: tmp_path / "absent-library")
+    monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", f"sha256:{'0' * 64}")
+    selectors = (
+        ["calibrate serving simulation", "--relevance-method", "find-lexical-v1"]
+        if ranked else ["--id", identity, "--revision", f"{identity}={source.revision}"]
+    )
     assert main(
-        ["collect", "--id", identity, *source_args],
+        ["collect", *selectors, *source_args, "--json"],
         bundled_seal=f"sha256:{'1' * 64}",
     ) == 0
-    assert capsys.readouterr().out.splitlines()[0].split("\t")[0] == identity
+    streams = capsys.readouterr()
+    assert not streams.err
+    result = json.loads(streams.out)
+    assert result["retrieval"]["request"]["sources"] == [authority]
+    assert all(item["authority"] == authority for item in result["items"])
+    item = next(item for item in result["items"] if item["ref"] == identity)
+    assert item["revision"] == source.revision
 
 
 def test_read_returns_bundle_view_and_rejects_wrong_revision():
