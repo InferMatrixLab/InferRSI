@@ -63,6 +63,26 @@ def test_default_collect_and_next_read_share_one_host_generation(bundled, capsys
     assert file_bytes(target) == before
 
 
+def test_host_discovery_prefers_its_verified_seal_to_an_inherited_pin(bundled, monkeypatch, capsys):
+    _, generation, seal = bundled
+    monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", "sha256:" + "0" * 64)
+
+    for args in (DEFAULT_FIND, DEFAULT_COLLECT):
+        assert cli.main(args, bundled_seal=seal) == 0
+        result = json.loads(capsys.readouterr().out)
+        [item] = result["items"]
+        assert result["knowledge_generation"] == item["knowledge_generation"] == generation
+        read_args = item["read_args"]
+        assert cli.main(read_args, bundled_seal=seal) == 0
+        read = json.loads(capsys.readouterr().out)
+        assert read["status"] == "delivered"
+        assert (read["ref"], read["revision"], read["knowledge_generation"]) == (
+            read_args[1],
+            read_args[3],
+            generation,
+        )
+
+
 def test_host_find_and_returned_reads_share_the_bundled_generation(bundled, monkeypatch, capsys):
     target, generation, seal = bundled
     before = file_bytes(target)

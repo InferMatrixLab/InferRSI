@@ -660,19 +660,20 @@ def main(argv: list[str] | None = None, *, bundled_seal: str | None = None) -> i
             unknown = [k for k in kinds if k not in ("case", "skill", "record")]
             if unknown or not kinds:
                 raise ValueError("--kinds takes a subset of case,skill,record")
-            atomic = AtomicKnowledgeCLI.installed()
             alternate_source = (
                 args.skill_root is not None
                 or args.searchspace_coordinate is not None
                 or args.show_searchspace_coordinates
                 or (args.external_source and not args.no_external)
             )
-            if atomic and alternate_source:
-                raise ValueError("Pinned generation find only supports the installed catalog")
-            if atomic is None and bundled_seal is not None and not (
+            if bundled_seal is not None and not (
                 alternate_source or (args.backend and not args.no_external)
             ):
                 atomic = AtomicKnowledgeCLI.bundled(bundled_seal)
+            else:
+                atomic = AtomicKnowledgeCLI.installed()
+            if atomic and alternate_source:
+                raise ValueError("Pinned generation find only supports the installed catalog")
             if args.external_source and not args.no_external:
                 if args.backend != "ascend":
                     raise ValueError("--external-source mindie-agent requires --backend ascend")
