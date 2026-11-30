@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "record_id": "20261130T154733Z-a5a27dfde30a",
+  "captured_at": "2026-11-30T16:02:30.921164Z",
+  "run_started_at": "2026-11-30T15:47:33.928838Z",
+  "timestamp_basis": "run_start",
+  "agent_tool": "Codex",
+  "agent_version": null,
+  "inferrsi_version": null,
+  "inferrsi_commit": "2af32532bedae7f2d8e91178a13a8633f4774b97",
+  "run_facts_provenance": "user_reported",
+  "execution_status": "completed",
+  "assessment_verdict": "FAIL",
+  "source_format": "inferrsi.campaign-delivery",
+  "source_version": 1,
+  "acceptance_issue": null,
+  "archive": null,
+  "artifacts": [
+    {
+      "role": "model_config",
+      "path": "model-config.json",
+      "sha256": "d5488f1d63688f20c824c127c46b5abff4b770ea5c9c1c75fc50cb1690a7714b",
+      "availability": "included"
+    },
+    {
+      "role": "execution",
+      "path": "trace/01-execution.json",
+      "sha256": "1932bb1d2f4c0ad5ad6e0177b3e1b8ac07c37c0cbe0013e5b7d4fb503f74ecc9",
+      "availability": "included"
+    },
+    {
+      "role": "result",
+      "path": "trace/02-result.json",
+      "sha256": "d688bdd34e1053b539bb54c83df37c93b959be73164108a03f3dfb5de8c03a6d",
+      "availability": "included"
+    },
+    {
+      "role": "prompt",
+      "path": null,
+      "sha256": null,
+      "availability": "withheld"
+    }
+  ],
+  "omissions": {
+    "agent_version": "unavailable",
+    "inferrsi_version": "unavailable",
+    "agent_model.id": "unavailable",
+    "agent_model.reasoning": "unavailable",
+    "agent_model.temperature": "unavailable",
+    "agent_model.top_p": "unavailable",
+    "agent_model.top_k": "unavailable",
+    "optimized_model.quantization": "unavailable",
+    "optimized_model.tp": "unavailable",
+    "optimized_model.pp": "unavailable",
+    "optimized_model.max_model_len": "unavailable",
+    "raw_evidence": "unavailable",
+    "metrics": "unavailable"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "outcome": "undetermined",
+  "final_status": null,
+  "assessment": "assessed",
+  "verdict": "FAIL",
+  "provenance": "retained_observation",
+  "verification": "verified",
+  "delivery_accepted": false,
+  "gap_codes": [
+    "GOAL_NOT_RECORDED",
+    "NOT_RECORDED",
+    "OTHER_SOURCE_GAP",
+    "USAGE_COVERAGE",
+    "identity_incomplete"
+  ],
+  "metrics": null
+}

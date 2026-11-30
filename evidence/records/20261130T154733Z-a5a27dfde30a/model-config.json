@@ -1,0 +1,19 @@
+{
+  "agent_model": {
+    "id": null,
+    "reasoning": null,
+    "temperature": null,
+    "top_p": null,
+    "top_k": null
+  },
+  "optimized_model": {
+    "id": "Qwen/Qwen3.5-4B",
+    "revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+    "dtype": "bfloat16",
+    "quantization": null,
+    "backend": "cuda",
+    "tp": null,
+    "pp": null,
+    "max_model_len": null
+  }
+}
