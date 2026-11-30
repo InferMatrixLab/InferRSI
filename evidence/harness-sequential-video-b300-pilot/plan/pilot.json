@@ -1,0 +1,121 @@
+{
+  "runtime": "c3207dbe6eb0661ace748393c407a5692f9ffd7f",
+  "request": {
+    "model": "fastwan2-b300-pilot",
+    "prompt": "A small red sailboat crosses a calm lake, a wide shot in soft morning light.",
+    "size": "832x480",
+    "num_frames": 49,
+    "fps": 16,
+    "num_inference_steps": 3,
+    "guidance_scale": 1.0
+  },
+  "seeds": [
+    1357,
+    2458,
+    3569
+  ],
+  "variants": {
+    "A": [],
+    "B": [
+      "--vae-patch-parallel-size",
+      "2",
+      "--vae-use-tiling"
+    ],
+    "C": [
+      "--video-output-transport",
+      "{\"enable_device_postprocess\":true}"
+    ]
+  },
+  "schedule": [
+    [
+      "sequential-a",
+      "A",
+      [
+        [
+          "A",
+          [
+            1357,
+            2458,
+            3569
+          ]
+        ]
+      ]
+    ],
+    [
+      "sequential-b",
+      "B",
+      [
+        [
+          "B",
+          [
+            1357,
+            2458,
+            3569
+          ]
+        ]
+      ]
+    ],
+    [
+      "sequential-c",
+      "C",
+      [
+        [
+          "C",
+          [
+            1357,
+            2458,
+            3569
+          ]
+        ]
+      ]
+    ],
+    [
+      "abba-a-first",
+      "A",
+      [
+        [
+          "A1",
+          [
+            1357
+          ]
+        ]
+      ]
+    ],
+    [
+      "abba-b",
+      "B",
+      [
+        [
+          "B1",
+          [
+            1357,
+            2458
+          ]
+        ],
+        [
+          "B2",
+          [
+            3569
+          ]
+        ]
+      ]
+    ],
+    [
+      "abba-a-last",
+      "A",
+      [
+        [
+          "A2",
+          [
+            2458,
+            3569
+          ]
+        ]
+      ]
+    ]
+  ],
+  "model_manifest_sha256": "4c582d3ebfb883d15b6acc203ab0e5ccf0d6fa9d9d753ec01417a11bd8c18af2",
+  "comparison_source_revision": "5798ec47650442c3303f16f423d64328bcd1b08d",
+  "model_repository": "FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers",
+  "model_revision": "3e187042a324f6f5fb68fd22110a78725253de8f"
+}

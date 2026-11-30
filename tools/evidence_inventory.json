@@ -5,6 +5,15 @@
       "kind": "optimization-records",
       "manifests": []
     },
+    "harness-sequential-video-b300-pilot": {
+      "kind": "campaign",
+      "manifests": [
+        {"path": "results/core-integrity.json", "schema": "bundle-sha256"}
+      ],
+      "external": [
+        "Per-request receipts, video files and server logs remain in controlled storage. Public trial summaries and source digests have bounded verification coverage."
+      ]
+    },
     "deepseek-v41-flash-service-reuse-20261124": {
       "kind": "archive",
       "manifests": [

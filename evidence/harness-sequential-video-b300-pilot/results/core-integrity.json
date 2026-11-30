@@ -1,0 +1,7 @@
+{
+  "plan/pilot.json": "47d9828ca338aafb17363167a0988c86bbabc9a5338e1c703e446db9605ed26c",
+  "results/summary.json": "2643f829213a43c17dbb4268580acac346a39ef06f6f5779cf66dda2fb4cb7c2",
+  "results/source-receipts.json": "665fd28a8213d5e12696ecc0df084758df94a2523eca75738a7d8ceb03c653ff",
+  "results/trials.jsonl": "42bbe0567457aaacf8c957abb3b12c9dce5ec2ab27c2290a4a30dfb4fc2662cb",
+  "model.sha256": "4c582d3ebfb883d15b6acc203ab0e5ccf0d6fa9d9d753ec01417a11bd8c18af2"
+}

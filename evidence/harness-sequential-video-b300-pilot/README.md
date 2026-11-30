@@ -66,6 +66,28 @@ comparison. Request latency is client wall time from POST to complete MP4 body.
 Each launch interval also includes readiness, warmup, stream validation and
 cleanup. Interpret the result as a pilot for the pinned workload and host.
 
+## Extended comparison
+
+Use `run_chain.py` with the same options as the initial driver and the
+engine revision in the extended plan. A is the dense eager two-GPU baseline.
+B enables device-side video postprocessing, C enables borrowed frames, D
+enables registered shared-memory transport, E enables VAE tiling, F enables
+two-GPU VAE patch parallelism, and G selects Torch SDPA. H independently
+restarts the configuration with the lowest request median among A through G
+whose three matched clips each reach SSIM 0.98 against A.
+
+The sequential schedule retains samples across each adjacent edge. Its first
+edge includes both A and B. Every later edge incurs only the new attempt.
+The matched ABBA control starts the reference twice and the candidate once
+on every edge, keeping adjacent candidate groups on one service. Each side
+has three matching measured seeds. Compare A through G separately from the
+complete A through H schedule.
+
+The per-launch intervals include readiness, warmup and verified cleanup.
+Preparation, device waiting and separate SSIM analysis are outside those
+intervals. [Plans](plan/), the [trial index](results/trials.jsonl) and
+[summary](results/summary.json) contain the measured inputs and receipts.
+
 ## Completed pilot
 
 The six scheduled launches completed on the same device pair and released

@@ -36,19 +36,26 @@ VARIANTS = {
 HTTP = build_opener(ProxyHandler({}))
 
 
-def schedule():
-    """Keep the adjacent B groups on one instance and use three samples per variant."""
+def abba_attempts(reference, candidate, *, prefix):
+    """Follow the ordinary step order and keep adjacent candidate groups on one instance."""
     fixed = {"quality_command": [], "measure_command": [], "warmups": 0, "repetitions": 2}
     sides = [step["side"] for step in project_steps(fixed) if step["phase"] == "measurement"]
     if sides != ["baseline", "candidate", "candidate", "baseline"]:
         raise ValueError(f"Expected an A-B-B-A control, got {sides}")
     return [
+        (f"{prefix}-{reference.lower()}-first", reference, [(reference + "1", SEEDS[:1])]),
+        (f"{prefix}-{candidate.lower()}", candidate,
+         [(candidate + "1", SEEDS[:2]), (candidate + "2", SEEDS[2:])]),
+        (f"{prefix}-{reference.lower()}-last", reference, [(reference + "2", SEEDS[1:])]),
+    ]
+
+
+def schedule():
+    return [
         ("sequential-a", "A", [("A", SEEDS)]),
         ("sequential-b", "B", [("B", SEEDS)]),
         ("sequential-c", "C", [("C", SEEDS)]),
-        ("abba-a-first", "A", [("A1", SEEDS[:1])]),
-        ("abba-b", "B", [("B1", SEEDS[:2]), ("B2", SEEDS[2:])]),
-        ("abba-a-last", "A", [("A2", SEEDS[1:])]),
+        *abba_attempts("A", "B", prefix="abba"),
     ]
 
 
@@ -146,8 +153,12 @@ def request_video(base, path, seed):
     }
 
 
-def run_attempt(args, name, variant, groups, expected_uuids):
-    idle_deadline = time.monotonic() + 15
+def run_attempt(
+    args, name, variant, groups, expected_uuids, *, variant_flags=None, idle_wait_seconds=15,
+):
+    if variant_flags is None:
+        variant_flags = VARIANTS[variant]
+    idle_deadline = time.monotonic() + idle_wait_seconds
     while True:
         before = gpu_status(args.gpus)
         if [row["uuid"] for row in before] != expected_uuids:
@@ -167,7 +178,7 @@ def run_attempt(args, name, variant, groups, expected_uuids):
         sys.executable, "-B", "-m", "vllm_omni.entrypoints.cli.main", "serve",
         str(args.model), "--omni", "--host", "127.0.0.1", "--port", str(port),
         "--served-model-name", MODEL_ALIAS, "--dtype", "bfloat16", "--enforce-eager",
-        "--ulysses-degree", "2", *VARIANTS[variant],
+        "--ulysses-degree", "2", *variant_flags,
     ]
     environment = dict(os.environ)
     environment.update(
@@ -177,7 +188,10 @@ def run_attempt(args, name, variant, groups, expected_uuids):
         CUDA_CACHE_PATH=str(directory / "cuda-cache"),
         TRITON_CACHE_DIR=str(directory / "triton-cache"), OMP_NUM_THREADS="4",
     )
-    record = {"variant": variant, "before": before, "command": command, "samples": []}
+    record = {
+        "variant": variant, "variant_flags": variant_flags, "before": before,
+        "command": command, "samples": [], "started_at": time.time(),
+    }
     write_json(directory / "started.json", record)
     start = time.perf_counter()
     with (directory / "server.log").open("wb") as output:
@@ -215,6 +229,7 @@ def run_attempt(args, name, variant, groups, expected_uuids):
             )
             record["cleanup_seconds"] = time.perf_counter() - cleanup_start
             record["wall_seconds"] = time.perf_counter() - start
+            record["ended_at"] = time.time()
             write_json(directory / "record.json", record)
     if not record["cleanup_verified"]:
         raise RuntimeError(f"Unverified cleanup after {name}")

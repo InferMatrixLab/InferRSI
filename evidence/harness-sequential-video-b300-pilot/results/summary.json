@@ -1,0 +1,39 @@
+{
+  "qualification": "INCONCLUSIVE",
+  "scope": "Exploratory schedule measurements for the proposed project comparison RFC.",
+  "runs": {
+    "pilot": {
+      "matched_AB_wall": {
+        "sequential_s": 189.0320383621147,
+        "abba_s": 260.5934480049182,
+        "saved_s": 71.56140964280348,
+        "saved_percent": 27.46093970921821
+      },
+      "client_medians_s": {
+        "sequential_A": 0.8491780039621517,
+        "sequential_B": 1.1567597090033814,
+        "sequential_C": 0.6533069150755182,
+        "abba_A": 0.843388533918187,
+        "abba_B": 1.1143318760441616
+      },
+      "same_seed_ssim": {
+        "sequential_B": {
+          "minimum": 0.981703,
+          "maximum": 0.984079
+        },
+        "sequential_C": {
+          "minimum": 0.982735,
+          "maximum": 0.985889
+        },
+        "abba_A": {
+          "minimum": 1.0,
+          "maximum": 1.0
+        },
+        "abba_B": {
+          "minimum": 0.981703,
+          "maximum": 0.984079
+        }
+      }
+    }
+  }
+}
