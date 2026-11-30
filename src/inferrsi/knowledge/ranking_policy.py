@@ -10,6 +10,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
+from fractions import Fraction
 from types import MappingProxyType
 
 # Bump when the scoring or tie-breaking semantics change.
@@ -54,8 +55,9 @@ class RankingPolicy:
     def from_configuration(cls, configuration: Mapping) -> RankingPolicy:
         """Rebuild a policy from a frozen configuration or receipt and verify it.
 
-        The configuration must name every weight field, use the current scoring
-        version and, when it carries ``config_sha256``, match its own digest.
+        The configuration must name every weight field, carry no extra fields or
+        hooks, use the current scoring version and, when it carries
+        ``config_sha256``, match its own digest.
         """
         if not isinstance(configuration, Mapping):
             raise ValueError("Ranking configuration must be a mapping")
@@ -80,19 +82,28 @@ class RankingPolicy:
         return policy
 
 
+DEFAULT_RANKING_POLICY = RankingPolicy()
+
+
 @dataclass(frozen=True)
 class RankingSpace:
     """Caller-declared editable weights: inclusive bounds and a step per field.
 
-    Fields absent from ``bounds`` are fixed at the default weight. Bounds belong
-    to a frozen experiment plan; this module declares no default search range.
-    Step membership is decided on the shortest decimal form of each value, so
-    ``0.3`` lies on a ``0.1`` grid regardless of binary rounding.
+    Fields absent from ``bounds`` stay fixed at ``base``'s effective weights
+    (defaulting to ``DEFAULT_RANKING_POLICY``). Bounds belong to a frozen
+    experiment plan; this module declares no default search range. Step
+    membership is decided by exact rational divisibility of the shortest
+    decimal form of each value, so ``0.3`` lies on a ``0.1`` grid regardless of
+    binary rounding, and the result does not depend on magnitude or the
+    caller's decimal context.
     """
 
     bounds: Mapping[str, tuple[float, float, float]]
+    base: RankingPolicy = DEFAULT_RANKING_POLICY
 
     def __post_init__(self) -> None:
+        if not isinstance(self.base, RankingPolicy):
+            raise ValueError("Ranking space base must be a RankingPolicy")
         if not isinstance(self.bounds, Mapping) or not self.bounds:
             raise ValueError("Ranking space requires at least one editable weight field")
         if self.bounds.keys() - _DEFAULT_WEIGHTS.keys():
@@ -114,7 +125,8 @@ class RankingSpace:
     def document(self) -> dict:
         return {
             "version": RANKING_VERSION,
-            "fixed": {k: v for k, v in _DEFAULT_WEIGHTS.items() if k not in self.bounds},
+            "base": self.base.configuration(),
+            "fixed": {k: v for k, v in self.base.weights.items() if k not in self.bounds},
             "bounds": {k: list(v) for k, v in self.bounds.items()},
         }
 
@@ -128,23 +140,38 @@ class RankingSpace:
             raise ValueError("Ranking space checks a RankingPolicy")
         for name, value in policy.weights.items():
             if name not in self.bounds:
-                if value != _DEFAULT_WEIGHTS[name]:
-                    raise ValueError(f"Ranking weight for {name} is fixed in this space")
+                if value != self.base.weights[name]:
+                    raise ValueError(
+                        f"Ranking weight for {name} is fixed at {self.base.weights[name]} "
+                        "in this space"
+                    )
                 continue
             low, high, step = self.bounds[name]
-            steps = (_decimal(value) - _decimal(low)) / _decimal(step)
-            if not low <= value <= high or steps != steps.to_integral_value():
+            steps = (_exact(value) - _exact(low)) / _exact(step)
+            if not low <= value <= high or steps.denominator != 1:
                 raise ValueError(
                     f"Ranking weight for {name} must lie on [{low}, {high}] in steps of {step}"
                 )
         return policy
 
+    def apply(self, policy_id: str, overrides: Mapping[str, float]) -> RankingPolicy:
+        """Derive a candidate from ``base`` with partial ``overrides`` and check it."""
+        if not isinstance(overrides, Mapping):
+            raise ValueError("Ranking space overrides must be a mapping")
+        if overrides.keys() - _DEFAULT_WEIGHTS.keys():
+            raise ValueError("Unknown ranking weight field")
+        for name in overrides:
+            if name not in self.bounds:
+                raise ValueError(
+                    f"Ranking weight for {name} is fixed at {self.base.weights[name]} in this space"
+                )
+        return self.check(RankingPolicy(policy_id, {**self.base.weights, **overrides}))
 
-def _decimal(value: float) -> Decimal:
-    return Decimal(repr(float(value)))
 
+def _exact(value: float) -> Fraction:
+    # The shortest decimal form, as an exact rational: no rounding, no Decimal context.
+    return Fraction(Decimal(repr(float(value))))
 
-DEFAULT_RANKING_POLICY = RankingPolicy()
 
 MANAGED_RANKING_POLICIES = MappingProxyType({
     "default": DEFAULT_RANKING_POLICY,

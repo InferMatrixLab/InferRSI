@@ -119,6 +119,8 @@ def _receipt(**changes):
 @pytest.mark.parametrize("frozen, message", [
     ([], "mapping"),
     (_receipt(extra=1), "id, version and weights only"),
+    (_receipt(scorer="custom"), "id, version and weights only"),
+    (_receipt(tie_break="custom"), "id, version and weights only"),
     ({"id": "candidate", "weights": DEFAULT_RANKING_POLICY.configuration()["weights"]},
      "id, version and weights only"),
     (_receipt(version=2), "version 2 differs"),
@@ -143,12 +145,36 @@ def test_ranking_space_accepts_on_grid_weights_and_fixes_the_rest():
     assert space.check(DEFAULT_RANKING_POLICY) is DEFAULT_RANKING_POLICY
     assert space.document() == {
         "version": 1,
+        "base": DEFAULT_RANKING_POLICY.configuration(),
         "fixed": {"title": 5.0, "summary": 4.0, "tags": 4.0, "findings": 4.0},
         "bounds": {"applicability": [0.0, 6.0, 0.5], "body": [0.0, 2.0, 1.0]},
     }
     same = RankingSpace({"body": [0, 2, 1], "applicability": (0.0, 6.0, 0.5)})
     assert same.digest() == space.digest()
     assert RankingSpace({"body": (0, 3, 1)}).digest() != space.digest()
+
+
+def test_ranking_space_preserves_explicit_base_policy_weights():
+    base = MANAGED_RANKING_POLICIES["applicability"]
+    space = RankingSpace({"body": (0, 2, 0.5)}, base=base)
+    derived = space.apply("trial-body", {"body": 2.0})
+    assert derived.weights["applicability"] == 3.0
+    assert derived.weights["body"] == 2.0
+    assert space.document()["base"] == base.configuration()
+    assert space.document()["fixed"]["applicability"] == 3.0
+    assert space.digest() != RankingSpace({"body": (0, 2, 0.5)}).digest()
+
+    # A candidate that silently reverted applicability to default (2.0) is rejected.
+    with pytest.raises(ValueError, match="applicability is fixed at 3.0"):
+        space.check(RankingPolicy("reverted", {"body": 2.0}))
+    with pytest.raises(ValueError, match="applicability is fixed at 3.0"):
+        space.apply("edit-fixed", {"applicability": 4.0})
+    with pytest.raises(ValueError, match="Unknown ranking weight field"):
+        space.apply("edit-unknown", {"typo": 1.0})
+    with pytest.raises(ValueError, match="must lie on"):
+        space.apply("off-grid", {"body": 0.25})
+    with pytest.raises(ValueError, match="base must be a RankingPolicy"):
+        RankingSpace({"body": (0, 2, 0.5)}, base="applicability")
 
 
 @pytest.mark.parametrize("weights, message", [
@@ -181,7 +207,10 @@ def test_ranking_space_rejects_malformed_bounds(bounds, message):
 @pytest.mark.parametrize("bound, value, accepted", [
     ((0, 1, 0.1), 0.3, True), ((0, 1, 0.1), 0.7, True), ((0, 1, 0.1), 1.0, True),
     ((0, 1, 0.1), 0.35, False), ((0.1, 0.7, 0.2), 0.7, True), ((0.1, 0.7, 0.2), 0.6, False),
-    ((0, 1, 0.1), 1.0000000001, False),
+    ((0, 1, 0.1), 1.0000000001, False), ((0, 1, 3e-30), 1.0, False),
+    ((0, 1, 3e-30), 3e-29, True), ((0, 1e30, 3), 1e30, False),
+    ((0, 1e30, 3), 3e29, True), ((0, 1e30, 3), 2e29, False),
+    ((0, 1e30, 2), 1e30, True), ((0, 1e30, 0.5), 7.5e29, True),
 ])
 def test_ranking_space_step_membership_uses_decimal_values(bound, value, accepted):
     space, policy = RankingSpace({"body": bound}), RankingPolicy("candidate", {"body": value})
@@ -190,3 +219,20 @@ def test_ranking_space_step_membership_uses_decimal_values(bound, value, accepte
     else:
         with pytest.raises(ValueError, match="must lie on"):
             space.check(policy)
+
+
+def test_ranking_space_step_membership_ignores_the_callers_decimal_context():
+    import decimal
+
+    space = RankingSpace({"body": (0, 1e30, 3)})
+    small = RankingSpace({"body": (0, 1, 3e-30)})
+    with decimal.localcontext() as context:
+        context.prec = 3
+        context.traps[decimal.Inexact] = True
+        with pytest.raises(ValueError, match="must lie on"):
+            space.check(RankingPolicy("candidate", {"body": 1e30}))
+        with pytest.raises(ValueError, match="must lie on"):
+            small.check(RankingPolicy("candidate", {"body": 1.0}))
+        assert RankingSpace({"body": (0, 1, 0.1)}).check(
+            RankingPolicy("candidate", {"body": 0.3})
+        ).weights["body"] == 0.3
