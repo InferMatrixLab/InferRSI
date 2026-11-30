@@ -62,7 +62,25 @@ about one completed, failed, or interrupted run. Use the
 Use an isolated clean submission worktree. Select a GitHub remote that the
 submitting account can push to: canonical InferRSI or its fork. The default is
 `origin`. To select another remote, pass the same `--push-remote <remote>` to
-`review` and `publish`. Start the record branch at canonical main:
+`review` and `publish`.
+
+The remote needs exactly one effective push URL, and that URL must name
+`github.com` directly: `https://github.com/<owner>/<repo>.git`,
+`git@github.com:<owner>/<repo>.git` or `ssh://git@github.com/<owner>/<repo>.git`.
+`review` rejects SSH host aliases, including aliases produced by a
+`url.<base>.insteadOf` rule. If `git remote get-url --push --all <remote>` prints
+an alias, set a direct push URL. SSH configuration for `Host github.com` can still
+route that connection:
+
+```bash
+git remote set-url --push <remote> git@github.com:<owner>/<repo>.git
+git remote get-url --push --all <remote>
+```
+
+If the second command still prints an alias, an `insteadOf` rule rewrites that
+form. Use one of the other two forms.
+
+Start the record branch at canonical main:
 
 ```bash
 git fetch https://github.com/InferMatrixLab/InferRSI.git \
