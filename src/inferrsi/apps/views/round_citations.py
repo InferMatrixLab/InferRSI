@@ -42,8 +42,16 @@ def submission_receipt(root, number, observation):
 def _with_knowledge_uses(root, state, observation, receipt):
     from .retrieval_projection import cited_knowledge, managed_knowledge
 
-    _, citations = managed_knowledge(root, state["contexts"], state["rounds"])
+    _, citations = managed_knowledge(root, state["contexts"], _round_records(state))
     return {**receipt, "knowledge_uses": cited_knowledge(observation, citations)}
+
+
+def _round_records(state):
+    if state.get("schema_version") != 3:
+        return state["rounds"]
+    attempts = {row["attempt_id"]: row for row in state["attempts"]}
+    return [attempts[row["attempt_ids"][-1]] if row["attempt_ids"] else {}
+            for row in state["rounds"]]
 
 
 def read_round_receipt(root, number, *, project=None):
@@ -51,32 +59,38 @@ def read_round_receipt(root, number, *, project=None):
     from inferrsi.harness.manager import read_session_records
 
     plan, state, _ = read_session_records(root)
-    if plan.get("evaluation_mode") == "service_reuse":
-        raise ValueError("Round submission receipts require an AB/BA project or benchmark")
+    if plan["schema_version"] == 3:
+        raise ValueError("Round submission receipts require a task-protocol project or benchmark")
     if project is not None and plan["task_source"] != ("project" if project else "benchmark"):
         raise ValueError("Use the status command for the session's project or benchmark")
-    if not 1 <= number <= len(state["rounds"]):
+    rounds = _round_records(state)
+    if (not 1 <= number <= len(rounds) or not rounds[number - 1]
+            or plan["schema_version"] == 4 and not state["rounds"][number - 1]["terminal"]):
         raise ValueError("Select a completed round by its one-based number")
-    observation = state["rounds"][number - 1]
+    observation = rounds[number - 1]
     receipt = submission_receipt(root, number, observation)
     if project is None:
         return _with_knowledge_uses(root, state, observation, receipt)
     return receipt
 
 
-def _round_args(row):
-    return {"hypothesis": row["hypothesis"], "strategy": row.get("strategy"),
+def _round_args(row, *, sequential=False):
+    args = {"hypothesis": row["hypothesis"], "strategy": row.get("strategy"),
             "knowledge_ref": row.get("knowledge_refs") or None,
             "alternative": row.get("alternatives") or None,
             "selection_reason": row.get("selection_reason")}
+    if sequential:
+        args.update(retry_of=row.get("retry_of"), repair_reason=row.get("repair_reason"))
+    return args
 
 
 def _managed_citations(root, number):
     state, status = read_object(root / "state.json", root)
-    rounds = state.get("rounds", []) if status == "present" else []
-    if not isinstance(rounds, list) or len(rounds) < number:
+    try:
+        rounds = _round_records(state) if status == "present" else []
+        record = rounds[number - 1]
+    except (TypeError, KeyError, IndexError):
         return None
-    record = rounds[number - 1]
     reason = record.get("hypothesis") if isinstance(record, dict) else None
     citations = list(_citations([reason])) if isinstance(reason, str) else []
     if not citations:
@@ -86,23 +100,32 @@ def _managed_citations(root, number):
     notes = {"citations": citations, "receipts": [], "hypothesis": reason}
     try:
         plan, verified, _ = read_session_records(root)
-        observation = verified["rounds"][number - 1]
+        sequential = plan["schema_version"] == 4
+        verified_rounds = _round_records(verified)
+        observation = verified_rounds[number - 1]
         if observation["hypothesis"] == reason:
             notes["command"] = (("campaign", "round") if plan["task_source"] == "project"
                                 else ("benchmarks", "session", "round"))
             compact = submission_receipt(root, number, observation)
-            if plan.get("evaluation_mode") != "service_reuse":
-                notes["status_receipt"] = compact
+            if plan["schema_version"] != 3:
+                if not sequential or verified["rounds"][number - 1]["terminal"]:
+                    notes["status_receipt"] = compact
                 if observation["assessment"]["status"] == "infrastructure_failure":
                     notes["blocked_observation"] = {
                         key: observation[key] for key in ("candidate_sha256", "assessment")
                     }
-            notes["receipts"] = [{**compact, "latest_observation": {
-                **compact["latest_observation"], "hypothesis": reason,
-            }}]
-            notes["round_args"] = _round_args(observation)
-            notes["unique_round"] = sum(_round_args(row) == notes["round_args"]
-                                        for row in verified["rounds"]) == 1
+            submitted = (sum(row["terminal"] for row in verified["rounds"][:number])
+                         if sequential else number)
+            notes["receipts"] = [{**compact, "completed_rounds": submitted,
+                                  "latest_observation": {
+                                      **compact["latest_observation"], "hypothesis": reason,
+                                  }}]
+            notes["round_args"] = _round_args(observation, sequential=sequential)
+            submissions = (verified["attempts"] if sequential else verified_rounds)
+            notes["unique_round"] = sum(
+                _round_args(row, sequential=sequential) == notes["round_args"]
+                for row in submissions if not sequential or row["kind"] == "round"
+            ) == 1
             if "status_receipt" in notes:
                 notes["session_status_receipt"] = _with_knowledge_uses(
                     root, verified, observation, compact,

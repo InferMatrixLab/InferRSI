@@ -19,11 +19,15 @@ import hashlib
 import json
 import math
 
-from ...harness.evaluator import validate_quality_unit
+from ...harness.evaluator import validate_quality_unit, validate_reference_guard
 from . import task_input
 
 SCHEMA_VERSION = 1
 QUALITY_UNIT = "protocol.quality_unit"
+COMPARISON = "protocol.comparison"
+REFERENCE_GUARD = "protocol.reference_guard"
+EXECUTION_PROTOCOL = "protocol.execution_protocol"
+SERVICE_LIFECYCLE = "protocol.service_lifecycle"
 
 STAGES = (
     "read_only_preparation",
@@ -64,6 +68,33 @@ def _canonical(value: object) -> str:
 
 def _field_paths(spec: dict) -> dict[str, dict]:
     return {field["path"]: field for field in spec["fields"]}
+
+
+def legacy_service_record(record: dict) -> bool:
+    fields = record.get("fields")
+    if record.get("task") != "task-performance" or not isinstance(fields, dict):
+        return False
+    comparison = fields.get(COMPARISON)
+    return (isinstance(comparison, dict) and comparison.get("value") == "service_reuse"
+            and REFERENCE_GUARD not in fields)
+
+
+def _record_spec(record: dict, spec: dict) -> dict:
+    if not legacy_service_record(record):
+        return spec
+    # Preserve the field projection used to hash existing service-reuse approvals.
+    fields = []
+    for field in spec["fields"]:
+        path = field["path"]
+        if path in (REFERENCE_GUARD, EXECUTION_PROTOCOL):
+            continue
+        if path == COMPARISON:
+            field = {**field, "options": [{"value": "abba"}, {"value": "service_reuse"}]}
+        if path == SERVICE_LIFECYCLE:
+            field = {**field, "depends_on": [COMPARISON],
+                     "required_when": {"field": COMPARISON, "equals": "service_reuse"}}
+        fields.append(field)
+    return {**spec, "fields": fields}
 
 
 def validate_spec(spec: object) -> list[dict]:
@@ -201,7 +232,7 @@ def validate_record(record: object, spec: dict) -> list[dict]:
         and isinstance(snapshot.get("values"), dict)
     ):
         bad("selected_gate", "must contain the selected reference and its acceptance values")
-    known = _field_paths(spec)
+    known = _field_paths(_record_spec(record, spec))
     for path, entry in fields.items():
         if path not in known:
             bad(path, "is not a field of this task spec")
@@ -268,6 +299,12 @@ def _typed_value(field: dict, value: object) -> object:
             raise IntakeError(
                 "invalid_value", f"{field['path']} must be one of {', '.join(allowed)}")
         return value
+    if field["path"] == REFERENCE_GUARD:
+        try:
+            raw = json.loads(value) if isinstance(value, str) else value
+            return validate_reference_guard(raw, allow_disabled_without_intake=True)
+        except ValueError as exc:
+            raise IntakeError("invalid_value", f"{REFERENCE_GUARD}: {exc}") from exc
     if not isinstance(value, str) or not value.strip():
         raise IntakeError("invalid_value", f"{field['path']} must be a non-empty string")
     return value
@@ -333,7 +370,10 @@ def _bound_service_quality(record: dict) -> dict | None:
     launch = record.get("campaign_launch", {})
     if not isinstance(launch, dict):
         raise IntakeError("invalid_record", "campaign_launch must be an object")
-    if launch.get("evaluation_mode") != "service_reuse":
+    lifetime = launch.get("service_lifetime")
+    if launch.get("evaluation_mode") != "service_reuse" and not (
+        isinstance(lifetime, dict) and lifetime.get("scope") == "attempt"
+    ):
         return None
     try:
         quality = launch["evaluation_settings"]["quality"]
@@ -352,7 +392,7 @@ def reconcile_record(record: dict, spec: dict) -> dict:
     """Recheck provenance, including older records that trusted the source label alone."""
     _check(record, spec)
     updated = copy.deepcopy(record)
-    fields = _field_paths(spec)
+    fields = _field_paths(_record_spec(record, spec))
     reopened = False
     for path, entry in updated["fields"].items():
         if entry["status"] in ("confirmed", "proposed", "assumed"):
@@ -401,7 +441,11 @@ def set_fields(record: dict, spec: dict, values: dict, *, source: str) -> dict:
     if not isinstance(values, dict):
         raise IntakeError("invalid_record", "values must be a mapping")
     updated = reconcile_record(record, spec)
-    fields = _field_paths(spec)
+    if (legacy_service_record(updated) and _user_source(COMPARISON, source)
+            and values.get(COMPARISON) in ("reference_then_candidate", "abba")):
+        # The old choice cannot be confirmed under the current field definition.
+        del updated["fields"][COMPARISON]
+    fields = _field_paths(_record_spec(updated, spec))
     reference = selected_reference(updated)
     changed = False
     revision = updated["revision"]
@@ -464,6 +508,8 @@ def set_fields(record: dict, spec: dict, values: dict, *, source: str) -> dict:
 
 
 def _applicable(record: dict, field: dict) -> bool:
+    if field["path"] == SERVICE_LIFECYCLE and _entry(record, COMPARISON)["value"] == "abba":
+        return False
     for dep in field.get("depends_on", []):
         if not _settled(record, dep):
             return False
@@ -580,7 +626,7 @@ def _performance_brief(record: dict, spec: dict) -> dict:
                 values["protocol.quality_baseline_tolerance"] = values.pop("protocol.quality_limit")
                 values["protocol.quality_reference"] = (
                     "retained baseline score for the current comparison epoch")
-    elif values["protocol.comparison"] == "service_reuse":
+    elif values[COMPARISON] == "service_reuse" or values.get(EXECUTION_PROTOCOL) == "attempt":
         brief["quality_gate_status"] = "provisional"
         brief["quality_gate"] = (
             f"Provisional service quality inputs: {values['protocol.quality_metric']}, "
@@ -607,6 +653,7 @@ def evaluate(record: dict, spec: dict, *, frozen: dict | None = None) -> dict:
     stage until a later source states it.
     """
     record = reconcile_record(record, spec)
+    spec = _record_spec(record, spec)
     fields = _field_paths(spec)
     conflicts = _frozen_conflicts(record, spec, frozen)
     question_fields = []
@@ -716,6 +763,7 @@ def answer(record: dict, spec: dict, *, question_id: str, value: object = None,
     is rejected, so a late reply to a superseded question changes nothing.
     """
     record = reconcile_record(record, spec)
+    spec = _record_spec(record, spec)
     open_questions = record.get("open_questions")
     if not isinstance(open_questions, list):
         raise IntakeError("invalid_record",
@@ -782,6 +830,7 @@ def answer(record: dict, spec: dict, *, question_id: str, value: object = None,
 
 def summary(record: dict, spec: dict, *, frozen: dict | None = None) -> dict:
     """A readable confirmation summary: sources, proposals, unknowns and next steps."""
+    spec = _record_spec(record, spec)
     view = evaluate(record, spec, frozen=frozen)
     confirmed, proposed, unknown = {}, {}, []
     for field in spec["fields"]:

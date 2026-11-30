@@ -310,14 +310,15 @@ def dashboard_snapshot(source: Path, translations: Path | None = None) -> dict:
     """Read one view and its charts from the currently recorded evidence."""
     source = Path(source).resolve()
     view = load_dashboard(source)
-    if view.get("evaluation_mode") == "service_reuse":
+    if "sequential_optimization" in view or "service_optimization" in view:
         from .dashboard_service import service_dashboard_view
         from .optimization_chart import render_service
 
         view = service_dashboard_view(view)
         view["translations"] = _translations(translations)
         temporal, view["temporal_note"] = temporal_chart(view)
-        return {"data": view, "chart": render_service(view["service_optimization"]),
+        summary = view.get("sequential_optimization") or view["service_optimization"]
+        return {"data": view, "chart": render_service(summary),
                 "temporal": temporal}
     from .retrieval_projection import project_knowledge, public_value
 
@@ -363,19 +364,20 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
     )
     if live:
         template = template.replace("img-src data:;", "img-src data:; connect-src 'self';")
-    service = view.get("evaluation_mode") == "service_reuse"
+    sequential = "sequential_optimization" in view or "service_optimization" in view
     chart = snapshot["chart"]
     fallback = (f'<noscript><div class="service-fallback">{chart}</div></noscript>'
-                if service else "")
+                if sequential else "")
     refresh = ('<noscript><meta http-equiv="refresh" content="3"></noscript>'
-               if service and live else "")
+               if sequential and live else "")
     replacements = {"__DASHBOARD_ROUND_DECISIONS__": files("inferrsi").joinpath(
         "apps", "views", "round_decision_view.html").read_text(encoding="utf-8"),
                     "__DASHBOARD_KNOWLEDGE__": files("inferrsi").joinpath(
         "apps", "views", "knowledge_view.html").read_text(encoding="utf-8"),
                     "__DASHBOARD_OVERVIEW__": files("inferrsi").joinpath(
                         "apps", "views", "overview_view.html").read_text(encoding="utf-8"),
-                    "__DASHBOARD_DATA__": payload, "__DASHBOARD_CHART__": "" if service else chart,
+                    "__DASHBOARD_DATA__": payload,
+                    "__DASHBOARD_CHART__": "" if sequential else chart,
                     "__DASHBOARD_TEMPORAL__": snapshot.get("temporal", ""),
                     "__DASHBOARD_FALLBACK__": fallback, "__DASHBOARD_REFRESH__": refresh,
                     "__DASHBOARD_EXPERIMENTS__": files("inferrsi").joinpath(

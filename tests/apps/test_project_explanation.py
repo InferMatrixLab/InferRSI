@@ -59,7 +59,8 @@ def project(tmp_path):
 def start(project, capsys, *extra, repetitions=8):
     repo, protocol, instructions, root = project
     code = main(approved_start([
-        "session", "start", "project", "--directory", str(root), "--repo", str(repo),
+        "session", "start", "project", "--comparison", "abba",
+        "--directory", str(root), "--repo", str(repo),
         "--include", "engine.py", "--include", "config.json", "--protocol", str(protocol),
         "--instructions", str(instructions), "--measure-command",
         '"{python}" "{protocol}/measure.py" "{candidate}" "{result}"',

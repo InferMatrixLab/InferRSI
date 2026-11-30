@@ -178,10 +178,16 @@ def _search_arguments(commands) -> None:
 def _optimization_start(start, *, project):
     start.set_defaults(session_action="start", project_task=project)
     if project:
-        start.add_argument("--evaluation-mode", choices=("abba", "service_reuse"), default="abba",
-                           help="AB/BA (default), or one owned service per retained attempt")
+        start.add_argument("--comparison", choices=("reference_then_candidate", "abba"),
+                           help="Sequential reference then candidate (default), or paired AB/BA")
+        start.add_argument("--evaluation-mode", choices=("abba", "service_reuse"),
+                           help="[DEPRECATED] Use --comparison abba or --evaluation-config")
         start.add_argument("--evaluation-config", type=Path,
-                           help="Explicit service-reuse JSON protocol (required in that mode)")
+                           help="Managed-service JSON protocol for the sequential comparison")
+        start.add_argument("--reference-guard", type=Path,
+                           help="Reference freshness JSON policy for sequential one-shot commands")
+        start.add_argument("--cumulative-regression-limit", type=float, default=0.0,
+                           help="Maximum cumulative regression percent for sequential commands")
         start.add_argument("--intake", type=Path,
                            help="intake/v1 record; the campaign refuses to start until it is "
                                 "complete for the performance task")
@@ -196,7 +202,7 @@ def _optimization_start(start, *, project):
                      "quality-key", "scope"):
             start.add_argument("--" + name)
         start.add_argument("--quality-benchmark",
-                           help="AB/BA dataset identity (including version/split) reported "
+                           help="Dataset identity (including version/split) reported "
                                 "by the quality script")
         start.add_argument("--direction", choices=("minimize", "maximize"))
         start.add_argument("--min-improvement-pct", type=float)
@@ -295,7 +301,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
         if name == "final":
             if project:
                 stage.add_argument("--end-search", action="store_true",
-                                   help="Close an unqualified staged search as INCONCLUSIVE")
+                                   help="Close a blocked or unqualified sequential search "
+                                        "as INCONCLUSIVE")
             stage.add_argument("--reason", help="Why the caller stopped an up-to-budget search")
         if name == "recover":
             stage.add_argument("--cancel-static-check", metavar="REASON",
@@ -321,6 +328,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             target.add_argument("--conditions", type=Path)
             target.add_argument("--next-stage", action="store_true")
             target.add_argument("--stage-config", type=Path)
+            target.add_argument("--drift", action="store_true",
+                                help="Renew stale references without changing conditions")
             stage.add_argument("--reason", required=True)
         if name == "resume":
             stage.add_argument("--reason", required=True)

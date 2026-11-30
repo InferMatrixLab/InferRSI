@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import sys
+import warnings
 from dataclasses import fields, replace
 from importlib.resources import files
 from pathlib import Path
@@ -116,12 +117,21 @@ def _session_request(args):
 def _optimization_session(args, *, complete_project=None):
     from ..workflows.session import run
 
-    return run(
-        _session_request(args), project=False if args.command == "benchmarks" else None,
-        round_receipt=getattr(args, "round_receipt", None),
-        cannbot_platform=getattr(args, "cannbot_platform", None),
-        complete_project=complete_project,
-    )
+    with warnings.catch_warnings(record=True) as emitted:
+        warnings.simplefilter("always", DeprecationWarning)
+        result = run(
+            _session_request(args), project=False if args.command == "benchmarks" else None,
+            round_receipt=getattr(args, "round_receipt", None),
+            cannbot_platform=getattr(args, "cannbot_platform", None),
+            complete_project=complete_project,
+        )
+    for warning in emitted:
+        if issubclass(warning.category, DeprecationWarning):
+            print(f"DeprecationWarning: {warning.message}", file=sys.stderr)
+        else:
+            warnings.showwarning(warning.message, warning.category, warning.filename,
+                                 warning.lineno, line=warning.line)
+    return result
 
 
 def _session_command(args) -> int:
@@ -130,7 +140,7 @@ def _session_command(args) -> int:
     if args.session_action == "start" and args.project_task:
         from .campaign_intake import start
 
-        result = start(args, _optimization_session)
+        result = start(args, _session_request(args), _optimization_session)
         if result.get("execution") == "not started":
             _print(result)
             return 2 if result.get("status") == "blocked" else 0

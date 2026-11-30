@@ -74,7 +74,7 @@ def test_isolated_plugin_runs_project_round_and_retained_final(distribution, tmp
     repo, protocol, instructions, root = project
     started = invoke(
         distribution, tmp_path, *approved_start([
-        "session", "start", "project", "--directory", str(root),
+        "session", "start", "project", "--comparison", "abba", "--directory", str(root),
         "--repo", str(repo), "--include", "engine.py", "--include", "config.json",
         "--protocol", str(protocol), "--instructions", str(instructions),
         "--measure-command", '"{python}" "{protocol}/measure.py" "{candidate}" "{result}"',

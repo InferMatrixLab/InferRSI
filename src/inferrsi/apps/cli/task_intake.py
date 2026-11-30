@@ -208,13 +208,14 @@ def summary_command(args) -> dict:
 
 
 def campaign_gate(path: Path, *, expected_task: str = "task-performance",
-                  frozen: dict | None = None) -> tuple[dict, dict]:
-    """Evaluate a record for ``session start project``; return the gate and the record it read.
+                  frozen: dict | None = None, record: dict | None = None) -> tuple[dict, dict]:
+    """Evaluate the supplied or on-disk record for ``session start project``.
 
     Never starts or measures anything. The caller retains the returned record, so the
     bytes kept next to the campaign are the ones this gate evaluated.
     """
-    record = read_record(Path(path))
+    if record is None:
+        record = read_record(Path(path))
     if record.get("task") != expected_task:
         raise intake.IntakeError(
             "task_mismatch", f"{path} records {record.get('task')}, not {expected_task}")

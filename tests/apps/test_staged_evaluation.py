@@ -69,7 +69,7 @@ def test_switch_and_continue(campaign, monkeypatch):
     assert switch["stage_id"] == "formal" and switch["allocated_rounds"] == 3
     assert switch["stage_protocol"] == "frozen/protocol/formal.json"
     assert switch["final_attempts"] == [] and not (campaign["root"] / "final").exists()
-    assert switch["best"] is None and not switch["can_finalize"]
+    assert switch["best"] == switch["comparison_parent"] and not switch["can_finalize"]
     backfill = call(campaign, "profile", "--round", "1")
     assert backfill["cleanup_verified"]
     summary = json.loads((campaign["root"] / "summary.json").read_text())
@@ -643,8 +643,8 @@ def test_older_frozen_staged_plan_replays_its_original_comparisons(campaign, mon
     configure(campaign, limit=2, boundaries=(1,))
     prepare = executor.prepare_service
 
-    def previous_plan(*args):
-        plan = prepare(*args)
+    def previous_plan(*args, **kwargs):
+        plan = prepare(*args, **kwargs)
         del plan["stage_refresh_final_baseline"]
         return plan
 
