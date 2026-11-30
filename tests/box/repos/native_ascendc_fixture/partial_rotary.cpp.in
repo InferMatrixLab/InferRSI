@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#include "kernel_operator.h"
+
+namespace {
+template <typename T>
+__aicore__ inline float read_value(const AscendC::GlobalTensor<T> &tensor, uint64_t index)
+{
+    return static_cast<float>(tensor.GetValue(index));
+}
+
+template <>
+__aicore__ inline float read_value<uint16_t>(
+    const AscendC::GlobalTensor<uint16_t> &tensor, uint64_t index)
+{
+    const uint32_t bits = static_cast<uint32_t>(tensor.GetValue(index)) << 16;
+    return __builtin_bit_cast(float, bits);
+}
+
+template <typename T>
+__aicore__ inline T output_value(float value)
+{
+    return static_cast<T>(value);
+}
+
+template <>
+__aicore__ inline uint16_t output_value<uint16_t>(float value)
+{
+    const uint32_t bits = __builtin_bit_cast(uint32_t, value);
+    // Round finite FP32 to nearest-even BF16 and preserve a NaN payload.
+    if ((bits & 0x7fffffffU) > 0x7f800000U) {
+        return static_cast<uint16_t>(bits >> 16) | 0x0040U;
+    }
+    return static_cast<uint16_t>((bits + 0x7fffU + ((bits >> 16) & 1U)) >> 16);
+}
+
+template <typename X, typename Table>
+__aicore__ inline void rotate(
+    GM_ADDR x, GM_ADDR cos, GM_ADDR sin,
+    uint64_t batch, uint64_t sequence, uint64_t heads, uint64_t width,
+    uint64_t table_batch, uint64_t table_sequence, uint64_t table_heads,
+    uint64_t start, uint64_t end, uint64_t inverse)
+{
+    AscendC::GlobalTensor<X> destination;
+    AscendC::GlobalTensor<Table> cosine;
+    AscendC::GlobalTensor<Table> sine;
+    destination.SetGlobalBuffer(reinterpret_cast<__gm__ X *>(x));
+    cosine.SetGlobalBuffer(reinterpret_cast<__gm__ Table *>(cos));
+    sine.SetGlobalBuffer(reinterpret_cast<__gm__ Table *>(sin));
+    const uint64_t span = end - start;
+    const float sign = inverse ? -1.0f : 1.0f;
+    for (uint64_t b = 0; b < batch; ++b) {
+        for (uint64_t s = 0; s < sequence; ++s) {
+            for (uint64_t h = 0; h < heads; ++h) {
+                const uint64_t x_offset = ((b * sequence + s) * heads + h) * width + start;
+                const uint64_t table_b = table_batch == 1 ? 0 : b;
+                const uint64_t table_s = table_sequence == 1 ? 0 : s;
+                const uint64_t table_h = table_heads == 1 ? 0 : h;
+                const uint64_t table_offset =
+                    ((table_b * table_sequence + table_s) * table_heads + table_h) * span;
+                for (uint64_t i = 0; i < span; i += 2) {
+                    const float even = read_value(destination, x_offset + i);
+                    const float odd = read_value(destination, x_offset + i + 1);
+                    const float even_cos = read_value(cosine, table_offset + i);
+                    const float odd_cos = read_value(cosine, table_offset + i + 1);
+                    const float even_sin = sign * read_value(sine, table_offset + i);
+                    const float odd_sin = sign * read_value(sine, table_offset + i + 1);
+                    destination.SetValue(x_offset + i, output_value<X>(even * even_cos - odd * even_sin));
+                    destination.SetValue(x_offset + i + 1, output_value<X>(odd * odd_cos + even * odd_sin));
+                }
+            }
+        }
+    }
+}
+}  // namespace
+
+extern "C" __global__ __aicore__ void @BOX_ENTRY@(
+    GM_ADDR x, GM_ADDR cos, GM_ADDR sin, GM_ADDR mark,
+    uint64_t batch, uint64_t sequence, uint64_t heads, uint64_t width,
+    uint64_t table_batch, uint64_t table_sequence, uint64_t table_heads,
+    uint64_t start, uint64_t end, uint64_t inverse, uint64_t dtype, uint64_t table_dtype)
+{
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
+    if (dtype == 0 && table_dtype == 0) {
+        rotate<float, float>(x, cos, sin, batch, sequence, heads, width, table_batch,
+                             table_sequence, table_heads, start, end, inverse);
+    } else if (dtype == 1 && table_dtype == 0) {
+        rotate<half, float>(x, cos, sin, batch, sequence, heads, width, table_batch,
+                            table_sequence, table_heads, start, end, inverse);
+    } else if (dtype == 1 && table_dtype == 1) {
+        rotate<half, half>(x, cos, sin, batch, sequence, heads, width, table_batch,
+                           table_sequence, table_heads, start, end, inverse);
+    } else if (dtype == 27 && table_dtype == 0) {
+        rotate<uint16_t, float>(x, cos, sin, batch, sequence, heads, width, table_batch,
+                                  table_sequence, table_heads, start, end, inverse);
+    } else if (dtype == 27 && table_dtype == 27) {
+        rotate<uint16_t, uint16_t>(x, cos, sin, batch, sequence, heads, width, table_batch,
+                                       table_sequence, table_heads, start, end, inverse);
+    } else {
+        return;
+    }
+    AscendC::GlobalTensor<int32_t> marker;
+    marker.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t *>(mark), 1);
+    marker.SetValue(0, @BOX_MARKER@);
+    AscendC::DataCacheCleanAndInvalid<int32_t, AscendC::CacheLine::ENTIRE_DATA_CACHE,
+                                     AscendC::DcciDst::CACHELINE_OUT>(marker);
+}

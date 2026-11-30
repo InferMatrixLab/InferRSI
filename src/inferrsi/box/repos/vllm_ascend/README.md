@@ -181,3 +181,9 @@ per-rank replay and device markers, repeated pool turnover, and fault
 isolation. Force the single decode step to take the eager path on all eight
 ranks as a negative control. Replay qualification must fail even when output matches.
 Keep these records distinct from CPU fixture results.
+
+## Owned native rotary
+
+The [native rotary profile](NATIVE_ROTARY.md) switches enrolled Ascend C or
+ACLNN entries for the fixed A5 partial rotary adaptor in a dedicated eager
+rank. Native device qualification and graph ownership use their own evidence.
