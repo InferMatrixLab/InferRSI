@@ -112,7 +112,9 @@ def _finish(root, plan, state, execution, *, preparation_seconds=None):
     capture_id = pending["attempt_id"]
     if pending["target_attempt_id"] != target["attempt_id"]:
         raise ValueError("Pending capture target disagrees with the settled attempt")
-    cleanup = optimization._service_cleanup_confirmed(state, {**pending, "execution": execution})
+    cleanup = optimization._service_cleanup_confirmed(
+        root, state, {**pending, "execution": execution}
+    )
     error = execution.get("profiling_error")
     directory = service_io.safe_path(root, pending["path"])
     # Each invocation starts a new monotonic interval. Only committed progress survives a crash.
@@ -238,7 +240,7 @@ def run(root, args):
     if state["pending"]:
         raise ValueError("Resolve the pending attempt and verify cleanup before capture")
     if state["attempts"] and not optimization._service_cleanup_confirmed(
-        state, state["attempts"][-1]
+        root, state, state["attempts"][-1]
     ):
         raise ValueError("Verify the previous service cleanup before capture")
     target = _target(state, args.round)

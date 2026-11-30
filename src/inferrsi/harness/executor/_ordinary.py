@@ -5,7 +5,17 @@ import sys
 import time
 from pathlib import Path
 
+from ..records.artifact_primitives import sha256
 from . import _benchmark_child
+
+
+def validate_frozen_files(frozen, expected):
+    paths = list(frozen.rglob("*"))
+    if frozen.is_symlink() or any(path.is_symlink() for path in paths):
+        raise ValueError("Frozen task resources cannot contain symbolic links")
+    actual = {path.relative_to(frozen).as_posix(): sha256(path) for path in paths if path.is_file()}
+    if actual != expected:
+        raise ValueError("Frozen task resources changed (content or file set)")
 
 
 def benchmark_command(entry, arguments, *, python=None, prefix=(), launch_directory=None):

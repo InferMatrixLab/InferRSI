@@ -22,6 +22,10 @@ the campaign.
 Replacing a retained directory does not replace the executed version; an unavailable
 source commit makes execution INCONCLUSIVE. Older records without a source repository
 cannot establish that binding and must start a new campaign.
+With [candidate static checks](candidate-static-check.md) enabled, a round can
+submit uncommitted files. For a candidate continuing to runtime, Harness seals
+the retained files into a private Git revision for execution, profiling and final.
+
 The protocol directory contains the caller's scripts and
 any declared inputs. Campaign output must be outside the project and protocol.
 
@@ -202,6 +206,9 @@ explicit retry can take `--cleanup-receipt <inspection.json>`. The receipt names
 `attempt_id`, positive numeric `observed_at`, `reason`, `cleanup_complete: true`,
 and `services`, covering each recorded owner with `service_id`, `pid`, and
 `domain_empty: true`. Harness checks recorded POSIX groups are empty as well.
+For a pending candidate with static checks enabled, the runtime worker must
+have accepted the attempt and stopped before Harness accepts an inspection.
+Recovery checks that the inspection still covers the current owners.
 This is explicit investigation evidence; no automatic cleanup or measurement
 retry is inferred. `resume --reason <text>` records an advisory-pause or explicit
 abandonment decision; it does not make an incomplete attempt pass or satisfy an

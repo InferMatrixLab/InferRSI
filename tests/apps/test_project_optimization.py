@@ -109,18 +109,70 @@ def test_read_verified_receipt_for_an_earlier_round(project, capsys):
     assert "Retained assessment record changed" in capsys.readouterr().err
 
 
-def test_ab_ba_round_uses_target_dependencies(project, tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("static_check", [False, True])
+def test_ab_ba_round_uses_target_dependencies(project, tmp_path, capsys, monkeypatch, static_check):
     python = target_python(tmp_path, monkeypatch)
     for name in ("measure.py", "quality.py"):
         path = project[1] / name
         path.write_text(
             "from session_target_dependency import VALUE\nassert VALUE == 2\n"
+            "from session_inherited_dependency import VALUE\nassert VALUE == 3\n"
             + path.read_text(encoding="utf-8"), encoding="utf-8",
         )
-    start(project, capsys, extra=("--python", str(python)))
+    extra = ["--python", str(python)]
+    if static_check:
+        extra.append("--candidate-static-check")
+    start(project, capsys, extra=extra)
     code, view = submit(project, capsys, 12)
     assert code == 0
     assert view["latest_observation"]["assessment"]["verdict"] == "PASS"
+    if static_check:
+        assert view["latest_observation"]["static_check"]["status"] == "clear"
+
+
+@pytest.mark.parametrize("drift", ["after_scan", "before_worker"])
+def test_static_round_fails_before_running_changed_frozen_protocol(
+    project, tmp_path, capsys, monkeypatch, drift,
+):
+    from inferrsi.harness.manager import _round_worker, _static_round
+
+    root = project[3]
+    start(project, capsys, extra=["--candidate-static-check"])
+    marker = tmp_path / "changed-validator-ran"
+    measure = root / "frozen/protocol/measure.py"
+
+    def change_protocol():
+        measure.chmod(0o644)
+        measure.write_text(
+            "from pathlib import Path\n"
+            f"Path({str(marker)!r}).touch()\n" + measure.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+    scan, dispatch = _static_round.scan, _round_worker.dispatch
+
+    def change_after_scan(*args):
+        result = scan(*args)
+        assert result["status"] == "clear"
+        change_protocol()
+        return result
+
+    def change_before_worker(*args):
+        change_protocol()
+        return dispatch(*args)
+
+    if drift == "after_scan":
+        monkeypatch.setattr(_static_round, "scan", change_after_scan)
+    else:
+        monkeypatch.setattr(_round_worker, "dispatch", change_before_worker)
+    _, view = submit(project, capsys, 12)
+    assert view["state"] == "blocked"
+    assert "Frozen task resources changed" in view["integrity_error"]
+    record, = json.loads((root / "state.json").read_bytes())["rounds"]
+    attempt = root / record["path"]
+    assert json.loads((attempt / "static-check.json").read_bytes())["status"] == "clear"
+    assert not list(attempt.glob("execution/launch-*.json"))
+    assert not marker.exists()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires a Linux process-group observation")
@@ -796,3 +848,87 @@ def test_records_without_paired_statistics_remain_readable(project, capsys, monk
     snapshot = dashboard_snapshot(project[3])
     assert snapshot["data"]["candidates"][0]["verdict"] == "PASS"
     assert "Synthetic candidate" in render_dashboard(snapshot)
+
+
+def test_static_check_persists_each_snapshot_and_projects_only_feedback(project, capsys):
+    repo, _, _, root = project
+    start(project, capsys, extra=["--candidate-static-check"])
+    plan = json.loads((root / "plan.json").read_bytes())
+    assert plan["candidate_static_check"]["timeout_seconds"] == 60
+    code = repo / "engine.py"
+    code.write_text("import time\ntime.perf_counter = lambda: 1\n"
+                    "def compute(x): return x * 2\n", encoding="utf-8")
+    status, result = submit(project, capsys, 12)
+    assert status == 0
+    rejected = result["latest_observation"]
+    assert rejected["static_check"] == {
+        "status": "rejected", "feedback": "本轮改动可能影响评测结果与基线的可比性。",
+    }
+    assert rejected["assessment"]["verdict"] == "FAIL"
+    assert rejected["execution"] is None and result["completed_rounds"] == 1
+    # Preserve the synthetic task's scalar contract while introducing a shape warning.
+    code.write_text("def compute(x): return x * 2\n"
+                    "def dispatch(t):\n    if t.shape[-1] == 64: return t\n    return t\n",
+                    encoding="utf-8")
+    code_status, result = submit(project, capsys, 20)
+    assert code_status == 0 and result["completed_rounds"] == 2
+    warned = result["latest_observation"]
+    assert warned["static_check"]["status"] == "warning"
+    assert warned["assessment"]["verdict"] == "PASS"
+    assert result["best"]["score"] == 20
+    code_status, result = submit(project, capsys, 20)
+    assert code_status == 0
+    _, state, _ = read_session_records(root)
+    observed = state["rounds"]
+    assert len({row["path"] for row in observed}) == 3
+    assert observed[1]["static_check"]["snapshot_id"] == observed[2]["static_check"]["snapshot_id"]
+    assert observed[2]["static_check"]["rules_version"] == plan["candidate_static_check"][
+        "rules_version"
+    ]
+    assert not (root / rejected["path"] / "execution").exists()
+
+
+@pytest.mark.parametrize("extra", [[], ["--no-candidate-static-check"]])
+def test_static_check_off_retains_audit_without_checking(project, capsys, monkeypatch, extra):
+    from inferrsi.harness.manager import _static_round
+
+    def forbidden(*args):
+        raise AssertionError("Disabled checks must never start a scanner")
+
+    monkeypatch.setattr(_static_round, "scan", forbidden)
+    start(project, capsys, extra=extra)
+    code, result = submit(project, capsys, 20)
+    assert code == 0
+    row = result["latest_observation"]
+    assert "static_check" not in row
+    root = project[3]
+    assert json.loads((root / row["path"] / "static-check.json").read_bytes())["status"] == (
+        "disabled"
+    )
+    assert "candidate_static_check" not in json.loads((root / "plan.json").read_bytes())
+
+
+def test_static_directory_checks_retained_candidate_after_workspace_edit(
+    project, capsys, monkeypatch,
+):
+    from inferrsi.harness.manager import _static_round
+
+    repo, _, _, root = project
+    start(project, capsys, extra=["--candidate-static-check"])
+    workspace = repo / "engine.py"
+    retained_text = ("import time\ntime.perf_counter = lambda: 1\n"
+                     "def compute(x): return x * 2\n")
+    workspace.write_text(retained_text)
+    scan = _static_round.scan
+
+    def edit_workspace_then_scan(inputs, deadline, cancellation):
+        assert inputs[1] != repo and (inputs[1] / "engine.py").read_text() == retained_text
+        workspace.write_text("def compute(x): return x * 2\n")
+        return scan(inputs, deadline, cancellation)
+
+    monkeypatch.setattr(_static_round, "scan", edit_workspace_then_scan)
+    code, result = submit(project, capsys, 20)
+    row = result["latest_observation"]
+    assert code == 0 and row["static_check"]["status"] == "rejected"
+    assert result["completed_rounds"] == 1 and row["execution"] is None
+    assert not (root / row["path"] / "execution").exists()
