@@ -439,6 +439,56 @@ def test_missing_usage_remains_unknown_and_baseline_noise_is_not_a_gain(session,
     assert report["optimization_speedup"] == 1
 
 
+def test_dashboard_binds_ordinary_round_usage_to_its_export(session, capsys):
+    from inferrsi.apps.views.dashboard import dashboard_snapshot
+
+    recorded = submit(session, 2, capsys, {
+        "input_tokens": 24, "cached_input_tokens": 12, "output_tokens": 3,
+    })["latest_observation"]
+    submit(session, 3, capsys)
+    submit(session, 4, capsys, {"input_tokens": 0, "output_tokens": 0})
+    state = (session / "state.json").read_bytes()
+    first, missing, zero = dashboard_snapshot(session)["data"]["round_token_usage"]
+    assert first == {
+        "round": 1, "attempt_id": Path(recorded["path"]).name,
+        "source": recorded["path"] + "/agent-usage.json",
+        "tokens": {"input_tokens": 24, "cached_input_tokens": 12, "uncached_input_tokens": 12,
+                   "output_tokens": 3, "total_tokens": 27},
+    }
+    assert missing["round"] == 2 and missing["tokens"] is None and missing["source"] is None
+    assert zero["round"] == 3 and zero["tokens"] == {
+        "input_tokens": 0, "cached_input_tokens": None, "uncached_input_tokens": None,
+        "output_tokens": 0, "total_tokens": 0,
+    }
+    assert (session / "state.json").read_bytes() == state
+
+
+@pytest.mark.parametrize("damage", ["changed_bytes", "missing_hash"])
+def test_dashboard_drops_unverifiable_ordinary_usage(
+    session, capsys, monkeypatch, damage,
+):
+    from inferrsi.apps.views.dashboard import dashboard_snapshot
+
+    attempt = submit(session, 2, capsys, {"input_tokens": 8, "output_tokens": 3})[
+        "latest_observation"
+    ]
+    receipt = session / attempt["path"] / "agent-usage.json"
+    read = manager.read_session_records
+
+    def load_then_damage_receipt(root):
+        plan, state, summary = read(root)
+        if damage == "changed_bytes":
+            receipt.write_bytes(receipt.read_bytes() + b"\n")
+        else:
+            del state["rounds"][0]["observations"]["usage_source"]["sha256"]
+        return plan, state, summary
+
+    monkeypatch.setattr(manager, "read_session_records", load_then_damage_receipt)
+    usage, = dashboard_snapshot(session)["data"]["round_token_usage"]
+    assert usage == {"round": 1, "attempt_id": Path(attempt["path"]).name,
+                     "source": None, "tokens": None}
+
+
 def test_round_budget_is_enforced(session, capsys):
     for factor in (2, 3, 4):
         submit(session, factor, capsys)
