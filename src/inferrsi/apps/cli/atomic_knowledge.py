@@ -281,16 +281,26 @@ class AtomicKnowledgeCLI:
             and args.id.startswith("checkout:")
             and self.catalog[args.id]["kind"] == "skill"
         )
+        legacy_package = False
+        if (
+            args.layer is None and args.material and args.omit_resources
+            and args.id.startswith("package:") and args.installed_library
+            and self.catalog[args.id]["kind"] == "knowledge"
+        ):
+            _, bundle = self.source.read_resolved(
+                args.id, revision=self.catalog[args.id]["revision"],
+            )
+            legacy_package = "legacy_package_revision" in bundle.metadata["composition"]
         if (
             args.layer not in (None, "L3")
             or args.finding is not None
-            or (args.material and not unlayered_skill)
+            or (args.material and not (unlayered_skill or legacy_package))
             or args.compact
         ):
             raise ValueError("Pinned resources require --layer L3 or an unlayered read")
         delivery = self.reader.read_selection(
             args.id, revision=args.revision, layer="L3", resource=args.resource,
-            max_bytes=max_bytes, context={},
+            max_bytes=max_bytes, context={}, legacy_package=legacy_package,
         )
         result = {
             "knowledge_generation": self.generation,

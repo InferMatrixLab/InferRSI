@@ -127,6 +127,28 @@ def _pinned_resources(metadata: dict, bindings: dict, material: dict) -> tuple[d
     return content, origins
 
 
+def _legacy_package_resources(metadata: dict, declaration: dict, material: dict) -> dict:
+    if not isinstance(declaration, dict) or set(declaration) != {"revision", "aliases"}:
+        raise ValueError("Legacy package resources need a frozen revision and exact aliases")
+    AtomPin(f"package:{metadata['id']}", declaration["revision"])
+    bindings = declaration["aliases"]
+    if not isinstance(bindings, dict) or not bindings:
+        raise ValueError("Legacy package resources need named original resources")
+    _, origins = _pinned_resources(metadata, bindings, material)
+    source = metadata["sources"][0]
+    commit = source.get("commit")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("Legacy package resources need an immutable release source")
+    for name, origin in origins.items():
+        if (not name.startswith("data/skill_library/")
+                or origin.get("path") != f"src/inferrsi/knowledge/{name}"
+                or origin.get("repo") != source.get("repo")
+                or origin.get("commit") != commit):
+            raise ValueError(f"Legacy package resource differs from its released source: {name}")
+    metadata["composition"]["legacy_package_revision"] = declaration["revision"]
+    return bindings
+
+
 def _case_content(metadata: dict, bindings: dict, material: dict) -> dict[str, bytes]:
     """Resolve the original Case and its declared relative resources from pinned L3 nodes."""
     if not isinstance(bindings, dict) or "case.json" not in bindings:
@@ -160,6 +182,8 @@ def _authored(directory, path, field, descriptor, material, roots) -> tuple[Atom
         raise ValueError(f"{path.name} must declare one {field}")
     if field == "composition" and "resource_aliases" in metadata[field]:
         raise ValueError("Resource aliases must be derived from verified original bindings")
+    if field == "composition" and "legacy_package_revision" in metadata[field]:
+        raise ValueError("Legacy package revisions must come from original resource bindings")
     content = {}
     resource_aliases = {}
     dependencies = descriptor.get("dependencies", {})
@@ -202,6 +226,13 @@ def _authored(directory, path, field, descriptor, material, roots) -> tuple[Atom
             content[name] = value["text"].encode()
         else:
             raise ValueError(f"Expected one text or relative path for {name} in {path.name}")
+    if "legacy_package_resources" in descriptor:
+        if (field != "composition" or metadata["kind"] != "knowledge"
+                or descriptor.get("authority", "package") != "package" or resource_aliases):
+            raise ValueError("Legacy resources require a dedicated package composition")
+        resource_aliases.update(
+            _legacy_package_resources(metadata, descriptor["legacy_package_resources"], material)
+        )
     if field == "composition" and "entrypoint" not in metadata and metadata["kind"] != "case":
         metadata["entrypoint"] = "navigation.json"
         if "navigation.json" in content:
