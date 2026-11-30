@@ -109,14 +109,14 @@ def test_default_pages_and_explicit_large_ranges_return_bounded_executable_conti
 
 
 def test_scoped_empty_checkout_link_is_audit_only(tmp_path, capsys):
-    from tests.knowledge.test_knowledge_find import _plant_case
-
     library, campaign = tmp_path / "library", tmp_path / "campaign"
-    _plant_case(library, "casebook")
     owner = library / "casebook"
-    body = owner / "SKILL.md"
-    with body.open("a", encoding="utf-8") as stream:
-        stream.write("\n[Empty reference](references/empty.md).\n")
+    owner.mkdir(parents=True)
+    (owner / "SKILL.md").write_text(
+        "---\nname: casebook\ndescription: casebook optimization benchmark\n---\n"
+        "\n[Empty reference](references/empty.md).\n",
+        encoding="utf-8",
+    )
     (owner / "references").mkdir()
     (owner / "references/empty.md").touch()
     call(capsys, "evidence", "init", "--id", "empty", "--directory", str(campaign))

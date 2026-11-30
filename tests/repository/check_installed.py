@@ -674,7 +674,7 @@ inventory = {
     **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
     **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
 }
-assert len(inventory) == 777, f"installed resource count is {len(inventory)}, expected 777"
+assert len(inventory) == 779, f"installed resource count is {len(inventory)}, expected 779"
 for task in ("task-day-0", "task-performance"):
     assert f"knowledge/data/skill_library/tasks/{task}/intake.json" in inventory
 for name in inventory:
