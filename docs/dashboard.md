@@ -340,9 +340,10 @@ retrievals require separate evidence. Review query text and paths before sharing
   cached input, uncached input, output and total from each retained caller usage
   export. The round filter includes each settled attempt, including separate
   service retries under the same round number. Follow the receipt path in the
-  session directory to inspect the recorded source. Missing or unverifiable
-  values show **Unknown**. A recorded zero shows **0**, and total adds input and
-  output, with cached tokens already included in input.
+  session directory to inspect the recorded source. Verified counts stay visible
+  when a receipt has missing fields. Missing or unverifiable values show
+  **Unknown**, and a recorded zero shows **0**. Total requires both input and
+  output. Uncached input requires input and a valid cached subset.
 - Supply `--complete` only when the selected inputs cover every in-scope
   retrieval for the round. Otherwise only observed counts are known and
   `counts` is null. A complete round without a search has zero searches.

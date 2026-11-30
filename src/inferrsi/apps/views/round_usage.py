@@ -35,19 +35,28 @@ def round_token_usage(
 
     input_tokens = usage.get("input_tokens")
     output_tokens = usage.get("output_tokens")
-    if input_tokens is None or output_tokens is None:
+    cached_input_tokens = usage.get("cached_input_tokens")
+    uncached_input_tokens = None
+    if input_tokens is not None and cached_input_tokens is not None:
+        if cached_input_tokens <= input_tokens:
+            uncached_input_tokens = input_tokens - cached_input_tokens
+        else:
+            cached_input_tokens = None
+    if input_tokens is None and output_tokens is None and cached_input_tokens is None:
         return result
-    cached = usage.get("cached_input_tokens")
-    if cached is not None and cached > input_tokens:
-        cached = None
+
+    total_tokens = (
+        input_tokens + output_tokens if input_tokens is not None and output_tokens is not None
+        else None
+    )
     return {
         **result,
         "source": relative,
         "tokens": {
             "input_tokens": input_tokens,
-            "cached_input_tokens": cached,
-            "uncached_input_tokens": input_tokens - cached if cached is not None else None,
+            "cached_input_tokens": cached_input_tokens,
+            "uncached_input_tokens": uncached_input_tokens,
             "output_tokens": output_tokens,
-            "total_tokens": input_tokens + output_tokens,
+            "total_tokens": total_tokens,
         },
     }
