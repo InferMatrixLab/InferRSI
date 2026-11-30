@@ -1,0 +1,271 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Strata expert residency, CPU/PCIe balance and bounded tuning",
+    "summary": "Tune one measured bottleneck while retaining resolved settings, cache state, memory budgets, quality gates and failed trials.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "Niko1221/Strata source snapshot 296b59d2f73c8f04a805df29c2fa97655adace78"
+      ],
+      "conditions": [
+        "Start from an already working engine, model artifacts and target hardware.",
+        "Freeze source/build, model/tokenizer, topology, arrival pattern, output lengths and cache state."
+      ]
+    },
+    "limitations": [
+      "The native calibration routine performs real generation and engine restarts; its decode heuristic is not a quality or service gate.",
+      "Elastic VRAM and batch/MTP interactions are restricted by the actual model/backend path.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "strata",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/strata.common.llm.controlled_execution_tuning.json",
+        "sha256": "a234592da3f06892625fedc9d7b81b679696c50b0bcd3c28343a3cb3c5563d3f"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/calibrate.py",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/program/batch_groups.hpp",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/calibrate.py",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/program/batch_groups.hpp",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "strata.common.llm.controlled_execution_tuning.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/strata.common.llm.controlled_execution_tuning.json",
+        "byte_range": [
+          0,
+          3258
+        ],
+        "sha256": "a234592da3f06892625fedc9d7b81b679696c50b0bcd3c28343a3cb3c5563d3f"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "path": "records/strata.common.llm.controlled_execution_tuning.json"
+    }
+  },
+  "parts": {
+    "identity": {
+      "title": "Strata expert residency, CPU/PCIe balance and bounded tuning — schema_version, id, title, repo, backend, component, scenario",
+      "summary": "Tune one measured bottleneck while retaining resolved settings, cache state, memory budgets, quality gates and failed trials.",
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario"
+      ],
+      "byte_range": [
+        4,
+        243
+      ],
+      "sha256": "ec78084da9e3aac9b5846b89a3e22b3489991c96f96f2115221b7ede6ba33924"
+    },
+    "status": {
+      "title": "Strata expert residency, CPU/PCIe balance and bounded tuning — status",
+      "summary": "Tune one measured bottleneck while retaining resolved settings, cache state, memory budgets, quality gates and failed trials.",
+      "layer": "L1",
+      "pointers": [
+        "/status"
+      ],
+      "byte_range": [
+        247,
+        267
+      ],
+      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+    },
+    "summary": {
+      "title": "Strata expert residency, CPU/PCIe balance and bounded tuning — summary",
+      "summary": "Tune one measured bottleneck while retaining resolved settings, cache state, memory budgets, quality gates and failed trials.",
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        271,
+        409
+      ],
+      "sha256": "ad4b7fc02ad30516139777946d063e6269d32bbf3893f20febe5565de1d98f71"
+    },
+    "translation": {
+      "title": "Strata expert residency, CPU/PCIe balance and bounded tuning — translations",
+      "summary": "Tune one measured bottleneck while retaining resolved settings, cache state, memory budgets, quality gates and failed trials.",
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        413,
+        654
+      ],
+      "sha256": "324e1e9fdbd64be76c62d863eeef5fd309a0fc591c8e6580cc4d47b7f1d139a4"
+    },
+    "identity-2": {
+      "title": "Strata expert residency, CPU/PCIe balance and bounded tuning — tags",
+      "summary": "Tune one measured bottleneck while retaining resolved settings, cache state, memory budgets, quality gates and failed trials.",
+      "layer": "L0",
+      "pointers": [
+        "/tags"
+      ],
+      "byte_range": [
+        658,
+        762
+      ],
+      "sha256": "7a71e8168c9f854d99ba994dceb3fd25da67c53f3f36408bfa404fe2414102d5"
+    },
+    "sources": {
+      "title": "Strata expert residency, CPU/PCIe balance and bounded tuning — sources",
+      "summary": "Tune one measured bottleneck while retaining resolved settings, cache state, memory budgets, quality gates and failed trials.",
+      "layer": "L1",
+      "pointers": [
+        "/sources"
+      ],
+      "byte_range": [
+        766,
+        1546
+      ],
+      "sha256": "174886190f0a021855d9d91079ae1220dda649aa5a7d4beba7a23e6438a8ad2f"
+    },
+    "skill-documents": {
+      "title": "Strata expert residency, CPU/PCIe balance and bounded tuning — skill_documents",
+      "summary": "Tune one measured bottleneck while retaining resolved settings, cache state, memory budgets, quality gates and failed trials.",
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        1550,
+        1663
+      ],
+      "sha256": "f99db438a987f9ed98aaf76bc12daeb5197e8e41c39caac20f653ee9add04c9d"
+    },
+    "scope": {
+      "title": "Strata expert residency, CPU/PCIe balance and bounded tuning — applicability",
+      "summary": "Tune one measured bottleneck while retaining resolved settings, cache state, memory budgets, quality gates and failed trials.",
+      "layer": "L1",
+      "pointers": [
+        "/applicability"
+      ],
+      "byte_range": [
+        1667,
+        2030
+      ],
+      "sha256": "b2ebbe7cc839f37ed388d9c942bea302fe46e9663318909abe051261178ac84e"
+    },
+    "actions": {
+      "title": "Strata expert residency, CPU/PCIe balance and bounded tuning — recommendations",
+      "summary": "Tune one measured bottleneck while retaining resolved settings, cache state, memory budgets, quality gates and failed trials.",
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2034,
+        2340
+      ],
+      "sha256": "cd9969abadb49ddf13a9c8adaeb47aaa4f1dc1c39f5c7de4a900947e695fbbed"
+    },
+    "validation": {
+      "title": "Strata expert residency, CPU/PCIe balance and bounded tuning — validation_plan",
+      "summary": "Tune one measured bottleneck while retaining resolved settings, cache state, memory budgets, quality gates and failed trials.",
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        2344,
+        2595
+      ],
+      "sha256": "ff27e28f6a4fb1e3df6315e2d11c5748ef1b6816995f6788533628e9ff8df08f"
+    },
+    "limits": {
+      "title": "Strata expert residency, CPU/PCIe balance and bounded tuning — limitations",
+      "summary": "Tune one measured bottleneck while retaining resolved settings, cache state, memory budgets, quality gates and failed trials.",
+      "layer": "L1",
+      "pointers": [
+        "/limitations"
+      ],
+      "byte_range": [
+        2599,
+        3166
+      ],
+      "sha256": "731f2fe74eb0127f5d5bd81410a6f111e7a3a763de93829b87b96cb0f010b482"
+    },
+    "verification": {
+      "title": "Strata expert residency, CPU/PCIe balance and bounded tuning — verification",
+      "summary": "Tune one measured bottleneck while retaining resolved settings, cache state, memory budgets, quality gates and failed trials.",
+      "layer": "L1",
+      "pointers": [
+        "/verification"
+      ],
+      "byte_range": [
+        3170,
+        3255
+      ],
+      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+    }
+  }
+}

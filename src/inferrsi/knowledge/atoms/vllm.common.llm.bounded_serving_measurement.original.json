@@ -1,0 +1,271 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "vLLM bounded serving experiments and workload controls",
+    "summary": "Compare batching, memory, prefix reuse, speculation or topology under fixed quality constraints and a sweep of offered load.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-project/vllm source snapshot 2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5"
+      ],
+      "conditions": [
+        "Establish a known-good baseline on the intended devices and interconnect.",
+        "Keep model/tokenizer, lengths, arrivals, sampling, cache state and quality objective fixed."
+      ]
+    },
+    "limitations": [
+      "Synthetic speculative acceptance is a performance experiment and does not establish output correctness.",
+      "An idle GPU or improved single-device microbenchmark does not identify the bottleneck or certify a service gain.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.bounded_serving_measurement.json",
+        "sha256": "f9711ecd3baf59f5f2e13fe9435c03c69961f706747220b3b51ca80258187b14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/parallel.py#L591-L629",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/parallel.py#L946-L965",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/speculative.py#L529-L549",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/parallel.py#L591-L629",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/parallel.py#L946-L965",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/config/speculative.py#L529-L549",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "vllm.common.llm.bounded_serving_measurement.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.bounded_serving_measurement.json",
+        "byte_range": [
+          0,
+          3242
+        ],
+        "sha256": "f9711ecd3baf59f5f2e13fe9435c03c69961f706747220b3b51ca80258187b14"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "path": "records/vllm.common.llm.bounded_serving_measurement.json"
+    }
+  },
+  "parts": {
+    "identity": {
+      "title": "vLLM bounded serving experiments and workload controls — schema_version, id, title, repo, backend, component, scenario",
+      "summary": "Compare batching, memory, prefix reuse, speculation or topology under fixed quality constraints and a sweep of offered load.",
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario"
+      ],
+      "byte_range": [
+        4,
+        233
+      ],
+      "sha256": "ad74a2fad2d5e3ff43eedffc5f728ccc6b68aa1fb1a6b419d971dc03f72f991e"
+    },
+    "status": {
+      "title": "vLLM bounded serving experiments and workload controls — status",
+      "summary": "Compare batching, memory, prefix reuse, speculation or topology under fixed quality constraints and a sweep of offered load.",
+      "layer": "L1",
+      "pointers": [
+        "/status"
+      ],
+      "byte_range": [
+        237,
+        257
+      ],
+      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+    },
+    "summary": {
+      "title": "vLLM bounded serving experiments and workload controls — summary",
+      "summary": "Compare batching, memory, prefix reuse, speculation or topology under fixed quality constraints and a sweep of offered load.",
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        261,
+        398
+      ],
+      "sha256": "919b8498a6991c5580ceff42d1a7e5b0f97d6f7454af5265ade6b0b249f51ebf"
+    },
+    "translation": {
+      "title": "vLLM bounded serving experiments and workload controls — translations",
+      "summary": "Compare batching, memory, prefix reuse, speculation or topology under fixed quality constraints and a sweep of offered load.",
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        402,
+        629
+      ],
+      "sha256": "f8b68e3a0e7e7c993675e088e410f6e02723ef0e505ec8445868ba0d5456f956"
+    },
+    "identity-2": {
+      "title": "vLLM bounded serving experiments and workload controls — tags",
+      "summary": "Compare batching, memory, prefix reuse, speculation or topology under fixed quality constraints and a sweep of offered load.",
+      "layer": "L0",
+      "pointers": [
+        "/tags"
+      ],
+      "byte_range": [
+        633,
+        755
+      ],
+      "sha256": "6ee9a33485baffd95ca95d632d2d23b7fa2cf7da045317a2b22b3ded43c6a4f2"
+    },
+    "sources": {
+      "title": "vLLM bounded serving experiments and workload controls — sources",
+      "summary": "Compare batching, memory, prefix reuse, speculation or topology under fixed quality constraints and a sweep of offered load.",
+      "layer": "L1",
+      "pointers": [
+        "/sources"
+      ],
+      "byte_range": [
+        759,
+        1569
+      ],
+      "sha256": "622fc3842efa769e5e7c8644e4a996e048724d8640a4efb0fd82710f33a58da5"
+    },
+    "skill-documents": {
+      "title": "vLLM bounded serving experiments and workload controls — skill_documents",
+      "summary": "Compare batching, memory, prefix reuse, speculation or topology under fixed quality constraints and a sweep of offered load.",
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        1573,
+        1691
+      ],
+      "sha256": "9f99cc20e26160d2f109f0f3235993b1e11ab22c0aa25e63c826b3f9aa94244c"
+    },
+    "scope": {
+      "title": "vLLM bounded serving experiments and workload controls — applicability",
+      "summary": "Compare batching, memory, prefix reuse, speculation or topology under fixed quality constraints and a sweep of offered load.",
+      "layer": "L1",
+      "pointers": [
+        "/applicability"
+      ],
+      "byte_range": [
+        1695,
+        2054
+      ],
+      "sha256": "6ad2f6a80207361614753cdee067c90fd44fcf7eef5d5f92356915a250ae0ca0"
+    },
+    "actions": {
+      "title": "vLLM bounded serving experiments and workload controls — recommendations",
+      "summary": "Compare batching, memory, prefix reuse, speculation or topology under fixed quality constraints and a sweep of offered load.",
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2058,
+        2318
+      ],
+      "sha256": "ee90f2f88e3f1caf6cd850ab9e4afbccac43c0b37e238ec2af093422efafbce0"
+    },
+    "validation": {
+      "title": "vLLM bounded serving experiments and workload controls — validation_plan",
+      "summary": "Compare batching, memory, prefix reuse, speculation or topology under fixed quality constraints and a sweep of offered load.",
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        2322,
+        2583
+      ],
+      "sha256": "fa7ecf55aa5e726aa4e6eb3f3aa415c3fee8c54a331db715caae1ad30fb90b4a"
+    },
+    "limits": {
+      "title": "vLLM bounded serving experiments and workload controls — limitations",
+      "summary": "Compare batching, memory, prefix reuse, speculation or topology under fixed quality constraints and a sweep of offered load.",
+      "layer": "L1",
+      "pointers": [
+        "/limitations"
+      ],
+      "byte_range": [
+        2587,
+        3150
+      ],
+      "sha256": "c7a71868c74e675e6751436504509f9403135f279b2d5dcd4c48ab18b31c40ad"
+    },
+    "verification": {
+      "title": "vLLM bounded serving experiments and workload controls — verification",
+      "summary": "Compare batching, memory, prefix reuse, speculation or topology under fixed quality constraints and a sweep of offered load.",
+      "layer": "L1",
+      "pointers": [
+        "/verification"
+      ],
+      "byte_range": [
+        3154,
+        3239
+      ],
+      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+    }
+  }
+}

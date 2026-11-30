@@ -1,0 +1,196 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Strata engine validation from native builds to request lifecycle",
+    "summary": "Keep source/CPU checks separate from required accelerator parity, model output, cancellation and matched performance evidence.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "Niko1221/Strata source snapshot 296b59d2f73c8f04a805df29c2fa97655adace78"
+      ],
+      "conditions": [
+        "Record executable/build hashes, model bytes, backend, tokenizer, resolved config and workload.",
+        "Use the matching source checkout for native tests and the supplied model for runtime gates."
+      ]
+    },
+    "limitations": [
+      "A configure/import check or absent fixture cannot certify the engine; unavailable required hardware leaves the campaign INCONCLUSIVE.",
+      "Batch versus solo text differences require the applicable CPU/GPU rounding contract before attributing them to scheduling.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "strata",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/strata.common.llm.engine_validation_contract.json",
+        "sha256": "15b0d2c2f5fd76219a4bc85c04e96c09573f1c4ed6513df8d924bd71de4dabc8"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/CMakeLists.txt",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/ab_engine.py",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/CMakeLists.txt",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/ab_engine.py",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "strata.common.llm.engine_validation_contract",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/strata/sub-skills/validate-engine/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original",
+          "revision": "sha256:5a524d9a2c43f0602ccccc7b39b9e3d451ebe1e61049b5e539155e656e3d85d7"
+        },
+        "identity": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.identity",
+          "revision": "sha256:594ae513d5fe96d50aa03d01dcf3d678356491532046ee87ab6b23fd68ff3538"
+        },
+        "status": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.status",
+          "revision": "sha256:e3f3651e6675fb8972ca0b96e4ccfd835ad0ae47d69e7d7f291838416aa9cd5c"
+        },
+        "summary": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.summary",
+          "revision": "sha256:05a9efb5d7648e4d41e7c0509fd896dd22148dc821bb89894a955550b7db5797"
+        },
+        "translation": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.translation",
+          "revision": "sha256:d23b31dd3405b5c04f9d8b03f6033370420415e5c405fe8ef00f4a0bdb515774"
+        },
+        "identity-2": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.identity-2",
+          "revision": "sha256:bda0984450a585ef955c8e6fb31f86302b2fc7416571d0e3f7c4561f00566e4e"
+        },
+        "sources": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.sources",
+          "revision": "sha256:3d53a9dc2dd60452a63e3c430036464befaa63415b1ece342425622c0498c338"
+        },
+        "skill-documents": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.skill-documents",
+          "revision": "sha256:9be0855a8e9123094a8cd16f43e19a795e63052df31293624c24a6ea5d5d5f3a"
+        },
+        "scope": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.scope",
+          "revision": "sha256:a7bbf8c8d2fce62303b3ca06553fcbacfcba6d4d4eac9facf816b7dba9206a79"
+        },
+        "actions": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.actions",
+          "revision": "sha256:fcf09de0a957f0ab864318f2709658d5c6994fa975d63371288290c07554826a",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "validation": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.validation",
+          "revision": "sha256:3d7bb8630524ac8b0d7d777b97bcdf2eebc207bc2bbf0ea52b9baaab3af6c43b"
+        },
+        "limits": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.limits",
+          "revision": "sha256:3a8f92599cd1192819144226ca29417e32302f7e708360950e2913cfbdb1ccb5"
+        },
+        "verification": {
+          "ref": "package:strata.common.llm.engine_validation_contract.original.verification",
+          "revision": "sha256:755398f341c91fa048bd03a03722d520666aea520736a116227fa9e412baf203"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.strata.validate-engine-guide.original",
+          "revision": "sha256:cc6adcff919449dcf94d9ff5df37d7a7c70c59329d0560c6501373bacce689b8"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary",
+            "identity-2",
+            "verification"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/strata/sub-skills/validate-engine/SKILL.md": "attachment-1"
+  }
+}

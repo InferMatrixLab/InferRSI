@@ -1,0 +1,271 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Strata engine validation from native builds to request lifecycle",
+    "summary": "Keep source/CPU checks separate from required accelerator parity, model output, cancellation and matched performance evidence.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "Niko1221/Strata source snapshot 296b59d2f73c8f04a805df29c2fa97655adace78"
+      ],
+      "conditions": [
+        "Record executable/build hashes, model bytes, backend, tokenizer, resolved config and workload.",
+        "Use the matching source checkout for native tests and the supplied model for runtime gates."
+      ]
+    },
+    "limitations": [
+      "A configure/import check or absent fixture cannot certify the engine; unavailable required hardware leaves the campaign INCONCLUSIVE.",
+      "Batch versus solo text differences require the applicable CPU/GPU rounding contract before attributing them to scheduling.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "strata",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/strata.common.llm.engine_validation_contract.json",
+        "sha256": "15b0d2c2f5fd76219a4bc85c04e96c09573f1c4ed6513df8d924bd71de4dabc8"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/CMakeLists.txt",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/ab_engine.py",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/CMakeLists.txt",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/ab_engine.py",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "strata.common.llm.engine_validation_contract.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/strata.common.llm.engine_validation_contract.json",
+        "byte_range": [
+          0,
+          3298
+        ],
+        "sha256": "15b0d2c2f5fd76219a4bc85c04e96c09573f1c4ed6513df8d924bd71de4dabc8"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "path": "records/strata.common.llm.engine_validation_contract.json"
+    }
+  },
+  "parts": {
+    "identity": {
+      "title": "Strata engine validation from native builds to request lifecycle — schema_version, id, title, repo, backend, component, scenario",
+      "summary": "Keep source/CPU checks separate from required accelerator parity, model output, cancellation and matched performance evidence.",
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario"
+      ],
+      "byte_range": [
+        4,
+        246
+      ],
+      "sha256": "b7500e1717a0762c6ef4c8aa87174a0aa8a028e1ee15e7956f1e31414be14973"
+    },
+    "status": {
+      "title": "Strata engine validation from native builds to request lifecycle — status",
+      "summary": "Keep source/CPU checks separate from required accelerator parity, model output, cancellation and matched performance evidence.",
+      "layer": "L1",
+      "pointers": [
+        "/status"
+      ],
+      "byte_range": [
+        250,
+        270
+      ],
+      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+    },
+    "summary": {
+      "title": "Strata engine validation from native builds to request lifecycle — summary",
+      "summary": "Keep source/CPU checks separate from required accelerator parity, model output, cancellation and matched performance evidence.",
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        274,
+        413
+      ],
+      "sha256": "98a9203354c0d226bbbf18a0c6afb56be226449ccdb846086a2cfbf206ffe92c"
+    },
+    "translation": {
+      "title": "Strata engine validation from native builds to request lifecycle — translations",
+      "summary": "Keep source/CPU checks separate from required accelerator parity, model output, cancellation and matched performance evidence.",
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        417,
+        654
+      ],
+      "sha256": "add015f14171d0e88069856274d1faaa9dfc3b252583121871bb729265fc0d2c"
+    },
+    "identity-2": {
+      "title": "Strata engine validation from native builds to request lifecycle — tags",
+      "summary": "Keep source/CPU checks separate from required accelerator parity, model output, cancellation and matched performance evidence.",
+      "layer": "L0",
+      "pointers": [
+        "/tags"
+      ],
+      "byte_range": [
+        658,
+        771
+      ],
+      "sha256": "aed8da2ad3130a1e19f70990d1b294048234ddb9429b364cdd4c588e9b2abfc3"
+    },
+    "sources": {
+      "title": "Strata engine validation from native builds to request lifecycle — sources",
+      "summary": "Keep source/CPU checks separate from required accelerator parity, model output, cancellation and matched performance evidence.",
+      "layer": "L1",
+      "pointers": [
+        "/sources"
+      ],
+      "byte_range": [
+        775,
+        1530
+      ],
+      "sha256": "c690c6e5e41600e1dbf48b57558b46d5ddc2ddbde90d43f283d64047f2431436"
+    },
+    "skill-documents": {
+      "title": "Strata engine validation from native builds to request lifecycle — skill_documents",
+      "summary": "Keep source/CPU checks separate from required accelerator parity, model output, cancellation and matched performance evidence.",
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        1534,
+        1648
+      ],
+      "sha256": "292765f4136d93e3ffddaf2e32abaea747a4c2fce854efb658d1163d6516af51"
+    },
+    "scope": {
+      "title": "Strata engine validation from native builds to request lifecycle — applicability",
+      "summary": "Keep source/CPU checks separate from required accelerator parity, model output, cancellation and matched performance evidence.",
+      "layer": "L1",
+      "pointers": [
+        "/applicability"
+      ],
+      "byte_range": [
+        1652,
+        2030
+      ],
+      "sha256": "76563c2f2cff4ab66e49364eee319577a9b72dc103008538f603f58a293684e3"
+    },
+    "actions": {
+      "title": "Strata engine validation from native builds to request lifecycle — recommendations",
+      "summary": "Keep source/CPU checks separate from required accelerator parity, model output, cancellation and matched performance evidence.",
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2034,
+        2300
+      ],
+      "sha256": "ff283de3f0a747bc9cd8fdab5c7dd7920df7204770b52e9dff37058cedd6c26f"
+    },
+    "validation": {
+      "title": "Strata engine validation from native builds to request lifecycle — validation_plan",
+      "summary": "Keep source/CPU checks separate from required accelerator parity, model output, cancellation and matched performance evidence.",
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        2304,
+        2599
+      ],
+      "sha256": "1161364f3d4b459fbd6b806a9ea098be618fb168b4af09740744763d21fadc3d"
+    },
+    "limits": {
+      "title": "Strata engine validation from native builds to request lifecycle — limitations",
+      "summary": "Keep source/CPU checks separate from required accelerator parity, model output, cancellation and matched performance evidence.",
+      "layer": "L1",
+      "pointers": [
+        "/limitations"
+      ],
+      "byte_range": [
+        2603,
+        3206
+      ],
+      "sha256": "27dbcf4be9f2e83f4607532f32dc452820e586f329b146c3a6e4c4366d120d72"
+    },
+    "verification": {
+      "title": "Strata engine validation from native builds to request lifecycle — verification",
+      "summary": "Keep source/CPU checks separate from required accelerator parity, model output, cancellation and matched performance evidence.",
+      "layer": "L1",
+      "pointers": [
+        "/verification"
+      ],
+      "byte_range": [
+        3210,
+        3295
+      ],
+      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+    }
+  }
+}

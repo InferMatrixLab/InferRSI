@@ -1,0 +1,271 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Strata family contracts and constrained inference search",
+    "summary": "Separate model-family geometry, expert residency, KV/state and speculative verification before selecting settings or implementation changes.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "Niko1221/Strata source snapshot 296b59d2f73c8f04a805df29c2fa97655adace78"
+      ],
+      "conditions": [
+        "Identify the selected model family, numerical contract, hardware topology and workload.",
+        "Inspect effective startup settings and family-specific implementation before treating a documented option as supported."
+      ]
+    },
+    "limitations": [
+      "Do not transfer Flash-Next dimensions or backend assumptions to Qwen3.6.",
+      "Approximate expert skipping and numerical changes require a separate quality contract.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "strata",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/strata.common.llm.architecture_search_space.json",
+        "sha256": "78ae2ba868ca225d2e80a545c684d012aaa34cd780bb18dd7ed1ddb10e94acfb"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/geometry.hpp#L20-L76",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/expert_cache.hpp#L37-L134",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/verify.hpp#L1-L21",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/geometry.hpp#L20-L76",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/expert_cache.hpp#L37-L134",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/verify.hpp#L1-L21",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "strata.common.llm.architecture_search_space.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/strata.common.llm.architecture_search_space.json",
+        "byte_range": [
+          0,
+          3297
+        ],
+        "sha256": "78ae2ba868ca225d2e80a545c684d012aaa34cd780bb18dd7ed1ddb10e94acfb"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "path": "records/strata.common.llm.architecture_search_space.json"
+    }
+  },
+  "parts": {
+    "identity": {
+      "title": "Strata family contracts and constrained inference search — schema_version, id, title, repo, backend, component, scenario",
+      "summary": "Separate model-family geometry, expert residency, KV/state and speculative verification before selecting settings or implementation changes.",
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario"
+      ],
+      "byte_range": [
+        4,
+        237
+      ],
+      "sha256": "e3e5ed51f1890075f89049f0ce1aabd94c63296d531f40ec473176679f786533"
+    },
+    "status": {
+      "title": "Strata family contracts and constrained inference search — status",
+      "summary": "Separate model-family geometry, expert residency, KV/state and speculative verification before selecting settings or implementation changes.",
+      "layer": "L1",
+      "pointers": [
+        "/status"
+      ],
+      "byte_range": [
+        241,
+        261
+      ],
+      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+    },
+    "summary": {
+      "title": "Strata family contracts and constrained inference search — summary",
+      "summary": "Separate model-family geometry, expert residency, KV/state and speculative verification before selecting settings or implementation changes.",
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        265,
+        418
+      ],
+      "sha256": "53ce0c07064a2f29ca855a109cc755f1b44ae125349019c4c1ab6d89d0fa8336"
+    },
+    "translation": {
+      "title": "Strata family contracts and constrained inference search — translations",
+      "summary": "Separate model-family geometry, expert residency, KV/state and speculative verification before selecting settings or implementation changes.",
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        422,
+        654
+      ],
+      "sha256": "bd2a437e59947825115795fca745f9ef8dbbcc605724b566b986db9a5dd2bd75"
+    },
+    "identity-2": {
+      "title": "Strata family contracts and constrained inference search — tags",
+      "summary": "Separate model-family geometry, expert residency, KV/state and speculative verification before selecting settings or implementation changes.",
+      "layer": "L0",
+      "pointers": [
+        "/tags"
+      ],
+      "byte_range": [
+        658,
+        765
+      ],
+      "sha256": "4b0fcff73d3aae1700707d2fa9946964f7427d715155aefff8feccd32bc769a5"
+    },
+    "sources": {
+      "title": "Strata family contracts and constrained inference search — sources",
+      "summary": "Separate model-family geometry, expert residency, KV/state and speculative verification before selecting settings or implementation changes.",
+      "layer": "L1",
+      "pointers": [
+        "/sources"
+      ],
+      "byte_range": [
+        769,
+        1593
+      ],
+      "sha256": "024833845daade66be4831432ec1dcf5f1b6fec284508afb66bdd120e8a0b157"
+    },
+    "skill-documents": {
+      "title": "Strata family contracts and constrained inference search — skill_documents",
+      "summary": "Separate model-family geometry, expert residency, KV/state and speculative verification before selecting settings or implementation changes.",
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        1597,
+        1708
+      ],
+      "sha256": "fd179a3b1c00edd2a6099464c98d70885c9c5f31f3dd6b8edb64af8447f513b9"
+    },
+    "scope": {
+      "title": "Strata family contracts and constrained inference search — applicability",
+      "summary": "Separate model-family geometry, expert residency, KV/state and speculative verification before selecting settings or implementation changes.",
+      "layer": "L1",
+      "pointers": [
+        "/applicability"
+      ],
+      "byte_range": [
+        1712,
+        2111
+      ],
+      "sha256": "824647ab466942f1175d691b74bbdd6a035e2cb9190070e940062f89763fc124"
+    },
+    "actions": {
+      "title": "Strata family contracts and constrained inference search — recommendations",
+      "summary": "Separate model-family geometry, expert residency, KV/state and speculative verification before selecting settings or implementation changes.",
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2115,
+        2442
+      ],
+      "sha256": "e9f8be369ddd31164ebb929a77b957ea05d0ca0c8e147e00d05b0b202f96fe3a"
+    },
+    "validation": {
+      "title": "Strata family contracts and constrained inference search — validation_plan",
+      "summary": "Separate model-family geometry, expert residency, KV/state and speculative verification before selecting settings or implementation changes.",
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        2446,
+        2695
+      ],
+      "sha256": "0f9cdf2405db5fda103d60ec6c7aea27283fab9ef66d33db59a2b967535e1e3e"
+    },
+    "limits": {
+      "title": "Strata family contracts and constrained inference search — limitations",
+      "summary": "Separate model-family geometry, expert residency, KV/state and speculative verification before selecting settings or implementation changes.",
+      "layer": "L1",
+      "pointers": [
+        "/limitations"
+      ],
+      "byte_range": [
+        2699,
+        3205
+      ],
+      "sha256": "7d30f88b96713cfe6d04484667ae79b5817b12dc9da0f1133112d9f99a881351"
+    },
+    "verification": {
+      "title": "Strata family contracts and constrained inference search — verification",
+      "summary": "Separate model-family geometry, expert residency, KV/state and speculative verification before selecting settings or implementation changes.",
+      "layer": "L1",
+      "pointers": [
+        "/verification"
+      ],
+      "byte_range": [
+        3209,
+        3294
+      ],
+      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+    }
+  }
+}

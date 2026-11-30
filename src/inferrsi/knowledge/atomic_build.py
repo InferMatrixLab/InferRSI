@@ -27,6 +27,7 @@ from .knowledge_operations import IDENTITY, Bundle, _json, case_required_resourc
 from .skill_catalog import _frontmatter_parts
 
 _PUBLISH = {"read", "retain", "redistribute"}
+_RECORD_LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
 
 
 def _complete_original(body: bytes, origin: dict) -> bool:
@@ -149,6 +150,52 @@ def _legacy_package_resources(metadata: dict, declaration: dict, material: dict)
     return bindings
 
 
+def _attached_record_content(metadata: dict, bindings: dict, material: dict) -> dict[str, bytes]:
+    """Resolve a Record and its named Skill documents from their complete originals."""
+    if not isinstance(bindings, dict) or "record.json" not in bindings:
+        raise ValueError("Attached Record resources must bind the original record.json")
+    content, origins = _pinned_resources(metadata, bindings, material)
+    source = origins["record.json"]
+    record = json.loads(content["record.json"])
+    if (not isinstance(record, dict) or record.get("id") != metadata["id"]
+            or source != metadata["sources"][0]
+            or source.get("path") != f"{_RECORD_LIBRARY}records/{metadata['id']}.json"):
+        raise ValueError("Attached Record identity or pinned source differs from the original")
+    documents = record.get("skill_documents")
+    if (not isinstance(documents, dict) or not documents or not all(
+            isinstance(alias, str) and alias.startswith("data/skill_library/")
+            for alias in documents.values())):
+        raise ValueError("Attached Record requires declared original skill documents")
+    required = sorted({"record.json", *documents.values()})
+    if (required != sorted(bindings) or len(set(bindings.values())) != len(bindings)
+            or metadata.get("entrypoint") != "record.json"
+            or metadata.get("required_resources", required) != required):
+        raise ValueError("Attached Record bindings must cover its declared original resources")
+    for name, origin in origins.items():
+        if name == "record.json":
+            continue
+        if (origin.get("repo") != source.get("repo") or origin.get("commit") != source.get("commit")
+                or origin.get("path") != f"src/inferrsi/knowledge/{name}"):
+            raise ValueError(f"Record attachment differs from its original source: {name}")
+    declaration = metadata["composition"]
+    source_route = select_routes(declaration, layer="L3", context={}, case=None, finding=None)
+    required_nodes = [bindings[name] for name in required]
+    if (source_route.refusal or source_route.optional
+            or any(len(use.path) != 2 for use in source_route.required)
+            or [use.path[1] for use in source_route.required] != required_nodes):
+        raise ValueError("Attached Record L3 selection must deliver required resources in order")
+    for layer in ("L0", "L1", "L2"):
+        selection = select_routes(declaration, layer=layer, context={}, case=None, finding=None)
+        uses = (*selection.required, *(use for group in selection.optional for use in group))
+        if selection.refusal or any(
+            use.pin not in material or material[use.pin][1]["source"] != source for use in uses
+        ):
+            raise ValueError(f"Attached Record {layer} must use fields from the original Record")
+    metadata.update(skill_documents=documents, required_resources=required)
+    content["record.json"] = _json(record)
+    return content
+
+
 def _case_content(metadata: dict, bindings: dict, material: dict) -> dict[str, bytes]:
     """Resolve the original Case and its declared relative resources from pinned L3 nodes."""
     if not isinstance(bindings, dict) or "case.json" not in bindings:
@@ -200,6 +247,13 @@ def _authored(directory, path, field, descriptor, material, roots) -> tuple[Atom
             raise ValueError("Only a Case composition may bind its content through case_resources")
         bindings = descriptor["case_resources"]
         content = _case_content(metadata, bindings, material)
+        resource_aliases.update(bindings)
+    if "record_resources" in descriptor:
+        if (field != "composition" or metadata["kind"] != "knowledge" or "content" in descriptor
+                or dependencies or descriptor.get("authority", "package") != "package"):
+            raise ValueError("Only a package Record may bind content through record_resources")
+        bindings = descriptor["record_resources"]
+        content = _attached_record_content(metadata, bindings, material)
         resource_aliases.update(bindings)
     if "directory_resources" in descriptor:
         if (field != "composition" or metadata["kind"] != "skill"
