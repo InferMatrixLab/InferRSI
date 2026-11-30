@@ -23,6 +23,8 @@ class _StartSession(_Session):
     final_reserve_seconds: float | None = None
     knowledge: Literal["on", "off"] = "on"
     ranking_policy: str = "default"
+    candidate_static_check: bool = False
+    static_check_timeout_seconds: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -118,6 +120,7 @@ class RecoverSession(_Session):
     action: ClassVar[str] = "recover"
     confirm_domain_empty: bool = False
     cleanup_receipt: Path | None = None
+    cancel_static_check: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

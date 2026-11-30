@@ -168,17 +168,41 @@ window.InferRSIKnowledge={create({getData,getLanguage,openRun}){
       links(b,s.links,s.path);
     });
   }
+  function roundUsage(box,attempts){
+    if(!attempts.length)return;
+    const format=new Intl.NumberFormat(getLanguage());
+    const token=value=>value==null?tr('Unknown','未知'):format.format(value);
+    const headers=[
+      tr('Round','轮次'),tr('Attempt','尝试'),tr('Input','输入'),tr('Cached input','缓存输入'),
+      tr('Uncached input','未缓存输入'),tr('Output','输出'),tr('Total','总计'),tr('Receipt','凭据'),
+    ];
+    const rows=attempts.map(({round,attempt_id,tokens,source})=>[
+      'R'+round,attempt_id,token(tokens?.input_tokens),token(tokens?.cached_input_tokens),
+      token(tokens?.uncached_input_tokens),token(tokens?.output_tokens),
+      token(tokens?.total_tokens),source,
+    ]);
+    fold(box,tr('Managed search attempt tokens','受管搜索尝试 token 用量'),'round-usage',b=>{
+      p(b,tr('Caller-exported tokens cover each attempt. Total counts input and output. Cached input is included in input.',
+        '调用方按尝试提供 token 用量。总计为输入与输出之和，缓存输入已计入输入。'),'kt-note');
+      table(b,headers,rows);
+    });
+  }
   function render(){
     const root=document.getElementById('knowledge-navigation');if(!root)return;
     root.replaceChildren();root.classList.add('kt-view');root.setAttribute('data-no-translate','');
     const view=getData(),data=view.knowledge_trace||{}, captures=data.retrievals||[],searches=data.searches||[];
     const service=view.evaluation_mode==='service_reuse', deliveries=service?view.managed_retrievals||[]:[];
+    const usage=view.round_token_usage||[];
     const title=tr('Knowledge trace','知识检索 Trace');
-    if(navLink){navLink.textContent=title;navLink.hidden=!service&&!captures.length&&!searches.length;}
+    if(navLink){navLink.textContent=title;navLink.hidden=!service&&!captures.length&&!searches.length&&!usage.length;}
     fold(root,title,'navigation',box=>{
-      const rounds=[...new Set([...searches.map(s=>s.round),...captures.flatMap(c=>(c.links||[]).map(l=>l.round)),...deliveries.map(d=>d.round)].filter(Number.isInteger))].sort((a,b)=>a-b);
+      const rounds=[...new Set([
+        ...searches.map(s=>s.round),...captures.flatMap(c=>(c.links||[]).map(l=>l.round)),
+        ...deliveries.map(d=>d.round),...usage.map(a=>a.round),
+      ].filter(Number.isInteger))].sort((a,b)=>a-b);
       if(round && !rounds.includes(Number(round)))round='';
       const control=el('select');control.setAttribute('aria-label',tr('Knowledge round','知识轮次'));control.append(new Option(tr('All rounds','全部轮次'),''));rounds.forEach(n=>control.append(new Option('R'+n,String(n))));control.value=round;control.onchange=()=>{round=control.value;selected=null;render();};box.append(control);
+      roundUsage(box,usage.filter(a=>!round||a.round===Number(round)));
       if(service){
         const visible=deliveries.filter(d=>!round||d.round===Number(round));
         if(!visible.length)p(box,tr('No retrieval capture recorded.','未记录检索快照。'));
