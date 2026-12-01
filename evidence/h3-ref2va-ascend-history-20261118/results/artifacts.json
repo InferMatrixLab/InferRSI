@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "archive": {
     "id": "h3-ref2va-ascend-history-20261118-v2",
     "file": "h3-ref2va-ascend-history-20261118-v2.tar.gz",
@@ -15,35 +15,29 @@
       "configuration": "h3-ref2va-ascend-history-20261118/plan/effective.json",
       "trials": "h3-ref2va-ascend-history-20261118/results/trials.jsonl",
       "summary": "h3-ref2va-ascend-history-20261118/results/summary.json",
-      "record": "h3-ref2va-ascend-history-20261118/records/external_optimization_record.json",
+      "record": "h3-ref2va-ascend-history-20261118/results/external_optimization_record.json",
       "validator": "h3-ref2va-ascend-history-20261118/validator/recompute.py",
       "redaction_inventory": "h3-ref2va-ascend-history-20261118/results/redactions.json"
     },
     "retention_owner": "JingjingWu6"
   },
-  "verification": {
-    "inputs": [
-      {
-        "path": "h3-ref2va-ascend-history-20261118/results/summary.json",
-        "sha256": "40186cf06b23026b9e8ff5fd102d5e40a60c78c81d601002651d6b1ed844dcab",
-        "role": "control"
-      },
-      {
-        "path": "h3-ref2va-ascend-history-20261118/plan/effective.json",
-        "sha256": "50165f47ae6e2ca959c5480047aad5de4a554df9c68a4996ddf4d9110dadb35c",
-        "role": "configuration"
-      },
-      {
-        "path": "h3-ref2va-ascend-history-20261118/validator/recompute.py",
-        "sha256": "eacd63f7c0f37a06c11e3d9a6b1020159a5a558c52b5236d811fc230678a82f0",
-        "role": "validator"
-      }
-    ],
+  "archive_lineage": {
+    "v1": {
+      "file": "h3-ref2va-ascend-history-20261118-v1.tar.gz",
+      "sha256": "06b95a85ace08ada3dc3b05fbb996731fb6d189b06f147abc04c96d863a2627d",
+      "bytes": 5537276
+    },
+    "relationship": "v2 is recorded as a recompression of the same collected 2,684-file tree; independent tree-identity verification remains unavailable until the v2 asset is published and fetched"
+  },
+  "historical_index_verification": {
+    "contract": "historical-source-observation-index-v1",
     "command": ["python", "validator/recompute.py"],
-    "trials": "results/trials.jsonl",
-    "summary": "results/summary.json",
-    "absolute_tolerance": 1e-12,
-    "relative_tolerance": 0.0
+    "inputs": [
+      "results/trials.jsonl",
+      "results/summary.json",
+      "results/external_optimization_record.json"
+    ],
+    "scope": "Retained index accounting and arithmetic only; not generic archive replay"
   },
   "availability": {
     "verdict": "INCONCLUSIVE",
@@ -53,6 +47,6 @@
       "Model weights, caches, and the complete VBench workspace",
       "Deleted container state and incompletely retained runtime/source identities"
     ],
-    "limit": "Archive integrity and arithmetic replay do not establish model quality, service gains, or campaign acceptance."
+    "limit": "Archive integrity and retained-index arithmetic verification do not establish model quality, service gains, or campaign acceptance."
   }
 }

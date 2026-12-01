@@ -27,8 +27,9 @@
       "aggregation": "recorded_ratio"
     },
     {
-      "name": "10-step-cachedit-three-seed-recorded-speedup",
+      "name": "10-step-cachedit-three-seed-diffusion-stage-recorded-speedup",
       "unit": "x",
+      "scope": "diffusion_stage",
       "samples": [
         7.71175565987307,
         7.2540855539449725,
@@ -38,5 +39,5 @@
       "aggregation": "three_seed_arithmetic_mean"
     }
   ],
-  "note": "Recorded historical measurements, not final acceptance. Performance and quality conclusions are separate."
+  "note": "Recorded historical measurements, not final acceptance. The 7.3747x metric is a diffusion-stage ratio, not an end-to-end request ratio. Performance and quality conclusions are separate."
 }

@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "scope": "public compact projection",
+  "reviewed_categories": [
+    "host names and IP addresses",
+    "user names and user-specific absolute paths",
+    "credentials and private endpoints"
+  ],
+  "excluded_material": [
+    "generated media and controlled original inputs",
+    "model weights and caches",
+    "complete VBench workspace",
+    "deleted container state"
+  ],
+  "limitations": [
+    "This inventory describes the public compact projection and the declared archive review boundary.",
+    "The external v2 archive is not currently retrievable, so this repository checkout cannot independently repeat its privacy scan or verify its complete member set."
+  ]
+}
