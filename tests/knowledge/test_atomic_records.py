@@ -3,6 +3,7 @@ import json
 import shutil
 from argparse import Namespace
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -114,13 +115,31 @@ def installed_records(tmp_path_factory, originals):
     return InstalledGeneration(target, expected=generation)
 
 
-def test_public_find_opens_an_installed_record_card(installed_records, monkeypatch, capsys):
+@pytest.mark.parametrize(("expected_status", "missing_fields"), [
+    ("complete", []),
+    ("partial", ["validation"]),
+])
+def test_public_find_opens_an_installed_record_card(
+    installed_records, monkeypatch, capsys, expected_status, missing_fields,
+):
     from inferrsi.apps import cli as commands
 
-    monkeypatch.setattr(AtomicKnowledgeCLI, "installed",
-                        lambda: AtomicKnowledgeCLI(installed_records))
+    cli = AtomicKnowledgeCLI(installed_records)
+    monkeypatch.setattr(AtomicKnowledgeCLI, "installed", lambda: cli)
     ref = "package:cache_dit.common.diffusion.residual_cache_calibration"
     revision = installed_records.compositions[ref]["revision"]
+    if missing_fields:
+        decision_source = cli.records.decision_source
+
+        def without_validation(record_ref, record_revision):
+            source = decision_source(record_ref, record_revision)
+            if record_ref != ref or source is None:
+                return source
+            record = dict(source.record)
+            del record["validation_plan"]
+            return replace(source, record=record)
+
+        monkeypatch.setattr(cli.records, "decision_source", without_validation)
 
     assert commands.main([
         "find", "residual cache calibration diffusion schedule", "--kinds", "record",
@@ -129,12 +148,12 @@ def test_public_find_opens_an_installed_record_card(installed_records, monkeypat
     found = json.loads(capsys.readouterr().out)
     assert found["knowledge_generation"] == installed_records.generation
     selected = found["items"][0]["decision_card"]
-    assert selected["status"] == "available"
     assert selected["read_args"] == ["read", ref, "--revision", revision, "--layer", "L1"]
 
     assert commands.main([*selected["read_args"], "--max-bytes", str(selected["card_bytes"])]) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["status"] == "complete"
+    assert selected["status"] == result["status"] == result["card"]["status"] == expected_status
+    assert result["card"]["missing_fields"] == missing_fields
     assert result["card"]["revision"] == revision
     assert len(canonical(result["card"])) == selected["card_bytes"]
 
@@ -297,7 +316,6 @@ def test_attached_record_public_decision_and_required_resource_grants(tmp_path, 
     ref, revision = decision["ref"], decision["revision"]
     assert ref == ATTACHED
     assert decision["read_args"] == ["read", ref, "--revision", revision, "--layer", "L1"]
-    assert decision["status"] == "available"
     assert hit["knowledge_generation"] == generation
 
     def read(**overrides):
@@ -309,7 +327,8 @@ def test_attached_record_public_decision_and_required_resource_grants(tmp_path, 
     size = decision["card_bytes"]
     assert size == row["l1_card_bytes"]
     exact = read(max_bytes=size)
-    assert exact["status"] == "complete" and exact["card_bytes"] == size
+    assert decision["status"] == exact["status"] == "complete"
+    assert exact["card_bytes"] == size
     historical_card = canonical({**exact["card"], "revision": row["revision"]})
     assert hashlib.sha256(historical_card).hexdigest() == row["l1_card_sha256"]
     short = read(max_bytes=size - 1)
