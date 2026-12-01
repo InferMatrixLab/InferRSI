@@ -1,0 +1,382 @@
+{
+  "attached_records": {
+    "calls": 120,
+    "complete": 12,
+    "current_pins": 12,
+    "distinct_attached_guides": 10,
+    "frozen_denominator": 18,
+    "frozen_refs_missing_from_candidate": [
+      "package:sglang_omni.common.audio.serving_and_streaming_quality",
+      "package:sglang_omni.common.omni.extension_lifecycle_validation",
+      "package:sglang_omni.common.omni.pipeline_state_and_transport",
+      "package:vllm_omni.common.audio.streaming_serving_measurement",
+      "package:vllm_omni.common.diffusion.step_state_and_output_validation",
+      "package:vllm_omni.common.omni.stage_ownership_and_search"
+    ],
+    "matched_checks": {
+      "attachment-exact_cli_ok": 12,
+      "attachment-material_cli_ok": 12,
+      "attachment_exact_bytes_and_provenance": 12,
+      "find_advertises_expected_link": 12,
+      "find_cli_ok": 12,
+      "foreign-attachment_cli_ok": 12,
+      "foreign-pin_cli_ok": 12,
+      "foreign_attachment_is_body_free": 12,
+      "foreign_pin_is_body_free": 12,
+      "group-exact_cli_ok": 12,
+      "group-under_cli_ok": 12,
+      "group_bytes_and_order_match": 12,
+      "group_one_short_is_body_free": 12,
+      "l1-exact_cli_ok": 12,
+      "l1-under_cli_ok": 12,
+      "l1_advertises_record": 12,
+      "l1_exact_matches_frozen": 12,
+      "l1_one_short_is_body_free": 12,
+      "material_attachment_bytes_match": 12,
+      "record_bytes_match_frozen": 12,
+      "record_cli_ok": 12,
+      "record_declares_attachment": 12
+    },
+    "raw_stream_bytes": {
+      "stderr": 0,
+      "stdout": 1060690
+    },
+    "tested_commit": "b45f23bc78e2da07d63ef97143b8fd3302237750",
+    "verified_raw_streams": 240
+  },
+  "candidate": {
+    "commit": "b45f23bc78e2da07d63ef97143b8fd3302237750",
+    "generation": "sha256:60193edf6aad0213eee95c43eb0a975d15b9170dc15936718814b9d3ad6cf92f",
+    "git_source_archive": {
+      "bytes": 8782875,
+      "sha256": "73242df62b8c8bd7fa2492aee4f82c178f22a82e19d17c98ad5c422de0002126"
+    },
+    "installed_legacy_skill_library_files": 0,
+    "parent": "d7afb2972114e4ba307b6c3ba13f0dafca29cc5c",
+    "scope": "Isolated Git archive to sealed sdist to wheel to fresh offline pip install; local source-mount proof only.",
+    "sdist": {
+      "bytes": 8757291,
+      "sha256": "bd284361e3b86e990aadd500e567650905b104279d532c9b9e348884163e0ea7"
+    },
+    "sealed_manifest": {
+      "bytes": 1573424,
+      "sha256": "23c834fb4465e8317db1a4aa9f46f5ca9960f139f607edbbd19a829732376381"
+    },
+    "tree": "6eef1186bab8b6382a1b663dc0580c177462a765",
+    "verified_sealed_files_including_manifest": 4341,
+    "version": "0.3.5",
+    "wheel": {
+      "bytes": 15751607,
+      "sha256": "509825cbf6e1b0f53f57b5e2e40d36ad652fd0de35550374f8e6a8bb48b62298"
+    }
+  },
+  "crosswalk": {
+    "counting_rule": "Verified source range, exact frozen Git commit and path, full range, and byte-for-byte official wheel match.",
+    "counts": {
+      "distinct_shared_paths": 715,
+      "document_bindings": 107,
+      "old_consumers": 107,
+      "paths_with_multiple_complete_pins": 2,
+      "public_package_refs_in_candidate": 21,
+      "refs_with_all_document_bytes": 107,
+      "refs_without_documents": 0,
+      "same_path_alternate_sources_excluded": 2,
+      "shared_path_bindings": 76505,
+      "unmapped_paths": 0,
+      "verified_bindings": 107,
+      "verified_whole_sources": 715
+    },
+    "owner_authorized_legacy_package_denominator": 107,
+    "owner_authorized_legacy_packages_accepted": 0,
+    "portable_file": "crosswalk.json",
+    "source_categories": {
+      "casebooks": {
+        "total": 10,
+        "verified": 10
+      },
+      "playbooks": {
+        "total": 121,
+        "verified": 121
+      },
+      "shared": {
+        "total": 2,
+        "verified": 2
+      },
+      "systems/engines": {
+        "total": 353,
+        "verified": 353
+      },
+      "systems/frameworks": {
+        "total": 103,
+        "verified": 103
+      },
+      "systems/platforms": {
+        "total": 70,
+        "verified": 70
+      },
+      "tasks": {
+        "total": 15,
+        "verified": 15
+      },
+      "workflows": {
+        "total": 41,
+        "verified": 41
+      }
+    }
+  },
+  "frozen_baseline": {
+    "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+    "consumer_refs": 107,
+    "declared_document_bindings": 107,
+    "official_wheel_sha256": "9a1015f2c1e1347f46d1ca899d2cb8e32c8279a75e88669b9de1a8c8bda5b6c9",
+    "shared_closure": "sha256:502067b90d93cae5a58c6afd65dae5a4cbe183fd29ffb21ea67e8d703e66425d",
+    "shared_original_bytes": 5474173,
+    "shared_paths": 715,
+    "tag": "v0.3.4"
+  },
+  "frozen_cli": {
+    "baseline_ledger_sha256": {
+      "typed-cli-journeys-v1-verified": "10f1d2bbe49261d6f0cb85eb409ab53164b3cc31f6f238111314c896fa6d0c71",
+      "workflow-cli-journeys-v1": "9f35e2f11a89db9be0a24a65f5101d11d994872eafd816f8018fc95a13a84d92"
+    },
+    "metrics_by_kind": {
+      "all": {
+        "baseline_stdout_bytes": 628986,
+        "calls": 64,
+        "calls_passed": 64,
+        "calls_skipped": 0,
+        "candidate_stdout_bytes": 590494,
+        "checks_failed_by_step": {},
+        "find_processes_reused": 0,
+        "paths": 21,
+        "paths_passed": 21
+      },
+      "composition": {
+        "baseline_stdout_bytes": 163325,
+        "calls": 15,
+        "calls_passed": 15,
+        "calls_skipped": 0,
+        "candidate_stdout_bytes": 163029,
+        "checks_failed_by_step": {},
+        "find_processes_reused": 0,
+        "paths": 4,
+        "paths_passed": 4
+      },
+      "finding": {
+        "baseline_stdout_bytes": 183419,
+        "calls": 11,
+        "calls_passed": 11,
+        "calls_skipped": 0,
+        "candidate_stdout_bytes": 160173,
+        "checks_failed_by_step": {},
+        "find_processes_reused": 0,
+        "paths": 4,
+        "paths_passed": 4
+      },
+      "record": {
+        "baseline_stdout_bytes": 96113,
+        "calls": 11,
+        "calls_passed": 11,
+        "calls_skipped": 0,
+        "candidate_stdout_bytes": 86946,
+        "checks_failed_by_step": {},
+        "find_processes_reused": 0,
+        "paths": 4,
+        "paths_passed": 4
+      },
+      "workflow": {
+        "baseline_stdout_bytes": 186129,
+        "calls": 27,
+        "calls_passed": 27,
+        "calls_skipped": 0,
+        "candidate_stdout_bytes": 180346,
+        "checks_failed_by_step": {},
+        "find_processes_reused": 0,
+        "paths": 9,
+        "paths_passed": 9
+      }
+    },
+    "tested_commit": "b45f23bc78e2da07d63ef97143b8fd3302237750",
+    "verified_raw_streams": 128
+  },
+  "issues": {
+    "atomization": 500,
+    "draft_release": 745,
+    "legacy_package_disposition": 715
+  },
+  "pr_843": {
+    "body_free_negative_controls": 56,
+    "fixed_legacy_alias_denominator": 7,
+    "internal_rsi_evidence_original_bytes": 57304,
+    "internal_verified_rsi_evidence_originals": 7,
+    "internal_verified_task_router_cards": 7,
+    "scope": "Earlier exact shared merge, locally staged atomic and separate stock installs. Internal tests supplied a frozen caller and exact pins. The old public alias contract and legacy authorization remain separate gates.",
+    "staged_generation": "sha256:fc98e6e79999915dd4a9ff174fe5d2facb9f512ae8b594c05688cb165b3bacdb",
+    "staged_public_delivered": {
+      "explicit_l3_with_generation": 0,
+      "frozen_argv": 0,
+      "frozen_argv_with_generation": 0
+    },
+    "staged_wheel_sha256": "1756a1e52f8043f805e361dd32c6c9d522c29664be8131adb5e2d043a985c982",
+    "stock_public_frozen_argv_matched": 7,
+    "stock_wheel_sha256": "2d58cbaed0c0d7ede8f4407c5f23711bdeb642a9cdc8565dc7d1c7b78205e054",
+    "tested_commit": "d7afb2972114e4ba307b6c3ba13f0dafca29cc5c",
+    "tested_tree": "f92a25a19b15d2ca6aeadff5661f1e1af58800b2",
+    "verified_raw_streams": 74
+  },
+  "pr_898": {
+    "additional_environment_probe": 1,
+    "approved_head": "af410d35c108c6d120a99bf319f0b946b51e4582",
+    "installed_public_cli_calls": 8,
+    "materials": {
+      "task-day-0": {
+        "l0": {
+          "bytes": 46,
+          "sha256": "94321a7eef751bf1fbaf721fc98aaf7916e178d8cda0cd4fb3f8f567c0e1a5ea"
+        },
+        "l3": {
+          "bytes": 2186,
+          "sha256": "c36c31867d0c62bceeb120591450bfd8e9dda158da44aea427479498b05e7731"
+        },
+        "minus_one_delivered_bytes": 0,
+        "one_byte_short_result": "over_budget",
+        "original": {
+          "commit": "7626c58f8158986770f0515888572ebb550d1751",
+          "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-day-0/intake.json",
+          "repo": "https://github.com/InferMatrixLab/InferRSI",
+          "sha256": "c36c31867d0c62bceeb120591450bfd8e9dda158da44aea427479498b05e7731",
+          "type": "git"
+        },
+        "ref": "package:inferrsi.common.skills.task_day_0",
+        "revision": "sha256:42feea5d240e5e3638f57d5e36ab630c609fbeba040c612580e0108b0b276024",
+        "source_span": [
+          0,
+          2186
+        ]
+      },
+      "task-performance": {
+        "l0": {
+          "bytes": 44,
+          "sha256": "f87804ff7d31dc1ec3d1e4761f88e24a956b684e4c6aa0c653dad0f5336d52b7"
+        },
+        "l3": {
+          "bytes": 11276,
+          "sha256": "165b2dbb445d8b27ed8523f95e9ed73b167ebe6b0554f166f8d64dfc2cc9e2d9"
+        },
+        "minus_one_delivered_bytes": 0,
+        "one_byte_short_result": "over_budget",
+        "original": {
+          "commit": "7626c58f8158986770f0515888572ebb550d1751",
+          "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/intake.json",
+          "repo": "https://github.com/InferMatrixLab/InferRSI",
+          "sha256": "165b2dbb445d8b27ed8523f95e9ed73b167ebe6b0554f166f8d64dfc2cc9e2d9",
+          "type": "git"
+        },
+        "ref": "package:inferrsi.common.skills.task_performance",
+        "revision": "sha256:8eb5e7278b48e54034614d7e0beb32a0032eb7f3fd47bb6f9bf39cb5c20e0dd9",
+        "source_span": [
+          0,
+          11276
+        ]
+      }
+    },
+    "passed": 8,
+    "reviewed_blob_paths_exact": 8,
+    "scope": "Native no-legacy Find, returned generation-pinned L0 Read, fixed alias L3 at exact budget, and one-byte-short refusal for both new intake schemas.",
+    "tested_commit": "b45f23bc78e2da07d63ef97143b8fd3302237750",
+    "verified_output_streams": 18
+  },
+  "repository": "https://github.com/InferMatrixLab/InferRSI",
+  "schema_version": 1,
+  "source_provenance": {
+    "included_original": "crosswalk.json is byte-identical to its listed source. Source digests for allowlisted summaries identify the retained original records.",
+    "inputs": {
+      "843-rsi-evidence-installed-after-merge/baseline.json": {
+        "bytes": 84179,
+        "sha256": "b900acf05d33dad8ddbc0b9ad61b66a9116ae05f0df2182275edb2d1f38ad63e",
+        "used_in": "receipt.json/pr_843"
+      },
+      "843-rsi-evidence-installed-after-merge/internal.json": {
+        "bytes": 29376,
+        "sha256": "db012fc59bcd427d8d222ab601e8602669b8615269f4c14b39dde89aeb969499",
+        "used_in": "receipt.json/pr_843"
+      },
+      "843-rsi-evidence-installed-after-merge/public.json": {
+        "bytes": 33717,
+        "sha256": "08f358b3c6c5beda7d9dbd8627eaf61d32d225b90e118a92cc3579aaedd39463",
+        "used_in": "receipt.json/pr_843"
+      },
+      "843-rsi-evidence-installed-after-merge/router-projection.json": {
+        "bytes": 28310,
+        "sha256": "d742916e7f482add2b99b285fe81f99b8d01fbecfdde02184dc20af2c0f77ff0",
+        "used_in": "receipt.json/pr_843"
+      },
+      "843-rsi-evidence-installed-after-merge/stock-public.json": {
+        "bytes": 8389,
+        "sha256": "b0e597852c213d2580a956378939a19dad4750d392eb2d455dcc850ed31122aa",
+        "used_in": "receipt.json/pr_843"
+      },
+      "shared-candidate-live-2026-12-01/898-merged-installed/build.json": {
+        "bytes": 5359,
+        "sha256": "f6193cf56d19f3b07003c280faf3b2d904e46fd912f77e8210a72509f87ed48e",
+        "used_in": "receipt.json/candidate"
+      },
+      "shared-candidate-live-2026-12-01/898-merged-installed/calls.json": {
+        "bytes": 7768,
+        "sha256": "a66b1671cabe7649896304b37f416f6dbf8d07ea6225c6ac41b3d48b82d7b7a4",
+        "used_in": "receipt.json/pr_898"
+      },
+      "shared-candidate-live-2026-12-01/898-merged-installed/cli-journeys/current-ledger.json": {
+        "bytes": 212659,
+        "sha256": "3dc0dcde73f590204ec56ca432aca684aee31cd08d1fde9746167d273a6ba20f",
+        "used_in": "receipt.json/frozen_cli"
+      },
+      "shared-candidate-live-2026-12-01/898-merged-installed/installed-audit.json": {
+        "bytes": 2770,
+        "sha256": "40bd82920fc91d6a21573f863fa17cf0fc164dc2ca9157d52269843ca022da78",
+        "used_in": "receipt.json/pr_898"
+      },
+      "shared-candidate-live-2026-12-01/898-merged-installed/merge-source.json": {
+        "bytes": 1169,
+        "sha256": "5f5c62cec9210eab469c28b25c72d306c782a83534e84d8f4199328786ff62f4",
+        "used_in": "receipt.json/candidate"
+      },
+      "shared-candidate-live-2026-12-01/898-merged-installed/public-attached-records/fresh-12.json": {
+        "bytes": 233192,
+        "sha256": "c937755e73244fc2410170010b21211e404f5fb150c5b7969ac6d57fc5062213",
+        "used_in": "receipt.json/attached_records"
+      },
+      "shared-candidate-live-2026-12-01/898-merged-installed/record-domain-baseline/shared-closure.json": {
+        "bytes": 189497,
+        "sha256": "1ab457765565acf64c22bf0d271b3d4245a11b5d8f2c8f62d33b8b3e2f375340",
+        "used_in": "receipt.json/frozen_baseline"
+      },
+      "shared-candidate-live-2026-12-01/898-merged-installed/shared-resource-crosswalk/candidate-60193edf6aad.json": {
+        "bytes": 434324,
+        "sha256": "d3f045f8b817a59ba538ec9ca913ae81eee225186e2594280230a19b3edfa82b",
+        "used_in": "crosswalk.json (exact copy)"
+      },
+      "shared-candidate-live-2026-12-01/898-merged-installed/shared-resource-crosswalk/v0.3.4-consumers.json": {
+        "bytes": 64106,
+        "sha256": "67e4671b215454a4f2d2104f9d853c41c40b2b64a601b068ce745d595a7817d7",
+        "used_in": "receipt.json/frozen_baseline"
+      },
+      "shared-candidate-live-2026-12-01/898-merged-installed/wide-build.json": {
+        "bytes": 644,
+        "sha256": "2d8df30ff9efc343b875bba517bfc22bf500ea61213704a5fb3256f741efc707",
+        "used_in": "receipt.json/candidate"
+      },
+      "typed-cli-journeys-v1-verified/ledger.json": {
+        "bytes": 39853,
+        "sha256": "10f1d2bbe49261d6f0cb85eb409ab53164b3cc31f6f238111314c896fa6d0c71",
+        "used_in": "receipt.json/frozen_cli/baseline_ledger_sha256"
+      },
+      "workflow-cli-journeys-v1/ledger.json": {
+        "bytes": 28919,
+        "sha256": "9f35e2f11a89db9be0a24a65f5101d11d994872eafd816f8018fc95a13a84d92",
+        "used_in": "receipt.json/frozen_cli/baseline_ledger_sha256"
+      }
+    },
+    "locator_base": "Relative identifiers within the v0.3.4 evidence collection."
+  }
+}
