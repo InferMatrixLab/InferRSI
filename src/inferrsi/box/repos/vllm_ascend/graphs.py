@@ -1,0 +1,175 @@
+"""Eager boundary and single-NPU topology detection for vLLM-Ascend."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from ...protocol import BoxError
+
+_SINGLE_CARD_PARALLEL_ATTRS = (
+    "tensor_parallel_size",
+    "pipeline_parallel_size",
+    "data_parallel_size",
+    "prefill_context_parallel_size",
+    "decode_context_parallel_size",
+)
+
+
+def _get_field(obj: Any, name: str, default: Any = None) -> Any:
+    if isinstance(obj, Mapping):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _is_none_mode(value: Any) -> bool:
+    if value is None:
+        return True
+    if type(value) is int:
+        return value == 0
+    if isinstance(value, str):
+        return value.strip().upper() == "NONE"
+    enum_name = getattr(value, "name", None)
+    if isinstance(enum_name, str) and enum_name.upper() == "NONE":
+        return True
+    enum_value = getattr(value, "value", None)
+    if type(enum_value) is int and enum_value == 0:
+        return True
+    if isinstance(enum_value, str) and enum_value.strip().upper() == "NONE":
+        return True
+    return False
+
+
+def _has_populated_entries(value: Any) -> bool:
+    """Return True only when a graph cache container holds at least one captured entry."""
+    if value is None or isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, Mapping):
+        return any(_has_populated_entries(item) for item in value.values())
+    if isinstance(value, (set, frozenset)):
+        return len(value) > 0
+    if isinstance(value, (list, tuple)):
+        return any(_has_populated_entries(item) for item in value)
+    return True
+
+
+def detect_graph_mode(worker: Any, *, ascend_config: Any = None) -> str | None:
+    """Return a refusal reason if any graph/compilation path is enabled, else ``None``.
+
+    Pure eager is admitted when:
+    - ``enforce_eager=True`` with no conflicting graph/compilation flags or captured caches, OR
+    - ``enforce_eager=False`` with explicit ``compilation_mode=NONE``, ``cudagraph_mode=NONE``,
+      ``xlite`` disabled, ``npugraph_ex`` disabled, and no active captured graph caches.
+    """
+    vllm_config = getattr(worker, "vllm_config", None)
+    if vllm_config is None:
+        return "missing vllm_config"
+    model_config = getattr(vllm_config, "model_config", None)
+    if model_config is None:
+        return "missing model_config"
+    enforce_eager = bool(getattr(model_config, "enforce_eager", False))
+
+    compilation = getattr(vllm_config, "compilation_config", None)
+    comp_mode = _get_field(compilation, "mode", None) if compilation is not None else None
+    cg_mode = _get_field(compilation, "cudagraph_mode", None) if compilation is not None else None
+
+    if comp_mode is not None and not _is_none_mode(comp_mode):
+        return f"compilation mode is active ({comp_mode})"
+    if cg_mode is not None and not _is_none_mode(cg_mode):
+        return f"cudagraph mode is active ({cg_mode})"
+    if not enforce_eager:
+        if compilation is None or comp_mode is None or cg_mode is None:
+            return "enforce_eager is false without explicit NONE compilation and cudagraph modes"
+
+    additional = getattr(vllm_config, "additional_config", None) or {}
+    if isinstance(additional, Mapping):
+        xlite_additional = additional.get("xlite_graph_config")
+        if isinstance(xlite_additional, Mapping) and bool(xlite_additional.get("enabled", False)):
+            return "xlite_graph_config is enabled in additional_config"
+        ascend_comp_additional = additional.get("ascend_compilation_config")
+        if isinstance(ascend_comp_additional, Mapping) and bool(
+            ascend_comp_additional.get("enable_npugraph_ex", False)
+        ):
+            return "enable_npugraph_ex is enabled in additional_config"
+
+    if ascend_config is not None:
+        xlite_cfg = getattr(ascend_config, "xlite_graph_config", None)
+        if bool(getattr(xlite_cfg, "enabled", False)):
+            return "xlite_graph_config is enabled"
+        ascend_comp_cfg = getattr(ascend_config, "ascend_compilation_config", None)
+        if bool(getattr(ascend_comp_cfg, "enable_npugraph_ex", False)):
+            return "enable_npugraph_ex is enabled"
+
+    runner = getattr(worker, "model_runner", None)
+    graph_manager = getattr(runner, "cudagraph_manager", None)
+    if graph_manager is not None:
+        mgr_mode = getattr(graph_manager, "cudagraph_mode", None)
+        if mgr_mode is not None and not _is_none_mode(mgr_mode):
+            return f"cudagraph_manager has active mode ({mgr_mode})"
+        if _has_populated_entries(getattr(graph_manager, "graphs", None)):
+            return "cudagraph_manager holds active captured graphs"
+
+    for attr in ("aclgraph_dispatcher", "cudagraph_dispatcher"):
+        dispatcher = getattr(runner, attr, None)
+        if dispatcher is not None and (
+            _has_populated_entries(getattr(dispatcher, "graphs", None))
+            or _has_populated_entries(getattr(dispatcher, "cudagraph_keys", None))
+        ):
+            return f"{attr} holds active captured graphs"
+
+    for attr in ("graph_runners", "graphs"):
+        cache = getattr(runner, attr, None)
+        if _has_populated_entries(cache):
+            return f"model_runner.{attr} holds active captured graphs"
+
+    return None
+
+
+def validate_eager_worker(
+    worker: Any,
+    *,
+    ascend_config: Any = None,
+    visible_device_count: int | None = None,
+) -> None:
+    """Fail-closed validation for the single-NPU eager worker boundary."""
+    if getattr(worker, "rank", None) != 0:
+        raise BoxError("restart_required", "single-NPU eager adapter requires rank 0")
+    device = getattr(worker, "device", None)
+    if getattr(device, "type", None) != "npu":
+        raise BoxError("restart_required", "single-NPU eager adapter requires an NPU device")
+    if visible_device_count is not None and visible_device_count != 1:
+        raise BoxError("restart_required", "single-NPU eager adapter requires one visible NPU")
+    runner = getattr(worker, "model_runner", None)
+    if runner is None:
+        raise BoxError("restart_required", "worker has no active model_runner")
+
+    vllm_config = getattr(worker, "vllm_config", None)
+    parallel = getattr(vllm_config, "parallel_config", None) if vllm_config is not None else None
+    if vllm_config is None or parallel is None:
+        raise BoxError("restart_required", "worker is missing vllm_config or parallel_config")
+
+    for name in _SINGLE_CARD_PARALLEL_ATTRS:
+        default = 1 if name not in {"tensor_parallel_size", "pipeline_parallel_size"} else None
+        if getattr(parallel, name, default) != 1:
+            raise BoxError("restart_required", f"unsupported single-NPU topology: {name} != 1")
+    if bool(getattr(parallel, "enable_expert_parallel", False)):
+        raise BoxError(
+            "restart_required", "expert parallelism is outside the single-NPU eager profile"
+        )
+    if getattr(vllm_config, "speculative_config", None) is not None:
+        raise BoxError(
+            "restart_required", "speculative decoding is outside the single-NPU eager profile"
+        )
+    if getattr(vllm_config, "kv_transfer_config", None) is not None:
+        raise BoxError("restart_required", "KV transfer is outside the single-NPU eager profile")
+    if bool(getattr(runner, "is_pooling_model", False)):
+        raise BoxError(
+            "restart_required", "pooling models are outside the single-NPU eager profile"
+        )
+
+    graph_reason = detect_graph_mode(worker, ascend_config=ascend_config)
+    if graph_reason is not None:
+        raise BoxError(
+            "restart_required",
+            f"runtime has an unsupported graph or compilation path: {graph_reason}",
+        )

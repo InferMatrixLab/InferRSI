@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from time import monotonic
-from types import CodeType
 from typing import Protocol
+from uuid import uuid4, uuid5
 
 from ..patch import PatchSpec
 from ..protocol import BoxError, source_hash
-from .swap import ManagedModule
+from .swap import CompiledCode, ManagedModule
 
 
 class RequestState(Protocol):
@@ -26,7 +27,7 @@ class RequestState(Protocol):
 class Change:
     module: ManagedModule
     source: str
-    codes: dict[str, CodeType]
+    codes: dict[str, CompiledCode]
 
 
 @dataclass
@@ -36,25 +37,61 @@ class Installed:
 
 
 class TransactionLog:
-    def __init__(self, modules: dict[str, ManagedModule], state: RequestState):
+    def __init__(
+        self,
+        modules: dict[str, ManagedModule],
+        state: RequestState,
+        *,
+        module_resolver: Callable[[str], ManagedModule] | None = None,
+    ):
         self.modules = modules
         self.state = state
+        self.module_resolver = module_resolver
         self.stack: list[Installed] = []
+        self._id_namespace = uuid4()
 
-    def module(self, name: str) -> ManagedModule:
-        try:
-            return self.modules[name]
-        except KeyError as exc:
-            raise BoxError("restart_required", "module is outside the registered profile") from exc
+    def _assign_binding_ids(self, managed: ManagedModule) -> ManagedModule:
+        module_name = managed.module.__name__
+        for target, binding in managed.bindings.items():
+            binding.binding_id = uuid5(self._id_namespace, f"{module_name}:{target}").hex
+        return managed
+
+    def inspect_module(self, name: str) -> ManagedModule:
+        """Resolve a module for read-only inspection or preflight without registering it."""
+        managed = self.modules.get(name)
+        if managed is not None:
+            return managed
+        if self.module_resolver is not None:
+            resolved = self.module_resolver(name)
+            if not isinstance(resolved, ManagedModule) or resolved.module.__name__ != name:
+                raise BoxError("binding_mismatch", "resolver returned an unexpected module")
+            if resolved.instrumented:
+                raise BoxError(
+                    "binding_mismatch",
+                    "module_resolver must return an uninstrumented ManagedModule",
+                )
+            return self._assign_binding_ids(resolved)
+        raise BoxError("restart_required", "module is outside the registered profile")
+
+    def register_module(self, managed: ManagedModule) -> ManagedModule:
+        """Formally register and instrument a previously inspected module."""
+        name = managed.module.__name__
+        existing = self.modules.get(name)
+        if existing is not None:
+            return existing
+        self._assign_binding_ids(managed)
+        managed.activate()
+        self.modules[name] = managed
+        return managed
 
     @staticmethod
     def _snapshot(change: Change) -> Change:
         module = change.module
-        codes = {name: module.bindings[name].code for name in change.codes}
+        codes = {name: module.bindings[name].snapshot() for name in change.codes}
         return Change(module, module.source, codes)
 
     def install(self, patch: PatchSpec) -> tuple[list[Change], list[Installed], dict]:
-        module = self.module(patch.module)
+        module = self.inspect_module(patch.module)
         if any(entry.patch_id == patch.patch_id for entry in self.stack):
             raise BoxError("conflict", "patch ID is already installed")
         change = Change(module, patch.source, module.prepare(patch))
@@ -90,8 +127,17 @@ class TransactionLog:
             },
         )
 
-    def verify(self, *, quiescent: bool = False) -> None:
-        for module in self.modules.values():
+    def verify(
+        self,
+        *,
+        quiescent: bool = False,
+        extra: Iterable[ManagedModule] = (),
+    ) -> None:
+        seen: set[int] = set()
+        for module in (*self.modules.values(), *extra):
+            if id(module) in seen:
+                continue
+            seen.add(id(module))
             module.verify(quiescent=quiescent)
 
     def _bindings(self) -> dict:
@@ -110,15 +156,29 @@ class TransactionLog:
         details: dict,
         deadline: float,
     ) -> tuple[str, dict]:
+        pending_modules: list[ManagedModule] = []
+        seen_names: set[str] = set()
+        for change in changes:
+            mod_name = change.module.module.__name__
+            if mod_name not in self.modules and mod_name not in seen_names:
+                seen_names.add(mod_name)
+                pending_modules.append(change.module)
         try:
             state = self.state.snapshot()
         except Exception as exc:
             raise BoxError("in_doubt", "could not record request state before mutation") from exc
         undo = [self._snapshot(change) for change in changes]
-        self.verify(quiescent=True)
+        self.verify(quiescent=True, extra=pending_modules)
         if monotonic() >= deadline:
             raise BoxError("deadline_exceeded", "command expired before mutation")
+        registration_failed = False
         try:
+            for managed in pending_modules:
+                try:
+                    self.register_module(managed)
+                except BaseException:
+                    registration_failed = True
+                    raise
             for change in changes:
                 change.module.apply(change.codes)
             reset_items = list(self.state.reset())
@@ -129,8 +189,27 @@ class TransactionLog:
                 raise BoxError("deadline_exceeded", "command expired during mutation")
             bindings = self._bindings()
         except BaseException as exc:
+            if registration_failed:
+                for managed in reversed(pending_modules):
+                    self.modules.pop(managed.module.__name__, None)
+                    try:
+                        managed.deactivate()
+                    except BaseException:
+                        pass
+                try:
+                    self.state.restore(state)
+                except BaseException:
+                    pass
+                if not isinstance(exc, Exception):
+                    raise
+                raise BoxError(
+                    "in_doubt",
+                    "first-time module registration failed before commit",
+                ) from exc
             try:
                 for change in reversed(undo):
+                    if change.module.module.__name__ not in self.modules:
+                        raise ValueError("cannot roll back an unregistered module")
                     change.module.apply(change.codes)
                 self.state.restore(state)
                 self.verify(quiescent=True)

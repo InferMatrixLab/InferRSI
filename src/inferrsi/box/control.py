@@ -278,10 +278,11 @@ class Box:
         details = result["details"]
         if result["code"] == "ok":
             if command.operation == "source":
-                self._modules[details["module"]] = (
-                    details["source_hash"],
-                    deepcopy(details["bindings"]),
-                )
+                if details.get("registered", True) is not False:
+                    self._modules[details["module"]] = (
+                        details["source_hash"],
+                        deepcopy(details["bindings"]),
+                    )
             elif command.operation != "check":
                 self._modules = {
                     module: (details["source_hashes"][module], deepcopy(bindings))

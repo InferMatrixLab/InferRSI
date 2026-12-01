@@ -1,0 +1,70 @@
+# vLLM-Ascend Box Adapter (Single-NPU Eager)
+
+Unified, extensible Box adapter for `vllm-ascend`, built on the shared Box
+transaction kernel (`SCHEMA_VERSION = 1`) with AST first-line witness counting
+and on-demand dynamic module registration.
+
+## Modules
+
+| Module | Core abstraction | Role |
+| --- | --- | --- |
+| `config.py` | `VllmAscendConfig` | Passes through `engine_args` over single-NPU eager `mp` defaults; supports V1/V2 runners, optional `enable_prefix_caching`, `module_prefixes`, and opt-in `allowed_modules` / `allowed_targets` / `source_roots` / `expected_versions`. |
+| `graphs.py` | `detect_graph_mode`, `validate_eager_worker` | Fails closed (`restart_required`) when any graph/compilation mode (`cudagraph_mode`, `compilation_config`, `xlite`, `npugraph_ex`, active graph caches) or unsupported topology is active; admits pure eager (`enforce_eager=True`, or explicit `NONE` compilation/cudagraph modes with graph features disabled). |
+| `worker.py` | `AscendWorkerExtension` | Sole `--worker-extension-cls`, exposing unified mode-agnostic `box_*` RPC methods (`box_boot`, `box_prepare`, `box_cancel_prepare`, `box_exchange`, `box_arm`, `box_abort_arm`, `box_finish`) with dynamic module resolution and AST witness windows. |
+| `runtime.py` | `VllmAscendFrontend` | Private `AsyncLLM` frontend supporting generic `check("generate", ...)` (`prompt` / `prompts`, optional `sampling_params`, optional `observe_targets`) and `check("tokenize", ...)`, conditional `reset_prefix_cache()`, and two-tier error isolation. |
+| `adapter.py` | `VllmAscendLab` | Implements `inferrsi.box.control.Lab`, owns subprocess domain launch and Unix socket control channel, records `observed_versions` / `observed_paths`, and proves `domain_empty` cleanup. |
+
+## Two-Tier Error Classification
+
+- **Recoverable (does not isolate frontend or clear live prefix cache)**:
+  malformed frames, invalid request payloads, syntax errors, forbidden AST
+  edits, disallowed modules/targets, stale `base_hash`/`generation`, pre-commit
+  client disconnects, and single-request workload exceptions (`workload_error`).
+- **Unrecoverable (`in_doubt` + isolated until verified cleanup and `respawn`)**:
+  failures after `reset_prefix_cache()` (even after worker bytecode rollback),
+  RPC timeouts or mismatched responses, late receipts, and worker process loss.
+
+## Verification
+
+### CPU Contracts
+
+```bash
+python -m pytest tests/box
+ruff check src tests tools
+```
+
+### External 6-Arm Ascend NPU Qualification
+
+Strict container/model attestation, version pinning, and hot-vs-cold
+deterministic comparisons live outside the adapter runtime in
+`tests/box/repos/ascend_eager_attestation.py` and
+`tests/box/repos/run_ascend_eager.py`.
+
+1. On the host, create an isolated container with one mapped NPU, its default
+   hostname, and a read-only model bind mount, then generate the owner proof
+   before starting the container:
+
+   ```bash
+   python tests/box/repos/ascend_eager_attestation.py \
+     --container <CONTAINER_NAME> \
+     --model-mount <CONTAINER_MODEL_PATH> \
+     --input-attestation <INPUT_ATTESTATION_JSON> \
+     --attestation-sha256 <ATTESTATION_SHA256> \
+     --output <OWNER_PROOF_JSON>
+   ```
+
+2. Inside each isolated container (with `PYTHONPATH=<CHECKOUT_ROOT>/src` and the
+   CANN + vLLM-Ascend Python environment active), run one arm per fresh output
+   directory:
+
+   | Arm | Command selector | What it verifies |
+   | --- | --- | --- |
+   | 1 | `--arm hot` | Cross-module hot-patch closed loop (>= 2 modules), multi-token A/A, equivalent & visible rewrites, chained install/uninstall, `reset("state")`, and saved candidate artifacts. |
+   | 2 | `--arm cold --candidate parent --reference <HOT_EVIDENCE>` and `--arm cold --candidate candidate --reference <HOT_EVIDENCE>` | Independent cold-start parity (`token_ids`, `text`, and canonical `code_hash`) against the hot arm. For `--candidate candidate`, bind-mount `sample_visible.py` read-only over `vllm_ascend/worker/v2/model_runner.py`. |
+   | 3 | `--arm zero-witness --reference <HOT_EVIDENCE>` | Unentered target reports `hit=False, calls=0` on real `generate`; `tokenize` control reports zero model dispatch. |
+   | 4 | `--arm config-variety --reference <HOT_EVIDENCE>` | Non-default config (`enable_prefix_caching=False`, `max_num_seqs=4`, multi-prompt, `max_tokens > 1`) completes `install` + witness + `uninstall` while honestly recording `prefix_cache_reset=False`. |
+   | 5 | `--arm graph-refusal --reference <HOT_EVIDENCE>` | `enforce_eager=False` + `cudagraph_mode=FULL_DECODE_ONLY` via `engine_args` fails closed with `restart_required` and cleans up cleanly. |
+   | 6 | `--arm fault-recovery --reference <HOT_EVIDENCE>` | Recoverable errors do not isolate the engine (subsequent valid hot patch succeeds); late-delivery fault isolates until verified `respawn` and `domain_empty` cleanup. |
+
+Device qualification remains `INCONCLUSIVE` until all 6 arms are executed and
+independently verified on an exclusive Ascend NPU.
