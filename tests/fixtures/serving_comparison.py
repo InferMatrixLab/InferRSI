@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import hashlib
 import json
 import os
 import socket
@@ -199,7 +200,8 @@ def create_plan(directory, *, mode="hot", fault=None):
         }
     plan = {
         "mode": mode,
-        "device_id": "cpu-" + directory.name,
+        # Leases live in the shared temp directory, so concurrent fixtures need distinct devices.
+        "device_id": "cpu-" + hashlib.sha256(str(directory).encode()).hexdigest()[:16],
         "cwd": str(directory),
         "adapter": [python, script, "adapter"],
         "variants": variants,

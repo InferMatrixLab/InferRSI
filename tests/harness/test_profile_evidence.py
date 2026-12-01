@@ -139,7 +139,8 @@ def test_invalid_evidence_fails_closed(tmp_path):
     [
         (b'{"traceEvents":[', "chrome-trace-json-v1"),
         (b"event,duration\nkernel,20\n", "chrome-trace-json-v1"),
-        (gzip.compress(_TRACE)[:-8], "chrome-trace-gzip-v1"),
+        # mtime=0 keeps the test ID identical across parallel collection workers.
+        (gzip.compress(_TRACE, mtime=0)[:-8], "chrome-trace-gzip-v1"),
         (_TRACE, "chrome-trace-gzip-v1"),
     ],
 )
