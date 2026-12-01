@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "campaign_id": "h3-ref2va-ascend-history-20261118",
+  "verdict": "INCONCLUSIVE",
+  "trial_rows": 448,
+  "status_counts": {
+    "FAILED": 7,
+    "RECORDED": 404,
+    "RECORDED_VALUE": 4,
+    "COMPLETED": 27,
+    "INCONCLUSIVE": 6
+  },
+  "failed_or_regressing": 7,
+  "interrupted_or_incomplete": 0,
+  "interrupted_or_incomplete_definition": "Count of rows explicitly labeled interrupted or incomplete in the retained source; missing and INCONCLUSIVE evidence is reported separately.",
+  "source_digest_accounting": {
+    "unique_digests": 399,
+    "repeated_digest_groups": 18,
+    "rows_in_repeated_digest_groups": 67,
+    "note": "Rows with shared source bytes are retained under their historical names and are not independent trials."
+  },
+  "execution_accounting": {
+    "nonzero_return_code_rows": 7,
+    "rule": "status and source_status preserve historical labels; when metrics.rc is present, rc=0 means process success and nonzero means process failure"
+  },
+  "performance": {
+    "opus_50_step_recorded_speedup": 4.224246364867411,
+    "opus_derivation": "701.954369 / 166.172687 from the retained InferRSI evaluation and trial result JSONs.",
+    "deepseek_10step_cachedit_recorded_speedup": 7.374744339646142,
+    "deepseek_seed_group_speedups": [
+      7.71175565987307,
+      7.2540855539449725,
+      7.158391805120384
+    ],
+    "deepseek_range": [
+      7.158391805120384,
+      7.71175565987307
+    ],
+    "deepseek_metric_scope": "diffusion_stage_speedup",
+    "deepseek_note": "Arithmetic mean of b0.diffuse / cache.diffuse for seeds 2101, 2102, and 2103 in the retained timings observation; each seed has 11 paired requests. This is not an end-to-end request ratio."
+  },
+  "quality": {
+    "verdict": "INCONCLUSIVE",
+    "note": "Performance and quality are kept separate. Historical thresholds were not frozen in an acceptance issue and some VBench dimensions have n=1 per seed."
+  },
+  "limitations": [
+    "No pre-existing acceptance issue or frozen current-main validators.",
+    "Historical PASS labels are retained only as source observations.",
+    "Containers were deleted; only retained files were collected.",
+    "<VBENCH_ROOT> was sampled for structured/text evidence, not mirrored in full.",
+    "Media files, raw logs, source snapshots, and large caches are not included in this compact repository record.",
+    "The profiled base_tp4_c03_v032_prof observation reports 3 foreign requests and is treated as contaminated-session context, not as a retained ratio input."
+  ]
+}
