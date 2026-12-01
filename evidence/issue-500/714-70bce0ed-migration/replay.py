@@ -2,12 +2,15 @@
 
 import argparse
 from hashlib import sha256
+from importlib.metadata import version
 import json
 import os
 from pathlib import Path
+import platform
 import subprocess
 import sys
 import tarfile
+from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile
 
 
@@ -27,10 +30,8 @@ LEGACY = "src/inferrsi/knowledge/data/skill_library"
 PACKAGE = "inferrsi/_atomic/"
 MANIFEST = "knowledge/generation.json"
 ROUTER = "inference-task-router"
-BUILD_DEPS = (
-    "setuptools==84.2.1", "setuptools-scm==10.3.4", "vcs-versioning==2.6.0",
-    "packaging==26.4", "wheel==0.48.0", "PyYAML==6.0.4",
-)
+RUNTIME_DEP = "PyYAML==6.0.4"
+WHEELHOUSE_LOCK = HERE / "wheelhouse-lock.json"
 
 
 def require(condition, detail):
@@ -66,7 +67,37 @@ def archive(repo, work, commit, target, paths, *, exclude=None):
     return count
 
 
-def rebuild(repo, work, env, args):
+def install_locked(work, phase, env, wheels, *, python=None, target=None):
+    requirements = work / f"{phase}-requirements.txt"
+    report = work / f"{phase}-pip-report.json"
+    lines = []
+    for pin, (path, checksum) in wheels.items():
+        require(path.is_file() and sha256(path.read_bytes()).hexdigest() == checksum,
+                f"locked wheel missing or SHA-256 mismatch: {path.name}")
+        name = pin.split("==", 1)[0]
+        lines.append(f"{name} @ {path.as_uri()} --hash=sha256:{checksum}")
+    requirements.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    command = [sys.executable, "-I", "-m", "pip", "--disable-pip-version-check"]
+    if python is not None:
+        command.extend(["--python", python])
+    command.extend(["install", "--no-index", "--no-cache-dir", "--only-binary=:all:",
+                    "--require-hashes", "--report", report, "-r", requirements])
+    if target is not None:
+        command.extend(["--target", target])
+    run(command, cwd=work, env=env)
+    selected = {}
+    for entry in json.loads(report.read_bytes())["install"]:
+        info = entry["download_info"]
+        url = urlsplit(info["url"])
+        require(url.scheme == "file", f"{phase} dependency is not a local wheel")
+        name = Path(unquote(url.path)).name
+        selected[name] = info["archive_info"]["hashes"]["sha256"]
+    require(selected == {path.name: checksum for path, checksum in wheels.values()},
+            f"{phase} pip report does not match the locked wheels")
+    return selected
+
+
+def rebuild(repo, work, env, wheels):
     for commit, tree in TREES.items():
         require(git(repo, "rev-parse", commit + "^{tree}") == tree, f"tree for {commit}")
     stage, frozen, intake, dist = (work / name for name in ("s", "f", "i", "d"))
@@ -81,10 +112,8 @@ def rebuild(repo, work, env, args):
         for task in ("task-day-0", "task-performance")
         for name in ("SKILL.md", "intake.json")
     ))
-    deps = args.build_deps or work / "deps"
-    if args.build_deps is None:
-        run([sys.executable, "-I", "-m", "pip", "install", "--disable-pip-version-check",
-             "--target", deps, *index_options(args), *BUILD_DEPS], cwd=work, env=env)
+    deps = work / "deps"
+    selected = install_locked(work, "build", env, wheels, target=deps)
     stage_src = stage / "src"
     build_env = dict(env, PYTHONPATH=str(deps), PYTHONDONTWRITEBYTECODE="1",
                      SETUPTOOLS_SCM_PRETEND_VERSION_FOR_INFERRSI="0.3.5",
@@ -93,7 +122,7 @@ def rebuild(repo, work, env, args):
         "from importlib.metadata import version; import sys; "
         "print(*[version(name) for name in sys.argv[1:]], sep=chr(10))"
     )
-    expected = dict(dep.split("==") for dep in BUILD_DEPS)
+    expected = dict(pin.split("==") for pin in wheels)
     actual = output([sys.executable, "-B", "-c", versions, *expected],
                     cwd=work, env=build_env).decode().splitlines()
     require(actual == list(expected.values()), "build dependency versions")
@@ -128,11 +157,7 @@ print(build_generation(package / 'knowledge', package / '_atomic',
             # Keep the working path short for setuptools' nested staging paths on Windows.
             (work / "x/inferrsi-0.3.5").rename(extracted)
     [wheel] = dist.glob("*.whl")
-    return wheel
-
-
-def index_options(args):
-    return ["--no-index", "--find-links", args.wheelhouse] if args.wheelhouse else []
+    return wheel, selected
 
 
 def verify_manifest(data):
@@ -141,9 +166,9 @@ def verify_manifest(data):
     require(manifest["generation"] == GENERATION, "installed generation")
 
 
-def replay(wheel, work, env, args):
+def replay(wheel, work, env, *, author_wheel, runtime_wheel):
     wheel_sha = sha256(wheel.read_bytes()).hexdigest()
-    if args.wheel is not None:
+    if author_wheel:
         require(wheel_sha == AUTHOR_WHEEL_SHA, "provided wheel SHA-256 differs from author wheel")
     with ZipFile(wheel) as package:
         verify_manifest(package.read(PACKAGE + MANIFEST))
@@ -155,9 +180,9 @@ def replay(wheel, work, env, args):
     python = scripts / ("python.exe" if os.name == "nt" else "python")
     launcher = scripts / ("inferrsi.exe" if os.name == "nt" else "inferrsi")
     run([sys.executable, "-I", "-m", "venv", "--without-pip", venv], cwd=outside, env=env)
-    run([sys.executable, "-I", "-m", "pip", "--python", python, "install",
-         "--disable-pip-version-check", *index_options(args), "PyYAML==6.0.4", wheel],
-        cwd=outside, env=env)
+    selected = install_locked(outside, "runtime", env, {
+        RUNTIME_DEP: runtime_wheel, "inferrsi": (wheel, wheel_sha),
+    }, python=python)
     package = Path(output([python, "-I", "-c",
                            "from pathlib import Path; import inferrsi; "
                            "print(Path(inferrsi.__file__).parent)"], cwd=outside,
@@ -197,7 +222,8 @@ def replay(wheel, work, env, args):
                 manifest_sha256=MANIFEST_SHA, wheel_sha256=wheel_sha,
                 author_wheel_sha256_match=wheel_sha == AUTHOR_WHEEL_SHA,
                 scope="local_reproducibility", per_pin_publication_permissions_verified=False,
-                public_cli_calls=2 * len(results), tasks=results)
+                public_cli_calls=2 * len(results), tasks=results,
+                runtime_wheels=selected)
 
 
 def main():
@@ -205,11 +231,10 @@ def main():
     parser.add_argument("output", type=Path, help="fresh directory outside the repository")
     parser.add_argument("--repo", type=Path, default=HERE.parents[2])
     parser.add_argument("--wheel", type=Path, help="optional authorized author-wheel copy")
-    parser.add_argument("--wheelhouse", type=Path, help="optional offline package directory")
-    parser.add_argument("--build-deps", type=Path, help="optional preinstalled exact build dependencies")
+    parser.add_argument("--wheelhouse", type=Path, required=True, help="directory of hash-locked wheels")
     args = parser.parse_args()
     require(sys.version_info >= (3, 12), "Python 3.12 or later is required")
-    for field in ("output", "repo", "wheel", "wheelhouse", "build_deps"):
+    for field in ("output", "repo", "wheel", "wheelhouse"):
         value = getattr(args, field)
         if value is not None:
             setattr(args, field, value.resolve())
@@ -219,11 +244,22 @@ def main():
     scratch = args.output / "tmp"
     scratch.mkdir()
     env = {key: value for key, value in os.environ.items()
-           if not key.upper().startswith(("PYTHON", "INFERRSI_", "SETUPTOOLS_SCM_"))}
-    env.update(PYTHONUTF8="1", TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch))
-    wheel = args.wheel or rebuild(args.repo, args.output, env, args)
-    result = replay(wheel, args.output, env, args)
+           if not key.upper().startswith(("PYTHON", "INFERRSI_", "SETUPTOOLS_SCM_", "PIP_"))}
+    env.update(PYTHONUTF8="1", TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch),
+               PIP_CONFIG_FILE=os.devnull)
+    lock_bytes = WHEELHOUSE_LOCK.read_bytes()
+    wheels = {pin: (args.wheelhouse / name, checksum)
+              for pin, (name, checksum) in json.loads(lock_bytes).items()}
+    wheel, build_wheels = (args.wheel, {}) if args.wheel else rebuild(repo_root, args.output, env, wheels)
+    result = replay(wheel, args.output, env, author_wheel=args.wheel is not None,
+                    runtime_wheel=wheels[RUNTIME_DEP])
     result["input"] = "author_wheel" if args.wheel else "independent_rebuild"
+    result["environment"] = {
+        "python": platform.python_version(), "implementation": platform.python_implementation(),
+        "pip": version("pip"), "platform": platform.platform(), "architecture": platform.machine(),
+    }
+    result["wheelhouse_lock_sha256"] = sha256(lock_bytes).hexdigest()
+    result["build_wheels"] = build_wheels
     (args.output / "receipt.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(f"Local reproducibility: {result['public_cli_calls']} public CLI calls matched; "
           f"{args.output / 'receipt.json'}")
