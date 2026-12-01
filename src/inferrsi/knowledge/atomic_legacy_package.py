@@ -169,7 +169,7 @@ class LegacyPackage:
             pin, document = declaration.proof.pin, declaration.proof.document
             assert document is not None
             installed[pin.ref] = InstalledLegacyPackage(
-                pin, document, declaration.allowed, projection
+                pin, document, declaration.allowed, projection, derive
             )
         return installed
 
@@ -203,3 +203,4 @@ class InstalledLegacyPackage:
     document: PackageOriginal
     allowed: frozenset[tuple[str, str | None]]
     projection: PackageProjection
+    derivation: LegacyDerivation

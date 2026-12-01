@@ -71,6 +71,15 @@ class LegacyDerivation:
             originals[alias] = body
         return _PinnedReader(originals, self.inputs)
 
+    def material_metadata(self, pin: AtomPin, resource: str) -> dict:
+        bundle = self.reader.read(pin.ref, revision=pin.revision)
+        if resource not in bundle.content:
+            return {}
+        view = bundle.view()
+        view.pop("resources")
+        view.pop("required_resources", None)
+        return view
+
     def __call__(self, proof: FrozenPackageCaller, layer: str, compact: bool = False) -> bytes:
         pin = proof.pin
         resolved = self.reader.read_resolved(pin.ref, revision=pin.revision)

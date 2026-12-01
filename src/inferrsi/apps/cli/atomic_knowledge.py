@@ -479,6 +479,12 @@ class AtomicKnowledgeCLI:
                 result["content" if "text" in encoded else "content_base64"] = next(
                     iter(encoded.values())
                 )
+                if args.layer is None and args.omit_resources and "text" in encoded:
+                    try:
+                        metadata = package.derivation.material_metadata(package.pin, resource)
+                    except (OSError, ValueError):
+                        return _legacy_refusal(identity, selection, "unavailable_revision")
+                    result = {**metadata, **result}
             return result
 
         document = package.document
