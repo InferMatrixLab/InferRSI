@@ -1,0 +1,4165 @@
+{
+  "scope": "isolated rehearsal, eight first-party Task caller dispositions only",
+  "owner_disposition": "https://github.com/InferMatrixLab/InferRSI/issues/715#issuecomment-7322700935",
+  "owner_disposition_independent_review": "https://github.com/InferMatrixLab/InferRSI/issues/715#issuecomment-7323237417",
+  "baseline_receipt": "https://github.com/InferMatrixLab/InferRSI/blob/1f1a956488c3d68eac01565f192e78873b39058a/evidence/issue-500/715-eight-task-callers/receipt.json",
+  "v0.3.4_release_assets": {
+    "codex": {
+      "filename": "inferrsi-codex-plugin-v0.3.4.zip",
+      "bytes": 3656546,
+      "sha256": "8df972f4e901d1c9264cf9676def10eccd205416a701d54206d802af4525364e"
+    },
+    "sdist": {
+      "filename": "inferrsi-0.3.4.tar.gz",
+      "bytes": 2673579,
+      "sha256": "514767cbdf6167d4acf798a3d51bbc5fbe3923797971d0e2e5b092b6c6720679"
+    },
+    "wheel": {
+      "filename": "inferrsi-0.3.4-py3-none-any.whl",
+      "bytes": 3385165,
+      "sha256": "9a1015f2c1e1347f46d1ca899d2cb8e32c8279a75e88669b9de1a8c8bda5b6c9"
+    },
+    "workswarm": {
+      "filename": "inferrsi-workswarm-plugin-v0.3.4.zip",
+      "bytes": 3185154,
+      "sha256": "cb69d8e971329387ffdf42f16bb9709ea528bbe277929e5a2573ecc98c910f17"
+    }
+  },
+  "rehearsal_code_commit": "8ff5c130fa7059c31a9a393b6ec63783e23f7621",
+  "rehearsal_code_tree": "d0e1d45c664c2cae7f3bf82ff38fbfa01aea7790",
+  "rehearsal_generation": "sha256:c9af07fb859f090480162066c30ef45f16f0824cec8c214c2b82cda97d3e003a",
+  "rehearsal_manifest_sha256": "3e7cf7bc2b417df49358834bf2d7a9094b968a65f2545952040992e43f4a6728",
+  "matched_original_argv_and_historical_stdout_digests": 96,
+  "matched_original_bytes_and_disposition_record_digests": 48,
+  "all_previous_fields_match": 96,
+  "full_stdout_digests_changed_due_to_added_fields": 96,
+  "cases_by_read_type": {
+    "compact-l1": 24,
+    "l1": 24,
+    "original": 24,
+    "record": 24
+  },
+  "formal_legacy_packages_accepted": 0,
+  "formal_legacy_packages_total": 107,
+  "surfaces": {
+    "wheel": {
+      "source_receipt_sha256": "28050a06d939466d1f1cca8f5ceb006b615597984d3d9744df5cf5347ace8b53",
+      "calls": [
+        {
+          "ref": "package:inferrsi.common.skills.inference_task_router",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.inference_task_router",
+            "--installed-library",
+            "--revision",
+            "sha256:4d9216ccdf398375295e52ea01dcc2e7a6f9343a6107d04c6507d95d0b8773d3",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2967,
+            "sha256": "13f328845f4146ce8969e4a630574a139a5f8e1b5c818c24188bd2bf9300d195"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3224,
+            "sha256": "6b733792a4dcde8521ffed71d529e0ca2ae3ad3c090b395d3240cf4036c29150"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.inference_task_router",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.inference_task_router",
+            "--installed-library",
+            "--revision",
+            "sha256:4d9216ccdf398375295e52ea01dcc2e7a6f9343a6107d04c6507d95d0b8773d3",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 3061,
+            "sha256": "30e3a9dd95f751723e2a727ccccd77bb0c6a9f908ac622836a0f5b3131a13149"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3335,
+            "sha256": "900d7fc56e85d05e95719b24e2259d85711af903ff5e01d063c5538a02a69e60"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.inference_task_router",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.inference_task_router",
+            "--installed-library",
+            "--revision",
+            "sha256:4d9216ccdf398375295e52ea01dcc2e7a6f9343a6107d04c6507d95d0b8773d3",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/inference-task-router/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 11461,
+            "sha256": "45a49af3921ec8e96977b533f55a3c37082138922517833b5e69d78bc1ba81c2"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 12211,
+            "sha256": "29435fa8f6758d1128f769b632ac75e7e06734b042009269945f710c04a3bffd"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 6199,
+            "sha256": "3dae791f61b26810332e05fbabe6fd7113abf9ed8609aef663535a267525849c"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.inference_task_router",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.inference_task_router",
+            "--installed-library",
+            "--revision",
+            "sha256:4d9216ccdf398375295e52ea01dcc2e7a6f9343a6107d04c6507d95d0b8773d3",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 11524,
+            "sha256": "ccb254019ef8777d7791cd834eda0c8894dcc35f45a55e03718ea21b058636fb"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 11642,
+            "sha256": "3b706cac0268f8d125742dde3cbb34e19fad335c08662c790719cf0727f54446"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 6205,
+            "sha256": "bd0d1137dd35cdfe1fc4cd4da501f41bffa2a262fe8e8b240ff6b54c517f6afd"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_accuracy",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_accuracy",
+            "--installed-library",
+            "--revision",
+            "sha256:9bf40fbe608fc676778186a1c455bf594d34d1e4c9a20fedfe0a595b68a47866",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2732,
+            "sha256": "d87a4ef19eda672f260dce2b6a527885c11647f959c2750abe97c3a126064a55"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3006,
+            "sha256": "301e9cc9907ff53c166aa795ed271b47b26b21e3251a7dfb3d54dc5007b67e28"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_accuracy",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_accuracy",
+            "--installed-library",
+            "--revision",
+            "sha256:9bf40fbe608fc676778186a1c455bf594d34d1e4c9a20fedfe0a595b68a47866",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2745,
+            "sha256": "b4177a884c50294766a74c00391858a3fefd53fb1458b2e42a81cfa01a2914ef"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3055,
+            "sha256": "8b7cad09310addfae2c63b273305142428a837f2e1b2f6ce68d52f10e533afe3"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_accuracy",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_accuracy",
+            "--installed-library",
+            "--revision",
+            "sha256:9bf40fbe608fc676778186a1c455bf594d34d1e4c9a20fedfe0a595b68a47866",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-accuracy/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8180,
+            "sha256": "d92e8e174a54e0a14852a5214ddbe2f6ff5b158695dfcc3fcf244367488a596a"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 9028,
+            "sha256": "51c5d3a732906070ea0690e8c22fd087b313a5412fa9037e03965c0b3261e832"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4767,
+            "sha256": "a441eb5565cd39674307f2cc870cb0d8d4c90314bb7df80245162df1dc3d1ae3"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_accuracy",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_accuracy",
+            "--installed-library",
+            "--revision",
+            "sha256:9bf40fbe608fc676778186a1c455bf594d34d1e4c9a20fedfe0a595b68a47866",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7236,
+            "sha256": "538eaae8ecaf7dab5a8c95926a088b95023612c73f488b245f8dbc6eaa453e3f"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7484,
+            "sha256": "ee0bb619263aba2a9b210533dbc2ce236da8eb9812ca3042c9d38e208618f2b0"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3777,
+            "sha256": "66dccac9f3b89970bc0296e3f001f83b3dfb9073bba4a0493f1aadd3d832463f"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_day_0",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_day_0",
+            "--installed-library",
+            "--revision",
+            "sha256:48c3747738f0a84ac45fe2a1c1fac1395e59b841d639f9940e3ab9f316d4d236",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2701,
+            "sha256": "53937bec83c35cf1b1def13bec954c1fb4331143cc591be9a415051b442c3504"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 2966,
+            "sha256": "c1e8d4356fc8172e7918c7dd830cb09b4581f0a3d8e693ba164658acc605e616"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_day_0",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_day_0",
+            "--installed-library",
+            "--revision",
+            "sha256:48c3747738f0a84ac45fe2a1c1fac1395e59b841d639f9940e3ab9f316d4d236",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2716,
+            "sha256": "60fb2036669c4061358dd3464fbf4fa54803df81f153b6a6cacb2bfb5b7713ec"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3017,
+            "sha256": "992d15666507fbee513a7a407f28882e5c96eba4c859eb2e458ba9b69ffc140d"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_day_0",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_day_0",
+            "--installed-library",
+            "--revision",
+            "sha256:48c3747738f0a84ac45fe2a1c1fac1395e59b841d639f9940e3ab9f316d4d236",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-day-0/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7877,
+            "sha256": "fdfe6892914451c9ebd7cde503dbb1b13c21a734479ad8a70ef263a19a63d17f"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 8707,
+            "sha256": "98f896655d3a06d50957cdf531932d5a90356026be294b94b7b2f8977016d7be"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4496,
+            "sha256": "ca187de2205b3aa86b4ca5123fb0107a8235aa84f9d942d3771a8a665df1a0a3"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_day_0",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_day_0",
+            "--installed-library",
+            "--revision",
+            "sha256:48c3747738f0a84ac45fe2a1c1fac1395e59b841d639f9940e3ab9f316d4d236",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7176,
+            "sha256": "de8eaaf9ea072dc2fc1e3bdf8f4d171763e512ed0b137f8843dbab75893bdfbc"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7418,
+            "sha256": "64d192c7d682ea4fa21becbebf4b2685a9f21af2798eb36f1c384f50b8c8e25b"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3745,
+            "sha256": "b13cbbd659ea9ca9063b15c1b16bec0fd91409860bfe2da4712c19fcd586967e"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_debug",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_debug",
+            "--installed-library",
+            "--revision",
+            "sha256:44157caad01d02b45cf7f2e6675db64e1411a0e9a41bc1891b148806af1c12d6",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2716,
+            "sha256": "c9e5857454441ba2ca0834c65e9a7549ff9d9f8c50c809703253bbf51a7ad156"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 2981,
+            "sha256": "1747bba2e3ee431edc2576ba4f6762b84a79974b86c9640e5c118b74b3d3e1ca"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_debug",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_debug",
+            "--installed-library",
+            "--revision",
+            "sha256:44157caad01d02b45cf7f2e6675db64e1411a0e9a41bc1891b148806af1c12d6",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2746,
+            "sha256": "1e64333eda3fed5cbdbbe17d896777aaf3a410be3531214944ea026d98b4697f"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3047,
+            "sha256": "b102152eb3e13aa6542fede6f552e2a050fce0d536cfd238047600904fce4f77"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_debug",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_debug",
+            "--installed-library",
+            "--revision",
+            "sha256:44157caad01d02b45cf7f2e6675db64e1411a0e9a41bc1891b148806af1c12d6",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-debug/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8083,
+            "sha256": "185bcfd746a31869add42cb890318e6f2990791422a69d3076393e9793260910"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 8913,
+            "sha256": "5b14caef3e4ea5b66e84dfaf8ab91cad9687a32812a259f0b7c379433c89a2c9"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4686,
+            "sha256": "2e1e91cf429384c7cb3de68cb9a896a645853f819b23bbe2c10792b2813ae5f0"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_debug",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_debug",
+            "--installed-library",
+            "--revision",
+            "sha256:44157caad01d02b45cf7f2e6675db64e1411a0e9a41bc1891b148806af1c12d6",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7213,
+            "sha256": "8d0ef64018aa61a67ec7c832bfd64bdd40e63c8210be92aec0a399571a3d8847"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7455,
+            "sha256": "06b91ce5a0b0f01b8097ac75f94f9cbb1457fb6803ecb9ae35062716008447f5"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3767,
+            "sha256": "28b8c1aaafb37290eaa8038d1b6f157ae110c3b5cc9c292edeb789aa9888c7d0"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_derived_engine",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_derived_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:032ffbbdb0deded77a9ddd08caccc3f83ca5508b2bbe7c37b37bba9721869f45",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2790,
+            "sha256": "5d0da1bb06a612254dc0ce41d2575d121964b3449a466195d2bcdf8d4540ee2d"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3082,
+            "sha256": "4c25b92bcf7c86d158afa29d27393ecccf2be2c29349da186bbc2677adc1df5b"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_derived_engine",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_derived_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:032ffbbdb0deded77a9ddd08caccc3f83ca5508b2bbe7c37b37bba9721869f45",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2795,
+            "sha256": "aa95b4dbdd74ad2d701898ab59471990c90ce233a466f2aaf9244d532270a7f7"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3123,
+            "sha256": "103fd7b21ca6ca9c91be7070c2db5b9135c4b0c97a2d8e7d78102b43e128e215"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_derived_engine",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_derived_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:032ffbbdb0deded77a9ddd08caccc3f83ca5508b2bbe7c37b37bba9721869f45",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-derived-engine/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8077,
+            "sha256": "ab72cbe9886174c7d3280f7a81ba13449101ea59d0bc34c24464631230c97741"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 8961,
+            "sha256": "f657cd1cb3deb938cc3280a4b72bc04c2354575d08eae2fb913afa355e7597d1"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4606,
+            "sha256": "976a01cf23e626fb2112fa637bb76da3f59532d27ee93f22365ea2c752dd0942"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_derived_engine",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_derived_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:032ffbbdb0deded77a9ddd08caccc3f83ca5508b2bbe7c37b37bba9721869f45",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7380,
+            "sha256": "4be2f241af78947b4474dca2f870ada1e40922db9b31757db4e7147ee2ff8217"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7640,
+            "sha256": "5844eb09be1976128d121705481f5e542f06440d91a22964a666248b709c91c2"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3869,
+            "sha256": "224463f004cda016c73fa14c28f9e052a87646d12e2f0acfdbe3ce479fd798aa"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_independent_engine",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_independent_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:6e6858d74a33e8e6e088ff94dc7e23cd95ad47c01d2c3b8bfad4d183e65bbdb2",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2849,
+            "sha256": "2ecd4b43ff676afcf0a8ec8c9409fddd8b3ce59f8e1ea1e46292e009f659ab76"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3153,
+            "sha256": "7e9d5329fa2726a7d466224bddf4bdcf8d19755a1da337a6d5a4db182e432bea"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_independent_engine",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_independent_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:6e6858d74a33e8e6e088ff94dc7e23cd95ad47c01d2c3b8bfad4d183e65bbdb2",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2869,
+            "sha256": "d72e6aaa0e2f342c90382deec975f1e51a0aaa36d26fd70814fea2126c051931"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3209,
+            "sha256": "c21f0c381a37d668879f6ac072f9ab92cadb00324d8424b455b06cd9415f89e2"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_independent_engine",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_independent_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:6e6858d74a33e8e6e088ff94dc7e23cd95ad47c01d2c3b8bfad4d183e65bbdb2",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-independent-engine/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8576,
+            "sha256": "dd5cf40d6113f6c2d2c741915784e38943ff63c92a57b8891311c5ed9d89c530"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 9484,
+            "sha256": "41900d110ef0e310cb4dee4e85c543311ed55c1c46e780bee09c10bb486b8d4a"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 5045,
+            "sha256": "37e122098f2df35edc466d5b70598039ae640c8f4bb683b694d9195b0a83089e"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_independent_engine",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_independent_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:6e6858d74a33e8e6e088ff94dc7e23cd95ad47c01d2c3b8bfad4d183e65bbdb2",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7499,
+            "sha256": "ab726fd0b4c79b9f4f5900b7ec9605e9a1aeca44a7bdc301e654ed61aacc2ecf"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7767,
+            "sha256": "c4d9d1a21ec0aacd01b031d9407e364fc4f8413a5161ce4706c4218a7d3dc463"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3933,
+            "sha256": "ffcb2885af7123d6ca24afbe7281705d9015b2c91fc6bc8dabc81e7dc9f26618"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_performance",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_performance",
+            "--installed-library",
+            "--revision",
+            "sha256:325c70d067f2b7580094222d13217f0517d4fdea34019bcb574184c67f2536f9",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2776,
+            "sha256": "5f49df8c3af7ea51ee21b6eb3d61f4aad2b3848cb2dd18970cf213b14e6af5df"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3059,
+            "sha256": "e3ea62009df08f4c2ab574a61b37d382738caa27394184137fd5e4f2630b7dfe"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_performance",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_performance",
+            "--installed-library",
+            "--revision",
+            "sha256:325c70d067f2b7580094222d13217f0517d4fdea34019bcb574184c67f2536f9",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2800,
+            "sha256": "776903fc6d7c068e9bf4195fe3a5cb9fa1687475b79100a2d81c53c2a69a497b"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3119,
+            "sha256": "019fa521e76276f3354b9c5f0be0d5d795b4a3a9b4fe82352e6276e0ad540882"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_performance",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_performance",
+            "--installed-library",
+            "--revision",
+            "sha256:325c70d067f2b7580094222d13217f0517d4fdea34019bcb574184c67f2536f9",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-performance/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8266,
+            "sha256": "c3892acc1dc7f67df4e059e3498249201f46311b5a2dde62aca46d80799e35ee"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 9132,
+            "sha256": "3cf17334814d1655f1072c1ba840b6553e0b83c205abe2eb64524f4c23a79dfb"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4809,
+            "sha256": "bf5a137504566b6ee4eeaee18400d52aae99a1db3c8247dea7247d653103df0b"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_performance",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_performance",
+            "--installed-library",
+            "--revision",
+            "sha256:325c70d067f2b7580094222d13217f0517d4fdea34019bcb574184c67f2536f9",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7325,
+            "sha256": "85f2922095864ceb8e7df57acfb22b3c7488b96f9a74752b95178a807d603cae"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7579,
+            "sha256": "b0cad50073b636e26adb83dc73ee4f561c39d4666f3585451dffbd8777434b6a"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3825,
+            "sha256": "72900bf39fcf7ed86a8dd7db3c369078c9c4a3083c2429ad8e3c092635336970"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_version_alignment",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_version_alignment",
+            "--installed-library",
+            "--revision",
+            "sha256:7bd59f139173c66e1b0aecfdfe927b0357bb70e4a74cc9d1a8de61f84d0ef02a",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2810,
+            "sha256": "58fbf1d8d0720a012d331445451e0ddf216fa7b8258af997e1cc6d07af31614b"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3111,
+            "sha256": "efe36fb29c42f1bf6b5cca30103f9ab516d674d24c559a234d4e29fd507be882"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_version_alignment",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_version_alignment",
+            "--installed-library",
+            "--revision",
+            "sha256:7bd59f139173c66e1b0aecfdfe927b0357bb70e4a74cc9d1a8de61f84d0ef02a",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2802,
+            "sha256": "b302b508a91dfad92cd5cb133675dc5e9d7faff932b7d9f5464a7a21981eefad"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3139,
+            "sha256": "27919b6ebe9621b3b0d2b5fed72592197eba0f445ceeb595e71270d4e4214942"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_version_alignment",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_version_alignment",
+            "--installed-library",
+            "--revision",
+            "sha256:7bd59f139173c66e1b0aecfdfe927b0357bb70e4a74cc9d1a8de61f84d0ef02a",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-version-alignment/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8059,
+            "sha256": "de1e780ac105b01d243fbf653fab1ac993cbbe887e2d84372fa197cc95f79ea1"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 8961,
+            "sha256": "654cf3c59c251597dc10aa28e9a3d4999bb9c76b29969f022143a48f3522d5da"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4568,
+            "sha256": "114a2f41ce5b45f61b7cbb55d1cf9fa99a7c9aaff5e5597e563d9a00a7727c8c"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_version_alignment",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_version_alignment",
+            "--installed-library",
+            "--revision",
+            "sha256:7bd59f139173c66e1b0aecfdfe927b0357bb70e4a74cc9d1a8de61f84d0ef02a",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7423,
+            "sha256": "b1455f3579138595fecf2f24595919cf4f462e5ccc7e98ecbe7c6cb86cf757fd"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7689,
+            "sha256": "780f22739c45672d353252ce3b25de3dd452262ff6836522ebfa9aff76868acd"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3895,
+            "sha256": "fa03986646d51b4f8580c464d89a843b1c28e44f79a38eaf2222a02a7628b19d"
+          }
+        }
+      ]
+    },
+    "codex": {
+      "source_receipt_sha256": "ffca1de383034652cdf439da3e5cbdd6e75a7b4a03eb2792738102920d79eec4",
+      "calls": [
+        {
+          "ref": "package:inferrsi.common.skills.inference_task_router",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.inference_task_router",
+            "--installed-library",
+            "--revision",
+            "sha256:4d9216ccdf398375295e52ea01dcc2e7a6f9343a6107d04c6507d95d0b8773d3",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2967,
+            "sha256": "13f328845f4146ce8969e4a630574a139a5f8e1b5c818c24188bd2bf9300d195"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3224,
+            "sha256": "6b733792a4dcde8521ffed71d529e0ca2ae3ad3c090b395d3240cf4036c29150"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.inference_task_router",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.inference_task_router",
+            "--installed-library",
+            "--revision",
+            "sha256:4d9216ccdf398375295e52ea01dcc2e7a6f9343a6107d04c6507d95d0b8773d3",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 3061,
+            "sha256": "30e3a9dd95f751723e2a727ccccd77bb0c6a9f908ac622836a0f5b3131a13149"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3335,
+            "sha256": "900d7fc56e85d05e95719b24e2259d85711af903ff5e01d063c5538a02a69e60"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.inference_task_router",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.inference_task_router",
+            "--installed-library",
+            "--revision",
+            "sha256:4d9216ccdf398375295e52ea01dcc2e7a6f9343a6107d04c6507d95d0b8773d3",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/inference-task-router/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 11461,
+            "sha256": "45a49af3921ec8e96977b533f55a3c37082138922517833b5e69d78bc1ba81c2"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 12211,
+            "sha256": "29435fa8f6758d1128f769b632ac75e7e06734b042009269945f710c04a3bffd"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 6199,
+            "sha256": "3dae791f61b26810332e05fbabe6fd7113abf9ed8609aef663535a267525849c"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.inference_task_router",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.inference_task_router",
+            "--installed-library",
+            "--revision",
+            "sha256:4d9216ccdf398375295e52ea01dcc2e7a6f9343a6107d04c6507d95d0b8773d3",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 11524,
+            "sha256": "ccb254019ef8777d7791cd834eda0c8894dcc35f45a55e03718ea21b058636fb"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 11642,
+            "sha256": "3b706cac0268f8d125742dde3cbb34e19fad335c08662c790719cf0727f54446"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 6205,
+            "sha256": "bd0d1137dd35cdfe1fc4cd4da501f41bffa2a262fe8e8b240ff6b54c517f6afd"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_accuracy",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_accuracy",
+            "--installed-library",
+            "--revision",
+            "sha256:9bf40fbe608fc676778186a1c455bf594d34d1e4c9a20fedfe0a595b68a47866",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2732,
+            "sha256": "d87a4ef19eda672f260dce2b6a527885c11647f959c2750abe97c3a126064a55"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3006,
+            "sha256": "301e9cc9907ff53c166aa795ed271b47b26b21e3251a7dfb3d54dc5007b67e28"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_accuracy",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_accuracy",
+            "--installed-library",
+            "--revision",
+            "sha256:9bf40fbe608fc676778186a1c455bf594d34d1e4c9a20fedfe0a595b68a47866",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2745,
+            "sha256": "b4177a884c50294766a74c00391858a3fefd53fb1458b2e42a81cfa01a2914ef"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3055,
+            "sha256": "8b7cad09310addfae2c63b273305142428a837f2e1b2f6ce68d52f10e533afe3"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_accuracy",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_accuracy",
+            "--installed-library",
+            "--revision",
+            "sha256:9bf40fbe608fc676778186a1c455bf594d34d1e4c9a20fedfe0a595b68a47866",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-accuracy/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8180,
+            "sha256": "d92e8e174a54e0a14852a5214ddbe2f6ff5b158695dfcc3fcf244367488a596a"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 9028,
+            "sha256": "51c5d3a732906070ea0690e8c22fd087b313a5412fa9037e03965c0b3261e832"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4767,
+            "sha256": "a441eb5565cd39674307f2cc870cb0d8d4c90314bb7df80245162df1dc3d1ae3"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_accuracy",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_accuracy",
+            "--installed-library",
+            "--revision",
+            "sha256:9bf40fbe608fc676778186a1c455bf594d34d1e4c9a20fedfe0a595b68a47866",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7236,
+            "sha256": "538eaae8ecaf7dab5a8c95926a088b95023612c73f488b245f8dbc6eaa453e3f"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7484,
+            "sha256": "ee0bb619263aba2a9b210533dbc2ce236da8eb9812ca3042c9d38e208618f2b0"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3777,
+            "sha256": "66dccac9f3b89970bc0296e3f001f83b3dfb9073bba4a0493f1aadd3d832463f"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_day_0",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_day_0",
+            "--installed-library",
+            "--revision",
+            "sha256:48c3747738f0a84ac45fe2a1c1fac1395e59b841d639f9940e3ab9f316d4d236",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2701,
+            "sha256": "53937bec83c35cf1b1def13bec954c1fb4331143cc591be9a415051b442c3504"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 2966,
+            "sha256": "c1e8d4356fc8172e7918c7dd830cb09b4581f0a3d8e693ba164658acc605e616"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_day_0",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_day_0",
+            "--installed-library",
+            "--revision",
+            "sha256:48c3747738f0a84ac45fe2a1c1fac1395e59b841d639f9940e3ab9f316d4d236",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2716,
+            "sha256": "60fb2036669c4061358dd3464fbf4fa54803df81f153b6a6cacb2bfb5b7713ec"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3017,
+            "sha256": "992d15666507fbee513a7a407f28882e5c96eba4c859eb2e458ba9b69ffc140d"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_day_0",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_day_0",
+            "--installed-library",
+            "--revision",
+            "sha256:48c3747738f0a84ac45fe2a1c1fac1395e59b841d639f9940e3ab9f316d4d236",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-day-0/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7877,
+            "sha256": "fdfe6892914451c9ebd7cde503dbb1b13c21a734479ad8a70ef263a19a63d17f"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 8707,
+            "sha256": "98f896655d3a06d50957cdf531932d5a90356026be294b94b7b2f8977016d7be"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4496,
+            "sha256": "ca187de2205b3aa86b4ca5123fb0107a8235aa84f9d942d3771a8a665df1a0a3"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_day_0",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_day_0",
+            "--installed-library",
+            "--revision",
+            "sha256:48c3747738f0a84ac45fe2a1c1fac1395e59b841d639f9940e3ab9f316d4d236",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7176,
+            "sha256": "de8eaaf9ea072dc2fc1e3bdf8f4d171763e512ed0b137f8843dbab75893bdfbc"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7418,
+            "sha256": "64d192c7d682ea4fa21becbebf4b2685a9f21af2798eb36f1c384f50b8c8e25b"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3745,
+            "sha256": "b13cbbd659ea9ca9063b15c1b16bec0fd91409860bfe2da4712c19fcd586967e"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_debug",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_debug",
+            "--installed-library",
+            "--revision",
+            "sha256:44157caad01d02b45cf7f2e6675db64e1411a0e9a41bc1891b148806af1c12d6",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2716,
+            "sha256": "c9e5857454441ba2ca0834c65e9a7549ff9d9f8c50c809703253bbf51a7ad156"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 2981,
+            "sha256": "1747bba2e3ee431edc2576ba4f6762b84a79974b86c9640e5c118b74b3d3e1ca"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_debug",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_debug",
+            "--installed-library",
+            "--revision",
+            "sha256:44157caad01d02b45cf7f2e6675db64e1411a0e9a41bc1891b148806af1c12d6",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2746,
+            "sha256": "1e64333eda3fed5cbdbbe17d896777aaf3a410be3531214944ea026d98b4697f"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3047,
+            "sha256": "b102152eb3e13aa6542fede6f552e2a050fce0d536cfd238047600904fce4f77"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_debug",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_debug",
+            "--installed-library",
+            "--revision",
+            "sha256:44157caad01d02b45cf7f2e6675db64e1411a0e9a41bc1891b148806af1c12d6",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-debug/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8083,
+            "sha256": "185bcfd746a31869add42cb890318e6f2990791422a69d3076393e9793260910"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 8913,
+            "sha256": "5b14caef3e4ea5b66e84dfaf8ab91cad9687a32812a259f0b7c379433c89a2c9"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4686,
+            "sha256": "2e1e91cf429384c7cb3de68cb9a896a645853f819b23bbe2c10792b2813ae5f0"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_debug",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_debug",
+            "--installed-library",
+            "--revision",
+            "sha256:44157caad01d02b45cf7f2e6675db64e1411a0e9a41bc1891b148806af1c12d6",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7213,
+            "sha256": "8d0ef64018aa61a67ec7c832bfd64bdd40e63c8210be92aec0a399571a3d8847"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7455,
+            "sha256": "06b91ce5a0b0f01b8097ac75f94f9cbb1457fb6803ecb9ae35062716008447f5"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3767,
+            "sha256": "28b8c1aaafb37290eaa8038d1b6f157ae110c3b5cc9c292edeb789aa9888c7d0"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_derived_engine",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_derived_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:032ffbbdb0deded77a9ddd08caccc3f83ca5508b2bbe7c37b37bba9721869f45",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2790,
+            "sha256": "5d0da1bb06a612254dc0ce41d2575d121964b3449a466195d2bcdf8d4540ee2d"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3082,
+            "sha256": "4c25b92bcf7c86d158afa29d27393ecccf2be2c29349da186bbc2677adc1df5b"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_derived_engine",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_derived_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:032ffbbdb0deded77a9ddd08caccc3f83ca5508b2bbe7c37b37bba9721869f45",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2795,
+            "sha256": "aa95b4dbdd74ad2d701898ab59471990c90ce233a466f2aaf9244d532270a7f7"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3123,
+            "sha256": "103fd7b21ca6ca9c91be7070c2db5b9135c4b0c97a2d8e7d78102b43e128e215"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_derived_engine",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_derived_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:032ffbbdb0deded77a9ddd08caccc3f83ca5508b2bbe7c37b37bba9721869f45",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-derived-engine/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8077,
+            "sha256": "ab72cbe9886174c7d3280f7a81ba13449101ea59d0bc34c24464631230c97741"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 8961,
+            "sha256": "f657cd1cb3deb938cc3280a4b72bc04c2354575d08eae2fb913afa355e7597d1"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4606,
+            "sha256": "976a01cf23e626fb2112fa637bb76da3f59532d27ee93f22365ea2c752dd0942"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_derived_engine",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_derived_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:032ffbbdb0deded77a9ddd08caccc3f83ca5508b2bbe7c37b37bba9721869f45",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7380,
+            "sha256": "4be2f241af78947b4474dca2f870ada1e40922db9b31757db4e7147ee2ff8217"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7640,
+            "sha256": "5844eb09be1976128d121705481f5e542f06440d91a22964a666248b709c91c2"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3869,
+            "sha256": "224463f004cda016c73fa14c28f9e052a87646d12e2f0acfdbe3ce479fd798aa"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_independent_engine",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_independent_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:6e6858d74a33e8e6e088ff94dc7e23cd95ad47c01d2c3b8bfad4d183e65bbdb2",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2849,
+            "sha256": "2ecd4b43ff676afcf0a8ec8c9409fddd8b3ce59f8e1ea1e46292e009f659ab76"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3153,
+            "sha256": "7e9d5329fa2726a7d466224bddf4bdcf8d19755a1da337a6d5a4db182e432bea"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_independent_engine",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_independent_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:6e6858d74a33e8e6e088ff94dc7e23cd95ad47c01d2c3b8bfad4d183e65bbdb2",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2869,
+            "sha256": "d72e6aaa0e2f342c90382deec975f1e51a0aaa36d26fd70814fea2126c051931"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3209,
+            "sha256": "c21f0c381a37d668879f6ac072f9ab92cadb00324d8424b455b06cd9415f89e2"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_independent_engine",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_independent_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:6e6858d74a33e8e6e088ff94dc7e23cd95ad47c01d2c3b8bfad4d183e65bbdb2",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-independent-engine/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8576,
+            "sha256": "dd5cf40d6113f6c2d2c741915784e38943ff63c92a57b8891311c5ed9d89c530"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 9484,
+            "sha256": "41900d110ef0e310cb4dee4e85c543311ed55c1c46e780bee09c10bb486b8d4a"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 5045,
+            "sha256": "37e122098f2df35edc466d5b70598039ae640c8f4bb683b694d9195b0a83089e"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_independent_engine",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_independent_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:6e6858d74a33e8e6e088ff94dc7e23cd95ad47c01d2c3b8bfad4d183e65bbdb2",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7499,
+            "sha256": "ab726fd0b4c79b9f4f5900b7ec9605e9a1aeca44a7bdc301e654ed61aacc2ecf"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7767,
+            "sha256": "c4d9d1a21ec0aacd01b031d9407e364fc4f8413a5161ce4706c4218a7d3dc463"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3933,
+            "sha256": "ffcb2885af7123d6ca24afbe7281705d9015b2c91fc6bc8dabc81e7dc9f26618"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_performance",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_performance",
+            "--installed-library",
+            "--revision",
+            "sha256:325c70d067f2b7580094222d13217f0517d4fdea34019bcb574184c67f2536f9",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2776,
+            "sha256": "5f49df8c3af7ea51ee21b6eb3d61f4aad2b3848cb2dd18970cf213b14e6af5df"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3059,
+            "sha256": "e3ea62009df08f4c2ab574a61b37d382738caa27394184137fd5e4f2630b7dfe"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_performance",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_performance",
+            "--installed-library",
+            "--revision",
+            "sha256:325c70d067f2b7580094222d13217f0517d4fdea34019bcb574184c67f2536f9",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2800,
+            "sha256": "776903fc6d7c068e9bf4195fe3a5cb9fa1687475b79100a2d81c53c2a69a497b"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3119,
+            "sha256": "019fa521e76276f3354b9c5f0be0d5d795b4a3a9b4fe82352e6276e0ad540882"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_performance",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_performance",
+            "--installed-library",
+            "--revision",
+            "sha256:325c70d067f2b7580094222d13217f0517d4fdea34019bcb574184c67f2536f9",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-performance/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8266,
+            "sha256": "c3892acc1dc7f67df4e059e3498249201f46311b5a2dde62aca46d80799e35ee"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 9132,
+            "sha256": "3cf17334814d1655f1072c1ba840b6553e0b83c205abe2eb64524f4c23a79dfb"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4809,
+            "sha256": "bf5a137504566b6ee4eeaee18400d52aae99a1db3c8247dea7247d653103df0b"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_performance",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_performance",
+            "--installed-library",
+            "--revision",
+            "sha256:325c70d067f2b7580094222d13217f0517d4fdea34019bcb574184c67f2536f9",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7325,
+            "sha256": "85f2922095864ceb8e7df57acfb22b3c7488b96f9a74752b95178a807d603cae"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7579,
+            "sha256": "b0cad50073b636e26adb83dc73ee4f561c39d4666f3585451dffbd8777434b6a"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3825,
+            "sha256": "72900bf39fcf7ed86a8dd7db3c369078c9c4a3083c2429ad8e3c092635336970"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_version_alignment",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_version_alignment",
+            "--installed-library",
+            "--revision",
+            "sha256:7bd59f139173c66e1b0aecfdfe927b0357bb70e4a74cc9d1a8de61f84d0ef02a",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2810,
+            "sha256": "58fbf1d8d0720a012d331445451e0ddf216fa7b8258af997e1cc6d07af31614b"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3111,
+            "sha256": "efe36fb29c42f1bf6b5cca30103f9ab516d674d24c559a234d4e29fd507be882"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_version_alignment",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_version_alignment",
+            "--installed-library",
+            "--revision",
+            "sha256:7bd59f139173c66e1b0aecfdfe927b0357bb70e4a74cc9d1a8de61f84d0ef02a",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2802,
+            "sha256": "b302b508a91dfad92cd5cb133675dc5e9d7faff932b7d9f5464a7a21981eefad"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3139,
+            "sha256": "27919b6ebe9621b3b0d2b5fed72592197eba0f445ceeb595e71270d4e4214942"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_version_alignment",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_version_alignment",
+            "--installed-library",
+            "--revision",
+            "sha256:7bd59f139173c66e1b0aecfdfe927b0357bb70e4a74cc9d1a8de61f84d0ef02a",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-version-alignment/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8059,
+            "sha256": "de1e780ac105b01d243fbf653fab1ac993cbbe887e2d84372fa197cc95f79ea1"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 8961,
+            "sha256": "654cf3c59c251597dc10aa28e9a3d4999bb9c76b29969f022143a48f3522d5da"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4568,
+            "sha256": "114a2f41ce5b45f61b7cbb55d1cf9fa99a7c9aaff5e5597e563d9a00a7727c8c"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_version_alignment",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_version_alignment",
+            "--installed-library",
+            "--revision",
+            "sha256:7bd59f139173c66e1b0aecfdfe927b0357bb70e4a74cc9d1a8de61f84d0ef02a",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7423,
+            "sha256": "b1455f3579138595fecf2f24595919cf4f462e5ccc7e98ecbe7c6cb86cf757fd"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7689,
+            "sha256": "780f22739c45672d353252ce3b25de3dd452262ff6836522ebfa9aff76868acd"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3895,
+            "sha256": "fa03986646d51b4f8580c464d89a843b1c28e44f79a38eaf2222a02a7628b19d"
+          }
+        }
+      ]
+    },
+    "workswarm": {
+      "source_receipt_sha256": "1f92ca81d127ab723bf8afb5d14254bc0d3b220c3e4e71cfd9bc74a31bea4425",
+      "calls": [
+        {
+          "ref": "package:inferrsi.common.skills.inference_task_router",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.inference_task_router",
+            "--installed-library",
+            "--revision",
+            "sha256:4d9216ccdf398375295e52ea01dcc2e7a6f9343a6107d04c6507d95d0b8773d3",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2967,
+            "sha256": "13f328845f4146ce8969e4a630574a139a5f8e1b5c818c24188bd2bf9300d195"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3224,
+            "sha256": "6b733792a4dcde8521ffed71d529e0ca2ae3ad3c090b395d3240cf4036c29150"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.inference_task_router",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.inference_task_router",
+            "--installed-library",
+            "--revision",
+            "sha256:4d9216ccdf398375295e52ea01dcc2e7a6f9343a6107d04c6507d95d0b8773d3",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 3061,
+            "sha256": "30e3a9dd95f751723e2a727ccccd77bb0c6a9f908ac622836a0f5b3131a13149"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3335,
+            "sha256": "900d7fc56e85d05e95719b24e2259d85711af903ff5e01d063c5538a02a69e60"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.inference_task_router",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.inference_task_router",
+            "--installed-library",
+            "--revision",
+            "sha256:4d9216ccdf398375295e52ea01dcc2e7a6f9343a6107d04c6507d95d0b8773d3",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/inference-task-router/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 11461,
+            "sha256": "45a49af3921ec8e96977b533f55a3c37082138922517833b5e69d78bc1ba81c2"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 12211,
+            "sha256": "29435fa8f6758d1128f769b632ac75e7e06734b042009269945f710c04a3bffd"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 6199,
+            "sha256": "3dae791f61b26810332e05fbabe6fd7113abf9ed8609aef663535a267525849c"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.inference_task_router",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.inference_task_router",
+            "--installed-library",
+            "--revision",
+            "sha256:4d9216ccdf398375295e52ea01dcc2e7a6f9343a6107d04c6507d95d0b8773d3",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 11524,
+            "sha256": "ccb254019ef8777d7791cd834eda0c8894dcc35f45a55e03718ea21b058636fb"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 11642,
+            "sha256": "3b706cac0268f8d125742dde3cbb34e19fad335c08662c790719cf0727f54446"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 6205,
+            "sha256": "bd0d1137dd35cdfe1fc4cd4da501f41bffa2a262fe8e8b240ff6b54c517f6afd"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_accuracy",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_accuracy",
+            "--installed-library",
+            "--revision",
+            "sha256:9bf40fbe608fc676778186a1c455bf594d34d1e4c9a20fedfe0a595b68a47866",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2732,
+            "sha256": "d87a4ef19eda672f260dce2b6a527885c11647f959c2750abe97c3a126064a55"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3006,
+            "sha256": "301e9cc9907ff53c166aa795ed271b47b26b21e3251a7dfb3d54dc5007b67e28"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_accuracy",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_accuracy",
+            "--installed-library",
+            "--revision",
+            "sha256:9bf40fbe608fc676778186a1c455bf594d34d1e4c9a20fedfe0a595b68a47866",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2745,
+            "sha256": "b4177a884c50294766a74c00391858a3fefd53fb1458b2e42a81cfa01a2914ef"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3055,
+            "sha256": "8b7cad09310addfae2c63b273305142428a837f2e1b2f6ce68d52f10e533afe3"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_accuracy",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_accuracy",
+            "--installed-library",
+            "--revision",
+            "sha256:9bf40fbe608fc676778186a1c455bf594d34d1e4c9a20fedfe0a595b68a47866",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-accuracy/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8180,
+            "sha256": "d92e8e174a54e0a14852a5214ddbe2f6ff5b158695dfcc3fcf244367488a596a"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 9028,
+            "sha256": "51c5d3a732906070ea0690e8c22fd087b313a5412fa9037e03965c0b3261e832"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4767,
+            "sha256": "a441eb5565cd39674307f2cc870cb0d8d4c90314bb7df80245162df1dc3d1ae3"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_accuracy",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_accuracy",
+            "--installed-library",
+            "--revision",
+            "sha256:9bf40fbe608fc676778186a1c455bf594d34d1e4c9a20fedfe0a595b68a47866",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7236,
+            "sha256": "538eaae8ecaf7dab5a8c95926a088b95023612c73f488b245f8dbc6eaa453e3f"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7484,
+            "sha256": "ee0bb619263aba2a9b210533dbc2ce236da8eb9812ca3042c9d38e208618f2b0"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3777,
+            "sha256": "66dccac9f3b89970bc0296e3f001f83b3dfb9073bba4a0493f1aadd3d832463f"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_day_0",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_day_0",
+            "--installed-library",
+            "--revision",
+            "sha256:48c3747738f0a84ac45fe2a1c1fac1395e59b841d639f9940e3ab9f316d4d236",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2701,
+            "sha256": "53937bec83c35cf1b1def13bec954c1fb4331143cc591be9a415051b442c3504"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 2966,
+            "sha256": "c1e8d4356fc8172e7918c7dd830cb09b4581f0a3d8e693ba164658acc605e616"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_day_0",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_day_0",
+            "--installed-library",
+            "--revision",
+            "sha256:48c3747738f0a84ac45fe2a1c1fac1395e59b841d639f9940e3ab9f316d4d236",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2716,
+            "sha256": "60fb2036669c4061358dd3464fbf4fa54803df81f153b6a6cacb2bfb5b7713ec"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3017,
+            "sha256": "992d15666507fbee513a7a407f28882e5c96eba4c859eb2e458ba9b69ffc140d"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_day_0",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_day_0",
+            "--installed-library",
+            "--revision",
+            "sha256:48c3747738f0a84ac45fe2a1c1fac1395e59b841d639f9940e3ab9f316d4d236",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-day-0/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7877,
+            "sha256": "fdfe6892914451c9ebd7cde503dbb1b13c21a734479ad8a70ef263a19a63d17f"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 8707,
+            "sha256": "98f896655d3a06d50957cdf531932d5a90356026be294b94b7b2f8977016d7be"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4496,
+            "sha256": "ca187de2205b3aa86b4ca5123fb0107a8235aa84f9d942d3771a8a665df1a0a3"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_day_0",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_day_0",
+            "--installed-library",
+            "--revision",
+            "sha256:48c3747738f0a84ac45fe2a1c1fac1395e59b841d639f9940e3ab9f316d4d236",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7176,
+            "sha256": "de8eaaf9ea072dc2fc1e3bdf8f4d171763e512ed0b137f8843dbab75893bdfbc"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7418,
+            "sha256": "64d192c7d682ea4fa21becbebf4b2685a9f21af2798eb36f1c384f50b8c8e25b"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3745,
+            "sha256": "b13cbbd659ea9ca9063b15c1b16bec0fd91409860bfe2da4712c19fcd586967e"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_debug",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_debug",
+            "--installed-library",
+            "--revision",
+            "sha256:44157caad01d02b45cf7f2e6675db64e1411a0e9a41bc1891b148806af1c12d6",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2716,
+            "sha256": "c9e5857454441ba2ca0834c65e9a7549ff9d9f8c50c809703253bbf51a7ad156"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 2981,
+            "sha256": "1747bba2e3ee431edc2576ba4f6762b84a79974b86c9640e5c118b74b3d3e1ca"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_debug",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_debug",
+            "--installed-library",
+            "--revision",
+            "sha256:44157caad01d02b45cf7f2e6675db64e1411a0e9a41bc1891b148806af1c12d6",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2746,
+            "sha256": "1e64333eda3fed5cbdbbe17d896777aaf3a410be3531214944ea026d98b4697f"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3047,
+            "sha256": "b102152eb3e13aa6542fede6f552e2a050fce0d536cfd238047600904fce4f77"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_debug",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_debug",
+            "--installed-library",
+            "--revision",
+            "sha256:44157caad01d02b45cf7f2e6675db64e1411a0e9a41bc1891b148806af1c12d6",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-debug/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8083,
+            "sha256": "185bcfd746a31869add42cb890318e6f2990791422a69d3076393e9793260910"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 8913,
+            "sha256": "5b14caef3e4ea5b66e84dfaf8ab91cad9687a32812a259f0b7c379433c89a2c9"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4686,
+            "sha256": "2e1e91cf429384c7cb3de68cb9a896a645853f819b23bbe2c10792b2813ae5f0"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_debug",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_debug",
+            "--installed-library",
+            "--revision",
+            "sha256:44157caad01d02b45cf7f2e6675db64e1411a0e9a41bc1891b148806af1c12d6",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7213,
+            "sha256": "8d0ef64018aa61a67ec7c832bfd64bdd40e63c8210be92aec0a399571a3d8847"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7455,
+            "sha256": "06b91ce5a0b0f01b8097ac75f94f9cbb1457fb6803ecb9ae35062716008447f5"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3767,
+            "sha256": "28b8c1aaafb37290eaa8038d1b6f157ae110c3b5cc9c292edeb789aa9888c7d0"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_derived_engine",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_derived_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:032ffbbdb0deded77a9ddd08caccc3f83ca5508b2bbe7c37b37bba9721869f45",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2790,
+            "sha256": "5d0da1bb06a612254dc0ce41d2575d121964b3449a466195d2bcdf8d4540ee2d"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3082,
+            "sha256": "4c25b92bcf7c86d158afa29d27393ecccf2be2c29349da186bbc2677adc1df5b"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_derived_engine",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_derived_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:032ffbbdb0deded77a9ddd08caccc3f83ca5508b2bbe7c37b37bba9721869f45",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2795,
+            "sha256": "aa95b4dbdd74ad2d701898ab59471990c90ce233a466f2aaf9244d532270a7f7"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3123,
+            "sha256": "103fd7b21ca6ca9c91be7070c2db5b9135c4b0c97a2d8e7d78102b43e128e215"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_derived_engine",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_derived_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:032ffbbdb0deded77a9ddd08caccc3f83ca5508b2bbe7c37b37bba9721869f45",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-derived-engine/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8077,
+            "sha256": "ab72cbe9886174c7d3280f7a81ba13449101ea59d0bc34c24464631230c97741"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 8961,
+            "sha256": "f657cd1cb3deb938cc3280a4b72bc04c2354575d08eae2fb913afa355e7597d1"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4606,
+            "sha256": "976a01cf23e626fb2112fa637bb76da3f59532d27ee93f22365ea2c752dd0942"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_derived_engine",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_derived_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:032ffbbdb0deded77a9ddd08caccc3f83ca5508b2bbe7c37b37bba9721869f45",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7380,
+            "sha256": "4be2f241af78947b4474dca2f870ada1e40922db9b31757db4e7147ee2ff8217"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7640,
+            "sha256": "5844eb09be1976128d121705481f5e542f06440d91a22964a666248b709c91c2"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3869,
+            "sha256": "224463f004cda016c73fa14c28f9e052a87646d12e2f0acfdbe3ce479fd798aa"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_independent_engine",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_independent_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:6e6858d74a33e8e6e088ff94dc7e23cd95ad47c01d2c3b8bfad4d183e65bbdb2",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2849,
+            "sha256": "2ecd4b43ff676afcf0a8ec8c9409fddd8b3ce59f8e1ea1e46292e009f659ab76"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3153,
+            "sha256": "7e9d5329fa2726a7d466224bddf4bdcf8d19755a1da337a6d5a4db182e432bea"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_independent_engine",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_independent_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:6e6858d74a33e8e6e088ff94dc7e23cd95ad47c01d2c3b8bfad4d183e65bbdb2",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2869,
+            "sha256": "d72e6aaa0e2f342c90382deec975f1e51a0aaa36d26fd70814fea2126c051931"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3209,
+            "sha256": "c21f0c381a37d668879f6ac072f9ab92cadb00324d8424b455b06cd9415f89e2"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_independent_engine",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_independent_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:6e6858d74a33e8e6e088ff94dc7e23cd95ad47c01d2c3b8bfad4d183e65bbdb2",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-independent-engine/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8576,
+            "sha256": "dd5cf40d6113f6c2d2c741915784e38943ff63c92a57b8891311c5ed9d89c530"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 9484,
+            "sha256": "41900d110ef0e310cb4dee4e85c543311ed55c1c46e780bee09c10bb486b8d4a"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 5045,
+            "sha256": "37e122098f2df35edc466d5b70598039ae640c8f4bb683b694d9195b0a83089e"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_independent_engine",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_independent_engine",
+            "--installed-library",
+            "--revision",
+            "sha256:6e6858d74a33e8e6e088ff94dc7e23cd95ad47c01d2c3b8bfad4d183e65bbdb2",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7499,
+            "sha256": "ab726fd0b4c79b9f4f5900b7ec9605e9a1aeca44a7bdc301e654ed61aacc2ecf"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7767,
+            "sha256": "c4d9d1a21ec0aacd01b031d9407e364fc4f8413a5161ce4706c4218a7d3dc463"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3933,
+            "sha256": "ffcb2885af7123d6ca24afbe7281705d9015b2c91fc6bc8dabc81e7dc9f26618"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_performance",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_performance",
+            "--installed-library",
+            "--revision",
+            "sha256:325c70d067f2b7580094222d13217f0517d4fdea34019bcb574184c67f2536f9",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2776,
+            "sha256": "5f49df8c3af7ea51ee21b6eb3d61f4aad2b3848cb2dd18970cf213b14e6af5df"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3059,
+            "sha256": "e3ea62009df08f4c2ab574a61b37d382738caa27394184137fd5e4f2630b7dfe"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_performance",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_performance",
+            "--installed-library",
+            "--revision",
+            "sha256:325c70d067f2b7580094222d13217f0517d4fdea34019bcb574184c67f2536f9",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2800,
+            "sha256": "776903fc6d7c068e9bf4195fe3a5cb9fa1687475b79100a2d81c53c2a69a497b"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3119,
+            "sha256": "019fa521e76276f3354b9c5f0be0d5d795b4a3a9b4fe82352e6276e0ad540882"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_performance",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_performance",
+            "--installed-library",
+            "--revision",
+            "sha256:325c70d067f2b7580094222d13217f0517d4fdea34019bcb574184c67f2536f9",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-performance/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8266,
+            "sha256": "c3892acc1dc7f67df4e059e3498249201f46311b5a2dde62aca46d80799e35ee"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 9132,
+            "sha256": "3cf17334814d1655f1072c1ba840b6553e0b83c205abe2eb64524f4c23a79dfb"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4809,
+            "sha256": "bf5a137504566b6ee4eeaee18400d52aae99a1db3c8247dea7247d653103df0b"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_performance",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_performance",
+            "--installed-library",
+            "--revision",
+            "sha256:325c70d067f2b7580094222d13217f0517d4fdea34019bcb574184c67f2536f9",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7325,
+            "sha256": "85f2922095864ceb8e7df57acfb22b3c7488b96f9a74752b95178a807d603cae"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7579,
+            "sha256": "b0cad50073b636e26adb83dc73ee4f561c39d4666f3585451dffbd8777434b6a"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3825,
+            "sha256": "72900bf39fcf7ed86a8dd7db3c369078c9c4a3083c2429ad8e3c092635336970"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_version_alignment",
+          "check": "compact-l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_version_alignment",
+            "--installed-library",
+            "--revision",
+            "sha256:7bd59f139173c66e1b0aecfdfe927b0357bb70e4a74cc9d1a8de61f84d0ef02a",
+            "--layer",
+            "L1",
+            "--compact"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2810,
+            "sha256": "58fbf1d8d0720a012d331445451e0ddf216fa7b8258af997e1cc6d07af31614b"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3111,
+            "sha256": "efe36fb29c42f1bf6b5cca30103f9ab516d674d24c559a234d4e29fd507be882"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_version_alignment",
+          "check": "l1",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_version_alignment",
+            "--installed-library",
+            "--revision",
+            "sha256:7bd59f139173c66e1b0aecfdfe927b0357bb70e4a74cc9d1a8de61f84d0ef02a",
+            "--layer",
+            "L1"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 2802,
+            "sha256": "b302b508a91dfad92cd5cb133675dc5e9d7faff932b7d9f5464a7a21981eefad"
+          },
+          "before_missing": [],
+          "rehearsal_stdout": {
+            "bytes": 3139,
+            "sha256": "27919b6ebe9621b3b0d2b5fed72592197eba0f445ceeb595e71270d4e4214942"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt"
+            ]
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_version_alignment",
+          "check": "original",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_version_alignment",
+            "--installed-library",
+            "--revision",
+            "sha256:7bd59f139173c66e1b0aecfdfe927b0357bb70e4a74cc9d1a8de61f84d0ef02a",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "data/skill_library/tasks/task-version-alignment/SKILL.md"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 8059,
+            "sha256": "de1e780ac105b01d243fbf653fab1ac993cbbe887e2d84372fa197cc95f79ea1"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 8961,
+            "sha256": "654cf3c59c251597dc10aa28e9a3d4999bb9c76b29969f022143a48f3522d5da"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 4568,
+            "sha256": "114a2f41ce5b45f61b7cbb55d1cf9fa99a7c9aaff5e5597e563d9a00a7727c8c"
+          }
+        },
+        {
+          "ref": "package:inferrsi.common.skills.task_version_alignment",
+          "check": "record",
+          "argv": [
+            "read",
+            "package:inferrsi.common.skills.task_version_alignment",
+            "--installed-library",
+            "--revision",
+            "sha256:7bd59f139173c66e1b0aecfdfe927b0357bb70e4a74cc9d1a8de61f84d0ef02a",
+            "--material",
+            "--omit-resources",
+            "--resource",
+            "record.json"
+          ],
+          "v0.3.4_stdout": {
+            "bytes": 7423,
+            "sha256": "b1455f3579138595fecf2f24595919cf4f462e5ccc7e98ecbe7c6cb86cf757fd"
+          },
+          "before_missing": [
+            "applicability",
+            "attribution",
+            "backend",
+            "dependencies",
+            "entrypoint",
+            "id",
+            "kind",
+            "limitations",
+            "origin",
+            "repo",
+            "scenario",
+            "skill_documents",
+            "sources",
+            "state",
+            "tier",
+            "title",
+            "verification"
+          ],
+          "rehearsal_stdout": {
+            "bytes": 7689,
+            "sha256": "780f22739c45672d353252ce3b25de3dd452262ff6836522ebfa9aff76868acd"
+          },
+          "rehearsal_fields": {
+            "missing": [],
+            "changed": [],
+            "added": [
+              "knowledge_generation",
+              "receipt",
+              "status"
+            ]
+          },
+          "content": {
+            "bytes": 3895,
+            "sha256": "fa03986646d51b4f8580c464d89a843b1c28e44f79a38eaf2222a02a7628b19d"
+          }
+        }
+      ]
+    }
+  }
+}
