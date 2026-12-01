@@ -63,7 +63,7 @@ def persist_l0_handoff(root: Path, pending: dict, handoff: object) -> bool:
     if (
         not isinstance(handoff, dict)
         or handoff.get("handoff_version") != l1_gate.HANDOFF_VERSION
-        or handoff.get("raw_status") == "INCOMPLETE"
+        or (handoff.get("raw_status") == "INCOMPLETE" and not l1_gate.handoff_has_block(handoff))
         or not _handoff_bindings_match(pending, handoff)
     ):
         return False

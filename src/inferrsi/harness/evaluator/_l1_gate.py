@@ -236,6 +236,19 @@ def _valid_completed_at(value: object, *, started_at: float | None = None) -> fl
     return timestamp
 
 
+def handoff_has_block(handoff: dict) -> bool:
+    """Return True when a handoff carries a confirmed L0 BLOCK (including mixed INCOMPLETE)."""
+    findings = handoff.get("findings")
+    if not isinstance(findings, list):
+        return False
+    block_count = handoff.get("block_count")
+    return (
+        handoff.get("raw_status") == "BLOCK"
+        or (type(block_count) is int and block_count > 0)
+        or any(isinstance(f, dict) and f.get("severity") == "BLOCK" for f in findings)
+    )
+
+
 def admit_handoff(
     handoff: object,
     *,
@@ -295,10 +308,7 @@ def admit_handoff(
         f for f in findings if isinstance(f, dict) and f.get("severity") == "BLOCK"
     ]
     block_count = handoff.get("block_count")
-    has_block = raw_status == "BLOCK" or (
-        isinstance(block_count, int) and block_count > 0
-    ) or bool(block_findings)
-    if has_block:
+    if handoff_has_block(handoff):
         candidate_files = _valid_candidate_files(handoff.get("candidate_files"))
         categories = [static_check.risk_category(str(f.get("rule_id", "")), "BLOCK")
                       for f in block_findings]

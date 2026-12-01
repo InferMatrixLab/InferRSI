@@ -1534,3 +1534,73 @@ def test_l1_timely_block_survives_late_lock_reacquire_and_distinguishes_late_or_
         assert res_b["completed_rounds"] == 0
         assert res_b["latest_observation"]["pre_check"]["verdict"] == "INCONCLUSIVE"
         assert res_b["latest_observation"]["execution"] is None
+
+    # 6) Mixed INCOMPLETE + confirmed BLOCK: interrupted before settle -> recover after cutoff
+    #    must still reject as FAIL with 0 re-scans, 0 L1 dispatch, and 0 downstream dispatch.
+    for tag, block_count, findings in (
+        ("block-count", 1, []),
+        ("block-finding", 0, [{
+            "file": "kernels/op.py", "line": 1, "lang": "python",
+            "rule_id": "SYNTAX_ERROR", "severity": "BLOCK",
+            "risk_category": "comparison", "message": "PRIVATE_BLOCK_MSG",
+            "critic_hint": "PRIVATE_BLOCK_HINT",
+        }]),
+    ):
+        sess_mix, _, _, pending_mix, tmix = _prepare_waiting_session(f"incomplete-block-{tag}")
+        plain_inc = {
+            **_block_handoff(pending_mix, completed_at=tmix + 9.90),
+            "raw_status": "INCOMPLETE", "block_count": 0, "findings": [],
+            "coverage_errors": ["gap"],
+        }
+        assert not _static_round.persist_l0_handoff(sess_mix, pending_mix, plain_inc)
+        assert not _static_round.private_l0_handoff_path(
+            sess_mix, pending_mix["attempt_id"]
+        ).exists()
+
+        mixed_handoff = {
+            **_block_handoff(pending_mix, completed_at=tmix + 9.95),
+            "raw_status": "INCOMPLETE", "block_count": block_count, "findings": findings,
+            "coverage_errors": ["partial_gap"],
+        }
+        orig_advance = optimization._advance_l1_round
+
+        def interrupt_on_handoff(root, plan, state, pending, assess, *, handoff=None, cancel=None):
+            if handoff is not None:
+                raise RuntimeError("interrupted after scan before settle")
+            return orig_advance(root, plan, state, pending, assess, handoff=handoff, cancel=cancel)
+
+        with monkeypatch.context() as hook:
+            hook.setattr(optimization.time, "time", lambda: tmix + 9.95)
+            hook.setattr(_static_round, "scan_handoff", lambda *a, **kw: mixed_handoff)
+            hook.setattr(optimization, "_advance_l1_round", interrupt_on_handoff)
+            view_mix = optimization.status(sess_mix)
+            with pytest.raises(RuntimeError, match="interrupted after scan before settle"):
+                optimization._continue_l1_round(sess_mix, view_mix)
+
+        receipt_path = _static_round.private_l0_handoff_path(sess_mix, pending_mix["attempt_id"])
+        assert receipt_path.is_file()
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        assert receipt["handoff"]["raw_status"] == "INCOMPLETE"
+        assert receipt["completed_at"] == pytest.approx(tmix + 9.95)
+
+        l1_mix: list[str] = []
+        ds_mix: list[str] = []
+        with monkeypatch.context() as hook:
+            hook.setattr(optimization.time, "time", lambda: tmix + 10.01)
+            hook.setattr(
+                _static_round, "scan_handoff", lambda *a, **kw: pytest.fail("Must not rerun L0")
+            )
+            hook.setattr(_l1_worker, "dispatch", lambda *a: l1_mix.append("l1"))
+            hook.setattr(_round_worker, "dispatch", lambda *a: ds_mix.append("ds"))
+            assert main(["benchmarks", "session", "recover", "--session", str(sess_mix)]) == 0
+            rec_mix = json.loads(capsys.readouterr().out)
+
+        assert not l1_mix
+        assert not ds_mix
+        assert rec_mix["completed_rounds"] == 1
+        assert rec_mix["latest_observation"]["pre_check"]["verdict"] == "FAIL"
+        assert rec_mix["latest_observation"]["assessment"]["verdict"] == "FAIL"
+        assert rec_mix["latest_observation"]["execution"] is None
+        mix_audit = _static_round.read_private_audit(sess_mix, pending_mix["attempt_id"])
+        assert mix_audit["basis"] == "l0_reject"
+        assert mix_audit["scan_completed_at"] == pytest.approx(tmix + 9.95)

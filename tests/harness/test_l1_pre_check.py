@@ -766,3 +766,17 @@ def test_admit_handoff_validates_completion_time_for_timely_block_and_late_scans
         assert res["verdict"] == "INCONCLUSIVE"
         assert res["private_reason"] == "invalid_completed_at"
         assert res["allow_downstream"] is False
+
+    # Mixed INCOMPLETE with confirmed BLOCK still rejects when timely and expires when late.
+    mixed_timely = {**block_handoff, "raw_status": "INCOMPLETE", "completed_at": 9.95}
+    assert l1_gate.handoff_has_block(mixed_timely)
+    res_mixed = l1_gate.admit_handoff(
+        mixed_timely,
+        attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, started_at=0.0, now=10.01, deadline=10.0,
+    )
+    assert res_mixed["verdict"] == "FAIL" and res_mixed["allow_downstream"] is False
+    assert not l1_gate.handoff_has_block({**block_handoff, "raw_status": "INCOMPLETE",
+                                          "block_count": 0, "findings": []})
+    assert not l1_gate.handoff_has_block({**block_handoff, "raw_status": "INCOMPLETE",
+                                          "block_count": True, "findings": []})
