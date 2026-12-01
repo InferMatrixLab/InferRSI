@@ -18,6 +18,8 @@ This directory supplies the full ledger referenced by the [published installed-c
 
 - The installed reader ran all 28 L0–L3 checks against the pinned generation. All delivered at the exact budget and returned `over_budget` with zero body bytes one byte below it. The 21 foreign-context L1–L3 probes returned `not_applicable` without bodies. L0 is public discovery. The router returned no L3 body when given no Task.
 - Each matching Task and the router returned the same L3 card bytes and pin. Seven public `skills enter` calls and seven `skills resource` calls checked the installed entry and card. The Day-0 and Performance entry probes checked the updated installed instructions for presence. The other five entry probes matched the frozen entry instruction fingerprints.
+- The [CLI replay receipt](task-cli/receipt.json) includes the actual argv, exit status, byte sizes and SHA-256 digests, together with all 28 adjacent raw stdout and stderr files. The recording uses the absolute paths from the original run. To replay from another offline installation of the same wheel, substitute the executable and sealed skills directory in argv and set the recorded generation. The serialized resource paths will vary by installation. Compare the resolved card size and SHA-256 to confirm its content.
+
 - These are author-side installed receipts. Independent reproduction, retirement sign-off and formal legacy-package acceptance remain open.
 
 [SHA-256 checksums](SHA256SUMS)

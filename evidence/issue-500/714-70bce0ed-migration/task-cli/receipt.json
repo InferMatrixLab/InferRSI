@@ -1,0 +1,591 @@
+{
+  "release": "v0.3.4",
+  "commit": "70bce0ed2072bb985110df877571c0c5d9d89d0d",
+  "generation": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+  "wheel_sha256": "48a12208bce75c2361bd88fe9f9dce0797aaa0b3e2f78b27f914bfaa3d4ba5ad",
+  "tasks": {
+    "task-accuracy": {
+      "ref": "package:inferrsi.common.skills.task_accuracy",
+      "revision": "sha256:2f7abd5e205459b479ad7e607143d53e0dd9ffd46ce02047d0c0e629405f78ba",
+      "router_card_sha256": "5a672842ec26262d8827f7ce8d92de9bd956859ff5244189c0519b8f0dd188e3",
+      "layer_probes": {
+        "L0": {
+          "bytes": 51,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": null
+        },
+        "L1": {
+          "bytes": 1943,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        },
+        "L2": {
+          "bytes": 3451,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        },
+        "L3": {
+          "bytes": 1411,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        }
+      },
+      "entry_cli": {
+        "argv": [
+          "D:/s90a/c/v/Scripts/inferrsi.exe",
+          "skills",
+          "--root",
+          "D:\\s90a\\c\\v\\Lib\\site-packages\\inferrsi\\_atomic\\skills",
+          "enter",
+          "task-accuracy"
+        ],
+        "exit_code": 0,
+        "stdout": {
+          "path": "enter-task-accuracy.stdout",
+          "bytes": 3730,
+          "sha256": "99fd74c3f71f1d17f1383c8824bc0ff497d4440361c1807da987f98b81768a97"
+        },
+        "stderr": {
+          "path": "enter-task-accuracy.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "instructions_check": "frozen_v0.3.4_sha256_match",
+        "instructions_sha256": "684f9f5d106a8d5fc7b2c61e9409e9ade7b7490d435efb7c4844c005e096da00"
+      },
+      "router_card_cli": {
+        "argv": [
+          "D:/s90a/c/v/Scripts/inferrsi.exe",
+          "skills",
+          "--root",
+          "D:\\s90a\\c\\v\\Lib\\site-packages\\inferrsi\\_atomic\\skills",
+          "resource",
+          "inference-task-router",
+          "references/routes/accuracy.json"
+        ],
+        "exit_code": 0,
+        "stdout": {
+          "path": "inference-task-router-accuracy-json.stdout",
+          "bytes": 139,
+          "sha256": "0a5e30efef81f64d2387dbfe7892473634451e6854a839b468d89a685c4bad1e"
+        },
+        "stderr": {
+          "path": "inference-task-router-accuracy-json.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "resolved_card_bytes": 1411,
+        "resolved_card_sha256": "5a672842ec26262d8827f7ce8d92de9bd956859ff5244189c0519b8f0dd188e3"
+      }
+    },
+    "task-day-0": {
+      "ref": "package:inferrsi.common.skills.task_day_0",
+      "revision": "sha256:42feea5d240e5e3638f57d5e36ab630c609fbeba040c612580e0108b0b276024",
+      "router_card_sha256": "77b26d1300e5535d8b595cef95c6c803ea1322e92f38b68ae2905f69355a814f",
+      "layer_probes": {
+        "L0": {
+          "bytes": 46,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": null
+        },
+        "L1": {
+          "bytes": 1671,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        },
+        "L2": {
+          "bytes": 3197,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        },
+        "L3": {
+          "bytes": 871,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        }
+      },
+      "entry_cli": {
+        "argv": [
+          "D:/s90a/c/v/Scripts/inferrsi.exe",
+          "skills",
+          "--root",
+          "D:\\s90a\\c\\v\\Lib\\site-packages\\inferrsi\\_atomic\\skills",
+          "enter",
+          "task-day-0"
+        ],
+        "exit_code": 0,
+        "stdout": {
+          "path": "enter-task-day-0.stdout",
+          "bytes": 4366,
+          "sha256": "cc7fa6502df04b56349ef508036074aad16183477ff0ba05307f44049577a578"
+        },
+        "stderr": {
+          "path": "enter-task-day-0.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "instructions_check": "new_entry_present",
+        "instructions_sha256": "3e1b0e6506e4913c1a8e95799610511181ba967eec0e1b56363b34214b89eeb6"
+      },
+      "router_card_cli": {
+        "argv": [
+          "D:/s90a/c/v/Scripts/inferrsi.exe",
+          "skills",
+          "--root",
+          "D:\\s90a\\c\\v\\Lib\\site-packages\\inferrsi\\_atomic\\skills",
+          "resource",
+          "inference-task-router",
+          "references/routes/day0-model.json"
+        ],
+        "exit_code": 0,
+        "stdout": {
+          "path": "inference-task-router-day0-model-json.stdout",
+          "bytes": 141,
+          "sha256": "3f1738f90ec453d6f2f389542cfc06e2688e8e4b685d1b693f7670e4a5b1389a"
+        },
+        "stderr": {
+          "path": "inference-task-router-day0-model-json.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "resolved_card_bytes": 871,
+        "resolved_card_sha256": "77b26d1300e5535d8b595cef95c6c803ea1322e92f38b68ae2905f69355a814f"
+      }
+    },
+    "task-debug": {
+      "ref": "package:inferrsi.common.skills.task_debug",
+      "revision": "sha256:594e919ca8aa82e1db1567ad9145fb0106bbf5da6cbb8e943c99d89260fa97dc",
+      "router_card_sha256": "75241e43d12fb961d3f48d1b683e4df321c0f18e683959aedca9722e78a8b78f",
+      "layer_probes": {
+        "L0": {
+          "bytes": 43,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": null
+        },
+        "L1": {
+          "bytes": 1919,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        },
+        "L2": {
+          "bytes": 3365,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        },
+        "L3": {
+          "bytes": 782,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        }
+      },
+      "entry_cli": {
+        "argv": [
+          "D:/s90a/c/v/Scripts/inferrsi.exe",
+          "skills",
+          "--root",
+          "D:\\s90a\\c\\v\\Lib\\site-packages\\inferrsi\\_atomic\\skills",
+          "enter",
+          "task-debug"
+        ],
+        "exit_code": 0,
+        "stdout": {
+          "path": "enter-task-debug.stdout",
+          "bytes": 3638,
+          "sha256": "b30481109219efdfc6d769453616dc3abc3370e6ec3180b9894d6b7dc25cc49b"
+        },
+        "stderr": {
+          "path": "enter-task-debug.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "instructions_check": "frozen_v0.3.4_sha256_match",
+        "instructions_sha256": "01707debe5adc0e5ffe8ad4f79acef5848544043f2aeede57f5b200a433326ba"
+      },
+      "router_card_cli": {
+        "argv": [
+          "D:/s90a/c/v/Scripts/inferrsi.exe",
+          "skills",
+          "--root",
+          "D:\\s90a\\c\\v\\Lib\\site-packages\\inferrsi\\_atomic\\skills",
+          "resource",
+          "inference-task-router",
+          "references/routes/debug.json"
+        ],
+        "exit_code": 0,
+        "stdout": {
+          "path": "inference-task-router-debug-json.stdout",
+          "bytes": 136,
+          "sha256": "9b81005a1d23d2ce4f1b55a514a533299963e05490ce11c11a1d8c9420399d03"
+        },
+        "stderr": {
+          "path": "inference-task-router-debug-json.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "resolved_card_bytes": 782,
+        "resolved_card_sha256": "75241e43d12fb961d3f48d1b683e4df321c0f18e683959aedca9722e78a8b78f"
+      }
+    },
+    "task-derived-engine": {
+      "ref": "package:inferrsi.common.skills.task_derived_engine",
+      "revision": "sha256:ba98276e66ee17764fa9b11e791bef44b7b136427e0f7c8cf692212c387afdec",
+      "router_card_sha256": "3ab030bcd04db76781d20dccb27b62963b4fd996e05edfb0c38e2680018d8222",
+      "layer_probes": {
+        "L0": {
+          "bytes": 50,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": null
+        },
+        "L1": {
+          "bytes": 1942,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        },
+        "L2": {
+          "bytes": 3302,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        },
+        "L3": {
+          "bytes": 983,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        }
+      },
+      "entry_cli": {
+        "argv": [
+          "D:/s90a/c/v/Scripts/inferrsi.exe",
+          "skills",
+          "--root",
+          "D:\\s90a\\c\\v\\Lib\\site-packages\\inferrsi\\_atomic\\skills",
+          "enter",
+          "task-derived-engine"
+        ],
+        "exit_code": 0,
+        "stdout": {
+          "path": "enter-task-derived-engine.stdout",
+          "bytes": 3565,
+          "sha256": "205e06edbf3e89e0be6ed04910a153d4cb5b6493d0398b942136a13745c236cf"
+        },
+        "stderr": {
+          "path": "enter-task-derived-engine.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "instructions_check": "frozen_v0.3.4_sha256_match",
+        "instructions_sha256": "757fb5644051e8aba790fcdb1265244fbd29f3007ba5970adc88b60e8567c09a"
+      },
+      "router_card_cli": {
+        "argv": [
+          "D:/s90a/c/v/Scripts/inferrsi.exe",
+          "skills",
+          "--root",
+          "D:\\s90a\\c\\v\\Lib\\site-packages\\inferrsi\\_atomic\\skills",
+          "resource",
+          "inference-task-router",
+          "references/routes/derived-engine.json"
+        ],
+        "exit_code": 0,
+        "stdout": {
+          "path": "inference-task-router-derived-engine-json.stdout",
+          "bytes": 145,
+          "sha256": "311ff435abf1bc47c4049640718ccaa978d41aa87d23c54bb9c023799497e96e"
+        },
+        "stderr": {
+          "path": "inference-task-router-derived-engine-json.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "resolved_card_bytes": 983,
+        "resolved_card_sha256": "3ab030bcd04db76781d20dccb27b62963b4fd996e05edfb0c38e2680018d8222"
+      }
+    },
+    "task-independent-engine": {
+      "ref": "package:inferrsi.common.skills.task_independent_engine",
+      "revision": "sha256:53b2e913bcee074319ffe3b9b84005c815158623c236af1d089ee0eb0714f61c",
+      "router_card_sha256": "f2208c40871306fe4be21f84a099c551013eda26e55bff02d95ba60739b8fade",
+      "layer_probes": {
+        "L0": {
+          "bytes": 44,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": null
+        },
+        "L1": {
+          "bytes": 2225,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        },
+        "L2": {
+          "bytes": 3713,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        },
+        "L3": {
+          "bytes": 960,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        }
+      },
+      "entry_cli": {
+        "argv": [
+          "D:/s90a/c/v/Scripts/inferrsi.exe",
+          "skills",
+          "--root",
+          "D:\\s90a\\c\\v\\Lib\\site-packages\\inferrsi\\_atomic\\skills",
+          "enter",
+          "task-independent-engine"
+        ],
+        "exit_code": 0,
+        "stdout": {
+          "path": "enter-task-independent-engine.stdout",
+          "bytes": 3982,
+          "sha256": "023bcac82564b9b31655a5267b7d87eb51633786e4a654e39830a52ce47302ad"
+        },
+        "stderr": {
+          "path": "enter-task-independent-engine.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "instructions_check": "frozen_v0.3.4_sha256_match",
+        "instructions_sha256": "6e698e4512a7934c7555d6e03c17035f808e892889f55320c5ba5be307d9a2f0"
+      },
+      "router_card_cli": {
+        "argv": [
+          "D:/s90a/c/v/Scripts/inferrsi.exe",
+          "skills",
+          "--root",
+          "D:\\s90a\\c\\v\\Lib\\site-packages\\inferrsi\\_atomic\\skills",
+          "resource",
+          "inference-task-router",
+          "references/routes/independent-engine.json"
+        ],
+        "exit_code": 0,
+        "stdout": {
+          "path": "inference-task-router-independent-engine-json.stdout",
+          "bytes": 149,
+          "sha256": "14b58982d2d974885b36413a7db0e46a7a75f8882497822e7f958fa892dc5088"
+        },
+        "stderr": {
+          "path": "inference-task-router-independent-engine-json.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "resolved_card_bytes": 960,
+        "resolved_card_sha256": "f2208c40871306fe4be21f84a099c551013eda26e55bff02d95ba60739b8fade"
+      }
+    },
+    "task-performance": {
+      "ref": "package:inferrsi.common.skills.task_performance",
+      "revision": "sha256:8eb5e7278b48e54034614d7e0beb32a0032eb7f3fd47bb6f9bf39cb5c20e0dd9",
+      "router_card_sha256": "4904e6b403f8390ddc6d11c962491ec42683ec7e29eb4a2be4075bb052bd31fa",
+      "layer_probes": {
+        "L0": {
+          "bytes": 44,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": null
+        },
+        "L1": {
+          "bytes": 1952,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        },
+        "L2": {
+          "bytes": 3488,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        },
+        "L3": {
+          "bytes": 843,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        }
+      },
+      "entry_cli": {
+        "argv": [
+          "D:/s90a/c/v/Scripts/inferrsi.exe",
+          "skills",
+          "--root",
+          "D:\\s90a\\c\\v\\Lib\\site-packages\\inferrsi\\_atomic\\skills",
+          "enter",
+          "task-performance"
+        ],
+        "exit_code": 0,
+        "stdout": {
+          "path": "enter-task-performance.stdout",
+          "bytes": 6305,
+          "sha256": "8737185631730f29f21366e9aa42cc0848db3baa1bd898aadbcdd08548246093"
+        },
+        "stderr": {
+          "path": "enter-task-performance.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "instructions_check": "new_entry_present",
+        "instructions_sha256": "1a59706d86abb62a7ab4a135b840a2991de5d8fcfa5f3e655c97fc3b362ff021"
+      },
+      "router_card_cli": {
+        "argv": [
+          "D:/s90a/c/v/Scripts/inferrsi.exe",
+          "skills",
+          "--root",
+          "D:\\s90a\\c\\v\\Lib\\site-packages\\inferrsi\\_atomic\\skills",
+          "resource",
+          "inference-task-router",
+          "references/routes/performance.json"
+        ],
+        "exit_code": 0,
+        "stdout": {
+          "path": "inference-task-router-performance-json.stdout",
+          "bytes": 142,
+          "sha256": "28f5f35fe8a09b3482bf478b895aac5bcd83be7654d069d38fcb7c4288fe4c3c"
+        },
+        "stderr": {
+          "path": "inference-task-router-performance-json.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "resolved_card_bytes": 843,
+        "resolved_card_sha256": "4904e6b403f8390ddc6d11c962491ec42683ec7e29eb4a2be4075bb052bd31fa"
+      }
+    },
+    "task-version-alignment": {
+      "ref": "package:inferrsi.common.skills.task_version_alignment",
+      "revision": "sha256:8e74f9c412e71ea923b5fb47ca55eaa2a2755df77ca14c995df148d8e632fede",
+      "router_card_sha256": "4243e305578e50ddc88bf4465447e716bbe9d22e4a0122189ad58a50e2267bf1",
+      "layer_probes": {
+        "L0": {
+          "bytes": 46,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": null
+        },
+        "L1": {
+          "bytes": 1862,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        },
+        "L2": {
+          "bytes": 3243,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        },
+        "L3": {
+          "bytes": 919,
+          "exact": true,
+          "source_verified": true,
+          "one_short": "over_budget",
+          "foreign": "not_applicable"
+        }
+      },
+      "entry_cli": {
+        "argv": [
+          "D:/s90a/c/v/Scripts/inferrsi.exe",
+          "skills",
+          "--root",
+          "D:\\s90a\\c\\v\\Lib\\site-packages\\inferrsi\\_atomic\\skills",
+          "enter",
+          "task-version-alignment"
+        ],
+        "exit_code": 0,
+        "stdout": {
+          "path": "enter-task-version-alignment.stdout",
+          "bytes": 3534,
+          "sha256": "1a9cd03360599dd27edb1cfc63c63112abc84a31072aed0f865278eeb5a80ef5"
+        },
+        "stderr": {
+          "path": "enter-task-version-alignment.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "instructions_check": "frozen_v0.3.4_sha256_match",
+        "instructions_sha256": "d0685657b7a7ce02130276284a0e68b6998cf3aab55ee96a40d979975a8e7924"
+      },
+      "router_card_cli": {
+        "argv": [
+          "D:/s90a/c/v/Scripts/inferrsi.exe",
+          "skills",
+          "--root",
+          "D:\\s90a\\c\\v\\Lib\\site-packages\\inferrsi\\_atomic\\skills",
+          "resource",
+          "inference-task-router",
+          "references/routes/version-align.json"
+        ],
+        "exit_code": 0,
+        "stdout": {
+          "path": "inference-task-router-version-align-json.stdout",
+          "bytes": 144,
+          "sha256": "4f8903612fc033302c5a7fa77fdc5e63e6c9a31e0cbfac93fd448cf8faab3d17"
+        },
+        "stderr": {
+          "path": "inference-task-router-version-align-json.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "resolved_card_bytes": 919,
+        "resolved_card_sha256": "4243e305578e50ddc88bf4465447e716bbe9d22e4a0122189ad58a50e2267bf1"
+      }
+    }
+  },
+  "public_cli_calls": 14,
+  "router_no_task": "not_applicable",
+  "cwd": "D:\\RSI-workspace",
+  "selection": {
+    "INFERRSI_KNOWLEDGE_GENERATION": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e"
+  },
+  "matches_prior_raw_streams": 28,
+  "wheel": "inferrsi-0.3.5-py3-none-any.whl",
+  "scope": "Maintainer reproduction on the installed shared candidate"
+}
