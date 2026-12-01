@@ -1,0 +1,7 @@
+# Public DeepInfer L1 replay for InferRSI #840
+
+This is a local integration check of the 13 reviewed source changes at PR head `3d24177536313b7eb8b222ccabd22d5c4555a40f` on shared candidate `ae3e0a082b98bb1d0d40d4339f74333700621a03`. The clean merge tree is `b3d2c3f3edf02cbcd2015767cb973f672e8af13f`. All 13 changed paths match the PR head blobs. The CLI tree matches the candidate blobs and provides its sealed checkout projection. The exact standalone PR head predates that CLI. The integration tree has no published branch or release pin.
+
+`build.json` records the local seal, sdist, wheel, and clean pip installation identities. The local staged build excludes the legacy skill library and verifies all sealed file digests in the installed wheel. `public-cards.json` records the installed CLI calls run outside the checkout and their comparisons to the frozen `v0.3.4` receipts. `calls/` contains the raw stdout and stderr. The separate preexisting exact-PR Reader evidence covers the six original files and 14 L0–L3 slice deliveries.
+
+The exact budgets are 6,700 B for `checkout:bound-windowed-attention-replay` and 6,468 B for `checkout:budget-speculative-verification`. The one-byte-short cases use 6,699 B and 6,467 B respectively. The public card asserts `partial` and `missing_fields` of `validation`. Changes to the expected card identity are limited to the composition revision. The public candidate receipt verifies the source prefix against the original `SKILL.md` bytes from `v0.3.4`.
