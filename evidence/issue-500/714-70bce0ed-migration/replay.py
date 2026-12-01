@@ -196,6 +196,7 @@ def replay(wheel, work, env, args):
     return dict(candidate=CANDIDATE, code_tree=TREES[CANDIDATE], generation=GENERATION,
                 manifest_sha256=MANIFEST_SHA, wheel_sha256=wheel_sha,
                 author_wheel_sha256_match=wheel_sha == AUTHOR_WHEEL_SHA,
+                scope="local_reproducibility", per_pin_publication_permissions_verified=False,
                 public_cli_calls=2 * len(results), tasks=results)
 
 
@@ -224,7 +225,8 @@ def main():
     result = replay(wheel, args.output, env, args)
     result["input"] = "author_wheel" if args.wheel else "independent_rebuild"
     (args.output / "receipt.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-    print(f"{result['public_cli_calls']} public CLI calls matched; {args.output / 'receipt.json'}")
+    print(f"Local reproducibility: {result['public_cli_calls']} public CLI calls matched; "
+          f"{args.output / 'receipt.json'}")
 
 
 if __name__ == "__main__":

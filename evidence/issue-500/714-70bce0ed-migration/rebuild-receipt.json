@@ -5,6 +5,8 @@
   "manifest_sha256": "559d98d154afe96926302b8d5c0694d831ba098282e413bbe944b8a5418d0d8e",
   "wheel_sha256": "48a12208bce75c2361bd88fe9f9dce0797aaa0b3e2f78b27f914bfaa3d4ba5ad",
   "author_wheel_sha256_match": true,
+  "scope": "local_reproducibility",
+  "per_pin_publication_permissions_verified": false,
   "public_cli_calls": 14,
   "tasks": {
     "task-accuracy": {
