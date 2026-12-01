@@ -5,15 +5,24 @@ from __future__ import annotations
 import hashlib
 import json
 import socket
+from contextlib import contextmanager
+from types import SimpleNamespace as NS
 
 import pytest
+import run_ascend_eager
 from ascend_eager_attestation import load_inputs, owner_proof, verify_mounted_inputs
 from run_ascend_eager import (
+    PRIMARY_MODULE,
+    PRIMARY_WITNESS,
+    arm_fault_recovery,
     build_parser,
     compare_inputs,
     equivalent_noop_variant,
+    run_check,
     sample_variant,
 )
+
+from inferrsi.box.protocol import Identity, source_hash
 
 
 def test_docker_and_model_attestation_rechecks_local_bytes(tmp_path, monkeypatch):
@@ -170,3 +179,144 @@ class Qwen3ForCausalLM:
     sec_equiv = equivalent_noop_variant(secondary_src, "Qwen3ForCausalLM.forward", marker=7)
     expected_sec = '"""Forward pass."""\n        _box_equiv_marker = 7\n        return input_ids'
     assert expected_sec in sec_equiv
+
+
+def test_after_respawn_check_binds_new_startup_and_preserves_old_evidence(monkeypatch):
+    old_startup = {"pid": 100, "worker": {"pid": 101, "rank": 0, "device": "npu:0"}}
+    new_startup = {"pid": 200, "worker": {"pid": 202, "rank": 0, "device": "npu:0"}}
+
+    def make_check_receipt(worker_pid: int) -> dict:
+        return {
+            "operation": "check",
+            "code": "ok",
+            "details": {
+                "completed": True,
+                "output": {"token_ids": [12, 34], "text": "ok"},
+                "witnesses": {
+                    PRIMARY_WITNESS: {
+                        "hit": True,
+                        "calls": 1,
+                        "pid": worker_pid,
+                        "rank": 0,
+                        "device": "npu:0",
+                    }
+                },
+            },
+        }
+
+    class StubBox:
+        def __init__(self, worker_pid: int):
+            self.worker_pid = worker_pid
+
+        def check(self, workload, payload):
+            return make_check_receipt(self.worker_pid)
+
+        def accept_evidence(self, receipt):
+            return True
+
+    # Direct run_check regression: accepts new worker witness, rejects old worker witness,
+    # and preserves evidence["startup"] untouched.
+    evidence = {"startup": old_startup, "startup_after_respawn": new_startup, "checks": {}}
+    details = run_check(
+        StubBox(202),
+        evidence,
+        "after_respawn",
+        observe_targets=[PRIMARY_WITNESS],
+        startup=evidence["startup_after_respawn"],
+    )
+    assert details["witnesses"][PRIMARY_WITNESS]["pid"] == 202
+    assert evidence["startup"] == old_startup
+    assert evidence["startup_after_respawn"] == new_startup
+
+    with pytest.raises(RuntimeError, match="after_respawn witness crossed worker identity"):
+        run_check(
+            StubBox(101),
+            evidence,
+            "after_respawn",
+            observe_targets=[PRIMARY_WITNESS],
+            startup=evidence["startup_after_respawn"],
+        )
+    assert evidence["startup"] == old_startup
+
+    # End-to-end arm_fault_recovery regression verifying the real respawn call site.
+    base_source = (
+        "class NPUModelRunner:\n"
+        "    def sample(self, hidden_states, input_batch, grammar_output):\n"
+        "        return super().sample(hidden_states, input_batch, grammar_output)\n"
+    )
+    base_hash = source_hash(base_source)
+
+    def run_fault_arm(*, stale_after_respawn_pid: bool) -> dict:
+        old_id = Identity("inst-1", "lease-1", "npu-0", 0, "act-1")
+        new_id = Identity("inst-2", "lease-1", "npu-0", 0, "act-2")
+        lab = NS(startup=old_startup, delay_reply=False, cleanup_proof=None)
+
+        class FaultStubBox:
+            def __init__(self):
+                self.identity = old_id
+                self.isolated = False
+                self.diagnostics = []
+                self.respawned = False
+
+            def source(self, module):
+                if self.isolated:
+                    return {"operation": "source", "code": "in_doubt", "details": {}}
+                return {
+                    "operation": "source",
+                    "code": "ok",
+                    "details": {"source": base_source, "source_hash": base_hash},
+                }
+
+            def check(self, workload, payload):
+                pid = 101 if (not self.respawned or stale_after_respawn_pid) else 202
+                receipt = make_check_receipt(pid)
+                receipt["identity_instance"] = self.identity.instance_id
+                return receipt
+
+            def accept_evidence(self, receipt):
+                return not self.isolated and receipt.get("identity_instance") == (
+                    self.identity.instance_id
+                )
+
+            def install(self, patch):
+                if patch.patch_id == "bad-syntax":
+                    return {"operation": "install", "code": "restart_required", "details": {}}
+                if patch.patch_id == "stale-base":
+                    return {"operation": "install", "code": "base_mismatch", "details": {}}
+                if patch.patch_id == "late-install":
+                    self.isolated = True
+                    self.diagnostics.append({"reason": "late_receipt", "phase": "committed"})
+                    return {"operation": "install", "code": "in_doubt", "details": {}}
+                return {"operation": "install", "code": "ok", "details": {}}
+
+            def uninstall(self):
+                return {"operation": "uninstall", "code": "ok", "details": {}}
+
+            def reset(self, kind):
+                assert kind == "respawn"
+                self.isolated = False
+                self.respawned = True
+                self.identity = new_id
+                lab.cleanup_proof = {"domain_empty": True}
+                lab.startup = new_startup
+                return {"operation": "reset_respawn", "code": "ok", "details": {}}
+
+        @contextmanager
+        def fake_session(args, ev, **kwargs):
+            ev["startup"] = lab.startup
+            yield FaultStubBox(), lab
+
+        monkeypatch.setattr(run_ascend_eager, "session", fake_session)
+        ev = {"checks": {}}
+        args = NS(hot_evidence={"parent_source_hashes": {PRIMARY_MODULE: base_hash}})
+        arm_fault_recovery(args, ev)
+        return ev
+
+    ev = run_fault_arm(stale_after_respawn_pid=False)
+    assert ev["startup"] == old_startup
+    assert ev["startup_after_respawn"] == new_startup
+    assert ev["checks"]["parent"]["details"]["witnesses"][PRIMARY_WITNESS]["pid"] == 101
+    assert ev["checks"]["after_respawn"]["details"]["witnesses"][PRIMARY_WITNESS]["pid"] == 202
+
+    with pytest.raises(RuntimeError, match="after_respawn witness crossed worker identity"):
+        run_fault_arm(stale_after_respawn_pid=True)

@@ -248,6 +248,7 @@ def run_check(
     prompts: list[str] | None = None,
     sampling_params: dict | None = None,
     observe_targets: list[str] | None = None,
+    startup: dict | None = None,
 ) -> dict:
     payload: dict = {}
     if prompts is not None:
@@ -261,7 +262,8 @@ def run_check(
     result = box.check(workload, payload)
     details = ok(result)
     require(box.accept_evidence(result), f"{name} evidence was not accepted for active generation")
-    worker = evidence["startup"]["worker"]
+    active_startup = evidence["startup"] if startup is None else startup
+    worker = active_startup["worker"]
     for proof in details["witnesses"].values():
         require(
             all(proof[key] == worker[key] for key in ("pid", "rank", "device")),
@@ -760,7 +762,11 @@ def arm_fault_recovery(args: argparse.Namespace, evidence: dict) -> None:
         )
         evidence["startup_after_respawn"] = lab.startup
         after_respawn = run_check(
-            box, evidence, "after_respawn", observe_targets=[PRIMARY_WITNESS]
+            box,
+            evidence,
+            "after_respawn",
+            observe_targets=[PRIMARY_WITNESS],
+            startup=evidence["startup_after_respawn"],
         )
         require(
             after_respawn["output"]["token_ids"] == parent_tokens,
