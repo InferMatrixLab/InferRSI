@@ -83,11 +83,11 @@ jobs:
             echo "::notice::No release due for this channel."
           fi
 
-  build:
+  validate:
     needs: plan
     if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 60
     env:
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
       RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
@@ -109,10 +109,37 @@ jobs:
           git tag "$RELEASE_TAG" "$RELEASE_COMMIT"
       - name: Run CPU checks before release
         run: |
-          python -m pip install -e ".[dev]" build twine
+          python -m pip install -e ".[dev]"
           ruff check src tests tools plugins/workswarm
           pytest
           test -z "$(git status --porcelain)"
+
+  build:
+    needs: [plan, validate]
+    if: needs.plan.outputs.release == 'true' && needs.validate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+      RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+      # Multiple reserved tags can share a commit after failed publication.
+      SETUPTOOLS_SCM_PRETEND_VERSION_FOR_INFERRSI: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Validate source and create the local version tag
+        shell: bash
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$RELEASE_COMMIT" ]]
+          git tag "$RELEASE_TAG" "$RELEASE_COMMIT"
+      - name: Install release build dependencies
+        run: python -m pip install -e ".[skills]" build twine
       - name: Prepare the exact release source and Knowledge generation
         id: stage
         shell: bash
