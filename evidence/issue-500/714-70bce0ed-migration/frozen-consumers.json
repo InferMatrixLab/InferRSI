@@ -1,0 +1,1398 @@
+{
+  "aggregate": "sha256:502067b90d93cae5a58c6afd65dae5a4cbe183fd29ffb21ea67e8d703e66425d",
+  "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+  "refs": {
+    "package:inferrsi.ascend.skills.ascend_aclgraph_capture_replay": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/ascend/ascend-aclgraph-capture-replay/SKILL.md",
+          "sha256": "ca2a29e7577f6a3bdadea1741158dc60bd22fd2d0e8475638f54eb5307734543"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 6907,
+      "record_json_sha256": "8fd496d9c7a117b8c69a7124d3dd8f2e99f7b0671e8dcd6a13dd4807018f93d6",
+      "required_members": 716,
+      "revision": "sha256:9e4885247333e3522ee7092410fa0ed29efcdaa07388af3a5c9d627b5d32dcf0"
+    },
+    "package:inferrsi.ascend.skills.ascend_device_health": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/ascend/ascend-device-health/SKILL.md",
+          "sha256": "526bc4c3a277e3d1773a2bed81db60ad99f077aa1569302351ff66a4a4c27f7d"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 5736,
+      "record_json_sha256": "01bb738470f40d07262bae101c116975736e0af0016a45a79d3a0e5a21fe314b",
+      "required_members": 716,
+      "revision": "sha256:b7d75bd325b284b4f05e5b91bdf231f2ffc5c44fa5e7e6f044617be4ebcc0d4d"
+    },
+    "package:inferrsi.ascend.skills.ascend_distributed_parallel": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/ascend/ascend-distributed-parallel/SKILL.md",
+          "sha256": "cd9a681bd117a38004a6374e9aacba773cbc6cdfea6f7a3eb465bda564175ddf"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 11453,
+      "record_json_sha256": "cec9baff4601737653dd01ecf09ee4a0b2b0a75883fe24619a3b7f847b4fc8d9",
+      "required_members": 716,
+      "revision": "sha256:8b8e96bde03c18c890c678d4c6bdf22d504481bdb1b8daf5387b8eb4a7310572"
+    },
+    "package:inferrsi.ascend.skills.ascend_graph_mode": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/ascend/ascend-graph-mode/SKILL.md",
+          "sha256": "f22e7b06c16b5a5427c3bab6b34b4ef6cd27e10af1d1705a1276c0f7440eeb41"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 9740,
+      "record_json_sha256": "66ac62d611177e121dc0ca7cb268678188d1b937680a456d7af2ad96c6c814ec",
+      "required_members": 716,
+      "revision": "sha256:229e4cd504e23d78a5c86b369fc359942d36d321385ea7c36841741b2872be1b"
+    },
+    "package:inferrsi.ascend.skills.ascend_model_adaptation": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/ascend/ascend-model-adaptation/SKILL.md",
+          "sha256": "64d9c5ae031ae55674862765a17195b19e749d721fc5d3e7c7abefd3b35e1152"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 7957,
+      "record_json_sha256": "895b762bf4f22d0f7bb97078dc5e1b6b0ef082714fe19ec0ab312db96070a251",
+      "required_members": 716,
+      "revision": "sha256:dd4aea04f2fc2b083af1d7de9fcd27d0afd3b2826d89ba6e3ddc4a151edb950a"
+    },
+    "package:inferrsi.ascend.skills.ascend_operator_profiling": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/ascend/ascend-operator-profiling/SKILL.md",
+          "sha256": "927b19960629173945604ffae9dfe5982429c86c2b33c3d8b8ad7552a3e2f388"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 6109,
+      "record_json_sha256": "320c57ad82002912892c362e21fdda52773bff54bb9d0905dc177ba82a6c0cb2",
+      "required_members": 716,
+      "revision": "sha256:eec571c3b3e72e22ecc16bdd078a1263c910139262b9bfdf975f64c10e6c421b"
+    },
+    "package:inferrsi.ascend.skills.ascend_operator_tuning": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/ascend/ascend-operator-tuning/SKILL.md",
+          "sha256": "179620517814dc4b62702cd82694949ae44a2fc3226f3aec88d671ee0c6f830a"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 7896,
+      "record_json_sha256": "c99b18f56fe48bc85966a330899f113e7ba04423c37855cbb6a419fbf81ba599",
+      "required_members": 716,
+      "revision": "sha256:4468fe93396bcb03a9daa0ca9f68dc2e9100d85aea0f516c976b066ce58c9a0d"
+    },
+    "package:inferrsi.ascend.skills.ascend_optimization_casebook": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/casebooks/ascend/ascend-optimization-casebook/SKILL.md",
+          "sha256": "b1ffddd0784743840606c151e7cf23f6eb5466e90f93f6d91214fded73c0be4a"
+        }
+      },
+      "owner": "casebooks",
+      "record_json_bytes": 5932,
+      "record_json_sha256": "8b36d24ebeefdc1b6e093fe0550ff3dc0d1c7bad939ccfc2326c35557c09a575",
+      "required_members": 716,
+      "revision": "sha256:be745b9ccf05f4e357628995237dfe2b99c59bd8ea63a9b06d3c213ba086b684"
+    },
+    "package:inferrsi.ascend.skills.ascend_performance_analysis": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/ascend/ascend-performance-analysis/SKILL.md",
+          "sha256": "7b28775f2615800d10cd91269d7994f3c97c38fd9dc39d970308f06b4c36beff"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 10445,
+      "record_json_sha256": "090107a312f9cb9fb4593ade43f8562f86ab5ef83e2db1ebc50070f3c0a44bd4",
+      "required_members": 716,
+      "revision": "sha256:39ee10f82bec39fe8c3edab55a097b5fa8f1865a1ca053cadde0fd38d5a75225"
+    },
+    "package:inferrsi.ascend.skills.ascend_video_diffusion_optimization": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/ascend/ascend-video-diffusion-optimization/SKILL.md",
+          "sha256": "955e5b65c86cf6b39e9dd042c4f0d5d3e4869d708daba2a77bc4cac7b8dbff33"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 8507,
+      "record_json_sha256": "0695f6ce37e6410d4e92d2b257ec76470b60a800d1517628b6f61e5dd80ac15e",
+      "required_members": 716,
+      "revision": "sha256:7b74f40510619dafa61f66df0794ca4d93dfc343fb214cad451174e8b6e8fc4e"
+    },
+    "package:inferrsi.ascend.skills.ascendc_tiling_design": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/ascend/ascendc-tiling-design/SKILL.md",
+          "sha256": "5d7afc6e33b5224c53dfca2f97a2e56c44d51216ab59c3ec6bf984511983ce8a"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 6254,
+      "record_json_sha256": "b7b3a7e98adc6217de39ccf428eae09a686341dfdbb7999166783f93e5db1e4e",
+      "required_members": 716,
+      "revision": "sha256:67471a867f7e11c4afbb72a602fcdf982815657a265ea9fdf8f8464bf5ee6fa4"
+    },
+    "package:inferrsi.ascend.skills.cann_attribution_overlap": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/ascend/cann-attribution-overlap/SKILL.md",
+          "sha256": "3c0f31b2c7d6b4c121139d8aaa95f40aa2ae3f9eb23ce07dfea8b865e89731e1"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 7338,
+      "record_json_sha256": "a1fbb0ad9482e2752d82843323b320829c0f8b40dc36422f3c244662d8b1b365",
+      "required_members": 716,
+      "revision": "sha256:f7b9fc05b579301274488612ecc6e28cf8d24fc921b609e65fee9523ecfae065"
+    },
+    "package:inferrsi.ascend.skills.torch_npu": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/frameworks/torch-npu/torch-npu/SKILL.md",
+          "sha256": "94b08de8f9666cf19c4f479da32cf6d40bd122a8689afcdac8cea55768e98a30"
+        }
+      },
+      "owner": "systems/frameworks",
+      "record_json_bytes": 24260,
+      "record_json_sha256": "9065dac5d7374aea7b6c106f3bdf6df6b61bd4ba98a8848c201cead63c1f0e10",
+      "required_members": 716,
+      "revision": "sha256:7938e70f0b6d0e41916338508df88661140b93631b3436b8b7f2dbd1ec250004"
+    },
+    "package:inferrsi.ascend.skills.torchnpu_device_memory_lifecycle": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/ascend/torchnpu-device-memory-lifecycle/SKILL.md",
+          "sha256": "11cf02d6ef936b7ea8b1b1f941137f676f8b3a122db4f6d9e48b1be249c304f0"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 6309,
+      "record_json_sha256": "7a3b0d87038708f477666a7b39fed940f5bb6690f1af3be14e66ec7abf8e640c",
+      "required_members": 716,
+      "revision": "sha256:fc8d6aa6e83d71e6907e9b594681449e2b92d95dba369399ee05ec8d280fec0a"
+    },
+    "package:inferrsi.ascend.skills.torchnpu_pinned_host_memory_lifecycle": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/ascend/torchnpu-pinned-host-memory-lifecycle/SKILL.md",
+          "sha256": "5cf992ee8b6bf4a7a07d83fa2568e4238feb5b187e61d1bff82a054aa4c58863"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 6281,
+      "record_json_sha256": "96fc14a7d6614e515d462826cc6a6149cae4a10bd040b38df9a28d1dced9b3eb",
+      "required_members": 716,
+      "revision": "sha256:8e52cb91104310919cdb836f40f7dfa613f030442fdb07eb6fba8b8000955963"
+    },
+    "package:inferrsi.ascend.skills.vllm_ascend": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/vllm-ascend/SKILL.md",
+          "sha256": "c8d829d6c4536f269ce2c4c816fb475faba0bb6c33c2782ce4d90ae6f7156e74"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 12734,
+      "record_json_sha256": "615094979e3e2a16582c280bca2aeaa4ee32f80fd61cceef0c4e1db5403b69e3",
+      "required_members": 716,
+      "revision": "sha256:901b3695157062fb0c0b2c181cf89b4f14595554f6dfa5ef81c92542446e0c73"
+    },
+    "package:inferrsi.common.skills.assess_serving_preemption": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/planning/assess-serving-preemption/SKILL.md",
+          "sha256": "7167ef93338f5acdf2eab867372748259bfd7cfc8480ea7ddefe166882e04570"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 9356,
+      "record_json_sha256": "8e9ae5b813351ab419ec8a72772abf575c789f26a26a16f86f09685c834433e5",
+      "required_members": 716,
+      "revision": "sha256:5f7b8c06d472e5c5710009b39ec6c42ddeebf3e72c3b023e167f6e3ffd399e02"
+    },
+    "package:inferrsi.common.skills.assess_split_backward_schedule": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/planning/assess-split-backward-schedule/SKILL.md",
+          "sha256": "f777607e0158371f4025efff3fa63e57e1622e2a86ec087cc580f076681e9ac5"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 8577,
+      "record_json_sha256": "94b8695fd505b80d1661ee23b7b57b5a8b87776ccb56683aa16a6c0481696dee",
+      "required_members": 716,
+      "revision": "sha256:55b3e45aeecf2c6a6d4cb043eca4344970245bf080753a03199c08002b5a5382"
+    },
+    "package:inferrsi.common.skills.audit_fixed_workload_claim": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/measurement/audit-fixed-workload-claim/SKILL.md",
+          "sha256": "30d5303418fd5748649fa38ffd525a885749ee8d93a02b41b7efc27ae74fb471"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 7281,
+      "record_json_sha256": "bb145d21d30b45de21084978652d7d71ddeddebf7a84fff34f5efd71d95c9732",
+      "required_members": 716,
+      "revision": "sha256:b649ce79823f19e4908ad0cd91dd02568b47a458e6766cf3bbb7da3bb7fcdfa1"
+    },
+    "package:inferrsi.common.skills.audit_h3_metal_fasth3_semantics": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/h3-metal/audit-h3-metal-fasth3-semantics/SKILL.md",
+          "sha256": "988eed832af47f41e574995d78bdb55117ed8ee14b6127f9b18209d0ec5d843e"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 13358,
+      "record_json_sha256": "963316a66a301d203a72ba2a126f9848cd4d680a14337eb0e3e97fb5669ee013",
+      "required_members": 716,
+      "revision": "sha256:f40511eb3572bac72c2288c6922fc3c81d39d2837983058e6b0540412ec78eb4"
+    },
+    "package:inferrsi.common.skills.audit_h3_runtime_residency": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/h3-c/audit-h3-runtime-residency/SKILL.md",
+          "sha256": "dd9539c5189582df0ffac7cf24461e377298507566cec44ca3bb9dec1def4b8d"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 13634,
+      "record_json_sha256": "cd4bf79ffc50656e86efe1a525ec86fec13a56b32ce976261d362e16e908b1e7",
+      "required_members": 716,
+      "revision": "sha256:ccbc601e92b35a672cb98498d0779598d0a837baa33cc3c483660a8de5d7f437"
+    },
+    "package:inferrsi.common.skills.audit_llama_runtime_state": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/llama-cpp/audit-llama-runtime-state/SKILL.md",
+          "sha256": "fb53c38204f3eb5fcadaa4870cc8b111bf2f3b92696a0a2dd2d9b41d4a905e88"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 7658,
+      "record_json_sha256": "c6a0081a590fe79b77355c373ab94d70166a01c4e81a307cc95609a085c3c3c3",
+      "required_members": 716,
+      "revision": "sha256:8c609b9e9f8b243a33f9720ea8905821acec2df3d50451055765c6584584273c"
+    },
+    "package:inferrsi.common.skills.audit_recurrent_kv_finalization": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/vllm-rlt/audit-recurrent-kv-finalization/SKILL.md",
+          "sha256": "fb59f58e1c1ee9490f9c933b9c5ac7788bff367511e6f947c96f53939fc8f521"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 9743,
+      "record_json_sha256": "00153e36b4801c4c2a46e604c61b5fa72e4bab82500b87b3fc29abcfffb0cc8b",
+      "required_members": 716,
+      "revision": "sha256:8fadec4f075342ffd08792d6a0bcc2c4cc8291e4795e3b098423e5356ab01513"
+    },
+    "package:inferrsi.common.skills.audit_sd_cpp_residency": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/stable-diffusion-cpp/audit-sd-cpp-residency/SKILL.md",
+          "sha256": "0a2ea4dcff90a283cbf1e835f6e8b93a160ffc9f0e6400aa00aae3ad0306b184"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 12384,
+      "record_json_sha256": "21a163eefc1b084cfe74795f7819977e132e0d635bd45e08b6cffd42dfc3f85e",
+      "required_members": 716,
+      "revision": "sha256:aa599da0117ad04c2dfaf36096c91db5ca5d5fe7093f4f9b5dac9e65c8f2d693"
+    },
+    "package:inferrsi.common.skills.audit_sglang_diffusion_lifetimes": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/sglang/audit-sglang-diffusion-lifetimes/SKILL.md",
+          "sha256": "c2f28dae816151a9fc03ee69dea415f2d1415612f33c1fefe960a0f55b30c9b2"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 9179,
+      "record_json_sha256": "85924148f6c8d77a6983539f70d7464adb0b57c6fe2058f1b1e869c023497c6c",
+      "required_members": 716,
+      "revision": "sha256:e208288e35c5732ce1dc076f660d3aa3de9c5fbd955ff23f76192e2a55c7dbd8"
+    },
+    "package:inferrsi.common.skills.audit_vllm_kv_lifetimes": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/vllm/audit-vllm-kv-lifetimes/SKILL.md",
+          "sha256": "10f7ad0b6c04089fa32e9d08b2e0b45b159659ac0e42de8fb91eb19bfe07bb06"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 7277,
+      "record_json_sha256": "5e343f9fa1f646fd4271df90b7f2dffbc0bc43dc642ec8efa8978595ea63ef8b",
+      "required_members": 716,
+      "revision": "sha256:44e571debeb5cbe3358e72ab3e174a11948bc79c417a5cd03b38752907f6bf6c"
+    },
+    "package:inferrsi.common.skills.bound_windowed_attention_replay": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/deepinfer/bound-windowed-attention-replay/SKILL.md",
+          "sha256": "06e007f578f19bda7e047bf860fbbe0c899791553fab99e92ef20e929caded54"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 9495,
+      "record_json_sha256": "4343ed5b5b8407574c322542c4f754d63501b80d79445a3a59759754e6bab8d9",
+      "required_members": 716,
+      "revision": "sha256:94eaa450c914a9a24b6750a77861579b1b703c4857e1363c755437a4549b095e"
+    },
+    "package:inferrsi.common.skills.budget_speculative_verification": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/deepinfer/budget-speculative-verification/SKILL.md",
+          "sha256": "6e0dfacc7aa59b383761798656fd52e99b66fc7794c65dc3fc4f1c180b73072c"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 9106,
+      "record_json_sha256": "5df01f885f023fac6e64353bdfdc6cd9158996f30b73424325269d877bbe9d18",
+      "required_members": 716,
+      "revision": "sha256:cd3b680489542fdfc8ec06448f05e48a71ab565904bc7989ae1d35ff814812e7"
+    },
+    "package:inferrsi.common.skills.calibrate_serving_simulation": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/measurement/calibrate-serving-simulation/SKILL.md",
+          "sha256": "36c1a9f9723347e77e6076b4efb1e35c5967b21c0fd44eaf003ab176c5786bbb"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 10026,
+      "record_json_sha256": "eca013e46313777980e2cb49ed61a28fc5e9b63530b7a1beb2f18f506468e511",
+      "required_members": 716,
+      "revision": "sha256:51276f57b6884729328531482d8c5193631bc0cb62d2d5b1411bd78c1e679bc3"
+    },
+    "package:inferrsi.common.skills.cgroup_resource_controls": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/host/cgroup-resource-controls/SKILL.md",
+          "sha256": "3603cbef2516b00b6079f8b773b4a8aca28659475982c695d3eb36230ae6daef"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 7226,
+      "record_json_sha256": "45a3dadd83bd1d7a2e10fda130a4fca54d8f2f4414322d6cd37647e1b3ec0792",
+      "required_members": 716,
+      "revision": "sha256:1a51e239380bfd87644308042bb8789e3cc45e258ce15e2da212bdb633de7d4b"
+    },
+    "package:inferrsi.common.skills.checkpoint_recovery_consistency": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/planning/checkpoint-recovery-consistency/SKILL.md",
+          "sha256": "cc53f838da409daff0f85c3d4d3867307c00b4f7822cdc042274bd1aea8a95c1"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 9517,
+      "record_json_sha256": "392aab6fa24d03dd477210f37c7b3a5196179143ba5ae9b84cdb14bee0a2c518",
+      "required_members": 716,
+      "revision": "sha256:a332e1554e068b828acd4a881d54f789cfc0d4347fe6c9f7f44279586d35fa59"
+    },
+    "package:inferrsi.common.skills.choose_parallel_training_plan": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/planning/choose-parallel-training-plan/SKILL.md",
+          "sha256": "0e56b44e712af224252fdd8061cc9c0dfc2b22c54f010664644ca61c93f4b27f"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 7793,
+      "record_json_sha256": "513e9dd9d6f621a96d1ec7af1f1d7ba3c9eee9cdc90c5d8a6845adeb1f6233fa",
+      "required_members": 716,
+      "revision": "sha256:ef6bba558a1dab5fcd173efc53c4b451baaaee2541c53d458b539924e3977661"
+    },
+    "package:inferrsi.common.skills.cite_check_downstream_pr": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/workflows/governance/cite-check-downstream-pr/SKILL.md",
+          "sha256": "68ff74b48de1607297aa35e2e8b2eaea12674d938f8c8167b93e55b1044ba858"
+        }
+      },
+      "owner": "workflows",
+      "record_json_bytes": 5847,
+      "record_json_sha256": "70efe85335c137dc6fd720b2a3d96bc3ce622aa88d06f8d313b49159c289770f",
+      "required_members": 716,
+      "revision": "sha256:6e7cf772c73826fb0f8e57b0c3a20688296769e0d0a3dee8120ac9d35102b970"
+    },
+    "package:inferrsi.common.skills.claim_contract": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/workflows/governance/claim-contract/SKILL.md",
+          "sha256": "49cf787427e7842fc0b8cbc1e58091fc4b77a5a48c0cb8fb7aaecd91f8715670"
+        }
+      },
+      "owner": "workflows",
+      "record_json_bytes": 5420,
+      "record_json_sha256": "796ec020436a5f84d9973580715c8f4daf34b0edcbc467251ca690045c7c8a62",
+      "required_members": 716,
+      "revision": "sha256:117e156791fa1a803904094e8ced6b917f0b9ee4eeccc10a843b19d4cc4c876a"
+    },
+    "package:inferrsi.common.skills.comfy_ui": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/comfy-ui/SKILL.md",
+          "sha256": "904de714cd5fad63552b3c62dfdbbaa31b4a02de13e20eba752427b0540f1778"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 8930,
+      "record_json_sha256": "de3b6d65e6c54f3bc85866f536832e665a03f2e79654cd45b37fee2cc9d4643a",
+      "required_members": 716,
+      "revision": "sha256:839094b70b8f2d77e06cfa18ac4dd9a8257f304aa0013273aabc7c01f0e61997"
+    },
+    "package:inferrsi.common.skills.competitor_scan": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/workflows/research/competitor-scan/SKILL.md",
+          "sha256": "7f2613a1fc8e9fc58c3058c4946b85e8d7d49359143d650f711b88b448307ab6"
+        }
+      },
+      "owner": "workflows",
+      "record_json_bytes": 5273,
+      "record_json_sha256": "a9f742bf6e110750a91630ab76eac714ac7220d9e7fe95142817d299b95d4de0",
+      "required_members": 716,
+      "revision": "sha256:92548ca5445149b1d122dc724dccd34beba2be7c51f1a323e0a190fe90527485"
+    },
+    "package:inferrsi.common.skills.dcp_async_save_performance": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/frameworks/pytorch/dcp-async-save-performance/SKILL.md",
+          "sha256": "ed761a1e7efcb7350e9436eab86e708053ba4ba28dd038c135d63f7540e46101"
+        }
+      },
+      "owner": "systems/frameworks",
+      "record_json_bytes": 7352,
+      "record_json_sha256": "90088dc560640b3321e670fd464b4be7d1c7cdd4ee1526168d25be7995ec5852",
+      "required_members": 716,
+      "revision": "sha256:19b1efb3db141d394652c429536c1231d3f768530e8721f2d6e61c8db605b8b1"
+    },
+    "package:inferrsi.common.skills.dense_performance_evidence": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/measurement/dense-performance-evidence/SKILL.md",
+          "sha256": "8fc261fce4be42ef66b3f98cf35bf3b5f8ee6f622494083ddb343f2645d6bf15"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 8485,
+      "record_json_sha256": "ba319d337acad12d40514902a6cc0fcf351c4c10df728a72ec74675abd6819e3",
+      "required_members": 716,
+      "revision": "sha256:a912b676b63d3fc9e9baed31b06ed3c8b13fc29054027e6c41730d6e69af153b"
+    },
+    "package:inferrsi.common.skills.diagnose_vllm_admission_pressure": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/vllm/diagnose-vllm-admission-pressure/SKILL.md",
+          "sha256": "e0dc4374adaf70324bd21f7a5bde5d7cadd7fd84167bcec5ca5004191b1a5cc3"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 12661,
+      "record_json_sha256": "9733808713d108314f97db30739505ee0ebe5b364ef261274619b87030ed4ec4",
+      "required_members": 716,
+      "revision": "sha256:f2c077f6ff9c2d39f06d891bc97e9c09ba7ad30c4fb4db368e319552a242f6da"
+    },
+    "package:inferrsi.common.skills.diffusers_invocation_state": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/frameworks/diffusers/diffusers-invocation-state/SKILL.md",
+          "sha256": "c7743a838e3f50627a998716b5caee99951ac15c14a4b2e848daf7d0bd240a3e"
+        }
+      },
+      "owner": "systems/frameworks",
+      "record_json_bytes": 8234,
+      "record_json_sha256": "6b62433f52ad542db1c3e490cdaeb2cfef7d659e69d7a244a09b6790e75b6278",
+      "required_members": 716,
+      "revision": "sha256:fc0dcd31e18e567257a21170e2ab692587639fd829c5a2ccb4f021653c845b0f"
+    },
+    "package:inferrsi.common.skills.draft_acceptance_issue": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/workflows/governance/draft-acceptance-issue/SKILL.md",
+          "sha256": "2c14533c067c51b9763f80a9df0bf5eb5acd398f4265790c57039fed96d4c497"
+        }
+      },
+      "owner": "workflows",
+      "record_json_bytes": 6355,
+      "record_json_sha256": "124ce8ca7c36a0df0414e3b6ef7e660291e355a36a92f424af2d25502608d8e5",
+      "required_members": 716,
+      "revision": "sha256:1c456ed568651e5af5e7ca922574874b85f0e8fa7798c5facd0beb864c5fde49"
+    },
+    "package:inferrsi.common.skills.dwarfstar": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/dwarfstar/SKILL.md",
+          "sha256": "1f0aa283e08ded546a7fa7505f8772c44be48715e61e9e6edb841af49c6d8da0"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 12831,
+      "record_json_sha256": "4da2d50200473e3979fe0e5bf0fedd80aee1e2a8b54ed912b566bec87065b7bc",
+      "required_members": 716,
+      "revision": "sha256:35997146aaa9919fe4aa2f7464f9366b643c9f7c5a382140e49ab02d1e8feb98"
+    },
+    "package:inferrsi.common.skills.evaluate_elastic_serving_placement": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/planning/evaluate-elastic-serving-placement/SKILL.md",
+          "sha256": "8668e20cea75717fe536cd310b40b5cc1b94e0a25ad097675d3bdaae7c7d8886"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 9012,
+      "record_json_sha256": "077aa447ba343589e3cb2c55197ce72703ab07bb550e4aaef8c8f8330d1e7578",
+      "required_members": 716,
+      "revision": "sha256:ec902644ba5a97ea4703fda1b505776ff3770c830556bdb1b7d5e49397119ae2"
+    },
+    "package:inferrsi.common.skills.generation_cache_lifecycle": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/mlx-lm/generation-cache-lifecycle/SKILL.md",
+          "sha256": "d1a1c3c88e1a84d612aa04138de136e3495e62e91245d962bf0c9b6789359858"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 8207,
+      "record_json_sha256": "35e8ebf25da88068552d0d53d35711a7e916e827e30905f330181140c81690a7",
+      "required_members": 716,
+      "revision": "sha256:aba2722d5c3bb3fbaca254e3aaa7f8ccd28b95ef7d136202d5ac55d0460d564c"
+    },
+    "package:inferrsi.common.skills.host_memory_management": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/host/host-memory-management/SKILL.md",
+          "sha256": "1406a94aaaed8a882a4fca2f78d3dc60e335bdb2e4ae8ce994ea952cf29a92e3"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 12124,
+      "record_json_sha256": "56c08d13762a72c2ae92970683e3ee0161d303713b4bbe319f66cede4a0852c4",
+      "required_members": 716,
+      "revision": "sha256:0a1878a8972543dc296c209d02df85f3749bc595f556b6450a60d17aee5342ae"
+    },
+    "package:inferrsi.common.skills.host_overhead_optimization": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/host/host-overhead-optimization/SKILL.md",
+          "sha256": "8a004388fb04385f6da6f14b2b63b3925a2ae58657d03f41325319fc6db3d1da"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 6549,
+      "record_json_sha256": "94df64b0fc89d9eda98b36e3e888721317bdfdea659b458622f9a68b95255346",
+      "required_members": 716,
+      "revision": "sha256:10262f73a219492963c6c9e2994128fb33867437a5b1e55390d2dc99c01578bb"
+    },
+    "package:inferrsi.common.skills.husky": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/husky/SKILL.md",
+          "sha256": "dcc95d498466d2591513cbe2845374fd415ea83286b59f2eb99e9d749e0113cd"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 10455,
+      "record_json_sha256": "d60595a66c4be158133252bfc73346eca17f26349474159ac6ab6a317f535bd8",
+      "required_members": 716,
+      "revision": "sha256:7090541095c1c9f79fb9b4bcda7f5138ad780169d35ab46f56e960ac904d26aa"
+    },
+    "package:inferrsi.common.skills.inference_benchmark_design": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/measurement/inference-benchmark-design/SKILL.md",
+          "sha256": "d2a78d46556eb49eb711e0ae842ddf248dd00966a3837489d7762f6a2abff641"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 51314,
+      "record_json_sha256": "260d57f2b007108891091dcc0d4a74f608816439bd7d7881c5a6b56ea24bddb8",
+      "required_members": 716,
+      "revision": "sha256:9a32b7ab41d3aa2445539436fbcc589407d3c87c0e344a9395f6625e77332b73"
+    },
+    "package:inferrsi.common.skills.inference_optimization_casebook": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/casebooks/inference/inference-optimization-casebook/SKILL.md",
+          "sha256": "cec75f3a721dd13e6913b597d5373833a14c39d9048951a30c4864dd2c49aac8"
+        }
+      },
+      "owner": "casebooks",
+      "record_json_bytes": 11492,
+      "record_json_sha256": "c44a40a3a5917af4d73494ee86944a303314d96bfebba4cc3902a305a2cc8c84",
+      "required_members": 716,
+      "revision": "sha256:c00ec12e6e664f43fc21ba509bc008018fbf8c7af91a11c145abf517687b4ab1"
+    },
+    "package:inferrsi.common.skills.inference_task_router": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/tasks/inference-task-router/SKILL.md",
+          "sha256": "3dae791f61b26810332e05fbabe6fd7113abf9ed8609aef663535a267525849c"
+        }
+      },
+      "owner": "tasks",
+      "record_json_bytes": 6205,
+      "record_json_sha256": "bd0d1137dd35cdfe1fc4cd4da501f41bffa2a262fe8e8b240ff6b54c517f6afd",
+      "required_members": 716,
+      "revision": "sha256:4d9216ccdf398375295e52ea01dcc2e7a6f9343a6107d04c6507d95d0b8773d3"
+    },
+    "package:inferrsi.common.skills.kernel_writing_guide": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/optimization/kernel-writing-guide/SKILL.md",
+          "sha256": "c6a4ef16ca5b0daf3b69221788eceafac33709a063a0885cd2e3dff315c81643"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 28732,
+      "record_json_sha256": "39921307c58e317ed9a9f80222833f431bc54bdc30c8e2c34fdc2350d6341398",
+      "required_members": 716,
+      "revision": "sha256:c41905f6908ffb7ae796f61bda9ff2bebc2594dffc7b596ca62edd3a3b43102b"
+    },
+    "package:inferrsi.common.skills.kv_tier_management": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/lmcache/kv-tier-management/SKILL.md",
+          "sha256": "e6938f20791e374c016553e2ede729e65f56f8fd28b32894df6cb8248d708217"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 7330,
+      "record_json_sha256": "b16def97645de3221ca842d389983db661698d574d38b2445eb91cbb5f260a16",
+      "required_members": 716,
+      "revision": "sha256:828e6f4521a66762b2f781d5d5aa08a45013cecc1579e69e2b6b034109a82102"
+    },
+    "package:inferrsi.common.skills.lazy_evaluation_stream_lifetimes": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md",
+          "sha256": "2545b8694a7b1a2ad30f1c95529b177b4117695e0b55fd748c3599975561f19a"
+        }
+      },
+      "owner": "systems/frameworks",
+      "record_json_bytes": 8105,
+      "record_json_sha256": "fdcaf4493b4bbb75942bb897bd1703f39cc5fc291b0ac4349d0c7b4149b492d1",
+      "required_members": 716,
+      "revision": "sha256:084b652bdbbb011cef8b4c283c5388ba251e5fb1e190c30f70e877ef10f19b60"
+    },
+    "package:inferrsi.common.skills.lily": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/lily/SKILL.md",
+          "sha256": "d24b7a1367949b8724179587b8cb94ba7d40511e998de14e4f8307f77dd2b2da"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 14746,
+      "record_json_sha256": "4181e17264b20ba61ec8b10d082468ed5ae90ef5907fad77e28246669ae59146",
+      "required_members": 716,
+      "revision": "sha256:27f4eae719cc17499d1e5b82137c608c8b5fc6115bb13a3f1e7eb24599668233"
+    },
+    "package:inferrsi.common.skills.lithos_metal": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/lithos-metal/SKILL.md",
+          "sha256": "ec4d44acecb314008872ba587d0c05ec98edaac11b75805f33b2ef3126c0b66f"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 12576,
+      "record_json_sha256": "ff91e19c50b28a7b12e8696130262a19b0d1c9b7930a99b8384e972778cda40c",
+      "required_members": 716,
+      "revision": "sha256:04bc77d74af54073250ed17b4d159e44e2bf967c242391af37ed5ca0e36af14f"
+    },
+    "package:inferrsi.common.skills.local_dream": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/local-dream/SKILL.md",
+          "sha256": "0c8bfb62bd75363ef8e49391168657622bcda8fc3ac757c6b85b7ab26b36b720"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 13194,
+      "record_json_sha256": "7e8490c1f78e39b926dfff4f7b4c34057535dcfd39699b1d353f8d9a9d3d9280",
+      "required_members": 716,
+      "revision": "sha256:196c2da32efa94b674171a350771c83d8a14418e9de6275e1d0b9e714139f44b"
+    },
+    "package:inferrsi.common.skills.mistral_rs": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/mistral-rs/SKILL.md",
+          "sha256": "cab0196b8447db6ca5704cfeaa4563d1a7a30d46ca2d931f8e1903e5bff96bbd"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 16895,
+      "record_json_sha256": "e2e008d2595cb35ca834c7b4938020642618722ecd8ab2c190cdf4f46e86820a",
+      "required_members": 716,
+      "revision": "sha256:5d2de29a6abe151b534ce093efd5f95a2929180fbeec444bcff49a539bbde2cf"
+    },
+    "package:inferrsi.common.skills.mlc_llm": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/mlc-llm/SKILL.md",
+          "sha256": "c0a3f0a56d02615ac19627aa3e78c9587ca9194e38f4c16303bd9c54af4ee051"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 17524,
+      "record_json_sha256": "41147c00754ba5f83b5f940fc39ac7be79d5e729b9389a2ff18fd848de5678c2",
+      "required_members": 716,
+      "revision": "sha256:9113629a01fc16f689018c29162410e4ec6d8e0871a1b7a0f8cd60e22de9d046"
+    },
+    "package:inferrsi.common.skills.mlx_swift_lm": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/mlx-swift-lm/SKILL.md",
+          "sha256": "3c35893e685d020085fba738a43e3dc958fec36ed440db2f85355ce165364228"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 16268,
+      "record_json_sha256": "f7e55b1993fc983affa83cc5f6b7c10a7e28f44c412aac3cf5f36e76e3f6fdaf",
+      "required_members": 716,
+      "revision": "sha256:d37f57e30d34c05438ed70112db60d3915f9d97ea649d00fd7b13bce8012875b"
+    },
+    "package:inferrsi.common.skills.model_sol_analysis": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/measurement/model-sol-analysis/SKILL.md",
+          "sha256": "b7a2dc5cc051427b12e195652c20f7ee337326a6954a44f811f8b06d21b63e8a"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 15382,
+      "record_json_sha256": "32c798bb799fb5cb6c08969541d2e93e2886c7aa24921f19b1d8a77563d1f7a4",
+      "required_members": 716,
+      "revision": "sha256:f69b64958623542b2f7016e3d7c1bf68c07928adacc4112e7e20c5f165139c8f"
+    },
+    "package:inferrsi.common.skills.npu_skill_factory": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/workflows/maintenance/npu-skill-factory/SKILL.md",
+          "sha256": "0de28180da76b6cb9d2c9456733011d00d9801f7662afd32959c4c5d2c05a183"
+        }
+      },
+      "owner": "workflows",
+      "record_json_bytes": 13466,
+      "record_json_sha256": "efbe58fbf67d9c29eabfff953244b67fb38c49cd3f5653803896dc827ad26c38",
+      "required_members": 716,
+      "revision": "sha256:cd538a07e287d3e78471c80da7fbdae9b9420f365bdc449f7a3b431d0d3ef757"
+    },
+    "package:inferrsi.common.skills.optimization_search_policy": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/planning/optimization-search-policy/SKILL.md",
+          "sha256": "1ad13f1f5dbef1a25810d1f77a3c79c6dbce85683af6796cc9ddd708bfb6c470"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 15327,
+      "record_json_sha256": "0b9164df876902e554f473010939ff1df98e8c090a1386fa4ebb515396f5f78e",
+      "required_members": 716,
+      "revision": "sha256:9ec98cb6a5cadc23cb3b073ac4ffd6ade49f4baeeddc2d68d7a29473458fd51f"
+    },
+    "package:inferrsi.common.skills.os_process_placement": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/host/os-process-placement/SKILL.md",
+          "sha256": "1978f4eb9117b8c97225eeec1809e3b693eec9c0186847929bc1a71f86b023b8"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 8202,
+      "record_json_sha256": "0aed7e7eabe3fcbf049999730781c298fce1948715d87fd2d0cd9aada6ffc660",
+      "required_members": 716,
+      "revision": "sha256:a579f7136aa11a4d654e5d943fc3bcb19b0107a01bfaa53952aefc581feb1243"
+    },
+    "package:inferrsi.common.skills.performance_ceiling_analysis": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/measurement/performance-ceiling-analysis/SKILL.md",
+          "sha256": "baeab73fb1fbf09da6ae0930b380720c66d9dc8085f8ccd1fb61381bb894799f"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 21076,
+      "record_json_sha256": "e67e60c120bb5ec97ea4e944e5295a3efd2c06de5149b4ac03cab8c4e639c36a",
+      "required_members": 716,
+      "revision": "sha256:2f0948f1679b778099a58f8daf2eaa046a629386514eee027b1944fd7bac4b6a"
+    },
+    "package:inferrsi.common.skills.plan_activation_residency": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/planning/plan-activation-residency/SKILL.md",
+          "sha256": "c1918b60480a34e7cf1a1a431b089f42288f860a7b50f7df1ba0bce2658d3fe0"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 8117,
+      "record_json_sha256": "fa3cb1a7a1da2ceaa1121e860da5811a6ae332fbe618ee2410699de1ccd99304",
+      "required_members": 716,
+      "revision": "sha256:b412c5d5d1b18d4717af48f6d9878fc1398207bdbc15a687c43fdea914fa0c77"
+    },
+    "package:inferrsi.common.skills.project_maya": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/project-maya/SKILL.md",
+          "sha256": "0e043e437d1ccc917ad5c20f79bf07c55b16764a15c88537725b68cac2ed1200"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 17196,
+      "record_json_sha256": "a35b0950f0ca138066fcfaf7aabfd9421cbb065ccdf90a751c8ca38eed6d88a1",
+      "required_members": 716,
+      "revision": "sha256:374476b3d8ecbae34b08aa76b99a422db535222fafb186e6e442d18eb4fa636f"
+    },
+    "package:inferrsi.common.skills.pytorch": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/frameworks/pytorch/pytorch/SKILL.md",
+          "sha256": "cd04f507c7e3ea6212d47c1a68cc517fcd98205de355f412bb0b64acba39084d"
+        }
+      },
+      "owner": "systems/frameworks",
+      "record_json_bytes": 21992,
+      "record_json_sha256": "49c8071c69388a72a8f0efe576db9ac5aba8f21b2879545785dea7962ae52bce",
+      "required_members": 716,
+      "revision": "sha256:f22a713b2ca406e3d2ab95f72301c323e25051b8b47241847c7604f70f5c7043"
+    },
+    "package:inferrsi.common.skills.repository_evolution_analysis": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/workflows/research/repository-evolution-analysis/SKILL.md",
+          "sha256": "0f48cc6a77b3ac861af698048be7c250c3ef5c225dc238b9a0e6d71208cbd93e"
+        }
+      },
+      "owner": "workflows",
+      "record_json_bytes": 6920,
+      "record_json_sha256": "42cd53a6bfcfc0f4f25d81887116c04424e5a243a974566171055b9282ad0568",
+      "required_members": 716,
+      "revision": "sha256:00e4e4c5753d75f53922dc1e72fa905dc6c29e44bad811cb9211d824f09dff99"
+    },
+    "package:inferrsi.common.skills.rsi_evidence": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/workflows/governance/rsi-evidence/SKILL.md",
+          "sha256": "5edd2bd544da050d2688f37c85ae6e7927eaee24af764e3c96b6cec04982990a"
+        }
+      },
+      "owner": "workflows",
+      "record_json_bytes": 9910,
+      "record_json_sha256": "524371d0e09ffb0f0b638658a69fb1a060737a32c20f0b63554213aaa4b71796",
+      "required_members": 716,
+      "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+    },
+    "package:inferrsi.common.skills.skill_evolution_playbook": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/workflows/maintenance/skill-evolution-playbook/SKILL.md",
+          "sha256": "f988a0569be93fec550da52484d22d970b0a6c31394ea463ad6ee40e0877ede6"
+        }
+      },
+      "owner": "workflows",
+      "record_json_bytes": 8680,
+      "record_json_sha256": "34e3e833dd066e24fd1c6e17791aec0241e2e17b6c72069796be1112edef9461",
+      "required_members": 716,
+      "revision": "sha256:55e5f119d0121623e4e512b43aaf0e55cbc9fabd645f4d8a1ef70d4e5f8b1fdf"
+    },
+    "package:inferrsi.common.skills.splash": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/splash/SKILL.md",
+          "sha256": "17b7f9d978bb02ec9cc246824ad247ecf55930f11d015b1606dce73060329651"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 14664,
+      "record_json_sha256": "c33bf401c09a396e4cebe97e970f40d6c948e014712c0a464396d2e15b27c4ad",
+      "required_members": 716,
+      "revision": "sha256:eb3e82f982cc19ab6662d5a0b900a7ac446787a534ae707062dba316ccdc9f72"
+    },
+    "package:inferrsi.common.skills.storage_io_measurement": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/host/storage-io-measurement/SKILL.md",
+          "sha256": "7faf89f304d6fdad2d27978f9c4bb828400e57e7fbb294dbd43e045bcf94bcc3"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 7296,
+      "record_json_sha256": "e580cfa528da933f7740ac31738cb6afd41e33dc8053424a83534d1df224a78c",
+      "required_members": 716,
+      "revision": "sha256:e4d97f0dd70ca2804f3b81b7de307d114dea4e7aae2ce74c878bae82070b1848"
+    },
+    "package:inferrsi.common.skills.task_accuracy": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/tasks/task-accuracy/SKILL.md",
+          "sha256": "a441eb5565cd39674307f2cc870cb0d8d4c90314bb7df80245162df1dc3d1ae3"
+        }
+      },
+      "owner": "tasks",
+      "record_json_bytes": 3777,
+      "record_json_sha256": "66dccac9f3b89970bc0296e3f001f83b3dfb9073bba4a0493f1aadd3d832463f",
+      "required_members": 716,
+      "revision": "sha256:9bf40fbe608fc676778186a1c455bf594d34d1e4c9a20fedfe0a595b68a47866"
+    },
+    "package:inferrsi.common.skills.task_day_0": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/tasks/task-day-0/SKILL.md",
+          "sha256": "ca187de2205b3aa86b4ca5123fb0107a8235aa84f9d942d3771a8a665df1a0a3"
+        }
+      },
+      "owner": "tasks",
+      "record_json_bytes": 3745,
+      "record_json_sha256": "b13cbbd659ea9ca9063b15c1b16bec0fd91409860bfe2da4712c19fcd586967e",
+      "required_members": 716,
+      "revision": "sha256:48c3747738f0a84ac45fe2a1c1fac1395e59b841d639f9940e3ab9f316d4d236"
+    },
+    "package:inferrsi.common.skills.task_debug": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/tasks/task-debug/SKILL.md",
+          "sha256": "2e1e91cf429384c7cb3de68cb9a896a645853f819b23bbe2c10792b2813ae5f0"
+        }
+      },
+      "owner": "tasks",
+      "record_json_bytes": 3767,
+      "record_json_sha256": "28b8c1aaafb37290eaa8038d1b6f157ae110c3b5cc9c292edeb789aa9888c7d0",
+      "required_members": 716,
+      "revision": "sha256:44157caad01d02b45cf7f2e6675db64e1411a0e9a41bc1891b148806af1c12d6"
+    },
+    "package:inferrsi.common.skills.task_derived_engine": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/tasks/task-derived-engine/SKILL.md",
+          "sha256": "976a01cf23e626fb2112fa637bb76da3f59532d27ee93f22365ea2c752dd0942"
+        }
+      },
+      "owner": "tasks",
+      "record_json_bytes": 3869,
+      "record_json_sha256": "224463f004cda016c73fa14c28f9e052a87646d12e2f0acfdbe3ce479fd798aa",
+      "required_members": 716,
+      "revision": "sha256:032ffbbdb0deded77a9ddd08caccc3f83ca5508b2bbe7c37b37bba9721869f45"
+    },
+    "package:inferrsi.common.skills.task_independent_engine": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/tasks/task-independent-engine/SKILL.md",
+          "sha256": "37e122098f2df35edc466d5b70598039ae640c8f4bb683b694d9195b0a83089e"
+        }
+      },
+      "owner": "tasks",
+      "record_json_bytes": 3933,
+      "record_json_sha256": "ffcb2885af7123d6ca24afbe7281705d9015b2c91fc6bc8dabc81e7dc9f26618",
+      "required_members": 716,
+      "revision": "sha256:6e6858d74a33e8e6e088ff94dc7e23cd95ad47c01d2c3b8bfad4d183e65bbdb2"
+    },
+    "package:inferrsi.common.skills.task_performance": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/tasks/task-performance/SKILL.md",
+          "sha256": "bf5a137504566b6ee4eeaee18400d52aae99a1db3c8247dea7247d653103df0b"
+        }
+      },
+      "owner": "tasks",
+      "record_json_bytes": 3825,
+      "record_json_sha256": "72900bf39fcf7ed86a8dd7db3c369078c9c4a3083c2429ad8e3c092635336970",
+      "required_members": 716,
+      "revision": "sha256:325c70d067f2b7580094222d13217f0517d4fdea34019bcb574184c67f2536f9"
+    },
+    "package:inferrsi.common.skills.task_version_alignment": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/tasks/task-version-alignment/SKILL.md",
+          "sha256": "114a2f41ce5b45f61b7cbb55d1cf9fa99a7c9aaff5e5597e563d9a00a7727c8c"
+        }
+      },
+      "owner": "tasks",
+      "record_json_bytes": 3895,
+      "record_json_sha256": "fa03986646d51b4f8580c464d89a843b1c28e44f79a38eaf2222a02a7628b19d",
+      "required_members": 716,
+      "revision": "sha256:7bd59f139173c66e1b0aecfdfe927b0357bb70e4a74cc9d1a8de61f84d0ef02a"
+    },
+    "package:inferrsi.common.skills.training_input_pipeline": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/optimization/training-input-pipeline/SKILL.md",
+          "sha256": "779478e854aa1ffcc453609b1c8c67477154f478dc360f6541c182940f67fd0e"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 9046,
+      "record_json_sha256": "46ab95ced8eb16fb765fb09c0853e097e4f647b626410460553324816b1d7233",
+      "required_members": 716,
+      "revision": "sha256:e543756dc84b61d4322ae1e000a44217f2ca6ee293ff9623fb8d525ef2ded26a"
+    },
+    "package:inferrsi.common.skills.training_resource_budget": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/planning/training-resource-budget/SKILL.md",
+          "sha256": "e8adf9d115975844d6c7a1b1809c1cbc2baeabc1318198a777050f159a0fe8e2"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 13104,
+      "record_json_sha256": "4d980f9a34255e75687ca45068a2ad0768b47a46810fbf0d4c468b08b39a193b",
+      "required_members": 716,
+      "revision": "sha256:8b34efb6b0ecd8edb46b082022f00c56607fd9187e961b7eec14aa2ae5b28e91"
+    },
+    "package:inferrsi.common.skills.video_diffusion_optimization": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/optimization/video-diffusion-optimization/SKILL.md",
+          "sha256": "6466f46b63f6149e9692fdc344fca5f3af9e1961b59fd48f25b778256089c203"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 5571,
+      "record_json_sha256": "4126a1aeb838214583a2c49aad72736f6b1763098664a074a58a1769d74509da",
+      "required_members": 716,
+      "revision": "sha256:5ad701aa7ced6409e06586120ead2b85d72e8b9442f09dd93669b52d2997e2f2"
+    },
+    "package:inferrsi.common.skills.vllm_metal": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/vllm-metal/SKILL.md",
+          "sha256": "4829402b68f6707d74c8d3316575f78b5375a23428400e6a247c97bce8793f05"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 16295,
+      "record_json_sha256": "f36740eb48e570daf74b570efa0649888e8df02a8960d305856c33eed7c388f8",
+      "required_members": 716,
+      "revision": "sha256:81b5433274a9c2a188d09ee8c2fdeeb5f3d902121c3d914b83306c6c8f2afed4"
+    },
+    "package:inferrsi.common.skills.weight_loading_optimization": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/playbooks/optimization/weight-loading-optimization/SKILL.md",
+          "sha256": "e5be547a1ddac312be09a5d8a8d61645f4de1c8e3f23e432cd297bcef677cc8e"
+        }
+      },
+      "owner": "playbooks",
+      "record_json_bytes": 25180,
+      "record_json_sha256": "056f0d266b44ba34b6f3303b32006bf394db5f3758ca74d84834526ebb8aa2f1",
+      "required_members": 716,
+      "revision": "sha256:c09493078cf2f52b5d866fcfa6a04f8f2f1ca400c9837051c6c74474a10a5f4d"
+    },
+    "package:inferrsi.cuda.skills.audit_afd_p2p_exchanges": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/afd-plugin/audit-afd-p2p-exchanges/SKILL.md",
+          "sha256": "2325744f75fcb60608da0715aee5a5fc6160cf8a672de18a379fa46ec394e022"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 8634,
+      "record_json_sha256": "0018f585c1bc99ba5646559f35335a43ad3a204317446c5786111079e060aa81",
+      "required_members": 716,
+      "revision": "sha256:7716ed7d00be33724105c2e2feb2812db768eb541b0bc115e04ec1f892455c38"
+    },
+    "package:inferrsi.cuda.skills.audit_flare_session_lifecycle": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/engines/flare-local-inference/audit-flare-session-lifecycle/SKILL.md",
+          "sha256": "bf226236185f3e1009f062e73b81cc517d64d5483734f4ee07fa1fd2ac4e9f6e"
+        }
+      },
+      "owner": "systems/engines",
+      "record_json_bytes": 10794,
+      "record_json_sha256": "6ec1572a0bdc082c6bd3f2587db2356e662e9d47596f0c9f1ff4791b4ec8c2ac",
+      "required_members": 716,
+      "revision": "sha256:6728f4a3fc7941af7eada168abe1a534ff8f493860ab62308e42cc3c6e949526"
+    },
+    "package:inferrsi.cuda.skills.diagnose_attention_bottlenecks": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/cuda/diagnose-attention-bottlenecks/SKILL.md",
+          "sha256": "dabb1e8f06875a72dfa78c4d684fb4bf380667d34151dbc1a6355b355a432df9"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 9630,
+      "record_json_sha256": "60cec541bd4bff57f8fe03082053f9061e8423b6beebce2bccb2301d16461a71",
+      "required_members": 716,
+      "revision": "sha256:4ef4114085589dc1ace53d6cc89074512904ada8c1f4dae33c028e9b1b44fcef"
+    },
+    "package:inferrsi.cuda.skills.host_overhead_profiling": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/cuda/host-overhead-profiling/SKILL.md",
+          "sha256": "c734c6be297e3069b20dfd8f10eea529be0ac77b750914411c1351b9137d24fc"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 6034,
+      "record_json_sha256": "9bdac9604e1cc61aeb13052d2432e1e77899a94ef00bbefce7063a5aa1760d55",
+      "required_members": 716,
+      "revision": "sha256:ad601d6e0a7eab5fa086f7584dd234dc791a001333333d6bb657ee19052e4fbd"
+    },
+    "package:inferrsi.cuda.skills.reason_hopper_kernels": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/platforms/cuda/reason-hopper-kernels/SKILL.md",
+          "sha256": "1bbc5031877458f771482d5faf5e2bfa040a2c7f52c63ed43aa847325b7405eb"
+        }
+      },
+      "owner": "systems/platforms",
+      "record_json_bytes": 15087,
+      "record_json_sha256": "1c95b468030da9c2ca94037f774ac07f2be4a3c95b2c7fa10facd09073fef5f5",
+      "required_members": 716,
+      "revision": "sha256:054f49b1eb6c619e985c5742a0319925389b0935084f8147b86f31f182d50d39"
+    },
+    "package:mlx.mlx.execution.cross_stream_dependency": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md",
+          "sha256": "2545b8694a7b1a2ad30f1c95529b177b4117695e0b55fd748c3599975561f19a"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 3365,
+      "record_json_sha256": "4f0d4462e07c6cfa9f3ac477e06b45356f49661790c01557a3ff5189a24404b7",
+      "required_members": 716,
+      "revision": "sha256:1648fc553dca603920a3da99af6a55254f91a91efc29b1cf8f61306e21b05087"
+    },
+    "package:mlx.mlx.execution.evaluation_completion": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md",
+          "sha256": "2545b8694a7b1a2ad30f1c95529b177b4117695e0b55fd748c3599975561f19a"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 3397,
+      "record_json_sha256": "e3c37661b1df6e00e7c4e9e2d9a6634fa4ea2efc4eb59225b035ba702f7a4e09",
+      "required_members": 716,
+      "revision": "sha256:f7ba5c3f9e9477cb3963fee2c17b85830fa1e52e7ff1dfef4a90cac93bdb16a1"
+    },
+    "package:mlx.mlx.execution.post_detachment_buffer_lifetime": {
+      "documents": {
+        "original": {
+          "alias": "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md",
+          "sha256": "2545b8694a7b1a2ad30f1c95529b177b4117695e0b55fd748c3599975561f19a"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 4103,
+      "record_json_sha256": "48095c04a834deb1ae2691aeb62b432f16b9486f2100d42e7c08da622dda9f84",
+      "required_members": 716,
+      "revision": "sha256:996b2a02f626bbc51677b0aedfc87223dc38a47e118a23ab0ade454a1986e965"
+    },
+    "package:sglang.common.llm.parallelism_and_extension": {
+      "documents": {
+        "en": {
+          "alias": "data/skill_library/systems/engines/sglang/sub-skills/sglang-parallel-extension/SKILL.md",
+          "sha256": "18bd54ebdd629e1ba6dfa589f391c7cc3c5355785c2ae82f741b64ee8022464f"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 3011,
+      "record_json_sha256": "161ff4942a192515b44333f0941f043885849ed4fcc431c5e967cd7c0ce07928",
+      "required_members": 716,
+      "revision": "sha256:3ccac26ab4fcd2013a1f99bc3772c80ba6061bb8da83fdadeeb4298202c4e324"
+    },
+    "package:sglang.common.llm.runtime_radix_hicache": {
+      "documents": {
+        "en": {
+          "alias": "data/skill_library/systems/engines/sglang/sub-skills/sglang-runtime-memory/SKILL.md",
+          "sha256": "33b1a65aba00fca819d2b6cc42202e7708e9155e4d8f4373a2387f4ee2f2fa3e"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 2929,
+      "record_json_sha256": "4045136f2fe0d13aeddc6e86bf733e8bb73f37440aba95145e41ab34059db679",
+      "required_members": 716,
+      "revision": "sha256:a28d8e2045fb0607050239809310db97d390e2b5c84149d23c6fab5426c423a4"
+    },
+    "package:sglang.common.llm.tuning_and_validation": {
+      "documents": {
+        "en": {
+          "alias": "data/skill_library/systems/engines/sglang/sub-skills/sglang-tuning-validation/SKILL.md",
+          "sha256": "744b2ef9122101d3f50cbbb40fe020e2b3d3888adbe2d86041041e7c7ce424fc"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 2997,
+      "record_json_sha256": "9fa2146015290e0937503c2b2481e02e3e8419a62ef477ae780edaa6b1b50fc5",
+      "required_members": 716,
+      "revision": "sha256:49de7de1ded880950dfd35f235942825b721d0abb65eac1a2b367937a0e25a25"
+    },
+    "package:sglang_omni.common.audio.serving_and_streaming_quality": {
+      "documents": {
+        "en": {
+          "alias": "data/skill_library/systems/engines/sglang-omni/sub-skills/sglang-omni-serving/SKILL.md",
+          "sha256": "990b6bdebfe22612de49dbebcb16810e8abef94d70691aa883b7937c85210eb6"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 3052,
+      "record_json_sha256": "38cc0272aecb19b4851534c4fd399418592b51d74934b624162f7ec587a451ca",
+      "required_members": 716,
+      "revision": "sha256:613795ca66b69562bab9f75ec68b3be7cd614892a36aaea28fa1143f68fa4fda"
+    },
+    "package:sglang_omni.common.omni.extension_lifecycle_validation": {
+      "documents": {
+        "en": {
+          "alias": "data/skill_library/systems/engines/sglang-omni/sub-skills/sglang-omni-extension/SKILL.md",
+          "sha256": "9af38bca840d0004fc2ed049141476fc40fd40dcfa843f38a404a7a314c19425"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 3094,
+      "record_json_sha256": "ff87990d3c1236d89375aeac944c5eec353eb62bbe6b2a0ccd239187e619bbf4",
+      "required_members": 716,
+      "revision": "sha256:cbb8ab90330d6daf80bdaecd6aa4881b3b5eb27cbf1d81e763b02b391a829f87"
+    },
+    "package:sglang_omni.common.omni.pipeline_state_and_transport": {
+      "documents": {
+        "en": {
+          "alias": "data/skill_library/systems/engines/sglang-omni/sub-skills/sglang-omni-architecture/SKILL.md",
+          "sha256": "766b2d66d2056dd779abd9e492cb3af6e25899298f44964f565509f130a7cb24"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 3016,
+      "record_json_sha256": "65c2b54d5870ec657607ff0123413e4a0f0bc691ba23429a4fc2d1727a34219f",
+      "required_members": 716,
+      "revision": "sha256:49ccfceb4f353ab1caee3f8741567552b890f25ecfab356ff319e07bc6a19649"
+    },
+    "package:strata.common.llm.architecture_search_space": {
+      "documents": {
+        "en": {
+          "alias": "data/skill_library/systems/engines/strata/sub-skills/design-space/SKILL.md",
+          "sha256": "857bea3c64db45dc035728a41523142ac65778b41f63092148b8ab936f971d76"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 2911,
+      "record_json_sha256": "4c0a0ba1f43200bff5029ac1a0d544918338630f4e6cb96f092ee306fca7be31",
+      "required_members": 716,
+      "revision": "sha256:e15672d143a11d34832129394512ff32a40b60e77f8df25aeff4c214ca57be46"
+    },
+    "package:strata.common.llm.controlled_execution_tuning": {
+      "documents": {
+        "en": {
+          "alias": "data/skill_library/systems/engines/strata/sub-skills/tune-execution/SKILL.md",
+          "sha256": "cdf51c537e7237296d52ef6cda9f2e4c9d9ce3fc87265a369cd9eb7497c53512"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 2867,
+      "record_json_sha256": "27f0f4a198d3ed411a91536e07b93668c8c5467b2943ea79b5dde901fb810e26",
+      "required_members": 716,
+      "revision": "sha256:f64dd9d6558b9f3bca58420e729f79b06858dfd8c65d9d4382961fe2ea8b6021"
+    },
+    "package:strata.common.llm.engine_validation_contract": {
+      "documents": {
+        "en": {
+          "alias": "data/skill_library/systems/engines/strata/sub-skills/validate-engine/SKILL.md",
+          "sha256": "90bfd975e25f18895ce0e85f6f35d24149ce026305a4d479aea4924510053460"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 2912,
+      "record_json_sha256": "f6671235431665b0977145baba78b7e659d7a1d41eba63189f6b651386a7c61b",
+      "required_members": 716,
+      "revision": "sha256:026b9aad8e6f68d6ebabe0d70f8f1bf1da270307d7fa269316c34575037ac3fc"
+    },
+    "package:vllm.common.llm.bounded_serving_measurement": {
+      "documents": {
+        "en": {
+          "alias": "data/skill_library/systems/engines/vllm/sub-skills/operation-performance/SKILL.md",
+          "sha256": "0ef4d2e3a96cbb277557e169a3fc8edf0f0504aad03259771b432a33ee008f78"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 2846,
+      "record_json_sha256": "9cc619bdca925b52517ca0d30064988b4a74882157ca1741136c7927b4d198a2",
+      "required_members": 716,
+      "revision": "sha256:1733f1f77c782ffb459c4926c02246b209bdb6be7efa7ed0cb95d1b1d33b51e0"
+    },
+    "package:vllm.common.llm.extension_correctness_gates": {
+      "documents": {
+        "en": {
+          "alias": "data/skill_library/systems/engines/vllm/sub-skills/extend-validate/SKILL.md",
+          "sha256": "495679e5b99341bf80daeaacd2d4c2699aba16bc16c447cbd8d2fe17f7559798"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 2955,
+      "record_json_sha256": "ad34943da11af2a3e223885fddac2ab44898d34c93cc668b8ec2c58d7c1051cd",
+      "required_members": 716,
+      "revision": "sha256:7e2e6f21e1670b9cfcc38a712335b9b52ac6ef686f7d5dbf5405fd540f7ee78e"
+    },
+    "package:vllm.common.llm.runtime_and_kv_ownership": {
+      "documents": {
+        "en": {
+          "alias": "data/skill_library/systems/engines/vllm/sub-skills/architecture-search-space/SKILL.md",
+          "sha256": "2a945b5fddacfb90d1cd7cb2b2f767067d641061423a65e1c19afecec7f3c06a"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 2892,
+      "record_json_sha256": "3b546f5b18c5f2b898e09546090d98731991b3f09edee68c285fb0be3a56c61a",
+      "required_members": 716,
+      "revision": "sha256:9c84106ebaaa42a8b55739361c5818aa336dbe6256960f07a08ae53d8baa272f"
+    },
+    "package:vllm_omni.common.audio.streaming_serving_measurement": {
+      "documents": {
+        "en": {
+          "alias": "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-serving/SKILL.md",
+          "sha256": "8ab3209b838635395b22deca6aa879172016531d45c2374eb8e498e7f71bb40f"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 3001,
+      "record_json_sha256": "e079bde825b4848f516c546675f7c5bcf9fd820bf00ae03ad984e7c8a4d25e59",
+      "required_members": 716,
+      "revision": "sha256:4442be8845a7a7fc18c96896beab80a8d85f27c86783dea0e498bfdbd48ece5a"
+    },
+    "package:vllm_omni.common.diffusion.step_state_and_output_validation": {
+      "documents": {
+        "en": {
+          "alias": "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-validation/SKILL.md",
+          "sha256": "93c83bc4b799b32f50ff54b870cbbde050a790af16d9b7b062039c4987c80148"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 4549,
+      "record_json_sha256": "642af0c084cb9ed609997ba8ece056fd23691da61fb62a4caa94fe2b6415763d",
+      "required_members": 716,
+      "revision": "sha256:a04d4cb489582cb41ffb7a3cea16e19621bb8e01353e09f4472f19f97549e7cf"
+    },
+    "package:vllm_omni.common.omni.stage_ownership_and_search": {
+      "documents": {
+        "en": {
+          "alias": "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-architecture/SKILL.md",
+          "sha256": "fb3ff50a7b9122a2545a97ef5179011237c4c4ca214dde7236ad7bf79a7c8623"
+        }
+      },
+      "owner": "records",
+      "record_json_bytes": 3044,
+      "record_json_sha256": "1b4b1b676d46210666ac29ec4385a08046a098a422490ee708177ec58640e97b",
+      "required_members": 716,
+      "revision": "sha256:574447b987527fdbd515f4aa078f77fd7fa63713e067cf5c69509e042cee0e2c"
+    }
+  },
+  "wheel": "9a1015f2c1e1347f46d1ca899d2cb8e32c8279a75e88669b9de1a8c8bda5b6c9"
+}
