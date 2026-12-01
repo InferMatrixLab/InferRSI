@@ -435,6 +435,7 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
             "workload_id": options["workload_id"],
             "rules_version": inputs[4],
             "deadline": deadline,
+            "completed_at": time.time(),
             "raw_status": "PASS",
             "passed": True,
             "block_count": 0,
@@ -534,7 +535,7 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
 
         def slow_incomplete(*args, **kwargs):
             time.sleep(0.08)
-            return {"status": "waiting", "coverage_gaps": 1}
+            return None
 
         orig_dispatch = _round_worker.dispatch
         seen_in_progress: list[dict] = []
@@ -1162,7 +1163,7 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
     with monkeypatch.context() as hook:
         def slow_scan(*args, **kwargs):
             time.sleep(0.35)
-            return {"status": "waiting", "coverage_gaps": 1}
+            return None
 
         hook.setattr(_static_round, "scan_handoff", slow_scan)
         hook.setattr(_round_worker, "dispatch", lambda *a: ds_budget.append("ds"))
@@ -1190,7 +1191,8 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
             "handoff_version": 1, "attempt_id": options["attempt_id"],
             "baseline_id": inputs[2], "snapshot_id": inputs[3],
             "workload_id": options["workload_id"], "rules_version": inputs[4],
-            "deadline": deadline, "raw_status": "INCOMPLETE", "passed": False,
+            "deadline": deadline, "completed_at": time.time(), "raw_status": "INCOMPLETE",
+            "passed": False,
             "block_count": 0, "warn_count": 1, "coverage_errors": ["gap"],
             "verification_id": "v1", "policy_id": "p1", "gate_id": "g1",
             "candidate_files": ["kernels/op.py"], "route": {}, "findings": [],
@@ -1326,3 +1328,209 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
     assert res_cancel["latest_observation"]["pre_check"]["verdict"] == "INCONCLUSIVE"
     assert res_cancel["latest_observation"]["execution"] is None
     assert not (sess_cancel / "calls.log").exists()
+
+
+def test_l1_timely_block_survives_late_lock_reacquire_and_distinguishes_late_or_missing(
+    tmp_path, monkeypatch, capsys
+):
+    """Lock reacquisition past static cutoff rejects timely BLOCK and distinguishes late/missing."""
+    task = _make_benchmark_task(tmp_path, monkeypatch)
+
+    def _prepare_waiting_session(name: str):
+        sess = tmp_path / name
+        _start_benchmark_cli(
+            task, sess, capsys,
+            ["--candidate-pre-check", "l1", "--candidate-target-path", "kernels/op.py",
+             "--static-check-timeout-seconds", "10.0", "--l1-probe-timeout-seconds", "5.0"],
+        )
+        (sess / "work/candidate.py").write_text("FACTOR = 2\n", encoding="utf-8")
+        with monkeypatch.context() as hook:
+            # Stop right after submit so pending stays in phase=l0_waiting.
+            hook.setattr(optimization, "continue_static_round", lambda root, view, *a, **kw: view)
+            assert main([
+                "benchmarks", "session", "round", "--session", str(sess),
+                "--candidate", str(sess / "work/candidate.py"), "--hypothesis", name,
+            ]) == 0
+            capsys.readouterr()
+        state_path = sess / "state.json"
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        pending = state["pending"]
+        pc = pending[_static_round.PRE_CHECK]
+        base_t = pending["started_at"]
+        deadline = base_t + 10.0
+        outer = base_t + 20.0
+        pending["evaluation_deadline"] = outer
+        pc["deadline"] = deadline
+        pc["candidate_deadline"] = deadline
+        pc["evaluation_deadline"] = outer
+        pc["search_deadline"] = outer + 100.0
+        atomic_write_json(state_path, state)
+        plan, reloaded = optimization._control(sess)
+        return sess, plan, reloaded, reloaded["pending"], base_t
+
+    def _block_handoff(pending: dict, *, completed_at: object, attempt_id: str | None = None):
+        pc = pending[_static_round.PRE_CHECK]
+        doc = {
+            "handoff_version": 1,
+            "attempt_id": pending["attempt_id"] if attempt_id is None else attempt_id,
+            "baseline_id": pc["baseline_id"],
+            "snapshot_id": pc["snapshot_id"],
+            "workload_id": pc["workload_id"],
+            "rules_version": pc["rules_version"],
+            "deadline": pc["deadline"],
+            "raw_status": "BLOCK",
+            "passed": False,
+            "block_count": 1,
+            "warn_count": 0,
+            "coverage_errors": [],
+            "verification_id": "v1",
+            "policy_id": "p1",
+            "gate_id": "g1",
+            "candidate_files": ["kernels/op.py"],
+            "route": {
+                "matched_buckets": ["R1_kernel"],
+                "escalated_by_reverse_dep": [],
+                "suggested_stages": ["L1_microbench"],
+                "suggested_cache_mode": "overlay_kernel_only",
+                "file_buckets": {"kernels/op.py": ["R1_kernel"]},
+                "unclassified_files": [],
+                "suggested_invalidate_artifacts": ["kernel"],
+            },
+            "findings": [{
+                "file": "kernels/op.py", "line": 1, "lang": "python",
+                "rule_id": "SYNTAX_ERROR", "severity": "BLOCK",
+                "risk_category": "comparison", "message": "PRIVATE_BLOCK_MSG",
+                "critic_hint": "PRIVATE_BLOCK_HINT",
+            }],
+            "suggested_checks": [],
+            "production_complexity_increases": {},
+            "added_branch_complexity": 0,
+            "source_diagnostic": None,
+        }
+        if completed_at is not None:
+            doc["completed_at"] = completed_at
+        return doc
+
+    # 1) Full _continue_l1_round: scan finishes at +9.95 (< +10.0), lock reacquired at +10.01.
+    sess_timely, _, _, pending_timely, t0 = _prepare_waiting_session("timely-block-continue")
+    clock_now = [t0 + 9.50]
+    l1_calls: list[str] = []
+    ds_calls: list[str] = []
+
+    def timely_scan(inputs, deadline, cancellation, *, options):
+        # Scan finishes before static deadline (+9.95), then lock reacquisition slips past +10.00.
+        clock_now[0] = t0 + 10.01
+        return _block_handoff(pending_timely, completed_at=t0 + 9.95)
+
+    with monkeypatch.context() as hook:
+        hook.setattr(optimization.time, "time", lambda: clock_now[0])
+        hook.setattr(_static_round, "scan_handoff", timely_scan)
+        hook.setattr(_l1_worker, "dispatch", lambda *a: l1_calls.append("l1"))
+        hook.setattr(_round_worker, "dispatch", lambda *a: ds_calls.append("ds"))
+        view = optimization.status(sess_timely)
+        result = optimization._continue_l1_round(sess_timely, view)
+
+    assert not l1_calls
+    assert not ds_calls
+    assert result["completed_rounds"] == 1
+    assert result["latest_observation"]["pre_check"]["verdict"] == "FAIL"
+    assert result["latest_observation"]["assessment"]["verdict"] == "FAIL"
+    assert result["latest_observation"]["execution"] is None
+    l0_receipt_path = _static_round.private_l0_handoff_path(
+        sess_timely, pending_timely["attempt_id"]
+    )
+    assert l0_receipt_path.is_file()
+    l0_receipt = json.loads(l0_receipt_path.read_text(encoding="utf-8"))
+    assert l0_receipt["attempt_id"] == pending_timely["attempt_id"]
+    assert l0_receipt["completed_at"] == pytest.approx(t0 + 9.95)
+    audit = _static_round.read_private_audit(sess_timely, pending_timely["attempt_id"])
+    assert audit["basis"] == "l0_reject"
+    assert audit["scan_completed_at"] == pytest.approx(t0 + 9.95)
+
+    # 2) Persisted timely BLOCK picked up at +10.01 by another caller with handoff=None.
+    sess_persisted, plan_p, state_p, pending_p, tp = _prepare_waiting_session(
+        "timely-block-persisted"
+    )
+    assert _static_round.persist_l0_handoff(
+        sess_persisted, pending_p, _block_handoff(pending_p, completed_at=tp + 9.95)
+    )
+    l1_p: list[str] = []
+    ds_p: list[str] = []
+    with monkeypatch.context() as hook:
+        hook.setattr(optimization.time, "time", lambda: tp + 10.01)
+        hook.setattr(_l1_worker, "dispatch", lambda *a: l1_p.append("l1"))
+        hook.setattr(_round_worker, "dispatch", lambda *a: ds_p.append("ds"))
+        res_p = optimization._advance_l1_round(
+            sess_persisted, plan_p, state_p, pending_p, None, handoff=None
+        )
+    assert not l1_p
+    assert not ds_p
+    assert res_p["latest_observation"]["pre_check"]["verdict"] == "FAIL"
+    assert res_p["latest_observation"]["execution"] is None
+
+    # 3) Truly late BLOCK (completed_at=+10.01 >= +10.00, lock=+10.02, outer=+20.00) -> timeout+DS.
+    sess_late, plan_l, state_l, pending_l, tl = _prepare_waiting_session("late-block-timeout")
+    l1_l: list[str] = []
+    ds_l: list[str] = []
+    with monkeypatch.context() as hook:
+        hook.setattr(optimization.time, "time", lambda: tl + 10.02)
+        hook.setattr(_l1_worker, "dispatch", lambda *a: l1_l.append("l1"))
+        hook.setattr(
+            optimization, "_dispatch_downstream_after_precheck",
+            lambda root, plan, state, pending, assess, outer: (
+                ds_l.append("ds") or optimization.status(root)
+            ),
+        )
+        res_l = optimization._advance_l1_round(
+            sess_late, plan_l, state_l, pending_l, None,
+            handoff=_block_handoff(pending_l, completed_at=tl + 10.01),
+        )
+    assert not l1_l
+    assert ds_l == ["ds"]
+    assert res_l["pending"]["pre_check"]["verdict"] == "timeout"
+    assert _static_round.read_private_audit(sess_late, pending_l["attempt_id"])[
+        "private_reason"
+    ] == "l0_late_handoff"
+
+    # 4) Missing handoff (None, no persisted receipt) at +10.01 (< +20.00) -> timeout + DS.
+    sess_miss, plan_m, state_m, pending_m, tm = _prepare_waiting_session("missing-handoff-timeout")
+    l1_m: list[str] = []
+    ds_m: list[str] = []
+    with monkeypatch.context() as hook:
+        hook.setattr(optimization.time, "time", lambda: tm + 10.01)
+        hook.setattr(_l1_worker, "dispatch", lambda *a: l1_m.append("l1"))
+        hook.setattr(
+            optimization, "_dispatch_downstream_after_precheck",
+            lambda root, plan, state, pending, assess, outer: (
+                ds_m.append("ds") or optimization.status(root)
+            ),
+        )
+        res_m = optimization._advance_l1_round(
+            sess_miss, plan_m, state_m, pending_m, None, handoff=None
+        )
+    assert not l1_m
+    assert ds_m == ["ds"]
+    assert res_m["pending"]["pre_check"]["verdict"] == "timeout"
+
+    # 5) Wrong-attempt or missing/pre-start completed_at BLOCK at +10.01 -> INCONCLUSIVE, 0 L1/DS.
+    for tag, bad_spec in (
+        ("wrong-attempt", lambda tb: {"completed_at": tb + 9.95, "attempt_id": "attempt-other"}),
+        ("missing-time", lambda tb: {"completed_at": None}),
+        ("pre-start-time", lambda tb: {"completed_at": tb - 0.5}),
+    ):
+        sess_bad, plan_b, state_b, pending_b, tb = _prepare_waiting_session(f"untrusted-{tag}")
+        l1_b: list[str] = []
+        ds_b: list[str] = []
+        with monkeypatch.context() as hook:
+            hook.setattr(optimization.time, "time", lambda: tb + 10.01)
+            hook.setattr(_l1_worker, "dispatch", lambda *a: l1_b.append("l1"))
+            hook.setattr(_round_worker, "dispatch", lambda *a: ds_b.append("ds"))
+            res_b = optimization._advance_l1_round(
+                sess_bad, plan_b, state_b, pending_b, None,
+                handoff=_block_handoff(pending_b, **bad_spec(tb)),
+            )
+        assert not l1_b
+        assert not ds_b
+        assert res_b["completed_rounds"] == 0
+        assert res_b["latest_observation"]["pre_check"]["verdict"] == "INCONCLUSIVE"
+        assert res_b["latest_observation"]["execution"] is None

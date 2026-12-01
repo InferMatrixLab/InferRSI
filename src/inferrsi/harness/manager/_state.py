@@ -1392,53 +1392,94 @@ def _advance_l1_round(root, plan, state, pending, assess, *, handoff=None, cance
         cancelled_at = now
 
     if pc["phase"] == "l0_waiting":
-        if cancelled_at is not None:
+        if handoff is None:
+            handoff = static_round.read_l0_handoff(root, pending)
+        admitted = None
+        completed_at = None
+        if handoff is not None:
+            static_round.persist_l0_handoff(root, pending, handoff)
+            admitted = static_round.admit_handoff(pending, handoff, now=now)
+            completed_at = admitted.get("completed_at")
+        handoff_audit = {}
+        if handoff is not None:
+            handoff_audit["handoff"] = handoff
+        if completed_at is not None:
+            handoff_audit["scan_completed_at"] = completed_at
+
+        timely_block = (
+            admitted is not None
+            and admitted["action"] == "settle"
+            and admitted["verdict"] == "FAIL"
+            and admitted["basis"] == "l0_reject"
+            and completed_at is not None
+            and completed_at < pc["deadline"]
+            and completed_at < outer_deadline
+            and (cancelled_at is None or completed_at < cancelled_at)
+        )
+        if timely_block:
+            pc = static_round.persist_pre_check(
+                root, state, pending, now=now, phase="settled",
+                verdict=admitted["verdict"], feedback=admitted["feedback"],
+                basis=admitted["basis"], device_executed=admitted["device_executed"],
+                allow_downstream=False, private_reason=admitted["private_reason"],
+                candidate_files=cand_files, **handoff_audit,
+            )
+        elif cancelled_at is not None:
             static_round.persist_pre_check(
                 root, state, pending, now=now, phase="settled",
                 verdict="INCONCLUSIVE", feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
                 basis="cancelled", device_executed=False, allow_downstream=False,
-                private_reason="cancelled", candidate_files=cand_files,
+                private_reason="cancelled", candidate_files=cand_files, **handoff_audit,
             )
             return _stop_static_round(root, plan, state, pending)
-        if now >= outer_deadline:
+        elif now >= outer_deadline:
             static_round.persist_pre_check(
                 root, state, pending, now=now, phase="settled",
                 verdict="INCONCLUSIVE", feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
                 basis="session_ended", device_executed=False, allow_downstream=False,
-                private_reason="session_ended", candidate_files=cand_files,
+                private_reason="session_ended", candidate_files=cand_files, **handoff_audit,
             )
             return _stop_static_round(root, plan, state, pending)
-        if now >= pc["deadline"]:
-            pc = static_round.persist_pre_check(
-                root, state, pending, now=now, phase="settled",
-                verdict="timeout", feedback=l1_gate.L1_FEEDBACK["TIMEOUT_L0"],
-                basis="l0_timeout", device_executed=False, allow_downstream=True,
-                private_reason="l0_timeout", candidate_files=cand_files,
-            )
-        elif handoff is None:
-            return None
-        else:
-            admitted = static_round.admit_handoff(pending, handoff, now=now)
-            action = admitted["action"]
-            if action == "wait":
-                return None
-            if action == "settle":
+        elif now >= pc["deadline"]:
+            if admitted is None or admitted["action"] in ("expired", "wait"):
+                reason = (
+                    admitted.get("private_reason", "l0_timeout") if admitted else "l0_timeout"
+                )
+                pc = static_round.persist_pre_check(
+                    root, state, pending, now=now, phase="settled",
+                    verdict="timeout", feedback=l1_gate.L1_FEEDBACK["TIMEOUT_L0"],
+                    basis="l0_timeout", device_executed=False, allow_downstream=True,
+                    private_reason=reason, candidate_files=cand_files, **handoff_audit,
+                )
+            else:
                 pc = static_round.persist_pre_check(
                     root, state, pending, now=now, phase="settled",
                     verdict=admitted["verdict"], feedback=admitted["feedback"],
                     basis=admitted["basis"], device_executed=admitted["device_executed"],
                     allow_downstream=admitted["allow_downstream"],
                     private_reason=admitted["private_reason"],
-                    handoff=handoff, l1_plan=admitted.get("l1_plan"),
-                    candidate_files=cand_files,
+                    l1_plan=admitted.get("l1_plan"),
+                    candidate_files=cand_files, **handoff_audit,
                 )
-            else:
-                l1_deadline = min(now + pc["l1_timeout_seconds"], outer_deadline)
-                pc = static_round.persist_pre_check(
-                    root, state, pending, phase="l0_committed",
-                    handoff=handoff, l1_plan=admitted["l1_plan"],
-                    l1_deadline=l1_deadline, candidate_files=cand_files,
-                )
+        elif admitted is None or admitted["action"] == "wait":
+            return None
+        elif admitted["action"] == "settle":
+            pc = static_round.persist_pre_check(
+                root, state, pending, now=now, phase="settled",
+                verdict=admitted["verdict"], feedback=admitted["feedback"],
+                basis=admitted["basis"], device_executed=admitted["device_executed"],
+                allow_downstream=admitted["allow_downstream"],
+                private_reason=admitted["private_reason"],
+                l1_plan=admitted.get("l1_plan"),
+                candidate_files=cand_files, **handoff_audit,
+            )
+        else:
+            l1_deadline = min(now + pc["l1_timeout_seconds"], outer_deadline)
+            pc = static_round.persist_pre_check(
+                root, state, pending, phase="l0_committed",
+                l1_plan=admitted["l1_plan"], l1_deadline=l1_deadline,
+                candidate_files=cand_files, **handoff_audit,
+            )
 
     if pc["phase"] in ("l0_committed", "l1_running"):
         probe_status, receipt = l1_worker.probe_state(
@@ -1581,6 +1622,7 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
                 inputs = static_round.inputs(root, plan, pending)
                 options = static_round.scan_options(plan, pending)
                 l0_deadline = pc["deadline"]
+                scan_pending = {**pending, static_round.PRE_CHECK: dict(pc)}
             elif pc["phase"] == "l1_running":
                 dispatch_args = (
                     dict(pending),
@@ -1592,6 +1634,7 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
                 inputs, l0_deadline, root / observed["path"] / "static-cancellation.json",
                 options=options,
             )
+            static_round.persist_l0_handoff(root, scan_pending, handoff)
             with _reacquire_session(root, lock_deadline):
                 plan, state = _control(root)
                 pending = state["pending"]

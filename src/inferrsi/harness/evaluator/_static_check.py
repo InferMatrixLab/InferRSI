@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from ..executor import _git_worker, _snapshot_git, candidates
@@ -206,6 +207,7 @@ def build_handoff(
     workload_id: str | None, version: str | None, deadline: float | None,
     candidate_files: set[str], source_diagnostic: str | None = None,
     lookup_integers: dict[tuple[str, int, str], list[int]] | None = None,
+    completed_at: float | None = None,
 ) -> dict:
     """Build a versioned private handoff payload from L0 GatekeeperReport for L1."""
     lookup_map = lookup_integers or {}
@@ -246,6 +248,7 @@ def build_handoff(
         "workload_id": workload_id,
         "rules_version": version,
         "deadline": deadline,
+        "completed_at": time.time() if completed_at is None else float(completed_at),
         "raw_status": report.status,
         "passed": bool(report.passed),
         "block_count": int(report.block_count),
@@ -292,6 +295,7 @@ def inspect_snapshot(
             "workload_id": workload_id,
             "rules_version": version,
             "deadline": deadline,
+            "completed_at": time.time(),
             "raw_status": "NO_CHANGE",
             "passed": False,
             "block_count": 0,
@@ -369,7 +373,8 @@ def main():
                 "handoff_version": HANDOFF_VERSION, "attempt_id": options["attempt_id"],
                 "baseline_id": baseline_id, "snapshot_id": candidate_id,
                 "workload_id": options["workload_id"], "rules_version": version,
-                "deadline": cutoff, "raw_status": "INCOMPLETE", "passed": False,
+                "deadline": cutoff, "completed_at": time.time(), "raw_status": "INCOMPLETE",
+                "passed": False,
                 "block_count": 0, "findings": [], "coverage_errors": ["scan_failed"],
             }
         else:

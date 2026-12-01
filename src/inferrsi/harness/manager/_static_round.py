@@ -1,6 +1,8 @@
 """Record a bounded pre-check decision (L0 or L0->L1) before handing the same attempt to runtime."""
 
 import json
+import math
+import time
 from pathlib import Path
 
 from ..evaluator import _diagnostics
@@ -29,12 +31,79 @@ L0_TERMINAL = {
 _PRIVATE_DIR = ".private"
 _PRIVATE_PRE_CHECK_KEYS = frozenset({
     "handoff", "l1_plan", "probe_receipt", "private_reason",
-    "basis", "device_executed", "hard_gate_reasons",
+    "basis", "device_executed", "hard_gate_reasons", "scan_completed_at",
 })
 
 
 def private_audit_path(root: Path, attempt_id: str) -> Path:
     return service_io.safe_path(root, f"{_PRIVATE_DIR}/precheck-{attempt_id}.json")
+
+
+def private_l0_handoff_path(root: Path, attempt_id: str) -> Path:
+    return service_io.safe_path(root, f"{_PRIVATE_DIR}/precheck-l0-{attempt_id}.json")
+
+
+def _handoff_bindings_match(pending: dict, record: dict) -> bool:
+    check = pending[PRE_CHECK]
+    return (
+        record.get("attempt_id") == pending["attempt_id"]
+        and record.get("baseline_id") == check["baseline_id"]
+        and record.get("snapshot_id") == check["snapshot_id"]
+        and record.get("workload_id") == check["workload_id"]
+        and record.get("rules_version") == check["rules_version"]
+        and l1_gate._deadlines_match(check["deadline"], record.get("deadline"))
+        and l1_gate._valid_completed_at(
+            record.get("completed_at"), started_at=check.get("started_at")
+        ) is not None
+    )
+
+
+def persist_l0_handoff(root: Path, pending: dict, handoff: object) -> bool:
+    """Persist a write-once attempt-bound L0 scan receipt with its completion timestamp."""
+    if (
+        not isinstance(handoff, dict)
+        or handoff.get("handoff_version") != l1_gate.HANDOFF_VERSION
+        or handoff.get("raw_status") == "INCOMPLETE"
+        or not _handoff_bindings_match(pending, handoff)
+    ):
+        return False
+    check = pending[PRE_CHECK]
+    path = private_l0_handoff_path(root, pending["attempt_id"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    receipt = {
+        "attempt_id": pending["attempt_id"],
+        "baseline_id": check["baseline_id"],
+        "snapshot_id": check["snapshot_id"],
+        "workload_id": check["workload_id"],
+        "rules_version": check["rules_version"],
+        "deadline": check["deadline"],
+        "completed_at": float(handoff["completed_at"]),
+        "handoff": handoff,
+    }
+    try:
+        durable_write_json(path, receipt, exclusive=True)
+    except FileExistsError:
+        return True
+    return True
+
+
+def read_l0_handoff(root: Path, pending: dict) -> dict | None:
+    """Load the persisted attempt-bound L0 scan receipt, failing closed on corruption."""
+    path = private_l0_handoff_path(root, pending["attempt_id"])
+    if not path.exists() and not path.is_symlink():
+        return None
+    receipt = _read_private_object(path)
+    inner = receipt.get("handoff")
+    if (
+        not isinstance(inner, dict)
+        or not _handoff_bindings_match(pending, receipt)
+        or not _handoff_bindings_match(pending, inner)
+        or not math.isclose(
+            float(receipt["completed_at"]), float(inner["completed_at"]), rel_tol=0.0, abs_tol=1e-6
+        )
+    ):
+        return {}
+    return inner
 
 
 def _read_private_object(path: Path) -> dict:
@@ -64,7 +133,8 @@ def admit_handoff(pending, handoff, *, now):
     return l1_gate.admit_handoff(
         handoff, attempt_id=pending["attempt_id"], baseline_id=check["baseline_id"],
         snapshot_id=check["snapshot_id"], workload_id=check["workload_id"],
-        rules_version=check["rules_version"], deadline=check["deadline"], now=now,
+        rules_version=check["rules_version"], deadline=check["deadline"],
+        started_at=check.get("started_at"), now=now,
     )
 
 
@@ -286,7 +356,13 @@ def _run_scan(inputs, deadline, cancellation, *, options=None, candidate_files=N
         )
         if run["status"] == "completed":
             if handoff:
-                return _read_private_object(directory / "result.txt")
+                result = _read_private_object(directory / "result.txt")
+                if (
+                    result.get("handoff_version") == l1_gate.HANDOFF_VERSION
+                    and not service_io.finite_number(result.get("completed_at"))
+                ):
+                    result["completed_at"] = time.time()
+                return result
             try:
                 report = service_io.read(directory / "result.txt")
                 feedback = report.get("feedback")

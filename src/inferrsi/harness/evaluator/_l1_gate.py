@@ -227,6 +227,15 @@ def plan_l1(handoff: dict) -> dict:
     }
 
 
+def _valid_completed_at(value: object, *, started_at: float | None = None) -> float | None:
+    if type(value) not in (int, float) or not math.isfinite(value):
+        return None
+    timestamp = float(value)
+    if started_at is not None and timestamp < float(started_at):
+        return None
+    return timestamp
+
+
 def admit_handoff(
     handoff: object,
     *,
@@ -237,6 +246,7 @@ def admit_handoff(
     rules_version: str,
     now: float | None,
     deadline: float,
+    started_at: float | None = None,
 ) -> dict:
     """Verify handoff provenance, binding, cutoff, and routing before any L1/downstream launch."""
     if not isinstance(handoff, dict):
@@ -265,9 +275,18 @@ def admit_handoff(
     if raw_status not in ("PASS", "BLOCK", "INCOMPLETE", "NO_CHANGE"):
         return _inconclusive_decision("invalid_raw_status")
 
-    # A private handoff already committed on time can be replayed after the L0 cutoff.
-    if now is not None and now >= deadline:
-        return {"action": "expired", "allow_downstream": False}
+    completed_at = _valid_completed_at(handoff.get("completed_at"), started_at=started_at)
+    if completed_at is None:
+        return _inconclusive_decision("invalid_completed_at")
+    if completed_at >= deadline:
+        if now is not None and now < deadline:
+            return _inconclusive_decision("invalid_completed_at")
+        return {
+            "action": "expired",
+            "allow_downstream": False,
+            "private_reason": "l0_late_handoff",
+            "completed_at": completed_at,
+        }
 
     findings = handoff.get("findings")
     if not isinstance(findings, list):
@@ -299,6 +318,16 @@ def admit_handoff(
             "device_executed": False,
             "allow_downstream": False,
             "private_reason": "l0_block",
+            "completed_at": completed_at,
+        }
+
+    # Only a timely confirmed BLOCK survives lock reacquisition past the L0 static deadline.
+    if now is not None and now >= deadline:
+        return {
+            "action": "expired",
+            "allow_downstream": False,
+            "private_reason": "l0_timeout",
+            "completed_at": completed_at,
         }
 
     if raw_status == "NO_CHANGE":
@@ -310,6 +339,7 @@ def admit_handoff(
             "device_executed": False,
             "allow_downstream": False,
             "private_reason": "no_change",
+            "completed_at": completed_at,
         }
 
     if raw_status == "INCOMPLETE":
@@ -317,6 +347,7 @@ def admit_handoff(
             "action": "wait",
             "allow_downstream": False,
             "private_reason": "l0_incomplete",
+            "completed_at": completed_at,
         }
 
     # raw_status == "PASS"
@@ -356,7 +387,7 @@ def admit_handoff(
             or any(item not in ("kernel", "graph") for item in invalidates)):
         return _inconclusive_decision("invalid_cache_policy")
 
-    return plan_l1(handoff)
+    return {**plan_l1(handoff), "completed_at": completed_at}
 
 
 def sample_op_shapes(

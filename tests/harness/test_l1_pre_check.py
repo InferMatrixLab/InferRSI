@@ -701,3 +701,68 @@ def test_cpu_verdict_engine_shapes_cliffs_degradation_and_hard_gates():
             candidate_files=files,
         )
         assert res["verdict"] == "FAIL" and res["allow_downstream"] is False
+
+
+def test_admit_handoff_validates_completion_time_for_timely_block_and_late_scans(tmp_path):
+    block_handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path / "block",
+        {"operators/scale.py": "def scale(x):\n    return x\n"},
+        {"operators/scale.py": "def scale(x)\n    return x\n"},
+        deadline=10.0,
+    )
+    pass_handoff, p_base_id, p_cand_id, _ = _inspect_handoff(
+        tmp_path / "pass",
+        {"scheduler/sched.py": "def pick(n):\n    return n\n"},
+        {"scheduler/sched.py": "def pick(n):\n    return n + 1\n"},
+        deadline=10.0,
+    )
+
+    # Timely BLOCK completed before deadline (9.95 < 10.00) still rejects when lock is at 10.01.
+    timely = l1_gate.admit_handoff(
+        {**block_handoff, "completed_at": 9.95},
+        attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, started_at=0.0, now=10.01, deadline=10.0,
+    )
+    assert timely["action"] == "settle"
+    assert timely["verdict"] == "FAIL"
+    assert timely["basis"] == "l0_reject"
+    assert timely["allow_downstream"] is False
+    assert timely["completed_at"] == 9.95
+
+    # Truly late BLOCK (completed_at=10.01 >= 10.00) expires instead of rejecting.
+    late = l1_gate.admit_handoff(
+        {**block_handoff, "completed_at": 10.01},
+        attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, started_at=0.0, now=10.02, deadline=10.0,
+    )
+    assert late["action"] == "expired"
+    assert late["private_reason"] == "l0_late_handoff"
+
+    # Timely PASS arriving after static cutoff expires to L0 timeout rather than launching L1.
+    late_pass = l1_gate.admit_handoff(
+        {**pass_handoff, "completed_at": 9.95},
+        attempt_id="att-1", baseline_id=p_base_id, snapshot_id=p_cand_id,
+        workload_id="wl-1", rules_version=version, started_at=0.0, now=10.01, deadline=10.0,
+    )
+    assert late_pass["action"] == "expired"
+    assert late_pass["private_reason"] == "l0_timeout"
+
+    # Missing, non-finite, bool, pre-start, or future-before-deadline completed_at -> INCONCLUSIVE.
+    for bad_ts, now_ts in (
+        (None, 10.01),
+        (True, 10.01),
+        (float("nan"), 10.01),
+        (-1.0, 10.01),
+        (12.0, 5.0),
+    ):
+        cand = {k: v for k, v in block_handoff.items() if k != "completed_at"}
+        if bad_ts is not None:
+            cand["completed_at"] = bad_ts
+        res = l1_gate.admit_handoff(
+            cand,
+            attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+            workload_id="wl-1", rules_version=version, started_at=0.0, now=now_ts, deadline=10.0,
+        )
+        assert res["verdict"] == "INCONCLUSIVE"
+        assert res["private_reason"] == "invalid_completed_at"
+        assert res["allow_downstream"] is False
