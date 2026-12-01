@@ -80,24 +80,9 @@ def detect_graph_mode(worker: Any, *, ascend_config: Any = None) -> str | None:
         if compilation is None or comp_mode is None or cg_mode is None:
             return "enforce_eager is false without explicit NONE compilation and cudagraph modes"
 
-    additional = getattr(vllm_config, "additional_config", None) or {}
-    if isinstance(additional, Mapping):
-        xlite_additional = additional.get("xlite_graph_config")
-        if isinstance(xlite_additional, Mapping) and bool(xlite_additional.get("enabled", False)):
-            return "xlite_graph_config is enabled in additional_config"
-        ascend_comp_additional = additional.get("ascend_compilation_config")
-        if isinstance(ascend_comp_additional, Mapping) and bool(
-            ascend_comp_additional.get("enable_npugraph_ex", False)
-        ):
-            return "enable_npugraph_ex is enabled in additional_config"
-
-    if ascend_config is not None:
-        xlite_cfg = getattr(ascend_config, "xlite_graph_config", None)
-        if bool(getattr(xlite_cfg, "enabled", False)):
-            return "xlite_graph_config is enabled"
-        ascend_comp_cfg = getattr(ascend_config, "ascend_compilation_config", None)
-        if bool(getattr(ascend_comp_cfg, "enable_npugraph_ex", False)):
-            return "enable_npugraph_ex is enabled"
+    alternate = _alternate_graph_mode(vllm_config, ascend_config)
+    if alternate is not None:
+        return alternate
 
     runner = getattr(worker, "model_runner", None)
     graph_manager = getattr(runner, "cudagraph_manager", None)
@@ -124,6 +109,28 @@ def detect_graph_mode(worker: Any, *, ascend_config: Any = None) -> str | None:
     return None
 
 
+def _alternate_graph_mode(vllm_config, ascend_config):
+    additional = getattr(vllm_config, "additional_config", None) or {}
+    if isinstance(additional, Mapping):
+        xlite_additional = additional.get("xlite_graph_config")
+        if isinstance(xlite_additional, Mapping) and bool(xlite_additional.get("enabled", False)):
+            return "xlite_graph_config is enabled in additional_config"
+        ascend_comp_additional = additional.get("ascend_compilation_config")
+        if isinstance(ascend_comp_additional, Mapping) and bool(
+            ascend_comp_additional.get("enable_npugraph_ex", False)
+        ):
+            return "enable_npugraph_ex is enabled in additional_config"
+
+    if ascend_config is not None:
+        xlite_cfg = getattr(ascend_config, "xlite_graph_config", None)
+        if bool(getattr(xlite_cfg, "enabled", False)):
+            return "xlite_graph_config is enabled"
+        ascend_comp_cfg = getattr(ascend_config, "ascend_compilation_config", None)
+        if bool(getattr(ascend_comp_cfg, "enable_npugraph_ex", False)):
+            return "enable_npugraph_ex is enabled"
+    return None
+
+
 def validate_eager_worker(
     worker: Any,
     *,
@@ -132,6 +139,7 @@ def validate_eager_worker(
     expected_tp: int = 1,
     expert_parallel: bool = False,
     ep_world_size: int | None = None,
+    allow_graph: bool = False,
 ) -> None:
     """Admit eager execution under one EngineCore and its declared worker ranks."""
     rank = getattr(worker, "rank", None)
@@ -177,7 +185,11 @@ def validate_eager_worker(
             "restart_required", "pooling models are outside the single-NPU eager profile"
         )
 
-    graph_reason = detect_graph_mode(worker, ascend_config=ascend_config)
+    graph_reason = (
+        _alternate_graph_mode(vllm_config, ascend_config)
+        if allow_graph
+        else detect_graph_mode(worker, ascend_config=ascend_config)
+    )
     if graph_reason is not None:
         raise BoxError(
             "restart_required",

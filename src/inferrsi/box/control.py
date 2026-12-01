@@ -89,8 +89,15 @@ class Box:
     def source(self, module: str, *, role: str = "worker", **options) -> dict:
         return self._run("source", {"module": module_key(role, module)}, **options)
 
-    def install(self, patch: PatchSpec | CompoundPatchSpec, **options) -> dict:
-        return self._run("install", patch.payload(), **options)
+    def install(
+        self, patch: PatchSpec | CompoundPatchSpec, *, rebuild=None, sizes=None, **options
+    ) -> dict:
+        payload = patch.payload()
+        if rebuild is not None:
+            payload["rebuild"] = rebuild
+        if sizes is not None:
+            payload["sizes"] = sizes
+        return self._run("install", payload, **options)
 
     def check(self, workload: str, payload=None, **options) -> dict:
         return self._run("check", {"workload": workload, "input": payload}, **options)

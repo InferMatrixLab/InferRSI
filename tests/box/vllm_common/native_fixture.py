@@ -8,6 +8,7 @@ import queue
 import signal
 from collections import deque
 from contextlib import nullcontext
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread, current_thread, main_thread
@@ -16,7 +17,9 @@ from types import SimpleNamespace
 
 from inferrsi.box.protocol import Command, encode, receipt
 from inferrsi.box.repos.vllm_ascend.backend import AscendDeviceBackend
+from inferrsi.box.repos.vllm_ascend.graph_engine import AscendGraphEngine
 from inferrsi.box.repos.vllm_ascend.worker import AscendWorkerExtension
+from inferrsi.box.repos.vllm_common.recapture import Recapture
 from inferrsi.box.repos.vllm_common.worker_base import WorkerExtension
 
 
@@ -60,6 +63,89 @@ class FakeCudaBackend:
     def synchronize(self, worker):
         worker.synchronize_device()
 
+    def graph_recapture(self, worker, config):
+        if config.effective_engine_args()["enforce_eager"]:
+            return None
+        worker.graph_engine = FakeGraphEngine(self, worker)
+        return Recapture(worker.graph_engine)
+
+    @property
+    def npu(self):
+        return SimpleNamespace(graph_pool_handle=object, empty_cache=lambda: None)
+
+
+@dataclass(frozen=True)
+class FakeDescriptor:
+    cg_mode: str
+    num_tokens: int
+    num_reqs: int
+
+
+class Captured:
+    def __init__(self, offset):
+        self.offset = offset
+        self.released = False
+
+    def reset(self):
+        self.released = True
+
+
+class FakeManager:
+    def __init__(self):
+        self.graphs = {FakeDescriptor("FULL", size, size): Captured(1) for size in (1, 2)}
+        self._decode_descs = {key.num_tokens: key for key in self.graphs}
+        self._capture_descs = {"FULL": list(self.graphs)}
+        self._graphs_captured = True
+        self.pool = object()
+
+    def dispatch(self, num_reqs, num_tokens, *_):
+        return self._decode_descs[num_tokens]
+
+    def run_fullgraph(self, desc):
+        graph = self.graphs[desc]
+        assert not graph.released
+        return graph.offset
+
+
+class FakeGraphEngine(AscendGraphEngine):
+    def __init__(self, backend, worker):
+        self.backend = backend
+        self.worker = worker
+        self.manager = FakeManager()
+        self.descriptors = frozenset(self.manager.graphs)
+        self.params = SimpleNamespace(
+            **{
+                name: {1: [object()], 2: [object()]}
+                for name in ("events", "workspaces", "handles", "attn_params")
+            }
+        )
+        self.omitted = frozenset()
+        self.pool = self.manager.pool
+        self.none_mode = "NONE"
+        self.failure = None
+
+    def verify(self):
+        assert self.manager.pool is self.pool
+
+    def session(self):
+        return nullcontext()
+
+    def capture(self, desc):
+        self.manager.graphs[desc] = Captured(render_token(0))
+        self.params.events[desc.num_tokens].append(object())
+        self.manager._graphs_captured = True
+        if self.failure is not None:
+            raise self.failure
+
+    def is_recording(self):
+        return True
+
+    def synchronize(self):
+        pass
+
+    def memory(self):
+        return {"allocated": len(self.manager.graphs)}
+
 
 class FakeDevice:
     def __init__(self, kind, index):
@@ -82,9 +168,14 @@ class FakeWorker:
     def synchronize_device(self):
         pass
 
-    def infer(self, index, sparse):
+    def infer(self, index, sparse, graph_size):
         if sparse and self.rank % 2 == 0:
             return index
+        if graph_size and hasattr(self, "graph_engine"):
+            manager = self.graph_engine.manager
+            desc = manager.dispatch(graph_size, graph_size)
+            if desc.cg_mode == "FULL":
+                return index + manager.run_fullgraph(desc)
         return render_token(index)
 
     def box_boot(self, *args):
@@ -103,6 +194,20 @@ class FakeWorker:
                 return commit(data, cache_cleared)
 
             self.box_service.group_commit = commit_fault
+        if self.rank in (2, 3) and hasattr(self, "graph_engine"):
+
+            def capture_fault(data, cache_cleared):
+                patch_id = Command.parse(data).payload.get("patch_id")
+                if patch_id == "graph-fault" and self.rank == 2:
+                    self.graph_engine.failure = RuntimeError("capture failed")
+                if patch_id == "graph-timeout" and self.rank == 3:
+                    self.graph_engine.failure = TimeoutError("capture timed out")
+                try:
+                    return commit(data, cache_cleared)
+                finally:
+                    self.graph_engine.failure = None
+
+            self.box_service.group_commit = capture_fault
         if self.rank == 1:
             prepare = self.box_service.prepare
 
@@ -222,13 +327,13 @@ class EngineCoreProc:
 
     def _process_engine_step(self):
         if self.batch_queue:
-            request_id, index, count, sparse = self.batch_queue.popleft()
-            rank_tokens = self.collective_rpc("infer", args=(core_value(index), sparse))
+            request_id, index, count, sparse, graph_size = self.batch_queue.popleft()
+            rank_tokens = self.collective_rpc("infer", args=(core_value(index), sparse, graph_size))
             token = rank_tokens[-1]
             done = index + 1 == count
             self.outgoing.put((request_id, token, done))
             if not done:
-                self.scheduler.requests.append((request_id, index + 1, count, sparse))
+                self.scheduler.requests.append((request_id, index + 1, count, sparse, graph_size))
         elif self.scheduler.has_requests():
             self.batch_queue.append(self.scheduler.requests.popleft())
 
@@ -313,7 +418,16 @@ def serve(argv):
                                 "headers": [(b"content-type", b"text/event-stream")],
                             }
                         )
-                    incoming.put((request_id, 0, request.get("max_tokens", 4), prompt == "sparse"))
+                    graph_size = {"graph-narrow": 1, "graph-wide": 2}.get(prompt, 0)
+                    incoming.put(
+                        (
+                            request_id,
+                            0,
+                            request.get("max_tokens", 4),
+                            prompt == "sparse",
+                            graph_size,
+                        )
+                    )
                     tokens = []
                     while True:
                         token, done = result.get(timeout=10)

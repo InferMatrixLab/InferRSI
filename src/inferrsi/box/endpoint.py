@@ -205,7 +205,7 @@ class Endpoint:
         if operation == "install":
             patch_id, edits = install_specs(payload)
             if role is None:
-                if "edits" in payload or edits[0].role != "worker":
+                if {"edits", "rebuild", "sizes"} & payload.keys() or edits[0].role != "worker":
                     raise BoxError("restart_required", "role patches require a native serving Lab")
                 return self.log.install(self._require_patch(edits[0]))
             selected = [

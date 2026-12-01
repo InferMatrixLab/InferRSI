@@ -155,7 +155,7 @@ class Participants:
                 "worker RPC returned stale command or activation evidence",
             )
             if frame["error"] is not None and not (
-                action == "commit" and frame["error"] == "worker_error"
+                action == "commit" and frame["error"] in {"worker_error", "rebuild_failed"}
             ):
                 raise BoxError("in_doubt", "participant did not settle its RPC")
         return frames
@@ -246,8 +246,10 @@ class Participants:
         }
         for label, frame in prepared.items():
             if label not in rejected:
+                value = frame["result"]
                 _require(
-                    frame["result"] == {"authorized": command.transaction_id},
+                    value.get("authorized") == command.transaction_id
+                    and set(value) <= {"authorized", "capture_plan"},
                     "participant did not authorize this transaction",
                 )
         if rejected:
@@ -261,6 +263,15 @@ class Participants:
             )
             return result
 
+        worker_plans = [
+            frame["result"].get("capture_plan")
+            for frame in prepared.values()
+            if frame["role"] == "worker"
+        ]
+        _require(
+            all(plan == worker_plans[0] for plan in worker_plans),
+            "workers did not agree on the recapture plan",
+        )
         remaining(command.deadline)
         _require(not isolated(), "mutation control was isolated before commit")
         if cache_enabled:
@@ -292,7 +303,15 @@ class Participants:
             ),
             "a participant did not verify rollback",
         )
-        return self._mutation_result(command, reversed_frames, reversed_replies, "rolled_back")
+        value = decode(
+            self._mutation_result(command, reversed_frames, reversed_replies, "rolled_back")
+        )
+        value["details"]["commit_errors"] = {
+            label: frame["error"]
+            for label, frame in committed.items()
+            if frame["error"] is not None
+        }
+        return encode(value)
 
     def _mutation_result(self, command, frames, replies, code):
         canonical = None
@@ -312,14 +331,18 @@ class Participants:
                 alignment == (canonical["patch_stack"], canonical.get("reset_items")),
                 "participant stack or reset items disagree",
             )
+            graph = proof.get("graphs")
+            if graph is not None:
+                participants[label]["graphs"] = graph
             signature = (
                 proof["source_hashes"],
+                (graph["captured_sizes"], graph["eager_sizes"]) if graph else None,
                 {name: _fingerprints(items) for name, items in proof["bindings"].items()},
             )
             participants[label].update(
                 {
                     "source_hashes": signature[0],
-                    "code_hashes": signature[1],
+                    "code_hashes": signature[2],
                     "abstain": proof.get("abstain", False),
                 }
             )
@@ -420,6 +443,16 @@ class Participants:
             participants[label]["witnesses"] = {
                 module_key(role, target): item["calls"] for target, item in observations.items()
             }
+            if "replay_buckets" in details:
+                participants[label]["replay_buckets"] = details["replay_buckets"]
+            if any("replay_calls" in item for item in observations.values()):
+                participants[label]["graph_witnesses"] = {
+                    module_key(role, target): {
+                        kind: item[kind]
+                        for kind in ("eager_calls", "replay_calls", "capture_calls")
+                    }
+                    for target, item in observations.items()
+                }
 
         witnesses = {
             module_key(role, target): proof
@@ -470,4 +503,7 @@ def _merge_witnesses(observations, policy):
             "witness_uneven": len(set(counts)) > 1,
             "policy_satisfied": (minimum if policy == "all_ranks" else total) > 0,
         }
+        if "replay_calls" in witness:
+            for kind in ("eager_calls", "replay_calls", "capture_calls"):
+                result[target][kind] = sum(items[target][kind] for _, items in observations)
     return result

@@ -13,7 +13,7 @@ from uuid import uuid4
 from ...endpoint import Endpoint
 from ...kernel.swap import ManagedModule, discover_targets
 from ...kernel.witness import WitnessWindow
-from ...patch import install_specs, module_role
+from ...patch import install_rebuild, install_specs, module_role
 from ...protocol import (
     MUTATIONS,
     BoxError,
@@ -67,6 +67,7 @@ class _Observation:
         bindings: dict[str, dict],
         observe_targets: tuple[str, ...],
         registered: tuple[str, ...],
+        replay_buckets: dict[str, int] | None,
     ):
         self.command = command
         self.external_ids = external_ids
@@ -74,6 +75,7 @@ class _Observation:
         self.bindings = bindings
         self.observe_targets = observe_targets
         self.registered = registered
+        self.replay_buckets = replay_buckets
 
 
 class WorkerService:
@@ -88,6 +90,7 @@ class WorkerService:
         *,
         native_http: bool = False,
         role: str = "worker",
+        graphs=None,
         prefix_cache_enabled: bool,
         observed_versions: dict[str, str | None] | None = None,
         observed_paths: dict[str, str | None] | None = None,
@@ -97,6 +100,10 @@ class WorkerService:
         self.config = config
         self.native_http = native_http
         self.role = role
+        self.graphs = graphs
+        self.capture_plan = ()
+        self.graph_checkpoint = None
+        self.discarded_graphs = None
         self.prefix_cache_enabled = bool(prefix_cache_enabled)
         self.sync_sequence = 0
         self.runner = worker.model_runner
@@ -272,7 +279,10 @@ class WorkerService:
                     )
 
     def verify_runtime(self) -> None:
-        self.backend.validate_worker(self.worker, self.config)
+        if self.graphs is None:
+            self.backend.validate_worker(self.worker, self.config)
+        else:
+            self.graphs.engine.verify()
         if self.worker.model_runner is not self.runner:
             raise BoxError("binding_mismatch", "worker model_runner instance changed")
         self.endpoint.log.verify()
@@ -330,6 +340,7 @@ class WorkerService:
                 raise BoxError("unsafe_point", "worker has pending model execution")
             self._validate_target_policy(command)
             plan = self.endpoint.preflight_mutation(command, role=self.role if grouped else None)
+            self.capture_plan = self._prepare_graphs(command, plan)
             self.synchronize()
         except BoxError as exc:
             phase = "in_doubt" if exc.code == "in_doubt" else "rejected"
@@ -347,7 +358,22 @@ class WorkerService:
         self.prepared = command
         if grouped:
             self.plan = plan
-        return {"authorized": command.transaction_id}
+        result = {"authorized": command.transaction_id}
+        if self.capture_plan:
+            result["capture_plan"] = [repr(descriptor) for descriptor in self.capture_plan]
+        return result
+
+    def _prepare_graphs(self, command, plan):
+        if command.operation != "install" or not plan[0] or self.role != "worker":
+            return ()
+        rebuild, sizes = install_rebuild(command.payload)
+        if self.graphs is None:
+            if rebuild:
+                raise BoxError("restart_required", "this worker has no recapturable graphs")
+            return ()
+        if not rebuild:
+            raise BoxError("restart_required", "worker graph edits require rebuild=['recapture']")
+        return self.graphs.plan(sizes)
 
     def cancel_prepare(self, data: bytes) -> bool:
         """Clear an uncommitted preflight authorization after a pre-commit disconnect."""
@@ -355,6 +381,7 @@ class WorkerService:
         if self.prepared == command:
             self.prepared = None
             self.plan = None
+            self.capture_plan = ()
             return True
         return False
 
@@ -440,12 +467,18 @@ class WorkerService:
             for module_name, module in self.endpoint.log.modules.items()
             for target, binding in module.bindings.items()
         }
-        window = WitnessWindow(bindings.keys())
+        window = WitnessWindow(bindings, track_graphs=self.graphs is not None)
         prompts = parsed["prompts"]
         if external_ids is None:
             external_ids = tuple(f"box-{uuid4().hex}" for _ in prompts)
         self.observation = _Observation(
-            command, external_ids, window, bindings, observe_targets, tuple(pending_modules)
+            command,
+            external_ids,
+            window,
+            bindings,
+            observe_targets,
+            tuple(pending_modules),
+            self.graphs.guard.replay_buckets.copy() if self.graphs is not None else None,
         )
         return {
             "external_id": external_ids[0],
@@ -480,12 +513,37 @@ class WorkerService:
         try:
             self.verify_runtime()
             self.pending_reversal = (command, self.endpoint.log.checkpoint(self.plan[0]))
+            if self.graphs is not None:
+                self.graph_checkpoint = self.graphs.snapshot()
             self.prepared = None
             reply = decode(self.endpoint.apply_prepared(command, self.plan))
+            if reply["code"] == "ok" and self.graph_checkpoint is not None:
+                self._commit_graphs(command, reply["details"])
             reply["details"]["abstain"] = not self.plan[0] and command.operation != "reset_state"
             return self._annotate_mutation_receipt(command, encode(reply), cache_cleared)
         finally:
             self.state.drained = False
+
+    def _commit_graphs(self, command, details):
+        stack = self.endpoint.log.stack
+        if self.capture_plan:
+            targets = tuple(
+                f"{change.module.module.__name__}:{target}"
+                for change in self.plan[0]
+                for target in change.codes
+            )
+            details["graphs"] = self.graphs.rebuild(self.capture_plan, targets, command.deadline)
+            stack[-1].effects["graphs"] = self.graph_checkpoint
+        elif command.operation == "uninstall":
+            removed = self.pending_reversal[1][2][len(stack) :]
+            original = next(iter(self._graph_states(removed)), None)
+            if original is not None:
+                self.graphs.restore(original)
+                details["graphs"] = self.graphs.describe()
+
+    @staticmethod
+    def _graph_states(stack):
+        return tuple(entry.effects["graphs"] for entry in stack if "graphs" in entry.effects)
 
     def group_rollback(self, data):
         command = Command.parse(data)
@@ -498,7 +556,12 @@ class WorkerService:
                 checkpoint = self.endpoint.log.checkpoint(self.plan[0])
             else:
                 raise BoxError("in_doubt", "group reversal has no matching preflight")
+            if self.graph_checkpoint is not None:
+                self.discarded_graphs = self.graphs.snapshot()
+                self.graphs.restore(self.graph_checkpoint)
             details = self.endpoint.log.reverse(checkpoint)
+            if self.graph_checkpoint is not None:
+                details["graphs"] = self.graphs.describe()
             details["elapsed_seconds"] = 0.0
             return self.endpoint.settle_reversal(command, details)
         finally:
@@ -509,7 +572,15 @@ class WorkerService:
         command = Command.parse(data)
         if self.pending_reversal is not None and self.pending_reversal[0] != command:
             raise BoxError("in_doubt", "group settlement refers to another transaction")
+        if self.graph_checkpoint is not None:
+            removed = self._graph_states(self.pending_reversal[1][2])
+            discarded = (self.graph_checkpoint, *removed)
+            if self.discarded_graphs is not None:
+                discarded += (self.discarded_graphs,)
+            self.graphs.release(discarded, self._graph_states(self.endpoint.log.stack))
         self.prepared = self.plan = self.pending_reversal = None
+        self.capture_plan = ()
+        self.graph_checkpoint = self.discarded_graphs = None
         return True
 
     def group_source(self, data):
@@ -622,6 +693,7 @@ class WorkerService:
             counts = raw_witnesses.get(key, {"hit": False, "calls": 0})
             witnesses[key] = {
                 **proof,
+                **counts,
                 "hit": bool(counts["hit"]),
                 "calls": int(counts["calls"]),
                 "pid": os.getpid(),
@@ -640,6 +712,12 @@ class WorkerService:
         }
         if active.observe_targets:
             details["observed_targets"] = list(active.observe_targets)
+        if active.replay_buckets is not None:
+            details["replay_buckets"] = {
+                size: count - active.replay_buckets.get(size, 0)
+                for size, count in self.graphs.guard.replay_buckets.items()
+                if count != active.replay_buckets.get(size, 0)
+            }
         return details
 
 
@@ -664,7 +742,10 @@ class WorkerExtension:
         self, identity: dict, config_values: dict, native_http: bool = False
     ) -> dict:
         config = self.box_config_cls.from_dict(config_values)
-        self.box_backend.validate_worker(self, config)
+        graph_factory = getattr(self.box_backend, "graph_recapture", None)
+        graphs = graph_factory(self, config) if native_http and graph_factory is not None else None
+        if graphs is None:
+            self.box_backend.validate_worker(self, config)
         observed_versions = config.check_versions()
         observed_paths = config.check_source_roots(sys.modules)
         expected = Identity.parse(identity)
@@ -680,6 +761,7 @@ class WorkerExtension:
             config,
             expected,
             native_http=native_http,
+            graphs=graphs,
             prefix_cache_enabled=actual_prefix_cache,
             observed_versions=observed_versions,
             observed_paths=observed_paths,

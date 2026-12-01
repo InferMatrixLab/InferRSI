@@ -26,7 +26,7 @@ SRC = Path(__file__).resolve().parents[3] / "src"
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="native Box uses Unix sockets and flock")
 
 
-def _launch(tmp_path, backend, drain="quiesce", ranks=1):
+def _launch(tmp_path, backend, drain="quiesce", ranks=1, *, graphs=False):
     engine = tmp_path / "vllm" / "v1" / "engine"
     engine.mkdir(parents=True)
     for package in (engine, engine.parent, engine.parent.parent):
@@ -48,7 +48,8 @@ def _launch(tmp_path, backend, drain="quiesce", ranks=1):
         model="fixture",
         engine_args={
             "worker_extension_cls": f"native_fixture.{backend}Extension",
-            "enable_prefix_caching": drain == "quiesce",
+            "enable_prefix_caching": drain == "quiesce" and not graphs,
+            "enforce_eager": not graphs,
             "tensor_parallel_size": ranks,
             "enable_expert_parallel": ranks > 1,
         },

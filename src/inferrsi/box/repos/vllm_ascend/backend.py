@@ -4,7 +4,7 @@ from contextlib import contextmanager
 
 from ...protocol import BoxError
 from .config import DEFAULT_DISTRIBUTIONS, DEFAULT_MODULE_PREFIXES
-from .graphs import validate_eager_worker
+from .graphs import _is_none_mode, validate_eager_worker
 
 
 class AscendDeviceBackend:
@@ -25,7 +25,7 @@ class AscendDeviceBackend:
             self._npu = torch.npu
         return self._npu
 
-    def validate_worker(self, worker, config):
+    def validate_worker(self, worker, config, *, allow_graph=False):
         if self._verify_profile is not None:
             self._verify_profile()
             return
@@ -51,7 +51,20 @@ class AscendDeviceBackend:
             expected_tp=args["tensor_parallel_size"],
             expert_parallel=expert_parallel,
             ep_world_size=ep_world_size,
+            allow_graph=allow_graph,
         )
+
+    def graph_recapture(self, worker, config):
+        if config.effective_engine_args()["enforce_eager"]:
+            return None
+        compilation = getattr(worker.vllm_config, "compilation_config", None)
+        if _is_none_mode(getattr(compilation, "cudagraph_mode", None)):
+            return None
+
+        from ..vllm_common.recapture import Recapture
+        from .graph_engine import AscendGraphEngine
+
+        return Recapture(AscendGraphEngine(self, worker, config))
 
     @contextmanager
     def device_context(self, worker):

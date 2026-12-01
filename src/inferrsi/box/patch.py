@@ -87,7 +87,27 @@ def module_role(key: str) -> tuple[str, str]:
     return ("core", key[5:]) if key.startswith("core@") else ("worker", key)
 
 
+def install_rebuild(payload: dict) -> tuple[bool, tuple[int, ...] | None]:
+    actions = payload.get("rebuild", ())
+    if not isinstance(actions, (tuple, list)) or tuple(actions) not in ((), ("recapture",)):
+        raise BoxError("invalid_request", "rebuild must be empty or contain recapture")
+    sizes = payload.get("sizes")
+    if sizes is None:
+        return bool(actions), None
+    if (
+        not actions
+        or not isinstance(sizes, (tuple, list))
+        or not sizes
+        or any(type(size) is not int or size <= 0 for size in sizes)
+        or len(sizes) != len(set(sizes))
+    ):
+        raise BoxError("invalid_request", "sizes must be distinct positive recapture buckets")
+    return True, tuple(sizes)
+
+
 def install_specs(payload: dict) -> tuple[str, tuple[PatchSpec, ...]]:
+    install_rebuild(payload)
+    payload = {key: value for key, value in payload.items() if key not in {"rebuild", "sizes"}}
     if "edits" not in payload:
         patch = PatchSpec.parse(payload)
         return patch.patch_id, (patch,)

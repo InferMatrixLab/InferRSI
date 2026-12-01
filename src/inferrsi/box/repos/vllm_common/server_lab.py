@@ -59,8 +59,10 @@ class NativeVllmServeLab(OwnedLab):
         super().__init__(config, lease_id, launch)
         if drain not in {"quiesce", "step_gap"}:
             raise ValueError("drain must be quiesce or step_gap")
-        if drain == "step_gap" and config.prefix_caching_enabled:
-            raise ValueError("step_gap requires disabled prefix caching")
+        if drain == "step_gap" and (
+            config.prefix_caching_enabled or not config.effective_engine_args()["enforce_eager"]
+        ):
+            raise ValueError("step_gap requires eager execution with prefix caching disabled")
         if any(arg.split("=", 1)[0].replace("_", "-") in _MANAGED_OPTIONS for arg in serve_args):
             raise ValueError("serve_args overrides a Box-managed native serving option")
         self.drain = drain

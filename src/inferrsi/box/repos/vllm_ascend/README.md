@@ -46,11 +46,35 @@ Native check receipts include per-rank counts and aggregate witness proofs.
 Inspect `policy_satisfied` on each target. Explicit Core witness targets use
 `core@<module>:<target>`.
 
+### Selective ACLGraph recapture
+
+The native Lab supports V2 `FULL_DECODE_ONLY` with compilation mode
+`NONE`. Use strict quiescence for this profile. Admitted workers use the
+native model graph manager with one EngineCore and no encoder, inner,
+piecewise, or microbatch capture. LoRA capture is outside this profile.
+
+For a worker code edit, pass
+`box.install(patch, rebuild=["recapture"], sizes=[1])`. The sizes select
+already captured token buckets. Omit `sizes` to rebuild every original
+bucket. Omitted buckets run eagerly with the installed code. Box requires
+recapture for every worker edit in this profile because the initial graph
+does not establish its Python dependencies. Core-only edits use the usual
+transaction path.
+
+The worker retains the prior graph pool, dispatcher references and
+attention parameters for zero-recapture undo. Each live replay validates
+its captured object and code/pool generation. Install receipts distinguish
+`recorded_capture_calls` from all capture-period calls, including warmup.
+Check receipts expose eager and replay hits and the native replay bucket
+counts per rank. Prefix caching must be disabled to recover from a partial
+recapture failure without respawning.
+
 ## Modules
 
 | Module | Core abstraction | Role |
 | --- | --- | --- |
 | `config.py` | `VllmAscendConfig` | Passes through `engine_args` over single-NPU eager `mp` defaults; supports V1/V2 runners, optional `enable_prefix_caching`, `module_prefixes`, and opt-in `allowed_modules` / `allowed_targets` / `source_roots` / `expected_versions`. |
+| `graph_engine.py` | `AscendGraphEngine` | Binds plain V2 FULL decode graph capture, replay and graph parameter transfer to Box. |
 | `graphs.py` | `detect_graph_mode`, `validate_eager_worker` | Returns `restart_required` when any graph/compilation mode (`cudagraph_mode`, `compilation_config`, `xlite`, `npugraph_ex`, active graph caches) or unsupported topology is active; admits pure eager (`enforce_eager=True`, or explicit `NONE` compilation/cudagraph modes with graph features disabled). |
 | `backend.py` | `AscendDeviceBackend` | Supplies Ascend device validation and synchronization to the shared vLLM worker. |
 | `worker.py` | `AscendWorkerExtension` | Sole `--worker-extension-cls`, exposing unified mode-agnostic `box_*` RPC methods (`box_boot`, `box_prepare`, `box_cancel_prepare`, `box_exchange`, `box_arm`, `box_abort_arm`, `box_finish`) with dynamic module resolution and AST witness windows. |

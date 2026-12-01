@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import monotonic
 from typing import Protocol
 from uuid import uuid4, uuid5
@@ -34,6 +34,7 @@ class Change:
 class Installed:
     patch_id: str
     undo: tuple[Change, ...]
+    effects: dict[str, object] = field(default_factory=dict)
 
 
 class TransactionLog:
