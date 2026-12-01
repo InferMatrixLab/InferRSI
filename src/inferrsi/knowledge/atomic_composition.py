@@ -125,7 +125,8 @@ def _acyclic(edges: dict[str, tuple[str, ...]], relation: str) -> None:
 
 
 def select_routes(composition: dict, *, layer: str, context: Mapping[str, str],
-                  case: DecisionSource | None, finding: str | None) -> RouteSelection:
+                  case: DecisionSource | None, finding: str | None,
+                  resource: str | None = None) -> RouteSelection:
     """Select one disclosure layer and expand applicable routes in authored dependency order."""
     if layer not in LAYERS:
         raise ValueError("Select one of L0, L1, L2 and L3")
@@ -170,8 +171,15 @@ def select_routes(composition: dict, *, layer: str, context: Mapping[str, str],
             if case is None or not isinstance(selector, str):
                 raise ValueError("Only a Case route may declare a finding selector")
             selector = case.finding_locator(case.finding(selector)[0])
+        resource_selector = route.get("resource")
+        if resource_selector is not None and (
+            route["layer"] != "L3" or not isinstance(resource_selector, str)
+            or not resource_selector
+        ):
+            raise ValueError(f"Only an L3 route may select an original resource: {name}")
         applicable = applies(route.get("when", {}), context)
-        if applicable and layer == route["layer"] and selector == selected_finding:
+        if (applicable and layer == route["layer"] and selector == selected_finding
+                and resource_selector in (None, resource)):
             matches.add(name)
     _acyclic(supersedes, "supersedes")
     chosen = matches.difference(other for name in matches for other in supersedes[name])
