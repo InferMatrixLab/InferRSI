@@ -27,7 +27,7 @@ measurement and assessment rules.
 - [Skill trials](executor/skill_evaluation.py) execute commands and retain their results.
   The [artifact sandbox](executor/artifact_sandbox.py) captures
   and replays submitted artifacts.
-- [Manager](manager/__init__.py) exposes the common AB/BA loop as
+- [Manager](manager/__init__.py) exposes the common session loop as
   `from inferrsi.harness.manager import run_experiment`. Apps supplies the
   `execute`, `snapshot`, `assess` and `report` ports. Manager records the
   returned assessment. [External trials](executor/trials/external.py) run and retain
@@ -104,13 +104,23 @@ This diagram describes the component boundaries accepted for the [Harness migrat
 The loop runs synchronously. Manager alone commits session state. Executor owns live processes
 and leases. Evaluator reads frozen criteria, references and stage receipts.
 
-New session plans retain separate `comparison` and `service_lifetime` fields. Status exposes
-the values stored in the plan. Plans created before these fields omit them from status. Managed
-service sessions record the reference-then-candidate protocol and attempt-scoped service lifetime.
-Ordinary projects record AB/BA and the chosen decision criteria. Ordinary tasks record that
-comparison is delegated to the task protocol already frozen in the plan. With a task-owned
-lifecycle the start count is unknown to Manager.
-Service capability and admission belong to the [managed service entry design](https://github.com/InferMatrixLab/InferRSI/issues/772).
+New project sessions default to `comparison.protocol = "reference_then_candidate"`. The
+initial baseline A is measured once per reference epoch. Each round measures only its
+candidate against the retained parent and A. Only a passing, strictly better candidate
+becomes the next parent. Final runs a new independent evaluation of the retained selection.
+
+`service_lifetime.scope` is independent of comparison order. One-shot commands use
+`task_protocol` and frozen source fingerprints. A project started with
+`--evaluation-config` uses `attempt` and reconstructs the managed service from Git,
+with verified cleanup before switching revisions. Packaged benchmark tasks retain their
+frozen protocol. Select `--comparison abba` explicitly for paired project samples.
+
+New sequential plans freeze an explicit `reference_guard`. It can bound reference age,
+completed rounds and a short baseline probe. A stale or drifted reference blocks candidate
+execution until `refresh-references --drift` or an explicit close. Refresh remeasures the
+initial baseline and current parent, keeps the remeasured parent as incumbent and requires
+a new selection in the current epoch before final. Status reads the frozen policy and
+retained evidence without writing. Older sessions continue under their frozen plans.
 
 ```mermaid
 sequenceDiagram

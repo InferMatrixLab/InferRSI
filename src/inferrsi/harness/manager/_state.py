@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from inferrsi import __version__
 
 from .. import analyzer, evaluator, indexer
+from ..evaluator import reference_guard
 from ..executor import TaskProtocolError, candidates
 from ..executor._ordinary import validate_frozen_files
 from ..records import knowledge_capture, service_io
@@ -48,6 +49,10 @@ def _reacquire_session(root, deadline):
 
 def initialize(root: Path, plan: dict) -> dict:
     plan["diagnosis_required"] = True
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        return sequential.initialize(root, plan)
     if plan.get("evaluation_mode") == "service_reuse":
         return _service_initialize(root, plan)
     if type(plan["round_limit"]) is not int or plan["round_limit"] < 1:
@@ -87,11 +92,11 @@ def _control(root):
     plan = json.loads((root / "plan.json").read_text(encoding="utf-8"))
     state = json.loads((root / "state.json").read_text(encoding="utf-8"))
     manifest_header = json.loads((root / "campaign.json").read_text(encoding="utf-8"))
-    if (
-        plan.get("evaluation_mode") == "service_reuse"
-        or plan.get("schema_version") == 3
-        or manifest_header.get("evaluation_mode") == "service_reuse"
-    ):
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        return sequential.control(root, plan, state, manifest_header)
+    if _uses_managed_service(plan) or _uses_managed_service(manifest_header):
         manifest = service_io.read(root / "campaign.json")
         if (
             plan.get("evaluation_mode") != "service_reuse"
@@ -114,17 +119,20 @@ def _control(root):
                 manifest.get("ranking_policy"), plan.get("ranking_policy")
             )
         execution_policy = _execution_plan_view(plan)
+        guard = plan["evaluation_settings"].get("reference_guard")
         if execution_policy != _execution_plan_view(manifest) or (
-            execution_policy and execution_policy != _service_execution_policy()
+            (execution_policy or guard is not None)
+            and execution_policy != _service_execution_policy(guard)
         ):
             raise ValueError("Incompatible frozen service execution policy")
         service_io.no_fingerprints(plan)
         service_io.no_fingerprints(state)
         return plan, state
+    if plan.get("schema_version") not in (1, 2) or state.get("schema_version") != 1:
+        raise ValueError("Unsupported optimization session schema")
     if digest(plan) != state["plan_digest"]:
         raise ValueError("Frozen optimization plan changed")
-    manifest = json.loads((root / "campaign.json").read_text(encoding="utf-8"))
-    if manifest.get("plan_digest") != state["plan_digest"]:
+    if manifest_header.get("plan_digest") != state["plan_digest"]:
         raise ValueError("Campaign and optimization plan disagree")
     return plan, state
 
@@ -144,6 +152,10 @@ def _validate_frozen(root, plan, identity):
 
 def _load(root, *, read_only=False):
     plan, state = _control(root)
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        return sequential.load(root, read_only=read_only, records=(plan, state))
     if plan.get("evaluation_mode") == "service_reuse":
         return _service_load(root, plan, state, read_only=read_only)
     # The selected path also appears as the baseline or a retained round. Verify
@@ -213,6 +225,10 @@ def _load(root, *, read_only=False):
 
 def status(root: Path) -> dict:
     plan, control = _control(root)
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        return sequential.status(root, records=(plan, control))
     if plan.get("evaluation_mode") == "service_reuse":
         plan, control = _service_load(root, plan, control, read_only=True)
         return _service_status(root, plan, control)
@@ -243,6 +259,10 @@ def inspect_session_status(root: Path) -> dict:
     from ._runtime import session_runtime_identity
 
     plan, control = _control(root)
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        return sequential.inspect_session_status(root, records=(plan, control))
     recovery = "restore_frozen_runtime"
     if plan.get("evaluation_mode") == "service_reuse":
         plan, state = _service_load(root, plan, control, read_only=True)
@@ -277,9 +297,17 @@ def _execution_plan_view(plan):
     return {key: plan[key] for key in ("comparison", "service_lifetime") if key in plan}
 
 
-def _service_execution_policy():
+def _uses_managed_service(plan):
+    return (plan.get("service_lifetime", {}).get("scope") == "attempt"
+            or plan.get("evaluation_mode") == "service_reuse" or plan.get("schema_version") == 3)
+
+
+def _service_execution_policy(guard=None):
     return {
-        "comparison": {"protocol": "reference_then_candidate"},
+        "comparison": {
+            "protocol": "reference_then_candidate",
+            **({"reference_guard": guard} if guard is not None else {}),
+        },
         "service_lifetime": {"scope": "attempt"},
     }
 
@@ -410,6 +438,8 @@ def _diagnosis_reference(plan, state):
 
 
 def _retain_diagnosis(root, plan, state, bottleneck, evidence):
+    if plan.get("schema_version") == 4 and state["initial_reference"] is None:
+        raise ValueError("Complete the initial baseline before diagnosing the project")
     deadline = (_service_deadline(state) if plan.get("evaluation_mode") == "service_reuse"
                 else state["deadline"])
     _active(
@@ -435,8 +465,20 @@ def _knowledge_round(plan, state):
     _active(state, reserve=plan["final_reserve_seconds"])
     if plan.get("knowledge_allowed") is False:
         raise ValueError("Knowledge delivery is disabled by the frozen condition")
-    number = len(state["rounds"]) + 1
+    number = _next_knowledge_round(plan, state)
     return number if number <= plan["round_limit"] else None
+
+
+def _next_knowledge_round(plan, state):
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        return sequential.next_round_number(state)
+    if plan.get("evaluation_mode") == "service_reuse":
+        reusable = _service_reusable_round(state)
+        if reusable:
+            return reusable["number"]
+    return len(state["rounds"]) + 1
 
 
 def _knowledge_time(plan, state):
@@ -767,7 +809,8 @@ def _commit_knowledge(root, ticket, delivery, *, external_search=None, retained_
                         return {**delivery, "external": {**search, "reference": item},
                                 "task_source": plan["task_source"]}
         return delivery
-    if ticket.round_number is not None and ticket.round_number != len(state["rounds"]) + 1:
+    if (ticket.round_number is not None
+            and ticket.round_number != _next_knowledge_round(plan, state)):
         raise ValueError("Knowledge delivery belongs to an earlier round")
     if service_mode:
         if snapshot := context.get("source_snapshot"):
@@ -898,6 +941,10 @@ def _knowledge_summary(contexts, read_capture):
 
 
 def _summary(root, plan, state):
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        return sequential.summary(root, plan, state)
     if plan.get("evaluation_mode") == "service_reuse":
         return _service_summary(root, plan, state)
     rounds = state["rounds"]
@@ -1546,6 +1593,8 @@ def _service_initialize(root, plan):
         "stop_reason": None,
         "stagnation": {"consecutive": 0, "notified": False, "events": []},
     }
+    if "reference_guard" in plan.get("comparison", {}):
+        state.update(reference_guard_state=None, reference_block_reason=None)
     atomic_write_json(root / "plan.json", plan)
     atomic_write_json(
         root / "campaign.json",
@@ -1658,6 +1707,22 @@ def _service_load(root, plan, state, *, read_only=False, observed_contexts=None)
                 raise ValueError("Retained cleanup inspection is incomplete")
     if state["best"] is not None:
         candidates.members(service_io.safe_path(root, state["best"]["path"]))
+    guard = plan.get("comparison", {}).get("reference_guard")
+    if guard and not guard.get("disabled") and state["initial_reference"] is not None:
+        ledger = state.get("reference_guard_state") or {}
+        initial = state["initial_reference"]
+        rounds = {attempt["round_number"] for attempt in state["attempts"]
+                  if attempt["kind"] == "round"
+                  and attempt["reference_epoch"] == ledger.get("epoch")
+                  and attempt["assessment"]["verdict"] in ("PASS", "FAIL")}
+        if (ledger.get("epoch") != initial["reference_epoch"]
+                or not service_io.finite_number(ledger.get("established_at"))
+                or ledger.get("settled_rounds_in_epoch") != len(rounds)
+                or ("short_check" in guard and (
+                    not ledger.get("short_check_anchor")
+                    or ledger["short_check_anchor"] != initial.get("short_check_anchor")
+                ))):
+            raise ValueError("Incompatible reference guard ledger")
     return active_plan, state
 
 
@@ -1779,6 +1844,8 @@ def _service_final_reference_reason(root, plan, state):
     blocked = _service_read_only_reason(plan)
     if blocked is not None:
         return blocked
+    if state.get("reference_block_reason"):
+        return state["reference_block_reason"]
     if stages.next_stage(state):
         return "mandatory_stage_pending"
     if "stage_id" in state and not state["accepted_attempt_ids"]:
@@ -1834,6 +1901,10 @@ def _service_final_reason(plan, state, reference_reason, *, budget_time=None):
 def _blocked_service_action(state: dict) -> str:
     if state["pending"] is not None:
         return static_round.recovery_action(state["pending"])
+    if state.get("reference_block_reason") in reference_guard.STALE_REFERENCES:
+        return "refresh_stale_references"
+    if state.get("reference_block_reason") == reference_guard.REFERENCE_CHECK_UNAVAILABLE:
+        return "investigate_then_explicit_retry_or_refresh"
     return "investigate_then_explicit_retry_or_resume"
 
 
@@ -1870,7 +1941,7 @@ def _service_status(root, plan, state):
     elif stages.due(state):
         next_action = "switch_evaluation_stage"
     elif (plan.get("diagnosis_required") and not _diagnosis(state)
-          and len(state["rounds"]) < plan["round_limit"]):
+          and _next_knowledge_round(plan, state) <= plan["round_limit"]):
         next_action = "record_bottleneck_diagnosis"
     elif state["requires_current_conditions_acceptance"]:
         next_action = "submit_current_conditions_candidate"
@@ -1903,9 +1974,16 @@ def _service_status(root, plan, state):
         "round_mode": plan["round_mode"],
         "working_candidate": plan["working_candidate"],
         "best": state["best"],
-        "no_candidate_selected": state["best"] is not None and state["best"]["kind"] == "baseline",
+        "no_candidate_selected": (
+            state["best"] is not None and state["best"]["candidate_id"] == "baseline"
+        ),
         "pending": static_round.public(state["pending"]),
         "reference_epoch": state["reference_epoch"],
+        "initial_reference": state["initial_reference"],
+        "comparison_parent": state["comparison_parent"],
+        "requires_current_conditions_acceptance": state["requires_current_conditions_acceptance"],
+        **_service_guard_view(state),
+        **({"stop_reason": state["stop_reason"]} if state.get("stop_reason") else {}),
         "conditions": state["conditions"],
         "accepted_attempt_ids": state["accepted_attempt_ids"],
         "stagnation": state["stagnation"],
@@ -1933,23 +2011,27 @@ def _service_summary(root, plan, state, *, attempts=None, budget_time=None):
     stage = stages.report(plan, state, _service_deadline(state) - (
         time.time() if budget_time is None else budget_time))
     last_final = state["final"]
+    current_final = (last_final if last_final and not state.get("terminal_inconclusive")
+                     and last_final["reference_epoch"] == state["reference_epoch"] else None)
     return {
         "schema_version": 2,
         "evaluation_mode": "service_reuse",
         "task": plan["task"],
         "condition": plan["condition"],
         "state": state["state"],
+        **_execution_plan_view(plan),
+        **_service_guard_view(state),
         **stage,
         "planned_rounds": plan["round_limit"],
         "completed_rounds": sum(item["terminal"] for item in state["rounds"]),
         "selected_candidate": state["best"],
         "selection": plan["selection"],
         "final_assessment": stage.get(
-            "stage_final", last_final["assessment"] if last_final else None),
+            "stage_final", current_final["assessment"] if current_final else None),
         **({"retained_final_attempt_id": last_final["attempt_id"] if last_final else None}
            if stage else {}),
         "current_final_attempt_id": stage.get(
-            "stage_final_attempt_id", last_final["attempt_id"] if last_final else None),
+            "stage_final_attempt_id", current_final["attempt_id"] if current_final else None),
         "final_attempts": _service_final_attempts(state),
         "final_block_reason": reason,
         "optimization_speedup": None,
@@ -1974,8 +2056,28 @@ def _service_summary(root, plan, state, *, attempts=None, budget_time=None):
     }
 
 
+def _service_guard_view(state):
+    return {key: state[key] for key in (
+        "reference_guard_state", "reference_block_reason", "terminal_inconclusive",
+    ) if key in state}
+
+
+def _service_establish_guard(plan, state):
+    guard = plan.get("comparison", {}).get("reference_guard")
+    if guard and not guard.get("disabled"):
+        state["reference_guard_state"] = {
+            "epoch": state["reference_epoch"], "established_at": time.time(),
+            "settled_rounds_in_epoch": 0,
+            **({"short_check_anchor": state["initial_reference"]["short_check_anchor"]}
+               if "short_check" in guard else {}),
+        }
+    if guard is not None:
+        state["reference_block_reason"] = None
+
+
 def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None):
     from .. import executor
+    from ..executor.serving._attempt import SHORT_CHECK_DOMAIN_CLEAR, discard_short_check_workspace
 
     directory = service_io.safe_path(root, pending["path"])
     if pending.get("switch_target"):
@@ -2028,6 +2130,20 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
                     "Capture interrupted before completion; no further error receipt was recorded",
                 )
             atomic_write_json(directory / "execution/execution.json", execution)
+    short_checks = (
+        _service_short_check_domains(root, pending, execution)
+        if plan.get("comparison", {}).get("reference_guard", {}).get("short_check")
+        else {}
+    )
+    if short_checks and (
+        any(domain not in SHORT_CHECK_DOMAIN_CLEAR for domain in short_checks.values())
+        or not _service_cleanup_confirmed(root, state, {**pending, "execution": execution})
+    ):
+        state["state"] = "blocked"
+        atomic_write_json(root / "state.json", state)
+        return _service_command_result(root, plan, state, execution)
+    for checked in short_checks:
+        discard_short_check_workspace(checked)
     path = directory / "observation.json"
     record = service_io.read(path) if path.exists() else None
     if record is not None and record["attempt_id"] != pending["attempt_id"]:
@@ -2053,6 +2169,9 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
         )
     kind = record["kind"]
     verdict = record["assessment"]["verdict"]
+    guard_reason = record["assessment"]["reason"]
+    if guard_reason in reference_guard.REFERENCE_BLOCK_REASONS:
+        state["reference_block_reason"] = guard_reason
     if kind == "round":
         choice = (
             evaluator.service_choice(record, record["execution"]) if verdict == "PASS" else None
@@ -2076,6 +2195,7 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
             state.update(
                 initial_reference=choice, comparison_parent=choice, best=choice, state="active"
             )
+            _service_establish_guard(plan, state)
         else:
             state["state"] = "blocked"
     elif kind == "refresh":
@@ -2093,13 +2213,25 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
             references = record["execution"]["references"]
             if "refresh_initial" in record:
                 state["initial_reference"] = references[0]
-            state.update(comparison_parent=references[-1], best=None, state="active")
+            state.update(
+                reference_epoch=record["reference_epoch"], conditions=record["conditions"],
+                comparison_parent=references[-1], best=references[-1], state="active",
+                accepted_attempt_ids=[], requires_current_conditions_acceptance=True,
+            )
+            state["stagnation"].update(consecutive=0, notified=False)
+            _service_establish_guard(plan, state)
         else:
             state["state"] = "active" if cancel_reason else "blocked"
     elif kind == "round":
         round_record = state["rounds"][record["round_number"] - 1]
         round_record["attempt_ids"].append(record["attempt_id"])
         round_record["terminal"] = verdict != "INCONCLUSIVE"
+        if round_record["terminal"] and state.get("reference_guard_state") is not None:
+            state["reference_guard_state"]["settled_rounds_in_epoch"] += 1
+        if guard_reason not in reference_guard.REFERENCE_BLOCK_REASONS and (
+            "reference_block_reason" in state
+        ):
+            state["reference_block_reason"] = None
         if verdict == "PASS":
             state["accepted_attempt_ids"].append(record["attempt_id"])
             if record["selected"]:
@@ -2138,7 +2270,7 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
     elif kind == "final":
         # A later inconclusive attempt stays in history without superseding a conclusive final.
         previous = state["final"]
-        if (
+        if not record.get("end_search") and (
             verdict != "INCONCLUSIVE"
             or previous is None
             or previous["assessment"]["verdict"] == "INCONCLUSIVE"
@@ -2148,8 +2280,9 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
         if verdict != "INCONCLUSIVE":
             state["state"] = "completed"
         elif record.get("terminal_inconclusive"):
-            state.update(state="completed", stop_reason=record["assessment"]["reason"],
-                         terminal_inconclusive=record["assessment"]["reason"])
+            reason = record["assessment"]["reason"]
+            state.update(state="completed", terminal_inconclusive=reason,
+                         stop_reason=record["hypothesis"] if record.get("end_search") else reason)
         elif not record.get("admission_failure"):
             state["state"] = "blocked"
     _service_account_capture(root, state, pending, record["execution"])
@@ -2178,6 +2311,17 @@ def _service_execute(root, directory, plan, state, deadline):
     from .. import executor
 
     pending = state["pending"]
+    if pending["kind"] == "round":
+        guard = plan.get("comparison", {}).get("reference_guard")
+        reason = reference_guard.evaluate_reference_guard_precheck(
+            guard, pending.get("reference_guard_before"), now=pending["started_at"],
+        )
+        if reason:
+            return {
+                "status": "completed", "steps": [], "reference_guard_precheck": reason,
+                "assessment": evaluator.service_assessment("INCONCLUSIVE", reason),
+                "cleanup_verified": True, "elapsed_seconds": 0,
+            }
     if pending["kind"] == "refresh" and (
         pending.get("switch_target") or plan.get("stage_parent_only")
     ):
@@ -2231,6 +2375,7 @@ def _service_execute(root, directory, plan, state, deadline):
             "source_repo": source.get("source_repo"),
             "attempt_id": pending["attempt_id"] + "-" + label,
             "candidate_id": source["candidate_id"],
+            "candidate_kind": "baseline" if source["candidate_id"] == "baseline" else "candidate",
             "role": "baseline",
             "reference_kind": reference_kind,
             "parent": None,
@@ -2238,13 +2383,16 @@ def _service_execute(root, directory, plan, state, deadline):
         }
         result = executor.execute_service_attempt(root, subdir, plan, job, deadline)
         runs.append(result)
-        if result["assessment"]["verdict"] != "PASS":
+        cleaned, valid = evaluator.service_reference_result(root, subdir, plan, job, result)
+        if not valid or result["assessment"]["verdict"] != "PASS":
+            reason = result["assessment"]["reason"]
             return {
                 "assessment": evaluator.service_assessment(
-                    "INCONCLUSIVE", "reference_refresh_incomplete"
+                    "INCONCLUSIVE", reason if reason == reference_guard.REFERENCE_CHECK_UNAVAILABLE
+                    else "reference_refresh_incomplete"
                 ),
                 "runs": runs,
-                "cleanup_verified": result["cleanup_verified"],
+                "cleanup_verified": cleaned or result["cleanup_verified"] is True,
                 "elapsed_seconds": time.monotonic() - started,
             }
         references.append(evaluator.service_choice(job, result))
@@ -2281,8 +2429,33 @@ def _service_cleanup_confirmed(root, state, attempt):
     return False
 
 
+def _service_short_check_domains(root, attempt, execution=None):
+    from ..executor.serving._attempt import short_check_domain
+
+    domains = {}
+    for suffix in ("", "/baseline", "/parent"):
+        directory = service_io.safe_path(root, attempt["path"] + suffix)
+        domain = short_check_domain(directory)
+        if domain is None:
+            record = execution if not suffix else None
+            path = service_io.safe_path(directory, "execution/execution.json")
+            if not record and path.is_file():
+                try:
+                    record = service_io.read(path)
+                except (OSError, ValueError):
+                    continue
+            if any(step.get("id") == "short-check" and (
+                step.get("pid") is not None or step.get("cleanup_verified") is not True
+            ) for step in (record or {}).get("steps", ())):
+                domain = "missing_launch_record"
+        if domain is not None:
+            domains[directory] = domain
+    return domains
+
+
 def _service_validate_cleanup(root, attempt, proof):
     from ..executor import process_group_empty
+    from ..executor.serving._attempt import SHORT_CHECK_DOMAIN_CLEAR
 
     if (
         attempt is None
@@ -2299,6 +2472,10 @@ def _service_validate_cleanup(root, attempt, proof):
             "Cleanup inspection must identify the attempt, time, reason and all services"
         )
     directory = service_io.safe_path(root, attempt["path"])
+    if any(domain not in SHORT_CHECK_DOMAIN_CLEAR for domain in (
+        _service_short_check_domains(root, attempt).values()
+    )):
+        raise ValueError("Recorded short-check process domain is live or its cleanup is unverified")
     owners = [
         service_io.read(service_io.safe_path(directory, name))
         for name in (
@@ -2407,6 +2584,19 @@ def _service_status_with_rounds(root, plan, state):
     return result
 
 
+def _service_open_round(state):
+    if state["rounds"] and not state["rounds"][-1]["terminal"]:
+        return state["rounds"][-1]
+    return None
+
+
+def _service_reusable_round(state):
+    slot = _service_open_round(state)
+    if slot and slot.get("reference_epoch", state["reference_epoch"]) < state["reference_epoch"]:
+        return slot
+    return None
+
+
 def service_command(root, request, *, ranking_policy_for=None):
     """Service-mode operations inside the shared controller's lock and control record."""
     from .. import executor
@@ -2414,11 +2604,14 @@ def service_command(root, request, *, ranking_policy_for=None):
     action = request.action
     plan, control = _control(root)
     if action == "status":
+        plan, control = _service_load(root, plan, control, read_only=True)
+        result = _service_status_with_rounds(root, plan, control)
         if _service_read_only_reason(plan) is not None:
-            plan, control = _service_load(root, plan, control, read_only=True)
-            return {**_service_status_with_rounds(root, plan, control), "read_only": True}
-    else:
-        _require_writable_service(plan)
+            result["read_only"] = True
+        else:
+            indexer.resolve_frozen_ranking(plan, ranking_policy_for, read_only=True)
+        return result
+    _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
         if action == "profile":
             from . import _service_backfill as service_backfill
@@ -2426,15 +2619,16 @@ def service_command(root, request, *, ranking_policy_for=None):
             plan, _ = _control(root)
             indexer.resolve_frozen_ranking(plan, ranking_policy_for)
             return service_backfill.run(root, request)
-        plan, state = _load(root, read_only=action == "status")
-        indexer.resolve_frozen_ranking(
-            plan, ranking_policy_for, read_only=action == "status"
-        )
+        plan, state = _load(root)
+        indexer.resolve_frozen_ranking(plan, ranking_policy_for)
         stage_action = getattr(request, "next_stage", False) or getattr(
             request, "stage_config", None
         )
+        drift = action == "refresh-references" and request.drift
+        end_search = action == "final" and request.end_search
+        guard_block = state.get("reference_block_reason")
         if action == "refresh-references" and sum(bool(value) for value in (
-            request.next_stage, request.conditions, request.stage_config
+            request.next_stage, request.conditions, request.stage_config, drift,
         )) != 1:
             raise ValueError("Choose exactly one reference refresh target")
         if stage_action and "stage_id" not in state:
@@ -2459,14 +2653,18 @@ def service_command(root, request, *, ranking_policy_for=None):
             if after_final != state["final"]["attempt_id"]:
                 raise ValueError("Continuation must name the current failed final")
             continuation = {"after_final": after_final, "reason": continuation_reason.strip()}
+        if action == "resume" and guard_block:
+            raise ValueError(
+                "Cannot resume past a reference guard block; retry unavailable checks or run "
+                "refresh-references --drift or final --end-search"
+            )
+        if (action == "round" and request.retry_of
+                and guard_block in reference_guard.STALE_REFERENCES):
+            raise ValueError("Stale or drifted references require refresh-references --drift")
         if getattr(request, "cleanup_receipt", None) is not None:
             _service_cleanup_receipt(root, state, request.cleanup_receipt)
-        if getattr(request, "end_search", False) and (
-            "stage_id" not in state or not (request.reason or "").strip()
-        ):
-            raise ValueError("Ending a staged search requires a reason")
-        if action == "status":
-            return _service_status_with_rounds(root, plan, state)
+        if end_search and not (request.reason or "").strip():
+            raise ValueError("Ending a search requires a reason")
         if action == "final" and state.get("terminal_inconclusive"):
             return _service_status(root, plan, state)
         if action == "diagnose":
@@ -2538,12 +2736,15 @@ def service_command(root, request, *, ranking_policy_for=None):
         if repaired_protocol and not retry:
             raise ValueError("Execution script repairs require an explicit --retry-of")
         old = next((item for item in state["attempts"] if item["attempt_id"] == retry), None)
+        latest = state["attempts"][-1] if state["attempts"] else None
         if retry or repair:
             if (
                 not old
-                or not repair
-                or not repair.strip()
-                or old != state["attempts"][-1]
+                or ((repair is None or not repair.strip()) and (
+                    old["assessment"]["reason"] != reference_guard.REFERENCE_CHECK_UNAVAILABLE
+                    or repaired_protocol is not None
+                ))
+                or old != latest
                 or (
                     old["assessment"]["verdict"] != "INCONCLUSIVE"
                     or not _service_cleanup_confirmed(root, state, old)
@@ -2558,14 +2759,14 @@ def service_command(root, request, *, ranking_policy_for=None):
                 raise ValueError(
                     "Retry needs the latest inconclusive attempt, a reason and verified cleanup"
                 )
-        elif state["state"] in ("blocked", "paused") and not (
-            action == "final" and getattr(request, "end_search", False)
-            and state["pending"] is None and state["attempts"]
-            and _service_cleanup_confirmed(root, state, state["attempts"][-1])
-        ):
-            raise ValueError(
-                "Investigate and explicitly retry or resume before launching more work"
-            )
+        elif state["state"] in ("blocked", "paused") and not end_search:
+            if drift and latest and latest["kind"] == "refresh":
+                raise ValueError("Retry the failed reference refresh with --retry-of")
+            if not (drift and state["state"] == "blocked"
+                    and guard_block in reference_guard.REFERENCE_BLOCK_REASONS):
+                raise ValueError(
+                    "Investigate and explicitly retry or resume before launching more work"
+                )
         append_after_final = (getattr(request, "stage_config", None)
                               and state["state"] == "completed"
                               and not state.get("terminal_inconclusive")
@@ -2575,11 +2776,13 @@ def service_command(root, request, *, ranking_policy_for=None):
             state["state"] == "completed" and continuation is None and not append_after_final
         ):
             raise ValueError("Campaign completed or attempt unresolved")
+        if (drift or end_search) and latest and not _service_cleanup_confirmed(root, state, latest):
+            raise ValueError("Verify cleanup before refreshing stale references or ending search")
         reserve = 0 if action == "final" else plan["final_reserve_seconds"]
         search_end = _service_deadline(state) - plan["final_reserve_seconds"]
         remaining = search_end - time.time()
         if time.time() >= _service_deadline(state) - reserve and not (
-            action == "final" and "stage_id" in state
+            action == "final" and ("stage_id" in state or end_search)
         ):
             raise ValueError("Campaign budget exhausted; no automatic retry or reduced sampling")
         kind = {
@@ -2594,6 +2797,9 @@ def service_command(root, request, *, ranking_policy_for=None):
         admission = None
         transition = None
         timeout = None
+        open_round = _service_open_round(state)
+        reusable = _service_reusable_round(state)
+        refresh_epoch = state["reference_epoch"]
         if stages.due(state) and (kind == "round" or kind == "refresh" and not stage_action):
             raise ValueError("Mandatory stage switch due before another candidate or refresh")
         if kind == "baseline":
@@ -2618,9 +2824,11 @@ def service_command(root, request, *, ranking_policy_for=None):
                 ):
                     raise ValueError("Refresh incompatible performance references first")
             diagnosis = _diagnosis_reference(plan, state)
-            number = old["round_number"] if old else len(state["rounds"]) + 1
+            number = old["round_number"] if old else _next_knowledge_round(plan, state)
             if "stage_id" in state:
-                if not old and any(not item["terminal"] for item in state["rounds"]):
+                if not old and not reusable and any(not item["terminal"] for item in (
+                    state["rounds"]
+                )):
                     raise ValueError("Explicitly retry the unresolved logical round")
                 if state["stage_index"]:
                     entered = state["stage_transitions"][state["stage_index"] - 1]
@@ -2639,16 +2847,18 @@ def service_command(root, request, *, ranking_policy_for=None):
                 source, plan["candidate_includes"],
             )
             candidate_id = f"candidate-{number:03d}"
-            if not old:
-                slot = {"number": number, "terminal": False, "attempt_ids": []}
+            if not old and not reusable:
+                slot = {"number": number, "terminal": False, "attempt_ids": [],
+                        "reference_epoch": state["reference_epoch"]}
                 if "stage_id" in state:
-                    slot.update(stage_id=state["stage_id"],
-                                reference_epoch=state["reference_epoch"])
+                    slot.update(stage_id=state["stage_id"])
                 state["rounds"].append(slot)
+            elif reusable and not old:
+                reusable["reference_epoch"] = state["reference_epoch"]
         elif kind == "refresh":
             if initial is None or parent is None or not request.reason.strip():
                 raise ValueError("Initial references and a change reason required")
-            if len(state["rounds"]) >= plan["round_limit"]:
+            if len(state["rounds"]) - bool(drift and open_round) >= plan["round_limit"]:
                 raise ValueError("No round budget for current-conditions acceptance")
             if stage_action:
                 reference_issue = _service_selected_evidence_reason(
@@ -2677,22 +2887,18 @@ def service_command(root, request, *, ranking_policy_for=None):
             else:
                 if old and old.get("switch_target"):
                     raise ValueError("Use --next-stage to retry a stage switch")
-                conditions = service_io.read(request.conditions)
+                conditions = state["conditions"] if drift else service_io.read(request.conditions)
             executor.validate_service_conditions(conditions)
-            if not old and not transition:
-                if conditions == state["conditions"]:
+            if not transition and not old:
+                if not drift and conditions == state["conditions"]:
                     raise ValueError("No changed conditions; reuse compatible retained references")
-                if conditions["id"] == state["conditions"]["id"]:
+                if not drift and conditions["id"] == state["conditions"]["id"]:
                     raise ValueError("Changed conditions require a new explicit ID")
-                state.update(
-                    conditions=conditions,
-                    reference_epoch=state["reference_epoch"] + 1,
-                    requires_current_conditions_acceptance=True,
-                    accepted_attempt_ids=[],
-                )
-                state["stagnation"].update(consecutive=0, notified=False)
+                refresh_epoch += 1
             elif old and conditions != old["conditions"]:
                 raise ValueError("Reference retry must retain its declared conditions")
+            elif not transition:
+                refresh_epoch = old["reference_epoch"]
             source, commit = root / plan["baseline_path"], plan["baseline_revision"]
             candidate_id, number = "reference-refresh", None
         else:
@@ -2701,6 +2907,8 @@ def service_command(root, request, *, ranking_policy_for=None):
             admission = _service_final_reason(
                 plan, state, _service_final_reference_reason(root, plan, state),
             )
+            if end_search:
+                admission = admission or "search_ended"
             selected = state["best"]
             source = (
                 service_io.safe_path(root, selected["path"])
@@ -2714,7 +2922,7 @@ def service_command(root, request, *, ranking_policy_for=None):
         prefix = (
             f"rounds/round-{number:02d}"
             if kind == "round"
-            else (f"references/epoch-{state['reference_epoch']}" if kind == "refresh" else kind)
+            else (f"references/epoch-{refresh_epoch}" if kind == "refresh" else kind)
         )
         relative = prefix + "/attempt-" + attempt_id
         directory = service_io.safe_path(root, relative)
@@ -2772,8 +2980,8 @@ def service_command(root, request, *, ranking_policy_for=None):
             "retry_of": retry,
             "repair_reason": repair,
             "role": "candidate" if kind == "round" else "final" if kind == "final" else "baseline",
-            "conditions": state["conditions"],
-            "reference_epoch": state["reference_epoch"],
+            "conditions": conditions if kind == "refresh" else state["conditions"],
+            "reference_epoch": refresh_epoch,
             "observations": observations,
             "parent": parent,
             "initial": None if plan.get("stage_parent_only") else initial,
@@ -2791,6 +2999,8 @@ def service_command(root, request, *, ranking_policy_for=None):
                     and admission in ("missing_current_conditions_acceptance",
                                       "mandatory_stage_pending"))
             )
+        if end_search:
+            pending.update(end_search=True, terminal_inconclusive=True)
         if timeout:
             remaining = search_end - time.time()
             needed = timeout + (transition["first_round_timeout_seconds"] if transition else 0)
@@ -2834,6 +3044,8 @@ def service_command(root, request, *, ranking_policy_for=None):
                 pending["refresh_initial"] = initial
         if kind == "round":
             pending.update(diagnosis)
+            if state.get("reference_guard_state") is not None:
+                pending["reference_guard_before"] = dict(state["reference_guard_state"])
         if continuation is not None:
             pending["continuation"] = continuation
             state["state"] = "active"

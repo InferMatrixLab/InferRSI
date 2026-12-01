@@ -43,7 +43,7 @@ def project(tmp_path):
     return repo, protocol, instructions, tmp_path / "campaign"
 
 
-def start_arguments(project, *, direction="maximize", mode="up_to", extra=()):
+def start_arguments(project, *, direction="maximize", mode="up_to", comparison="abba", extra=()):
     repo, protocol, instructions, root = project
     return [
         "session", "start", "project", "--directory", str(root), "--repo", str(repo),
@@ -56,7 +56,8 @@ def start_arguments(project, *, direction="maximize", mode="up_to", extra=()):
         "--scope", "synthetic-software-control",
         "--repetitions", "2", "--warmups", "1", "--min-improvement-pct", "1",
         "--rounds", "3", "--round-mode", mode, "--max-minutes", "5",
-        "--evaluation-timeout-seconds", "20", *extra,
+        "--evaluation-timeout-seconds", "20",
+        *(["--comparison", comparison] if comparison is not None else []), *extra,
     ]
 
 
@@ -932,3 +933,194 @@ def test_static_directory_checks_retained_candidate_after_workspace_edit(
     assert code == 0 and row["static_check"]["status"] == "rejected"
     assert result["completed_rounds"] == 1 and row["execution"] is None
     assert not (root / row["path"] / "execution").exists()
+
+
+@pytest.mark.parametrize("end_search", [False, True])
+def test_sequential_project_dashboard_receipts_and_delivery(project, capsys, end_search):
+    from threading import Thread
+    from urllib.request import urlopen
+
+    from inferrsi.apps.delivery import project as project_delivery
+    from inferrsi.apps.delivery import read_bundle
+    from inferrsi.apps.views.dashboard_live import DashboardServer
+
+    _, protocol, _, root = project
+    (protocol / "probe.py").write_text(
+        "import json, sys\nfrom pathlib import Path\n"
+        "source = json.loads((Path(sys.argv[1])/'config.json').read_text())\n"
+        "Path(sys.argv[2]).write_text(json.dumps({"
+        "'status':'completed','value':source['metric'],'unit':'synthetic-units'}))\n",
+        encoding="utf-8",
+    )
+    guard = root.with_name("guard.json")
+    private_arg = "fixture-probe-token"
+    guard.write_text(json.dumps({
+        "max_rounds_without_refresh": 1,
+        "short_check": {
+            "command": ["{python}", "{protocol}/probe.py", "{baseline}", "{result}",
+                        "--token", private_arg],
+            "metric_key": "value", "unit": "synthetic-units", "max_drift_pct": 0,
+            "check_point": "before_comparison",
+        },
+    }), encoding="utf-8")
+
+    def session(action, *args):
+        assert main(["session", action, "--session", str(root), *args]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    assert main(approved_start(start_arguments(
+        project, comparison=None, extra=("--reference-guard", str(guard)),
+    ))) == 0
+    capsys.readouterr()
+    session("baseline")
+    assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+    code, first = submit(project, capsys, 12)
+    assert code == 0
+    receipt = session("status", "--round-receipt", "1")
+    assert receipt["latest_observation"]["observation_sha256"] == (
+        first["latest_observation"]["observation_sha256"]
+    )
+    code, _ = submit(project, capsys, 14)
+    assert code == 2
+    with pytest.raises(SystemExit):
+        session("status", "--round-receipt", "2")
+    assert "Select a completed round" in capsys.readouterr().err
+    before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    snapshot = dashboard_snapshot(root)
+    data = snapshot["data"]
+    assert data["comparison"]["protocol"] == "reference_then_candidate"
+    assert data["service_lifetime"] == {"scope": "task_protocol"}
+    assert "evaluation_mode" not in data
+    assert data["sequential_optimization"]["blocked_action"] == "refresh_stale_references"
+    first_attempt = next(row for row in data["candidates"] if row["round"] == 1)["service_attempt"]
+    assert first_attempt["metrics"][0]["parent_change"] == pytest.approx(20.0)
+    assert first_attempt["short_check"]["drift_pct"] == 0
+    assert (root / first_attempt["short_check"]["receipt_path"]).is_file()
+    assert private_arg in (root / "plan.json").read_text()
+    assert private_arg in json.dumps(first["latest_observation"]["execution"]["short_check"])
+    assert private_arg not in json.dumps(snapshot)
+    with DashboardServer(root, None, 0) as live:
+        worker = Thread(target=live.serve_forever, daemon=True)
+        worker.start()
+        try:
+            with urlopen(f"http://127.0.0.1:{live.server_port}/api/state", timeout=5) as response:
+                live_snapshot = json.load(response)
+                assert live_snapshot["data"]["candidates"] == data["candidates"]
+                assert private_arg not in json.dumps(live_snapshot)
+        finally:
+            live.shutdown()
+            worker.join()
+    rendered = render_dashboard(snapshot)
+    assert private_arg not in rendered
+    assert "Sequential project optimization" in rendered
+    assert "reference_rounds_exceeded" in rendered
+
+    _, blocked, _ = project_delivery(root, export_id="blocked")
+    assert private_arg not in json.dumps(blocked)
+    assert blocked["execution"]["completed_rounds"] == 1
+    assert [row["round"] for row in blocked["rounds"]] == [1, 2]
+    assert any(gap["code"] == "FINAL_NOT_RUN" and gap["reason"] == "reference_rounds_exceeded"
+               for gap in blocked["gaps"])
+    assert {path: path.read_bytes() for path in root.rglob("*") if path.is_file()} == before
+    if end_search:
+        reason = "End without fresh reference evidence"
+        response = session("final", "--end-search", "--reason", reason)
+        assert response["delivery"]["status"] == "published"
+        result = read_bundle(root / "delivery" / response["delivery"]["export_id"])
+        assert result["execution"]["terminal_inconclusive"] == "reference_rounds_exceeded"
+        assert result["execution"]["stop_reason"] == reason
+        assert result["final"] is None and not result["acceptance"]["delivery_accepted"]
+        assert any(gap["code"] == "FINAL_NOT_RUN" and gap["reason"] == "reference_rounds_exceeded"
+                   for gap in result["gaps"])
+        assert reason in render_dashboard(dashboard_snapshot(root))
+        return
+
+    session("refresh-references", "--drift", "--reason", "Refresh the exhausted reference")
+    assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+    code, _ = submit(project, capsys, 14)
+    assert code == 0
+    response = session("final", "--reason", "End the synthetic search")
+    assert response["delivery"]["status"] == "published"
+    result = read_bundle(root / "delivery" / response["delivery"]["export_id"])
+    assert result["acceptance"]["delivery_accepted"] is True
+    assert result["execution"]["reference_epoch"] == 1
+    assert [row["round"] for row in result["rounds"]] == [1, 2, 2]
+    final_metric = next(row for row in result["metrics"] if row["phase"] == "final")
+    assert final_metric["parent_change"] == pytest.approx(100 * 2 / 12)
+    assert final_metric["initial_change"] == pytest.approx(40)
+    attempt, = result["final_attempts"]
+    assert attempt["current"] and attempt["reference_epoch"] == 1
+    assert attempt["attempt_id"] == result["final"]["attempt_id"]
+    completed_view = dashboard_snapshot(root)
+    assert completed_view["data"]["sequential_optimization"]["final_block_reason"] is None
+    _, state, _ = read_session_records(root)
+    (root / state["initial_reference"]["observation"]).unlink()
+    _, missing_reference, _ = project_delivery(root, export_id="missing-reference")
+    assert missing_reference["acceptance"]["verdict"] == "PASS"
+    assert missing_reference["acceptance"]["delivery_accepted"] is False
+    assert any(gap["code"] == "REFERENCE_EVIDENCE_UNVERIFIED"
+               for gap in missing_reference["gaps"])
+
+    state["final"]["assessment"] = None
+    index = next(i for i, row in enumerate(state["attempts"])
+                 if row["attempt_id"] == attempt["attempt_id"])
+    state["attempts"][index] = state["final"]
+    (root / "state.json").write_text(json.dumps(state))
+    _, malformed, _ = project_delivery(root, export_id="malformed-final")
+    assert malformed["acceptance"]["status"] == "not_assessed"
+    assert malformed["completion"]["status"] == "incomplete"
+    assert malformed["final_attempts"][0]["assessment_provenance"] is None
+    assert any(gap["code"] == "ASSESSMENT_UNAVAILABLE" for gap in malformed["gaps"])
+
+
+def test_sequential_dashboard_binds_round_usage_to_export(project, capsys, monkeypatch):
+    from inferrsi.harness import manager
+
+    repo, _, _, root = project
+    guard = root.with_name("guard.json")
+    guard.write_text(json.dumps({"max_rounds_without_refresh": 2}), encoding="utf-8")
+    args = start_arguments(project, comparison=None, extra=["--reference-guard", str(guard)])
+    assert main(approved_start(args)) == 0
+    capsys.readouterr()
+    assert main(["session", "baseline", "--session", str(root)]) == 0
+    capsys.readouterr()
+    assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+
+    usage_export = root.with_name("usage.json")
+    usage_export.write_text(
+        json.dumps({"input_tokens": 20, "cached_input_tokens": 5, "output_tokens": 4}),
+        encoding="utf-8",
+    )
+    (repo / "config.json").write_text(json.dumps({"metric": 12}), encoding="utf-8")
+    assert main([
+        "session", "round", "--directory", str(root), "--candidate", str(repo),
+        "--hypothesis", "Sequential candidate with pinned caller usage export",
+        "--usage-export", str(usage_export),
+    ]) == 0
+    attempt = json.loads(capsys.readouterr().out)["latest_observation"]
+    row, = dashboard_snapshot(root)["data"]["round_token_usage"]
+    assert row == {
+        "round": 1, "attempt_id": attempt["attempt_id"],
+        "source": attempt["path"] + "/agent-usage.json",
+        "tokens": {
+            "input_tokens": 20, "cached_input_tokens": 5, "uncached_input_tokens": 15,
+            "output_tokens": 4, "total_tokens": 24,
+        },
+    }
+
+    receipt = root / attempt["path"] / "agent-usage.json"
+    read = manager.read_session_records
+
+    def load_then_tamper(session_root):
+        plan, state, summary = read(session_root)
+        receipt.write_bytes(receipt.read_bytes() + b"\n")
+        return plan, state, summary
+
+    monkeypatch.setattr(manager, "read_session_records", load_then_tamper)
+    tampered, = dashboard_snapshot(root)["data"]["round_token_usage"]
+    assert tampered == {
+        "round": 1, "attempt_id": attempt["attempt_id"], "source": None, "tokens": None,
+    }

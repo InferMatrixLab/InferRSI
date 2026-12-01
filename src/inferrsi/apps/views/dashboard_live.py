@@ -56,7 +56,9 @@ class DashboardServer(ThreadingHTTPServer):
         self.source = Path(source).resolve() if source is not None else None
         self.translations = Path(translations).resolve() if translations else None
         self._fixed_attempt = deepcopy(fixed_attempt)
-        self._service_reuse = self.snapshot()["data"].get("evaluation_mode") == "service_reuse"
+        data = self.snapshot()["data"]
+        self._profile_events = not ("service_optimization" in data
+                                    or "sequential_optimization" in data)
         super().__init__(("127.0.0.1", port), DashboardHandler)
 
     def snapshot(self) -> dict:
@@ -119,7 +121,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._reply(403, b"Invalid host")
             return
         events = re.fullmatch(r"/api/profile-events/([0-9a-f]{64})", self.path)
-        if events and self.server.source is not None and not self.server._service_reuse:
+        if events and self.server.source is not None and self.server._profile_events:
             from inferrsi.harness.records.profile_timeline import profile_event_table
 
             payload = profile_event_table(self.server.source, events.group(1))
