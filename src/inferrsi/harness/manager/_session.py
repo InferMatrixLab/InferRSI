@@ -56,12 +56,6 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
         raise ValueError("One-shot projects require metric, quality, command and sampling options")
     if comparison != "abba" and (request.decision != "point" or request.require_explanation):
         raise ValueError("--decision paired and --require-explanation apply to AB/BA campaigns")
-    if not managed and comparison != "abba" and (
-        request.candidate_static_check or request.candidate_pre_check is not None
-    ):
-        raise ValueError(
-            "Candidate static checks are not yet supported for one-shot sequential projects"
-        )
     if request.allow_final_continuation and (not managed or request.round_mode != "up_to"):
         raise ValueError("Final continuation requires an up-to-budget service-reuse campaign")
     limit = request.cumulative_regression_limit
@@ -334,7 +328,12 @@ def run_session(
         if getattr(request, "mechanism_file", None) is not None:
             raise ValueError("Mechanism checks apply to AB/BA project campaign rounds only")
         if request.action not in ("diagnose", "knowledge-read"):
-            return sequential.run_command(root, request, ranking_policy_for=ranking_policy_for)
+            result = sequential.run_command(root, request, ranking_policy_for=ranking_policy_for)
+            if request.action in ("round", "recover"):
+                return state.continue_static_round(
+                    root, result, cancel=getattr(request, "cancel_static_check", None),
+                )
+            return result
         if plan["runtime_identity"] != session_runtime_identity():
             raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
         indexer.resolve_frozen_ranking(plan, ranking_policy_for)

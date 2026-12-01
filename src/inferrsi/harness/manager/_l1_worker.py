@@ -107,6 +107,7 @@ def dispatch(
 
 
 def accept(root: Path, directory: Path, relative: str) -> None:
+    from . import _static_round as static_round
     from ._state import _control
 
     plan, state = _control(root)
@@ -124,7 +125,9 @@ def accept(root: Path, directory: Path, relative: str) -> None:
         return
 
     l1_deadline = pc["l1_deadline"]
-    evaluation_deadline = pc["evaluation_deadline"]
+    evaluation_deadline = min(pc["evaluation_deadline"], pc["search_deadline"])
+    private_audit = static_round.read_private_audit(root, attempt_id)
+    l1_plan = private_audit.get("l1_plan") or pc.get("l1_plan") or {}
     now = time.time()
     if now >= evaluation_deadline:
         durable_write_json(
@@ -167,7 +170,7 @@ def accept(root: Path, directory: Path, relative: str) -> None:
         if candidates.identity(root / plan["baseline_path"]) != baseline_id:
             raise ValueError("Retained baseline changed before L1 probe")
         evidence = run_probes(
-            directory, plan, pending, pc["l1_plan"], min(l1_deadline, evaluation_deadline)
+            directory, plan, pending, l1_plan, min(l1_deadline, evaluation_deadline)
         )
         cleanup_verified = bool(evidence.get("cleanup_verified", True))
         status = SUCCEEDED

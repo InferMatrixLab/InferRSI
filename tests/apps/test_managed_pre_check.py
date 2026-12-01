@@ -4,20 +4,22 @@ from __future__ import annotations
 
 import json
 import shutil
+import subprocess
 import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from inferrsi.apps.cli import main
+from inferrsi.apps.views.dashboard import dashboard_snapshot, render_dashboard
 from inferrsi.benchmark import registry
-from inferrsi.harness import evaluator
 from inferrsi.harness.evaluator import _l1_gate as l1_gate
 from inferrsi.harness.evaluator import _static_check as static_check
-from inferrsi.harness.executor.candidates import identity
 from inferrsi.harness.manager import (
+    EvaluateSessionRound,
+    RecoverSession,
     StartBenchmarkSession,
+    StartProjectSession,
     _l1_worker,
     _round_worker,
     _static_round,
@@ -27,8 +29,9 @@ from inferrsi.harness.manager import _state as optimization
 from inferrsi.harness.records.artifact_primitives import file_lock
 from inferrsi.harness.records.atomic_json import atomic_write_json
 from inferrsi.knowledge.ranking_policy import managed_ranking_policy
+from tests.fixtures.campaign_intake import approved_start
 from tests.fixtures.diagnosis import diagnosis_args
-from tests.fixtures.service_reuse import begin, call, submit
+from tests.fixtures.service_reuse import begin, call, settings
 from tests.fixtures.service_reuse import campaign as campaign  # noqa: F401
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="Pre-check uses Git snapshots")
@@ -49,7 +52,8 @@ def _make_dir_project(tmp_path: Path, baseline_files: dict[str, str]):
         "side = cand.name\n"
         "flag = (cand / 'scheduler/FAIL_DOWNSTREAM').exists()\n"
         "out = Path(sys.argv[2])\n"
-        "out.write_text(json.dumps({'latency_ms': 10.0 if side == 'baseline' else (20.0 if flag else 5.0)}))\n",
+        "latency = 10.0 if side == 'baseline' else (20.0 if flag else 5.0)\n"
+        "out.write_text(json.dumps({'latency_ms': latency}))\n",
         encoding="utf-8",
     )
     (protocol / "quality.py").write_text(
@@ -220,7 +224,6 @@ def test_l1_report_contract_l0_reject_short_circuit_and_syntax_diagnostic(
     )
     sess = tmp_path / "abba-l1"
     include = ["operators", "kernels", "models", "scheduler"]
-    from inferrsi.harness.manager import StartProjectSession
 
     run_session(
         StartProjectSession(
@@ -243,7 +246,9 @@ def test_l1_report_contract_l0_reject_short_circuit_and_syntax_diagnostic(
 
     l1_calls: list[str] = []
     downstream_calls: list[str] = []
-    monkeypatch.setattr(_l1_worker, "dispatch", lambda *a: (l1_calls.append("l1"), ("finished", None))[1])
+    monkeypatch.setattr(
+        _l1_worker, "dispatch", lambda *a: (l1_calls.append("l1"), ("finished", None))[1]
+    )
     orig_round_dispatch = _round_worker.dispatch
 
     def tracked_downstream(root, pending, deadline):
@@ -401,7 +406,7 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
                         "kernels/reduce.cpp:2:10: error: 'tile_width' was not declared\n"
                         "/private/eval/secret.cpp:9:1: note: PRIVATE_SENTINEL_STDERR\n"
                     ),
-                    "candidate_root": str(directory),
+                    "candidate_root": str(directory / "candidate.py"),
                 },
                 "device_executed": False,
                 "cleanup_verified": True,
@@ -413,13 +418,19 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
     with monkeypatch.context() as hook:
         hook.setattr(_static_round, "scan_handoff", fake_handoff)
         hook.setattr(_l1_worker, "dispatch", fake_l1_compile_fail)
-        (sess / "work/candidate.py").write_text("FACTOR = 3\n", encoding="utf-8")
+        (sess / "work/candidate.py").write_text(
+            "FACTOR = 3\ntile_width = 16\n", encoding="utf-8"
+        )
         assert main([
             "benchmarks", "session", "round", "--session", str(sess),
             "--candidate", str(sess / "work/candidate.py"), "--hypothesis", "compile fail",
         ]) == 0
         out_raw = capsys.readouterr().out
-        for sentinel in ("PRIVATE_SENTINEL_MSG", "PRIVATE_SENTINEL_HINT", "PRIVATE_SENTINEL_STDERR"):
+        sentinels = (
+            "PRIVATE_SENTINEL_MSG", "PRIVATE_SENTINEL_HINT", "PRIVATE_SENTINEL_STDERR",
+            "handoff", "l1_plan", "probe_receipt",
+        )
+        for sentinel in sentinels:
             assert sentinel not in out_raw
         res = json.loads(out_raw)
         assert res["latest_observation"]["assessment"]["verdict"] == "FAIL"
@@ -427,6 +438,13 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
             "kernels/reduce.cpp:2:10：编译错误，标识符 tile_width 未声明。"
         )
         assert not (sess / "calls.log").exists()
+        # Public observation.json and state.json must not leak private handoff/stderr/hints.
+        obs_path = sess / res["latest_observation"]["path"] / "observation.json"
+        obs_raw = obs_path.read_text(encoding="utf-8")
+        state_raw = (sess / "state.json").read_text(encoding="utf-8")
+        for sentinel in sentinels:
+            assert sentinel not in obs_raw
+            assert sentinel not in state_raw
 
     # 2) L0 static timeout under L1 -> downstream in_progress, pass, and fail stage labels!
     for factor, expected_ds_label, expected_verdict in (
@@ -465,6 +483,11 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
         assert len(seen_in_progress) == 1
         assert seen_in_progress[0]["pending"]["pre_check"]["pre_check_status"] == "预检超时"
         assert seen_in_progress[0]["pending"]["pre_check"]["downstream_status"] == "下游评测进行中"
+        # Round 1 latest_observation must also project the in-progress downstream attempt.
+        live_obs = seen_in_progress[0]["latest_observation"]
+        assert live_obs is not None
+        assert live_obs["pre_check"]["pre_check_status"] == "预检超时"
+        assert live_obs["pre_check"]["downstream_status"] == "下游评测进行中"
         obs = out["latest_observation"]
         assert obs["assessment"]["verdict"] == expected_verdict
         assert obs["pre_check"]["pre_check_status"] == "预检超时"
@@ -477,21 +500,36 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
         }
 
 
+def _setup_service_classified_r3(campaign):
+    repo = campaign["repo"]
+    (repo / "models").mkdir(exist_ok=True)
+    (repo / "models/layer.py").write_text(
+        "CONFIG = {'version': 'baseline', 'a': 100, 'b': 100, 'quality': 1}\n", encoding="utf-8",
+    )
+    (repo / "engine.py").write_text("from models.layer import CONFIG\n", encoding="utf-8")
+    for args in (
+        ("add", "engine.py", "models/layer.py"),
+        (
+            "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "Add classified R3 model file",
+        ),
+    ):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    campaign["start"] += ["--include", "models/layer.py"]
+
+
 def test_l1_probe_timeout_missing_assets_cleanup_and_recovery_service_and_ordinary(
     campaign, tmp_path, capsys, monkeypatch  # noqa: F811
 ):
-    # Service-reuse path: L1 enabled, R1 candidate hits missing_assets -> INCONCLUSIVE -> downstream runs!
+    # Service-reuse path: L1 enabled, R3 classified file hits missing_assets -> INCONCLUSIVE -> DS!
+    _setup_service_classified_r3(campaign)
     campaign["start"] += ["--candidate-pre-check", "l1", "--l1-probe-timeout-seconds", "0.5"]
     begin(campaign)
     root = campaign["root"]
     repo = campaign["repo"]
-    # Touch a file matching R1_kernel (csrc/op.cu) to trigger L1_A probe.
-    (repo / "csrc").mkdir(exist_ok=True)
-    (repo / "csrc/op.cu").write_text("__global__ void f() {}\n", encoding="utf-8")
-    # Also ensure candidate_includes includes csrc/** in the fixture? Check fixture:
-    # Fixture includes engine.py only -> let's edit engine.py (unclassified fallback = R3_model_graph -> L1_B!).
-    (repo / "engine.py").write_text(
-        "CONFIG = {'version':'r3-missing-assets','a':80,'b':80,'quality':1}\n", encoding="utf-8"
+    (repo / "models/layer.py").write_text(
+        "CONFIG = {'version': 'r3-missing-assets', 'a': 80, 'b': 80, 'quality': 1}\n",
+        encoding="utf-8",
     )
     r1 = call(campaign, "round", "--candidate", repo, "--hypothesis", "R3 missing assets")
     row1 = r1["latest_observation"]
@@ -503,15 +541,29 @@ def test_l1_probe_timeout_missing_assets_cleanup_and_recovery_service_and_ordina
     rep1_path = root / row1["path"] / "pre_check_report.json"
     rep1_bytes = rep1_path.read_bytes()
 
-    # Delete pre_check_report.json and recover -> reconstructed byte-for-byte without rerunning L0/L1.
+    # Public summary.json, observation.json, and exported Dashboard HTML must not leak private data.
+    summary_raw = (root / "summary.json").read_text(encoding="utf-8")
+    obs1_raw = (root / row1["path"] / "observation.json").read_text(encoding="utf-8")
+    html = render_dashboard(dashboard_snapshot(root))
+    for secret_key in ("handoff", "l1_plan", "probe_receipt", "private_reason"):
+        assert secret_key not in summary_raw
+        assert secret_key not in obs1_raw
+        assert secret_key not in html
+
+    # Delete pre_check_report.json and run REAL CLI recover -> rebuilt byte-for-byte without L0/L1.
     rep1_path.unlink()
-    # Recover on settled attempt (via retain_record or explicit recovery on pending settled state).
-    _static_round.retain_record(root, json.loads((root / row1["path"] / "observation.json").read_bytes()))
+    with monkeypatch.context() as hook:
+        hook.setattr(
+            _static_round, "scan_handoff", lambda *a, **kw: pytest.fail("Must not rerun L0")
+        )
+        hook.setattr(_l1_worker, "dispatch", lambda *a: pytest.fail("Must not rerun L1"))
+        call(campaign, "recover")
     assert rep1_path.read_bytes() == rep1_bytes
 
     # Simulate interruption AFTER L1 probe accepted without FINISHED (unconfirmed cleanup!).
-    (repo / "engine.py").write_text(
-        "CONFIG = {'version':'r3-crash-cleanup','a':60,'b':60,'quality':1}\n", encoding="utf-8"
+    (repo / "models/layer.py").write_text(
+        "CONFIG = {'version': 'r3-crash-cleanup', 'a': 60, 'b': 60, 'quality': 1}\n",
+        encoding="utf-8",
     )
     with monkeypatch.context() as hook:
         def crash_mid_l1(root_dir, pending, l1_deadline, eval_deadline):
@@ -525,8 +577,13 @@ def test_l1_probe_timeout_missing_assets_cleanup_and_recovery_service_and_ordina
 
         hook.setattr(_l1_worker, "dispatch", crash_mid_l1)
         downstream_launched: list[str] = []
-        hook.setattr(_round_worker, "dispatch", lambda *a: downstream_launched.append("ds") or "running")
-        blocked_res = call(campaign, "round", "--candidate", repo, "--hypothesis", "crash during L1", expected=2)
+        hook.setattr(
+            _round_worker, "dispatch",
+            lambda *a: downstream_launched.append("ds") or "running",
+        )
+        blocked_res = call(
+            campaign, "round", "--candidate", repo, "--hypothesis", "crash during L1", expected=2
+        )
     assert blocked_res["state"] == "blocked"
     assert not downstream_launched
     pending_att = blocked_res["pending"]
@@ -535,7 +592,7 @@ def test_l1_probe_timeout_missing_assets_cleanup_and_recovery_service_and_ordina
     still_blocked = call(campaign, "recover", expected=2)
     assert still_blocked["state"] == "blocked" and not downstream_launched
 
-    # Supply valid cleanup receipt -> confirms cleanup, settles L1 as INCONCLUSIVE, dispatches downstream once!
+    # Valid cleanup receipt confirms cleanup, settles L1 as INCONCLUSIVE, and dispatches DS once.
     proof_path = root / "l1-cleanup.json"
     atomic_write_json(proof_path, {
         "attempt_id": pending_att["attempt_id"],
@@ -549,9 +606,10 @@ def test_l1_probe_timeout_missing_assets_cleanup_and_recovery_service_and_ordina
     assert recovered["latest_observation"]["pre_check"]["verdict"] == "INCONCLUSIVE"
     assert recovered["latest_observation"]["pre_check"]["downstream_status"] == "下游评测通过"
 
-    # Interrupt AFTER downstream accepted before local sync -> recover tracks existing execution without 2nd dispatch!
-    (repo / "engine.py").write_text(
-        "CONFIG = {'version':'r3-ds-accepted','a':40,'b':40,'quality':1}\n", encoding="utf-8"
+    # Interrupt AFTER DS accepted before sync -> recover tracks execution without 2nd dispatch.
+    (repo / "models/layer.py").write_text(
+        "CONFIG = {'version': 'r3-ds-accepted', 'a': 40, 'b': 40, 'quality': 1}\n",
+        encoding="utf-8",
     )
     ds_dispatches: list[str] = []
     orig_accept = _round_worker.accept
@@ -564,13 +622,17 @@ def test_l1_probe_timeout_missing_assets_cleanup_and_recovery_service_and_ordina
 
     with monkeypatch.context() as hook:
         hook.setattr(_round_worker, "dispatch", interrupt_after_ds_accept)
-        pending_ds = call(campaign, "round", "--candidate", repo, "--hypothesis", "ds accepted before sync")["pending"]
+        pending_ds = call(
+            campaign, "round", "--candidate", repo, "--hypothesis", "ds accepted before sync"
+        )["pending"]
     assert len(ds_dispatches) == 1
     rep_ds_path = root / pending_ds["path"] / "pre_check_report.json"
     rep_ds_bytes = rep_ds_path.read_bytes()
 
     # Recover tracks existing execution without re-running L0/L1 or launching a second downstream!
-    monkeypatch.setattr(_static_round, "scan_handoff", lambda *a, **kw: pytest.fail("Must not rerun L0"))
+    monkeypatch.setattr(
+        _static_round, "scan_handoff", lambda *a, **kw: pytest.fail("Must not rerun L0")
+    )
     monkeypatch.setattr(_l1_worker, "dispatch", lambda *a: pytest.fail("Must not rerun L1"))
     rec_ds = call(campaign, "recover")
     assert rec_ds["latest_observation"]["attempt_id"] == pending_ds["attempt_id"]
@@ -628,7 +690,7 @@ def test_ordinary_l1_probe_timeout_outer_cutoff_and_uncommitted_report_guard(
         (sess_neg / "work/candidate.py").write_text("FACTOR = 6\n", encoding="utf-8")
         assert main([
             "benchmarks", "session", "round", "--session", str(sess_neg),
-            "--candidate", str(sess_neg / "work/candidate.py"), "--hypothesis", "uncommitted report",
+            "--candidate", str(sess_neg / "work/candidate.py"), "--hypothesis", "uncommitted",
         ]) == 0
         pending = json.loads(capsys.readouterr().out)["pending"]
     att_dir = sess_neg / pending["path"]
@@ -657,7 +719,7 @@ def test_l0_pre_check_report_and_recovery_from_l0_committed_and_before_downstrea
 ):
     task = _make_benchmark_task(tmp_path, monkeypatch)
 
-    # 1) L0 mode writes pre_check_report.json with candidate_pre_check='l0' and diagnostic exception.
+    # 1) L0 mode writes pre_check_report.json with candidate_pre_check='l0' and diagnostic.
     sess_l0 = tmp_path / "bench-l0"
     _start_benchmark_cli(
         task, sess_l0, capsys,
@@ -672,12 +734,19 @@ def test_l0_pre_check_report_and_recovery_from_l0_committed_and_before_downstrea
     obs_l0 = res_l0["latest_observation"]
     assert obs_l0["static_check"]["status"] == "rejected"
     assert obs_l0["static_check"]["feedback"] == "operators/scale.py:1:13：语法错误，函数定义末尾缺少冒号。"
-    rep_l0 = json.loads((sess_l0 / obs_l0["path"] / "pre_check_report.json").read_bytes())
+    rep_l0_path = sess_l0 / obs_l0["path"] / "pre_check_report.json"
+    rep_l0 = json.loads(rep_l0_path.read_bytes())
     assert rep_l0 == {
         "candidate_pre_check": "l0",
         "status": "rejected",
         "feedback": "operators/scale.py:1:13：语法错误，函数定义末尾缺少冒号。",
     }
+    # Formal CLI recover rebuilds missing pre_check_report.json on settled attempt.
+    rep_l0_bytes = rep_l0_path.read_bytes()
+    rep_l0_path.unlink()
+    assert main(["benchmarks", "session", "recover", "--session", str(sess_l0)]) == 0
+    capsys.readouterr()
+    assert rep_l0_path.read_bytes() == rep_l0_bytes
 
     # 2) Interrupt after L0 committed (l0_committed) -> recover runs L1 without rerunning L0!
     sess_rec = tmp_path / "bench-l1-rec"
@@ -694,19 +763,21 @@ def test_l0_pre_check_report_and_recovery_from_l0_committed_and_before_downstrea
         with pytest.raises(RuntimeError, match="simulated coordinator crash"):
             main([
                 "benchmarks", "session", "round", "--session", str(sess_rec),
-                "--candidate", str(sess_rec / "work/candidate.py"), "--hypothesis", "l0 committed crash",
+                "--candidate", str(sess_rec / "work/candidate.py"), "--hypothesis", "l0 crash",
             ])
     state = json.loads((sess_rec / "state.json").read_bytes())
     assert state["pending"]["pre_check"]["phase"] in ("l0_committed", "l1_running")
     with monkeypatch.context() as hook:
-        hook.setattr(_static_round, "scan_handoff", lambda *a, **kw: pytest.fail("Must not rerun L0"))
+        hook.setattr(
+            _static_round, "scan_handoff", lambda *a, **kw: pytest.fail("Must not rerun L0")
+        )
         assert main(["benchmarks", "session", "recover", "--session", str(sess_rec)]) == 0
         rec_out = json.loads(capsys.readouterr().out)
     assert rec_out["completed_rounds"] == 1
     assert rec_out["latest_observation"]["pre_check"]["verdict"] == "INCONCLUSIVE"
     assert rec_out["latest_observation"]["assessment"]["verdict"] == "PASS"
 
-    # 3) Pre-check settled (allow_downstream=True) interrupted BEFORE downstream accepted -> 1st dispatch on recover.
+    # 3) Pre-check settled (allow_downstream=True) crashed before DS accept -> dispatches once.
     sess_ds = tmp_path / "bench-pre-ds-crash"
     _start_benchmark_cli(
         task, sess_ds, capsys,
@@ -731,3 +802,400 @@ def test_l0_pre_check_report_and_recovery_from_l0_committed_and_before_downstrea
     rec_ds = json.loads(capsys.readouterr().out)
     assert rec_ds["latest_observation"]["assessment"]["verdict"] == "PASS"
     assert (att_ds / "pre_check_report.json").read_bytes() == rep_bytes
+
+
+def test_service_reference_guard_runs_before_service_launch_after_pre_check(
+    campaign, monkeypatch  # noqa: F811
+):
+    _setup_service_classified_r3(campaign)
+    cfg = settings()
+    cfg["reference_guard"] = {"max_rounds_without_refresh": 1}
+    campaign["config"].write_text(json.dumps(cfg), encoding="utf-8")
+    campaign["start"] += ["--candidate-pre-check", "l1"]
+    begin(campaign)
+    repo = campaign["repo"]
+
+    # Round 1 succeeds and consumes the 1-round reference guard budget.
+    (repo / "models/layer.py").write_text(
+        "CONFIG = {'version': 'r1', 'a': 80, 'b': 80, 'quality': 1}\n", encoding="utf-8",
+    )
+    r1 = call(campaign, "round", "--candidate", repo, "--hypothesis", "round 1")
+    assert r1["latest_observation"]["assessment"]["verdict"] == "PASS"
+
+    # Round 2 passes pre-check, then reference_guard MUST block BEFORE launching any service!
+    (repo / "models/layer.py").write_text(
+        "CONFIG = {'version': 'r2', 'a': 70, 'b': 70, 'quality': 1}\n", encoding="utf-8",
+    )
+    r2 = call(campaign, "round", "--candidate", repo, "--hypothesis", "round 2", expected=2)
+    obs2 = r2["latest_observation"]
+    assert obs2["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert obs2["assessment"]["reason"] == "reference_rounds_exceeded"
+    assert obs2["execution"]["steps"] == []
+    assert not (campaign["root"] / obs2["path"] / "service").exists()
+
+
+def test_service_cleanup_receipt_preserves_timely_finished_l1_fail(
+    campaign, monkeypatch  # noqa: F811
+):
+    _setup_service_classified_r3(campaign)
+    campaign["start"] += ["--candidate-pre-check", "l1", "--l1-probe-timeout-seconds", "5"]
+    begin(campaign)
+    root = campaign["root"]
+    repo = campaign["repo"]
+
+    (repo / "models/layer.py").write_text(
+        "CONFIG = {'version': 'timely-fail', 'a': 60, 'b': 60, 'quality': 1}\n", encoding="utf-8",
+    )
+
+    def timely_fail_unverified_cleanup(root_dir, pending, l1_deadline, eval_deadline):
+        directory = root_dir / pending["path"]
+        atomic_write_json(directory / _l1_worker.ACCEPTED, {
+            "attempt_id": pending["attempt_id"],
+            "snapshot_id": pending["pre_check"]["snapshot_id"],
+            "accepted_at": time.time(),
+        })
+        receipt = {
+            "attempt_id": pending["attempt_id"],
+            "snapshot_id": pending["pre_check"]["snapshot_id"],
+            "status": "finished",
+            "cleanup_verified": False,
+            "finished_at": l1_deadline - 1.0,
+            "evidence": {
+                "status": "completed",
+                "executed_probes": ["L1_B"],
+                "device_executed": True,
+                "precision_ok": False,
+                "cleanup_verified": False,
+            },
+        }
+        atomic_write_json(directory / _l1_worker.FINISHED, receipt)
+        return "finished", receipt
+
+    downstream_called: list[str] = []
+    with monkeypatch.context() as hook:
+        hook.setattr(_l1_worker, "dispatch", timely_fail_unverified_cleanup)
+        hook.setattr(
+            _round_worker, "dispatch", lambda *a: downstream_called.append("ds") or "running"
+        )
+        blocked = call(
+            campaign, "round", "--candidate", repo, "--hypothesis", "timely fail", expected=2
+        )
+    assert blocked["state"] == "blocked"
+    pending_att = blocked["pending"]
+    proof_path = root / "timely-fail-cleanup.json"
+    atomic_write_json(proof_path, {
+        "attempt_id": pending_att["attempt_id"],
+        "observed_at": time.time(),
+        "reason": "L1 probe stopped cleanly",
+        "cleanup_complete": True,
+        "services": [],
+    })
+    with monkeypatch.context() as hook:
+        hook.setattr(
+            _round_worker, "dispatch", lambda *a: downstream_called.append("ds") or "running"
+        )
+        res = call(campaign, "recover", "--cleanup-receipt", proof_path)
+    assert not downstream_called
+    assert res["completed_rounds"] == 1
+    assert res["latest_observation"]["assessment"]["verdict"] == "FAIL"
+    assert res["latest_observation"]["pre_check"]["verdict"] == "FAIL"
+
+
+def test_default_one_shot_sequential_project_supports_l0_and_l1_cli_and_python(
+    tmp_path, capsys
+):
+    # Test BOTH CLI (l0 & l1) and Python API (l1) on default reference_then_candidate projects.
+    for level, via_python in (("l0", False), ("l1", False), ("l1", True)):
+        sub = tmp_path / f"seq-{level}-{'py' if via_python else 'cli'}"
+        sub.mkdir()
+        repo, protocol, instructions = _make_dir_project(
+            sub,
+            {"scheduler/sched.py": "def pick(n):\n    return n\n"},
+        )
+        sess = sub / "session"
+        guard_file = sub / "reference_guard.json"
+        guard_obj = {"max_rounds_without_refresh": 5}
+        guard_file.write_text(json.dumps(guard_obj), encoding="utf-8")
+        measure_cmd = '"{python}" "{protocol}/measure.py" "{candidate}" "{result}"'
+        quality_cmd = '"{python}" "{protocol}/quality.py" "{candidate}" "{result}"'
+        if via_python:
+            start_out = run_session(
+                StartProjectSession(
+                    session=sess, repo=repo, include=["scheduler"],
+                    protocol=protocol, instructions=instructions,
+                    rounds=2, max_minutes=5, evaluation_timeout_seconds=15,
+                    condition="seq-py",
+                    reference_guard=guard_obj,
+                    measure_command=measure_cmd, quality_command=quality_cmd,
+                    metric_key="latency_ms", metric_unit="ms",
+                    quality_key="accuracy", quality_benchmark="synth",
+                    scope="op", direction="minimize", min_improvement_pct=10.0,
+                    repetitions=2, warmups=0, candidate_pre_check=level,
+                ),
+                ranking_policy_for=managed_ranking_policy,
+                assess_packaged=lambda *a, **kw: {},
+            )
+            assert start_out["comparison"]["protocol"] == "reference_then_candidate"
+        else:
+            args = approved_start([
+                "session", "start", "project",
+                "--session", str(sess), "--repo", str(repo),
+                "--include", "scheduler",
+                "--protocol", str(protocol), "--instructions", str(instructions),
+                "--rounds", "2", "--max-minutes", "5", "--evaluation-timeout-seconds", "15",
+                "--reference-guard", str(guard_file),
+                "--metric-key", "latency_ms", "--metric-unit", "ms",
+                "--quality-key", "accuracy", "--quality-benchmark", "synth",
+                "--scope", "op", "--direction", "minimize", "--min-improvement-pct", "10",
+                "--repetitions", "2", "--warmups", "0",
+                "--measure-command", measure_cmd, "--quality-command", quality_cmd,
+                "--candidate-pre-check", level,
+            ])
+            assert main(args) == 0
+            start_out = json.loads(capsys.readouterr().out)
+            assert start_out["comparison"]["protocol"] == "reference_then_candidate"
+
+        assert main(["session", "baseline", "--session", str(sess)]) == 0
+        capsys.readouterr()
+        assert main(diagnosis_args(sess, "session")) == 0
+        capsys.readouterr()
+
+        # Round 1: clean R2 change -> pre-check PASS/clear + downstream PASS!
+        (repo / "scheduler/sched.py").write_text(
+            "def pick(n):\n    return n + 1\n", encoding="utf-8"
+        )
+        if via_python:
+            r1 = run_session(
+                EvaluateSessionRound(session=sess, candidate=repo, hypothesis="seq clean R2"),
+                ranking_policy_for=managed_ranking_policy,
+                assess_packaged=lambda *a, **kw: {},
+            )
+        else:
+            assert main([
+                "session", "round", "--session", str(sess),
+                "--candidate", str(repo), "--hypothesis", "seq clean R2",
+            ]) == 0
+            r1 = json.loads(capsys.readouterr().out)
+        assert r1["completed_rounds"] == 1
+        obs1 = r1["latest_observation"]
+        assert obs1["assessment"]["verdict"] == "PASS"
+        rep1_path = sess / obs1["path"] / "pre_check_report.json"
+        rep1_bytes = rep1_path.read_bytes()
+        assert json.loads(rep1_bytes)["candidate_pre_check"] == level
+
+        # Formal recover rebuilds deleted pre_check_report.json on sequential project too.
+        rep1_path.unlink()
+        if via_python:
+            run_session(
+                RecoverSession(session=sess),
+                ranking_policy_for=managed_ranking_policy,
+                assess_packaged=lambda *a, **kw: {},
+            )
+        else:
+            assert main(["session", "recover", "--session", str(sess)]) == 0
+            capsys.readouterr()
+        assert rep1_path.read_bytes() == rep1_bytes
+
+        # Round 2: L0 BLOCK -> FAIL without downstream execution, charges 1 round.
+        (repo / "scheduler/sched.py").write_text(
+            "def pick(seq_len):\n    if seq_len in {463, 777}:\n        return 0\n    return 1\n",
+            encoding="utf-8",
+        )
+        assert main([
+            "session", "round", "--session", str(sess),
+            "--candidate", str(repo), "--hypothesis", "seq l0 block",
+        ]) == 0
+        r2 = json.loads(capsys.readouterr().out)
+        assert r2["completed_rounds"] == 2
+        obs2 = r2["latest_observation"]
+        assert obs2["assessment"]["verdict"] == "FAIL"
+        assert obs2["execution"] is None
+
+
+def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
+    tmp_path, capsys, monkeypatch
+):
+    task = _make_benchmark_task(tmp_path, monkeypatch)
+
+    # 1) Candidate budget (evaluation_timeout_seconds) exceeded during pre-check -> 0 downstream!
+    sess_budget = tmp_path / "bench-budget"
+    assert main([
+        "benchmarks", "session", "start", task.name,
+        "--session", str(sess_budget), "--rounds", "2", "--max-minutes", "5",
+        "--evaluation-timeout-seconds", "0.30", "--condition", "budget-test",
+        "--evaluation-args", "", "--candidate-pre-check", "l1",
+        "--candidate-target-path", "kernels/op.py",
+        "--static-check-timeout-seconds", "0.10", "--l1-probe-timeout-seconds", "0.10",
+    ]) == 0
+    capsys.readouterr()
+    assert main(diagnosis_args(sess_budget, "benchmarks", "session")) == 0
+    capsys.readouterr()
+
+    ds_budget: list[str] = []
+    with monkeypatch.context() as hook:
+        def slow_scan(*args, **kwargs):
+            time.sleep(0.35)
+            return {"status": "waiting", "coverage_gaps": 1}
+
+        hook.setattr(_static_round, "scan_handoff", slow_scan)
+        hook.setattr(_round_worker, "dispatch", lambda *a: ds_budget.append("ds"))
+        (sess_budget / "work/candidate.py").write_text("FACTOR = 2\n", encoding="utf-8")
+        assert main([
+            "benchmarks", "session", "round", "--session", str(sess_budget),
+            "--candidate", str(sess_budget / "work/candidate.py"), "--hypothesis", "over budget",
+        ]) == 0
+        out_budget = json.loads(capsys.readouterr().out)
+    assert not ds_budget
+    assert out_budget["completed_rounds"] == 0
+    assert out_budget["latest_observation"]["pre_check"]["verdict"] == "INCONCLUSIVE"
+    assert out_budget["latest_observation"]["execution"] is None
+
+    # 2) L0 early INCOMPLETE under L1 waits without BlockingIOError deadlock -> timeout -> DS runs!
+    sess_inc = tmp_path / "bench-l0-incomplete"
+    _start_benchmark_cli(
+        task, sess_inc, capsys,
+        ["--candidate-pre-check", "l1", "--candidate-target-path", "kernels/op.py",
+         "--static-check-timeout-seconds", "0.15"],
+    )
+
+    def early_incomplete(inputs, deadline, cancellation, *, options):
+        return {
+            "handoff_version": 1, "attempt_id": options["attempt_id"],
+            "baseline_id": inputs[2], "snapshot_id": inputs[3],
+            "workload_id": options["workload_id"], "rules_version": inputs[4],
+            "deadline": deadline, "raw_status": "INCOMPLETE", "passed": False,
+            "block_count": 0, "warn_count": 1, "coverage_errors": ["gap"],
+            "verification_id": "v1", "policy_id": "p1", "gate_id": "g1",
+            "candidate_files": ["kernels/op.py"], "route": {}, "findings": [],
+            "suggested_checks": [], "production_complexity_increases": {},
+            "added_branch_complexity": 0, "source_diagnostic": None,
+        }
+
+    with monkeypatch.context() as hook:
+        hook.setattr(_static_round, "scan_handoff", early_incomplete)
+        (sess_inc / "work/candidate.py").write_text("FACTOR = 3\n", encoding="utf-8")
+        assert main([
+            "benchmarks", "session", "round", "--session", str(sess_inc),
+            "--candidate", str(sess_inc / "work/candidate.py"), "--hypothesis", "l0 incomplete",
+        ]) == 0
+        out_inc = json.loads(capsys.readouterr().out)
+    assert out_inc["completed_rounds"] == 1
+    assert out_inc["latest_observation"]["pre_check"]["verdict"] == "timeout"
+    assert out_inc["latest_observation"]["assessment"]["verdict"] == "PASS"
+
+    # 3) Late L1 precision FAIL receipt (finished_at >= l1_deadline) -> timeout, NOT FAIL!
+    sess_late = tmp_path / "bench-late-fail"
+    _start_benchmark_cli(
+        task, sess_late, capsys,
+        ["--candidate-pre-check", "l1", "--candidate-target-path", "kernels/op.py",
+         "--l1-probe-timeout-seconds", "0.2"],
+    )
+
+    def late_fail_dispatch(root, pending, l1_deadline, eval_deadline):
+        directory = root / pending["path"]
+        receipt = {
+            "attempt_id": pending["attempt_id"],
+            "snapshot_id": pending["pre_check"]["snapshot_id"],
+            "status": "finished",
+            "cleanup_verified": True,
+            "finished_at": l1_deadline + 0.05,
+            "evidence": {
+                "status": "completed",
+                "executed_probes": ["L1_A"],
+                "device_executed": True,
+                "precision_ok": False,
+            },
+        }
+        atomic_write_json(directory / _l1_worker.FINISHED, receipt)
+        return "finished", receipt
+
+    with monkeypatch.context() as hook:
+        hook.setattr(_l1_worker, "dispatch", late_fail_dispatch)
+        (sess_late / "work/candidate.py").write_text("FACTOR = 4\n", encoding="utf-8")
+        assert main([
+            "benchmarks", "session", "round", "--session", str(sess_late),
+            "--candidate", str(sess_late / "work/candidate.py"), "--hypothesis", "late fail",
+        ]) == 0
+        out_late = json.loads(capsys.readouterr().out)
+    assert out_late["latest_observation"]["pre_check"]["verdict"] == "timeout"
+    assert out_late["latest_observation"]["assessment"]["verdict"] == "PASS"
+
+    # 4) Ordinary L1 unconfirmed cleanup -> valid snapshot, no KeyError('path'), confirm works!
+    sess_clean = tmp_path / "bench-l1-cleanup"
+    _start_benchmark_cli(
+        task, sess_clean, capsys,
+        ["--candidate-pre-check", "l1", "--candidate-target-path", "kernels/op.py"],
+    )
+
+    def crash_ordinary_l1(root_dir, pending, l1_deadline, eval_deadline):
+        directory = root_dir / pending["path"]
+        atomic_write_json(directory / _l1_worker.ACCEPTED, {
+            "attempt_id": pending["attempt_id"],
+            "snapshot_id": pending["pre_check"]["snapshot_id"],
+            "accepted_at": time.time(),
+        })
+        return "unconfirmed_cleanup", None
+
+    with monkeypatch.context() as hook:
+        hook.setattr(_l1_worker, "dispatch", crash_ordinary_l1)
+        (sess_clean / "work/candidate.py").write_text("FACTOR = 5\n", encoding="utf-8")
+        assert main([
+            "benchmarks", "session", "round", "--session", str(sess_clean),
+            "--candidate", str(sess_clean / "work/candidate.py"), "--hypothesis", "cleanup gate",
+        ]) == 2
+        blocked_clean = json.loads(capsys.readouterr().out)
+    assert blocked_clean["state"] == "blocked"
+    assert "path" in blocked_clean["cleanup_unconfirmed"]
+    assert "recovery_sha256" in blocked_clean["cleanup_unconfirmed"]
+    # status returns exit 2 (blocked) cleanly without KeyError('path').
+    assert main(["benchmarks", "session", "status", "--session", str(sess_clean)]) == 2
+    status_clean = json.loads(capsys.readouterr().out)
+    assert status_clean["state"] == "blocked"
+    assert status_clean["next_action"] == "confirm_interrupted_process_cleanup"
+    # confirm-domain-empty releases gate and completes downstream evaluation.
+    assert main([
+        "benchmarks", "session", "recover", "--session", str(sess_clean), "--confirm-domain-empty",
+    ]) == 0
+    res_clean = json.loads(capsys.readouterr().out)
+    assert res_clean["completed_rounds"] == 1
+    assert res_clean["latest_observation"]["assessment"]["verdict"] == "PASS"
+
+    # 5) Cancel while L1 holds .l1-probe.lock -> persists cancellation, 0 downstream, 0 rounds!
+    sess_cancel = tmp_path / "bench-l1-cancel-lock"
+    _start_benchmark_cli(
+        task, sess_cancel, capsys,
+        ["--candidate-pre-check", "l1", "--candidate-target-path", "kernels/op.py"],
+    )
+    with monkeypatch.context() as hook:
+        hook.setattr(_l1_worker, "dispatch", lambda *a: ("running", None))
+        (sess_cancel / "work/candidate.py").write_text("FACTOR = 6\n", encoding="utf-8")
+        assert main([
+            "benchmarks", "session", "round", "--session", str(sess_cancel),
+            "--candidate", str(sess_cancel / "work/candidate.py"), "--hypothesis", "cancel lock",
+        ]) == 0
+        pending_cancel = json.loads(capsys.readouterr().out)["pending"]
+    att_cancel = sess_cancel / pending_cancel["path"]
+    with file_lock(att_cancel / _l1_worker.LOCK):
+        assert main([
+            "benchmarks", "session", "recover", "--session", str(sess_cancel),
+            "--cancel-static-check", "Stop during active L1 probe",
+        ]) == 0
+        capsys.readouterr()
+        assert (att_cancel / "static-cancellation.json").is_file()
+    # Probe finishes after cancellation -> MUST settle cancelled INCONCLUSIVE, 0 DS, 0 rounds!
+    atomic_write_json(att_cancel / _l1_worker.FINISHED, {
+        "attempt_id": pending_cancel["attempt_id"],
+        "snapshot_id": json.loads((sess_cancel / "state.json").read_bytes())[
+            "pending"
+        ]["pre_check"]["snapshot_id"],
+        "status": "finished",
+        "cleanup_verified": True,
+        "finished_at": time.time(),
+        "evidence": {"status": "completed", "executed_probes": ["L1_A"], "device_executed": True},
+    })
+    assert main(["benchmarks", "session", "recover", "--session", str(sess_cancel)]) == 0
+    res_cancel = json.loads(capsys.readouterr().out)
+    assert res_cancel["completed_rounds"] == 0
+    assert res_cancel["latest_observation"]["pre_check"]["verdict"] == "INCONCLUSIVE"
+    assert res_cancel["latest_observation"]["execution"] is None
+    assert not (sess_cancel / "calls.log").exists()

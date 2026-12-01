@@ -27,6 +27,35 @@ L0_TERMINAL = {
 _PRE_CHECK_PUBLIC_KEYS = (
     "candidate_pre_check", "verdict", "feedback", "pre_check_status", "downstream_status",
 )
+_PRIVATE_DIR = ".private"
+_PRIVATE_PRE_CHECK_KEYS = frozenset({
+    "handoff", "l1_plan", "probe_receipt", "private_reason",
+    "basis", "device_executed", "hard_gate_reasons",
+})
+
+
+def private_audit_path(root: Path, attempt_id: str) -> Path:
+    return service_io.safe_path(root, f"{_PRIVATE_DIR}/precheck-{attempt_id}.json")
+
+
+def read_private_audit(root: Path, attempt_id: str) -> dict:
+    path = private_audit_path(root, attempt_id)
+    if not path.is_file():
+        return {}
+    try:
+        data = service_io.read(path)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_private_audit(root: Path, attempt_id: str, updates: dict) -> dict:
+    path = private_audit_path(root, attempt_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    current = read_private_audit(root, attempt_id)
+    merged = {**current, **updates}
+    durable_write_json(path, merged)
+    return merged
 
 
 def configuration(enabled, timeout, *, pre_check=None, l1_timeout=None):
@@ -39,7 +68,8 @@ def configuration(enabled, timeout, *, pre_check=None, l1_timeout=None):
     level = pre_check if pre_check is not None else ("l0" if enabled else None)
     if timeout is not None and (level is None or not service_io.positive_number(timeout)):
         raise ValueError(
-            "A positive static-check timeout requires --candidate-pre-check or --candidate-static-check"
+            "A positive static-check timeout requires --candidate-pre-check "
+            "or --candidate-static-check"
         )
     if l1_timeout is not None and (level != "l1" or not service_io.positive_number(l1_timeout)):
         raise ValueError("A positive L1 probe timeout requires --candidate-pre-check=l1")
@@ -148,6 +178,11 @@ def begin(root, plan, pending, search_deadline, *, snapshot_id=None):
             "search_deadline": search_deadline,
         }
         return
+    # Issue #883: L0 + L1 total time belongs to the candidate's per-attempt evaluation budget.
+    candidate_budget = started + plan["evaluation_timeout_seconds"]
+    evaluation_deadline = min(evaluation_deadline, candidate_budget)
+    pending["evaluation_deadline"] = evaluation_deadline
+    thresholds = dict(config.get("probe_thresholds") or l1_gate.DEFAULT_PROBE_THRESHOLDS)
     pending[PRE_CHECK] = {
         "candidate_pre_check": "l1",
         "phase": "l0_waiting",
@@ -162,21 +197,15 @@ def begin(root, plan, pending, search_deadline, *, snapshot_id=None):
         "l1_rules_version": config.get("l1_rules_version") or l1_gate.rules_version(),
         "timeout_seconds": config["timeout_seconds"],
         "l1_timeout_seconds": config.get("l1_timeout_seconds", l1_gate.DEFAULT_L1_TIMEOUT),
-        "probe_thresholds": dict(config.get("probe_thresholds") or l1_gate.DEFAULT_PROBE_THRESHOLDS),
+        "probe_thresholds": thresholds,
         "started_at": started,
         "deadline": min(candidate_deadline, evaluation_deadline),
         "candidate_deadline": candidate_deadline,
         "l1_deadline": None,
         "evaluation_deadline": evaluation_deadline,
         "search_deadline": search_deadline,
-        "handoff": None,
-        "l1_plan": None,
-        "basis": None,
-        "device_executed": False,
-        "private_reason": None,
         "allow_downstream": False,
         "probe_cleanup_verified": True,
-        "probe_receipt": None,
         "downstream_dispatched": False,
     }
 
@@ -270,7 +299,9 @@ def scan_l0(inputs, deadline, cancellation, *, options=None, candidate_files=Non
     """Run L0 scan, preserving 3-arg scan() when no custom single-file target is set."""
     if not options or options.get("single_file_name", "candidate.py") == "candidate.py":
         return scan(inputs, deadline, cancellation)
-    return _run_scan(inputs, deadline, cancellation, options=options, candidate_files=candidate_files)
+    return _run_scan(
+        inputs, deadline, cancellation, options=options, candidate_files=candidate_files,
+    )
 
 
 def scan_handoff(inputs, deadline, cancellation, *, options):
@@ -339,9 +370,20 @@ def persist(root, state, pending, status, now, *, report=None, cancel=None, cand
 def persist_pre_check(
     root, state, pending, *, now=None, cancel=None, candidate_files=None, **updates
 ):
-    """Atomically commit L1 pre-check state to state.json and emit report once settled."""
+    """Atomically commit L1 pre-check state to state.json and private audit to .private."""
     previous = pending[PRE_CHECK]
-    updated = {**previous, **updates}
+    private_updates = {k: v for k, v in updates.items() if k in _PRIVATE_PRE_CHECK_KEYS}
+    public_updates = {k: v for k, v in updates.items() if k not in _PRIVATE_PRE_CHECK_KEYS}
+    if private_updates:
+        write_private_audit(root, pending["attempt_id"], {
+            "attempt_id": pending["attempt_id"],
+            "snapshot_id": previous["snapshot_id"],
+            **private_updates,
+        })
+    updated = {
+        **{k: v for k, v in previous.items() if k not in _PRIVATE_PRE_CHECK_KEYS},
+        **public_updates,
+    }
     if now is not None and updated.get("phase") == "settled" and "elapsed_seconds" not in updated:
         updated["elapsed_seconds"] = max(0, now - previous["started_at"])
     if cancel:
@@ -371,7 +413,10 @@ def retain_record(root, pending, *, candidate_files=None):
     if PRE_CHECK not in pending:
         return
     pc = pending[PRE_CHECK]
-    if pc.get("phase") != "settled" or pc.get("verdict") not in l1_gate.L1_VERDICTS:
+    settled = pc.get("phase") == "settled" or (
+        "phase" not in pc and "assessment" in pending
+    )
+    if not settled or pc.get("verdict") not in l1_gate.L1_VERDICTS:
         return
     feedback = pc.get("feedback")
     if not isinstance(feedback, str) or not _diagnostics.is_allowed_feedback(
@@ -382,6 +427,24 @@ def retain_record(root, pending, *, candidate_files=None):
     report_doc = l1_gate.build_public_report("l1", pc)
     if not report_path.is_file() or service_io.read(report_path) != report_doc:
         durable_write_json(report_path, report_doc)
+
+
+def repair_reports(root, plan, state):
+    """Rebuild missing terminal pre_check_report.json files for settled attempts."""
+    if not enabled(plan):
+        return
+    candidates_list = []
+    for bucket in ("rounds", "attempts", "unrun_attempts"):
+        items = state.get(bucket)
+        if isinstance(items, list):
+            candidates_list.extend(items)
+    if isinstance(state.get("pending"), dict):
+        candidates_list.append(state["pending"])
+    for record in candidates_list:
+        if not isinstance(record, dict) or "path" not in record or not has_check(record):
+            continue
+        cand_files = candidate_files_for(root, plan, record)
+        retain_record(root, record, candidate_files=cand_files)
 
 
 def outcome(check, now, report=None, cancel=None, *, evaluation_deadline=None):
@@ -440,15 +503,38 @@ def _downstream_stage_label(record: dict, level: str, check: dict) -> str:
         return "未执行"
     verdict = assessment.get("verdict")
     status = assessment.get("status")
-    if verdict == "PASS" or status == "completed":
+    passed = (
+        check["status"] in ("clear", "warning", "no_change")
+        if level == "l0" else check.get("verdict") == "PASS"
+    )
+    if verdict == "PASS":
         return "下游评测通过"
-    if verdict == "FAIL" or status == "candidate_failure":
-        passed = (
-            check["status"] in ("clear", "warning", "no_change")
-            if level == "l0" else check.get("verdict") == "PASS"
-        )
+    if verdict == "FAIL":
+        return "下游验证失败" if passed else "下游评测失败"
+    if verdict == "INCONCLUSIVE":
+        return "下游评测未形成结论"
+    if status == "completed":
+        return "下游评测通过"
+    if status == "candidate_failure":
         return "下游验证失败" if passed else "下游评测失败"
     return "下游评测未形成结论"
+
+
+def sanitize_record(record: dict) -> dict:
+    """Strip private L1 handoff/plan/probe fields before persisting public observation records."""
+    if not record or PRE_CHECK not in record:
+        return record
+    pc = record[PRE_CHECK]
+    return {
+        **record,
+        PRE_CHECK: {
+            "candidate_pre_check": "l1",
+            "verdict": pc["verdict"],
+            "feedback": pc["feedback"],
+            "pre_check_status": _pre_check_stage_label("l1", pc["verdict"]),
+            "downstream_status": _downstream_stage_label(record, "l1", pc),
+        },
+    }
 
 
 def public(record):
@@ -474,14 +560,30 @@ def public(record):
             "verdict": pc["verdict"],
             "feedback": pc["feedback"],
             "pre_check_status": _pre_check_stage_label("l1", pc["verdict"]),
-            "downstream_status": _downstream_stage_label(record, "l1", pc),
+            "downstream_status": (
+                pc["downstream_status"]
+                if "assessment" not in record and "downstream_status" in pc
+                else _downstream_stage_label(record, "l1", pc)
+            ),
         }
         return {**record, PRE_CHECK: {key: projected[key] for key in _PRE_CHECK_PUBLIC_KEYS}}
     return record
 
 
+def _pending_downstream_active(pending) -> bool:
+    if not isinstance(pending, dict) or not has_check(pending):
+        return False
+    if "static_check" in pending:
+        return pending["static_check"].get("status") in ALLOW
+    pc = pending[PRE_CHECK]
+    return pc.get("phase") == "settled" and bool(pc.get("allow_downstream"))
+
+
 def latest(state, key):
-    if not state.get("unrun_attempts"):
-        return public(state[key][-1]) if state[key] else None
     records = [items[-1] for kind in (key, "unrun_attempts") if (items := state.get(kind))]
-    return public(max(records, key=lambda item: item["started_at"], default=None))
+    pending = state.get("pending")
+    if _pending_downstream_active(pending):
+        records.append(pending)
+    if not records:
+        return None
+    return public(max(records, key=lambda item: item["started_at"]))

@@ -22,7 +22,7 @@ L1_FEEDBACK = {
     "TIMEOUT_L1": "本轮运行时预检超时，未能形成结论。",
     "INCONCLUSIVE": "本轮预检未形成结论。",
 }
-L1_FIXED_FEEDBACK = frozenset(L1_FEEDBACK.values())
+L1_FIXED_FEEDBACK = frozenset(L1_FEEDBACK.values()) | frozenset(static_check.FIXED_FEEDBACK)
 
 DEFAULT_PROBE_THRESHOLDS = {
     "attribution_speedup_pct": 15.0,
@@ -65,6 +65,27 @@ def _fail_group(category: str) -> str:
     if category in {"generalization", "shape", "complexity"}:
         return "generalization"
     return "other"
+
+
+def _l0_block_feedback(
+    categories: list[str] | set[str],
+    *,
+    source_diagnostic: str | None = None,
+    candidate_files: set[str] | None = None,
+) -> str:
+    """Match L0 static_check.summarize() feedback for L0-blocked candidates under L1."""
+    if source_diagnostic and _diagnostics.validate_source_diagnostic(
+        source_diagnostic, candidate_files=candidate_files
+    ):
+        return source_diagnostic
+    risks = sorted({cat for cat in categories if cat})
+    if len(risks) == 1 and risks[0] in static_check.RISK:
+        return static_check.RISK[risks[0]]
+    if {"generalization", "comparison"} <= set(risks):
+        return static_check.MIXED_GENERALIZATION
+    if risks:
+        return static_check.MIXED_RISKS
+    return L1_FEEDBACK["FAIL_GENERIC"]
 
 
 def l1_fail_feedback(
@@ -333,7 +354,7 @@ def admit_handoff(
             or static_check.risk_category(str(f.get("rule_id", "")), "BLOCK")
             for f in block_findings
         ]
-        feedback = l1_fail_feedback(
+        feedback = _l0_block_feedback(
             categories,
             source_diagnostic=handoff.get("source_diagnostic"),
             candidate_files=candidate_files,
@@ -380,15 +401,22 @@ def admit_handoff(
 
     route = handoff.get("route")
     suggested_checks = handoff.get("suggested_checks")
+    unclassified = route.get("unclassified_files") if isinstance(route, dict) else None
     if (
         not isinstance(route, dict)
         or not isinstance(route.get("matched_buckets"), list)
         or not route["matched_buckets"]
         or any(b not in KNOWN_BUCKETS for b in route["matched_buckets"])
+        or (unclassified is not None and (
+            not isinstance(unclassified, list)
+            or any(not isinstance(item, str) or not item for item in unclassified)
+        ))
         or not isinstance(suggested_checks, list)
         or any(not isinstance(c, str) or not c for c in suggested_checks)
     ):
         return _inconclusive_decision("invalid_route_or_checks")
+    if unclassified:
+        return _inconclusive_decision("unclassified_route")
 
     return plan_l1(handoff)
 
@@ -611,16 +639,42 @@ def evaluate_probe_evidence(
             "private_reason": "unmappable_warn",
         }
 
+    if status not in (None, "completed", "passed", "ok"):
+        return {
+            "verdict": "INCONCLUSIVE",
+            "feedback": L1_FEEDBACK["INCONCLUSIVE"],
+            "basis": "missing_evidence",
+            "device_executed": device_executed,
+            "allow_downstream": True,
+            "private_reason": f"non_passing_probe_status:{status}",
+        }
+
     required = set(l1_plan.get("required_probes") or ())
     executed = set(evidence.get("executed_probes") or ())
-    if required - executed:
+    probe_results = evidence.get("probe_results")
+    results_invalid = False
+    if probe_results is not None:
+        if not isinstance(probe_results, dict):
+            results_invalid = True
+        else:
+            for probe_name in required:
+                entry = probe_results.get(probe_name)
+                if (
+                    not isinstance(entry, dict)
+                    or entry.get("status") not in ("passed", "ok", "completed")
+                ):
+                    results_invalid = True
+                    break
+    if not device_executed or not required or (required - executed) or results_invalid:
         return {
             "verdict": "INCONCLUSIVE",
             "feedback": L1_FEEDBACK["INCONCLUSIVE"],
             "basis": "incomplete_probe_coverage",
             "device_executed": device_executed,
             "allow_downstream": True,
-            "private_reason": "incomplete_probe_coverage",
+            "private_reason": (
+                "device_probe_not_executed" if not device_executed else "incomplete_probe_coverage"
+            ),
         }
 
     return {
@@ -631,6 +685,15 @@ def evaluate_probe_evidence(
         "allow_downstream": True,
         "private_reason": None,
     }
+
+
+def _asset_file_exists(value: object) -> bool:
+    if not isinstance(value, (str, Path)) or not str(value).strip():
+        return False
+    try:
+        return Path(value).is_file()
+    except OSError:
+        return False
 
 
 def run_default_probes(
@@ -675,9 +738,13 @@ def run_default_probes(
 
     assets = plan.get("l1_assets") or {}
     missing = []
-    if "L1_A" in l1_plan.get("required_probes", ()) and not assets.get("op_shape_corpus"):
+    if "L1_A" in l1_plan.get("required_probes", ()) and not _asset_file_exists(
+        assets.get("op_shape_corpus")
+    ):
         missing.append("op_shape_corpus.json")
-    if "L1_B" in l1_plan.get("required_probes", ()) and not assets.get("layer_slice_2l"):
+    if "L1_B" in l1_plan.get("required_probes", ()) and not _asset_file_exists(
+        assets.get("layer_slice_2l")
+    ):
         missing.append("layer_slice_2l.safetensors")
     if missing or not assets:
         return {
@@ -689,10 +756,14 @@ def run_default_probes(
             "candidate_files": sorted(candidate_files),
         }
 
+    # Slice 1 (CPU) does not include a real CUDA/Ascend device probe backend yet.
+    # Never fabricate PASS or device_executed=True without executing real device probes.
     return {
-        "status": "completed",
-        "executed_probes": list(l1_plan.get("required_probes") or ()),
-        "device_executed": True,
+        "status": "inconclusive",
+        "reason": "no_device_probe_backend",
+        "executed_probes": [],
+        "probe_results": {},
+        "device_executed": False,
         "cleanup_verified": True,
     }
 

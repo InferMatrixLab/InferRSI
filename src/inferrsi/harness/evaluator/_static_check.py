@@ -153,14 +153,14 @@ def _extract_lookup_integers(repo: Path, report) -> dict[tuple[str, int, str], l
                 try:
                     tree = ast.parse(text, filename=finding.file)
                     for node in ast.walk(tree):
-                        if isinstance(node, ast.Dict) and getattr(node, "lineno", 0) == finding.line:
+                        lineno = getattr(node, "lineno", 0)
+                        if isinstance(node, ast.Dict) and lineno == finding.line:
                             values.extend(
                                 v for k in node.keys
                                 if k is not None and (v := _py_int_const(k)) is not None
                             )
                         elif isinstance(node, (ast.Assign, ast.AnnAssign)) and (
-                            getattr(node, "lineno", 0) == finding.line
-                            and isinstance(node.value, ast.Dict)
+                            lineno == finding.line and isinstance(node.value, ast.Dict)
                         ):
                             values.extend(
                                 v for k in node.value.keys
@@ -213,12 +213,19 @@ def build_handoff(
         if (ints := lookup_map.get((f.file, f.line, f.rule_id))):
             entry["lookup_integers"] = ints
         findings.append(entry)
+    from ._act_base.l0_gatekeeper import DEFAULT_ROUTER_POLICY, match_file_buckets
+
+    unclassified_files = sorted(
+        path for path in report.route.file_buckets
+        if not match_file_buckets(path, DEFAULT_ROUTER_POLICY)
+    )
     route = {
         "matched_buckets": list(report.route.matched_buckets),
         "escalated_by_reverse_dep": list(report.route.escalated_by_reverse_dep),
         "suggested_stages": list(report.route.suggested_stages),
         "suggested_cache_mode": report.route.suggested_cache_mode,
         "file_buckets": {k: list(v) for k, v in report.route.file_buckets.items()},
+        "unclassified_files": unclassified_files,
         "suggested_invalidate_artifacts": list(report.route.suggested_invalidate_artifacts),
     }
     return {
@@ -290,6 +297,7 @@ def inspect_snapshot(
                 "suggested_stages": [],
                 "suggested_cache_mode": "reuse_all_golden",
                 "file_buckets": {},
+                "unclassified_files": [],
                 "suggested_invalidate_artifacts": [],
             },
             "findings": [],

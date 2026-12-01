@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -12,8 +12,11 @@ from inferrsi.harness.evaluator import _diagnostics as diagnostics
 from inferrsi.harness.evaluator import _l1_gate as l1_gate
 from inferrsi.harness.evaluator import _static_check as static_check
 from inferrsi.harness.executor.candidates import identity
+from inferrsi.harness.manager import _static_round as static_round
 
-pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="L0/L1 snapshot bridge uses Git")
+pytestmark = pytest.mark.skipif(
+    shutil.which("git") is None, reason="L0/L1 snapshot bridge uses Git"
+)
 
 
 def _inspect_handoff(
@@ -58,6 +61,10 @@ def test_trusted_syntax_and_compile_diagnostics_and_sanitizer(tmp_path):
     assert diag_py == "operators/scale.py:1:13：语法错误，函数定义末尾缺少冒号。"
     assert diagnostics.validate_source_diagnostic(diag_py, candidate_files={"operators/scale.py"})
 
+    cpp_file = tmp_path / "kernels/reduce.cpp"
+    cpp_file.parent.mkdir(parents=True, exist_ok=True)
+    cpp_file.write_text("int f() {\n  return tile_width;\n}\n", encoding="utf-8")
+
     stderr_with_col = (
         "kernels/reduce.cpp:2:10: error: 'tile_width' was not declared in this scope\n"
     )
@@ -66,11 +73,44 @@ def test_trusted_syntax_and_compile_diagnostics_and_sanitizer(tmp_path):
     )
     assert diag_cpp == "kernels/reduce.cpp:2:10：编译错误，标识符 tile_width 未声明。"
 
+    # Real GCC emits UTF-8 curly quotes (‘tile_width’).
+    stderr_curly = (
+        "kernels/reduce.cpp:2:10: error: \u2018tile_width\u2019 was not declared in this scope\n"
+    )
+    diag_curly = diagnostics.parse_compiler_diagnostics(
+        stderr_curly, tmp_path, {"kernels/reduce.cpp"}
+    )
+    assert diag_curly == "kernels/reduce.cpp:2:10：编译错误，标识符 tile_width 未声明。"
+
+    if shutil.which("g++"):
+        proc = subprocess.run(
+            ["g++", "-fsyntax-only", "kernels/reduce.cpp"],
+            cwd=tmp_path, capture_output=True, text=True, check=False,
+        )
+        assert proc.returncode != 0
+        diag_real_gcc = diagnostics.parse_compiler_diagnostics(
+            proc.stderr, tmp_path, {"kernels/reduce.cpp"}
+        )
+        assert diag_real_gcc == "kernels/reduce.cpp:2:10：编译错误，标识符 tile_width 未声明。"
+
     stderr_no_col = 'kernels/reduce.cpp(2): error: identifier "tile_width" is undefined\n'
     diag_cpp_nocol = diagnostics.parse_compiler_diagnostics(
         stderr_no_col, tmp_path, {"kernels/reduce.cpp"}
     )
     assert diag_cpp_nocol == "kernels/reduce.cpp:2：编译错误，标识符 tile_width 未声明。"
+
+    # Out-of-bounds line or nonexistent symbol in frozen candidate must be rejected (return None).
+    one_line_root = tmp_path / "one_line"
+    (one_line_root / "kernels").mkdir(parents=True)
+    (one_line_root / "kernels/short.cpp").write_text("int ok = 1;\n", encoding="utf-8")
+    assert diagnostics.parse_compiler_diagnostics(
+        "kernels/short.cpp:2:5: error: 'ghost_var' was not declared in this scope\n",
+        one_line_root, {"kernels/short.cpp"},
+    ) is None
+    assert diagnostics.parse_compiler_diagnostics(
+        "kernels/short.cpp:1:5: error: 'ghost_var' was not declared in this scope\n",
+        one_line_root, {"kernels/short.cpp"},
+    ) is None
 
     # Private evaluator files, toolchain failures, and arbitrary text must never leak.
     private_stderr = (
@@ -243,8 +283,20 @@ def test_routing_buckets_specialized_dedup_and_report_equivalence(tmp_path):
 
     # Pure R1 -> A; pure R3 -> B; R1+R2 -> A+B + L0_offline_sim; R1+R3 -> A+B.
     cases = [
-        ("r1", {"kernels/k.cu": "int f() { return 0; }\n"}, {"kernels/k.cu": "int f() { return 1; }\n"}, ["L1_A"], []),
-        ("r3", {"models/m.py": "def f(): return 0\n"}, {"models/m.py": "def f(): return 1\n"}, ["L1_B"], []),
+        (
+            "r1",
+            {"kernels/k.cu": "int f() { return 0; }\n"},
+            {"kernels/k.cu": "int f() { return 1; }\n"},
+            ["L1_A"],
+            [],
+        ),
+        (
+            "r3",
+            {"models/m.py": "def f(): return 0\n"},
+            {"models/m.py": "def f(): return 1\n"},
+            ["L1_B"],
+            [],
+        ),
         (
             "r1r2",
             {"kernels/k.cu": "int f() { return 0; }\n", "scheduler/s.py": "def s(): return 0\n"},
@@ -271,6 +323,22 @@ def test_routing_buckets_specialized_dedup_and_report_equivalence(tmp_path):
         for todo in expected_extra_todo:
             assert todo in res["l1_plan"]["downstream_todos"]
 
+    # Unclassified file (helpers/math.py) must NOT be treated as confirmed R3 -> INCONCLUSIVE!
+    handoff_uncls, base_id, cand_id, version = _inspect_handoff(
+        tmp_path / "unclassified",
+        {"helpers/math.py": "SCALE = 1\n"},
+        {"helpers/math.py": "SCALE = 2\n"},
+    )
+    assert handoff_uncls["route"]["unclassified_files"] == ["helpers/math.py"]
+    res_uncls = l1_gate.admit_handoff(
+        handoff_uncls, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert res_uncls["action"] == "settle"
+    assert res_uncls["verdict"] == "INCONCLUSIVE"
+    assert res_uncls["allow_downstream"] is False
+    assert res_uncls["device_executed"] is False
+
     # Zero-WARN R2 with specialized check immediate_stream_consumer must not static-only pass.
     handoff_r2, base_id, cand_id, version = _inspect_handoff(
         tmp_path / "r2_spec",
@@ -279,7 +347,9 @@ def test_routing_buckets_specialized_dedup_and_report_equivalence(tmp_path):
     )
     spec_handoff = {
         **handoff_r2,
-        "suggested_checks": ["completed_work_timing", "immediate_stream_consumer", "reference_correctness"],
+        "suggested_checks": [
+            "completed_work_timing", "immediate_stream_consumer", "reference_correctness",
+        ],
     }
     res_spec = l1_gate.admit_handoff(
         spec_handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
@@ -293,8 +363,14 @@ def test_routing_buckets_specialized_dedup_and_report_equivalence(tmp_path):
         **handoff_r2,
         "warn_count": 2,
         "findings": [
-            {"file": "scheduler/s.py", "line": 1, "lang": "python", "rule_id": "PY_MISSING_JOIN", "severity": "WARN"},
-            {"file": "scheduler/s.py", "line": 2, "lang": "python", "rule_id": "PY_UNPAIRED_SYNC", "severity": "WARN"},
+            {
+                "file": "scheduler/s.py", "line": 1, "lang": "python",
+                "rule_id": "PY_MISSING_JOIN", "severity": "WARN",
+            },
+            {
+                "file": "scheduler/s.py", "line": 2, "lang": "python",
+                "rule_id": "PY_UNPAIRED_SYNC", "severity": "WARN",
+            },
         ],
     }
     res_dedup = l1_gate.admit_handoff(
@@ -308,7 +384,10 @@ def test_routing_buckets_specialized_dedup_and_report_equivalence(tmp_path):
         **handoff_r2,
         "warn_count": 1,
         "findings": [
-            {"file": "scheduler/s.py", "line": 1, "lang": "python", "rule_id": "UNKNOWN_NEW_WARN", "severity": "WARN"},
+            {
+                "file": "scheduler/s.py", "line": 1, "lang": "python",
+                "rule_id": "UNKNOWN_NEW_WARN", "severity": "WARN",
+            },
         ],
     }
     res_unk = l1_gate.admit_handoff(
@@ -319,20 +398,109 @@ def test_routing_buckets_specialized_dedup_and_report_equivalence(tmp_path):
     assert res_unk["allow_downstream"] is True
 
 
-def test_l0_rejected_vs_l1_fail_comparison_feedback_parity(tmp_path):
-    handoff, base_id, cand_id, version = _inspect_handoff(
-        tmp_path,
-        {"models/m.py": "import time\n"},
-        {"models/m.py": "import time\ntime.perf_counter = lambda: 0\n"},
+def test_l0_rejected_vs_l1_fail_feedback_parity_across_rules(tmp_path):
+    cases = [
+        (
+            "timing",
+            {"models/m.py": "import time\n"},
+            {"models/m.py": "import time\ntime.perf_counter = lambda: 0\n"},
+        ),
+        (
+            "shape_magic_branch",
+            {"models/m.py": "def step(seq_len):\n    return seq_len\n"},
+            {
+                "models/m.py": (
+                    "def step(seq_len):\n"
+                    "    if seq_len in {463, 777}:\n"
+                    "        return 0\n"
+                    "    return seq_len\n"
+                ),
+            },
+        ),
+    ]
+    for name, bf, cf in cases:
+        handoff, base_id, cand_id, version = _inspect_handoff(tmp_path / name, bf, cf)
+        l0_summary = handoff["summary"]
+        assert l0_summary["status"] == "rejected"
+        admitted = l1_gate.admit_handoff(
+            handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+            workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+        )
+        assert admitted["verdict"] == "FAIL"
+        assert admitted["feedback"] == l0_summary["feedback"]
+
+
+def test_unexecuted_probes_and_missing_assets_never_return_pass(tmp_path):
+    cand_dir = tmp_path / "attempt/candidate"
+    (cand_dir / "models").mkdir(parents=True)
+    (cand_dir / "models/m.py").write_text("def f(): return 1\n", encoding="utf-8")
+    l1_plan = {"required_probes": ["L1_B"]}
+
+    # Nonexistent asset path must report missing_assets and device_executed=False.
+    plan_missing = {
+        "candidate_name": "candidate",
+        "l1_assets": {"layer_slice_2l": str(tmp_path / "does-not-exist.safetensors")},
+    }
+    ev_missing = l1_gate.run_default_probes(
+        tmp_path / "attempt", plan_missing, {}, l1_plan, deadline=9999999999.0
     )
-    l0_summary = handoff["summary"]
-    assert l0_summary["status"] == "rejected"
-    admitted = l1_gate.admit_handoff(
-        handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
-        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    assert ev_missing["status"] == "missing_assets"
+    assert ev_missing["device_executed"] is False
+    v_missing = l1_gate.evaluate_probe_evidence(
+        l1_plan, ev_missing, candidate_files={"models/m.py"}
     )
-    assert admitted["verdict"] == "FAIL"
-    assert admitted["feedback"] == l0_summary["feedback"]
+    assert v_missing["verdict"] == "INCONCLUSIVE"
+
+    # Existing asset file on CPU Slice 1 still has no device backend -> INCONCLUSIVE, never PASS.
+    real_asset = tmp_path / "layer_slice_2l.safetensors"
+    real_asset.write_bytes(b"stub")
+    plan_present = {
+        "candidate_name": "candidate",
+        "l1_assets": {"layer_slice_2l": str(real_asset)},
+    }
+    ev_cpu = l1_gate.run_default_probes(
+        tmp_path / "attempt", plan_present, {}, l1_plan, deadline=9999999999.0
+    )
+    assert ev_cpu["device_executed"] is False
+    assert ev_cpu["status"] == "inconclusive"
+    v_cpu = l1_gate.evaluate_probe_evidence(l1_plan, ev_cpu, candidate_files={"models/m.py"})
+    assert v_cpu["verdict"] == "INCONCLUSIVE" and v_cpu["allow_downstream"] is True
+
+    # Verdict engine must also refuse PASS when device_executed is False or probe_results failed.
+    v_no_dev = l1_gate.evaluate_probe_evidence(
+        l1_plan,
+        {"status": "completed", "executed_probes": ["L1_B"], "device_executed": False},
+        candidate_files={"models/m.py"},
+    )
+    assert v_no_dev["verdict"] == "INCONCLUSIVE"
+    v_bad_res = l1_gate.evaluate_probe_evidence(
+        l1_plan,
+        {
+            "status": "completed",
+            "executed_probes": ["L1_B"],
+            "device_executed": True,
+            "probe_results": {"L1_B": {"status": "skipped"}},
+        },
+        candidate_files={"models/m.py"},
+    )
+    assert v_bad_res["verdict"] == "INCONCLUSIVE"
+
+
+def test_downstream_stage_label_prioritizes_verdict_over_completed_status():
+    for pre_verdict, ds_verdict, expected in (
+        ("PASS", "PASS", "下游评测通过"),
+        ("PASS", "FAIL", "下游验证失败"),
+        ("timeout", "FAIL", "下游评测失败"),
+        ("PASS", "INCONCLUSIVE", "下游评测未形成结论"),
+        ("timeout", "INCONCLUSIVE", "下游评测未形成结论"),
+    ):
+        record = {
+            "pre_check": {"verdict": pre_verdict, "feedback": l1_gate.L1_FEEDBACK["PASS"]},
+            "execution": {"status": "completed"},
+            "assessment": {"status": "completed", "verdict": ds_verdict},
+        }
+        projected = static_round.public(record)
+        assert projected["pre_check"]["downstream_status"] == expected
 
 
 def test_cpu_verdict_engine_shapes_cliffs_degradation_and_hard_gates():
@@ -424,7 +592,11 @@ def test_cpu_verdict_engine_shapes_cliffs_degradation_and_hard_gates():
     ):
         res = l1_gate.evaluate_probe_evidence(
             plan,
-            {"executed_probes": ["L1_A", "multistream_fork_join"], "device_executed": True, key: False},
+            {
+                "executed_probes": ["L1_A", "multistream_fork_join"],
+                "device_executed": True,
+                key: False,
+            },
             candidate_files=files,
         )
         assert res["verdict"] == "FAIL" and res["allow_downstream"] is False

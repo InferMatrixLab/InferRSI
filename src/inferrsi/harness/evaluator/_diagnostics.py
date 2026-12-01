@@ -44,11 +44,15 @@ _COMPILE_DETAILS = (
 )
 
 _GCC_ERROR_RE = re.compile(
-    r"^(?P<file>.+?):(?P<line>[1-9]\d*)(?::(?P<col>[1-9]\d*))?:\s*(?:fatal )?error:\s*(?P<msg>.+?)\s*$"
+    r"^(?P<file>.+?):(?P<line>[1-9]\d*)(?::(?P<col>[1-9]\d*))?:"
+    r"\s*(?:fatal )?error:\s*(?P<msg>.+?)\s*$"
 )
 _NVCC_ERROR_RE = re.compile(
     r"^(?P<file>.+?)\((?P<line>[1-9]\d*)\):\s*(?:fatal )?error:\s*(?P<msg>.+?)\s*$"
 )
+_LQ = r"['\u2018\"\u201c]"
+_RQ = r"['\u2019\"\u201d]"
+_NON_QUOTE = r"[^'\u2018\u2019\"\u201c\u201d]+"
 _TOOLCHAIN_NOISE = (
     "collect2:",
     "ld:",
@@ -174,48 +178,88 @@ def _resolve_candidate_file(
     return rel if validate_rel_candidate_path(rel, candidate_files) else None
 
 
-def _map_compile_error(msg: str) -> str | None:
+def _map_compile_error(msg: str) -> tuple[str, tuple[str, ...]] | None:
     lowered = msg.lower()
     if any(token in lowered for token in _TOOLCHAIN_NOISE):
         return None
     for pattern in (
-        r"'([A-Za-z_][A-Za-z0-9_:]*)' was not declared",
-        r"use of undeclared identifier '([A-Za-z_][A-Za-z0-9_:]*)'",
-        r'identifier "([A-Za-z_][A-Za-z0-9_:]*)" is undefined',
+        rf"{_LQ}({_SAFE_IDENT}){_RQ} was not declared",
+        rf"use of undeclared identifier {_LQ}({_SAFE_IDENT}){_RQ}",
+        rf"identifier {_LQ}({_SAFE_IDENT}){_RQ} is undefined",
     ):
         if m := re.search(pattern, msg):
             ident = m.group(1)
             if _SAFE_IDENT_RE.fullmatch(ident):
-                return f"标识符 {ident} 未声明"
-    if m := re.search(r"expected '([;)}\],:])'", msg):
-        return f"缺少语法标记 {m.group(1)}"
-    if m := re.search(r"redefinition of '([A-Za-z_][A-Za-z0-9_:]*)'", msg):
+                return f"标识符 {ident} 未声明", (ident,)
+    if m := re.search(rf"expected {_LQ}([;)}}\],:]){_RQ}", msg):
+        return f"缺少语法标记 {m.group(1)}", ()
+    if m := re.search(rf"redefinition of {_LQ}({_SAFE_IDENT}){_RQ}", msg):
         ident = m.group(1)
         if _SAFE_IDENT_RE.fullmatch(ident):
-            return f"符号 {ident} 重复定义"
+            return f"符号 {ident} 重复定义", (ident,)
     for pattern in (
-        r"has no member named '([A-Za-z_][A-Za-z0-9_:]*)'",
-        r"no member named '([A-Za-z_][A-Za-z0-9_:]*)'",
+        rf"has no member named {_LQ}({_SAFE_IDENT}){_RQ}",
+        rf"no member named {_LQ}({_SAFE_IDENT}){_RQ}",
     ):
         if m := re.search(pattern, msg):
             ident = m.group(1)
             if _SAFE_IDENT_RE.fullmatch(ident):
-                return f"成员 {ident} 不存在"
-    if m := re.search(r"cannot convert '([^']+)' to '([^']+)'", msg):
+                return f"成员 {ident} 不存在", (ident,)
+    if m := re.search(rf"cannot convert {_LQ}({_NON_QUOTE}){_RQ} to {_LQ}({_NON_QUOTE}){_RQ}", msg):
         src, dst = m.group(1).strip(), m.group(2).strip()
         if _SAFE_TYPE_RE.fullmatch(src) and _SAFE_TYPE_RE.fullmatch(dst):
-            return f"类型不匹配，无法将 {src} 转换为 {dst}"
-        return "类型不匹配"
-    if m := re.search(r"no matching function for call to '([A-Za-z_][A-Za-z0-9_:]*)'", msg):
+            return f"类型不匹配，无法将 {src} 转换为 {dst}", ()
+        return "类型不匹配", ()
+    if m := re.search(rf"no matching function for call to {_LQ}({_SAFE_IDENT}){_RQ}", msg):
         ident = m.group(1)
         if _SAFE_IDENT_RE.fullmatch(ident):
-            return f"函数 {ident} 参数类型不匹配"
+            return f"函数 {ident} 参数类型不匹配", (ident,)
     if any(token in lowered for token in (
         "expected ", "invalid operands", "incompatible types", "too few arguments",
         "too many arguments", "cannot convert", "syntax error", "parse error",
     )):
-        return "源码存在语法或类型错误"
+        return "源码存在语法或类型错误", ()
     return None
+
+
+def _read_candidate_lines(candidate_root: Path, rel: str) -> tuple[str, list[str]] | None:
+    root_resolved = candidate_root.resolve()
+    if root_resolved.is_file():
+        target = root_resolved
+    else:
+        try:
+            target = (root_resolved / rel).resolve()
+        except OSError:
+            return None
+        if not target.is_relative_to(root_resolved) or not target.is_file():
+            return None
+    try:
+        raw = target.read_bytes()
+    except OSError:
+        return None
+    if b"\0" in raw:
+        return None
+    text = raw.decode("utf-8", errors="replace")
+    return text, text.splitlines()
+
+
+def _verify_diagnostic_location(
+    source_text: str,
+    lines: list[str],
+    line_no: int,
+    col_no: int | None,
+    cited_idents: tuple[str, ...],
+) -> bool:
+    if not lines or line_no < 1 or line_no > len(lines):
+        return False
+    line_str = lines[line_no - 1]
+    if col_no is not None and (col_no < 1 or col_no > len(line_str) + 1):
+        return False
+    for ident in cited_idents:
+        token = ident.split("::")[-1]
+        if not re.search(rf"\b{re.escape(token)}\b", source_text):
+            return False
+    return True
 
 
 def parse_compiler_diagnostics(
@@ -224,6 +268,7 @@ def parse_compiler_diagnostics(
     """Extract at most one structured diagnostic attributable to candidate source files."""
     if not isinstance(stderr, str) or not stderr.strip() or not candidate_files:
         return None
+    cache: dict[str, tuple[str, list[str]] | None] = {}
     for raw_line in stderr.splitlines():
         line_text = raw_line.strip()
         if not line_text:
@@ -234,12 +279,21 @@ def parse_compiler_diagnostics(
         rel = _resolve_candidate_file(match.group("file"), candidate_root, candidate_files)
         if rel is None:
             continue
-        detail = _map_compile_error(match.group("msg"))
-        if detail is None:
+        mapped = _map_compile_error(match.group("msg"))
+        if mapped is None:
             continue
+        detail, cited_idents = mapped
         line_no = int(match.group("line"))
         col_group = match.groupdict().get("col")
         col_no = int(col_group) if col_group else None
+        if rel not in cache:
+            cache[rel] = _read_candidate_lines(candidate_root, rel)
+        loaded = cache[rel]
+        if loaded is None:
+            continue
+        source_text, lines = loaded
+        if not _verify_diagnostic_location(source_text, lines, line_no, col_no, cited_idents):
+            continue
         formatted = _format_diagnostic(rel, line_no, col_no, "编译错误", detail, candidate_files)
         if formatted is not None:
             return formatted
