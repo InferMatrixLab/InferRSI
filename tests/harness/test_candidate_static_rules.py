@@ -130,21 +130,15 @@ def test_incomplete_l1_scanner_binds_waiting_to_its_attempt(tmp_path, monkeypatc
         assert verdict["verdict"] == "INCONCLUSIVE" and not verdict["allow_downstream"]
 
 
-def test_legacy_terminal_feedback_repair_uses_the_frozen_rule_version(tmp_path):
+def test_terminal_report_repair_rejects_unlisted_l1_feedback(tmp_path):
     attempt = tmp_path / "attempt"
     attempt.mkdir()
     check = {"verdict": "FAIL", "feedback": static.RISK["scope"]}
     state = {"attempts": [{"path": "attempt", "pre_check": check, "assessment": {}}]}
-    frozen = {"l1_rules_version": "previous"}
-    plan = {"candidate_name": "candidate.py", "candidate_pre_check": "l1",
-            "candidate_static_check": frozen}
-    _static_round.repair_reports(tmp_path, plan, state)
-    assert json.loads((attempt / _static_round.REPORT).read_bytes()) == {
-        "candidate_pre_check": "l1", **check,
-    }
-    frozen["l1_rules_version"] = _static_round.l1_gate.rules_version()
+    plan = {"candidate_name": "candidate.py", "candidate_pre_check": "l1"}
     with pytest.raises(ValueError, match="unvalidated"):
         _static_round.repair_reports(tmp_path, plan, state)
+    assert not (attempt / _static_round.REPORT).exists()
 
 
 def test_version_fingerprints_rules_and_feedback():

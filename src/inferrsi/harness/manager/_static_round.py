@@ -26,9 +26,6 @@ L0_TERMINAL = {
     "rejected", "clear", "no_change", "warning", "timeout",
     "session_ended", "cancelled", "input_changed", "version_changed",
 }
-_PRE_CHECK_PUBLIC_KEYS = (
-    "candidate_pre_check", "verdict", "feedback", "pre_check_status", "downstream_status",
-)
 _PRIVATE_DIR = ".private"
 _PRIVATE_PRE_CHECK_KEYS = frozenset({
     "handoff", "l1_plan", "probe_receipt", "private_reason",
@@ -73,17 +70,11 @@ def admit_handoff(pending, handoff, *, now):
 
 def committed_probe_plan(root: Path, pending: dict) -> dict | None:
     check = pending[PRE_CHECK]
-    path = private_audit_path(root, pending["attempt_id"])
-    # Older attempts committed the same handoff and plan in the control record.
-    embedded = not path.exists()
-    audit = check if embedded else _read_private_object(path)
+    audit = read_private_audit(root, pending["attempt_id"])
     if (audit.get("attempt_id") != pending["attempt_id"]
             or audit.get("snapshot_id") != check["snapshot_id"]):
         return None
-    handoff = audit.get("handoff")
-    if embedded:
-        handoff = checker.restore_embedded_handoff(handoff)
-    admitted = admit_handoff(pending, handoff, now=None)
+    admitted = admit_handoff(pending, audit.get("handoff"), now=None)
     if admitted["action"] != "run_probes" or admitted["l1_plan"] != audit.get("l1_plan"):
         return None
     return admitted["l1_plan"]
@@ -155,21 +146,13 @@ def workload_id(plan: dict) -> str:
 def target_entry_name(plan: dict) -> str:
     if plan.get("candidate_kind") != "file":
         return "candidate.py"
-    return (
-        plan.get("candidate_target_path")
-        or (plan.get("evaluation_settings") or {}).get("candidate_target_path")
-        or "candidate.py"
-    )
+    return plan.get("candidate_target_path") or "candidate.py"
 
 
 def candidate_files_for(root: Path, plan: dict, pending: dict) -> set[str]:
     directory = service_io.safe_path(root, pending["path"])
     candidate = service_io.safe_path(directory, plan["candidate_name"])
-    if candidate.is_file():
-        return {target_entry_name(plan)}
-    if candidate.is_dir():
-        return set(candidates.members(candidate))
-    return set()
+    return _candidate_files_from_path(candidate, target_entry_name(plan))
 
 
 def begin(root, plan, pending, search_deadline, *, snapshot_id=None):
@@ -213,7 +196,6 @@ def begin(root, plan, pending, search_deadline, *, snapshot_id=None):
     candidate_budget = started + plan["evaluation_timeout_seconds"]
     evaluation_deadline = min(evaluation_deadline, candidate_budget)
     pending["evaluation_deadline"] = evaluation_deadline
-    thresholds = dict(config.get("probe_thresholds") or l1_gate.DEFAULT_PROBE_THRESHOLDS)
     pending[PRE_CHECK] = {
         "candidate_pre_check": "l1",
         "phase": "l0_waiting",
@@ -225,10 +207,10 @@ def begin(root, plan, pending, search_deadline, *, snapshot_id=None):
         "snapshot_id": snap_id,
         "workload_id": w_id,
         "rules_version": config["rules_version"],
-        "l1_rules_version": config.get("l1_rules_version") or l1_gate.rules_version(),
+        "l1_rules_version": config["l1_rules_version"],
         "timeout_seconds": config["timeout_seconds"],
-        "l1_timeout_seconds": config.get("l1_timeout_seconds", l1_gate.DEFAULT_L1_TIMEOUT),
-        "probe_thresholds": thresholds,
+        "l1_timeout_seconds": config["l1_timeout_seconds"],
+        "probe_thresholds": dict(config["probe_thresholds"]),
         "started_at": started,
         "deadline": min(candidate_deadline, evaluation_deadline),
         "candidate_deadline": candidate_deadline,
@@ -237,7 +219,6 @@ def begin(root, plan, pending, search_deadline, *, snapshot_id=None):
         "search_deadline": search_deadline,
         "allow_downstream": False,
         "probe_cleanup_verified": True,
-        "downstream_dispatched": False,
     }
 
 
@@ -251,14 +232,15 @@ def inputs(root, plan, pending):
 
 
 def scan_options(plan: dict, pending: dict) -> dict:
-    level = effective_level(plan) or "l0"
-    check = binding(pending)
-    return {
+    level = effective_level(plan)
+    options = {
         "mode": level,
         "single_file_name": target_entry_name(plan),
-        "workload_id": check.get("workload_id") or workload_id(plan),
-        "attempt_id": pending.get("attempt_id"),
     }
+    if level == "l1":
+        options.update(workload_id=pending[PRE_CHECK]["workload_id"],
+                       attempt_id=pending["attempt_id"])
+    return options
 
 
 def require_version(plan):
@@ -267,9 +249,7 @@ def require_version(plan):
         return
     if plan[CONFIG]["rules_version"] != checker.rules_version():
         raise ValueError("Static check rules changed; use the frozen runtime to recover")
-    if level == "l1" and (
-        plan[CONFIG].get("l1_rules_version") not in (None, l1_gate.rules_version())
-    ):
+    if level == "l1" and plan[CONFIG].get("l1_rules_version") != l1_gate.rules_version():
         raise ValueError("L1 pre-check rules changed; use the frozen runtime to recover")
 
 
@@ -292,7 +272,8 @@ def _candidate_files_from_path(candidate: Path, single_file_name: str = "candida
 def _run_scan(inputs, deadline, cancellation, *, options=None, candidate_files=None):
     """Kill a slow scanner and its Git children without involving the runtime evaluator."""
     extra = (json.dumps(options, ensure_ascii=True),) if options else ()
-    if candidate_files is None:
+    handoff = (options or {}).get("mode") == "l1"
+    if not handoff and candidate_files is None:
         candidate_files = _candidate_files_from_path(
             Path(inputs[1]), (options or {}).get("single_file_name", "candidate.py")
         )
@@ -304,6 +285,8 @@ def _run_scan(inputs, deadline, cancellation, *, options=None, candidate_files=N
             cancellation=_Cancellation(cancellation),
         )
         if run["status"] == "completed":
+            if handoff:
+                return _read_private_object(directory / "result.txt")
             try:
                 report = service_io.read(directory / "result.txt")
                 feedback = report.get("feedback")
@@ -318,7 +301,7 @@ def _run_scan(inputs, deadline, cancellation, *, options=None, candidate_files=N
                 pass
         if run.get("cancellation_source") == "keyboard_interrupt":
             return {"cancel": True}
-        return {"status": "waiting", "coverage_gaps": 1}
+        return None if handoff else {"status": "waiting", "coverage_gaps": 1}
 
 
 def scan(inputs, deadline, cancellation):
@@ -337,19 +320,7 @@ def scan_l0(inputs, deadline, cancellation, *, options=None, candidate_files=Non
 
 def scan_handoff(inputs, deadline, cancellation, *, options):
     """Run L0 gatekeeper in handoff mode for L1 admission without writing static sidecars."""
-    extra = (json.dumps(options, ensure_ascii=True),)
-    with _git_worker.scratch(cancellation.parent, _git_worker.SCAN_PREFIX) as directory:
-        run = _git_worker.run(
-            child_command("inferrsi.harness.evaluator._static_check", *inputs, deadline,
-                          directory / "inputs", *extra),
-            child_directory(), directory, deadline,
-            cancellation=_Cancellation(cancellation),
-        )
-        if run["status"] == "completed":
-            return _read_private_object(directory / "result.txt")
-        if run.get("cancellation_source") == "keyboard_interrupt":
-            return {"cancel": True}
-        return None
+    return _run_scan(inputs, deadline, cancellation, options=options)
 
 
 def reap_abandoned(root):
@@ -400,24 +371,14 @@ def persist_pre_check(
 ):
     """Atomically commit L1 pre-check state to state.json and private audit to .private."""
     previous = pending[PRE_CHECK]
-    private_updates = {
-        k: v for record in (previous, updates) for k, v in record.items()
-        if k in _PRIVATE_PRE_CHECK_KEYS
-    }
-    public_updates = {k: v for k, v in updates.items() if k not in _PRIVATE_PRE_CHECK_KEYS}
-    if ("handoff" in previous and "handoff" not in updates
-            and not private_audit_path(root, pending["attempt_id"]).exists()):
-        private_updates["handoff"] = checker.restore_embedded_handoff(previous["handoff"])
+    private_updates = {k: v for k, v in updates.items() if k in _PRIVATE_PRE_CHECK_KEYS}
     if private_updates:
         write_private_audit(root, pending["attempt_id"], {
             "attempt_id": pending["attempt_id"],
             "snapshot_id": previous["snapshot_id"],
             **private_updates,
         })
-    updated = {
-        **{k: v for k, v in previous.items() if k not in _PRIVATE_PRE_CHECK_KEYS},
-        **public_updates,
-    }
+    updated = {k: v for k, v in (previous | updates).items() if k not in _PRIVATE_PRE_CHECK_KEYS}
     if now is not None and updated.get("phase") == "settled" and "elapsed_seconds" not in updated:
         updated["elapsed_seconds"] = max(0, now - previous["started_at"])
     if cancel:
@@ -432,7 +393,7 @@ def persist_pre_check(
     return updated
 
 
-def retain_record(root, pending, *, candidate_files=None, legacy_l1_rules=False):
+def retain_record(root, pending, *, candidate_files=None):
     if "static_check" in pending:
         path = service_io.safe_path(root, pending["path"] + "/" + RECORD)
         check = pending["static_check"]
@@ -453,12 +414,8 @@ def retain_record(root, pending, *, candidate_files=None, legacy_l1_rules=False)
     if not settled or pc.get("verdict") not in l1_gate.L1_VERDICTS:
         return
     feedback = pc.get("feedback")
-    fixed = l1_gate.L1_FIXED_FEEDBACK
-    if legacy_l1_rules and "assessment" in pending and pc["verdict"] == "FAIL":
-        fixed = fixed.union(checker.RISK.values(), (checker.MIXED_GENERALIZATION,
-                                                    checker.MIXED_RISKS))
     if not isinstance(feedback, str) or not _diagnostics.is_allowed_feedback(
-        feedback, fixed_set=fixed, candidate_files=candidate_files
+        feedback, fixed_set=l1_gate.L1_FIXED_FEEDBACK, candidate_files=candidate_files
     ):
         raise ValueError("Refusing to publish unvalidated pre-check feedback")
     report_path = service_io.safe_path(root, pending["path"] + "/" + REPORT)
@@ -471,8 +428,6 @@ def repair_reports(root, plan, state):
     """Rebuild missing terminal pre_check_report.json files for settled attempts."""
     if not enabled(plan):
         return
-    version = plan[CONFIG].get("l1_rules_version")
-    legacy_l1_rules = bool(version) and version != l1_gate.rules_version()
     candidates_list = []
     for bucket in ("rounds", "attempts", "unrun_attempts"):
         items = state.get(bucket)
@@ -484,7 +439,7 @@ def repair_reports(root, plan, state):
         if not isinstance(record, dict) or "path" not in record or not has_check(record):
             continue
         cand_files = candidate_files_for(root, plan, record)
-        retain_record(root, record, candidate_files=cand_files, legacy_l1_rules=legacy_l1_rules)
+        retain_record(root, record, candidate_files=cand_files)
 
 
 def outcome(check, now, report=None, cancel=None, *, evaluation_deadline=None):
@@ -589,21 +544,7 @@ def public(record):
                 "downstream_status": _downstream_stage_label(record, "l0", check),
             },
         }
-    if PRE_CHECK in record:
-        pc = record[PRE_CHECK]
-        projected = {
-            "candidate_pre_check": "l1",
-            "verdict": pc["verdict"],
-            "feedback": pc["feedback"],
-            "pre_check_status": _pre_check_stage_label("l1", pc["verdict"]),
-            "downstream_status": (
-                pc["downstream_status"]
-                if "assessment" not in record and "downstream_status" in pc
-                else _downstream_stage_label(record, "l1", pc)
-            ),
-        }
-        return {**record, PRE_CHECK: {key: projected[key] for key in _PRE_CHECK_PUBLIC_KEYS}}
-    return record
+    return sanitize_record(record)
 
 
 def _pending_downstream_active(pending) -> bool:

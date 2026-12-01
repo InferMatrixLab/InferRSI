@@ -273,6 +273,14 @@ def test_level_selection_invalid_rejection_and_legacy_plan_compatibility(
     plan.pop("candidate_pre_check", None)
     assert _static_round.effective_level(plan) == "l0"
     assert _static_round.effective_level({}) is None
+    _static_round.require_version(plan)
+
+    l1_settings = _static_round.configuration(False, None, pre_check="l1")
+    del l1_settings["l1_rules_version"]
+    with pytest.raises(ValueError, match="L1 pre-check rules"):
+        _static_round.require_version({
+            "candidate_pre_check": "l1", "candidate_static_check": l1_settings,
+        })
 
 
 def test_l1_report_contract_l0_reject_short_circuit_and_syntax_diagnostic(

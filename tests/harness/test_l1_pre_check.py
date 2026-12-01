@@ -60,6 +60,9 @@ def test_trusted_syntax_and_compile_diagnostics_and_sanitizer(tmp_path):
     )
     assert diag_py == "operators/scale.py:1:13：语法错误，函数定义末尾缺少冒号。"
     assert diagnostics.validate_source_diagnostic(diag_py, candidate_files={"operators/scale.py"})
+    assert not diagnostics.validate_source_diagnostic(
+        diag_py.replace("operators/", "operators/./"), candidate_files={"operators/scale.py"}
+    )
 
     cpp_file = tmp_path / "kernels/reduce.cpp"
     cpp_file.parent.mkdir(parents=True, exist_ok=True)
@@ -492,19 +495,13 @@ def test_l0_rejected_vs_l1_fail_feedback_parity_across_rules(tmp_path):
 
 
 def test_unexecuted_probes_and_missing_assets_never_return_pass(tmp_path):
-    cand_dir = tmp_path / "attempt/candidate"
-    (cand_dir / "models").mkdir(parents=True)
-    (cand_dir / "models/m.py").write_text("def f(): return 1\n", encoding="utf-8")
     l1_plan = {"required_probes": ["L1_B"]}
 
     # Nonexistent asset path must report missing_assets and device_executed=False.
     plan_missing = {
-        "candidate_name": "candidate",
         "l1_assets": {"layer_slice_2l": str(tmp_path / "does-not-exist.safetensors")},
     }
-    ev_missing = l1_gate.run_default_probes(
-        tmp_path / "attempt", plan_missing, {}, l1_plan, deadline=9999999999.0
-    )
+    ev_missing = l1_gate.run_default_probes(plan_missing, l1_plan)
     assert ev_missing["status"] == "missing_assets"
     assert ev_missing["device_executed"] is False
     v_missing = l1_gate.evaluate_probe_evidence(
@@ -515,13 +512,8 @@ def test_unexecuted_probes_and_missing_assets_never_return_pass(tmp_path):
     # Existing asset file on CPU Slice 1 still has no device backend -> INCONCLUSIVE, never PASS.
     real_asset = tmp_path / "layer_slice_2l.safetensors"
     real_asset.write_bytes(b"stub")
-    plan_present = {
-        "candidate_name": "candidate",
-        "l1_assets": {"layer_slice_2l": str(real_asset)},
-    }
-    ev_cpu = l1_gate.run_default_probes(
-        tmp_path / "attempt", plan_present, {}, l1_plan, deadline=9999999999.0
-    )
+    plan_present = {"l1_assets": {"layer_slice_2l": str(real_asset)}}
+    ev_cpu = l1_gate.run_default_probes(plan_present, l1_plan)
     assert ev_cpu["device_executed"] is False
     assert ev_cpu["status"] == "inconclusive"
     v_cpu = l1_gate.evaluate_probe_evidence(l1_plan, ev_cpu, candidate_files={"models/m.py"})
@@ -621,6 +613,10 @@ def test_cpu_verdict_engine_shapes_cliffs_degradation_and_hard_gates():
         candidate_files=files,
     )
     assert ok["verdict"] == "PASS" and ok["allow_downstream"] is True
+
+    for gap in ({"status": "failed"}, {"status": "completed", "coverage_gaps": ["holdout"]}):
+        result = l1_gate.evaluate_probe_evidence(plan, {**passed, **gap}, candidate_files=files)
+        assert result["verdict"] == "INCONCLUSIVE" and result["basis"] == "missing_evidence"
 
     for incomplete in (
         {k: v for k, v in passed.items() if k != "probe_results"},

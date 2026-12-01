@@ -257,8 +257,8 @@ def status(root, *, records=None):
     from . import _state
 
     plan, state = _state._control(root) if records is None else records
-    if state.get("integrity_error"):
-        return _state._integrity_status(root, state)
+    if blocked := _state._integrity_status(root, state):
+        return blocked
     load(root, read_only=True, records=(plan, state))
     return _status(root, plan, state)
 

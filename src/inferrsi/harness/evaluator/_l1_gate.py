@@ -60,8 +60,6 @@ def rules_version() -> str:
 
 
 def _map_warn_rule_to_probe(rule_id: str) -> str | None:
-    if not isinstance(rule_id, str) or not rule_id:
-        return None
     if (
         rule_id.endswith(("_MISSING_JOIN", "_MISSING_FORK", "_UNPAIRED_SYNC",
                           "_DEPENDENCY_UNRESOLVED"))
@@ -106,9 +104,9 @@ def _inconclusive_decision(reason: str, *, basis: str = "untrusted_handoff") -> 
 
 
 def _valid_candidate_files(raw: object) -> set[str] | None:
-    if not isinstance(raw, list) or not all(isinstance(p, str) for p in raw):
-        return None
-    if not all(_diagnostics.validate_rel_candidate_path(p) for p in raw):
+    if not isinstance(raw, list) or not all(
+        _diagnostics.validate_rel_candidate_path(p) for p in raw
+    ):
         return None
     return set(raw)
 
@@ -118,8 +116,8 @@ def plan_l1(handoff: dict) -> dict:
     route = handoff["route"]
     buckets = list(route["matched_buckets"])
     bucket_set = set(buckets)
-    suggested_checks = list(handoff["suggested_checks"])
-    findings = list(handoff.get("findings") or ())
+    suggested_checks = handoff["suggested_checks"]
+    findings = handoff["findings"]
 
     base_probes: list[str] = []
     if len(bucket_set) > 1:
@@ -136,10 +134,8 @@ def plan_l1(handoff: dict) -> dict:
         downstream_todos.append("cold_load_acceptance")
     downstream_todos.append("gpu_npu_perf_test")
 
-    cache_invalidation = set(route.get("suggested_invalidate_artifacts") or ())
-    mode = route.get("suggested_cache_mode")
-    if mode in _CACHE_INVALIDATES:
-        cache_invalidation.update(_CACHE_INVALIDATES[mode])
+    cache_invalidation = set(route["suggested_invalidate_artifacts"])
+    cache_invalidation.update(_CACHE_INVALIDATES[route["suggested_cache_mode"]])
 
     downstream_checks: list[str] = []
     unmapped_checks: list[str] = []
@@ -156,18 +152,16 @@ def plan_l1(handoff: dict) -> dict:
     warn_probes: list[str] = []
 
     for finding in findings:
-        if finding.get("severity") != "WARN":
-            continue
-        rule_id = finding.get("rule_id")
+        rule_id = finding["rule_id"]
         probe = _map_warn_rule_to_probe(rule_id)
+        finding_probe_map.append({
+            "file": finding.get("file"),
+            "line": finding.get("line"),
+            "rule_id": rule_id,
+            "probe": probe,
+        })
         if probe is None:
-            unmapped_warns.append(str(rule_id))
-            finding_probe_map.append({
-                "file": finding.get("file"),
-                "line": finding.get("line"),
-                "rule_id": rule_id,
-                "probe": None,
-            })
+            unmapped_warns.append(rule_id)
             continue
         warn_probes.append(probe)
         if rule_id == "COMPLEXITY_SPIKE":
@@ -176,26 +170,12 @@ def plan_l1(handoff: dict) -> dict:
             for val in ints:
                 if type(val) is int and val not in lookup_integers:
                     lookup_integers.append(val)
-        finding_probe_map.append({
-            "file": finding.get("file"),
-            "line": finding.get("line"),
-            "rule_id": rule_id,
-            "probe": probe,
-        })
 
     # Generic checks do not trigger L1 hardware allocation unless another probe requires L1.
-    has_non_generic_specialized = any(
-        check in _SPECIALIZED_CHECK_TO_PROBE for check in suggested_checks
-    )
-    if not base_probes and not warn_probes and not has_non_generic_specialized:
-        probe_list = []
-    else:
-        probe_list = list(dict.fromkeys([
-            *base_probes,
-            *[_SPECIALIZED_CHECK_TO_PROBE[c] for c in suggested_checks
-              if c in _SPECIALIZED_CHECK_TO_PROBE],
-            *warn_probes,
-        ]))
+    specialized = [
+        _SPECIALIZED_CHECK_TO_PROBE[c] for c in suggested_checks if c in _SPECIALIZED_CHECK_TO_PROBE
+    ]
+    probe_list = list(dict.fromkeys([*base_probes, *specialized, *warn_probes]))
 
     l1_plan = {
         "matched_buckets": buckets,
@@ -214,9 +194,8 @@ def plan_l1(handoff: dict) -> dict:
     pure_static_bucket = bucket_set in ({"R2_scheduler"}, {"R4_loader_infra"})
     if (
         pure_static_bucket
-        and int(handoff.get("warn_count", 0)) == 0
+        and not findings
         and not probe_list
-        and not unmapped_warns
         and not unmapped_checks
     ):
         return {
@@ -556,18 +535,19 @@ def evaluate_probe_evidence(
             "allow_downstream": True,
             "private_reason": "toolchain_compile_error",
         }
-    if (
-        status in ("missing_assets", "inconclusive")
-        or evidence.get("missing_assets")
-        or evidence.get("coverage_gaps")
-    ):
+    missing_reason = None
+    if evidence.get("missing_assets") or evidence.get("coverage_gaps"):
+        missing_reason = "missing_assets_or_coverage_gap"
+    elif status not in (None, "completed", "passed", "ok"):
+        missing_reason = f"non_passing_probe_status:{status}"
+    if missing_reason:
         return {
             "verdict": "INCONCLUSIVE",
             "feedback": L1_FEEDBACK["INCONCLUSIVE"],
             "basis": "missing_evidence",
             "device_executed": device_executed,
             "allow_downstream": True,
-            "private_reason": str(evidence.get("reason") or "missing_assets_or_coverage_gap"),
+            "private_reason": str(evidence.get("reason") or missing_reason),
         }
 
     if isinstance(timing, dict):
@@ -595,16 +575,6 @@ def evaluate_probe_evidence(
             "device_executed": device_executed,
             "allow_downstream": True,
             "private_reason": "unmappable_warn",
-        }
-
-    if status not in (None, "completed", "passed", "ok"):
-        return {
-            "verdict": "INCONCLUSIVE",
-            "feedback": L1_FEEDBACK["INCONCLUSIVE"],
-            "basis": "missing_evidence",
-            "device_executed": device_executed,
-            "allow_downstream": True,
-            "private_reason": f"non_passing_probe_status:{status}",
         }
 
     required = set(l1_plan.get("required_probes") or ())
@@ -648,43 +618,8 @@ def _asset_file_exists(value: object) -> bool:
         return False
 
 
-def run_default_probes(
-    directory: Path, plan: dict, pending: dict, l1_plan: dict, deadline: float
-) -> dict:
-    """Default Slice-1 CPU probe runner: verifies optional build and reports missing assets."""
-    import subprocess
-    import time
-
-    candidate_dir = directory / plan["candidate_name"]
-    if candidate_dir.is_dir():
-        candidate_files = {
-            p.relative_to(candidate_dir).as_posix()
-            for p in candidate_dir.rglob("*") if p.is_file()
-        }
-    else:
-        candidate_files = {plan.get("candidate_target_path") or "candidate.py"}
-
-    compile_cmd = plan.get("l1_compile_command")
-    if compile_cmd and candidate_dir.is_dir():
-        remaining = max(0.1, deadline - time.time())
-        try:
-            proc = subprocess.run(
-                [arg.replace("{candidate}", str(candidate_dir)) for arg in compile_cmd],
-                cwd=candidate_dir,
-                capture_output=True,
-                text=True,
-                timeout=remaining,
-            )
-        except subprocess.TimeoutExpired:
-            return {"status": "timeout", "device_executed": False, "cleanup_verified": True}
-        if proc.returncode != 0:
-            return {
-                "status": "compile_failed",
-                "compile_error": {"stderr": proc.stderr},
-                "device_executed": False,
-                "cleanup_verified": True,
-            }
-
+def run_default_probes(plan: dict, l1_plan: dict) -> dict:
+    """Report missing frozen assets or the unavailable device backend on CPU."""
     assets = plan.get("l1_assets") or {}
     missing = []
     if "L1_A" in l1_plan.get("required_probes", ()) and not _asset_file_exists(
@@ -702,7 +637,6 @@ def run_default_probes(
             "reason": "missing_frozen_l1_assets",
             "device_executed": False,
             "cleanup_verified": True,
-            "candidate_files": sorted(candidate_files),
         }
 
     # Slice 1 (CPU) does not include a real CUDA/Ascend device probe backend yet.

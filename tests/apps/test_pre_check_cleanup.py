@@ -1,7 +1,6 @@
 """CPU recovery of accepted L1 probes across cancellation, cleanup and deadlines."""
 
 import json
-import os
 import subprocess
 import time
 from threading import Event
@@ -119,7 +118,7 @@ def test_probe_runner_must_explicitly_confirm_cleanup(tmp_path, capsys, monkeypa
     def run_in_process(root, pending, *deadlines):
         worker.accept(root, root / pending["path"], pending["path"])
 
-    monkeypatch.setattr(worker, "run_probes", lambda *args: {"status": "missing_assets"})
+    monkeypatch.setattr(worker, "run_default_probes", lambda *args: {"status": "missing_assets"})
     monkeypatch.setattr(worker, "dispatch", run_in_process)
     assert main(["benchmarks", "session", "round", "--session", str(root),
                  "--candidate", str(candidate), "--hypothesis", "missing cleanup"]) == 2
@@ -167,11 +166,11 @@ def test_dispatch_returns_at_budget_and_reaps_detached_worker(tmp_path, monkeypa
     assert reaped.wait(2)
 
 
-@pytest.mark.parametrize("legacy", [False, True])
 def test_runtime_crash_requires_fresh_cleanup_after_l1_inspection(
-    campaign, capsys, monkeypatch, legacy,  # noqa: F811
+    campaign, capsys, monkeypatch,  # noqa: F811
 ):
     from inferrsi.harness.manager import _round_worker as runtime
+    from inferrsi.harness.manager import _state as manager
 
     _setup_service_classified_r3(campaign)
     campaign["start"] += ["--candidate-pre-check", "l1"]
@@ -183,7 +182,8 @@ def test_runtime_crash_requires_fresh_cleanup_after_l1_inspection(
         with pytest.raises(RuntimeError, match="interrupted after L1 acceptance"):
             call(campaign, "round", "--candidate", repo, "--hypothesis", "interrupted workers")
 
-    pending = call(campaign, "recover", expected=2)["pending"]
+    blocked = call(campaign, "recover", expected=2)
+    pending = blocked["pending"]
     attempt_id = pending["attempt_id"]
     directory = root / pending["path"]
     l1_proof = root / "cleanup.json"
@@ -212,14 +212,6 @@ def test_runtime_crash_requires_fresh_cleanup_after_l1_inspection(
     assert receipt["accepted_at"] > proof["observed_at"]
     assert not (directory / "service/owner.json").exists()
     assert not (directory / "execution/execution.json").exists()
-    if legacy:
-        del state["recovery_events"][-1]["stage"]
-        atomic_write_json(state_path, state)
-        del receipt["accepted_at"]
-        atomic_write_json(acceptance, receipt)
-        # Coarse file timestamps alone cannot distinguish an earlier inspection.
-        coarse_time = int(proof["observed_at"])
-        os.utime(acceptance, (coarse_time, coarse_time))
 
     with pytest.raises(SystemExit):
         call(campaign, "recover")
@@ -231,9 +223,27 @@ def test_runtime_crash_requires_fresh_cleanup_after_l1_inspection(
     assert state["pending"]["attempt_id"] == attempt_id
     assert len(state["recovery_events"]) == 1
 
+    accepted_at = receipt.pop("accepted_at")
+    atomic_write_json(acceptance, receipt)
     fresh_proof = root / "runtime-cleanup.json"
     atomic_write_json(fresh_proof, {**proof, "reason": "Runtime stopped",
                                     "observed_at": time.time()})
+    with pytest.raises(SystemExit):
+        call(campaign, "recover", "--cleanup-receipt", fresh_proof)
+    assert "after acceptance" in capsys.readouterr().err
+    assert json.loads(state_path.read_bytes()) == state
+    atomic_write_json(acceptance, {**receipt, "accepted_at": accepted_at})
+
+    unscoped = {"kind": "cleanup_inspection", "attempt_id": attempt_id, "path": fresh_proof.name}
+    atomic_write_json(state_path, {**state, "recovery_events": [unscoped]})
+    with pytest.raises(SystemExit):
+        call(campaign, "recover")
+    assert "Retained cleanup inspection is incomplete" in capsys.readouterr().err
+    # A coordinator can reacquire its lock after the service state was last loaded.
+    with pytest.raises(ValueError, match="inspect cleanup"):
+        manager.continue_static_round(root, blocked)
+    atomic_write_json(state_path, state)
+
     recovered = call(campaign, "recover", "--cleanup-receipt", fresh_proof, expected=2)
     assert recovered["pending"] is None
     assert recovered["latest_observation"]["execution"]["cleanup_verified"] is True

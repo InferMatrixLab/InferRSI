@@ -7,7 +7,7 @@ import io
 import re
 import tokenize
 import unicodedata
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 _SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$")
 
@@ -59,16 +59,11 @@ _TOOLCHAIN_NOISE = (
 
 def validate_rel_candidate_path(path: str, candidate_files: set[str] | None = None) -> bool:
     """Return True only for safe relative candidate snapshot paths."""
-    if not isinstance(path, str) or not path or "\\" in path or "\0" in path or "//" in path:
+    if not isinstance(path, str) or not _SAFE_PATH_RE.fullmatch(path):
         return False
-    if not _SAFE_PATH_RE.fullmatch(path):
+    if any(part in (".", "..") for part in path.split("/")):
         return False
-    posix = PurePosixPath(path)
-    if posix.is_absolute() or any(part in ("", ".", "..") for part in posix.parts):
-        return False
-    if candidate_files is not None and posix.as_posix() not in candidate_files:
-        return False
-    return True
+    return candidate_files is None or path in candidate_files
 
 
 def validate_source_diagnostic(
@@ -100,9 +95,7 @@ def _format_diagnostic(
     rel_path: str, line: int, col: int | None, kind: str, detail: str,
     candidate_files: set[str] | None,
 ) -> str | None:
-    if line is None or line < 1:
-        return None
-    loc = f"{rel_path}:{line}:{col}" if col is not None and col >= 1 else f"{rel_path}:{line}"
+    loc = f"{rel_path}:{line}:{col}" if col is not None else f"{rel_path}:{line}"
     formatted = f"{loc}：{kind}，{detail}。"
     if not validate_source_diagnostic(formatted, candidate_files=candidate_files):
         return None
@@ -151,7 +144,7 @@ def _resolve_candidate_file(
     if not cleaned or "\0" in cleaned:
         return None
     norm = cleaned.replace("\\", "/").removeprefix("./")
-    if norm in candidate_files and validate_rel_candidate_path(norm, candidate_files):
+    if validate_rel_candidate_path(norm, candidate_files):
         return norm
     root_resolved = candidate_root.resolve()
     single_file = root_resolved.is_file()

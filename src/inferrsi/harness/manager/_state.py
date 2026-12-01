@@ -236,8 +236,8 @@ def _load(root, *, read_only=False):
 
 def status(root: Path) -> dict:
     plan, control = _control(root)
-    if control.get("integrity_error") and control["state"] == "blocked":
-        return _integrity_status(root, control)
+    if blocked := _integrity_status(root, control):
+        return blocked
     if plan.get("schema_version") == 4:
         from . import _sequential_project as sequential
 
@@ -273,8 +273,8 @@ def inspect_session_status(root: Path) -> dict:
 
         return sequential.inspect_session_status(root, records=(plan, control))
     recovery = "restore_frozen_runtime"
-    if control["state"] == "blocked" and control.get("integrity_error"):
-        return _integrity_status(root, control)
+    if blocked := _integrity_status(root, control):
+        return blocked
     if plan.get("evaluation_mode") == "service_reuse":
         plan, state = _service_load(root, plan, control, read_only=True)
         result = _service_status_with_rounds(root, plan, state)
@@ -293,6 +293,8 @@ def inspect_session_status(root: Path) -> dict:
 
 
 def _integrity_status(root, control):
+    if not control.get("integrity_error"):
+        return None
     gate = control.get("cleanup_unconfirmed")
     pending = control["pending"]
     action = static_round.recovery_action(pending) if pending else "blocked"
@@ -1418,24 +1420,9 @@ def _advance_l1_round(root, plan, state, pending, assess, *, handoff=None, cance
         else:
             admitted = static_round.admit_handoff(pending, handoff, now=now)
             action = admitted["action"]
-            if action == "expired":
-                if now >= outer_deadline:
-                    static_round.persist_pre_check(
-                        root, state, pending, now=now, phase="settled",
-                        verdict="INCONCLUSIVE", feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
-                        basis="session_ended", device_executed=False, allow_downstream=False,
-                        private_reason="session_ended", candidate_files=cand_files,
-                    )
-                    return _stop_static_round(root, plan, state, pending)
-                pc = static_round.persist_pre_check(
-                    root, state, pending, now=now, phase="settled",
-                    verdict="timeout", feedback=l1_gate.L1_FEEDBACK["TIMEOUT_L0"],
-                    basis="l0_timeout", device_executed=False, allow_downstream=True,
-                    private_reason="l0_timeout", candidate_files=cand_files,
-                )
-            elif action == "wait":
+            if action == "wait":
                 return None
-            elif action == "settle":
+            if action == "settle":
                 pc = static_round.persist_pre_check(
                     root, state, pending, now=now, phase="settled",
                     verdict=admitted["verdict"], feedback=admitted["feedback"],
@@ -1511,7 +1498,7 @@ def _advance_l1_round(root, plan, state, pending, assess, *, handoff=None, cance
         verdict = l1_gate.evaluate_probe_evidence(
             l1_plan, evidence, candidate_files=cand_files,
             candidate_root=directory / plan["candidate_name"],
-            thresholds=pc.get("probe_thresholds"),
+            thresholds=pc["probe_thresholds"],
         )
         timely_failure = verdict["verdict"] == "FAIL" and (
             cancelled_at is None or finished_at < cancelled_at
@@ -2177,13 +2164,14 @@ def _service_load(root, plan, state, *, read_only=False, observed_contexts=None)
             retained = None
         if observed_contexts is not None:
             observed_contexts[path] = retained
+    default_cleanup_stage = None if static_round.effective_level(plan) == "l1" else "runtime"
     for event in state["recovery_events"]:
         if event["kind"] == "cleanup_inspection":
             proof = service_io.read(service_io.safe_path(root, event["path"]))
             if (
                 proof["attempt_id"] != event["attempt_id"]
                 or proof.get("cleanup_complete") is not True
-                or event.get("stage", "runtime") not in ("l1", "runtime")
+                or event.get("stage", default_cleanup_stage) not in ("l1", "runtime")
             ):
                 raise ValueError("Retained cleanup inspection is incomplete")
     if state["best"] is not None:
@@ -2897,18 +2885,15 @@ def _service_execute(root, directory, plan, state, deadline):
 def _service_cleanup_confirmed(root, state, attempt):
     if attempt.get("execution", {}).get("cleanup_verified") is True:
         return True
+    default_stage = None if static_round.PRE_CHECK in attempt else "runtime"
     for event in reversed(state["recovery_events"]):
         if (event["kind"] != "cleanup_inspection" or event["attempt_id"] != attempt["attempt_id"]
-                or event.get("stage") == "l1"):
+                or event.get("stage", default_stage) != "runtime"):
             continue
         if static_round.has_check(attempt):
-            directory = service_io.safe_path(root, attempt["path"])
-            if "stage" not in event and (directory / l1_worker.ACCEPTED).exists():
-                # Older shared events cannot establish which accepted worker was inspected.
-                continue
             try:
                 proof = service_io.read(service_io.safe_path(root, event["path"]))
-                _service_validate_cleanup(root, state, attempt, proof)
+                _service_validate_cleanup(root, attempt, proof)
             except (OSError, ValueError):
                 continue
         return True
@@ -2939,7 +2924,7 @@ def _service_short_check_domains(root, attempt, execution=None):
     return domains
 
 
-def _service_validate_cleanup(root, state, attempt, proof, *, stage="runtime"):
+def _service_validate_cleanup(root, attempt, proof, *, stage="runtime"):
     from ..executor import process_group_empty
     from ..executor.serving._attempt import SHORT_CHECK_DOMAIN_CLEAR
 
@@ -2970,17 +2955,7 @@ def _service_validate_cleanup(root, state, attempt, proof, *, stage="runtime"):
             receipt = worker._record(directory, worker.ACCEPTED, attempt["attempt_id"])
         if receipt is None:
             raise ValueError("Cleanup inspection requires an accepted worker")
-        if stage == "runtime" and "accepted_at" not in receipt:
-            # Historical runtime receipts were published exclusively at acceptance.
-            accepted_at = service_io.safe_path(directory, worker.ACCEPTED).stat().st_mtime
-            for event in state["recovery_events"]:
-                if (event["kind"] == "cleanup_inspection" and event.get("stage") != "runtime"
-                        and event["attempt_id"] == attempt["attempt_id"]):
-                    earlier = service_io.read(service_io.safe_path(root, event["path"]))
-                    if service_io.positive_number(earlier.get("observed_at")):
-                        accepted_at = max(accepted_at, earlier["observed_at"])
-        else:
-            accepted_at = receipt["accepted_at"]
+        accepted_at = receipt.get("accepted_at")
         if (not service_io.positive_number(accepted_at)
                 or not accepted_at < proof["observed_at"] <= time.time()):
             raise ValueError(f"Cleanup inspection must observe the {stage} worker after acceptance")
@@ -3053,7 +3028,7 @@ def _service_cleanup_receipt(root, state, path):
                 )
             l1_confirmed = l1_accepted and not runtime_accepted
         stage = "l1" if l1_confirmed else "runtime"
-        _service_validate_cleanup(root, state, latest, proof, stage=stage)
+        _service_validate_cleanup(root, latest, proof, stage=stage)
         relative = "recoveries/cleanup-" + uuid.uuid4().hex + ".json"
         (root / "recoveries").mkdir(exist_ok=True)
         atomic_write_json(service_io.safe_path(root, relative), proof)
@@ -3138,8 +3113,8 @@ def service_command(root, request, *, ranking_policy_for=None):
     action = request.action
     plan, control = _control(root)
     if action == "status":
-        if control.get("integrity_error"):
-            return _integrity_status(root, control)
+        if blocked := _integrity_status(root, control):
+            return blocked
         plan, control = _service_load(root, plan, control, read_only=True)
         result = _service_status_with_rounds(root, plan, control)
         if _service_read_only_reason(plan) is not None:

@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from threading import Thread
 
-from ..evaluator import _l1_gate as l1_gate
+from ..evaluator._l1_gate import run_default_probes
 from ..executor import candidates
 from ..records import service_io
 from ..records.artifact_primitives import file_lock
@@ -69,13 +69,6 @@ def probe_state(
             return None, None
     except BlockingIOError:
         return "running", None
-
-
-def run_probes(
-    directory: Path, plan: dict, pending: dict, l1_plan: dict, deadline: float
-) -> dict:
-    """Execute L1 probes (default CPU/missing-asset runner; extensible for Slice 2 backends)."""
-    return l1_gate.run_default_probes(directory, plan, pending, l1_plan, deadline)
 
 
 def dispatch(
@@ -179,9 +172,7 @@ def accept(root: Path, directory: Path, relative: str) -> None:
         exclusive=True,
     )
     try:
-        evidence = run_probes(
-            directory, plan, pending, l1_plan, min(l1_deadline, evaluation_deadline)
-        )
+        evidence = run_default_probes(plan, l1_plan)
         cleanup_verified = evidence.get("cleanup_verified") is True
         status = SUCCEEDED
         if evidence.get("status") == TIMEOUT:

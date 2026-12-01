@@ -13,8 +13,10 @@ from inferrsi.harness.executor import local_process
 from inferrsi.harness.manager import _round_worker, _static_round
 from inferrsi.harness.records.artifact_primitives import file_lock
 from inferrsi.harness.records.atomic_json import atomic_write_json
+from tests.fixtures import service_reuse
 from tests.fixtures.service_reuse import begin, call, diagnose, settings, submit
-from tests.fixtures.service_reuse import campaign as campaign
+
+campaign = service_reuse.campaign
 
 
 def test_service_static_round_accepts_uncommitted_candidate_and_reuses_it_in_final(campaign):
@@ -49,8 +51,9 @@ def test_service_static_round_accepts_uncommitted_candidate_and_reuses_it_in_fin
     assert final["final"]["revision"] == row["revision"]
 
 
+@pytest.mark.parametrize("retained", [False, True], ids=["new", "pre-l1"])
 def test_static_service_cleanup_receipt_requires_stopped_worker_and_current_owners(
-    campaign, capsys, monkeypatch,
+    campaign, capsys, monkeypatch, retained,
 ):
     campaign["start"] += ["--candidate-static-check"]
     begin(campaign)
@@ -100,7 +103,13 @@ def test_static_service_cleanup_receipt_requires_stopped_worker_and_current_owne
         call(campaign, "recover", "--cleanup-receipt", valid_path)
     assert "process domain is still live" in capsys.readouterr().err
     monkeypatch.setattr(executor, "process_group_empty", lambda group: True)
-    result = call(campaign, "recover", "--cleanup-receipt", valid_path, expected=2)
+    if retained:
+        # A pre-L1 inspection has neither a stage nor an acceptance timestamp.
+        state["recovery_events"][0]["path"] = valid_path.name
+        atomic_write_json(state_path, state)
+        result = call(campaign, "recover", expected=2)
+    else:
+        result = call(campaign, "recover", "--cleanup-receipt", valid_path, expected=2)
     assert result["pending"] is None
     assert result["latest_observation"]["assessment"]["verdict"] == "INCONCLUSIVE"
     assert result["latest_observation"]["execution"]["cleanup_verified"] is True

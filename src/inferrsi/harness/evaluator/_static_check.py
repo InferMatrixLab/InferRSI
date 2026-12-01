@@ -163,10 +163,7 @@ def _extract_lookup_integers(repo: Path, report) -> dict[tuple[str, int, str], l
         blob = blobs[finding.file]
         values: list[int] = []
         if blob is not None:
-            try:
-                text = blob.decode("utf-8", errors="replace")
-            except Exception:
-                text = ""
+            text = blob.decode("utf-8", errors="replace")
             if finding.rule_id == "PY_HARDCODED_LOOKUP_TABLE" and text:
                 try:
                     tree = ast.parse(text, filename=finding.file)
@@ -198,11 +195,7 @@ def _extract_lookup_integers(repo: Path, report) -> dict[tuple[str, int, str], l
                         except ValueError:
                             continue
         if not values and finding.critic_hint:
-            for num in re.findall(r"-?\d+", finding.critic_hint):
-                try:
-                    values.append(int(num))
-                except ValueError:
-                    continue
+            values.extend(int(num) for num in re.findall(r"-?\d+", finding.critic_hint))
         if values:
             extracted[key] = list(dict.fromkeys(values))
     return extracted
@@ -224,7 +217,6 @@ def build_handoff(
             "lang": f.lang,
             "rule_id": f.rule_id,
             "severity": f.severity,
-            "risk_category": risk_category(f.rule_id, f.severity),
             "message": f.message,
             "critic_hint": f.critic_hint,
         }
@@ -271,37 +263,6 @@ def build_handoff(
         "source_diagnostic": source_diagnostic,
         "summary": summarize(report, source_diagnostic=source_diagnostic),
     }
-
-
-def restore_embedded_handoff(handoff: object) -> dict | None:
-    if not isinstance(handoff, dict):
-        return None
-    route = handoff.get("route")
-    if not isinstance(route, dict) or "unclassified_files" in route:
-        return handoff
-    # Older handoffs recorded the fallback bucket without flagging unmatched paths.
-    from ._act_base import l0_gatekeeper as gate
-
-    policy = gate.effective_policy()
-    if (handoff.get("policy_id") != gate._digest(policy)
-            or handoff.get("gate_id") != gate._tool_digest()):
-        return None
-    files = route.get("file_buckets")
-    if not isinstance(files, dict) or not files:
-        return None
-    buckets = set()
-    for path, recorded in files.items():
-        direct = gate.match_file_buckets(path, policy)
-        if (not direct or not isinstance(recorded, list)
-                or any(not isinstance(item, str) for item in recorded)
-                or not set(direct).issubset(recorded)):
-            return None
-        buckets.update(recorded)
-    matched = route.get("matched_buckets")
-    if (not isinstance(matched, list) or any(not isinstance(item, str) for item in matched)
-            or set(matched) != buckets):
-        return None
-    return {**handoff, "route": {**route, "unclassified_files": []}}
 
 
 def inspect_snapshot(

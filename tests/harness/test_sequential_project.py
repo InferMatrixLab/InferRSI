@@ -159,7 +159,7 @@ def test_l1_integrity_refusal_blocks_sequential_recovery(one_shot, monkeypatch, 
 
 
 @pytest.mark.parametrize("record_shape", [
-    "embedded", "embedded_unknown", "missing", "wrong_attempt", "wrong_plan",
+    "valid", "missing", "wrong_attempt", "wrong_plan",
     "missing_classification", "invalid_cache_mode", "invalid_cache_assets", "lost_at_launch",
 ])
 def test_l1_recovery_replays_only_the_committed_probe_plan(
@@ -186,23 +186,13 @@ def test_l1_recovery_replays_only_the_committed_probe_plan(
         with pytest.raises(OSError, match="interrupted before L1 launch"):
             c.run(manager.EvaluateSessionRound, candidate=repo, hypothesis="Change kernel")
 
-    state_path = c.root / "state.json"
-    state = json.loads(state_path.read_bytes())
+    state = json.loads((c.root / "state.json").read_bytes())
     pending = state["pending"]
     directory = c.root / pending["path"]
     audit_path = _static_round.private_audit_path(c.root, pending["attempt_id"])
     audit = json.loads(audit_path.read_bytes())
     assert audit["l1_plan"]["required_probes"] == ["L1_A"]
-    if record_shape in ("embedded", "embedded_unknown"):
-        route = audit["handoff"]["route"]
-        del route["unclassified_files"]
-        if record_shape == "embedded_unknown":
-            route["file_buckets"]["unclassified.py"] = ["R4_loader_infra"]
-        pending["pre_check"].update(phase="l0_committed", handoff=audit["handoff"],
-                                    l1_plan=audit["l1_plan"])
-        durable_write_json(state_path, state)
-        audit_path.unlink()
-    elif record_shape == "missing":
+    if record_shape == "missing":
         audit_path.unlink()
     elif record_shape == "wrong_attempt":
         audit["handoff"]["attempt_id"] = "unrelated"
@@ -229,7 +219,7 @@ def test_l1_recovery_replays_only_the_committed_probe_plan(
             return dispatch(*args)
 
         monkeypatch.setattr(_l1_worker, "dispatch", lose_handoff_before_launch)
-    elif record_shape != "embedded":
+    elif record_shape != "valid":
         _l1_worker.accept(c.root, directory, pending["path"])
         assert not (directory / _l1_worker.ACCEPTED).exists()
         monkeypatch.setattr(_l1_worker, "dispatch", lambda *args: pytest.fail("L1 launched"))
@@ -237,12 +227,9 @@ def test_l1_recovery_replays_only_the_committed_probe_plan(
     observation = result["latest_observation"]
     assert result["pending"] is None and observation["attempt_id"] == pending["attempt_id"]
     assert observation["pre_check"]["verdict"] == "INCONCLUSIVE"
-    if record_shape == "embedded":
+    if record_shape == "valid":
         receipt = json.loads((directory / _l1_worker.FINISHED).read_bytes())
         assert receipt["evidence"]["missing_assets"] == ["op_shape_corpus.json"]
-        migrated = json.loads(audit_path.read_bytes())
-        assert migrated["l1_plan"] == audit["l1_plan"]
-        assert migrated["handoff"]["route"]["unclassified_files"] == []
         assert c.events("measure") == ["A", "A"]
     else:
         assert not (directory / _l1_worker.ACCEPTED).exists()

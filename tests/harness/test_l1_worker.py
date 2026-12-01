@@ -31,7 +31,7 @@ def test_changed_inputs_finish_without_acceptance_even_on_recovery(
     monkeypatch.setattr(_state, "_control", lambda _: (plan, {"pending": pending}))
     monkeypatch.setattr(worker.static_round, "committed_probe_plan",
                         lambda *_: {"required_probes": ["L1_A"]})
-    monkeypatch.setattr(worker, "run_probes", lambda *_: pytest.fail("L1 probe started"))
+    monkeypatch.setattr(worker, "run_default_probes", lambda *_: pytest.fail("L1 probe started"))
     if changed == "removed_candidate":
         candidate.unlink()
     else:
