@@ -2,11 +2,9 @@
 
 ## Task and preconditions
 
-在一台已有 MiniMax-H3 Ref2VA 跑批环境的昇腾机器上，用 InferRSI 做性能优化。开始前要有一份交接文档、一台可登录的试验机，以及服务端和本地各自的 InferRSI checkout；两边版本可以不一致。
+在一台已有 MiniMax-H3 Ref2VA 跑批环境的昇腾机器上，用 InferRSI 做无损性能优化。准备一份交接文档、一台可登录的试验机，以及服务端和本地各自的 InferRSI checkout，两边版本可以不一致。
 
-下方 prompt 由同一次优化里设定任务的用户消息按时间拼成。私有路径和主机别名换成了占位符；文字只做了拼写、标点和语法整理，没有增删或调序指令，版本号、卡号、时长和百分比都保持原样。
-
-来源是本地私有 Cursor 会话 `omni-h3-rsi-1102`，2026-11-02 09:55 到 2026-11-04 09:56 的任务设定消息。没有收录纯状态类、重复的「继续」和工具卡住类消息，也没有收录后来关于另一条低延迟 PR 的说法和后续 agent 的整理稿；唯一保留的「keep going」句是因为它给出了 50% 目标。该会话不在仓库里，评审无法从 PR 打开原始记录。
+下方 prompt 按时间拼接了私有 Cursor 会话里设定任务的几条消息，只做了拼写和语法整理，私有路径和主机名换成了占位符。任务是边做边补充的，后面的消息会修正前面的说法，例如卡组和版本。
 
 ## Prompt
 
@@ -46,35 +44,24 @@ can you find the latest status in the machine? 5s ref2va was reported a 2x speed
 so we need to measure a 15s baseline, revising from 5s baseline script, in cards 4-7, then prove the speedup in 15s
 ```
 
-相对原始消息的改动都在下面，逐项可回查：
-
-- 拼写：`optimiazation`→`optimization`、`sepearte`/`seperate`→`separate`、`accquire`→`acquire`、`interrpecting`→`interrupting`、`mantain`→`maintain`、`mindse`→`mindie-sd`、`tasker`→`task`、`sry`→`sorry`。
-- 冠词与单复数：`a isolate`/`a isolated`（三处）→`an isolated`、`a ultra`→`an ultra`、`a seperate folders`→`separate folders`、`compact several time`→`several times`、`pr first`→`prs first`。
-- 主谓一致：`vllm-omni use ... tracing`→`vllm-omni uses ... traces`、`also work`→`also works`、`still write`→`still writes`、`when you ready`→`when you are ready`、`we use the shared container is ok`→`using the shared container is ok`、`the cross ... use`→`uses`。
-- 句式与搭配：`is to optimization ref2va`→`is to optimize Ref2VA`、`preflight for`→`preflight the`、`card 4-7 in`→`cards 4-7 on`、`4-7 has UB connection and 0-3 has`→`4-7 and 0-3 both have UB connection`、`may lost`→`may lose`、`as least`→`at least`、`may accquire from`→`may come from`。
-- 排版：`card0-3`→`cards 0-3`；`cards4-7`→`cards 4-7`；`4-7 cards`→`cards 4-7`；`1-3 for previous tasker`→`cards 1-3 for the previous task`；中文逗号改成英文逗号；产品名统一为 `Ref2VA`、`MiniMax-H3`、`MindIE-SD`、`vllm-omni`。
-
 ## Constraints to confirm
 
-- 把 `<LOCAL_WORKSPACE>`、`<REMOTE_HOST>`、`<BENCH_ROOT>` 换成本地工作区、试验机 SSH 别名和服务器上的 bench 根目录。联网走该根目录下的 `setproxy.sh`，不要把交接文档里的代理账号写进 guide。
-- 先按 cards 4–7 占卡：4–7 和 0–3 各有 UB，跨组走 PCIe。消息后面又允许先用 cards 0–3；换卡组就是换验收口径，不能拿另一组的基线做判定。
-- 15 秒核对写明回到 cards 4–7，5 秒脚本只作为改写来源。
-- vLLM-Omni 与 MindIE-SD 都按原消息核对是否为 0.32.0、是否跟踪上游 main。环境用共享容器。goal 里如果仍写着 v0.30.0，先改掉再迭代。
-- 脚本和材料写到单独目录。vLLM-Omni 和 MindIE-SD 都可以改。先查这两边已有 PR 里的优化，搜索空间从 `inferrsi/docs/*searchspace*.md` 取。用 InferRSI workbench 跑和核对，并在本地维护 goal checkpoint。
-- 时长、分辨率、步数、seed 和指标名不在这些消息里。它们在第一条消息点名的交接文档中，而该文档后来被标为 superseded。开跑前从当前有效记录核对。
-- “at least 50% better”没有写相对哪一条基线、用哪个指标，也没有说放开或收紧无损档。checkpoint 里后加的 “lossless tier only” 和具体秒数不是这句原话。
-- “2x” 是要去核对的 5 秒报告。15 秒基线要在 cards 4–7 上重测。
+- 把 `<LOCAL_WORKSPACE>`、`<REMOTE_HOST>`、`<BENCH_ROOT>` 换成本地工作区、试验机 SSH 别名和服务器上的 bench 根目录。联网走该根目录下的 `setproxy.sh`，代理账号不写进案例。
+- 卡组按 cards 4–7 来：4–7 和 0–3 组内是 UB，跨组走 PCIe。中途允许先用 0–3，但基线和候选要在同一组卡上比，15 秒的核对回到 4–7。
+- vLLM-Omni 和 MindIE-SD 都核对是否为 0.32.0、是否跟踪上游 main，goal 里还写着 v0.30.0 就先改掉。环境用共享容器。
+- 时长、分辨率、步数、seed 和指标名都不在这些消息里，它们在第一条消息点名的交接文档中，而那份文档后来被标为 superseded，开跑前要从当前有效的记录核对。
+- “at least 50% better” 没说相对哪条基线、用哪个指标，也没说能否放开无损档。开跑前在 goal 里定下来。
 
 ## Expected artifacts
 
-- 单独目录中的启动脚本、bench 适配器和试验材料。
-- 一份修订后的 goal，写明卡组、版本、基线是哪一次运行、指标是什么、50% 对应的数值门槛。
+- 单独目录里的启动脚本、bench 适配器和试验材料。
+- 修订后的 goal，写明卡组、版本、基线运行、指标和 50% 对应的数值门槛，并在本地维护 checkpoint。
 - InferRSI workbench 的运行与核对记录。
 - cards 4–7 上的 15 秒基线，以及同一口径下的 15 秒候选比较。
 
 ## Claims not to make from the case
 
-“lossless”、“at least 50% better” 和 5 秒上被报告的 2 倍都是任务口径。这份案例不证明已经达到，也不证明某一档稀疏或量化配置达到了它们。15 秒是否还快，以这次基线和候选的测量为准。
+“lossless”、“at least 50% better” 和 5 秒上报告的 2 倍都是任务口径，这份案例不证明已经达到，也不证明某一档稀疏或量化配置达到了它们。15 秒是否同样变快，以这次基线和候选的实测为准。
 
 ## Evidence link
 
