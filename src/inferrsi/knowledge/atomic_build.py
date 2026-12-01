@@ -128,24 +128,34 @@ def _pinned_resources(metadata: dict, bindings: dict, material: dict) -> tuple[d
     return content, origins
 
 
+def _package_resource_aliases(
+    metadata: dict, bindings: dict, material: dict, *, source_prefix: str,
+) -> dict:
+    if not isinstance(bindings, dict) or not bindings:
+        raise ValueError("Package resources need named original resources")
+    _, origins = _pinned_resources(metadata, bindings, material)
+    source = metadata["sources"][0]
+    commit = source.get("commit")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("Package resources need an immutable release source")
+    for name, origin in origins.items():
+        if (origin.get("path") != f"{source_prefix}{name}"
+                or origin.get("repo") != source.get("repo")
+                or origin.get("commit") != commit):
+            raise ValueError(f"Package resource differs from its released source: {name}")
+    return bindings
+
+
 def _legacy_package_resources(metadata: dict, declaration: dict, material: dict) -> dict:
     if not isinstance(declaration, dict) or set(declaration) != {"revision", "aliases"}:
         raise ValueError("Legacy package resources need a frozen revision and exact aliases")
     AtomPin(f"package:{metadata['id']}", declaration["revision"])
     bindings = declaration["aliases"]
-    if not isinstance(bindings, dict) or not bindings:
-        raise ValueError("Legacy package resources need named original resources")
-    _, origins = _pinned_resources(metadata, bindings, material)
-    source = metadata["sources"][0]
-    commit = source.get("commit")
-    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise ValueError("Legacy package resources need an immutable release source")
-    for name, origin in origins.items():
-        if (not name.startswith("data/skill_library/")
-                or origin.get("path") != f"src/inferrsi/knowledge/{name}"
-                or origin.get("repo") != source.get("repo")
-                or origin.get("commit") != commit):
-            raise ValueError(f"Legacy package resource differs from its released source: {name}")
+    if not isinstance(bindings, dict) or not all(
+        name.startswith("data/skill_library/") for name in bindings
+    ):
+        raise ValueError("Legacy package resources must name released skill-library paths")
+    _package_resource_aliases(metadata, bindings, material, source_prefix="src/inferrsi/knowledge/")
     metadata["composition"]["legacy_package_revision"] = declaration["revision"]
     return bindings
 
@@ -301,6 +311,15 @@ def _authored(directory, path, field, descriptor, material, roots) -> tuple[Atom
         resource_aliases.update(
             _legacy_package_resources(metadata, descriptor["legacy_package_resources"], material)
         )
+    if "package_original_resources" in descriptor:
+        if (field != "composition" or metadata["kind"] != "knowledge"
+                or descriptor.get("authority", "package") != "package" or resource_aliases
+                or content or dependencies):
+            raise ValueError("Published originals require a dedicated package composition")
+        resource_aliases.update(_package_resource_aliases(
+            metadata, descriptor["package_original_resources"], material,
+            source_prefix=_RECORD_LIBRARY,
+        ))
     if field == "composition" and "entrypoint" not in metadata and metadata["kind"] != "case":
         metadata["entrypoint"] = "navigation.json"
         if "navigation.json" in content:

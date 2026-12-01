@@ -13,9 +13,11 @@ from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import RELEASE, allow
 
-ATOMS = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/atoms"
+KNOWLEDGE = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge"
+ATOMS = KNOWLEDGE / "atoms"
 SOURCE = "src/inferrsi/knowledge/data/skill_library/systems/engines/husky/"
 IDENTITY_PREFIX = "engine-directory.husky"
+PACKAGE_ID = "inferrsi.common.skills.husky"
 TOTAL_BYTES = 22_586
 
 # Original source paths, byte counts and digests from both v0.3.4 package receipts.
@@ -53,6 +55,9 @@ def husky_package_originals(tmp_path_factory):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(raw)
 
+    composition = f"{PACKAGE_ID}.json"
+    shutil.copyfile(KNOWLEDGE / "compositions" / composition,
+                    authors / "compositions" / composition)
     target = root / "installed"
     generation = build_generation(authors, target, source_roots={RELEASE: release}, permits=allow)
     installed = InstalledGeneration(target, expected=generation)
@@ -61,6 +66,34 @@ def husky_package_originals(tmp_path_factory):
         ref = f"package:{IDENTITY_PREFIX}{suffix}.original"
         uses.append(AtomUse(AtomPin(ref, installed.catalog[ref]["revision"]), (ref,)))
     return installed, uses
+
+
+def test_public_husky_package_reads_pinned_released_resources(husky_package_originals):
+    installed, _ = husky_package_originals
+    reader = AtomicReader(installed, permits=allow)
+    ref = f"package:{PACKAGE_ID}"
+    revision = installed.catalog[ref]["revision"]
+
+    navigation = reader.read_selection(
+        ref, revision=revision, layer="L0", max_bytes=332, context={},
+    )
+    assert navigation.receipt["status"] == "delivered"
+    request = dict(revision=revision, layer="L3", context={})
+    full = reader.read_selection(ref, max_bytes=TOTAL_BYTES, **request)
+    assert full.receipt["status"] == "delivered"
+    assert navigation.bodies == (full.bodies[0][:332],)
+    assert tuple(hashlib.sha256(body).hexdigest() for body in full.bodies) == tuple(
+        digest for _, _, _, digest in ORIGINALS
+    )
+    for (_, original, length, _), body in zip(ORIGINALS, full.bodies, strict=True):
+        alias = f"systems/engines/husky/{original}"
+        selected = reader.read_selection(ref, resource=alias, max_bytes=length, **request)
+        assert selected.bodies == (body,)
+        short = reader.read_selection(ref, resource=alias, max_bytes=length - 1, **request)
+        assert short.receipt["status"] == "over_budget" and not short.bodies
+        legacy = reader.read_selection(ref, resource=f"data/skill_library/{alias}",
+                                       max_bytes=length, **request)
+        assert legacy.receipt["status"] == "resource_unavailable" and not legacy.bodies
 
 
 def test_husky_package_originals_keep_checkout_unavailable(husky_package_originals):
