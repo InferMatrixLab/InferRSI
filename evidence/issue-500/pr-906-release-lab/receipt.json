@@ -1,0 +1,471 @@
+{
+  "scope": "Isolated local release replay with a test-only grant. No publication, production permission or cutover.",
+  "implementation_commit": "097ce5fac23314fb248bd58eec9961b907e9a07b",
+  "implementation_tree": "9e91ffc8e1d9f16bf9ef8182d1490da69d3bc6b6",
+  "fixture_tree": "7f83c36748b37ef88202ff1ddb9af2e8c83e558e",
+  "fixture_parents": [
+    "097ce5fac23314fb248bd58eec9961b907e9a07b",
+    "7626c58f8158986770f0515888572ebb550d1751"
+  ],
+  "fixture_differing_paths": [
+    "pyproject.toml",
+    "release-knowledge-lab-grant.json"
+  ],
+  "candidate_artifacts": {
+    "sdist": {
+      "name": "inferrsi-0.3.5.tar.gz",
+      "bytes": 8742267,
+      "sha256": "5b80992e8777d784b28f7594f31774abc659198ee19f8c2dbc44dd703d3a646e"
+    },
+    "wheel": {
+      "name": "inferrsi-0.3.5-py3-none-any.whl",
+      "bytes": 15751607,
+      "sha256": "b662f7a6870a142bfae48bd0fcf8a3152ad9a815c8236089ab62282ef68e01ab"
+    },
+    "codex": {
+      "name": "inferrsi-codex-plugin-v0.3.5.zip",
+      "bytes": 11460408,
+      "sha256": "793d37a12ede38fc512774d46faa5e3bbd568193b41012875fb9a109e0dbfb6d"
+    },
+    "workswarm": {
+      "name": "inferrsi-workswarm-plugin-v0.3.5.zip",
+      "bytes": 9906171,
+      "sha256": "f8166f4ec8c6cff28793e66ec5f5d09c8389e05e8edeaae594f2d788b47d5424"
+    }
+  },
+  "generation": "sha256:60193edf6aad0213eee95c43eb0a975d15b9170dc15936718814b9d3ad6cf92f",
+  "seal_sha256": "23c834fb4465e8317db1a4aa9f46f5ca9960f139f607edbbd19a829732376381",
+  "grant_pin_count": 1858,
+  "sealed_files_by_payload": {
+    "sdist": 4341,
+    "wheel": 4341,
+    "codex": 4341,
+    "workswarm": 4341,
+    "staged_source": 4341,
+    "installed": 4341
+  },
+  "legacy_members_by_payload": {
+    "sdist": 0,
+    "wheel": 0,
+    "codex": 0,
+    "workswarm": 0,
+    "staged_source": 0,
+    "installed": 0
+  },
+  "installed_cache_files_verified": 86,
+  "official_checks": [
+    {
+      "name": "sdist.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "exit_code": 0
+    },
+    {
+      "name": "twine.log",
+      "bytes": 116,
+      "sha256": "4a1f0f2575ed347b467e6f9c446247e51512b543214e90a3955f9abcd0218150",
+      "exit_code": 0
+    },
+    {
+      "name": "installed-version.log",
+      "bytes": 34,
+      "sha256": "f3949e80c7a45ea7b6c5149be962b3bdbeb6b8de6b1618d5a2ea3cb391ffbe16",
+      "exit_code": 0
+    },
+    {
+      "name": "release-generation.log",
+      "bytes": 118,
+      "sha256": "d6309b683e7f8fee303241ae5050290b5af3e87943187dc73d73b9d0682b22af",
+      "exit_code": 0
+    },
+    {
+      "name": "release-installed-generation.log",
+      "bytes": 73,
+      "sha256": "414ea223f812294d466d6a0e6f3b8c1bbe3739ed51c5acfdab4d1df59007b80f",
+      "exit_code": 0
+    },
+    {
+      "name": "installed-contracts.log",
+      "bytes": 116,
+      "sha256": "f3907098bd4d9d0cead09bdf3827983c1a789624aa880e8f3c98a2998b846bc3",
+      "exit_code": 0
+    },
+    {
+      "name": "check-codex.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "exit_code": 0
+    },
+    {
+      "name": "check-workswarm.log",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "exit_code": 0
+    }
+  ],
+  "negative_staging": [
+    {
+      "case": "wrong-generation",
+      "exit_code": 1,
+      "destination_exists": false
+    },
+    {
+      "case": "extra-pin",
+      "exit_code": 1,
+      "destination_exists": false
+    }
+  ],
+  "intake_outcomes": {
+    "wheel": [
+      {
+        "task": "task-day-0",
+        "selection": "no-selector",
+        "exit": 2,
+        "error": "unknown_task",
+        "execution": "not started",
+        "stdout": {
+          "name": "task-day-0-no-selector.stdout",
+          "bytes": 123,
+          "sha256": "216c77ad642f9087919404c9824a5c0e8c6a3d4a20a19178502fee45a22b1782"
+        },
+        "stderr": {
+          "name": "task-day-0-no-selector.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "task": "task-day-0",
+        "selection": "explicit-pin",
+        "exit": 0,
+        "error": null,
+        "execution": "not started",
+        "stdout": {
+          "name": "task-day-0-explicit-pin.stdout",
+          "bytes": 3115,
+          "sha256": "6b7da942a2cd171c4b4cbbf816853f93b494ae5c04a7c86adcc934576bfa1c4e"
+        },
+        "stderr": {
+          "name": "task-day-0-explicit-pin.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "task": "task-day-0",
+        "selection": "wrong-pin",
+        "exit": 2,
+        "error": "unavailable_generation",
+        "record_unchanged": true,
+        "stdout": {
+          "name": "task-day-0-wrong-pin.stdout",
+          "bytes": 200,
+          "sha256": "2241807e92f7c25b6944f37531e1ded88229d2aedd511f50606603089b23afb2"
+        },
+        "stderr": {
+          "name": "task-day-0-wrong-pin.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "task": "task-performance",
+        "selection": "no-selector",
+        "exit": 2,
+        "error": "unknown_task",
+        "execution": "not started",
+        "stdout": {
+          "name": "task-performance-no-selector.stdout",
+          "bytes": 129,
+          "sha256": "abf1a44767df10d99822fd465b3bd8b7676871847f68ecfc20e9b3f7d4087706"
+        },
+        "stderr": {
+          "name": "task-performance-no-selector.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "task": "task-performance",
+        "selection": "explicit-pin",
+        "exit": 0,
+        "error": null,
+        "execution": "not started",
+        "stdout": {
+          "name": "task-performance-explicit-pin.stdout",
+          "bytes": 12548,
+          "sha256": "c16756264833efc44d2dad1c5de893c640b4a3b72a187593213304d71b5e2cf7"
+        },
+        "stderr": {
+          "name": "task-performance-explicit-pin.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "task": "task-performance",
+        "selection": "wrong-pin",
+        "exit": 2,
+        "error": "unavailable_generation",
+        "record_unchanged": true,
+        "stdout": {
+          "name": "task-performance-wrong-pin.stdout",
+          "bytes": 200,
+          "sha256": "2241807e92f7c25b6944f37531e1ded88229d2aedd511f50606603089b23afb2"
+        },
+        "stderr": {
+          "name": "task-performance-wrong-pin.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      }
+    ],
+    "codex": [
+      {
+        "task": "task-day-0",
+        "selection": "no-selector",
+        "exit": 2,
+        "error": "unknown_task",
+        "record_written": false,
+        "record_changed": false,
+        "matched_expected_outcome": true,
+        "stdout": {
+          "name": "host-codex-task-day-0-no-selector.stdout",
+          "bytes": 123,
+          "sha256": "216c77ad642f9087919404c9824a5c0e8c6a3d4a20a19178502fee45a22b1782"
+        },
+        "stderr": {
+          "name": "host-codex-task-day-0-no-selector.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "task": "task-day-0",
+        "selection": "explicit-pin",
+        "exit": 0,
+        "error": null,
+        "record_written": true,
+        "record_changed": true,
+        "matched_expected_outcome": true,
+        "stdout": {
+          "name": "host-codex-task-day-0-explicit-pin.stdout",
+          "bytes": 3115,
+          "sha256": "fceb1b25212ac0ab7ad7f7d283e9676f83c57571b677dade81f245a1e49137c8"
+        },
+        "stderr": {
+          "name": "host-codex-task-day-0-explicit-pin.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "task": "task-day-0",
+        "selection": "wrong-pin",
+        "exit": 2,
+        "error": "unavailable_generation",
+        "record_written": true,
+        "record_changed": false,
+        "matched_expected_outcome": true,
+        "stdout": {
+          "name": "host-codex-task-day-0-wrong-pin.stdout",
+          "bytes": 200,
+          "sha256": "2241807e92f7c25b6944f37531e1ded88229d2aedd511f50606603089b23afb2"
+        },
+        "stderr": {
+          "name": "host-codex-task-day-0-wrong-pin.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "task": "task-performance",
+        "selection": "no-selector",
+        "exit": 2,
+        "error": "unknown_task",
+        "record_written": false,
+        "record_changed": false,
+        "matched_expected_outcome": true,
+        "stdout": {
+          "name": "host-codex-task-performance-no-selector.stdout",
+          "bytes": 129,
+          "sha256": "abf1a44767df10d99822fd465b3bd8b7676871847f68ecfc20e9b3f7d4087706"
+        },
+        "stderr": {
+          "name": "host-codex-task-performance-no-selector.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "task": "task-performance",
+        "selection": "explicit-pin",
+        "exit": 0,
+        "error": null,
+        "record_written": true,
+        "record_changed": true,
+        "matched_expected_outcome": true,
+        "stdout": {
+          "name": "host-codex-task-performance-explicit-pin.stdout",
+          "bytes": 12548,
+          "sha256": "d24b54396422a881ca9c4c7474996adfec63be01e6caba499e20563b85f9280b"
+        },
+        "stderr": {
+          "name": "host-codex-task-performance-explicit-pin.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "task": "task-performance",
+        "selection": "wrong-pin",
+        "exit": 2,
+        "error": "unavailable_generation",
+        "record_written": true,
+        "record_changed": false,
+        "matched_expected_outcome": true,
+        "stdout": {
+          "name": "host-codex-task-performance-wrong-pin.stdout",
+          "bytes": 200,
+          "sha256": "2241807e92f7c25b6944f37531e1ded88229d2aedd511f50606603089b23afb2"
+        },
+        "stderr": {
+          "name": "host-codex-task-performance-wrong-pin.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      }
+    ],
+    "workswarm": [
+      {
+        "task": "task-day-0",
+        "selection": "no-selector",
+        "exit": 2,
+        "error": "unknown_task",
+        "record_written": false,
+        "record_changed": false,
+        "matched_expected_outcome": true,
+        "stdout": {
+          "name": "host-workswarm-task-day-0-no-selector.stdout",
+          "bytes": 123,
+          "sha256": "216c77ad642f9087919404c9824a5c0e8c6a3d4a20a19178502fee45a22b1782"
+        },
+        "stderr": {
+          "name": "host-workswarm-task-day-0-no-selector.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "task": "task-day-0",
+        "selection": "explicit-pin",
+        "exit": 0,
+        "error": null,
+        "record_written": true,
+        "record_changed": true,
+        "matched_expected_outcome": true,
+        "stdout": {
+          "name": "host-workswarm-task-day-0-explicit-pin.stdout",
+          "bytes": 3115,
+          "sha256": "63d8c0d6b9356c7709526f727748ec28f08d356c7337963e35f4a0c6471fc386"
+        },
+        "stderr": {
+          "name": "host-workswarm-task-day-0-explicit-pin.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "task": "task-day-0",
+        "selection": "wrong-pin",
+        "exit": 2,
+        "error": "unavailable_generation",
+        "record_written": true,
+        "record_changed": false,
+        "matched_expected_outcome": true,
+        "stdout": {
+          "name": "host-workswarm-task-day-0-wrong-pin.stdout",
+          "bytes": 200,
+          "sha256": "2241807e92f7c25b6944f37531e1ded88229d2aedd511f50606603089b23afb2"
+        },
+        "stderr": {
+          "name": "host-workswarm-task-day-0-wrong-pin.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "task": "task-performance",
+        "selection": "no-selector",
+        "exit": 2,
+        "error": "unknown_task",
+        "record_written": false,
+        "record_changed": false,
+        "matched_expected_outcome": true,
+        "stdout": {
+          "name": "host-workswarm-task-performance-no-selector.stdout",
+          "bytes": 129,
+          "sha256": "abf1a44767df10d99822fd465b3bd8b7676871847f68ecfc20e9b3f7d4087706"
+        },
+        "stderr": {
+          "name": "host-workswarm-task-performance-no-selector.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "task": "task-performance",
+        "selection": "explicit-pin",
+        "exit": 0,
+        "error": null,
+        "record_written": true,
+        "record_changed": true,
+        "matched_expected_outcome": true,
+        "stdout": {
+          "name": "host-workswarm-task-performance-explicit-pin.stdout",
+          "bytes": 12548,
+          "sha256": "30fbae36304e0de1c59a6e410efb0544729d15dbce7921901351735d0269b9eb"
+        },
+        "stderr": {
+          "name": "host-workswarm-task-performance-explicit-pin.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "task": "task-performance",
+        "selection": "wrong-pin",
+        "exit": 2,
+        "error": "unavailable_generation",
+        "record_written": true,
+        "record_changed": false,
+        "matched_expected_outcome": true,
+        "stdout": {
+          "name": "host-workswarm-task-performance-wrong-pin.stdout",
+          "bytes": 200,
+          "sha256": "2241807e92f7c25b6944f37531e1ded88229d2aedd511f50606603089b23afb2"
+        },
+        "stderr": {
+          "name": "host-workswarm-task-performance-wrong-pin.stderr",
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      }
+    ]
+  },
+  "public_frozen_schema_replay": {
+    "requirements_met": 8,
+    "commands": 8,
+    "day_0_schema_bytes": 2186,
+    "performance_schema_bytes": 11276,
+    "one_byte_short_delivered_bytes": 0
+  },
+  "standalone_stock_managed_campaign": {
+    "passed": 2,
+    "hosts": [
+      "codex",
+      "workswarm"
+    ]
+  },
+  "open_release_gate": "Default Intake returned unknown_task on both tasks across wheel and both hosted launchers. The final main tree needs the newer Performance authored source and corresponding generation review."
+}
