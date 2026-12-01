@@ -18,6 +18,7 @@ performance proof.
 
 - [Hy4-Flash-FP8 single-request TPOT](hy4-flash-fp8-tpot.md)
 - [Hy4-Flash-FP8 1P1D Decode throughput](hy4-flash-fp8-1p1d-decode-throughput.md)
+- [MiniMax-H3 Ref2VA optimization](minimax-h3-ref2va.md)
 
 ## Add a case
 
