@@ -73,7 +73,8 @@ first `find`. Run each Find and each returned `read_args` or `next_read_args`
 as a simple command in its own tool call, with the full output visible.
 After an asynchronous AB/BA or benchmark round completes with a clipped
 response, run `session status --session <dir> --round-receipt <round>`.
-Keep that receipt in the same window as the original round call.
+Include the original round call, the status call and its return in the same
+import window.
 
 At round close, wait for the round response or short receipt to appear in the
 rollout. Run `evidence import-search` with the inclusive line range, the corpus

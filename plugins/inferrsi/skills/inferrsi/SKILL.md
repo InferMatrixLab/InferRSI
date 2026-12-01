@@ -203,8 +203,10 @@ knowledge condition allows retrieval, follow the
 When the benchmark supplies a required delivery, run its frozen Find request
 and read the named card before submitting the first round. Submit each changed
 candidate and hypothesis with `session round`, then inspect the independent
-feedback before the next change. Keep failed rounds. Complete the frozen budget
-and use `session final` for independent retesting. Report `summary.json` and its
+feedback before the next change. For a Codex rollout, close the search archive
+after each round using the linked import procedure. Keep failed rounds.
+Complete the frozen budget and use `session final` for independent retesting.
+Report `summary.json` and its
 per-round curve data. Import actual usage exports when available and preserve
 unknown values. Use `session recover` to collect an interrupted existing attempt.
 The current host Agent drives these operations. `benchmarks run` evaluates one
