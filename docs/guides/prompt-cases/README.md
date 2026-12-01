@@ -14,6 +14,11 @@ When a case cites evidence, link only an approved public fixed version. If
 none exists, omit the link. Do not treat the case or its examples as
 performance proof.
 
+## Cases
+
+- [Hy4-Flash-FP8 single-request TPOT](hy4-flash-fp8-tpot.md)
+- [Hy4-Flash-FP8 1P1D Decode throughput](hy4-flash-fp8-1p1d-decode-throughput.md)
+
 ## Add a case
 
 Add the case as `docs/guides/prompt-cases/<task-slug>.md`. Copy

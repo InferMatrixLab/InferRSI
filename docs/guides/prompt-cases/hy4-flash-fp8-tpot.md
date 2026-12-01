@@ -14,7 +14,7 @@
 
 - **入口与目标**　在当前 `vllm-ascend` 工作目录运行 `<INFERRSI_CLI> skills enter task-performance`，阅读返回流程。在 `<REMOTE_HOST>` 的 8 张 A5 上将 **TPOT P50 降至 ≤ 5 ms/token**。
 - **基线与验收**　沿用已有记录，核对 Ascend 环境、部署参数、TPOT 口径和精度门槛。关键条件缺失先列清单，口径不同时重测基线。固定 LongBench v2 中 **20 条不同请求**，输入不足 **127K（130,048 token）** 就补齐，超过就截断，每条固定输出 **1K（1,024 token）**。并发 1，记录逐条 TPOT 和 P50。AIME2026 全部 30 题，并发 1，正确题数不低于基线。刷新一下issue <TPOT_ISSUE_NUMBER>
-- **流程**　用 InferRSI `campaign` 的 `service_reuse` 记录瓶颈、比较候选。每轮只启动一次服务，预热后先测性能，达到收益门槛才在同一服务上测精度。最终版本用新服务独立复测，沿用同一组请求及补齐、截断规则。
+- **流程**　记录瓶颈并比较候选。每轮只启动一次服务，预热后先测性能，达到收益门槛才在同一服务上测精度。最终版本用新服务独立复测，沿用同一组请求及补齐、截断规则。
 - **范围与交付**　可改代码、参数和部署命令，结合本地知识库、CANNBot Knowledge 和 MindIE Agent。禁止查找已有的 vLLM‑Ascend Hy4‑Flash 优化 PR。建 issue 逐轮记录来源和结果。每个有效优化独立签署提交，合入并推送至 `<TPOT_DELIVERY_BRANCH>`，确认推送后删除对应临时分支。经验和优化总结提交至 **InferRSI**。
 - **环境**　镜像 `quay.io/ascend/vllm-ascend:hy4-flash-a5-openeuler`，权重目录 `<MODEL_PATH>`。 [ModelScope 权重](https://modelscope.cn/models/Tencent-Hunyuan/Hy4-flash-FP8)
 
