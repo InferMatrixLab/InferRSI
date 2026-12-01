@@ -17,9 +17,10 @@ import uuid
 from importlib.resources import files
 from pathlib import Path
 
+from ...knowledge.atomic_generation import InstalledGeneration
+from ...knowledge.atomic_reader import AtomicReader
 from ..storage.artifacts import file_lock
 from . import intake_contract as intake
-from .atomic_knowledge import AtomicKnowledgeCLI
 
 _SCHEMA_RESOURCE = "references/intake.json"
 _TASKS_SOURCE = "src/inferrsi/knowledge/data/skill_library/tasks/"
@@ -33,12 +34,13 @@ def spec_path(task: str) -> Path:
     return _spec_root() / task / "intake.json"
 
 
-def _sealed_spec(task: str, atomic: AtomicKnowledgeCLI) -> dict:
-    reference = atomic.source.tasks.get(task)
+def _sealed_spec(task: str, generation: InstalledGeneration) -> dict:
+    reference = generation.tasks.get(task)
     if reference is None:
         raise intake.IntakeError("unknown_task", f"No installed task composition for {task}")
-    delivery = atomic.reader.read_selection(
-        reference, revision=atomic.catalog[reference]["revision"], layer="L3",
+    reader = AtomicReader(generation, permits=lambda _pin, operation: operation == "read")
+    delivery = reader.read_selection(
+        reference, revision=generation.compositions[reference]["revision"], layer="L3",
         resource=_SCHEMA_RESOURCE, max_bytes=sys.maxsize, context={},
     )
     if delivery.receipt["status"] != "delivered" or len(delivery.bodies) != 1:
@@ -61,11 +63,11 @@ def _sealed_spec(task: str, atomic: AtomicKnowledgeCLI) -> dict:
 
 def load_spec(task: str) -> dict:
     try:
-        atomic = AtomicKnowledgeCLI.installed(for_intake=True)
+        generation = InstalledGeneration.from_package(release_default=True)
     except (KeyError, OSError, ValueError) as exc:
         raise intake.IntakeError("unavailable_generation", str(exc)) from exc
-    if atomic is not None:
-        return _sealed_spec(task, atomic)
+    if generation is not None:
+        return _sealed_spec(task, generation)
     path = spec_path(task)
     if not path.is_file():
         raise intake.IntakeError("unknown_task", f"No intake spec is packaged for {task}")
@@ -99,16 +101,16 @@ def write_record(path: Path, record: dict) -> str:
     """Write the record atomically; return the sha256 of the written bytes."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = _payload(record).encode("utf-8")
+    raw = _payload(record).encode("utf-8")
     descriptor, temp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
     try:
         with os.fdopen(descriptor, "wb") as stream:
-            stream.write(payload)
+            stream.write(raw)
         os.replace(temp, path)
     except BaseException:
         Path(temp).unlink(missing_ok=True)
         raise
-    return hashlib.sha256(payload).hexdigest()
+    return hashlib.sha256(raw).hexdigest()
 
 
 def frozen_values(path: Path) -> dict:
@@ -245,13 +247,14 @@ def summary_command(args) -> dict:
 
 
 def campaign_gate(path: Path, *, expected_task: str = "task-performance",
-                  frozen: dict | None = None) -> tuple[dict, dict]:
-    """Evaluate a record for ``campaign start``; return the gate and the record it read.
+                  frozen: dict | None = None, record: dict | None = None) -> tuple[dict, dict]:
+    """Evaluate the supplied or on-disk record for ``session start project``.
 
     Never starts or measures anything. The caller retains the returned record, so the
     bytes kept next to the campaign are the ones this gate evaluated.
     """
-    record = read_record(Path(path))
+    if record is None:
+        record = read_record(Path(path))
     if record.get("task") != expected_task:
         raise intake.IntakeError(
             "task_mismatch", f"{path} records {record.get('task')}, not {expected_task}")

@@ -40,8 +40,16 @@ def observe(case, output):
         name = frame.f_globals.get("__name__", "")
         function = frame.f_code.co_name
         if (name, function) == ("inferrsi.harness.manager._session", "run_session"):
+            action = frame.f_locals["request"].action
+            phases.add(action)
+            # Intake callbacks publish the frozen plan but are not part of its runtime.
+            if action != "start":
+                active = frame
+        if active is None and (name, function) == (
+            "inferrsi.harness.manager._state", "inspect_session_status",
+        ):
             active = frame
-            phases.add(frame.f_locals["request"].action)
+            phases.add("status")
         if (name, function) == ("inferrsi.apps.delivery", "export_bundle"):
             phases.add("export")
         if active is not None and included_module(name):

@@ -23,7 +23,7 @@ metadata:
       "applicability": {
         "scope": "Optimization of a specified metric under fixed workload, quality and resource constraints.",
         "input_contract": "Actual hardware, model, engine, script and flags, benchmark, acceptance criteria, current diagnosis, permitted changes and budget.",
-        "produced_artifact": "Paired baseline/candidate measurements, quality checks, trade-offs and final replay.",
+        "produced_artifact": "Baseline and candidate measurements, quality checks, trade-offs and final replay.",
         "refusal_point": "Record missing evidence or an exhausted search budget and identify the smallest discriminating test before declaring success."
       },
       "provenance_readsets": []
@@ -65,9 +65,12 @@ retention threshold. The independent final needs an absolute metric bound
 with a unit or a minimum percentage gain over the pinned baseline. Also record
 the measurement boundary, benchmark version or split, quality metric, comparison,
 numeric limit, unit, evaluation command and candidate rejection policy.
+For sequential comparison, record the reference guard in the brief. Provide
+an age or round limit, optionally add a short baseline check, or record why the
+user explicitly approved disabling the guard.
 
 Prepare the campaign using the intended launch options with
-`inferrsi campaign start --prepare-intake --intake <record.json> ...`. This
+`inferrsi session start project --prepare-intake --intake <record.json> ...`. This
 stages inputs for comparison with the intake without starting measurements.
 Resolve any mismatch and include the effective `task_brief.campaign_launch`
 in the read-back. For service reuse, the prepared configuration supplies the
@@ -81,7 +84,7 @@ against the issued `q:task_brief:...` ID. Re-evaluate and show a new card if the
 user revises the brief or the effective launch changes.
 
 Use read-only preparation while approval is pending. Once the executable brief is
-approved, run `inferrsi campaign start ... --intake <record.json>` with the same
+approved, run `inferrsi session start project ... --intake <record.json>` with the same
 options. The campaign checks the approval and retains its intake receipt for
 replay. Device and service actions continue to require their own authorization.
 
@@ -89,7 +92,7 @@ replay. Device and service actions continue to require their own authorization.
 
 1. Replay the supplied benchmark unchanged. Pin requests, shape/batch mix, concurrency, warmup, timing boundary, repetitions, aggregation rule and quality oracle. Capture the baseline distribution and end-to-end output on the actual engine and device.
 2. Profile the stage dominating the target metric. Separate queueing, prefill, decode, transfer or modality generation where observable. Estimate how much changing that stage can move the end-to-end metric.
-3. Choose one change inside the allowed search space whose mechanism matches the measured bottleneck and the installed hardware/engine. Record the predicted profile signature. Alternate unchanged baseline and candidate trials with the same workload, quality evaluation and resource conditions.
+3. Choose one change inside the allowed search space whose mechanism matches the measured bottleneck and the installed hardware/engine. Record the predicted profile signature. Compare the candidate against retained references using the same workload, quality evaluation and resource conditions. Alternate unchanged baseline and candidate trials only when the approved brief selects AB/BA. If the sequential guard marks a reference stale, refresh both the initial baseline and the incumbent before submitting another candidate.
 4. After each change, compare the target metric, uncertainty and quality gate. Restore the incumbent if quality fails or the benefit is indistinguishable. Re-profile when the bottleneck moves. Recheck the selected change end to end with the original script.
 
 ## Select supporting skills from observed evidence

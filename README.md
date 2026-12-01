@@ -2,7 +2,7 @@
 
 ![InferRSI — an agent app to onboard and optimize models. The outer loop improves the engine and the inner loop improves the optimizer.](docs/assets/inferrsi-banner.svg)
 
-[🚀 Quickstart](#quickstart) · [🔁 How It Works](#how-it-works) · [📊 Selected Results](#selected-results) · [📚 Docs](#documentation) · [🤝 Contributing](#contributing) · [👀 DeepWiki](https://deepwiki.com/InferMatrixLab/InferRSI)
+[🚀 Quickstart](#quickstart) · [🔁 How It Works](#how-it-works) · [📊 Selected Results](#selected-results) · [📚 Docs](#documentation) · [🤝 Contributing](#contributing) · [👀 DeepWiki](https://deepwiki.com/InferMatrixLab/InferRSI) · [WeChat](docs/assets/WeChat.jpg)
 
 </div>
 
@@ -38,7 +38,7 @@ select its backend (`cpu`, `cuda`, `rocm`, `ascend`, or `mlx`).
 
 **🤖 Use a coding agent.** Install the plugin and ask it to check the target
 checkout, workload, and quality criteria before starting an experiment.
-[Codex](docs/guides/plugins/codex-plugin.md#install-from-the-release-zip) · [DeepSeek Harness](docs/guides/plugins/dsh-plugin.md) · [WorkSwarm](docs/guides/plugins/workswarm-plugin.md#download-and-install)
+[Codex](docs/guides/plugins/codex-plugin.md#install-from-the-release-zip) · [DeepSeek Harness](docs/guides/plugins/dsh-plugin.md) · [WorkSwarm](docs/guides/plugins/workswarm-plugin.md#download-and-install) · [Antigravity](docs/guides/plugins/antigravity-plugin.md#build-and-install)
 
 **🧪 Run your first experiment.** [Try a packaged benchmark](docs/benchmarks/optimization-benchmarks.md#start-the-complete-workflow) · [Bring your own workload](docs/quickstart.md#real-remote-experiment)
 

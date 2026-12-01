@@ -125,7 +125,7 @@ def test_public_find_opens_an_installed_record_card(
     from inferrsi.apps import cli as commands
 
     cli = AtomicKnowledgeCLI(installed_records)
-    monkeypatch.setattr(AtomicKnowledgeCLI, "installed", lambda: cli)
+    monkeypatch.setattr(AtomicKnowledgeCLI, "installed", lambda **_options: cli)
     ref = "package:cache_dit.common.diffusion.residual_cache_calibration"
     revision = installed_records.compositions[ref]["revision"]
     if missing_fields:

@@ -161,7 +161,7 @@ def test_frozen_public_package_calls_follow_the_released_research_links(
 ):
     installed, uses, bodies = guides
     cli = AtomicKnowledgeCLI(installed)
-    monkeypatch.setattr(AtomicKnowledgeCLI, "installed", classmethod(lambda cls: cli))
+    monkeypatch.setattr(AtomicKnowledgeCLI, "installed", classmethod(lambda cls, **_options: cli))
     frozen = ["read", LEGACY_REF, "--revision", LEGACY_REV,
               "--installed-library", "--material", "--omit-resources"]
     library = "data/skill_library/"

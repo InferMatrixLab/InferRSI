@@ -6,8 +6,9 @@ from zipfile import ZipFile
 
 import pytest
 
-from inferrsi.apps.cli import atomic_knowledge, main, task_intake
+from inferrsi.apps.cli import main, task_intake
 from inferrsi.apps.cli.intake_contract import IntakeError
+from inferrsi.knowledge import atomic_generation
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import PUBLIC_TASKS, InstalledGeneration
 from inferrsi.knowledge.atomic_reader import AtomicReader
@@ -19,8 +20,10 @@ FIXTURES = ROOT / "tests/fixtures/atomic-reader"
 OLD = json.loads((FIXTURES / "task-domain-v0.3.4.json").read_bytes())
 ROUTER = "inference-task-router"
 LIBRARY = Path("src/inferrsi/knowledge/data/skill_library")
-INTAKE_SOURCE = "7626c58f8158986770f0515888572ebb550d1751"
-INTAKE_TASKS = {"task-day-0", "task-performance"}
+INTAKE_SOURCES = {
+    "task-day-0": "7626c58f8158986770f0515888572ebb550d1751",
+    "task-performance": "1e6bbd49c9d694b02674a42c2022246081420bf1",
+}
 INTAKE_RESOURCE = "references/intake.json"
 
 
@@ -61,8 +64,10 @@ def generation(tmp_path_factory):
         atoms.update(node["ref"].split(":", 1)[1] for node in spec["composition"]["nodes"].values())
     for atom in sorted(atoms):
         copy_descriptor("atoms", atom)
+    source_roots = {commit: ROOT for commit in INTAKE_SOURCES.values()}
+    source_roots[OLD["commit"]] = original
     generation_id = build_generation(source, root, permits=lambda pin, op: True,
-                                     source_roots={OLD["commit"]: original, INTAKE_SOURCE: ROOT})
+                                     source_roots=source_roots)
     return root / "skills", InstalledGeneration(root, expected=generation_id), original / LIBRARY
 
 
@@ -81,13 +86,13 @@ def test_all_published_task_owners_and_host_instructions(generation, name):
     original = (originals / before["source"]).read_bytes()
     assert len(original) == before["original_bytes"]
     assert hashlib.sha256(original).hexdigest() == before["original_sha256"]
-    header = bundle.content[bundle.metadata["composition"]["skill"]["frontmatter"]]
+    header = bundle.content["host-header.yaml"]
     assert hashlib.sha256(header).hexdigest() == before["header_sha256"]
     assert original.startswith(header)
     assert hashlib.sha256(original[len(header):]).hexdigest() == before["body_sha256"]
     host_guide = (skills / name / "SKILL.md").read_bytes()
     expected_guide = original
-    if name in INTAKE_TASKS:
+    if name in INTAKE_SOURCES:
         expected_guide = (ROOT / LIBRARY / "tasks" / name / "SKILL.md").read_bytes()
     assert host_guide == expected_guide
     for old_ref, old_revision in before["original_refs"].items():
@@ -99,7 +104,7 @@ def test_all_published_task_owners_and_host_instructions(generation, name):
             primary_task_instructions(skills, name)
         return
     instructions = primary_task_instructions(skills, name).encode()
-    if name in INTAKE_TASKS:
+    if name in INTAKE_SOURCES:
         assert instructions == primary_task_instructions(ROOT / LIBRARY / "tasks", name).encode()
     else:
         assert len(instructions) == before["enter_instruction_bytes"]
@@ -179,7 +184,7 @@ def test_router_keeps_general_decision_guidance_and_requires_a_target_for_card(g
     assert result.receipt["status"] == "not_applicable" and not result.bodies
 
 
-@pytest.mark.parametrize("name", sorted(INTAKE_TASKS))
+@pytest.mark.parametrize("name", sorted(INTAKE_SOURCES))
 def test_explicit_intake_resource_preserves_source_and_budget(generation, name):
     skills, installed, _ = generation
     original = task_intake.spec_path(name).read_bytes()
@@ -196,7 +201,7 @@ def test_explicit_intake_resource_preserves_source_and_budget(generation, name):
     assert result.bodies == (original,)
     (receipt,) = result.receipt["delivered"]
     assert result.receipt["selection"]["routes"] == ["intake-schema"]
-    assert receipt["source"]["commit"] == INTAKE_SOURCE
+    assert receipt["source"]["commit"] == INTAKE_SOURCES[name]
     assert receipt["source_path"] == (LIBRARY / "tasks" / name / "intake.json").as_posix()
     assert receipt["source_byte_range"] == [0, len(original)]
     assert receipt["source_range_verification"] == "verified_at_build"
@@ -212,14 +217,14 @@ def test_explicit_intake_resource_preserves_source_and_budget(generation, name):
     assert denial.receipt["status"] == "permission_denied" and not denial.bodies
 
 
-@pytest.mark.parametrize("name", sorted(INTAKE_TASKS))
+@pytest.mark.parametrize("name", sorted(INTAKE_SOURCES))
 def test_public_intake_uses_the_selected_schema(generation, monkeypatch, tmp_path, capsys, name):
     skills, installed, _ = generation
     monkeypatch.delenv("INFERRSI_KNOWLEDGE_GENERATION", raising=False)
     legacy = task_intake.load_spec(name)
     # Bind the real installed selector to this test's sealed artifact and reject legacy access.
-    monkeypatch.setattr(atomic_knowledge, "__file__",
-                        str(skills.parents[1] / "apps/cli/atomic_knowledge.py"))
+    monkeypatch.setattr(atomic_generation, "__file__",
+                        str(skills.parents[1] / "knowledge/atomic_generation.py"))
 
     def legacy_lookup(task):
         pytest.fail(f"Pinned intake tried the legacy schema for {task}")

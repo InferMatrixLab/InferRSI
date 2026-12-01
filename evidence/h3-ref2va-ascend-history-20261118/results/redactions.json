@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "scope": "public compact projection",
+  "reviewed_categories": [
+    "host names and IP addresses",
+    "user names and user-specific absolute paths",
+    "credentials and private endpoints"
+  ],
+  "excluded_material": [
+    "generated media and controlled original inputs",
+    "model weights and caches",
+    "complete VBench workspace",
+    "deleted container state"
+  ],
+  "limitations": [
+    "This inventory describes only the public compact projection committed to the repository.",
+    "No complete external archive is retrievable or declared as a deliverable, so this record makes no privacy or completeness claim about unavailable bytes."
+  ]
+}

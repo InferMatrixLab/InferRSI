@@ -277,10 +277,9 @@ def test_git_view_reports_root_changes_before_and_after_staging(tmp_path: Path) 
     ]
 
 
-# #498 slice 5: the package holds exactly these six directories. Infra and Model are gone,
-# and a new sibling package or a returning old one fails here, with or without a file in it.
+# #498 removed Infra and Model. #863 adds the Box control package.
 PACKAGE_DIRECTORIES = frozenset(
-    {"apps", "benchmark", "contracts", "harness", "knowledge", "resources"}
+    {"apps", "benchmark", "box", "contracts", "harness", "knowledge", "resources"}
 )
 RETIRED_DIRECTORIES = frozenset({"infra", "model"})
 
@@ -309,8 +308,8 @@ def package_directories(repo: Path) -> set[str]:
     return names
 
 
-def test_the_package_holds_exactly_the_six_directories() -> None:
-    assert len(PACKAGE_DIRECTORIES) == 6
+def test_the_package_holds_exactly_the_declared_directories() -> None:
+    assert len(PACKAGE_DIRECTORIES) == 7
     assert not PACKAGE_DIRECTORIES & RETIRED_DIRECTORIES
     on_disk = {
         path.name for path in (REPO / PACKAGE).iterdir()

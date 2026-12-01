@@ -2,8 +2,41 @@
 
 ## [Unreleased]
 
+### Added
+
+- `tools/phibench_ab.py` runs a Φ-Bench A/B batch with one command: it draws
+  tasks in the suite's type mix, runs plain Codex and Codex + InferRSI per task
+  in an isolated run directory, retries unfinished arms on `--resume`, and
+  prints one score with the scored set's selfcheck/calibration/empty-patch
+  quality and the sensitivity of the score to those inclusions. It exits
+  non-zero for an unfinished or partially scored run unless `--allow-partial`
+  is given. See [one-command Φ-Bench A/B](docs/benchmarks/phibench-one-command.md).
+- `inferrsi benchmarks external list|run|selfcheck` runs a Φ-Bench task and scores it
+  with the suite's own grader (Refs #688, slice 1). It lands the `noop`, `negative` or
+  `oracle` control, a candidate patch or one agent command, captures the patch and
+  judges the controls against the suite's documented expectations. The `docker`
+  executor delegates to the suite runner; the `rootless` executor replays the task
+  image layout under proot for hosts without Docker and records what it did not
+  replay. See [public benchmarks](docs/benchmarks/public-benchmarks.md).
+- `benchmarks external run --mode agent` keeps the suite's `tests/` and `solution/`
+  out of the agent's step (the suite mounts them only for grading), forwards named
+  environment variables with `--agent-env` and bounds the agent step with the
+  task's own `[agent] timeout_sec`. Like the suite runner, it grades an agent that
+  failed or timed out on the tree it left and marks a timed-out grader
+  `verifier_timed_out`; that run has status `verifier_timeout` and exits 1 even when
+  the grader wrote a reward (the raw score stays in `result.json` for audit), and a
+  control judged on it is `INCONCLUSIVE`; a run with no readable
+  reward is `no_reward` and exits 1, and steps without a `timeout_sec` use the
+  suite runner's defaults, read from `task.toml` with the suite's own TOML parser;
+  the rootless agent step cannot see the suite clone and
+  cannot leave files for the grading step under `/tests` or `/logs/verifier`.
+
 ### Fixed
 
+- Session commands no longer re-parse the runtime's Python sources on every runtime-identity
+  check (Refs #862). The import closure of each source is cached by its exact bytes, so a
+  changed file is still parsed again and the frozen-runtime refusal is unchanged. Each check
+  took about one second, and service commands run it about twice.
 - Six Apps defects from the 2026-11-23 repository review (Refs #595, group 2):
   - CUDA inspection and qualification share one whole-token device-model match, so
     `--device-model L4` no longer accepts an `L40S`.
@@ -19,8 +52,28 @@
     count as incomplete coverage instead of a complete record with no retrieval.
   - The read agent records `agent.failed` when the workspace has no `task.json` or
     contains a symbolic link.
+- `tools/submit_optimization_record.py` now prints the reason for a rejected push remote
+  and for its other fixed workflow checks (Refs #806). The remote needs exactly one push
+  URL that names `github.com` directly. SSH host aliases, including aliases produced by
+  `insteadOf`, are still rejected; the
+  [record skill](.agents/skills/submit-optimization-record/SKILL.md) shows how to set
+  a direct push URL. Errors that can carry paths or payloads stay generic.
 
 ### Changed
+
+- The ready-lane `full-check` job runs the suite on four `pytest-xdist` workers and
+  reports the 30 slowest tests (Refs #862). The `dev` extra pins `pytest-xdist==3.8.0`.
+  Tests marked `serial` run afterwards in one process; see [tests](tests/README.md).
+  The job now times out after 30 minutes.
+- Rename the internal Harness service Profile receipt module from `serving._profile` to
+  `serving.profile_receipt`. Profile receipts and offline replay retain their existing format.
+- The Python `inferrsi.harness.api.Harness` wrapper is retired (Refs #766).
+  Replace `Harness.allocate(...)` with `inferrsi.harness.records.allocate_attempt(...)`,
+  `Harness.execute(spec)` with `inferrsi.harness.executor.execute_attempt(store, target, spec, ...)`,
+  and `Harness.read(...)` with `RunStoreReader.read(attempt_id, record_version)` from
+  `inferrsi.harness.records`. Pass the existing artifact and evidence callbacks
+  as keyword arguments to `execute_attempt`. Existing CLI syntax and stored attempt
+  identities continue to work.
 
 - Import `run_session` and its operation-specific requests from `inferrsi.harness.manager`.
   The former `inferrsi.harness.optimization_session.session_command` accepted parsed CLI

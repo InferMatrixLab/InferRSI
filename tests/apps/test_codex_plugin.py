@@ -58,7 +58,7 @@ def invoke(distribution, cwd, *args):
 def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_project):
     repo, protocol, _, campaign = cpu_project
     skill = (distribution / "skills/inferrsi/SKILL.md").read_text(encoding="utf-8")
-    assert "campaign start --prepare-intake --intake" in skill
+    assert "session start project --prepare-intake --intake" in skill
     assert "q:task_brief:" in skill
 
     def cli(*args, expected=0):
@@ -108,7 +108,9 @@ def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_
     assert not campaign.exists()
     started = cli(*launch)
     assert started["intake"]["gate"] == "ready"
-    assert json.loads((campaign / "intake.json").read_bytes()) == json.loads(record.read_bytes())
+    retained_intake = (campaign / "intake.json").read_bytes()
+    assert json.loads(retained_intake) == json.loads(record.read_bytes())
+    assert started["intake"]["sha256"] == hashlib.sha256(retained_intake).hexdigest()
     plan = json.loads((campaign / "plan.json").read_bytes())
     assert json.loads((campaign / plan["intake_receipt"]).read_bytes()) == started["intake"]
     frozen = plan["evaluation_settings"]["quality_bound"]
@@ -116,31 +118,23 @@ def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_
     settings = approved["task_brief"]["campaign_launch"]["evaluation_settings"]
     assert settings["quality_bound"] == frozen
 
-    cli(*diagnosis_args(campaign, "campaign"))
-    query = "cgroupv2"
-    found = cli("find", query, "--limit", "1", "--no-external", "--json")
+    cli(*diagnosis_args(campaign, "session"))
+    found = cli("find", "cgroupv2", "--session", str(campaign), "--limit", "1", "--json")
     hit, = found["items"]
-    read_args = hit["read_args"]
-    opened = cli(*read_args)
-    assert opened["revision"] == read_args[read_args.index("--revision") + 1]
-
+    assert found["reference"]["kind"] == "knowledge_search"
     (repo / "config.json").write_text('{"metric": 12}', encoding="utf-8")
-    args = ["campaign", "round", "--session", str(campaign), "--candidate", str(repo),
+    args = ["session", "round", "--session", str(campaign), "--candidate", str(repo),
             "--hypothesis", "Synthetic configuration with a larger measured value",
             "--knowledge-ref"]
-    rejected = invoke(distribution, repo, *args, opened["ref"])
+    rejected = invoke(distribution, repo, *args, found["reference"]["path"])
     assert rejected.returncode == 2
     assert "Cite a delivered context" in rejected.stderr
-    assert cli("campaign", "status", "--session", str(campaign))["completed_rounds"] == 0
+    assert cli("session", "status", "--session", str(campaign))["completed_rounds"] == 0
 
-    delivered = cli("campaign", "knowledge", "--session", str(campaign), "--query", query,
-                    "--limit", "1", "--context-bytes", "65536")
-    reference = delivered["reference"]
-    assert reference["kind"] == "delivered_context"
-    context, = delivered["context"]["contexts"]
-    assert (context["ref"], context["revision"]) == (opened["ref"], opened["revision"])
-    assert context["resources"]
-    citation = reference["path"]
+    opened = cli(*hit["read_args"])
+    assert opened["revision"] == hit["revision"]
+    assert opened["reference"]["kind"] == "delivered_context"
+    citation = opened["reference"]["path"]
     result = cli(*args, citation)
     assert result["completed_rounds"] == 1
     latest = result["latest_observation"]
@@ -151,9 +145,10 @@ def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_
 
     state = campaign / "state.json"
     previous = state.read_bytes()
-    status = cli("campaign", "status", "--session", str(campaign))
-    assert status["completed_rounds"] == 1
-    assert status["latest_observation"] == latest
+    receipt = cli("session", "status", "--session", str(campaign), "--round-receipt", "1")
+    assert receipt["latest_observation"] == {
+        "path": latest["path"], "observation_sha256": latest["observation_sha256"],
+    }
     assert state.read_bytes() == previous
 
 
@@ -247,9 +242,14 @@ def test_isolated_runtime_and_exact_knowledge_reads(distribution, tmp_path):
     assert info.returncode == 0, info.stderr
     assert json.loads(info.stdout)["runtime"] == "bundled"
     assert not json.loads(info.stdout)["optional_skills_dependency"]
-    collected = invoke(distribution, tmp_path, "collect", "Qwen", "--limit", "1", "--json")
-    assert collected.returncode == 0, collected.stderr
-    item = json.loads(collected.stdout)["items"][0]
+    found = invoke(distribution, tmp_path, "find", "Qwen", "--kinds", "record",
+                   "--limit", "1", "--no-external", "--json")
+    assert found.returncode == 0, found.stderr
+    hit, = json.loads(found.stdout)["items"]
+    opened = invoke(distribution, tmp_path, *hit["read_args"])
+    assert opened.returncode == 0, opened.stderr
+    item = json.loads(opened.stdout)
+    assert item["content"]
     read = invoke(
         distribution, tmp_path, "read", item["ref"],
         "--revision", item["revision"], "--material",
@@ -279,6 +279,8 @@ def test_entry_loads_the_required_primary_before_search(distribution, tmp_path):
     assert {command.split()[-1] for command in rows.values()} == required
     before_search = " ".join(entry[:first_search.start()].split())
     assert "before the first evidence search" in before_search
+    for rel_link in set(re.findall(r"\]\((references/[^)#\s]+)\)", entry)):
+        assert (distribution / "skills/inferrsi" / rel_link).is_file()
     assert "If it fails, stop" in before_search
     bundled = runtime_bytes(distribution)
     library = "inferrsi/knowledge/data/skill_library/"
@@ -317,14 +319,17 @@ def test_entry_loads_the_required_primary_before_search(distribution, tmp_path):
 
 def test_entry_workflow_selects_packaged_skill_projections(distribution, tmp_path):
     result = invoke(
-        distribution, tmp_path, "collect", "--relevance",
-        "vLLM-Omni inference engine memory bottleneck", "--limit", "3", "--json",
+        distribution, tmp_path, "find", "vLLM-Omni inference engine memory bottleneck",
+        "--kinds", "skill", "--limit", "3", "--no-external", "--json",
     )
     assert result.returncode == 0, result.stderr
     envelope = json.loads(result.stdout)
     assert envelope["items"]
-    assert all(item["authority"] == "package" for item in envelope["items"])
-    assert all(item["kind"] == "knowledge" for item in envelope["items"])
+    for hit in envelope["items"]:
+        assert hit["kind"] == "skill" and hit["source_location"] == "installed"
+        assert hit["read_args"][1].startswith("package:")
+        assert "--revision" in hit["read_args"]
+        assert "--resource" in hit["read_args"]
 
 
 @pytest.mark.parametrize(("action", "resource"), [
@@ -559,7 +564,7 @@ def release_distribution(tmp_path_factory, request):
     return project, template, result
 
 
-def test_release_archive_is_installable_and_all_versions_match(release_distribution):
+def test_release_archive_is_installable_and_all_versions_match(release_distribution, tmp_path):
     project, template, result = release_distribution
     host = result["host"]
     check_plugin(Path(result["archive"]), "v0.2.0", host)
@@ -580,8 +585,28 @@ def test_release_archive_is_installable_and_all_versions_match(release_distribut
         name = "inferrsi/" + Path(result["metadata"]).name
         assert json.loads(archive.read(name))["version"] == "0.2.0"
         assert archive.read("inferrsi/README.md") == expected_readme
+        archive.extractall(_io_path(tmp_path / "installed"))
     with pytest.raises(ValueError, match="agree exactly"):
         check_plugin(Path(result["archive"]), "v0.2.1", host)
+
+    plugin = tmp_path / "installed" / "inferrsi"
+    evidence = tmp_path / "manual-evidence"
+    init_args = ("init", "--directory", str(evidence), "--id", "release-test")
+    rejected = invoke(plugin, tmp_path, "campaign", *init_args)
+    assert rejected.returncode == 2
+    assert "campaign init has retired. Use inferrsi evidence init" in rejected.stderr
+    assert not evidence.exists()
+
+    created = invoke(plugin, tmp_path, "evidence", *init_args)
+    assert created.returncode == 0, created.stdout + created.stderr
+    manifest = evidence / "campaign.json"
+    original = manifest.read_bytes()
+    assert json.loads(original)["campaign_id"] == "release-test"
+    existing = invoke(plugin, tmp_path, "campaign", *init_args)
+    assert existing.returncode == 2
+    assert "campaign init has retired. Use inferrsi evidence init" in existing.stderr
+    assert list(evidence.iterdir()) == [manifest]
+    assert manifest.read_bytes() == original
 
 
 @pytest.mark.parametrize("release_distribution", ["codex"], indirect=True)

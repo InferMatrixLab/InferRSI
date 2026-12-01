@@ -24,14 +24,14 @@ def linux_process_domain() -> tuple[str | None, str | None]:
 class LaunchRecord:
     """Publish intent before spawning and retain the supervisor's observations."""
 
-    def __init__(self, path: Path, argv: list[str]):
+    def __init__(self, path: Path, argv: list[str], *, fingerprint: bool = True):
         self.path = path
         boot_id, namespace = linux_process_domain()
         self.record = {
             "schema_version": 1,
             "stage": path.stem,
             "state": "intent",
-            "argv_sha256": digest(argv),
+            **({"argv_sha256": digest(argv)} if fingerprint else {}),
             "platform": sys.platform,
             "intent_at": datetime.now(timezone.utc).isoformat(),
             "boot_id": boot_id,

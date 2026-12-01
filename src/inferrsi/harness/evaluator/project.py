@@ -8,7 +8,7 @@ from statistics import median
 
 from inferrsi.harness.records.artifact_primitives import sha256
 
-from ._measurement import explain, paired_statistics, profile_evidence, validate_mechanism
+from .measurement import explain, paired_statistics, profile_evidence, validate_mechanism
 
 
 def project_steps(settings: dict) -> list[dict]:
@@ -23,6 +23,16 @@ def project_steps(settings: dict) -> list[dict]:
                                "phase": phase, "side": side,
                                "argv": settings["measure_command"]})
     return result
+
+
+def project_side_steps(settings: dict, side: str, *, prefix: str = "") -> list[dict]:
+    steps = [{"id": f"{prefix}quality-{side}", "phase": "quality", "side": side,
+              "argv": settings["quality_command"]}]
+    for phase, count in (("warmup", settings["warmups"]),
+                         ("measurement", settings["repetitions"])):
+        steps.extend({"id": f"{prefix}{phase}-{i:03d}-{side}", "phase": phase, "side": side,
+                      "argv": settings["measure_command"]} for i in range(1, count + 1))
+    return steps
 
 
 def _value(document, key):
@@ -133,6 +143,96 @@ def inspect_project_step(
     profile = {key: document[key] for key in ("breakdown", "counters") if key in document}
     return {"status": "completed", "value": value, "profile": profile,
             "evidence_files": evidence}
+
+
+def assess_project_baseline(directory: Path, settings: dict, execution: dict, *,
+                            side: str = "baseline", prefix: str = "") -> dict:
+    """Assess a single version without substituting samples from another attempt."""
+    expected = project_side_steps(settings, side, prefix=prefix)
+    actual = [step for step in execution.get("steps", ())
+              if step["id"].startswith("parent-") == bool(prefix)]
+    checks = [check for check in execution.get("source_checks", ())
+              if check["step"].startswith("parent-") == bool(prefix)]
+    result = {"status": "infrastructure_failure", "verdict": "INCONCLUSIVE",
+              "reason": "incomplete_execution", "score": None, "quality_passed": None,
+              "evidence_files": {}}
+    if (not actual or len(actual) > len(expected) or len(checks) != len(actual)
+            or any(check.get("verified") is not True for check in checks)):
+        return result
+    samples = []
+    for definition, step, check in zip(expected, actual, checks):
+        if step["id"] != definition["id"] or check["step"] != definition["id"]:
+            return {**result, "reason": "failed_or_mismatched_execution"}
+        if step.get("cleanup_verified") is not True:
+            return {**result, "reason": "process_cleanup_unconfirmed"}
+        evaluated = inspect_project_step(directory, settings, definition, step)
+        result["evidence_files"].update(evaluated.get("evidence_files", {}))
+        if evaluated["status"] != "completed":
+            failed = evaluated["status"] == "candidate_failure"
+            return {**result, "status": evaluated["status"], "reason": evaluated["reason"],
+                    "verdict": "FAIL" if failed else "INCONCLUSIVE",
+                    "quality_passed": evaluated.get("quality_passed", result["quality_passed"])}
+        if definition["phase"] == "quality":
+            result["quality_passed"] = True
+        elif definition["phase"] == "measurement":
+            samples.append(evaluated["value"])
+    if len(actual) != len(expected):
+        return result
+    value = median(samples)
+    if not math.isfinite(value):
+        return {**result, "reason": "nonfinite_derived_metric"}
+    unit = settings["metric_unit"]
+    return {**result, "status": "completed", "verdict": "PASS", "score": value,
+            "reason": "fixed_checks_satisfied", "scope": settings["scope"],
+            "performance": {"value": value, "unit": unit, "parent_change": None,
+                            "initial_change": None},
+            "metrics": {"name": settings["metric_key"], "unit": unit,
+                        "direction": settings["direction"], side: value,
+                        "samples": {side: samples}},
+            "quality_contract": settings.get("quality_bound")}
+
+
+def assess_project_sequential(directory: Path, settings: dict, execution: dict, *,
+                              parent_value: float | None, initial_value: float,
+                              cumulative_regression_limit: float,
+                              final_target: dict | None = None) -> dict:
+    """Judge one candidate against the frozen parent and initial measurements."""
+    result = assess_project_baseline(directory, settings, execution, side="candidate")
+    if result["verdict"] != "PASS":
+        return result
+    value = result["score"]
+    minimize = settings["direction"] == "minimize"
+
+    def change(reference):
+        return (value - reference) / reference * (-100 if minimize else 100)
+
+    parent_change = change(parent_value) if parent_value is not None else None
+    initial_change = change(initial_value)
+    speedup = initial_value / value if minimize else value / initial_value
+    if (not math.isfinite(initial_change) or not math.isfinite(speedup)
+            or (parent_change is not None and not math.isfinite(parent_change))):
+        return {"status": "infrastructure_failure", "verdict": "INCONCLUSIVE",
+                "reason": "nonfinite_derived_metric", "score": None,
+                "quality_passed": True, "evidence_files": result["evidence_files"]}
+    verdict, reason = "PASS", "fixed_checks_satisfied"
+    if parent_change is not None and (
+        parent_change <= 0 or parent_change < settings["min_improvement_pct"]
+    ):
+        verdict, reason = "FAIL", "performance_gate_not_met"
+    elif initial_change < -cumulative_regression_limit:
+        verdict, reason = "FAIL", "cumulative_regression_limit_exceeded"
+    elif final_target is not None:
+        passed = meets_target(final_target, baseline=initial_value, candidate=value,
+                              direction=settings["direction"])
+        if passed is None:
+            verdict, reason = "INCONCLUSIVE", "final_target_evidence_unavailable"
+        elif not passed:
+            verdict, reason = "FAIL", "final_performance_target_not_met"
+    return {**result, "verdict": verdict, "reason": reason, "eligible": verdict == "PASS",
+            "baseline_score": initial_value, "improvement_pct": parent_change,
+            "speedup": speedup, "metrics": {**result["metrics"], "baseline": initial_value},
+            "performance": {**result["performance"], "parent_change": parent_change,
+                            "initial_change": initial_change}}
 
 
 def assess_project(directory: Path, settings: dict, execution: dict, *,

@@ -15,7 +15,7 @@ def assert_round_blocked(campaign):
     assert (
         rejected(
             [
-                "campaign",
+                "session",
                 "round",
                 "--session",
                 str(root),
@@ -93,7 +93,7 @@ def test_first_candidate_after_refresh_requires_new_parent_measurement(campaign)
     refresh = call(
         campaign, "refresh-references", "--reason", "New workload", "--conditions", changed
     )
-    assert refresh["best"] is None
+    assert refresh["best"] == refresh["comparison_parent"]
     parent = refresh["latest_observation"]["execution"]["references"][1]
     path = campaign["root"] / parent["path"]
     (path.parent / "execution/measure-001/result.json").unlink()

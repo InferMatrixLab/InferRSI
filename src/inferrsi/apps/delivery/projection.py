@@ -1,7 +1,9 @@
 """Project retained iterative records without invoking execution or assessment."""
 
 import re
+from pathlib import PurePosixPath
 
+from ...harness.records.evidence import safe_argv
 from ...harness.records.usage import normalize_usage
 from ..storage.artifacts import digest
 from .schema import gap, number, timestamp
@@ -198,7 +200,45 @@ def _binding(snapshot, selected, final, *, attempt_id, protocol_digest):
     )
 
 
-def _service_final_attempts(snapshot, result, state, state_ref):
+def _service_stage_protocols(plan, state):
+    initial = plan["evaluation_settings"]
+    mandatory = plan.get("stage_transitions", [])
+    rows = state.get("stage_transitions", [])
+    if rows[:len(mandatory)] != mandatory or bool(mandatory) != ("stage_id" in state):
+        raise ValueError("Staged service control differs from the frozen plan")
+    if not mandatory:
+        return {}
+    initial_id = initial["staged_evaluation"]["initial_stage_id"]
+    active = state["stage_index"]
+    if (type(active) is not int or not 0 <= active <= len(rows)
+            or state["stage_id"] != (rows[active - 1]["stage_id"] if active else initial_id)):
+        raise ValueError("Active stage differs from the frozen stage order")
+    protocols = {initial_id: (PurePosixPath("frozen/evaluation.json"), initial)}
+    for index, row in enumerate(rows):
+        path = (PurePosixPath("frozen/protocol") / row["evaluation_config"]
+                if index < len(mandatory) else PurePosixPath(row["frozen_config"]))
+        if row["stage_id"] in protocols:
+            raise ValueError("Duplicate frozen evaluation stage")
+        protocols[row["stage_id"]] = (path, row["settings"])
+    return protocols
+
+
+def _service_stage_ref(snapshot, protocols, record):
+    if record.get("stage_id") not in protocols:
+        raise ValueError("Unknown evaluation stage in service record")
+    path, expected = protocols[record["stage_id"]]
+    # Older sessions retained relative paths with an explicit ./ component.
+    if (not isinstance(record.get("stage_protocol"), str)
+            or PurePosixPath(record["stage_protocol"]) != path
+            or record.get("protocol_id") != expected["protocol_id"]):
+        raise ValueError("Service record differs from its frozen stage descriptor")
+    protocol, ref = snapshot.object(path.as_posix(), "protocol", required=True)
+    if protocol != expected:
+        raise ValueError("Retained stage protocol differs from the frozen descriptor")
+    return ref
+
+
+def _service_final_attempts(snapshot, result, state, state_ref, protocols):
     history = []
     for index, attempt in enumerate(state["attempts"]):
         if attempt.get("kind") != "final":
@@ -211,7 +251,14 @@ def _service_final_attempts(snapshot, result, state, state_ref):
         assessment_ref = ref if retained else state_ref
         value = attempt.get("assessment")
         verdict = value.get("verdict") if isinstance(value, dict) else None
+        stage = {}
+        if protocols or "stage_id" in attempt:
+            frozen = _service_stage_ref(snapshot, protocols, attempt)
+            stage = {key: attempt[key] for key in ("stage_id", "reference_epoch", "protocol_id",
+                                                   "stage_protocol", "stage_scope")}
+            stage["protocol_ref"] = frozen
         history.append({
+            **stage,
             "attempt_id": attempt["attempt_id"],
             "candidate_id": attempt.get("candidate_id"),
             "revision": attempt.get("revision"),
@@ -238,7 +285,8 @@ def _service_reuse(snapshot, result, plan, state, campaign, *, plan_ref, state_r
         or plan.get("evaluation_mode") != "service_reuse"
         or campaign.get("evaluation_mode") != "service_reuse"
         or not isinstance(protocol_id, str) or not protocol_id
-        or state.get("protocol_id") != protocol_id or campaign.get("protocol_id") != protocol_id
+        or (not state.get("stage_index") and state.get("protocol_id") != protocol_id)
+        or campaign.get("protocol_id") != protocol_id
         or campaign.get("ranking_policy") != plan.get("ranking_policy")
         or campaign.get("diagnosis_required", False) != plan.get("diagnosis_required", False)
         or campaign.get("allow_final_continuation") != plan.get("allow_final_continuation")
@@ -258,8 +306,10 @@ def _service_reuse(snapshot, result, plan, state, campaign, *, plan_ref, state_r
         "state": state.get("state"),
         "completed_rounds": sum(row.get("terminal") is True for row in state["rounds"]),
         "round_limit": plan.get("round_limit"),
+        "stop_reason": state.get("stop_reason"),
         "started_at": timestamp(state.get("started_at")),
     }
+    result["execution"].update(_reference_policy(plan, state))
     for field, candidate in (("baseline", state.get("initial_reference")),
                              ("selected_candidate", state.get("best"))):
         if candidate:
@@ -269,15 +319,66 @@ def _service_reuse(snapshot, result, plan, state, campaign, *, plan_ref, state_r
     if state.get("state") in ("completed", "blocked"):
         result["export"]["kind"] = "final"
     final = state.get("final")
-    result["final_attempts"] = _service_final_attempts(snapshot, result, state, state_ref)
+    protocols = _service_stage_protocols(plan, state)
+    result["final_attempts"] = _service_final_attempts(
+        snapshot, result, state, state_ref, protocols
+    )
+    if protocols:
+        protocol_ref = _service_stage_ref(snapshot, protocols, state)
+        result["campaign"]["acceptance_basis"] = {
+            "protocol_id": state["protocol_id"], "protocol_ref": protocol_ref,
+        }
+        remaining = state["stage_transitions"][state["stage_index"]:]
+        reason = state.get("terminal_inconclusive")
+        if not reason and remaining:
+            reason = "mandatory_stage_pending"
+        if not reason and (not final or final["stage_id"] != state["stage_id"]
+                           or final["reference_epoch"] != state["reference_epoch"]
+                           or state["state"] != "completed"):
+            reason = "missing_current_stage_final"
+        from datetime import datetime
+
+        now = datetime.fromisoformat(snapshot.observed_at).timestamp()
+        deadline = state["deadline"] + sum(
+            entry["elapsed_seconds"] for entry in state.get("profiling_accounting", {}).values()
+        )
+        if reason == "missing_current_stage_final" and now >= deadline:
+            reason = "deadline_exhausted"
+        result["execution"].update(
+            stage_id=state["stage_id"], reference_epoch=state["reference_epoch"],
+            protocol_id=state["protocol_id"], final_block_reason=reason,
+            remaining_rounds=plan["round_limit"] - len(state["rounds"]),
+            pending_stage=(remaining[0]["stage_id"] if remaining and
+                           result["execution"]["completed_rounds"] >=
+                           remaining[0]["after_completed_rounds"] else None),
+        )
+        if reason:
+            result["execution"]["retained_final_attempt_id"] = (
+                final["attempt_id"] if final else None)
+            if state.get("terminal_inconclusive"):
+                result["execution"]["stage_outcome"] = "INCONCLUSIVE"
+            for row in result["final_attempts"]:
+                row["current"] = False
+            gap(result, "FINAL_NOT_RUN", "final_acceptance", reason)
+            return
+    elif (reason := state.get("terminal_inconclusive")) or (
+        final and final.get("reference_epoch", state.get("reference_epoch"))
+        != state.get("reference_epoch")
+    ):
+        for row in result["final_attempts"]:
+            row["current"] = False
+        gap(result, "FINAL_NOT_RUN", "final_acceptance", reason or "missing_current_epoch_final")
+        return
     if final is None:
-        gap(result, "FINAL_NOT_RUN", "final_acceptance", "Independent final evaluation is absent")
+        gap(result, "FINAL_NOT_RUN", "final_acceptance", state.get("reference_block_reason")
+            or "Independent final evaluation is absent")
         return
     current = next((item for item in result["final_attempts"] if item["current"]), None)
     if current is None:
         raise ValueError("Service final is missing from committed attempts")
-    assessment(result, final.get("assessment"), current["assessment_ref"],
-               scope="independent_final")
+    scope = ("additional_constraints" if final.get("stage_scope") == "additional_constraints"
+             else "independent_final")
+    assessment(result, final.get("assessment"), current["assessment_ref"], scope=scope)
     provenance = (current["assessment_provenance"]
                   if result["acceptance"]["status"] == "assessed" else None)
     result["acceptance"]["assessment_provenance"] = provenance
@@ -300,6 +401,113 @@ def _service_reuse(snapshot, result, plan, state, campaign, *, plan_ref, state_r
         }
 
 
+def _reference_policy(plan, state):
+    policy = {
+        **{key: plan[key] for key in ("comparison", "service_lifetime") if key in plan},
+        **{key: state[key] for key in ("reference_epoch", "reference_guard_state",
+                                      "reference_block_reason", "terminal_inconclusive")
+           if key in state},
+    }
+    comparison = policy.get("comparison", {})
+    guard = comparison.get("reference_guard", {})
+    if probe := guard.get("short_check"):
+        short_check = {**probe, "command": safe_argv(probe.get("command"))}
+        policy["comparison"] = {
+            **comparison, "reference_guard": {**guard, "short_check": short_check},
+        }
+    return policy
+
+
+def _retained_attempt(snapshot, result, record):
+    observation, ref = snapshot.object(record["path"] + "/observation.json", "assessment",
+                                       record.get("observation_sha256"))
+    if observation is not None and observation != {
+        key: value for key, value in record.items() if key != "observation_sha256"
+    }:
+        gap(result, "ASSESSMENT_CONFLICT", ref, "Cached and retained observations disagree")
+        return None, ref
+    return observation, ref
+
+
+def _iterative_assessment(record, result, ref):
+    value = record.get("assessment")
+    if (
+        isinstance(value, dict)
+        and value.get("status") in ("completed", "candidate_failure", "infrastructure_failure",
+                                    "interrupted")
+        and value.get("verdict") in ("PASS", "FAIL", "INCONCLUSIVE")
+    ):
+        return value
+    gap(result, "ASSESSMENT_UNAVAILABLE", ref,
+        "No readable assessment remains in the retained observation or committed state")
+    return None
+
+
+def _sequential_final_attempts(snapshot, result, state, state_ref, final):
+    history = []
+    for index, record in enumerate(state["attempts"]):
+        if record["kind"] != "final":
+            continue
+        observation, ref = _retained_attempt(snapshot, result, record)
+        value = _iterative_assessment(observation if observation is not None else record,
+                                      result, ref)
+        if value is not None and observation is None:
+            gap(result, "CACHED_ASSESSMENT_UNVERIFIED", ref,
+                "The retained final is unavailable or differs from committed state")
+        assessment_ref = ref if observation is not None else state_ref
+        row = {
+            "attempt_id": record["attempt_id"], "candidate_id": record.get("candidate_id"),
+            "reference_epoch": record["reference_epoch"],
+            "verdict": (value or {}).get("verdict"), "current": record == final,
+            "status": (value or {}).get("status"),
+            "assessment_ref": assessment_ref,
+            "assessment_provenance": {
+                "kind": "retained_observation" if observation is not None else "cached_state",
+                "artifact_ref": assessment_ref,
+                "json_pointer": ("/assessment" if observation is not None
+                                 else f"/attempts/{index}/assessment"),
+                "verification": "verified" if observation is not None else "unverified",
+            } if value is not None else None,
+        }
+        if recovery := record.get("recovery"):
+            row["recovery_ref"] = snapshot.file(recovery["path"], "recovery", recovery["sha256"])
+        history.append(row)
+    return history
+
+
+def _sequential_final_references(snapshot, result, plan, state, final, indexes):
+    references = (final["initial"], final["parent"])
+    if (not references[0] or references != (
+            state["initial_reference"], (state["best"] or {}).get("parent_reference_at_acceptance")
+    )):
+        return False
+    valid, refs = True, []
+    for reference in (row for row in references if row is not None):
+        index = indexes.get(reference["attempt_id"])
+        if index is None or reference["reference_epoch"] != final["reference_epoch"]:
+            return False
+        attempt = state["attempts"][index]
+        observation, ref = _retained_attempt(snapshot, result, attempt)
+        refs.append(ref)
+        parent = reference["path"] == attempt["path"] + "/parent"
+        expected = {
+            "path": attempt["path"] + "/" + ("parent" if parent else plan["candidate_name"]),
+            "observation": attempt["path"] + "/observation.json",
+            "sha256": attempt.get("parent_sha256" if parent else "candidate_sha256"),
+            "score": (attempt["assessment"].get("parent_assessment") or {}).get("score")
+            if parent else attempt["assessment"]["score"],
+        }
+        if any(reference.get(key) != value for key, value in expected.items()):
+            return False
+        candidate = snapshot.candidate(reference["path"], reference["sha256"])
+        valid &= bool(observation is not None and candidate["verified"])
+        refs.append(snapshot.file(attempt["path"] + "/execution/execution.json", "execution",
+                                  attempt["execution_sha256"]))
+        refs.extend(snapshot.file(attempt["path"] + "/" + name, "measurement", expected)
+                    for name, expected in attempt["assessment"]["evidence_files"].items())
+    return valid and snapshot.verified(refs)
+
+
 def iterative(snapshot, result):
     plan, plan_ref = snapshot.object("plan.json", "plan", required=True)
     state, state_ref = snapshot.object("state.json", "control", required=True)
@@ -318,13 +526,18 @@ def iterative(snapshot, result):
             snapshot, result, plan, state, campaign, plan_ref=plan_ref, state_ref=state_ref,
         )
         return
-    if (
-        type(plan.get("schema_version")) is not int
-        or plan["schema_version"] not in (1, 2)
-        or type(state.get("schema_version")) is not int
-        or state["schema_version"] != 1
-    ):
+    sequential = plan.get("schema_version") == 4
+    if (type(plan.get("schema_version")) is not int or plan["schema_version"] not in (1, 2, 4)
+            or type(state.get("schema_version")) is not int
+            or state["schema_version"] != (3 if sequential else 1)):
         raise ValueError("Unsupported optimization record version")
+    if sequential and (
+        plan.get("task_source") != "project"
+        or plan["comparison"].get("protocol") != "reference_then_candidate"
+        or plan["service_lifetime"].get("scope") != "task_protocol"
+        or any(campaign.get(key) != plan[key] for key in ("comparison", "service_lifetime"))
+    ):
+        raise ValueError("Incompatible sequential project campaign records")
     if digest(plan) != state.get("plan_digest") or campaign.get("plan_digest") != digest(plan):
         raise ValueError("Frozen plan and committed state disagree")
     result["campaign"].update(
@@ -364,8 +577,16 @@ def iterative(snapshot, result):
             **selected,
             "configuration": plan.get("evaluation_settings"),
         }
-    rounds = state.get("rounds", [])
+    rounds = state["rounds"] if sequential else state.get("rounds", [])
+    completed = sum(row["terminal"] is True for row in rounds) if sequential else len(rounds)
+    search_records = ([record for record in state["attempts"] if record["kind"] == "round"]
+                      if sequential else rounds)
+    attempt_indexes = ({record["attempt_id"]: index for index, record in
+                        enumerate(state["attempts"])} if sequential else {})
     final = state.get("final")
+    if sequential and final and (state.get("terminal_inconclusive")
+                                or final["reference_epoch"] != state["reference_epoch"]):
+        final = None
     parsed = []
     final_value = None
     final_refs = []
@@ -373,20 +594,14 @@ def iterative(snapshot, result):
     final_observation = None
     final_assessment_verified = False
     result["rounds"], result["metrics"], result["checks"] = [], [], []
-    records = [*rounds, *([final] if final else [])]
+    records = [*search_records, *([final] if final else [])]
     for index, record in enumerate(records):
-        is_final = index == len(rounds)
+        is_final = index == len(search_records)
         phase = "final" if is_final else "search"
         directory = record["path"]
-        observation, ref = snapshot.object(
-            directory + "/observation.json", "assessment", record.get("observation_sha256")
-        )
+        attempt_id = record["attempt_id"] if sequential else directory.rsplit("/", 1)[-1]
         # Compare cached assessment with its independently retained original.
-        if observation is not None and observation != {
-            k: v for k, v in record.items() if k != "observation_sha256"
-        }:
-            observation = None
-            gap(result, "ASSESSMENT_CONFLICT", ref, "Cached and retained observations disagree")
+        observation, ref = _retained_attempt(snapshot, result, record)
         # Committed state retains history when the original is lost or conflicts;
         # this fallback is never current verification.
         historical = observation if observation is not None else record
@@ -395,26 +610,15 @@ def iterative(snapshot, result):
             "kind": "retained_observation" if observation is not None else "cached_state",
             "artifact_ref": assessment_ref,
             "json_pointer": (
-                "" if observation is not None else "/final" if is_final else f"/rounds/{index}"
+                "" if observation is not None else "/final" if is_final
+                else f"/attempts/{attempt_indexes[record['attempt_id']]}" if sequential
+                else f"/rounds/{index}"
             )
             + "/assessment",
             "verification": "verified" if observation is not None else "unverified",
         }
-        value = historical.get("assessment")
-        if (
-            not isinstance(value, dict)
-            or value.get("status")
-            not in ("completed", "candidate_failure", "infrastructure_failure", "interrupted")
-            or value.get("verdict") not in ("PASS", "FAIL", "INCONCLUSIVE")
-        ):
-            value = None
-            gap(
-                result,
-                "ASSESSMENT_UNAVAILABLE",
-                ref,
-                "No readable assessment remains in the retained observation or committed state",
-            )
-        elif observation is None:
+        value = _iterative_assessment(historical, result, ref)
+        if value is not None and observation is None:
             gap(
                 result,
                 "CACHED_ASSESSMENT_UNVERIFIED",
@@ -448,6 +652,11 @@ def iterative(snapshot, result):
             )]
         for name, expected in (value or {}).get("evidence_files", {}).items():
             evidence_refs.append(snapshot.file(directory + "/" + name, "measurement", expected))
+        short_check_ref = None
+        if sequential and (receipt := execution.get("short_check")) and receipt.get("receipt_path"):
+            short_check_ref = snapshot.file(receipt["receipt_path"], "short_check",
+                                            receipt.get("receipt_sha256"))
+            evidence_refs.append(short_check_ref)
         usage_source = (record.get("observations") or {}).get("usage_source")
         usage_record = observation or {}
         if usage_source:
@@ -461,6 +670,18 @@ def iterative(snapshot, result):
         if value:
             if observation is not None:
                 result["metrics"].extend(_metrics(value, plan, phase, ref))
+                if sequential:
+                    performance = value.get("performance") or {}
+                    for row in result["metrics"][metric_start:]:
+                        row.update(reference_epoch=record["reference_epoch"],
+                                   parent_change=number(performance.get("parent_change")),
+                                   initial_change=number(performance.get("initial_change")))
+            reported = value
+            probe = value.get("reference_guard")
+            if (sequential and isinstance(probe, dict)
+                    and isinstance(process := probe.get("process"), dict)):
+                process_view = {**process, "argv": safe_argv(process.get("argv"))}
+                reported = {**value, "reference_guard": {**probe, "process": process_view}}
             result["checks"].append(
                 {
                     "name": "frozen_assessment",
@@ -468,7 +689,7 @@ def iterative(snapshot, result):
                     "phase": phase,
                     "execution_state": value.get("status"),
                     "gate_ref": plan_ref,
-                    "observation": value,
+                    "observation": reported,
                     "verdict": value.get("verdict"),
                     "assessment_provenance": provenance,
                     "evidence_refs": list(dict.fromkeys([assessment_ref, ref, *evidence_refs])),
@@ -479,7 +700,7 @@ def iterative(snapshot, result):
             final_candidate, final_observation = candidate, historical
             final_assessment_verified = observation is not None and value is not None
             result["final"] = {
-                "attempt_id": directory.rsplit("/", 1)[-1],
+                "attempt_id": attempt_id,
                 "fingerprint": record.get("candidate_sha256"),
                 "protocol_ref": plan_ref,
                 "assessment_ref": assessment_ref,
@@ -500,8 +721,8 @@ def iterative(snapshot, result):
             best_after = record.get("best_after", {})
             result["rounds"].append(
                 {
-                    "round": index + 1,
-                    "attempt_id": directory.rsplit("/", 1)[-1],
+                    "round": record["round_number"] if sequential else index + 1,
+                    "attempt_id": attempt_id,
                     "candidate_fingerprint": record.get("candidate_sha256"),
                     "candidate_id": record.get("candidate_id"),
                     "assessment_status": (value or {}).get("status"),
@@ -523,29 +744,38 @@ def iterative(snapshot, result):
                     "metric_refs": list(range(metric_start, len(result["metrics"]))),
                     "selection_decision": (
                         "interrupted" if interrupted else "retained"
-                        if best_after.get("candidate_id") == record.get("candidate_id")
+                        if (record["selected"] if sequential
+                            else best_after.get("candidate_id") == record.get("candidate_id"))
                         else "not_retained"
                     ),
                     "best_candidate": best_after,
                     "best_score": best_after.get("score"),
+                    **({"reference_epoch": record["reference_epoch"],
+                        "short_check_ref": short_check_ref} if sequential else {}),
                 }
             )
-    for record in state.get("final_attempts", []):
-        directory = record["path"]
-        recovery = record["recovery"]
-        result.setdefault("final_attempts", []).append({
-            "attempt_id": directory.rsplit("/", 1)[-1],
-            "status": "interrupted",
-            "assessment_ref": snapshot.file(
-                directory + "/observation.json", "assessment", record["observation_sha256"]
-            ),
-            "recovery_ref": snapshot.file(recovery["path"], "recovery", recovery["sha256"]),
-        })
+    if sequential:
+        result["final_attempts"] = _sequential_final_attempts(
+            snapshot, result, state, state_ref, final)
+    else:
+        for record in state.get("final_attempts", []):
+            directory = record["path"]
+            recovery = record["recovery"]
+            result.setdefault("final_attempts", []).append({
+                "attempt_id": directory.rsplit("/", 1)[-1],
+                "status": "interrupted",
+                "assessment_ref": snapshot.file(
+                    directory + "/observation.json", "assessment", record["observation_sha256"]
+                ),
+                "recovery_ref": snapshot.file(recovery["path"], "recovery", recovery["sha256"]),
+            })
     if pending := state.get("pending"):
         result["rounds"].append(
             {
-                "round": None if pending["kind"] == "final" else len(rounds) + 1,
-                "attempt_id": pending["path"].rsplit("/", 1)[-1],
+                "round": pending.get("round_number") if sequential else
+                None if pending["kind"] == "final" else len(rounds) + 1,
+                "attempt_id": pending["attempt_id"] if sequential else
+                pending["path"].rsplit("/", 1)[-1],
                 "phase": pending["kind"],
                 "candidate_fingerprint": pending.get("candidate_sha256"),
                 "hypothesis": pending.get("hypothesis"),
@@ -566,21 +796,23 @@ def iterative(snapshot, result):
             "max_seconds": plan.get("max_seconds"),
             "final_reserve_seconds": plan.get("final_reserve_seconds"),
         },
-        "completed_rounds": len(rounds),
+        "completed_rounds": completed,
         "round_limit": plan.get("round_limit"),
         "round_mode": plan.get("round_mode"),
         "stop_reason": state.get("stop_reason"),
         "started_at": timestamp(state.get("started_at")),
         "ended_at": timestamp(state.get("settled_at")),
     }
+    if sequential:
+        result["execution"].update(_reference_policy(plan, state))
     if gate := state.get("cleanup_unconfirmed"):
         result["execution"]["cleanup_unconfirmed"] = snapshot.file(
             gate["path"], "recovery", gate["recovery_sha256"]
         )
     rounds_complete = (
-        len(rounds) == plan["round_limit"]
+        completed == plan["round_limit"]
         if plan["round_mode"] == "exact"
-        else 0 < len(rounds) <= plan["round_limit"] and bool(state.get("stop_reason"))
+        else 0 < completed <= plan["round_limit"] and bool(state.get("stop_reason"))
     )
     finished = (
         rounds_complete
@@ -601,7 +833,13 @@ def iterative(snapshot, result):
             "cached state; unverified against the retained final observation"
         )
     if not final:
-        gap(result, "FINAL_NOT_RUN", "final_acceptance", "Independent final evaluation is absent")
+        reason = None
+        if sequential:
+            reason = (state.get("terminal_inconclusive") or state.get("reference_block_reason")
+                      or ("missing_current_conditions_acceptance"
+                          if state.get("requires_current_conditions_acceptance") else None))
+        gap(result, "FINAL_NOT_RUN", "final_acceptance",
+            reason or "Independent final evaluation is absent")
     fingerprint_bound = bool(
         selected
         and final_candidate
@@ -638,8 +876,17 @@ def iterative(snapshot, result):
                 "final_acceptance",
                 "Neither file fingerprint nor exact revision/run/config binding verifies",
             )
+    references_verified = True
+    if sequential and final:
+        references_verified = (_sequential_final_references(
+            snapshot, result, plan, state, final, attempt_indexes)
+            and any(row["current"] for row in result["final_attempts"]))
+        if not references_verified:
+            gap(result, "REFERENCE_EVIDENCE_UNVERIFIED", "final_acceptance",
+                "The recorded initial or acceptance-parent evidence could not be verified")
     current = (
         bound
+        and references_verified
         and final_assessment_verified
         and snapshot.verified(frozen_refs)
         and snapshot.verified(final_refs)
@@ -682,7 +929,8 @@ def iterative(snapshot, result):
             if optimization_speedup is None and selection.get("metric") == "speedup":
                 optimization_speedup = score
     result["outcome"]["optimization_speedup"] = optimization_speedup
-    result["usage"]["tokens"] = _usage(parsed[: len(rounds)], state_ref, "settled_search_rounds")
+    result["usage"]["tokens"] = _usage(parsed[: len(search_records)], state_ref,
+                                       "search_attempts" if sequential else "settled_search_rounds")
     if final:
         # A final caller export observes the whole session; never add it to round usage.
         result["usage"]["session_tokens"] = _usage(

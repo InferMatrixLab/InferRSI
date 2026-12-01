@@ -185,10 +185,10 @@ For an executable campaign, prepare the complete launch before presenting the
 final card. Pass the same project, protocol and budget options to both commands.
 
 ```text
-inferrsi campaign start ... --intake <record.json> --prepare-intake
+inferrsi session start project ... --intake <record.json> --prepare-intake
 # Read back the returned task_brief, including campaign_launch. Wait for the user's card reply.
 inferrsi task intake answer --record <record.json> --question <returned-brief-id> --value approve
-inferrsi campaign start ... --intake <record.json>
+inferrsi session start project ... --intake <record.json>
 ```
 
 Preparation stages the inputs in a temporary directory, compares them with the
@@ -199,6 +199,23 @@ preparation again with the same settings preserves an existing approval. A
 changed launch needs a fresh card. Planning-only briefs can still be reviewed.
 Before service configuration is bound, the brief labels its quality inputs
 provisional. Show the prepared inequality on the final card for a measured run.
+
+For the default `protocol.comparison=reference_then_candidate`, record
+`protocol.execution_protocol` as `task_protocol` for one-shot commands or
+`attempt` for a managed service. For a managed service, also record
+`protocol.service_lifecycle`. The approved `protocol.reference_guard` must
+match the guard supplied via `--reference-guard` for one-shot commands or in
+`--evaluation-config` for a managed service. Freeze a maximum age, completed
+round limit, or both. A baseline short check is optional. To disable the guard,
+record `{"disabled": true, "reason": "<nonempty justification>"}`, prepare the
+launch and obtain explicit approval for that exact brief. An unreviewed reason
+does not authorize execution.
+
+An already approved legacy brief with `protocol.comparison=service_reuse` and
+no guard can launch unchanged with the deprecated `--evaluation-mode service_reuse`.
+To use the new default, update the comparison and guard and approve a new brief.
+For paired measurements choose `protocol.comparison=abba` and start with
+`--comparison abba`, without a reference guard.
 
 Start rechecks the selected gate and the approved launch before creating the
 campaign. Missing, stale and mismatched approval exits with status 2. A matching
