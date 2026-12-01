@@ -6,6 +6,7 @@ is generated at build time and does not define the session execution contract.
 """
 
 import ast
+import functools
 import hashlib
 import json
 from importlib.resources import files
@@ -71,6 +72,12 @@ def _imports(tree, package, path):
         yield resolve_name(argument.value, package)
 
 
+@functools.cache
+def _module_imports(source: bytes, package: str, relative: str) -> tuple[str, ...]:
+    # The result depends only on these arguments, so unchanged sources are parsed once.
+    return tuple(_imports(ast.parse(source, relative), package, relative))
+
+
 def source_files(root):
     """Derive the internal import closure, including package initializers and lazy imports."""
     pending = list(_ROOTS)
@@ -94,7 +101,7 @@ def source_files(root):
             pending.append(name.rpartition(".")[0])
         relative = path.relative_to(root).as_posix()
         sources.add(relative)
-        pending.extend(_imports(ast.parse(path.read_bytes(), relative), package, relative))
+        pending.extend(_module_imports(path.read_bytes(), package, relative))
     return sorted(sources)
 
 

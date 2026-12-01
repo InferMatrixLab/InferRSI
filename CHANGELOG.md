@@ -33,6 +33,10 @@
 
 ### Fixed
 
+- Session commands no longer re-parse the runtime's Python sources on every runtime-identity
+  check (Refs #862). The import closure of each source is cached by its exact bytes, so a
+  changed file is still parsed again and the frozen-runtime refusal is unchanged. Each check
+  took about one second, and service commands run it about twice.
 - Six Apps defects from the 2026-11-23 repository review (Refs #595, group 2):
   - CUDA inspection and qualification share one whole-token device-model match, so
     `--device-model L4` no longer accepts an `L40S`.

@@ -1758,6 +1758,25 @@ def test_runtime_identity_covers_migrated_process_domain_and_not_removed_executo
     assert identity["apps/workflows/campaign.py"] == sha256(root / "apps/workflows/campaign.py")
 
 
+def test_runtime_identity_parses_only_changed_sources(tmp_path, monkeypatch):
+    # Every session command checks the identity, so unchanged sources must not be parsed again.
+    installed = Path(str(_runtime.files("inferrsi")))
+    for name in session_runtime_identity():
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(installed / name, target)
+    monkeypatch.setattr(_runtime, "files", lambda _: tmp_path)
+    first = session_runtime_identity()
+    parsed = _runtime._module_imports.cache_info().misses
+    assert session_runtime_identity() == first
+    assert _runtime._module_imports.cache_info().misses == parsed
+    path = tmp_path / "harness/records/evidence.py"
+    path.write_bytes(path.read_bytes() + b"\n# Changed after the first identity.\n")
+    changed = session_runtime_identity()
+    assert changed["harness/records/evidence.py"] != first["harness/records/evidence.py"]
+    assert _runtime._module_imports.cache_info().misses == parsed + 1
+
+
 def test_runtime_identity_rejects_computed_dynamic_imports(tmp_path, monkeypatch):
     identity = session_runtime_identity()
     installed = Path(str(_runtime.files("inferrsi")))
