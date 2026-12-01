@@ -13,7 +13,7 @@
     "deleted container state"
   ],
   "limitations": [
-    "This inventory describes the public compact projection and the declared archive review boundary.",
-    "The external v2 archive is not currently retrievable, so this repository checkout cannot independently repeat its privacy scan or verify its complete member set."
+    "This inventory describes only the public compact projection committed to the repository.",
+    "No complete external archive is retrievable or declared as a deliverable, so this record makes no privacy or completeness claim about unavailable bytes."
   ]
 }

@@ -63,18 +63,12 @@
     },
     "h3-ref2va-ascend-history-20261118": {
       "kind": "campaign",
-      "manifests": [
-        {
-          "path": "results/artifacts.json",
-          "schema": "archive-sha256",
-          "field": "archive",
-          "artifact": "results/h3-ref2va-ascend-history-20261118-v2.tar.gz"
-        }
-      ],
+      "manifests": [],
       "external": [
         "Historical record tracked in Issue #520; performance and quality remain INCONCLUSIVE.",
-        "The versioned archive contains privacy-reviewed text and structured evidence but excludes generated media, controlled originals, model/cache payloads, the complete VBench workspace, and deleted container state.",
-        "Archive integrity and arithmetic recomputation do not establish model-quality equivalence, service gains, or campaign acceptance."
+        "The compact repository record contains a 448-row source-observation index, summary, environment description, and retained-index arithmetic verifier.",
+        "Complete archives previously named v1 and v2 are unavailable and are not deliverables or verification dependencies. Their reported identities remain non-authoritative lineage metadata only.",
+        "Raw logs, generated media, controlled originals, model/cache payloads, source snapshots, the complete VBench workspace, and deleted container state remain unavailable."
       ]
     },
     "h3-ref2va-910c-4logical-20261101-297": {

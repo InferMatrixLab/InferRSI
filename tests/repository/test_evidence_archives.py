@@ -418,7 +418,6 @@ def test_inventory_format_validation_and_budget_projection_are_offline(monkeypat
         "deepseek-v41-flash-service-reuse-20261124",
         "minicpm-vllm-seedtts",
         "h3-image-ascend",
-        "h3-ref2va-ascend-history-20261118",
         "h3-ref2va-910c-4logical-20261101-297",
         "qwen38-h20-fp8-single-request-vllm032",
     }

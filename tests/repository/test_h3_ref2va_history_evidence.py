@@ -25,6 +25,13 @@ def test_h3_history_recomputation_passes():
     assert output["nonzero_return_code_rows"] == 7
 
 
+def test_h3_history_has_no_external_archive_dependency():
+    assert not (BUNDLE / "results/artifacts.json").exists()
+    lineage = json.loads((BUNDLE / "results/archive-lineage.json").read_text(encoding="utf-8"))
+    assert lineage["availability"] == "unavailable"
+    assert lineage["authority"] is None
+
+
 def test_h3_history_recomputation_rejects_summary_only_speedup_edit(tmp_path):
     bundle = tmp_path / BUNDLE.name
     shutil.copytree(BUNDLE, bundle)

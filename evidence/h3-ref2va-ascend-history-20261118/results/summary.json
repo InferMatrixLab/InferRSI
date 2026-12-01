@@ -48,7 +48,7 @@
     "Historical PASS labels are retained only as source observations.",
     "Containers were deleted; only retained files were collected.",
     "<VBENCH_ROOT> was sampled for structured/text evidence, not mirrored in full.",
-    "Media files and large caches are not included in this archive.",
+    "Media files, raw logs, source snapshots, and large caches are not included in this compact repository record.",
     "The profiled base_tp4_c03_v032_prof observation reports 3 foreign requests and is treated as contaminated-session context, not as a retained ratio input."
   ]
 }
