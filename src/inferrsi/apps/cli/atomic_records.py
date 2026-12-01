@@ -131,7 +131,7 @@ class InstalledRecords:
                 view["decision_card"] = {
                     "ref": ref,
                     "revision": revision,
-                    "status": "available",
+                    "status": projected["status"],
                     "card_bytes": projected["card_bytes"],
                     "read_args": list(card_args),
                     "open_argv": [*launcher(), *card_args],
