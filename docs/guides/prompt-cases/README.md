@@ -21,3 +21,17 @@ Add the case as `docs/guides/prompt-cases/<task-slug>.md`. Copy
 placeholders. Use a short task slug for the filename. Leave private and
 run-specific values as placeholders. Do not commit traces, transcripts, or
 run logs in this directory.
+
+## Cases
+
+- [service-reuse-decode-latency](service-reuse-decode-latency.md): search for
+  lower decode latency on a running service under a frozen service-reuse
+  protocol.
+- [stacked-round-image-latency](stacked-round-image-latency.md): stack several
+  optimization rounds on an image engine while keeping images identical.
+- [day0-checkpoint-bringup](day0-checkpoint-bringup.md): bring a new checkpoint
+  up in an existing engine and show parity with a reference.
+- [local-exploratory-search](local-exploratory-search.md): run exploratory
+  rounds on one machine without an acceptance issue.
+- [repository-intake-review](repository-intake-review.md): assess an external
+  repository as a knowledge source before intake.
