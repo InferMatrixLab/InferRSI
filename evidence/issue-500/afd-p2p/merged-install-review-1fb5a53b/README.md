@@ -1,0 +1,16 @@
+# PR #841 AFD P2P installed Reader replay
+
+Both sets of receipts come from fresh wheel installations outside the checkout. Each wheel was built from its pinned merge tree via sdist with the sealed generation staged explicitly and the legacy library excluded.
+
+- `e8b57f3d8a5d94512158af4ea2315c9b6ff85d08 + 1fb5a53b1305aba037d730f0e797f44249815550` produces merge tree `19b8b5e5615bea917214da1e60fcdb871f0a5a01` and generation `sha256:8538a59d715eafe55cb335e49b22ee9bcf4c97505541d0f344f9ccbd9fe218f5`. The checkout revision is `sha256:acb67576857a66661267e586e1e4f02b3ed56d3620e6ada6880c66878d28744e`. Independent generation builds matched all 3583 sealed files and the wheel installation preserved them. Reader body bytes were L0 230, L1 4351, L2 84312, L3 114299.
+- `ae3e0a082b98bb1d0d40d4339f74333700621a03 + 1fb5a53b1305aba037d730f0e797f44249815550` produces merge tree `ff0d4e15d912563010cdf0b8fd0ac6fbae1d10ac` and generation `sha256:d49dad893c37cd3f9e992dd9d001e416a1b57007cce439a40eb0362c4c7e6093`. The checkout revision is `sha256:ed6d2a842890a53a6c4b4c3ba6f196fde09c744a780cfba5bbab059359ef6557`. Independent generation builds matched all 4136 sealed files and the wheel installation preserved them. Reader body bytes were L0 230, L1 4351, L2 84312, L3 114299.
+
+The default installations preserved every sealed file and added only Python bytecode caches, 72 on the review base and 84 on the newer base. The review base's Reader rejected those extra files, so its replay used a fresh offline installation with `pip --no-compile`. The newer base's Reader verified the default installation with its caches present.
+
+The same six original paths total 114,299 bytes. Each original matched the official v0.3.4 wheel, source Git and installed candidate bytes. The previous v0.3.4 evidence was reused under SHA-256 `943714721280ce22ef9981d09eaf741b8fa0a74acc12071a44c5b286b943c462`.
+
+The L2 group delivers the two ordered guide slices, vLLM KV lifetimes, benchmark design, and dense performance evidence. The L3 group delivers dense evidence, benchmark design, the complete guide, the license, source notes, and vLLM KV lifetimes in that order. The three reused atoms retain their exact revisions and digests across L2 and L3. At the exact budget the whole group is returned. The one-byte-short budget, stale checkout revision, parent denial and individual required-atom denials each return zero body bytes.
+
+The checkout identity is `checkout:audit-afd-p2p-exchanges`. Migration of `package:inferrsi.cuda.skills.audit_afd_p2p_exchanges` and its owner and non-owner resource authorization belong to package integration under [#714](https://github.com/InferMatrixLab/InferRSI/issues/714#issuecomment-7249225979) and acceptance under [#715](https://github.com/InferMatrixLab/InferRSI/issues/715). Both candidate Readers return `unavailable_revision` for the old package revision. The installed CLI on the newer base also refuses the archived package call and emits zero stdout bytes.
+
+`build.py --help` lists the Git repository, offline build environment, dependency wheelhouse, v0.3.4 wheel, and extracted v0.3.4 package required to build either pin. `replay.py --help` lists the build outputs and archived v0.3.4 CLI receipts it consumes. Run the replay from the build output directory with the Python executable of the virtual environment recorded in `build.json`.
