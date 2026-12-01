@@ -30,8 +30,8 @@ metadata:
         "refusal_point": "Keep the cause unresolved if the target dependency, clock alignment, delivered work or intervention cannot be established."
       },
       "recommendations": [
-        "Trace backwards from the metric endpoint, or downstream from a sustained queue. Identify the prerequisite that delays progress.",
-        "Attach an artifact locator and replayable extraction. Keep local signal, outcome and candidate selection separate."
+        "Work top-down: choose the objective, find the time hotspot by coarse profile, then add nested scopes and metrics before attributing cost.",
+        "Classify the costliest scope as host, communication or device execution, then confirm every hypothesis with one new controlled measurement."
       ],
       "validation_plan": [
         "Replay the interval query on the supplied synthetic example and inspect its event boundary arithmetic.",
@@ -75,63 +75,93 @@ metadata:
 # Diagnose an inference bottleneck
 
 A bottleneck limits a named metric under specific workload, output, quality and
-resource conditions. At baseline, produce a candidate explanation and the
-observation that would disprove it. Revisit it after a controlled round.
+resource conditions. Work top-down from the service objective to the kernel, and
+confirm every attribution with a new measurement: a faster kernel is not a faster
+service. At baseline, produce a candidate explanation and the observation that
+would disprove it, then revisit it after a controlled round.
 
-## Follow the metric to the limiting dependency
+## 1. Choose the objective
 
-1. **Anchor the measurement.** Record the workload, hardware, concurrency or
-   arrival rate, useful output, quality, metric direction, unit, aggregation and
-   clock endpoints. Use the campaign's frozen gate, budget and known noise.
-2. **Choose the trace cut that answers the question.**
-   - For latency, trace back from the user-visible endpoint. For a percentile,
-     inspect requests around the target quantile and their actual dependencies.
-     For a batch, follow the last completion that controls the benchmark stop,
-     including earlier requests that had to release an admission slot.
-   - For steady-state throughput, compare arrival and completion rates for the
-     same units over a sustained load window. Locate accumulating work or full
-     buffers and follow backpressure downstream until the blocked consumer's own
-     dependency is identified. A short burst or a starved input calls for a
-     different window or an input-supply hypothesis.
-   - For a ratio such as batch RTF, report the numerator and denominator for
-     each run. Fixed-output wall time can isolate the numerator's contribution
-     when generated output lengths differ.
-3. **Check observability on this path.** Join request, chunk and device events
-   using recorded identities and a common clock or explicit clock anchors.
-   Check that the specific endpoints and predecessor events exist. Global
-   event coverage alone cannot establish coverage at the tail. If a join,
-   clock or endpoint is missing, report the known subtotal and the smallest
-   missing observation that would distinguish the remaining causes. Two valid
-   benchmark elapsed times can still be compared when a missing cross-clock
-   anchor prevents attributing their difference to the device.
+Fix one target metric and its boundaries before opening a profiler: throughput,
+TTFT or TPOT, with the unit, aggregation, useful output, quality oracle and clock
+endpoints recorded. Separate prefill from decode; they have different limits and
+profiling them together hides both. For a ratio such as batch RTF, name the
+numerator and denominator for each run. Use the campaign's frozen gate, budget and
+known noise. Freeze the measurement boundary with
+[inference-benchmark-design](../inference-benchmark-design/SKILL.md) when the
+protocol is not already fixed.
 
-For each gap, ask which input, queue slot, producer, launch or device completion
-had to arrive last before work could advance. Carry that dependency forward
-to the objective endpoint. Save the artifact and event IDs, time window and
-replayable extraction with the resulting duration or rate. A top-k ranking or
-overlap can suggest where to look. The dependency explains why a delay matters.
+## 2. Find the hotspot
 
-## Bound the effect and design one control
+Locate where time goes before instrumenting finely. At the service level, read the
+step or stage timeline and find the stage or interval that dominates the objective:
+for a latency percentile inspect requests around the target quantile, for a batch
+follow the last completion that controls the stop (including requests that had to
+release an admission slot), for steady-state throughput compare arrival and
+completion rates over a sustained window and follow backpressure to the blocked
+consumer. At the process level, run one coarse profile and rank the Python call
+path by self time. The result is a top-k list of costly locations; carry one or
+two forward.
 
-Merge overlapping intervals in the same clock and scope before assigning
-elapsed time. A real-time input pace or an admission limit can bound batch
-completion even if the accelerator is idle. Keep the combined bound separate
-from the time attributable to one stage. Use
-[performance-ceiling-analysis](../performance-ceiling-analysis/SKILL.md)
-to compare plausible removable time or capacity against the target gap.
-For a CUDA host-preparation hypothesis, map the actual worker markers and
-measurement window before calculating host work exposed during device gaps.
-[Trace evidence and worked controls](references/trace-evidence.md) includes
-an executable overlap query, its scope and the upstream methods.
+## 3. Add scope
 
-Predict both a local observation and the metric outcome, name a competing
-explanation, and select one in-scope change that separates them. Compare on
-the same input, load, resource, output and quality contract. A diagnostic
-bypass that changes the delivered work establishes at most a conditional bound.
-Use the agreed number of trials. If a small difference cannot be distinguished
-from known or uncharacterized variation, record that uncertainty.
+Annotate the chosen hotspot with nested named scopes and decompose it into a tree
+of sub-intervals, so a single expensive block resolves into its parts. Slice the
+workload by condition so the scopes cover only the case under study, for example
+decode only or the tail sessions that control a batch stop. Join request, chunk
+and device events on a common clock or explicit anchors. Global event coverage
+alone does not establish coverage at the tail; if a join, clock or endpoint is
+missing, report the known subtotal and the smallest missing observation that would
+distinguish the remaining causes.
 
-## Record the conclusion and choose the next search
+## 4. Add metrics
+
+Attach heavier metrics only to the scopes that matter, because shapes, memory
+accounting and stacks each cost time: operator shapes, host (CPU) time, device
+time, and memory bytes moved. For each sub-interval ask which input, queue slot,
+producer, launch or device completion had to arrive last before work could
+advance, and carry that dependency to the objective endpoint. Save the artifact
+and event IDs, time window and a replayable extraction with the resulting duration
+or rate.
+
+## 5. Attribute with the taxonomy
+
+Rank the costliest scopes and classify each as host preparation, communication or
+device execution.
+
+| Dominant cost in the scope | Reading | Where to look next |
+|---|---|---|
+| Host (CPU) time with the device idle in the gap | Launch, input preparation or submission arrives late | Map the worker markers and the measurement window, then attribute host work exposed during device gaps |
+| Device busy but kernels separated by waits | Communication, synchronization or a stream dependency | Check collective and copy overlap and stream ordering on this path |
+| Kernel execution time itself dominates | Device-bound work | Continue to step 6 on this scope only |
+
+Merge overlapping intervals in the same clock and scope before assigning elapsed
+time. A real-time input pace or an admission limit can bound completion even when
+the accelerator is idle; keep that combined bound separate from the time
+attributable to one stage. Use
+[performance-ceiling-analysis](../performance-ceiling-analysis/SKILL.md) to
+compare plausible removable time or capacity against the target gap, and stop
+descending a scope whose achievable headroom is smaller than the gap.
+[Trace evidence and worked controls](references/trace-evidence.md) includes an
+executable overlap query, its scope and the upstream methods.
+
+## 6. Go into the kernel
+
+Only for a scope attributed to device execution, open the exported kernel trace
+and find which segment stalls most: memory traffic, work partitioning or
+occupancy. Propose one falsifiable kernel-level hypothesis. This step ends with a
+mechanism to test, not with a conclusion about the service metric.
+
+## 7. Confirm with a new measurement
+
+Re-measure every hypothesis once: a kernel or local signal that improves does not
+prove the objective improved. Predict both a local observation and the metric
+outcome, name a competing explanation, select one in-scope change that separates
+them, and compare on the same input, load, resource, output and quality contract.
+A diagnostic bypass that changes the delivered work establishes at most a
+conditional bound. Use the agreed number of trials; if a small difference cannot be
+distinguished from known or uncharacterized variation, record that uncertainty. If
+the hypothesis is not supported, return to step 2 and re-measure another hotspot.
 
 | Evidence in this workload | Attribution and next action |
 |---|---|
@@ -152,9 +182,9 @@ One change, predicted local signal, target outcome and falsifier:
 Observed local/target/output/quality, attribution status and next action:
 ```
 
-At baseline mark unmeasured predictions as pending. In an active campaign use
-its permitted knowledge route, reuse the diagnosis while it applies and record
-a fresh diagnosis when the limiting dependency changes. Use
+At baseline mark unmeasured predictions as pending. In an active campaign use its
+permitted knowledge route, reuse the diagnosis while it applies and record a fresh
+diagnosis when the limiting dependency changes. Use
 [optimization-search-policy](../../planning/optimization-search-policy/SKILL.md)
 to rank eligible interventions by expected target benefit, cost and earlier
 results. Submit one candidate and hypothesis through `session round`. The
