@@ -4,7 +4,13 @@ from datetime import datetime, timezone
 
 from inferrsi.harness.records.evidence import STAGES, relative_location, sanitized_text
 
-from .dashboard_data import _managed_diagnoses, _managed_submission, _number, _optimization
+from .dashboard_data import (
+    _diagnosis_view,
+    _managed_diagnoses,
+    _managed_submission,
+    _number,
+    _optimization,
+)
 from .dashboard_experiments import project_experiments
 from .retrieval_projection import cited_knowledge, managed_knowledge, public_value
 
@@ -28,12 +34,13 @@ def service_inputs(plan, state, captures):
         by_stage[settings["staged_evaluation"]["initial_stage_id"]] = objectives
         by_stage.update({row["stage_id"]: _objective_specs(row["settings"])
                          for row in state["stage_transitions"]})
-    diagnoses = [{"rounds": sorted({a["round_number"] for a in state["attempts"]
-                                  if a.get("diagnosis_id") == d["id"]
-                                  and a.get("round_number") is not None}),
-                  "bottleneck": d["bottleneck"],
-                  "measurement_summary": d["measurement_summary"]}
-                 for d in state.get("diagnoses", [])]
+    diagnoses = [
+        _diagnosis_view(d, {
+            a["round_number"] for a in state["attempts"]
+            if a.get("diagnosis_id") == d["id"] and a.get("round_number") is not None
+        })
+        for d in state.get("diagnoses", [])
+    ]
     queries = []
     for reference in state.get("contexts", []):
         kind = reference.get("kind")

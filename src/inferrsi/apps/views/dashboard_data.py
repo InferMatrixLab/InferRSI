@@ -703,6 +703,22 @@ def _managed_submission(record: dict) -> dict:
     }
 
 
+def _diagnosis_view(record: dict, rounds: set[int]) -> dict:
+    view = {
+        "rounds": sorted(rounds),
+        "bottleneck": sanitized_text(record["bottleneck"], limit=None),
+        "measurement_summary": sanitized_text(record["measurement_summary"], limit=None),
+    }
+    fields = record.get("measurement_fields")
+    keys = ("metric_and_scope", "limiting_dependency", "evidence",
+            "upper_bound", "control", "outcome")
+    if isinstance(fields, dict) and all(isinstance(fields.get(key), str) for key in keys):
+        view["measurement_fields"] = {
+            key: sanitized_text(fields[key], "", limit=None) for key in keys
+        }
+    return view
+
+
 def _managed_diagnoses(state: dict, submissions: list) -> list[dict]:
     """Keep each measurement once and associate only explicitly bound rounds."""
     rounds_by_id = {d["id"]: set() for d in state.get("diagnoses", [])}
@@ -715,12 +731,7 @@ def _managed_diagnoses(state: dict, submissions: list) -> list[dict]:
         if (ref["kind"] in ("delivered_context", "knowledge_search") and identity in rounds_by_id
                 and type(number) is int and number > 0):
             rounds_by_id[identity].add(number)
-    return [
-        {"rounds": sorted(rounds_by_id[d["id"]]),
-         "bottleneck": sanitized_text(d["bottleneck"], limit=None),
-         "measurement_summary": sanitized_text(d["measurement_summary"], limit=None)}
-        for d in state.get("diagnoses", [])
-    ]
+    return [_diagnosis_view(d, rounds_by_id[d["id"]]) for d in state.get("diagnoses", [])]
 
 
 def _managed_dashboard(root: Path, campaign: dict) -> dict:
