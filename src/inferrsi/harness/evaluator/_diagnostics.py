@@ -6,14 +6,10 @@ import ast
 import io
 import re
 import tokenize
+import unicodedata
 from pathlib import Path, PurePosixPath
 
 _SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$")
-_SAFE_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*){0,3}$")
-_SAFE_TYPE_RE = re.compile(
-    r"^(?:const\s+)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*){0,3}"
-    r"(?:\s*<[^<>\n\r/\\]{1,40}>)?(?:\s*[*&]+)?(?:\s+const)?$"
-)
 
 _DIAGNOSTIC_RE = re.compile(
     r"^(?P<path>[A-Za-z0-9_./-]+):(?P<line>[1-9]\d*)(?::(?P<col>[1-9]\d*))?"
@@ -29,16 +25,12 @@ _SYNTAX_DETAILS = (
 )
 
 _SAFE_IDENT = r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*){0,3}"
-_SAFE_TYPE = (
-    r"(?:const\s+)?[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*){0,3}"
-    r"(?:\s*<[^<>\n\r/\\]{1,40}>)?(?:\s*[*&]+)?(?:\s+const)?"
-)
 _COMPILE_DETAILS = (
     re.compile(rf"^标识符 {_SAFE_IDENT} 未声明$"),
     re.compile(r"^缺少语法标记 [;)}\],:]$"),
     re.compile(rf"^符号 {_SAFE_IDENT} 重复定义$"),
     re.compile(rf"^成员 {_SAFE_IDENT} 不存在$"),
-    re.compile(rf"^类型不匹配(?:，无法将 {_SAFE_TYPE} 转换为 {_SAFE_TYPE})?$"),
+    re.compile(rf"^类型不匹配(?:，无法将 {_SAFE_IDENT} 转换为 {_SAFE_IDENT})?$"),
     re.compile(rf"^函数 {_SAFE_IDENT} 参数类型不匹配$"),
     re.compile(r"^源码存在语法或类型错误$"),
 )
@@ -52,7 +44,6 @@ _NVCC_ERROR_RE = re.compile(
 )
 _LQ = r"['\u2018\"\u201c]"
 _RQ = r"['\u2019\"\u201d]"
-_NON_QUOTE = r"[^'\u2018\u2019\"\u201c\u201d]+"
 _TOOLCHAIN_NOISE = (
     "collect2:",
     "ld:",
@@ -81,13 +72,13 @@ def validate_rel_candidate_path(path: str, candidate_files: set[str] | None = No
 
 
 def validate_source_diagnostic(
-    feedback: str, *, candidate_files: set[str] | None = None
+    feedback: str, *, candidate_files: set[str] | None = None, kind: str | None = None
 ) -> bool:
     """Strictly verify that feedback matches an authorized structured source diagnostic."""
     if not isinstance(feedback, str):
         return False
     match = _DIAGNOSTIC_RE.fullmatch(feedback)
-    if not match:
+    if not match or (kind is not None and match.group("kind") != kind):
         return False
     if not validate_rel_candidate_path(match.group("path"), candidate_files):
         return False
@@ -163,15 +154,17 @@ def _resolve_candidate_file(
     if norm in candidate_files and validate_rel_candidate_path(norm, candidate_files):
         return norm
     root_resolved = candidate_root.resolve()
-    candidate_path = Path(cleaned)
+    single_file = root_resolved.is_file()
+    compiler_cwd = root_resolved.parent if single_file else root_resolved
     try:
-        resolved = (
-            candidate_path.resolve()
-            if candidate_path.is_absolute()
-            else (root_resolved / candidate_path).resolve()
-        )
+        resolved = (compiler_cwd / cleaned).resolve()
     except OSError:
         return None
+    if single_file:
+        if resolved != root_resolved or len(candidate_files) != 1:
+            return None
+        logical = next(iter(candidate_files))
+        return logical if validate_rel_candidate_path(logical) else None
     if not resolved.is_relative_to(root_resolved):
         return None
     rel = resolved.relative_to(root_resolved).as_posix()
@@ -189,40 +182,37 @@ def _map_compile_error(msg: str) -> tuple[str, tuple[str, ...]] | None:
     ):
         if m := re.search(pattern, msg):
             ident = m.group(1)
-            if _SAFE_IDENT_RE.fullmatch(ident):
-                return f"标识符 {ident} 未声明", (ident,)
+            return f"标识符 {ident} 未声明", (ident,)
     if m := re.search(rf"expected {_LQ}([;)}}\],:]){_RQ}", msg):
         return f"缺少语法标记 {m.group(1)}", ()
     if m := re.search(rf"redefinition of {_LQ}({_SAFE_IDENT}){_RQ}", msg):
         ident = m.group(1)
-        if _SAFE_IDENT_RE.fullmatch(ident):
-            return f"符号 {ident} 重复定义", (ident,)
+        return f"符号 {ident} 重复定义", (ident,)
     for pattern in (
         rf"has no member named {_LQ}({_SAFE_IDENT}){_RQ}",
         rf"no member named {_LQ}({_SAFE_IDENT}){_RQ}",
     ):
         if m := re.search(pattern, msg):
             ident = m.group(1)
-            if _SAFE_IDENT_RE.fullmatch(ident):
-                return f"成员 {ident} 不存在", (ident,)
-    if m := re.search(rf"cannot convert {_LQ}({_NON_QUOTE}){_RQ} to {_LQ}({_NON_QUOTE}){_RQ}", msg):
-        src, dst = m.group(1).strip(), m.group(2).strip()
-        if _SAFE_TYPE_RE.fullmatch(src) and _SAFE_TYPE_RE.fullmatch(dst):
-            return f"类型不匹配，无法将 {src} 转换为 {dst}", ()
+            return f"成员 {ident} 不存在", (ident,)
+    if "cannot convert" in lowered:
+        pattern = rf"cannot convert {_LQ}({_SAFE_IDENT}){_RQ} to {_LQ}({_SAFE_IDENT}){_RQ}"
+        if m := re.search(pattern, msg):
+            src, dst = m.groups()
+            return f"类型不匹配，无法将 {src} 转换为 {dst}", (src, dst)
         return "类型不匹配", ()
     if m := re.search(rf"no matching function for call to {_LQ}({_SAFE_IDENT}){_RQ}", msg):
         ident = m.group(1)
-        if _SAFE_IDENT_RE.fullmatch(ident):
-            return f"函数 {ident} 参数类型不匹配", (ident,)
+        return f"函数 {ident} 参数类型不匹配", (ident,)
     if any(token in lowered for token in (
         "expected ", "invalid operands", "incompatible types", "too few arguments",
-        "too many arguments", "cannot convert", "syntax error", "parse error",
+        "too many arguments", "syntax error", "parse error",
     )):
         return "源码存在语法或类型错误", ()
     return None
 
 
-def _read_candidate_lines(candidate_root: Path, rel: str) -> tuple[str, list[str]] | None:
+def _read_candidate_lines(candidate_root: Path, rel: str) -> list[str] | None:
     root_resolved = candidate_root.resolve()
     if root_resolved.is_file():
         target = root_resolved
@@ -239,27 +229,18 @@ def _read_candidate_lines(candidate_root: Path, rel: str) -> tuple[str, list[str
         return None
     if b"\0" in raw:
         return None
-    text = raw.decode("utf-8", errors="replace")
-    return text, text.splitlines()
+    return raw.decode("utf-8", errors="replace").splitlines()
 
 
-def _verify_diagnostic_location(
-    source_text: str,
-    lines: list[str],
-    line_no: int,
-    col_no: int | None,
-    cited_idents: tuple[str, ...],
-) -> bool:
-    if not lines or line_no < 1 or line_no > len(lines):
-        return False
-    line_str = lines[line_no - 1]
-    if col_no is not None and (col_no < 1 or col_no > len(line_str) + 1):
-        return False
-    for ident in cited_idents:
-        token = ident.split("::")[-1]
-        if not re.search(rf"\b{re.escape(token)}\b", source_text):
-            return False
-    return True
+def _last_compiler_column(line: str) -> int:
+    # GCC reports display columns by default. Clang can report UTF-8 byte offsets.
+    width = 0
+    for char in line:
+        if char == "\t":
+            width += 8 - width % 8
+        elif not unicodedata.combining(char):
+            width += 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+    return max(width, len(line.encode("utf-8"))) + 1
 
 
 def parse_compiler_diagnostics(
@@ -268,7 +249,7 @@ def parse_compiler_diagnostics(
     """Extract at most one structured diagnostic attributable to candidate source files."""
     if not isinstance(stderr, str) or not stderr.strip() or not candidate_files:
         return None
-    cache: dict[str, tuple[str, list[str]] | None] = {}
+    cache: dict[str, list[str] | None] = {}
     for raw_line in stderr.splitlines():
         line_text = raw_line.strip()
         if not line_text:
@@ -288,12 +269,16 @@ def parse_compiler_diagnostics(
         col_no = int(col_group) if col_group else None
         if rel not in cache:
             cache[rel] = _read_candidate_lines(candidate_root, rel)
-        loaded = cache[rel]
-        if loaded is None:
+        lines = cache[rel]
+        if lines is None or line_no > len(lines):
             continue
-        source_text, lines = loaded
-        if not _verify_diagnostic_location(source_text, lines, line_no, col_no, cited_idents):
+        line = lines[line_no - 1]
+        if col_no is not None and col_no > _last_compiler_column(line):
             continue
+        if any(not re.search(rf"\b{re.escape(ident)}\b", line) for ident in cited_idents):
+            if not detail.startswith("类型不匹配"):
+                continue
+            detail = "类型不匹配"
         formatted = _format_diagnostic(rel, line_no, col_no, "编译错误", detail, candidate_files)
         if formatted is not None:
             return formatted

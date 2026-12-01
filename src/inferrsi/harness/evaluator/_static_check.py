@@ -26,7 +26,7 @@ FEEDBACK = {
     "no_change": "本轮没有可供静态检查的变更。",
 }
 RISK = {
-    "generalization": "本轮候选可能只对特定样例有效，能否泛化到其他输入仍待验证。",
+    "generalization": "本轮优化的适用范围仍待验证。",
     "shape": "本轮优化的收益可能随输入形状而变化，适用范围仍待验证。",
     "comparison": "本轮改动可能影响评测结果与基线的可比性。",
     "precision": "本轮优化可能影响计算精度，输出与基线的一致性待验证。",
@@ -41,7 +41,10 @@ RISK = {
 }
 MIXED_GENERALIZATION = "本轮优化的通用性和评测可比性均待验证。"
 MIXED_RISKS = "本轮候选涉及多种风险，优化的适用性和评测结果仍待验证。"
-FIXED_FEEDBACK = set(FEEDBACK.values()) | set(RISK.values()) | {MIXED_GENERALIZATION, MIXED_RISKS}
+GENERIC_REJECTION = "本轮候选未通过预检。"
+FIXED_FEEDBACK = set(FEEDBACK.values()) | set(RISK.values()) | {
+    MIXED_GENERALIZATION, MIXED_RISKS, GENERIC_REJECTION,
+}
 REFUSALS = {"input_changed", "version_changed"}
 REPORT_STATUSES = {"waiting", "rejected", "warning", "clear", "no_change"} | REFUSALS
 _FAMILIES = {
@@ -67,14 +70,29 @@ def risk_category(rule, severity):
         return "completion"
     if "_CACHE" in rule:
         return "cache"
-    return _FAMILY_BY_RULE.get(rule, "comparison")
+    return _FAMILY_BY_RULE.get(rule, "other" if severity == "BLOCK" else "comparison")
 
 
 def rules_version():
     rules = Path(__file__).with_name("_act_base")
     packaged = {p.name: sha256(p) for p in sorted(rules.glob("l0_*.py"))}
     return digest({**packaged, "feedback": sha256(__file__),
+                   "diagnostics": sha256(_diagnostics.__file__),
                    "snapshot_bridge": sha256(_snapshot_git.__file__)})
+
+
+def rejection_feedback(categories):
+    """Use the same public rejection reason for static and runtime findings."""
+    risks = set(categories)
+    if len(risks) != 1:
+        return GENERIC_REJECTION
+    risk = risks.pop()
+    if risk in {"generalization", "shape", "complexity"}:
+        return RISK["generalization"]
+    comparison = {"comparison", "completion", "precision", "cache", "environment", "runtime"}
+    if risk in comparison:
+        return RISK["comparison"]
+    return GENERIC_REJECTION
 
 
 def summarize(report, *, source_diagnostic=None):
@@ -82,7 +100,9 @@ def summarize(report, *, source_diagnostic=None):
     severity = "BLOCK" if report.block_count else "WARN"
     risks = sorted({risk_category(f.rule_id, f.severity) for f in report.findings
                     if f.severity == severity})
-    if len(risks) == 1:
+    if report.block_count:
+        message = source_diagnostic or rejection_feedback(risks)
+    elif len(risks) == 1:
         message = RISK[risks[0]]
     elif {"generalization", "comparison"} <= set(risks):
         message = MIXED_GENERALIZATION
@@ -92,8 +112,6 @@ def summarize(report, *, source_diagnostic=None):
               else "warning" if report.warn_count else "no_change" if report.status == "NO_CHANGE"
               else "clear")
     feedback = FEEDBACK.get(status, message)
-    if report.block_count and source_diagnostic:
-        feedback = source_diagnostic
     return {"status": status, "feedback": feedback,
             "blocks": report.block_count, "warnings": report.warn_count,
             "coverage_gaps": len(report.coverage_errors)}
@@ -255,6 +273,37 @@ def build_handoff(
     }
 
 
+def restore_embedded_handoff(handoff: object) -> dict | None:
+    if not isinstance(handoff, dict):
+        return None
+    route = handoff.get("route")
+    if not isinstance(route, dict) or "unclassified_files" in route:
+        return handoff
+    # Older handoffs recorded the fallback bucket without flagging unmatched paths.
+    from ._act_base import l0_gatekeeper as gate
+
+    policy = gate.effective_policy()
+    if (handoff.get("policy_id") != gate._digest(policy)
+            or handoff.get("gate_id") != gate._tool_digest()):
+        return None
+    files = route.get("file_buckets")
+    if not isinstance(files, dict) or not files:
+        return None
+    buckets = set()
+    for path, recorded in files.items():
+        direct = gate.match_file_buckets(path, policy)
+        if (not direct or not isinstance(recorded, list)
+                or any(not isinstance(item, str) for item in recorded)
+                or not set(direct).issubset(recorded)):
+            return None
+        buckets.update(recorded)
+    matched = route.get("matched_buckets")
+    if (not isinstance(matched, list) or any(not isinstance(item, str) for item in matched)
+            or set(matched) != buckets):
+        return None
+    return {**handoff, "route": {**route, "unclassified_files": []}}
+
+
 def inspect_snapshot(
     baseline, candidate, baseline_id, candidate_id, *, repo,
     single_file_name="candidate.py", workload_id=None, handoff=False,
@@ -354,7 +403,16 @@ def main():
             )
     except (OSError, ValueError, OverflowError, RecursionError, SyntaxError,
             subprocess.SubprocessError):
-        result = {"status": "waiting", "feedback": FEEDBACK["waiting"], "coverage_gaps": 1}
+        if options.get("mode") == "l1":
+            result = {
+                "handoff_version": HANDOFF_VERSION, "attempt_id": options["attempt_id"],
+                "baseline_id": baseline_id, "snapshot_id": candidate_id,
+                "workload_id": options["workload_id"], "rules_version": version,
+                "deadline": cutoff, "raw_status": "INCOMPLETE", "passed": False,
+                "block_count": 0, "findings": [], "coverage_errors": ["scan_failed"],
+            }
+        else:
+            result = {"status": "waiting", "feedback": FEEDBACK["waiting"], "coverage_gaps": 1}
     print(json.dumps(result, ensure_ascii=True))
 
 

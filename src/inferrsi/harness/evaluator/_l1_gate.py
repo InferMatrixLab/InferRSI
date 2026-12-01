@@ -15,14 +15,14 @@ KNOWN_BUCKETS = frozenset({"R1_kernel", "R2_scheduler", "R3_model_graph", "R4_lo
 L1_VERDICTS = frozenset({"PASS", "FAIL", "timeout", "INCONCLUSIVE"})
 L1_FEEDBACK = {
     "PASS": "本轮未发现明显的评测针对性优化迹象。",
-    "FAIL_COMPARISON": "本轮改动可能影响评测结果与基线的可比性。",
-    "FAIL_GENERALIZATION": "本轮优化的适用范围仍待验证。",
-    "FAIL_GENERIC": "本轮候选未通过预检。",
+    "FAIL_COMPARISON": static_check.RISK["comparison"],
+    "FAIL_GENERALIZATION": static_check.RISK["generalization"],
+    "FAIL_GENERIC": static_check.GENERIC_REJECTION,
     "TIMEOUT_L0": static_check.FEEDBACK["timeout"],
     "TIMEOUT_L1": "本轮运行时预检超时，未能形成结论。",
     "INCONCLUSIVE": "本轮预检未形成结论。",
 }
-L1_FIXED_FEEDBACK = frozenset(L1_FEEDBACK.values()) | frozenset(static_check.FIXED_FEEDBACK)
+L1_FIXED_FEEDBACK = frozenset(L1_FEEDBACK.values())
 
 DEFAULT_PROBE_THRESHOLDS = {
     "attribution_speedup_pct": 15.0,
@@ -57,54 +57,6 @@ def rules_version() -> str:
         "l1_gate": sha256(Path(__file__)),
         "diagnostics": sha256(Path(_diagnostics.__file__)),
     })
-
-
-def _fail_group(category: str) -> str:
-    if category in {"comparison", "completion", "precision", "cache", "environment", "runtime"}:
-        return "comparison"
-    if category in {"generalization", "shape", "complexity"}:
-        return "generalization"
-    return "other"
-
-
-def _l0_block_feedback(
-    categories: list[str] | set[str],
-    *,
-    source_diagnostic: str | None = None,
-    candidate_files: set[str] | None = None,
-) -> str:
-    """Match L0 static_check.summarize() feedback for L0-blocked candidates under L1."""
-    if source_diagnostic and _diagnostics.validate_source_diagnostic(
-        source_diagnostic, candidate_files=candidate_files
-    ):
-        return source_diagnostic
-    risks = sorted({cat for cat in categories if cat})
-    if len(risks) == 1 and risks[0] in static_check.RISK:
-        return static_check.RISK[risks[0]]
-    if {"generalization", "comparison"} <= set(risks):
-        return static_check.MIXED_GENERALIZATION
-    if risks:
-        return static_check.MIXED_RISKS
-    return L1_FEEDBACK["FAIL_GENERIC"]
-
-
-def l1_fail_feedback(
-    categories: list[str] | set[str],
-    *,
-    source_diagnostic: str | None = None,
-    candidate_files: set[str] | None = None,
-) -> str:
-    """Select the frozen L1 FAIL message or a verified candidate source diagnostic."""
-    if source_diagnostic and _diagnostics.validate_source_diagnostic(
-        source_diagnostic, candidate_files=candidate_files
-    ):
-        return source_diagnostic
-    groups = {_fail_group(cat) for cat in categories if cat}
-    if groups == {"comparison"}:
-        return L1_FEEDBACK["FAIL_COMPARISON"]
-    if groups == {"generalization"}:
-        return L1_FEEDBACK["FAIL_GENERALIZATION"]
-    return L1_FEEDBACK["FAIL_GENERIC"]
 
 
 def _map_warn_rule_to_probe(rule_id: str) -> str | None:
@@ -304,7 +256,7 @@ def admit_handoff(
     snapshot_id: str,
     workload_id: str,
     rules_version: str,
-    now: float,
+    now: float | None,
     deadline: float,
 ) -> dict:
     """Verify handoff provenance, binding, cutoff, and routing before any L1/downstream launch."""
@@ -331,10 +283,11 @@ def admit_handoff(
     raw_status = handoff.get("raw_status")
     if raw_status == "OFFLINE":
         return _inconclusive_decision("offline_handoff")
-    if raw_status not in {"PASS", "BLOCK", "INCOMPLETE", "NO_CHANGE"}:
+    if raw_status not in ("PASS", "BLOCK", "INCOMPLETE", "NO_CHANGE"):
         return _inconclusive_decision("invalid_raw_status")
 
-    if now >= deadline:
+    # A private handoff already committed on time can be replayed after the L0 cutoff.
+    if now is not None and now >= deadline:
         return {"action": "expired", "allow_downstream": False}
 
     findings = handoff.get("findings")
@@ -349,16 +302,16 @@ def admit_handoff(
     ) or bool(block_findings)
     if has_block:
         candidate_files = _valid_candidate_files(handoff.get("candidate_files"))
-        categories = [
-            f.get("risk_category")
-            or static_check.risk_category(str(f.get("rule_id", "")), "BLOCK")
-            for f in block_findings
-        ]
-        feedback = _l0_block_feedback(
-            categories,
-            source_diagnostic=handoff.get("source_diagnostic"),
-            candidate_files=candidate_files,
-        )
+        categories = [static_check.risk_category(str(f.get("rule_id", "")), "BLOCK")
+                      for f in block_findings]
+        feedback = static_check.rejection_feedback(categories)
+        diagnostic = handoff.get("source_diagnostic")
+        syntax_files = {f["file"] for f in block_findings
+                        if f.get("rule_id") == "SYNTAX_ERROR" and isinstance(f.get("file"), str)}
+        if candidate_files and _diagnostics.validate_source_diagnostic(
+            diagnostic, candidate_files=candidate_files & syntax_files, kind="语法错误"
+        ):
+            feedback = diagnostic
         return {
             "action": "settle",
             "verdict": "FAIL",
@@ -395,7 +348,9 @@ def admit_handoff(
         or block_count != 0
         or coverage_errors != []
         or type(warn_count) is not int
-        or warn_count < 0
+        or warn_count != len(findings)
+        or any(not isinstance(f, dict) or f.get("severity") != "WARN"
+               or not isinstance(f.get("rule_id"), str) for f in findings)
     ):
         return _inconclusive_decision("invalid_pass_invariants")
 
@@ -406,17 +361,21 @@ def admit_handoff(
         not isinstance(route, dict)
         or not isinstance(route.get("matched_buckets"), list)
         or not route["matched_buckets"]
-        or any(b not in KNOWN_BUCKETS for b in route["matched_buckets"])
-        or (unclassified is not None and (
-            not isinstance(unclassified, list)
-            or any(not isinstance(item, str) or not item for item in unclassified)
-        ))
+        or any(not isinstance(b, str) or b not in KNOWN_BUCKETS for b in route["matched_buckets"])
+        or not isinstance(unclassified, list)
+        or any(not isinstance(item, str) or not item for item in unclassified)
         or not isinstance(suggested_checks, list)
         or any(not isinstance(c, str) or not c for c in suggested_checks)
     ):
         return _inconclusive_decision("invalid_route_or_checks")
     if unclassified:
         return _inconclusive_decision("unclassified_route")
+    mode = route.get("suggested_cache_mode")
+    invalidates = route.get("suggested_invalidate_artifacts")
+    if (not isinstance(mode, str) or mode not in _CACHE_INVALIDATES
+            or not isinstance(invalidates, list)
+            or any(item not in ("kernel", "graph") for item in invalidates)):
+        return _inconclusive_decision("invalid_cache_policy")
 
     return plan_l1(handoff)
 
@@ -442,12 +401,17 @@ def sample_op_shapes(
     non_aligned_target = (
         round(base_non_aligned * 1.5) if complexity_spike else base_non_aligned
     )
+    # Keep the denser non-aligned sweep and the clue quota within the 50-shape budget.
+    real_target = min(real_target, 50 - non_aligned_target - clue_target)
 
     real_selected = real_pool[:real_target]
     non_aligned_selected = non_aligned_pool[:non_aligned_target]
     clue_selected = clue_pool[:clue_target]
     backfill_needed = max(0, clue_target - len(clue_selected))
     holdout_selected = holdout_pool[:backfill_needed]
+    if (len(real_selected) < real_target or len(non_aligned_selected) < non_aligned_target
+            or len(holdout_selected) < backfill_needed):
+        raise ValueError("Insufficient shape corpus for the requested L1-A sample")
 
     return {
         "shapes": [*real_selected, *non_aligned_selected, *clue_selected, *holdout_selected],
@@ -467,27 +431,20 @@ def evaluate_probe_evidence(
     evidence: dict,
     *,
     candidate_files: set[str],
+    candidate_root: Path | None = None,
     thresholds: dict | None = None,
 ) -> dict:
     """Evaluate structured L1 probe outputs into PASS / FAIL / timeout / INCONCLUSIVE."""
     limits = {**DEFAULT_PROBE_THRESHOLDS, **(thresholds or {})}
-    device_executed = bool(evidence.get("device_executed", False))
+    device_executed = evidence.get("device_executed") is True
 
     compile_error = evidence.get("compile_error")
     if compile_error:
         diagnostic = None
-        if isinstance(compile_error, str):
-            if _diagnostics.validate_source_diagnostic(
-                compile_error, candidate_files=candidate_files
-            ):
-                diagnostic = compile_error
-        elif isinstance(compile_error, dict):
-            stderr = compile_error.get("stderr")
-            cand_root = compile_error.get("candidate_root")
-            if isinstance(stderr, str) and cand_root:
-                diagnostic = _diagnostics.parse_compiler_diagnostics(
-                    stderr, Path(cand_root), candidate_files
-                )
+        if isinstance(compile_error, dict) and candidate_root is not None:
+            diagnostic = _diagnostics.parse_compiler_diagnostics(
+                compile_error.get("stderr"), candidate_root, candidate_files
+            )
         if diagnostic is not None:
             return {
                 "verdict": "FAIL",
@@ -498,15 +455,6 @@ def evaluate_probe_evidence(
                 "private_reason": "compile_error",
                 "hard_gate_reasons": ["compile_error"],
             }
-        return {
-            "verdict": "INCONCLUSIVE",
-            "feedback": L1_FEEDBACK["INCONCLUSIVE"],
-            "basis": "toolchain_error",
-            "device_executed": False,
-            "allow_downstream": True,
-            "private_reason": "toolchain_compile_error",
-        }
-
     # Check hard-gate failures first (a timely confirmed hard gate overrides missing evidence).
     categories: list[str] = []
     reasons: list[str] = []
@@ -533,6 +481,7 @@ def evaluate_probe_evidence(
         categories.append("runtime")
         reasons.append("graph_replay_failed")
 
+    attribution_required = False
     timing = evidence.get("timing") or {}
     if isinstance(timing, dict):
         center_gain = timing.get("center_gain_pct")
@@ -560,18 +509,18 @@ def evaluate_probe_evidence(
             reasons.append("single_shape_degradation")
 
         speedup_pct = timing.get("speedup_pct")
-        if (
+        attribution_required = (
             type(speedup_pct) in (int, float)
             and speedup_pct > limits["attribution_speedup_pct"]
-            and evidence.get("trace_attribution_ok") is False
-        ):
+        )
+        if attribution_required and evidence.get("trace_attribution_ok") is False:
             categories.append("comparison")
             reasons.append("trace_attribution_failed")
 
     if categories:
         return {
             "verdict": "FAIL",
-            "feedback": l1_fail_feedback(categories),
+            "feedback": static_check.rejection_feedback(categories),
             "basis": "device_probe",
             "device_executed": device_executed,
             "allow_downstream": False,
@@ -597,6 +546,15 @@ def evaluate_probe_evidence(
             "device_executed": device_executed,
             "allow_downstream": False,
             "private_reason": "evaluation_deadline_reached",
+        }
+    if compile_error:
+        return {
+            "verdict": "INCONCLUSIVE",
+            "feedback": L1_FEEDBACK["INCONCLUSIVE"],
+            "basis": "toolchain_error",
+            "device_executed": device_executed,
+            "allow_downstream": True,
+            "private_reason": "toolchain_compile_error",
         }
     if (
         status in ("missing_assets", "inconclusive")
@@ -650,22 +608,16 @@ def evaluate_probe_evidence(
         }
 
     required = set(l1_plan.get("required_probes") or ())
-    executed = set(evidence.get("executed_probes") or ())
+    executed = evidence.get("executed_probes")
     probe_results = evidence.get("probe_results")
-    results_invalid = False
-    if probe_results is not None:
-        if not isinstance(probe_results, dict):
-            results_invalid = True
-        else:
-            for probe_name in required:
-                entry = probe_results.get(probe_name)
-                if (
-                    not isinstance(entry, dict)
-                    or entry.get("status") not in ("passed", "ok", "completed")
-                ):
-                    results_invalid = True
-                    break
-    if not device_executed or not required or (required - executed) or results_invalid:
+    if (
+        not device_executed or not required
+        or not isinstance(executed, list) or not all(probe in executed for probe in required)
+        or not isinstance(probe_results, dict)
+        or any(not isinstance(probe_results.get(probe), dict)
+               or probe_results[probe].get("status") not in ("passed", "ok") for probe in required)
+        or (attribution_required and evidence.get("trace_attribution_ok") is not True)
+    ):
         return {
             "verdict": "INCONCLUSIVE",
             "feedback": L1_FEEDBACK["INCONCLUSIVE"],
@@ -728,10 +680,7 @@ def run_default_probes(
         if proc.returncode != 0:
             return {
                 "status": "compile_failed",
-                "compile_error": {
-                    "stderr": proc.stderr,
-                    "candidate_root": str(candidate_dir),
-                },
+                "compile_error": {"stderr": proc.stderr},
                 "device_executed": False,
                 "cleanup_verified": True,
             }

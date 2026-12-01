@@ -147,6 +147,56 @@ def _start_benchmark_cli(task, root: Path, capsys, extra: list[str]):
     capsys.readouterr()
 
 
+@pytest.mark.parametrize(("marker", "interrupt"), [
+    ("input_changed", False), ("input_changed", True), ("version_changed", False),
+])
+def test_l1_worker_refusal_is_terminal_before_dispatch(
+    tmp_path, capsys, monkeypatch, marker, interrupt,
+):
+    task = _make_benchmark_task(tmp_path, monkeypatch)
+    root = tmp_path / "session"
+    _start_benchmark_cli(task, root, capsys, ["--candidate-pre-check", "l1"])
+    def refuse_scan(inputs, *args, **kwargs):
+        if marker == "input_changed":
+            inputs[1].write_text("FACTOR = 3\n")
+        return {"status": marker}
+
+    monkeypatch.setattr(_static_round, "scan_handoff", refuse_scan)
+    monkeypatch.setattr(_l1_worker, "dispatch", lambda *a: pytest.fail("L1 dispatched"))
+    monkeypatch.setattr(_round_worker, "dispatch", lambda *a: pytest.fail("Downstream dispatched"))
+    candidate = root / "work/candidate.py"
+    candidate.write_text("FACTOR = 2\n")
+    command = ["benchmarks", "session"]
+    expected_exit = 2 if marker == "input_changed" else 0
+    submit = [*command, "round", "--session", str(root), "--candidate", str(candidate),
+              "--hypothesis", "Change factor"]
+    recover = [*command, "recover", "--session", str(root)]
+    if interrupt:
+        def after_commit(*args):
+            raise RuntimeError("interrupted after gate commit")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(optimization, "_stop_static_round", after_commit)
+            with pytest.raises(RuntimeError, match="after gate commit"):
+                main(submit)
+        assert main(recover) == expected_exit
+    else:
+        assert main(submit) == expected_exit
+    view = json.loads(capsys.readouterr().out)
+    assert view["pending"] is None
+    if marker == "input_changed":
+        assert view["state"] == "blocked" and view["integrity_error"]
+    state = json.loads((root / "state.json").read_bytes())
+    assert not state["rounds"]
+    observation, = state["unrun_attempts"]
+    assert observation["pre_check"]["verdict"] == "INCONCLUSIVE"
+    report = root / observation["path"] / "pre_check_report.json"
+    before = report.read_bytes()
+    assert main(recover) == expected_exit
+    assert json.loads(capsys.readouterr().out)["pending"] is None
+    assert report.read_bytes() == before
+
+
 def test_level_selection_invalid_rejection_and_legacy_plan_compatibility(
     tmp_path, capsys, monkeypatch
 ):
@@ -377,6 +427,7 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
                 "suggested_stages": ["L1_microbench", "GPU/NPU实测"],
                 "suggested_cache_mode": "overlay_kernel_only",
                 "file_buckets": {"kernels/reduce.cpp": ["R1_kernel"]},
+                "unclassified_files": [],
                 "suggested_invalidate_artifacts": ["kernel"],
             },
             "findings": [{
@@ -406,7 +457,6 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
                         "kernels/reduce.cpp:2:10: error: 'tile_width' was not declared\n"
                         "/private/eval/secret.cpp:9:1: note: PRIVATE_SENTINEL_STDERR\n"
                     ),
-                    "candidate_root": str(directory / "candidate.py"),
                 },
                 "device_executed": False,
                 "cleanup_verified": True,
@@ -419,7 +469,7 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
         hook.setattr(_static_round, "scan_handoff", fake_handoff)
         hook.setattr(_l1_worker, "dispatch", fake_l1_compile_fail)
         (sess / "work/candidate.py").write_text(
-            "FACTOR = 3\ntile_width = 16\n", encoding="utf-8"
+            "int reduce() {\n  return tile_width;\n}\n", encoding="utf-8"
         )
         assert main([
             "benchmarks", "session", "round", "--session", str(sess),
@@ -500,8 +550,8 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
         }
 
 
-def _setup_service_classified_r3(campaign):
-    repo = campaign["repo"]
+def _setup_service_classified_r3(service):
+    repo = service["repo"]
     (repo / "models").mkdir(exist_ok=True)
     (repo / "models/layer.py").write_text(
         "CONFIG = {'version': 'baseline', 'a': 100, 'b': 100, 'quality': 1}\n", encoding="utf-8",
@@ -515,7 +565,7 @@ def _setup_service_classified_r3(campaign):
         ),
     ):
         subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
-    campaign["start"] += ["--include", "models/layer.py"]
+    service["start"] += ["--include", "models/layer.py"]
 
 
 def test_l1_probe_timeout_missing_assets_cleanup_and_recovery_service_and_ordinary(
@@ -733,7 +783,6 @@ def test_l0_pre_check_report_and_recovery_from_l0_committed_and_before_downstrea
     res_l0 = json.loads(capsys.readouterr().out)
     obs_l0 = res_l0["latest_observation"]
     assert obs_l0["static_check"]["status"] == "rejected"
-    assert obs_l0["static_check"]["feedback"] == "operators/scale.py:1:13：语法错误，函数定义末尾缺少冒号。"
     rep_l0_path = sess_l0 / obs_l0["path"] / "pre_check_report.json"
     rep_l0 = json.loads(rep_l0_path.read_bytes())
     assert rep_l0 == {
@@ -741,6 +790,7 @@ def test_l0_pre_check_report_and_recovery_from_l0_committed_and_before_downstrea
         "status": "rejected",
         "feedback": "operators/scale.py:1:13：语法错误，函数定义末尾缺少冒号。",
     }
+    assert obs_l0["static_check"]["feedback"] == rep_l0["feedback"]
     # Formal CLI recover rebuilds missing pre_check_report.json on settled attempt.
     rep_l0_bytes = rep_l0_path.read_bytes()
     rep_l0_path.unlink()

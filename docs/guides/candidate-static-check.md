@@ -54,9 +54,9 @@ an ordinary session, Harness blocks the session. An active worker retains
 ownership of its attempt until it exits. Run `recover` to collect its execution
 evidence and settle the integrity failure.
 
-Each submission has a `static-check.json` next to its observation. Enabled
-observations also retain the snapshot identity, elapsed time and frozen rule
-version. Each scan writes a separate `static-report-*.json` in the attempt
+In L0-only mode, each submission has a `static-check.json` next to its
+observation. The audit retains the snapshot identity, elapsed time and frozen
+rule version. Each L0-only scan writes a separate `static-report-*.json` in the attempt
 directory. A report received after the cutoff remains available for audit.
 Only findings accepted before the cutoff contribute to the decision.
 Recovering a committed decision or cancelling a waiting check does not rerun
@@ -113,9 +113,11 @@ When L0 passes cleanly:
   proceeding to downstream offline simulation / cold-load + GPU/NPU performance
   evaluation. Pre-check `PASS` does not skip downstream validation or turn a
   downstream failure into a passing round.
-- `R1_kernel` runs L1-A, `R3_model_graph` runs L1-B, and mixed buckets (such as
-  `R1+R2` or `R1+R3`) run A+B; applicable `WARN` findings and specialized
-  suggestions append deduplicated L1 probes.
+- `R1_kernel` requires L1-A, `R3_model_graph` requires L1-B, and mixed buckets
+  such as `R1+R2` require both. Applicable warnings and suggested checks add
+  their probes once. A runtime `PASS` requires a passing result for every
+  required probe and a confirmed trace when the frozen attribution threshold is
+  exceeded. The CPU runner reports missing device evidence as `INCONCLUSIVE`.
 
 If L0 static check reaches its cutoff without a timely `BLOCK` while the outer
 evaluation/session budget remains valid, `l1` writes `verdict: "timeout"` with
@@ -126,6 +128,11 @@ gate failure, `l1` records `timeout` (`本轮运行时预检超时，未能形�
 `INCONCLUSIVE` (`本轮预检未形成结论。`) and continues to downstream at most
 once only when the outer budget is valid and probe cleanup is verified; unconfirmed
 cleanup blocks concurrent downstream dispatch until recovery confirms cleanup.
+Recovery may repeat an unfinished L0 scan on the original snapshots. Once
+Manager records L0 admission, recovery verifies the saved handoff and probe
+plan before launching a probe. Missing or mismatched records at that point
+end the attempt as `INCONCLUSIVE` without dispatch. Confirming cleanup after
+a cancellation releases the resources and preserves the cancellation.
 
 Both `l0` and `l1` apply one narrow exception to fixed feedback: trusted
 parser (`ast`) or compiler diagnostics confirmed to belong to the candidate's
@@ -138,6 +145,6 @@ modifying the settled `pre_check_report.json` bytes.
 
 ```sh
 python -m pytest tests/harness/test_candidate_static_rules.py tests/apps/test_service_static_round.py
-python -m pytest tests/harness/test_l1_pre_check.py tests/apps/test_managed_pre_check.py
+python -m pytest tests/harness/test_l1_pre_check.py tests/apps/test_managed_pre_check.py tests/apps/test_pre_check_cleanup.py
 python -m pytest tests/apps/test_optimization_session.py tests/apps/test_project_optimization.py -k static
 ```

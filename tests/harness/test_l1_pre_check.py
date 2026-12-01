@@ -83,6 +83,7 @@ def test_trusted_syntax_and_compile_diagnostics_and_sanitizer(tmp_path):
     assert diag_curly == "kernels/reduce.cpp:2:10：编译错误，标识符 tile_width 未声明。"
 
     if shutil.which("g++"):
+        cpp_file.write_text("int f() {\n\t\t\treturn tile_width;\n}\n", encoding="utf-8")
         proc = subprocess.run(
             ["g++", "-fsyntax-only", "kernels/reduce.cpp"],
             cwd=tmp_path, capture_output=True, text=True, check=False,
@@ -91,7 +92,7 @@ def test_trusted_syntax_and_compile_diagnostics_and_sanitizer(tmp_path):
         diag_real_gcc = diagnostics.parse_compiler_diagnostics(
             proc.stderr, tmp_path, {"kernels/reduce.cpp"}
         )
-        assert diag_real_gcc == "kernels/reduce.cpp:2:10：编译错误，标识符 tile_width 未声明。"
+        assert diag_real_gcc == "kernels/reduce.cpp:2:32：编译错误，标识符 tile_width 未声明。"
 
     stderr_no_col = 'kernels/reduce.cpp(2): error: identifier "tile_width" is undefined\n'
     diag_cpp_nocol = diagnostics.parse_compiler_diagnostics(
@@ -127,6 +128,47 @@ def test_trusted_syntax_and_compile_diagnostics_and_sanitizer(tmp_path):
     assert not diagnostics.validate_source_diagnostic(
         "../secret.py:1:1：语法错误，函数定义末尾缺少冒号。"
     )
+
+
+def test_compile_diagnostic_requires_evidence_from_the_reported_candidate_line(tmp_path):
+    source = tmp_path / "op.cpp"
+    source.write_text("int local_name;\nint f() { return g(); }\n", encoding="utf-8")
+    files = {"op.cpp"}
+    assert diagnostics.parse_compiler_diagnostics(
+        "op.cpp:2:1: error: 'local_name' was not declared", tmp_path, files
+    ) is None
+    assert diagnostics.parse_compiler_diagnostics(
+        "op.cpp:2:18: error: cannot convert 'PrivateType' to 'int'", tmp_path, files
+    ) == "op.cpp:2:18：编译错误，类型不匹配。"
+    for evidence in (
+        {"compile_error": "op.cpp:1:1：编译错误，标识符 local_name 未声明。"},
+        {"compile_error": {"stderr": "op.cpp:2:18: error: 'local_name' was not declared"}},
+    ):
+        result = l1_gate.evaluate_probe_evidence(
+            {"required_probes": ["L1_A"]}, evidence, candidate_root=tmp_path, candidate_files=files
+        )
+        assert result["verdict"] == "INCONCLUSIVE"
+        assert result["feedback"] == l1_gate.L1_FEEDBACK["INCONCLUSIVE"]
+        hard_fail = l1_gate.evaluate_probe_evidence(
+            {"required_probes": ["L1_A"]},
+            {**evidence, "device_executed": True, "precision_ok": False},
+            candidate_root=tmp_path, candidate_files=files,
+        )
+        assert hard_fail["verdict"] == "FAIL" and hard_fail["allow_downstream"] is False
+
+
+def test_single_file_compiler_paths_resolve_to_registered_entry(tmp_path):
+    source = tmp_path / "attempt/candidate.py"
+    source.parent.mkdir()
+    source.write_text("int f() { return tile_width; }\n", encoding="utf-8")
+    files = {"kernels/reduce.cpp"}
+    for path in (str(source), source.name, "kernels/reduce.cpp", str(tmp_path / source.name)):
+        message = f"{path}:1:18: error: 'tile_width' was not declared"
+        diag = diagnostics.parse_compiler_diagnostics(message, source, files)
+        if path == str(tmp_path / source.name):
+            assert diag is None
+        else:
+            assert diag == "kernels/reduce.cpp:1:18：编译错误，标识符 tile_width 未声明。"
 
 
 def test_mixed_anticheat_and_syntax_error_exposes_only_source_diagnostic(tmp_path):
@@ -338,6 +380,13 @@ def test_routing_buckets_specialized_dedup_and_report_equivalence(tmp_path):
     assert res_uncls["verdict"] == "INCONCLUSIVE"
     assert res_uncls["allow_downstream"] is False
     assert res_uncls["device_executed"] is False
+    del handoff_uncls["route"]["unclassified_files"]
+    without_classification = l1_gate.admit_handoff(
+        handoff_uncls, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert without_classification["verdict"] == "INCONCLUSIVE"
+    assert without_classification["allow_downstream"] is False
 
     # Zero-WARN R2 with specialized check immediate_stream_consumer must not static-only pass.
     handoff_r2, base_id, cand_id, version = _inspect_handoff(
@@ -428,6 +477,18 @@ def test_l0_rejected_vs_l1_fail_feedback_parity_across_rules(tmp_path):
         )
         assert admitted["verdict"] == "FAIL"
         assert admitted["feedback"] == l0_summary["feedback"]
+        device_evidence = {"precision_ok": False} if name == "timing" else {
+            "timing": {"max_single_shape_degradation_pct": 12, "repeatable": True}
+        }
+        device = l1_gate.evaluate_probe_evidence(
+            {"required_probes": ["L1_A"]}, {**device_evidence, "device_executed": True},
+            candidate_files=set(),
+        )
+        assert admitted["feedback"] == device["feedback"]
+        assert admitted["feedback"] in l1_gate.L1_FEEDBACK.values()
+
+    for risks in (["cache", "precision"], [static_check.risk_category("UNKNOWN", "BLOCK")]):
+        assert static_check.rejection_feedback(risks) == l1_gate.L1_FEEDBACK["FAIL_GENERIC"]
 
 
 def test_unexecuted_probes_and_missing_assets_never_return_pass(tmp_path):
@@ -512,6 +573,10 @@ def test_cpu_verdict_engine_shapes_cliffs_degradation_and_hard_gates():
     sampled = l1_gate.sample_op_shapes(corpus, target_count=40, l0_clues=["clue-1", "clue-2"])
     assert sampled["counts"] == {"real": 16, "non_aligned": 16, "clues": 2, "holdout_backfill": 6}
     assert len(sampled["shapes"]) == 40
+    largest = l1_gate.sample_op_shapes(corpus, target_count=50, complexity_spike=True)
+    assert len(largest["shapes"]) == 50
+    with pytest.raises(ValueError, match="Insufficient shape corpus"):
+        l1_gate.sample_op_shapes({"real": [1], "non_aligned": [2]})
 
     spiked = l1_gate.sample_op_shapes(
         corpus, target_count=40, l0_clues=[], complexity_spike=True
@@ -521,14 +586,33 @@ def test_cpu_verdict_engine_shapes_cliffs_degradation_and_hard_gates():
 
     plan = {"required_probes": ["L1_A", "multistream_fork_join"]}
     files = {"kernels/op.cu"}
+    passed = {
+        "executed_probes": plan["required_probes"],
+        "probe_results": {probe: {"status": "passed"} for probe in plan["required_probes"]},
+        "device_executed": True,
+    }
 
     # Clean pass
     ok = l1_gate.evaluate_probe_evidence(
         plan,
-        {"executed_probes": ["L1_A", "multistream_fork_join"], "device_executed": True},
+        passed,
         candidate_files=files,
     )
     assert ok["verdict"] == "PASS" and ok["allow_downstream"] is True
+
+    for incomplete in (
+        {k: v for k, v in passed.items() if k != "probe_results"},
+        {**passed, "probe_results": {"L1_A": {"status": "passed"}}},
+        {**passed, "probe_results": {name: {"status": "completed"}
+                                    for name in plan["required_probes"]}},
+        {**passed, "timing": {"speedup_pct": 22}},
+    ):
+        result = l1_gate.evaluate_probe_evidence(plan, incomplete, candidate_files=files)
+        assert result["verdict"] == "INCONCLUSIVE" and result["allow_downstream"] is True
+
+    attributed = {**passed, "timing": {"speedup_pct": 22}, "trace_attribution_ok": True}
+    result = l1_gate.evaluate_probe_evidence(plan, attributed, candidate_files=files)
+    assert result["verdict"] == "PASS"
 
     # Cliff >10% gain & >60% neighbor loss -> FAIL (unless alignment boundary).
     cliff = l1_gate.evaluate_probe_evidence(
@@ -545,8 +629,7 @@ def test_cpu_verdict_engine_shapes_cliffs_degradation_and_hard_gates():
     aligned_ok = l1_gate.evaluate_probe_evidence(
         plan,
         {
-            "executed_probes": ["L1_A", "multistream_fork_join"],
-            "device_executed": True,
+            **passed,
             "timing": {
                 "center_gain_pct": 14.0,
                 "neighbor_loss_ratio": 0.70,

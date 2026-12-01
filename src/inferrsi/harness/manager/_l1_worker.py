@@ -7,12 +7,14 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from threading import Thread
 
 from ..evaluator import _l1_gate as l1_gate
 from ..executor import candidates
 from ..records import service_io
 from ..records.artifact_primitives import file_lock
 from ..records.atomic_json import durable_write_json
+from . import _static_round as static_round
 from ._round_worker import child_command, child_directory
 
 ACCEPTED = "l1-accepted.json"
@@ -23,31 +25,39 @@ TIMEOUT = "timeout"
 EXPIRED = "expired"
 
 
-def _record(directory: Path, name: str, attempt_id: str, snapshot_id: str | None = None):
+def _record(directory: Path, name: str, attempt_id: str, snapshot_id: str):
     path = service_io.safe_path(directory, name)
     if not path.exists():
         return None
     record = service_io.read(path)
     if record.get("attempt_id") != attempt_id:
         raise ValueError("L1 probe receipt belongs to another attempt")
-    if snapshot_id is not None and record.get("snapshot_id") not in (None, snapshot_id):
+    if record.get("snapshot_id") != snapshot_id:
         raise ValueError("L1 probe receipt does not match the retained snapshot")
+    timestamp = "finished_at" if name == FINISHED else "accepted_at"
+    if not service_io.finite_number(record.get(timestamp)):
+        raise ValueError(f"L1 probe receipt missing valid {timestamp}")
+    if name == FINISHED and (
+        record.get("status") not in (SUCCEEDED, TIMEOUT, EXPIRED)
+        or not isinstance(record.get("evidence"), dict)
+    ):
+        raise ValueError("Invalid finished L1 probe receipt")
     return record
 
 
-def accepted(directory: Path, attempt_id: str, snapshot_id: str | None = None) -> bool:
+def accepted(directory: Path, attempt_id: str, snapshot_id: str) -> bool:
     return _record(directory, ACCEPTED, attempt_id, snapshot_id) is not None
 
 
 def probe_state(
     directory: Path, attempt_id: str, l1_deadline: float, evaluation_deadline: float,
-    *, snapshot_id: str | None = None,
+    *, snapshot_id: str,
 ) -> tuple[str | None, dict | None]:
     """Inspect L1 probe worker state under its exclusive lock."""
     try:
         with file_lock(service_io.safe_path(directory, LOCK)):
             if receipt := _record(directory, FINISHED, attempt_id, snapshot_id):
-                return receipt.get("status", SUCCEEDED), receipt
+                return receipt["status"], receipt
             if accepted(directory, attempt_id, snapshot_id):
                 return "unconfirmed_cleanup", None
             now = time.time()
@@ -69,7 +79,7 @@ def run_probes(
 
 def dispatch(
     root: Path, pending: dict, l1_deadline: float, evaluation_deadline: float
-) -> tuple[str, dict | None]:
+) -> tuple[str | None, dict | None]:
     """Run or reconcile the single L1 probe execution for one attempt."""
     directory = service_io.safe_path(root, pending["path"])
     attempt_id = pending["attempt_id"]
@@ -84,30 +94,32 @@ def dispatch(
         {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         if os.name == "nt" else {"start_new_session": True}
     )
-    wait_budget = max(1.0, min(l1_deadline, evaluation_deadline) - time.time()) + 10.0
-    with subprocess.Popen(
+    worker = subprocess.Popen(
         child_command("inferrsi.harness.manager._l1_worker", root, pending["path"]),
         cwd=child_directory(),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         **options,
-    ) as worker:
-        try:
-            worker.wait(timeout=wait_budget)
-        except subprocess.TimeoutExpired:
-            return "running", None
+    )
+    try:
+        worker.wait(timeout=max(0, min(l1_deadline, evaluation_deadline) - time.time()))
+    except subprocess.TimeoutExpired:
+        # The detached worker owns cleanup and its receipts; reap it when it exits.
+        Thread(target=worker.wait, daemon=True).start()
+        return "running", None
 
     state_name, receipt = probe_state(
         directory, attempt_id, l1_deadline, evaluation_deadline, snapshot_id=snapshot_id
     )
     if state_name is not None:
         return state_name, receipt
+    if static_round.committed_probe_plan(root, pending) is None:
+        return None, None
     raise ValueError("L1 probe worker exited before acknowledging the attempt")
 
 
 def accept(root: Path, directory: Path, relative: str) -> None:
-    from . import _static_round as static_round
     from ._state import _control
 
     plan, state = _control(root)
@@ -126,8 +138,9 @@ def accept(root: Path, directory: Path, relative: str) -> None:
 
     l1_deadline = pc["l1_deadline"]
     evaluation_deadline = min(pc["evaluation_deadline"], pc["search_deadline"])
-    private_audit = static_round.read_private_audit(root, attempt_id)
-    l1_plan = private_audit.get("l1_plan") or pc.get("l1_plan") or {}
+    l1_plan = static_round.committed_probe_plan(root, pending)
+    if l1_plan is None:
+        return
     now = time.time()
     if now >= evaluation_deadline:
         durable_write_json(
@@ -172,7 +185,7 @@ def accept(root: Path, directory: Path, relative: str) -> None:
         evidence = run_probes(
             directory, plan, pending, l1_plan, min(l1_deadline, evaluation_deadline)
         )
-        cleanup_verified = bool(evidence.get("cleanup_verified", True))
+        cleanup_verified = evidence.get("cleanup_verified") is True
         status = SUCCEEDED
         if evidence.get("status") == TIMEOUT:
             status = TIMEOUT

@@ -7,6 +7,8 @@ from ..evaluator import _diagnostics
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import _static_check as checker
 from ..executor import _git_worker, candidates
+from ..executor.artifact_sandbox import read_regular
+from ..executor.protocol_child import loads_strict
 from ..records import service_io
 from ..records.artifact_primitives import digest, file_lock
 from ..records.atomic_json import durable_write_json
@@ -38,15 +40,17 @@ def private_audit_path(root: Path, attempt_id: str) -> Path:
     return service_io.safe_path(root, f"{_PRIVATE_DIR}/precheck-{attempt_id}.json")
 
 
-def read_private_audit(root: Path, attempt_id: str) -> dict:
-    path = private_audit_path(root, attempt_id)
-    if not path.is_file():
-        return {}
+def _read_private_object(path: Path) -> dict:
+    # Route maps use candidate filenames as keys, including names such as digest.py.
     try:
-        data = service_io.read(path)
+        data = loads_strict(read_regular(path, service_io.JSON_SIZE_LIMIT))
         return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
+
+
+def read_private_audit(root: Path, attempt_id: str) -> dict:
+    return _read_private_object(private_audit_path(root, attempt_id))
 
 
 def write_private_audit(root: Path, attempt_id: str, updates: dict) -> dict:
@@ -56,6 +60,33 @@ def write_private_audit(root: Path, attempt_id: str, updates: dict) -> dict:
     merged = {**current, **updates}
     durable_write_json(path, merged)
     return merged
+
+
+def admit_handoff(pending, handoff, *, now):
+    check = pending[PRE_CHECK]
+    return l1_gate.admit_handoff(
+        handoff, attempt_id=pending["attempt_id"], baseline_id=check["baseline_id"],
+        snapshot_id=check["snapshot_id"], workload_id=check["workload_id"],
+        rules_version=check["rules_version"], deadline=check["deadline"], now=now,
+    )
+
+
+def committed_probe_plan(root: Path, pending: dict) -> dict | None:
+    check = pending[PRE_CHECK]
+    path = private_audit_path(root, pending["attempt_id"])
+    # Older attempts committed the same handoff and plan in the control record.
+    embedded = not path.exists()
+    audit = check if embedded else _read_private_object(path)
+    if (audit.get("attempt_id") != pending["attempt_id"]
+            or audit.get("snapshot_id") != check["snapshot_id"]):
+        return None
+    handoff = audit.get("handoff")
+    if embedded:
+        handoff = checker.restore_embedded_handoff(handoff)
+    admitted = admit_handoff(pending, handoff, now=None)
+    if admitted["action"] != "run_probes" or admitted["l1_plan"] != audit.get("l1_plan"):
+        return None
+    return admitted["l1_plan"]
 
 
 def configuration(enabled, timeout, *, pre_check=None, l1_timeout=None):
@@ -315,13 +346,10 @@ def scan_handoff(inputs, deadline, cancellation, *, options):
             cancellation=_Cancellation(cancellation),
         )
         if run["status"] == "completed":
-            try:
-                return service_io.read(directory / "result.txt")
-            except (OSError, ValueError):
-                pass
+            return _read_private_object(directory / "result.txt")
         if run.get("cancellation_source") == "keyboard_interrupt":
             return {"cancel": True}
-        return {"status": "waiting", "coverage_gaps": 1}
+        return None
 
 
 def reap_abandoned(root):
@@ -372,8 +400,14 @@ def persist_pre_check(
 ):
     """Atomically commit L1 pre-check state to state.json and private audit to .private."""
     previous = pending[PRE_CHECK]
-    private_updates = {k: v for k, v in updates.items() if k in _PRIVATE_PRE_CHECK_KEYS}
+    private_updates = {
+        k: v for record in (previous, updates) for k, v in record.items()
+        if k in _PRIVATE_PRE_CHECK_KEYS
+    }
     public_updates = {k: v for k, v in updates.items() if k not in _PRIVATE_PRE_CHECK_KEYS}
+    if ("handoff" in previous and "handoff" not in updates
+            and not private_audit_path(root, pending["attempt_id"]).exists()):
+        private_updates["handoff"] = checker.restore_embedded_handoff(previous["handoff"])
     if private_updates:
         write_private_audit(root, pending["attempt_id"], {
             "attempt_id": pending["attempt_id"],
@@ -398,7 +432,7 @@ def persist_pre_check(
     return updated
 
 
-def retain_record(root, pending, *, candidate_files=None):
+def retain_record(root, pending, *, candidate_files=None, legacy_l1_rules=False):
     if "static_check" in pending:
         path = service_io.safe_path(root, pending["path"] + "/" + RECORD)
         check = pending["static_check"]
@@ -419,8 +453,12 @@ def retain_record(root, pending, *, candidate_files=None):
     if not settled or pc.get("verdict") not in l1_gate.L1_VERDICTS:
         return
     feedback = pc.get("feedback")
+    fixed = l1_gate.L1_FIXED_FEEDBACK
+    if legacy_l1_rules and "assessment" in pending and pc["verdict"] == "FAIL":
+        fixed = fixed.union(checker.RISK.values(), (checker.MIXED_GENERALIZATION,
+                                                    checker.MIXED_RISKS))
     if not isinstance(feedback, str) or not _diagnostics.is_allowed_feedback(
-        feedback, fixed_set=l1_gate.L1_FIXED_FEEDBACK, candidate_files=candidate_files
+        feedback, fixed_set=fixed, candidate_files=candidate_files
     ):
         raise ValueError("Refusing to publish unvalidated pre-check feedback")
     report_path = service_io.safe_path(root, pending["path"] + "/" + REPORT)
@@ -433,6 +471,8 @@ def repair_reports(root, plan, state):
     """Rebuild missing terminal pre_check_report.json files for settled attempts."""
     if not enabled(plan):
         return
+    version = plan[CONFIG].get("l1_rules_version")
+    legacy_l1_rules = bool(version) and version != l1_gate.rules_version()
     candidates_list = []
     for bucket in ("rounds", "attempts", "unrun_attempts"):
         items = state.get(bucket)
@@ -444,7 +484,7 @@ def repair_reports(root, plan, state):
         if not isinstance(record, dict) or "path" not in record or not has_check(record):
             continue
         cand_files = candidate_files_for(root, plan, record)
-        retain_record(root, record, candidate_files=cand_files)
+        retain_record(root, record, candidate_files=cand_files, legacy_l1_rules=legacy_l1_rules)
 
 
 def outcome(check, now, report=None, cancel=None, *, evaluation_deadline=None):
@@ -494,7 +534,8 @@ def _downstream_stage_label(record: dict, level: str, check: dict) -> str:
     if "assessment" not in record:
         if level == "l0":
             return "下游评测进行中" if check["status"] in ALLOW else "未开始"
-        if check.get("phase") == "settled" and check.get("allow_downstream"):
+        if (check.get("phase") == "settled" and check.get("allow_downstream")
+                and check["probe_cleanup_verified"]):
             return "下游评测进行中"
         return "未开始"
     execution = record.get("execution")
