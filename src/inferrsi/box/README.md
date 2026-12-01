@@ -35,8 +35,13 @@ The initial profile requires unchanged signatures, defaults, decorators,
 closures, and module bindings. New global or attribute dependencies, dynamic namespaces, shared-state writes
 and initialization changes require an independent launch. The Lab declares the expected reset items and admits trusted
 candidate sources and owns quiescence. A worker receiving a workload must keep
-all managed execution within that admitted lifetime. Witnesses in the CPU
-profile observe the thread running the registered request. Box takes no
+all managed execution within that admitted lifetime. Witnesses use AST
+first-line hit counting (`__inferrsi_box_hit__`) with lock-protected window
+deltas across threads while keeping `describe()["code_hash"]` computed on the
+uninstrumented canonical bytecode. `Endpoint` and `TransactionLog` also accept
+optional `module_resolver` and `observe_check` hooks for engine adapters (such
+as `inferrsi.box.repos.vllm_ascend`) while remaining backward-compatible with
+fixed-module CPU workers. Box takes no
 ownership of model weights or engine state beyond the registered profile.
 
 The protocol limits a module's UTF-8 source to 256 KiB and a frame to 2 MiB.

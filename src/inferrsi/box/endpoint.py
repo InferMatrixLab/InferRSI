@@ -13,6 +13,7 @@ from .kernel.transaction import RequestState, TransactionLog
 from .kernel.witness import observe
 from .patch import PatchSpec
 from .protocol import (
+    MUTATIONS,
     SCHEMA_VERSION,
     BoxError,
     Command,
@@ -33,12 +34,16 @@ class Endpoint:
         modules: Mapping[str, ManagedModule],
         workloads: Mapping[str, Callable],
         state: RequestState,
+        *,
+        module_resolver: Callable[[str], ManagedModule] | None = None,
+        observe_check: Callable[[Command, dict], dict] | None = None,
     ):
-        if not modules:
+        if not modules and module_resolver is None:
             raise BoxError("restart_required", "worker requires registered modules")
         self.identity = identity
         self.workloads = dict(workloads)
-        self.log = TransactionLog(dict(modules), state)
+        self._observe_check = observe_check
+        self.log = TransactionLog(dict(modules), state, module_resolver=module_resolver)
         self._lock = Lock()
         self._journal: dict[str, tuple[bytes, bytes]] = {}
         self._isolated = False
@@ -59,6 +64,28 @@ class Endpoint:
         with self._lock:
             return self._handle(command, request)
 
+    def preflight_mutation(self, command: Command) -> None:
+        """Verify a drained worker command before an adapter resets external state."""
+        with self._lock:
+            self._require_admission(command, monotonic())
+            if command.operation not in MUTATIONS or command.operation_id in self._journal:
+                raise BoxError("conflict", "mutation is already recorded or cannot be prepared")
+            changes, _, _ = self._plan_mutation(command)
+            pending = [
+                change.module
+                for change in changes
+                if change.module.module.__name__ not in self.log.modules
+            ]
+            self.log.verify(quiescent=True, extra=pending)
+
+    def _require_admission(self, command: Command, started: float) -> None:
+        if self._isolated:
+            raise BoxError("in_doubt", "endpoint is isolated")
+        if command.expected != self.identity:
+            raise BoxError("stale_instance", "command does not match active worker identity")
+        if started >= command.deadline:
+            raise BoxError("deadline_exceeded", "command expired before admission")
+
     def _handle(self, command: Command, request: bytes) -> bytes:
         previous = self._journal.get(command.operation_id)
         if previous is not None:
@@ -77,12 +104,7 @@ class Endpoint:
         started = monotonic()
         code, phase = "ok", "observed"
         try:
-            if self._isolated:
-                raise BoxError("in_doubt", "endpoint is isolated")
-            if command.expected != self.identity:
-                raise BoxError("stale_instance", "command does not match active worker identity")
-            if started >= command.deadline:
-                raise BoxError("deadline_exceeded", "command expired before admission")
+            self._require_admission(command, started)
             code, details = self._dispatch(command)
             if command.operation not in {"source", "check"}:
                 self.identity = replace(
@@ -116,8 +138,10 @@ class Endpoint:
         operation, payload = command.operation, command.payload
         if operation == "source":
             name = identifier(fields(payload, {"module"})["module"])
-            details = self.log.module(name).describe()
+            registered = name in self.log.modules
+            details = self.log.inspect_module(name).describe()
             details["patch_stack"] = [entry.patch_id for entry in self.log.stack]
+            details["registered"] = registered
             return "ok", details
         if operation == "check":
             fields(payload, {"workload", "input"})
@@ -130,29 +154,33 @@ class Endpoint:
                 for module_name, module in self.log.modules.items()
                 for target, binding in module.bindings.items()
             }
-            try:
-                observed = observe(self.workloads[name], payload["input"], targets)
-            except Exception as exc:
-                raise BoxError("workload_error", "registered workload failed") from exc
+            if self._observe_check is None:
+                try:
+                    observed = observe(self.workloads[name], payload["input"], targets)
+                except Exception as exc:
+                    raise BoxError("workload_error", "registered workload failed") from exc
+            else:
+                observed = self._observe_check(command, targets)
             self.log.verify()
             return "ok", {
                 "request_id": command.operation_id,
                 "completed": True,
                 **observed,
             }
+        changes, stack, details = self._plan_mutation(command)
+        return self.log.execute(changes, stack, details, command.deadline)
+
+    def _plan_mutation(self, command: Command):
+        operation, payload = command.operation, command.payload
         if operation == "install":
             patch = PatchSpec.parse(payload)
             if patch.instance_id != self.identity.instance_id:
                 raise BoxError("stale_instance", "patch refers to another worker")
             if patch.generation != self.identity.generation:
                 raise BoxError("base_mismatch", "patch refers to a stale generation")
-            changes, stack, details = self.log.install(patch)
-        elif operation == "uninstall":
+            return self.log.install(patch)
+        if operation == "uninstall":
             patch_id = fields(payload, {"patch_id"})["patch_id"]
-            changes, stack, details = self.log.uninstall(
-                identifier(patch_id) if patch_id is not None else None,
-            )
-        else:
-            fields(payload, set())
-            changes, stack, details = [], self.log.stack, {}
-        return self.log.execute(changes, stack, details, command.deadline)
+            return self.log.uninstall(identifier(patch_id) if patch_id is not None else None)
+        fields(payload, set())
+        return [], self.log.stack, {}
