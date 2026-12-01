@@ -9,6 +9,9 @@ before publication.
 The campaign directory remains the runtime trace source and may hold private
 material. Keep it and the original prompt outside the public commit.
 
+This tree is for maintainer analysis, not prompt tutorials; curated developer
+prompt guidance is in [prompt cases](../../docs/guides/prompt-cases/).
+
 ## Layout
 
 ```text
