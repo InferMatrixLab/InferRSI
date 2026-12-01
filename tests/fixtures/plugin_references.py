@@ -23,14 +23,15 @@ def assert_packaged_skill_references(skill: Path) -> None:
         for title, body in re.findall(r"^## ([^\n]+)\n(.*?)(?=^## |\Z)", entry, re.M | re.S)
     }
     for route in (PROJECT_ROUTE, BENCHMARK_ROUTE):
-        before_link, link, _ = sections[route].partition(MANAGED_ROUND_LINK)
+        before_link, link, after_link = sections[route].partition(MANAGED_ROUND_LINK)
         assert link, f"{route} must link to the managed-round section"
         assert "separate tool call before the first `find`" in before_link
         assert "frozen knowledge condition allows retrieval" in before_link
+        _, submission, after_round = after_link.partition("with `session round`")
+        assert submission, f"{route} must submit a round after the evidence link"
+        assert "close the search archive after each round" in after_round, route
 
-    benchmark = sections[BENCHMARK_ROUTE]
-    before_round, round_command, _ = benchmark.partition("with `session round`")
-    assert round_command
+    before_round = sections[BENCHMARK_ROUTE].split("with `session round`", 1)[0]
     assert (
         "run its frozen Find request and read the named card before submitting the first round"
         in before_round

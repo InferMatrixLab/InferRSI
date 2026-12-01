@@ -154,7 +154,8 @@ starting line in a separate tool call before the first `find`. When the frozen
 knowledge condition allows retrieval, follow the
 [managed-round evidence workflow](references/evidence-and-attribution.md#for-managed-rounds).
 Submit each hypothesis and candidate with `session round`, read the feedback,
-and keep failed attempts.
+and keep failed attempts. For a Codex rollout, close the search archive after
+each round using the linked import procedure.
 Profiling and new knowledge queries are driven by the current problem, not
 mandatory every round. Use `up_to` for a declared round limit or `exact` for fixed
 rounds. End an up-to search with `session final --reason <why>`; it retests the
