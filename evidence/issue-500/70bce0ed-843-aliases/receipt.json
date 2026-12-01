@@ -1,0 +1,1118 @@
+{
+  "format": 1,
+  "issue": 715,
+  "change": 843,
+  "tested_candidate": {
+    "commit": "70bce0ed2072bb985110df877571c0c5d9d89d0d",
+    "tree": "6a6e1f08ea29d5550ad014de133adaa4c218ec78",
+    "generation": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+    "wheel_sha256": "48a12208bce75c2361bd88fe9f9dce0797aaa0b3e2f78b27f914bfaa3d4ba5ad"
+  },
+  "historical_caller": {
+    "ref": "package:inferrsi.common.skills.rsi_evidence",
+    "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+  },
+  "public_installed_cli": {
+    "aliases": 7,
+    "delivered": 0,
+    "mode_status_counts": {
+      "explicit_l3_with_generation": {
+        "unavailable_revision": 7
+      },
+      "frozen_argv": {
+        "code_2": 7
+      },
+      "frozen_argv_with_generation": {
+        "unavailable_revision": 7
+      }
+    },
+    "calls": [
+      {
+        "mode": "explicit_l3_with_generation",
+        "alias": "SKILL.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--layer",
+          "L3",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/SKILL.md"
+        ],
+        "exit_code": 0,
+        "knowledge_generation_selector": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+        "status": "unavailable_revision",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 608,
+          "sha256": "1cc3e0d72b50b52b03dc7ae8a6bdfe987aa7ae8db5fe8c870ead1ef9556f38e4"
+        },
+        "stderr": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "mode": "explicit_l3_with_generation",
+        "alias": "references/cross-repository-mechanisms.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--layer",
+          "L3",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/cross-repository-mechanisms.md"
+        ],
+        "exit_code": 0,
+        "knowledge_generation_selector": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+        "status": "unavailable_revision",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 641,
+          "sha256": "48f0aec0f4b18a3dc46f63dd5f719632c6784694ec962e29d58ddbcfa00640cd"
+        },
+        "stderr": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "mode": "explicit_l3_with_generation",
+        "alias": "references/import.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--layer",
+          "L3",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/import.md"
+        ],
+        "exit_code": 0,
+        "knowledge_generation_selector": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+        "status": "unavailable_revision",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 620,
+          "sha256": "a831362d33c039974e04539e1c81c9232d62b8492a6d81be201a1aca88484570"
+        },
+        "stderr": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "mode": "explicit_l3_with_generation",
+        "alias": "references/model-aware-preparation.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--layer",
+          "L3",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/model-aware-preparation.md"
+        ],
+        "exit_code": 0,
+        "knowledge_generation_selector": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+        "status": "unavailable_revision",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 637,
+          "sha256": "e40408736b96ec252d52e5b55684f17849f3fe9f4fd854877a478b575da4a26e"
+        },
+        "stderr": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "mode": "explicit_l3_with_generation",
+        "alias": "references/overview.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--layer",
+          "L3",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/overview.md"
+        ],
+        "exit_code": 0,
+        "knowledge_generation_selector": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+        "status": "unavailable_revision",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 622,
+          "sha256": "4ff407ef0d067023c2b53f404a0606ffffa9da6da8568b2d2fc5029a2c8ed1be"
+        },
+        "stderr": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "mode": "explicit_l3_with_generation",
+        "alias": "references/repository-source-scope.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--layer",
+          "L3",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/repository-source-scope.md"
+        ],
+        "exit_code": 0,
+        "knowledge_generation_selector": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+        "status": "unavailable_revision",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 637,
+          "sha256": "aa4faf488426523385ca1d1a0b41c7d45e7acb1e7c8244e8465ab568a796c67f"
+        },
+        "stderr": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "mode": "explicit_l3_with_generation",
+        "alias": "references/source-manifest.json",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--layer",
+          "L3",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/source-manifest.json"
+        ],
+        "exit_code": 0,
+        "knowledge_generation_selector": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+        "status": "unavailable_revision",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 631,
+          "sha256": "7a1f55d9a9d0699e0e496881b98ba07ae6ae54fb7ca854a69bf3d87e54e8816b"
+        },
+        "stderr": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "mode": "frozen_argv",
+        "alias": "SKILL.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/SKILL.md"
+        ],
+        "exit_code": 2,
+        "knowledge_generation_selector": null,
+        "status": "code_2",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "stderr": {
+          "bytes": 405,
+          "sha256": "9fa338b5778d66384d45fe180e7a5ccdbb7c974f0d602016a8a125e970902a85"
+        }
+      },
+      {
+        "mode": "frozen_argv",
+        "alias": "references/cross-repository-mechanisms.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/cross-repository-mechanisms.md"
+        ],
+        "exit_code": 2,
+        "knowledge_generation_selector": null,
+        "status": "code_2",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "stderr": {
+          "bytes": 405,
+          "sha256": "9fa338b5778d66384d45fe180e7a5ccdbb7c974f0d602016a8a125e970902a85"
+        }
+      },
+      {
+        "mode": "frozen_argv",
+        "alias": "references/import.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/import.md"
+        ],
+        "exit_code": 2,
+        "knowledge_generation_selector": null,
+        "status": "code_2",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "stderr": {
+          "bytes": 405,
+          "sha256": "9fa338b5778d66384d45fe180e7a5ccdbb7c974f0d602016a8a125e970902a85"
+        }
+      },
+      {
+        "mode": "frozen_argv",
+        "alias": "references/model-aware-preparation.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/model-aware-preparation.md"
+        ],
+        "exit_code": 2,
+        "knowledge_generation_selector": null,
+        "status": "code_2",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "stderr": {
+          "bytes": 405,
+          "sha256": "9fa338b5778d66384d45fe180e7a5ccdbb7c974f0d602016a8a125e970902a85"
+        }
+      },
+      {
+        "mode": "frozen_argv",
+        "alias": "references/overview.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/overview.md"
+        ],
+        "exit_code": 2,
+        "knowledge_generation_selector": null,
+        "status": "code_2",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "stderr": {
+          "bytes": 405,
+          "sha256": "9fa338b5778d66384d45fe180e7a5ccdbb7c974f0d602016a8a125e970902a85"
+        }
+      },
+      {
+        "mode": "frozen_argv",
+        "alias": "references/repository-source-scope.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/repository-source-scope.md"
+        ],
+        "exit_code": 2,
+        "knowledge_generation_selector": null,
+        "status": "code_2",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "stderr": {
+          "bytes": 405,
+          "sha256": "9fa338b5778d66384d45fe180e7a5ccdbb7c974f0d602016a8a125e970902a85"
+        }
+      },
+      {
+        "mode": "frozen_argv",
+        "alias": "references/source-manifest.json",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/source-manifest.json"
+        ],
+        "exit_code": 2,
+        "knowledge_generation_selector": null,
+        "status": "code_2",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "stderr": {
+          "bytes": 405,
+          "sha256": "9fa338b5778d66384d45fe180e7a5ccdbb7c974f0d602016a8a125e970902a85"
+        }
+      },
+      {
+        "mode": "frozen_argv_with_generation",
+        "alias": "SKILL.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/SKILL.md"
+        ],
+        "exit_code": 0,
+        "knowledge_generation_selector": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+        "status": "unavailable_revision",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 608,
+          "sha256": "1cc3e0d72b50b52b03dc7ae8a6bdfe987aa7ae8db5fe8c870ead1ef9556f38e4"
+        },
+        "stderr": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "mode": "frozen_argv_with_generation",
+        "alias": "references/cross-repository-mechanisms.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/cross-repository-mechanisms.md"
+        ],
+        "exit_code": 0,
+        "knowledge_generation_selector": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+        "status": "unavailable_revision",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 641,
+          "sha256": "48f0aec0f4b18a3dc46f63dd5f719632c6784694ec962e29d58ddbcfa00640cd"
+        },
+        "stderr": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "mode": "frozen_argv_with_generation",
+        "alias": "references/import.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/import.md"
+        ],
+        "exit_code": 0,
+        "knowledge_generation_selector": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+        "status": "unavailable_revision",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 620,
+          "sha256": "a831362d33c039974e04539e1c81c9232d62b8492a6d81be201a1aca88484570"
+        },
+        "stderr": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "mode": "frozen_argv_with_generation",
+        "alias": "references/model-aware-preparation.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/model-aware-preparation.md"
+        ],
+        "exit_code": 0,
+        "knowledge_generation_selector": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+        "status": "unavailable_revision",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 637,
+          "sha256": "e40408736b96ec252d52e5b55684f17849f3fe9f4fd854877a478b575da4a26e"
+        },
+        "stderr": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "mode": "frozen_argv_with_generation",
+        "alias": "references/overview.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/overview.md"
+        ],
+        "exit_code": 0,
+        "knowledge_generation_selector": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+        "status": "unavailable_revision",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 622,
+          "sha256": "4ff407ef0d067023c2b53f404a0606ffffa9da6da8568b2d2fc5029a2c8ed1be"
+        },
+        "stderr": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "mode": "frozen_argv_with_generation",
+        "alias": "references/repository-source-scope.md",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/repository-source-scope.md"
+        ],
+        "exit_code": 0,
+        "knowledge_generation_selector": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+        "status": "unavailable_revision",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 637,
+          "sha256": "aa4faf488426523385ca1d1a0b41c7d45e7acb1e7c8244e8465ab568a796c67f"
+        },
+        "stderr": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "mode": "frozen_argv_with_generation",
+        "alias": "references/source-manifest.json",
+        "argv": [
+          "<INSTALLED_INFERRSI>",
+          "read",
+          "package:inferrsi.common.skills.rsi_evidence",
+          "--revision",
+          "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b",
+          "--installed-library",
+          "--resource",
+          "data/skill_library/workflows/research/inference-engine-research/references/source-manifest.json"
+        ],
+        "exit_code": 0,
+        "knowledge_generation_selector": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+        "status": "unavailable_revision",
+        "delivered_body_bytes": 0,
+        "stdout": {
+          "bytes": 631,
+          "sha256": "7a1f55d9a9d0699e0e496881b98ba07ae6ae54fb7ca854a69bf3d87e54e8816b"
+        },
+        "stderr": {
+          "bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      }
+    ]
+  },
+  "internal_projection": {
+    "aliases": 7,
+    "delivered": 7,
+    "delivered_body_bytes": 57304,
+    "refusal_controls": 28,
+    "authorization_scope": "isolated per-alias test predicates",
+    "installed_projection_module": {
+      "bytes": 11639,
+      "sha256": "186304b3c243a28e5ce6a991519a4126fbc9c048b2fe912e1e6b02a851315089"
+    },
+    "replay_process": {
+      "argv": [
+        "<INSTALLED_PYTHON>",
+        "-I",
+        "replay.py",
+        "candidate",
+        "--checkout",
+        "<REPO_CHECKOUT>",
+        "--package",
+        "<INSTALLED_INFERRSI_PACKAGE>",
+        "--wheel",
+        "<CANDIDATE_WHEEL>",
+        "--wheel-sha256",
+        "48a12208bce75c2361bd88fe9f9dce0797aaa0b3e2f78b27f914bfaa3d4ba5ad",
+        "--launcher",
+        "<INSTALLED_INFERRSI>",
+        "--commit",
+        "70bce0ed2072bb985110df877571c0c5d9d89d0d",
+        "--generation",
+        "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e"
+      ],
+      "script": {
+        "bytes": 14708,
+        "sha256": "2ca1d970728cdb01f1e724683199626a9edb1754a4c059f8de9b76634ab8375e"
+      },
+      "exit_code": 0,
+      "stdout": {
+        "bytes": 177,
+        "sha256": "4616638bd0ee9e8c5db25e09c8ac05cc2c58d62ca448de5b8a9268703a5fb040"
+      },
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    },
+    "results": [
+      {
+        "alias": "SKILL.md",
+        "body": {
+          "bytes": 5755,
+          "sha256": "a94102df1790f51d673f2dfe4b047fa6a70b2ead2a12b1a73393ea3765984b6a"
+        },
+        "selection": {
+          "layer": "L3",
+          "ref": "package:inferrsi.common.skills.rsi_evidence",
+          "resource": "data/skill_library/workflows/research/inference-engine-research/SKILL.md",
+          "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+        },
+        "source": {
+          "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+          "path": "src/inferrsi/knowledge/data/skill_library/workflows/research/inference-engine-research/SKILL.md",
+          "repo": "https://github.com/InferMatrixLab/InferRSI",
+          "sha256": "a94102df1790f51d673f2dfe4b047fa6a70b2ead2a12b1a73393ea3765984b6a",
+          "type": "git"
+        },
+        "source_byte_range": [
+          0,
+          5755
+        ],
+        "atom_ref": "package:inference-engine-research.original",
+        "atom_revision": "sha256:b0b82584e3670d097ba9546fdb82f586a77b44a9c37c7458df7d90c20feb9951",
+        "controls": {
+          "atom_denied": {
+            "status": "permission_denied",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/SKILL.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "caller_denied": {
+            "status": "permission_denied",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/SKILL.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "one_byte_short": {
+            "status": "over_budget",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/SKILL.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "stale_pin": {
+            "status": "unavailable_revision",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/SKILL.md",
+              "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "body_bytes": 0
+          }
+        }
+      },
+      {
+        "alias": "references/cross-repository-mechanisms.md",
+        "body": {
+          "bytes": 17214,
+          "sha256": "8eb1b8dd4807cf06df9f6fb1bf88aff9ad6112c408e377631ceada32bc56307a"
+        },
+        "selection": {
+          "layer": "L3",
+          "ref": "package:inferrsi.common.skills.rsi_evidence",
+          "resource": "data/skill_library/workflows/research/inference-engine-research/references/cross-repository-mechanisms.md",
+          "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+        },
+        "source": {
+          "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+          "path": "src/inferrsi/knowledge/data/skill_library/workflows/research/inference-engine-research/references/cross-repository-mechanisms.md",
+          "repo": "https://github.com/InferMatrixLab/InferRSI",
+          "sha256": "8eb1b8dd4807cf06df9f6fb1bf88aff9ad6112c408e377631ceada32bc56307a",
+          "type": "git"
+        },
+        "source_byte_range": [
+          0,
+          17214
+        ],
+        "atom_ref": "package:inference-engine-research.cross-repository-mechanisms",
+        "atom_revision": "sha256:f2e53c7dd9d3686e127781bf16aa22a3eb048c691f53eae3849b9d6a709f6936",
+        "controls": {
+          "atom_denied": {
+            "status": "permission_denied",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/cross-repository-mechanisms.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "caller_denied": {
+            "status": "permission_denied",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/cross-repository-mechanisms.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "one_byte_short": {
+            "status": "over_budget",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/cross-repository-mechanisms.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "stale_pin": {
+            "status": "unavailable_revision",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/cross-repository-mechanisms.md",
+              "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "body_bytes": 0
+          }
+        }
+      },
+      {
+        "alias": "references/import.md",
+        "body": {
+          "bytes": 3463,
+          "sha256": "c8a57db94768cc6cd4193932def75ba67ec453e56ee0e54f176fb82f1af53091"
+        },
+        "selection": {
+          "layer": "L3",
+          "ref": "package:inferrsi.common.skills.rsi_evidence",
+          "resource": "data/skill_library/workflows/research/inference-engine-research/references/import.md",
+          "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+        },
+        "source": {
+          "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+          "path": "src/inferrsi/knowledge/data/skill_library/workflows/research/inference-engine-research/references/import.md",
+          "repo": "https://github.com/InferMatrixLab/InferRSI",
+          "sha256": "c8a57db94768cc6cd4193932def75ba67ec453e56ee0e54f176fb82f1af53091",
+          "type": "git"
+        },
+        "source_byte_range": [
+          0,
+          3463
+        ],
+        "atom_ref": "package:inference-engine-research.import",
+        "atom_revision": "sha256:c42b6969256b2b7b7fccefdcaba2e7605841ab69f8e73390d2f189e9b35c492d",
+        "controls": {
+          "atom_denied": {
+            "status": "permission_denied",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/import.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "caller_denied": {
+            "status": "permission_denied",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/import.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "one_byte_short": {
+            "status": "over_budget",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/import.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "stale_pin": {
+            "status": "unavailable_revision",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/import.md",
+              "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "body_bytes": 0
+          }
+        }
+      },
+      {
+        "alias": "references/model-aware-preparation.md",
+        "body": {
+          "bytes": 9057,
+          "sha256": "1b117e8f3a35c25dbffc4f7d43bcef1410b2b3f51e98d53933ef3348fb3b070d"
+        },
+        "selection": {
+          "layer": "L3",
+          "ref": "package:inferrsi.common.skills.rsi_evidence",
+          "resource": "data/skill_library/workflows/research/inference-engine-research/references/model-aware-preparation.md",
+          "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+        },
+        "source": {
+          "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+          "path": "src/inferrsi/knowledge/data/skill_library/workflows/research/inference-engine-research/references/model-aware-preparation.md",
+          "repo": "https://github.com/InferMatrixLab/InferRSI",
+          "sha256": "1b117e8f3a35c25dbffc4f7d43bcef1410b2b3f51e98d53933ef3348fb3b070d",
+          "type": "git"
+        },
+        "source_byte_range": [
+          0,
+          9057
+        ],
+        "atom_ref": "package:inference-engine-research.model-aware-preparation",
+        "atom_revision": "sha256:1292c901b43f32cfe37cbda18ab55480f742a272f7117994ae253f4cb69ccb9c",
+        "controls": {
+          "atom_denied": {
+            "status": "permission_denied",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/model-aware-preparation.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "caller_denied": {
+            "status": "permission_denied",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/model-aware-preparation.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "one_byte_short": {
+            "status": "over_budget",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/model-aware-preparation.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "stale_pin": {
+            "status": "unavailable_revision",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/model-aware-preparation.md",
+              "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "body_bytes": 0
+          }
+        }
+      },
+      {
+        "alias": "references/overview.md",
+        "body": {
+          "bytes": 8153,
+          "sha256": "4e39954ec5cc7ebfe5de1b1041762f75c5c3d381265e3711fd43ee2a7ac3d688"
+        },
+        "selection": {
+          "layer": "L3",
+          "ref": "package:inferrsi.common.skills.rsi_evidence",
+          "resource": "data/skill_library/workflows/research/inference-engine-research/references/overview.md",
+          "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+        },
+        "source": {
+          "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+          "path": "src/inferrsi/knowledge/data/skill_library/workflows/research/inference-engine-research/references/overview.md",
+          "repo": "https://github.com/InferMatrixLab/InferRSI",
+          "sha256": "4e39954ec5cc7ebfe5de1b1041762f75c5c3d381265e3711fd43ee2a7ac3d688",
+          "type": "git"
+        },
+        "source_byte_range": [
+          0,
+          8153
+        ],
+        "atom_ref": "package:inference-engine-research.overview",
+        "atom_revision": "sha256:2f0503ebec4967b5e2b57145fda3433bf689f8d7c4b806cd5e28ec720ca00e89",
+        "controls": {
+          "atom_denied": {
+            "status": "permission_denied",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/overview.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "caller_denied": {
+            "status": "permission_denied",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/overview.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "one_byte_short": {
+            "status": "over_budget",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/overview.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "stale_pin": {
+            "status": "unavailable_revision",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/overview.md",
+              "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "body_bytes": 0
+          }
+        }
+      },
+      {
+        "alias": "references/repository-source-scope.md",
+        "body": {
+          "bytes": 12049,
+          "sha256": "918e8358b7ef6caa2eb0dea56438c117f0737688d49d06d288ef5bd0cf668b2b"
+        },
+        "selection": {
+          "layer": "L3",
+          "ref": "package:inferrsi.common.skills.rsi_evidence",
+          "resource": "data/skill_library/workflows/research/inference-engine-research/references/repository-source-scope.md",
+          "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+        },
+        "source": {
+          "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+          "path": "src/inferrsi/knowledge/data/skill_library/workflows/research/inference-engine-research/references/repository-source-scope.md",
+          "repo": "https://github.com/InferMatrixLab/InferRSI",
+          "sha256": "918e8358b7ef6caa2eb0dea56438c117f0737688d49d06d288ef5bd0cf668b2b",
+          "type": "git"
+        },
+        "source_byte_range": [
+          0,
+          12049
+        ],
+        "atom_ref": "package:inference-engine-research.repository-source-scope",
+        "atom_revision": "sha256:34b1d16159fc9fa0b1f3d02e7566ce37f1c4aaf9930a6bf6389f622c2a5f81e6",
+        "controls": {
+          "atom_denied": {
+            "status": "permission_denied",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/repository-source-scope.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "caller_denied": {
+            "status": "permission_denied",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/repository-source-scope.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "one_byte_short": {
+            "status": "over_budget",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/repository-source-scope.md",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "stale_pin": {
+            "status": "unavailable_revision",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/repository-source-scope.md",
+              "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "body_bytes": 0
+          }
+        }
+      },
+      {
+        "alias": "references/source-manifest.json",
+        "body": {
+          "bytes": 1613,
+          "sha256": "0ce1678803d1ede6b485fb6b4b1c88aba909056ee6e3b5af691899ceb2056240"
+        },
+        "selection": {
+          "layer": "L3",
+          "ref": "package:inferrsi.common.skills.rsi_evidence",
+          "resource": "data/skill_library/workflows/research/inference-engine-research/references/source-manifest.json",
+          "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+        },
+        "source": {
+          "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+          "path": "src/inferrsi/knowledge/data/skill_library/workflows/research/inference-engine-research/references/source-manifest.json",
+          "repo": "https://github.com/InferMatrixLab/InferRSI",
+          "sha256": "0ce1678803d1ede6b485fb6b4b1c88aba909056ee6e3b5af691899ceb2056240",
+          "type": "git"
+        },
+        "source_byte_range": [
+          0,
+          1613
+        ],
+        "atom_ref": "package:inference-engine-research.source-manifest",
+        "atom_revision": "sha256:66d44d127a706cae7ae486726ad64a41889aa1a3fab99377af304fd06fef4e69",
+        "controls": {
+          "atom_denied": {
+            "status": "permission_denied",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/source-manifest.json",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "caller_denied": {
+            "status": "permission_denied",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/source-manifest.json",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "one_byte_short": {
+            "status": "over_budget",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/source-manifest.json",
+              "revision": "sha256:d2219d7cf339c87caac81db8a19b168eeb178f06174973b58a39facc34b4a39b"
+            },
+            "body_bytes": 0
+          },
+          "stale_pin": {
+            "status": "unavailable_revision",
+            "selection": {
+              "layer": "L3",
+              "ref": "package:inferrsi.common.skills.rsi_evidence",
+              "resource": "data/skill_library/workflows/research/inference-engine-research/references/source-manifest.json",
+              "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            },
+            "body_bytes": 0
+          }
+        }
+      }
+    ]
+  },
+  "complete_legacy_packages_accepted": 0,
+  "command_redaction": "Host-local executable and input paths were replaced by placeholders. Argument order and all public selectors and pins are preserved."
+}
