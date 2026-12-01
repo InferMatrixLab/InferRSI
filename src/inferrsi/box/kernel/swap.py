@@ -367,6 +367,8 @@ class ManagedModule:
         source_root: Path,
         module: ModuleType,
         targets: Mapping[str, tuple[Callable[[], object], ...]],
+        *,
+        instrument: bool = True,
     ):
         self.module = module
         self.source_root = source_root.resolve(strict=True)
@@ -421,7 +423,7 @@ class ManagedModule:
             dependencies = {key: _global_value(function, key) for key in _globals(code)}
             pending.append((name, function, code, retained, dependencies))
 
-        # Instrument live code only after every binding passes validation.
+        # Compile live code in memory; only attach to function.__code__ when activated.
         by_filename: dict[str, list[str]] = {}
         for name, _, code, _, _ in pending:
             by_filename.setdefault(code.co_filename, []).append(name)
@@ -430,11 +432,9 @@ class ManagedModule:
             live_codes.update(
                 _compile_live_codes(self.source, filename, self.module.__name__, group_names)
             )
-        ensure_hook()
         self.bindings: dict[str, _Binding] = {}
         for name, function, canonical_code, retained, dependencies in pending:
             live_code = live_codes[name]
-            function.__code__ = live_code
             self.bindings[name] = _Binding(
                 function=function,
                 canonical_code=canonical_code,
@@ -444,6 +444,32 @@ class ManagedModule:
                 binding_id=uuid4().hex,
                 witness_key=f"{self.module.__name__}:{name}",
             )
+        self._instrumented = False
+        if instrument:
+            self.activate()
+
+    @classmethod
+    def inspect(
+        cls,
+        source_root: Path,
+        module: ModuleType,
+        targets: Mapping[str, tuple[Callable[[], object], ...]],
+    ) -> ManagedModule:
+        """Validate a module and its targets read-only without instrumenting live code."""
+        return cls(source_root, module, targets, instrument=False)
+
+    @property
+    def instrumented(self) -> bool:
+        return self._instrumented
+
+    def activate(self) -> None:
+        """Install AST-instrumented live code onto all managed target functions."""
+        if self._instrumented:
+            return
+        ensure_hook()
+        for binding in self.bindings.values():
+            binding.function.__code__ = binding.live_code
+        self._instrumented = True
 
     def _origin(self) -> Path:
         return _module_origin(self.module, self.source_root)
@@ -451,12 +477,15 @@ class ManagedModule:
     def verify(self, *, quiescent: bool = False) -> None:
         if self._origin() != self.path or _read_source(self.path) != self.base_source:
             raise BoxError("binding_mismatch", "managed source origin changed")
-        if HIT_HOOK in vars(self.module) or getattr(builtins, HIT_HOOK, None) is not record_hit:
+        if HIT_HOOK in vars(self.module):
+            raise BoxError("binding_mismatch", "witness hook binding changed")
+        if self._instrumented and getattr(builtins, HIT_HOOK, None) is not record_hit:
             raise BoxError("binding_mismatch", "witness hook binding changed")
         for name, binding in self.bindings.items():
+            expected_code = binding.live_code if self._instrumented else binding.canonical_code
             if (
                 _resolve(self.module, name) is not binding.function
-                or binding.function.__code__ is not binding.live_code
+                or binding.function.__code__ is not expected_code
                 or any(getter() is not value for getter, value in binding.aliases)
                 or any(
                     _global_value(binding.function, key) is not value
@@ -542,7 +571,7 @@ class ManagedModule:
         }
 
     def apply(self, codes: Mapping[str, CompiledCode]) -> None:
-        ensure_hook()
+        self.activate()
         for name, compiled in codes.items():
             binding = self.bindings[name]
             binding.function.__code__ = compiled.live

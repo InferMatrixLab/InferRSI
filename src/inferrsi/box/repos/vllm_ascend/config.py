@@ -194,6 +194,15 @@ class VllmAscendConfig:
         qualified = f"{module_name}:{target_name}"
         return qualified in self.allowed_targets or target_name in self.allowed_targets
 
+    def module_may_have_allowed_targets(self, module_name: str) -> bool:
+        """Return False when allowed_targets is fully qualified and never names module_name."""
+        if self.allowed_targets is None:
+            return True
+        return any(
+            ":" not in entry or entry.partition(":")[0] == module_name
+            for entry in self.allowed_targets
+        )
+
     def check_versions(
         self,
         *,

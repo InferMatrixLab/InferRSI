@@ -368,18 +368,37 @@ def test_dynamic_module_registration_and_arbitrary_target(tmp_path, monkeypatch)
     lab, _, runner_mod, layers_mod, extra_mod = _build_stack(tmp_path, monkeypatch)
     box = Box(lab)
     try:
-        # On-demand source & install on a non-runner module function/method without input_batch.
+        # First source() on an unregistered module is read-only: no registration, no __code__ edit.
+        orig_bias_code = sys.modules[layers_mod].bias.__code__
+        orig_project_code = sys.modules[layers_mod].LinearLayer.project.__code__
+        assert layers_mod not in lab.service.endpoint.log.modules
+
         layers_info = _ok(box.source(layers_mod))
+        assert layers_info["registered"] is False
         assert {"bias", "LinearLayer.project", "LinearLayer.unused_aux"} <= set(
             layers_info["bindings"]
         )
-        base = _ok(box.check("generate", {"prompt": "hello"}))
+        assert layers_mod not in lab.service.endpoint.log.modules
+        assert sys.modules[layers_mod].bias.__code__ is orig_bias_code
+        assert sys.modules[layers_mod].LinearLayer.project.__code__ is orig_project_code
+
+        # Observing targets during an accepted check formally registers and witnesses them.
+        base = _ok(
+            box.check(
+                "generate",
+                {
+                    "prompt": "hello",
+                    "observe_targets": [
+                        f"{layers_mod}:bias",
+                        f"{layers_mod}:LinearLayer.project",
+                    ],
+                },
+            )
+        )
         assert base["output"]["token_ids"] == [30, 31, 32]
-        assert base["witnesses"][f"{layers_mod}:bias"] == {
-            **base["witnesses"][f"{layers_mod}:bias"],
-            "hit": True,
-            "calls": 1,
-        }
+        assert layers_mod in lab.service.endpoint.log.modules
+        assert base["witnesses"][f"{layers_mod}:bias"]["hit"] is True
+        assert base["witnesses"][f"{layers_mod}:bias"]["calls"] == 1
         assert base["witnesses"][f"{layers_mod}:LinearLayer.project"]["calls"] == 1
         assert base["witnesses"][f"{runner_mod}:FakeNPUModelRunner.step_tokens"]["calls"] == 1
 
@@ -398,7 +417,10 @@ def test_dynamic_module_registration_and_arbitrary_target(tmp_path, monkeypatch)
     finally:
         box.close()
 
-    # Verify opt-in allowed_modules and allowed_targets policies.
+    # Verify opt-in allowed_modules and allowed_targets policies:
+    # allowed_targets only permits layers:bias (NOT runner_mod), so boot must NOT fail,
+    # restricted functions must never enter bindings or have __code__ mutated, and allowed
+    # targets still support source / install / check / uninstall.
     strict_pkg = f"fake_ascend_strict_{uuid4().hex[:8]}"
     strict_lab, _, s_runner, s_layers, s_extra = _build_stack(
         tmp_path,
@@ -409,8 +431,24 @@ def test_dynamic_module_registration_and_arbitrary_target(tmp_path, monkeypatch)
     )
     strict_box = Box(strict_lab)
     try:
+        runner_cls = sys.modules[s_runner].FakeNPUModelRunner
+        layers_module = sys.modules[s_layers]
+        # Runner module had 0 allowed targets -> never registered or instrumented.
+        assert s_runner not in strict_lab.service.endpoint.log.modules
+        assert _hit_hook_count(runner_cls.step_tokens.__code__) == 0
+        assert _hit_hook_count(runner_cls.pool.__code__) == 0
+        assert _ok(strict_box.source(s_runner), "restart_required")
         assert _ok(strict_box.source(s_extra), "restart_required")
-        # Target inside allowed module but outside allowed_targets is rejected.
+
+        # Layers module registered ONLY bias; non-target functions stay out of bindings/__code__.
+        assert set(strict_lab.service.endpoint.log.modules[s_layers].bindings) == {"bias"}
+        assert _hit_hook_count(layers_module.LinearLayer.project.__code__) == 0
+        assert _hit_hook_count(layers_module.LinearLayer.unused_aux.__code__) == 0
+        layers_src = _ok(strict_box.source(s_layers))
+        assert list(layers_src["bindings"]) == ["bias"]
+
+        # Target inside allowed module but outside allowed_targets is rejected cleanly.
+        orig_project_code = layers_module.LinearLayer.project.__code__
         denied_target = _patch_for(
             strict_box,
             s_layers,
@@ -421,8 +459,9 @@ def test_dynamic_module_registration_and_arbitrary_target(tmp_path, monkeypatch)
         )
         assert _ok(strict_box.install(denied_target), "restart_required")
         assert not strict_lab.frontend.isolated
+        assert layers_module.LinearLayer.project.__code__ is orig_project_code
 
-        # Target inside allowed_targets succeeds.
+        # Target inside allowed_targets succeeds through full install -> check -> uninstall.
         allowed_patch = _patch_for(
             strict_box,
             s_layers,
@@ -432,13 +471,312 @@ def test_dynamic_module_registration_and_arbitrary_target(tmp_path, monkeypatch)
             ("bias",),
         )
         _ok(strict_box.install(allowed_patch))
+        checked = _ok(strict_box.check("generate", {"prompt": "hello"}))
+        assert checked["output"]["token_ids"] == [50, 51, 52]
+        assert checked["witnesses"][f"{s_layers}:bias"]["calls"] == 1
+        _ok(strict_box.uninstall())
         assert _ok(strict_box.check("generate", {"prompt": "hello"}))["output"]["token_ids"] == [
-            50,
-            51,
-            52,
+            30,
+            31,
+            32,
         ]
+        assert layers_module.LinearLayer.project.__code__ is orig_project_code
     finally:
         strict_box.close()
+
+    # Bare allowed_targets (without module prefix) and runner-subset allowlist:
+    # 1) runner-subset allowlist only instruments allowed runner target; pool stays untouched.
+    runner_subset_pkg = f"fake_ascend_rsub_{uuid4().hex[:8]}"
+    rsub_lab, _, rsub_runner, _, _ = _build_stack(
+        tmp_path,
+        monkeypatch,
+        pkg=runner_subset_pkg,
+        allowed_targets=(f"{runner_subset_pkg}.runner:FakeNPUModelRunner.step_tokens",),
+    )
+    rsub_box = Box(rsub_lab)
+    try:
+        rsub_cls = sys.modules[rsub_runner].FakeNPUModelRunner
+        assert set(rsub_lab.service.endpoint.log.modules[rsub_runner].bindings) == {
+            "FakeNPUModelRunner.step_tokens"
+        }
+        assert _hit_hook_count(rsub_cls.step_tokens.__code__) == 1
+        assert _hit_hook_count(rsub_cls.pool.__code__) == 0
+        # Observing disallowed pool target fails cleanly without instrumenting pool.
+        orig_pool = rsub_cls.pool.__code__
+        assert _ok(
+            rsub_box.check(
+                "generate",
+                {"prompt": "hello", "observe_targets": [f"{rsub_runner}:FakeNPUModelRunner.pool"]},
+            ),
+            "invalid_request",
+        )
+        assert rsub_cls.pool.__code__ is orig_pool
+    finally:
+        rsub_box.close()
+
+    # 2) bare target name belonging only to another module: boot succeeds with empty initial
+    # modules, runner untouched, and on-demand operations discover only that target.
+    bare_pkg = f"fake_ascend_bare_{uuid4().hex[:8]}"
+    bare_lab, _, bare_runner, bare_layers, _ = _build_stack(
+        tmp_path,
+        monkeypatch,
+        pkg=bare_pkg,
+        allowed_targets=("bias",),
+    )
+    bare_box = Box(bare_lab)
+    try:
+        assert bare_lab.service.endpoint.log.modules == {}
+        bare_runner_cls = sys.modules[bare_runner].FakeNPUModelRunner
+        assert _hit_hook_count(bare_runner_cls.step_tokens.__code__) == 0
+        orig_bare_bias = sys.modules[bare_layers].bias.__code__
+        orig_bare_project = sys.modules[bare_layers].LinearLayer.project.__code__
+
+        src_bare = _ok(bare_box.source(bare_layers))
+        assert src_bare["registered"] is False
+        assert list(src_bare["bindings"]) == ["bias"]
+        assert bare_layers not in bare_lab.service.endpoint.log.modules
+        assert sys.modules[bare_layers].bias.__code__ is orig_bare_bias
+        assert sys.modules[bare_layers].LinearLayer.project.__code__ is orig_bare_project
+
+        bare_patch = _patch_for(
+            bare_box, bare_layers, "bare-bias", "return value + 10", "return value + 30", ("bias",)
+        )
+        _ok(bare_box.install(bare_patch))
+        assert set(bare_lab.service.endpoint.log.modules) == {bare_layers}
+        assert set(bare_lab.service.endpoint.log.modules[bare_layers].bindings) == {"bias"}
+        assert sys.modules[bare_layers].LinearLayer.project.__code__ is orig_bare_project
+        assert _ok(bare_box.check("generate", {"prompt": "hello"}))["output"]["token_ids"] == [
+            70,
+            71,
+            72,
+        ]
+        _ok(bare_box.uninstall())
+        assert _ok(bare_box.check("generate", {"prompt": "hello"}))["output"]["token_ids"] == [
+            30,
+            31,
+            32,
+        ]
+    finally:
+        bare_box.close()
+
+    # 3) Fully-qualified allowed_targets + source_roots scoped ONLY to that other module:
+    # boot skips unselected runner BEFORE source-root resolution (no spurious binding_mismatch),
+    # whereas explicit preload_modules on runner still enforces source_roots strictly.
+    scoped_pkg = f"strict_other_module_{uuid4().hex[:8]}"
+    scoped_root = str(tmp_path / scoped_pkg)
+    scoped_lab, _, sc_runner, sc_layers, _ = _build_stack(
+        tmp_path,
+        monkeypatch,
+        pkg=scoped_pkg,
+        allowed_targets=(f"{scoped_pkg}.layers:bias",),
+        source_roots={f"{scoped_pkg}.layers": scoped_root},
+    )
+    scoped_box = Box(scoped_lab)
+    try:
+        assert set(scoped_lab.service.endpoint.log.modules) == {sc_layers}
+        assert set(scoped_lab.service.endpoint.log.modules[sc_layers].bindings) == {"bias"}
+        assert _hit_hook_count(sys.modules[sc_runner].FakeNPUModelRunner.step_tokens.__code__) == 0
+        assert _hit_hook_count(sys.modules[sc_layers].LinearLayer.project.__code__) == 0
+        sc_patch = _patch_for(
+            scoped_box,
+            sc_layers,
+            "scoped-bias",
+            "return value + 10",
+            "return value + 40",
+            ("bias",),
+        )
+        _ok(scoped_box.install(sc_patch))
+        assert _ok(scoped_box.check("generate", {"prompt": "hello"}))["output"]["token_ids"] == [
+            90,
+            91,
+            92,
+        ]
+        _ok(scoped_box.uninstall())
+        assert _ok(scoped_box.check("generate", {"prompt": "hello"}))["output"]["token_ids"] == [
+            30,
+            31,
+            32,
+        ]
+    finally:
+        scoped_box.close()
+
+    preload_lab, _, _, _, _ = _build_stack(
+        tmp_path,
+        monkeypatch,
+        pkg=f"strict_preload_{uuid4().hex[:8]}",
+        preload_modules=(f"{scoped_pkg}.runner",),
+        allowed_modules=(f"{scoped_pkg}.runner", f"{scoped_pkg}.layers"),
+        allowed_targets=(f"{scoped_pkg}.layers:bias",),
+        source_roots={f"{scoped_pkg}.layers": scoped_root},
+    )
+    with pytest.raises(BoxError) as exc_info:
+        Box(preload_lab)
+    assert exc_info.value.code == "binding_mismatch"
+
+
+def test_readonly_source_cancelled_prepare_and_rejected_preflight_have_no_side_effects(
+    tmp_path, monkeypatch
+):
+    """Verify source, cancelled prepare, and rejected preflights have zero side effects."""
+    lab, _, runner_mod, layers_mod, extra_mod = _build_stack(tmp_path, monkeypatch)
+    box = Box(lab)
+    try:
+        endpoint = lab.service.endpoint
+        layers_module = sys.modules[layers_mod]
+        extra_module = sys.modules[extra_mod]
+        runner_cls = sys.modules[runner_mod].FakeNPUModelRunner
+
+        orig_bias_code = layers_module.bias.__code__
+        orig_project_code = layers_module.LinearLayer.project.__code__
+        orig_extra_code = extra_module.helper.__code__
+        live_runner_code = runner_cls.step_tokens.__code__
+        initial_registered = set(endpoint.log.modules)
+        assert initial_registered == {runner_mod}
+
+        # 1. First and repeated source() on unregistered module: strictly read-only.
+        src_1 = _ok(box.source(layers_mod))
+        src_2 = _ok(box.source(layers_mod))
+        assert src_1["registered"] is False and src_2["registered"] is False
+        assert src_1["bindings"] == src_2["bindings"]
+        assert set(endpoint.log.modules) == initial_registered
+        assert layers_module.bias.__code__ is orig_bias_code
+        assert layers_module.LinearLayer.project.__code__ is orig_project_code
+
+        # 2. Unknown / disallowed module source & install leave cache and live code untouched.
+        assert _ok(box.source("unloaded.unknown_mod"), "restart_required")
+        bad_unknown_patch = PatchSpec(
+            "unknown-mod",
+            "unloaded.unknown_mod",
+            box.identity.instance_id,
+            box.identity.generation,
+            "0" * 64,
+            ("fn",),
+            "def fn():\n    return 1\n",
+        )
+        assert _ok(box.install(bad_unknown_patch), "restart_required")
+        assert set(endpoint.log.modules) == initial_registered
+
+        # 3. Rejected preflights on unregistered module (stale base_hash, stale generation,
+        #    syntax error, forbidden AST, invalid target) leave module unregistered & untouched.
+        valid_layers_patch = _patch_for(
+            box, layers_mod, "valid-layers", "return value + 10", "return value + 22", ("bias",)
+        )
+        assert _ok(box.install(replace(valid_layers_patch, base_hash="0" * 64)), "base_mismatch")
+        assert _ok(
+            box.install(replace(valid_layers_patch, generation=box.identity.generation + 5)),
+            "base_mismatch",
+        )
+        assert _ok(
+            box.install(replace(valid_layers_patch, source="def bias(value):\n    return (\n")),
+            "restart_required",
+        )
+        assert _ok(
+            box.install(
+                replace(
+                    valid_layers_patch,
+                    source=src_1["source"].replace(
+                        "return value + 10", "import os\n    return value + 10"
+                    ),
+                )
+            ),
+            "restart_required",
+        )
+        assert set(endpoint.log.modules) == initial_registered
+        assert layers_module.bias.__code__ is orig_bias_code
+        assert layers_module.LinearLayer.project.__code__ is orig_project_code
+
+        # 4. Cancelled prepare on unregistered module: authorized then cancelled before commit.
+        cancel_cmd = Command(
+            "install",
+            uuid4().hex,
+            uuid4().hex,
+            monotonic() + 5.0,
+            box.identity,
+            valid_layers_patch.payload(),
+        )
+        prepared = lab.service.prepare(cancel_cmd.wire())
+        assert prepared == {"authorized": cancel_cmd.transaction_id}
+        assert layers_mod not in endpoint.log.modules
+        assert layers_module.bias.__code__ is orig_bias_code
+        assert lab.service.cancel_prepare(cancel_cmd.wire()) is True
+        assert layers_mod not in endpoint.log.modules
+        assert layers_module.bias.__code__ is orig_bias_code
+
+        # 5. Rejected arm with mixed valid + invalid observe_targets must not register either.
+        assert _ok(
+            box.check(
+                "generate",
+                {
+                    "prompt": "hello",
+                    "observe_targets": [f"{layers_mod}:bias", f"{extra_mod}:does_not_exist"],
+                },
+            ),
+            "invalid_request",
+        )
+        assert set(endpoint.log.modules) == initial_registered
+        assert layers_module.bias.__code__ is orig_bias_code
+        assert extra_module.helper.__code__ is orig_extra_code
+
+        # 6. Known (already registered) module: source, rejected preflight, and cancelled prepare
+        #    all keep exact live __code__ object and registration cache.
+        runner_src = _ok(box.source(runner_mod))
+        assert runner_src["registered"] is True
+        assert runner_cls.step_tokens.__code__ is live_runner_code
+        bad_runner = _patch_for(
+            box,
+            runner_mod,
+            "bad-runner",
+            "return [base + i for i in range(max_tokens)]",
+            "import os\n        return [base + i for i in range(max_tokens)]",
+            ("FakeNPUModelRunner.step_tokens",),
+        )
+        assert _ok(box.install(bad_runner), "restart_required")
+        assert runner_cls.step_tokens.__code__ is live_runner_code
+        valid_runner = _patch_for(
+            box,
+            runner_mod,
+            "cancel-runner",
+            "return [base + i for i in range(max_tokens)]",
+            "return [base + i + 1 for i in range(max_tokens)]",
+            ("FakeNPUModelRunner.step_tokens",),
+        )
+        cancel_runner_cmd = Command(
+            "install",
+            uuid4().hex,
+            uuid4().hex,
+            monotonic() + 5.0,
+            box.identity,
+            valid_runner.payload(),
+        )
+        assert lab.service.prepare(cancel_runner_cmd.wire()) == {
+            "authorized": cancel_runner_cmd.transaction_id
+        }
+        assert lab.service.cancel_prepare(cancel_runner_cmd.wire()) is True
+        assert runner_cls.step_tokens.__code__ is live_runner_code
+        assert set(endpoint.log.modules) == initial_registered
+
+        # 7. Accepted install on unregistered layers_mod now formally registers & instruments it,
+        #    preserving exact binding_id reported by earlier read-only source().
+        installed = _ok(
+            box.install(replace(valid_layers_patch, generation=box.identity.generation))
+        )
+        assert layers_mod in endpoint.log.modules
+        assert layers_module.bias.__code__ is not orig_bias_code
+        assert installed["bindings"][layers_mod]["bias"]["binding_id"] == (
+            src_1["bindings"]["bias"]["binding_id"]
+        )
+        checked = _ok(box.check("generate", {"prompt": "hello"}))
+        assert checked["output"]["token_ids"] == [54, 55, 56]
+        assert checked["witnesses"][f"{layers_mod}:bias"]["calls"] == 1
+        _ok(box.uninstall())
+        assert _ok(box.source(layers_mod))["registered"] is True
+        assert _ok(box.check("generate", {"prompt": "hello"}))["output"]["token_ids"] == [
+            30,
+            31,
+            32,
+        ]
+    finally:
+        box.close()
 
 
 def test_engine_args_passthrough_and_optional_prefix_cache(tmp_path, monkeypatch):

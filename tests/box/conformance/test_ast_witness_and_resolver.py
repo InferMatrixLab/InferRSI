@@ -270,13 +270,15 @@ def test_dynamic_module_resolver_on_demand_and_cpu_compatibility(tmp_path, monke
     monkeypatch.setitem(sys.modules, name_a, mod_a)
     monkeypatch.setitem(sys.modules, name_b, mod_b)
 
+    orig_alpha_code = mod_a.alpha.__code__
+    orig_beta_code = mod_b.Beta.run.__code__
     allowed = {name_a, name_b}
 
     def resolver(name: str) -> ManagedModule:
         if name not in allowed:
             raise BoxError("restart_required", f"module {name!r} is disallowed")
         mod = sys.modules[name]
-        return ManagedModule(tmp_path, mod, discover_targets(tmp_path, mod))
+        return ManagedModule.inspect(tmp_path, mod, discover_targets(tmp_path, mod))
 
     identity = Identity(uuid4().hex, "lease-dyn", "cpu-0", 0, uuid4().hex)
 
@@ -294,17 +296,56 @@ def test_dynamic_module_resolver_on_demand_and_cpu_compatibility(tmp_path, monke
         module_resolver=resolver,
     )
 
-    # Disallowed module fails cleanly without isolating.
+    # Disallowed/unknown module fails cleanly without mutating registration cache.
     denied = _send(endpoint, "source", {"module": "disallowed_mod"})
     assert denied["code"] == "restart_required"
     assert denied["phase"] == "rejected"
+    assert endpoint.log.modules == {}
 
-    # Resolve module A on demand via source.
-    info_a = _send(endpoint, "source", {"module": name_a})
-    assert info_a["code"] == "ok"
-    assert "alpha" in info_a["details"]["bindings"]
+    # First and repeated source() on unregistered module A must be strictly read-only:
+    # no registration cache entry and no __code__ mutation, with stable binding_id/code_hash.
+    info_a1 = _send(endpoint, "source", {"module": name_a})
+    assert info_a1["code"] == "ok"
+    assert info_a1["details"]["registered"] is False
+    assert "alpha" in info_a1["details"]["bindings"]
+    assert name_a not in endpoint.log.modules
+    assert mod_a.alpha.__code__ is orig_alpha_code
 
-    # Resolve module B on demand directly via install (without prior source call).
+    info_a2 = _send(endpoint, "source", {"module": name_a})
+    assert info_a2["code"] == "ok"
+    assert info_a2["details"]["bindings"] == info_a1["details"]["bindings"]
+    assert name_a not in endpoint.log.modules
+    assert mod_a.alpha.__code__ is orig_alpha_code
+
+    # Rejected preflight (stale base_hash, forbidden AST, unknown module) has zero side effects.
+    stale_a = PatchSpec(
+        "stale-a",
+        name_a,
+        endpoint.identity.instance_id,
+        endpoint.identity.generation,
+        "0" * 64,
+        ("alpha",),
+        src_a.replace("x + 1", "x + 2"),
+    )
+    assert _send(endpoint, "install", stale_a.payload())["code"] == "base_mismatch"
+    assert name_a not in endpoint.log.modules
+    assert mod_a.alpha.__code__ is orig_alpha_code
+
+    bad_ast_a = PatchSpec(
+        "bad-ast-a",
+        name_a,
+        endpoint.identity.instance_id,
+        endpoint.identity.generation,
+        source_hash(src_a),
+        ("alpha",),
+        src_a.replace("return x + 1", "import os\n    return x + 1"),
+    )
+    assert _send(endpoint, "install", bad_ast_a.payload())["code"] == "restart_required"
+    assert name_a not in endpoint.log.modules
+    assert mod_a.alpha.__code__ is orig_alpha_code
+
+    # preflight_mutation on valid patch for unregistered module B also must not mutate __code__
+    # or register module B before execution.
     patch_b = PatchSpec(
         "patch-b",
         name_b,
@@ -314,15 +355,57 @@ def test_dynamic_module_resolver_on_demand_and_cpu_compatibility(tmp_path, monke
         ("Beta.run",),
         src_b.replace("x * 2", "x * 5"),
     )
+    preflight_cmd = Command.parse(
+        Command(
+            "install", uuid4().hex, uuid4().hex, 1e18, endpoint.identity, patch_b.payload()
+        ).wire()
+    )
+    endpoint.preflight_mutation(preflight_cmd)
+    assert name_b not in endpoint.log.modules
+    assert mod_b.Beta.run.__code__ is orig_beta_code
+
+    # Accepted install registers & instruments module B only; module A stays untouched.
     res_b = _send(endpoint, "install", patch_b.payload())
     assert res_b["code"] == "ok"
+    assert set(endpoint.log.modules) == {name_b}
+    assert mod_b.Beta.run.__code__ is not orig_beta_code
+    assert name_a not in endpoint.log.modules
+    assert mod_a.alpha.__code__ is orig_alpha_code
 
     checked = _send(endpoint, "check", {"workload": "run", "input": 4})
     assert checked["code"] == "ok"
     assert checked["details"]["output"] == [5, 20]
-    assert checked["details"]["witnesses"][f"{name_a}:alpha"] == {"hit": True, "calls": 1}
+    assert f"{name_a}:alpha" not in checked["details"]["witnesses"]
     assert checked["details"]["witnesses"][f"{name_b}:Beta.run"] == {"hit": True, "calls": 1}
 
-    # Stale generation patch rejected cleanly.
-    stale = replace(patch_b, patch_id="stale", generation=0)
-    assert _send(endpoint, "install", stale.payload())["code"] == "base_mismatch"
+    # Known module B: source and rejected/stale install keep exact live __code__ object.
+    live_beta_code = mod_b.Beta.run.__code__
+    src_b_known = _send(endpoint, "source", {"module": name_b})
+    assert src_b_known["code"] == "ok"
+    assert src_b_known["details"]["registered"] is True
+    assert mod_b.Beta.run.__code__ is live_beta_code
+
+    stale_b = replace(patch_b, patch_id="stale-b", generation=0)
+    assert _send(endpoint, "install", stale_b.payload())["code"] == "base_mismatch"
+    assert mod_b.Beta.run.__code__ is live_beta_code
+
+    # Installing module A now registers it with the exact binding_id reported by earlier source().
+    patch_a = PatchSpec(
+        "patch-a",
+        name_a,
+        endpoint.identity.instance_id,
+        endpoint.identity.generation,
+        source_hash(src_a),
+        ("alpha",),
+        src_a.replace("x + 1", "x + 9"),
+    )
+    res_a = _send(endpoint, "install", patch_a.payload())
+    assert res_a["code"] == "ok"
+    assert res_a["details"]["bindings"][name_a]["alpha"]["binding_id"] == (
+        info_a1["details"]["bindings"]["alpha"]["binding_id"]
+    )
+    assert mod_a.alpha.__code__ is not orig_alpha_code
+    checked_both = _send(endpoint, "check", {"workload": "run", "input": 4})
+    assert checked_both["details"]["output"] == [13, 20]
+    assert checked_both["details"]["witnesses"][f"{name_a}:alpha"] == {"hit": True, "calls": 1}
+    assert checked_both["details"]["witnesses"][f"{name_b}:Beta.run"] == {"hit": True, "calls": 1}

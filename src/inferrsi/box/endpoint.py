@@ -70,8 +70,13 @@ class Endpoint:
             self._require_admission(command, monotonic())
             if command.operation not in MUTATIONS or command.operation_id in self._journal:
                 raise BoxError("conflict", "mutation is already recorded or cannot be prepared")
-            self._plan_mutation(command)
-            self.log.verify(quiescent=True)
+            changes, _, _ = self._plan_mutation(command)
+            pending = [
+                change.module
+                for change in changes
+                if change.module.module.__name__ not in self.log.modules
+            ]
+            self.log.verify(quiescent=True, extra=pending)
 
     def _require_admission(self, command: Command, started: float) -> None:
         if self._isolated:
@@ -133,8 +138,10 @@ class Endpoint:
         operation, payload = command.operation, command.payload
         if operation == "source":
             name = identifier(fields(payload, {"module"})["module"])
-            details = self.log.module(name).describe()
+            registered = name in self.log.modules
+            details = self.log.inspect_module(name).describe()
             details["patch_stack"] = [entry.patch_id for entry in self.log.stack]
+            details["registered"] = registered
             return "ok", details
         if operation == "check":
             fields(payload, {"workload", "input"})

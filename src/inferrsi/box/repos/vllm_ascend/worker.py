@@ -106,9 +106,7 @@ class _WorkerService:
         self._window_result: tuple[float, dict[str, dict[str, object]]] | None = None
         self.prepared: Command | None = None
 
-        initial_modules: dict[str, ManagedModule] = {}
-        for module_name in self._initial_module_names():
-            initial_modules[module_name] = self._resolve_module(module_name)
+        initial_modules = self._initial_modules()
 
         self.endpoint = Endpoint(
             identity,
@@ -119,26 +117,68 @@ class _WorkerService:
             observe_check=self._observed,
         )
 
-    def _initial_module_names(self) -> list[str]:
+    def _boot_fallback_module_names(self) -> list[str]:
         names: list[str] = []
+        for entry in self.config.allowed_targets or ():
+            if ":" in entry:
+                mod_name = entry.partition(":")[0]
+                if mod_name and mod_name not in names:
+                    names.append(mod_name)
+        for mod_name in self.config.allowed_modules or ():
+            if mod_name not in names:
+                names.append(mod_name)
+        return names
+
+    def _try_resolve_boot_module(self, module_name: str) -> ManagedModule | None:
+        if not self.config.module_may_have_allowed_targets(module_name):
+            return None
+        module = sys.modules.get(module_name)
+        if module is None:
+            return None
+        source_root = self._source_root_for(module_name, module, record_observed=False)
+        targets = discover_targets(
+            source_root,
+            module,
+            allow_target=lambda target: self.config.is_target_allowed(module_name, target),
+        )
+        if not targets:
+            return None
+        self._source_root_for(module_name, module, record_observed=True)
+        return ManagedModule(source_root, module, targets, instrument=True)
+
+    def _initial_modules(self) -> dict[str, ManagedModule]:
+        modules: dict[str, ManagedModule] = {}
         for module_name in self.config.preload_modules:
-            if module_name not in names:
-                names.append(module_name)
+            if module_name not in modules:
+                modules[module_name] = self._resolve_module(module_name, instrument=True)
         runner_module = type(self.runner).__module__
         if (
-            runner_module not in names
+            runner_module not in modules
             and runner_module in sys.modules
             and self.config.is_module_allowed(runner_module)
         ):
-            names.append(runner_module)
-        if not names and self.config.allowed_modules:
-            for module_name in self.config.allowed_modules:
-                if module_name in sys.modules:
-                    names.append(module_name)
+            candidate = self._try_resolve_boot_module(runner_module)
+            if candidate is not None:
+                modules[runner_module] = candidate
+        if not modules:
+            for module_name in self._boot_fallback_module_names():
+                if module_name in modules or module_name not in sys.modules:
+                    continue
+                if not self.config.is_module_allowed(module_name):
+                    continue
+                candidate = self._try_resolve_boot_module(module_name)
+                if candidate is not None:
+                    modules[module_name] = candidate
                     break
-        return names
+        return modules
 
-    def _source_root_for(self, module_name: str, module: Any) -> Path:
+    def _source_root_for(
+        self,
+        module_name: str,
+        module: Any,
+        *,
+        record_observed: bool = True,
+    ) -> Path:
         top_pkg = module_name.split(".", 1)[0]
         if self.config.source_roots is not None:
             configured = self.config.source_roots.get(module_name) or self.config.source_roots.get(
@@ -156,7 +196,8 @@ class _WorkerService:
                     "binding_mismatch",
                     f"configured source root for {module_name!r} does not exist",
                 ) from exc
-            self.observed_paths[top_pkg] = str(root)
+            if record_observed:
+                self.observed_paths[top_pkg] = str(root)
             return root
 
         top_module = sys.modules.get(top_pkg)
@@ -172,10 +213,16 @@ class _WorkerService:
                 "binding_mismatch",
                 f"source file for {module_name!r} cannot be resolved",
             ) from exc
-        self.observed_paths[top_pkg] = str(root)
+        if record_observed:
+            self.observed_paths[top_pkg] = str(root)
         return root
 
-    def _resolve_module(self, module_name: str) -> ManagedModule:
+    def _resolve_module(
+        self,
+        module_name: str,
+        *,
+        instrument: bool = False,
+    ) -> ManagedModule:
         if not self.config.is_module_allowed(module_name):
             raise BoxError(
                 "restart_required",
@@ -187,14 +234,18 @@ class _WorkerService:
                 "restart_required",
                 f"module {module_name!r} is not loaded in the worker",
             )
-        source_root = self._source_root_for(module_name, module)
-        targets = discover_targets(source_root, module)
+        source_root = self._source_root_for(module_name, module, record_observed=instrument)
+        targets = discover_targets(
+            source_root,
+            module,
+            allow_target=lambda target: self.config.is_target_allowed(module_name, target),
+        )
         if not targets:
             raise BoxError(
                 "restart_required",
-                f"module {module_name!r} has no patchable synchronous targets",
+                f"module {module_name!r} has no allowed patchable synchronous targets",
             )
-        return ManagedModule(source_root, module, targets)
+        return ManagedModule(source_root, module, targets, instrument=instrument)
 
     def _validate_target_policy(self, command: Command) -> None:
         if command.operation != "install":
@@ -315,20 +366,27 @@ class _WorkerService:
                 raise BoxError("deadline_exceeded", "check expired before dispatch")
             _, parsed = parse_workload(command)
             observe_targets: tuple[str, ...] = parsed["observe_targets"]
+            pending_modules: dict[str, ManagedModule] = {}
             for qualified in observe_targets:
                 module_name, target_name = parse_qualified_target(qualified)
-                managed = self.endpoint.log.module(module_name)
+                managed = pending_modules.get(module_name)
+                if managed is None:
+                    managed = self.endpoint.log.inspect_module(module_name)
+                    if module_name not in self.endpoint.log.modules:
+                        pending_modules[module_name] = managed
                 if target_name not in managed.bindings:
                     raise BoxError(
                         "invalid_request",
                         f"target {qualified!r} is not a witnessable binding",
                     )
-            if not self.endpoint.log.modules:
+            if not self.endpoint.log.modules and not pending_modules:
                 raise BoxError(
                     "invalid_request",
                     "no managed module is registered for witness observation",
                 )
             self.verify_runtime()
+            for managed in pending_modules.values():
+                managed.verify()
         except BoxError as exc:
             phase = "in_doubt" if exc.code == "in_doubt" else "rejected"
             return {
@@ -342,6 +400,9 @@ class _WorkerService:
                     )
                 )
             }
+        for managed in pending_modules.values():
+            self.endpoint.log.register_module(managed)
+            self._source_root_for(managed.module.__name__, managed.module, record_observed=True)
         bindings = {
             f"{module_name}:{target}": binding.describe()
             for module_name, module in self.endpoint.log.modules.items()
