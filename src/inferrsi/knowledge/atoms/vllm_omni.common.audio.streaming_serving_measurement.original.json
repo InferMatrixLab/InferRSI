@@ -1,0 +1,271 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "vLLM-Omni streaming audio, deployment and measurement boundaries",
+    "summary": "Resolve supported stage placement and backend settings, then measure first media packet and chunk continuity alongside complete output and quality.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-project/vllm-omni source snapshot 52194f24fa42e14d1c5e096f4bea4dc7f95cffa1"
+      ],
+      "conditions": [
+        "Start from the selected model supported default with compatible dependency versions.",
+        "Record the effective configuration after model/platform/YAML/CLI resolution and confirm active placement/backend in logs."
+      ]
+    },
+    "limitations": [
+      "Text token throughput alone does not describe audio latency, continuity or media quality.",
+      "Parser acceptance does not certify the selected stage/runtime/backend combination.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm_omni",
+    "backend": "common",
+    "scenario": "audio.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.audio.streaming_serving_measurement.json",
+        "sha256": "c0fa74dca995748280ef053eae2159e1557c42a98502e631524b1c6d16000a69"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/deploy/qwen3_omni_moe.yaml#L1-L102",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/getting_started/quickstart.md#L1-L114",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/design/architecture_overview.md#L44-L59",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/deploy/qwen3_omni_moe.yaml#L1-L102",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/getting_started/quickstart.md#L1-L114",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/design/architecture_overview.md#L44-L59",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "vllm_omni.common.audio.streaming_serving_measurement.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.audio.streaming_serving_measurement.json",
+        "byte_range": [
+          0,
+          3392
+        ],
+        "sha256": "c0fa74dca995748280ef053eae2159e1557c42a98502e631524b1c6d16000a69"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "path": "records/vllm_omni.common.audio.streaming_serving_measurement.json"
+    }
+  },
+  "parts": {
+    "identity": {
+      "title": "vLLM-Omni streaming audio, deployment and measurement boundaries — schema_version, id, title, repo, backend, component, scenario",
+      "summary": "Resolve supported stage placement and backend settings, then measure first media packet and chunk continuity alongside complete output and quality.",
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario"
+      ],
+      "byte_range": [
+        4,
+        261
+      ],
+      "sha256": "483b9cfd946938697eb6e80c4ab700d60d5055ad1835bd7f3e38cd94a29b5d0a"
+    },
+    "status": {
+      "title": "vLLM-Omni streaming audio, deployment and measurement boundaries — status",
+      "summary": "Resolve supported stage placement and backend settings, then measure first media packet and chunk continuity alongside complete output and quality.",
+      "layer": "L1",
+      "pointers": [
+        "/status"
+      ],
+      "byte_range": [
+        265,
+        285
+      ],
+      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+    },
+    "summary": {
+      "title": "vLLM-Omni streaming audio, deployment and measurement boundaries — summary",
+      "summary": "Resolve supported stage placement and backend settings, then measure first media packet and chunk continuity alongside complete output and quality.",
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        289,
+        449
+      ],
+      "sha256": "732783c6196150a024ce68261588f4278fa919bacb199f89764cc904250588c5"
+    },
+    "translation": {
+      "title": "vLLM-Omni streaming audio, deployment and measurement boundaries — translations",
+      "summary": "Resolve supported stage placement and backend settings, then measure first media packet and chunk continuity alongside complete output and quality.",
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        453,
+        700
+      ],
+      "sha256": "dc15987d00a2acfc68c499cacfcb4eb93ea1cc7ecb7a516a4bc4069cf270aabb"
+    },
+    "identity-2": {
+      "title": "vLLM-Omni streaming audio, deployment and measurement boundaries — tags",
+      "summary": "Resolve supported stage placement and backend settings, then measure first media packet and chunk continuity alongside complete output and quality.",
+      "layer": "L0",
+      "pointers": [
+        "/tags"
+      ],
+      "byte_range": [
+        704,
+        812
+      ],
+      "sha256": "a2375e46b0b9f60e7710ee3f4e19076c3e9bbd180c4ccb79ea2018c91c4b4e4c"
+    },
+    "sources": {
+      "title": "vLLM-Omni streaming audio, deployment and measurement boundaries — sources",
+      "summary": "Resolve supported stage placement and backend settings, then measure first media packet and chunk continuity alongside complete output and quality.",
+      "layer": "L1",
+      "pointers": [
+        "/sources"
+      ],
+      "byte_range": [
+        816,
+        1669
+      ],
+      "sha256": "1bd66444c0505e367866bb4d0de85861726ecb8218075d286aab6c38b35df7e4"
+    },
+    "skill-documents": {
+      "title": "vLLM-Omni streaming audio, deployment and measurement boundaries — skill_documents",
+      "summary": "Resolve supported stage placement and backend settings, then measure first media packet and chunk continuity alongside complete output and quality.",
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        1673,
+        1787
+      ],
+      "sha256": "a6e2be8fb37b9b2d12ee861cf1b45844d1467e60658162e669be8853f3e7c7e0"
+    },
+    "scope": {
+      "title": "vLLM-Omni streaming audio, deployment and measurement boundaries — applicability",
+      "summary": "Resolve supported stage placement and backend settings, then measure first media packet and chunk continuity alongside complete output and quality.",
+      "layer": "L1",
+      "pointers": [
+        "/applicability"
+      ],
+      "byte_range": [
+        1791,
+        2196
+      ],
+      "sha256": "3c2dba9b7f70591970602c06f6479a29ec8a0086ce5c890d3a3a83f586544106"
+    },
+    "actions": {
+      "title": "vLLM-Omni streaming audio, deployment and measurement boundaries — recommendations",
+      "summary": "Resolve supported stage placement and backend settings, then measure first media packet and chunk continuity alongside complete output and quality.",
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2200,
+        2510
+      ],
+      "sha256": "55482a32a127c16742b92179728f08101362eed25459fdbdd08e1f5a819f9a3b"
+    },
+    "validation": {
+      "title": "vLLM-Omni streaming audio, deployment and measurement boundaries — validation_plan",
+      "summary": "Resolve supported stage placement and backend settings, then measure first media packet and chunk continuity alongside complete output and quality.",
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        2514,
+        2777
+      ],
+      "sha256": "40f48f4e33f1d789dbd1d5f426ff972a84b89a03d563f44690f55cf366980be1"
+    },
+    "limits": {
+      "title": "vLLM-Omni streaming audio, deployment and measurement boundaries — limitations",
+      "summary": "Resolve supported stage placement and backend settings, then measure first media packet and chunk continuity alongside complete output and quality.",
+      "layer": "L1",
+      "pointers": [
+        "/limitations"
+      ],
+      "byte_range": [
+        2781,
+        3300
+      ],
+      "sha256": "cd25354c3846d547881b5ddacf52cbfc24373b09b51a2ea006a726efff96df11"
+    },
+    "verification": {
+      "title": "vLLM-Omni streaming audio, deployment and measurement boundaries — verification",
+      "summary": "Resolve supported stage placement and backend settings, then measure first media packet and chunk continuity alongside complete output and quality.",
+      "layer": "L1",
+      "pointers": [
+        "/verification"
+      ],
+      "byte_range": [
+        3304,
+        3389
+      ],
+      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+    }
+  }
+}
