@@ -6,6 +6,8 @@
 
 下方 prompt 按时间拼接了私有 Cursor 会话里设定任务的几条消息，只做了拼写和语法整理，私有路径和主机名换成了占位符。任务是边做边补充的，后面的消息会修正前面的说法，例如卡组和版本。
 
+这段 prompt 是那次任务的历史摘录，只供参考。里面的“budget is unlimited”、卡组占用和共享容器都是当时那位用户给的授权，不能直接沿用。复用前先按下面的约束，确认你自己的卡组、环境隔离方式、预算和停止条件，再改写成你的指令。
+
 ## Prompt
 
 ```text
@@ -46,9 +48,10 @@ so we need to measure a 15s baseline, revising from 5s baseline script, in cards
 
 ## Constraints to confirm
 
+- 预算和停止条件由你自己定：原文的“budget is unlimited”只对那次任务有效，开跑前写明时长或轮次上限，以及什么情况下停。
 - 把 `<LOCAL_WORKSPACE>`、`<REMOTE_HOST>`、`<BENCH_ROOT>` 换成本地工作区、试验机 SSH 别名和服务器上的 bench 根目录。联网走该根目录下的 `setproxy.sh`，代理账号不写进案例。
-- 卡组按 cards 4–7 来：4–7 和 0–3 组内是 UB，跨组走 PCIe。中途允许先用 0–3，但基线和候选要在同一组卡上比，15 秒的核对回到 4–7。
-- vLLM-Omni 和 MindIE-SD 都核对是否为 0.32.0、是否跟踪上游 main，goal 里还写着 v0.30.0 就先改掉。环境用共享容器。
+- 卡组要先拿到许可。原任务按 cards 4–7 来：4–7 和 0–3 组内是 UB，跨组走 PCIe。中途允许先用 0–3，但基线和候选要在同一组卡上比，15 秒的核对回到 4–7。
+- vLLM-Omni 和 MindIE-SD 都核对是否为 0.32.0、是否跟踪上游 main，goal 里还写着 v0.30.0 就先改掉。原任务用的是共享容器，你用什么隔离方式要自己确认。
 - 时长、分辨率、步数、seed 和指标名都不在这些消息里，它们在第一条消息点名的交接文档中，而那份文档后来被标为 superseded，开跑前要从当前有效的记录核对。
 - “at least 50% better” 没说相对哪条基线、用哪个指标，也没说能否放开无损档。开跑前在 goal 里定下来。
 
