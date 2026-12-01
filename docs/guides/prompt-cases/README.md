@@ -18,6 +18,8 @@ performance proof.
 
 - [Hy4-Flash-FP8 single-request TPOT](hy4-flash-fp8-tpot.md)
 - [Hy4-Flash-FP8 1P1D Decode throughput](hy4-flash-fp8-1p1d-decode-throughput.md)
+- [Hy4-Flash BF16 steady output throughput on Ascend A3](hy4-bf16-steady-throughput.md)
+- [DeepSeek-V4.1 Flash 1P1D throughput on Ascend A3](dsv41-1p1d-throughput.md)
 
 ## Add a case
 
