@@ -381,7 +381,10 @@ def run_indexer_evolution(
         "rounds_attempted": len(final_state["rounds"]),
         "rounds": final_state["rounds"],
     }
+    if final_state["frozen_candidate"] is not None:
+        report["candidate_policy_file"] = "candidate_policy.json"
     if holdout_outcome is not None:
+        report["selected_policy_file"] = "selected_policy.json"
         report["holdout_summary"] = holdout_outcome["holdout_report"]["summary"]
         report["holdout_delta"] = holdout_outcome["holdout_report"]["delta"]
     atomic_write_json(controller.root / "report.json", report)

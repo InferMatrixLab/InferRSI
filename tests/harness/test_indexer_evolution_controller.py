@@ -709,3 +709,315 @@ def test_session_trace_collector_ingests_verified_trace_and_blocks_tamper_or_hol
     (heldout_dir / "state.json").write_text(json.dumps(h_state), encoding="utf-8")
     with pytest.raises(ValueError, match="held-out session"):
         validate_dev_session_dirs([heldout_dir])
+
+
+def test_service_reuse_session_trace_and_captures_ingested_and_tamper_rejected(tmp_path):
+    """Service-reuse sessions (plan v3 / state v2 / service_knowledge_context) ingest cleanly."""
+    session_dir = tmp_path / "svc_session"
+    (session_dir / "knowledge").mkdir(parents=True)
+    read_text = "Speculative verification budget analysis: compare marginal accepted tokens."
+    read_bytes = len(read_text.encode("utf-8"))
+    find_cap = {
+        "kind": "service_knowledge_context",
+        "context_id": "find-001",
+        "captured_by": "inferrsi find 0.0.0",
+        "prepared_not_consumed": True,
+        "request": {
+            "query": "vllm speculative decoding draft length decode TPOT",
+            "relevance": "vllm speculative decoding draft length decode TPOT",
+            "backend": "cuda",
+            "scenario": None,
+            "limit": 5,
+        },
+        "selection": {"method": "find-lexical-v1", "ranking_policy": H0_RECEIPT},
+        "items": [
+            {
+                "id": "deepinfer.common.llm.speculative_verification_budget",
+                "material_ref": "package:deepinfer.common.llm.speculative_verification_budget",
+                "kind": "record",
+                "score": 120.5,
+                "title": "Speculative verification budget",
+            },
+        ],
+        "omissions": [],
+        "context_omissions": [],
+        "context_budget": None,
+        "context_bytes_used": 0,
+        "contexts": [],
+        "retrieval": {
+            "schema_version": 1,
+            "entrypoint": "find",
+            "display": {"matched": 42},
+        },
+    }
+    read_cap = {
+        "kind": "service_knowledge_context",
+        "context_id": "read-001",
+        "captured_by": "inferrsi read 0.0.0",
+        "prepared_not_consumed": True,
+        "request": {"relevance": "speculative verification", "backend": "cuda", "limit": 1},
+        "selection": {"method": "explicit_ids", "ranking_policy": H0_RECEIPT},
+        "items": [{"ref": "package:deepinfer.common.llm.speculative_verification_budget"}],
+        "omissions": [],
+        "context_omissions": [],
+        "context_budget": None,
+        "context_bytes_used": read_bytes,
+        "contexts": [{
+            "ref": "package:deepinfer.common.llm.speculative_verification_budget",
+            "revision": "abc123",
+            "content_bytes": read_bytes,
+            "resources": [{"path": "record.json", "role": "core", "content": read_text}],
+        }],
+        "retrieval": {"schema_version": 1, "entrypoint": "read", "display": {}},
+    }
+    (session_dir / "knowledge" / "find-001.json").write_text(
+        json.dumps(find_cap), encoding="utf-8",
+    )
+    (session_dir / "knowledge" / "read-001.json").write_text(
+        json.dumps(read_cap), encoding="utf-8",
+    )
+    plan = {
+        "schema_version": 3,
+        "evaluation_mode": "service_reuse",
+        "task": "project:example-engine",
+        "diagnosis_required": True,
+        "ranking_policy": H0_RECEIPT,
+        "evaluation_settings": {"protocol_id": "example-service-protocol"},
+    }
+    campaign = {
+        "campaign_id": "svc-camp-01",
+        "evaluation_mode": "service_reuse",
+        "protocol_id": "example-service-protocol",
+        "diagnosis_required": True,
+        "ranking_policy": H0_RECEIPT,
+    }
+    state = {
+        "schema_version": 2,
+        "protocol_id": "example-service-protocol",
+        "state": "completed",
+        "stop_reason": None,
+        "rounds": [
+            {"number": 1, "terminal": True, "attempt_ids": ["att-r1"]},
+            {"number": 2, "terminal": True, "attempt_ids": ["att-r2"]},
+        ],
+        "accepted_attempt_ids": ["att-r2"],
+        "contexts": [
+            {"path": "knowledge/find-001.json", "kind": "knowledge_search", "round": 1},
+            {"path": "knowledge/read-001.json", "kind": "delivered_context", "round": 1},
+        ],
+        "diagnoses": [{
+            "id": "diag-01",
+            "bottleneck": "Unfused norm kernels observed in /private/host/log",
+            "measurement_summary": "Baseline P50 TPOT 6.6 ms/token",
+        }],
+        "attempts": [
+            {
+                "kind": "baseline",
+                "attempt_id": "att-base",
+                "candidate_id": "baseline",
+                "hypothesis": "Initial baseline",
+                "contexts": [],
+                "execution": {
+                    "elapsed_seconds": 100.0,
+                    "measurements": {"values": {"tpot": 6.6}},
+                    "quality_score": 29,
+                },
+                "assessment": {
+                    "status": "completed",
+                    "verdict": "PASS",
+                    "reason": "fixed_checks_satisfied",
+                    "quality_passed": True,
+                    "performance": {"passed": True, "metrics": {}},
+                },
+            },
+            {
+                "kind": "round",
+                "round_number": 1,
+                "attempt_id": "att-r1",
+                "candidate_id": "candidate-001",
+                "hypothesis": "Widen draft length based on /private/host/path trace",
+                "contexts": [{"path": "knowledge/read-001.json"}],
+                "execution": {
+                    "elapsed_seconds": 60.0,
+                    "measurements": {"values": {"tpot": 5.5}},
+                    "quality_score": None,
+                },
+                "assessment": {
+                    "status": "completed",
+                    "verdict": "FAIL",
+                    "reason": "performance_gate_not_met",
+                    "performance": {
+                        "passed": False,
+                        "metrics": {
+                            "tpot": {
+                                "value": 5.5,
+                                "unit": "ms/token",
+                                "parent_change": 16.6,
+                                "initial_change": 16.6,
+                                "gain_passed": False,
+                            },
+                        },
+                    },
+                },
+            },
+            {
+                "kind": "round",
+                "round_number": 2,
+                "attempt_id": "att-r2",
+                "candidate_id": "candidate-002",
+                "hypothesis": "Combine fused ops with wider draft length",
+                "contexts": [
+                    {"path": "knowledge/find-001.json"},
+                    {"path": "knowledge/read-001.json"},
+                ],
+                "execution": {
+                    "elapsed_seconds": 120.0,
+                    "measurements": {"values": {"tpot": 4.5}},
+                    "quality_score": 29,
+                },
+                "assessment": {
+                    "status": "completed",
+                    "verdict": "PASS",
+                    "reason": "fixed_checks_satisfied",
+                    "quality_passed": True,
+                    "performance": {
+                        "passed": True,
+                        "metrics": {
+                            "tpot": {
+                                "value": 4.5,
+                                "unit": "ms/token",
+                                "parent_change": 31.8,
+                                "initial_change": 31.8,
+                                "gain_passed": True,
+                            },
+                        },
+                    },
+                },
+            },
+        ],
+        "best": {
+            "kind": "candidate",
+            "attempt_id": "att-r2",
+            "candidate_id": "candidate-002",
+            "measurements": {"values": {"tpot": 4.5}},
+            "quality_score": 29,
+        },
+        "final": {
+            "kind": "final",
+            "attempt_id": "att-final",
+            "candidate_id": "candidate-002",
+            "hypothesis": "Independent final replay",
+            "contexts": [],
+            "execution": {
+                "elapsed_seconds": 115.0,
+                "measurements": {"values": {"tpot": 4.4}},
+                "quality_score": 29,
+            },
+            "assessment": {
+                "status": "completed",
+                "verdict": "PASS",
+                "reason": "fixed_checks_satisfied",
+                "quality_passed": True,
+                "performance": {
+                    "passed": True,
+                    "metrics": {
+                        "tpot": {
+                            "value": 4.4,
+                            "unit": "ms/token",
+                            "parent_change": 33.3,
+                            "initial_change": 33.3,
+                            "gain_passed": True,
+                        },
+                    },
+                },
+            },
+        },
+    }
+    (session_dir / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    (session_dir / "campaign.json").write_text(json.dumps(campaign), encoding="utf-8")
+    (session_dir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    validate_dev_session_dirs([session_dir])
+    evidence = collect_session_trace_evidence([session_dir], output_dir=tmp_path / "svc_trace")
+    assert [e["evidence_id"] for e in evidence] == [
+        "session_01:trace",
+        "session_01:capture:find-001",
+        "session_01:capture:read-001",
+    ]
+    trace = json.loads(evidence[0]["path"].read_text(encoding="utf-8"))
+    assert trace["evaluation_mode"] == "service_reuse"
+    assert trace["protocol_id"] == "example-service-protocol"
+    assert trace["baseline"]["measurements"]["tpot"] == 6.6
+    assert len(trace["rounds"]) == 2
+    assert trace["rounds"][0]["verdict"] == "FAIL"
+    assert trace["rounds"][0]["adopted"] is False
+    assert "/private/host/path" not in trace["rounds"][0]["hypothesis"]
+    assert trace["rounds"][1]["verdict"] == "PASS"
+    assert trace["rounds"][1]["adopted"] is True
+    assert trace["rounds"][1]["performance_metrics"]["tpot"]["initial_change"] == 31.8
+    assert trace["final"]["verdict"] == "PASS"
+    assert trace["final"]["measurements"]["tpot"] == 4.4
+    assert len(trace["knowledge_queries"]) == 2
+    assert "/private/host/log" not in trace["diagnoses"][0]["bottleneck"]
+
+    text, receipt = pack_evolver_context(
+        evidence,
+        parent_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        context_bytes=65536,
+    )
+    assert [e["evidence_id"] for e in receipt["delivered_evidence"]] == [
+        "session_01:trace",
+        "session_01:capture:find-001",
+        "session_01:capture:read-001",
+    ]
+    assert receipt["omitted_evidence"] == []
+    assert "Speculative verification budget analysis" in text
+
+    # Tampered service_knowledge_context (mutated content vs content_bytes) is omitted.
+    tampered_read = tmp_path / "tampered_read.json"
+    bad_cap = {**read_cap, "contexts": [{
+        **read_cap["contexts"][0],
+        "resources": [{"path": "record.json", "role": "core", "content": "TAMPERED"}],
+    }]}
+    tampered_read.write_text(json.dumps(bad_cap), encoding="utf-8")
+    _, tamper_receipt = pack_evolver_context(
+        [{"evidence_id": "bad_svc_cap", "split": "development", "path": tampered_read}],
+        parent_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        context_bytes=65536,
+    )
+    assert tamper_receipt["delivered_evidence"] == []
+    assert tamper_receipt["omitted_evidence"][0]["reason"] == "invalid_format"
+
+    # Mismatched protocol_id or ranking_policy or heldout split is rejected before output writes.
+    bad_proto = tmp_path / "svc_bad_proto"
+    bad_proto.mkdir()
+    (bad_proto / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    (bad_proto / "campaign.json").write_text(
+        json.dumps({**campaign, "protocol_id": "other-protocol"}), encoding="utf-8",
+    )
+    (bad_proto / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    with pytest.raises(ValueError, match="incompatible service_reuse"):
+        validate_dev_session_dirs([bad_proto])
+
+    bad_policy = tmp_path / "svc_bad_policy"
+    bad_policy.mkdir()
+    (bad_policy / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    (bad_policy / "campaign.json").write_text(
+        json.dumps({**campaign, "ranking_policy": {"id": "other", "version": 1, "weights": {}}}),
+        encoding="utf-8",
+    )
+    (bad_policy / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    with pytest.raises(ValueError, match="frozen ranking policy differs"):
+        validate_dev_session_dirs([bad_policy])
+
+    heldout_svc = tmp_path / "svc_heldout"
+    heldout_svc.mkdir()
+    (heldout_svc / "plan.json").write_text(
+        json.dumps({**plan, "split": "heldout"}), encoding="utf-8",
+    )
+    (heldout_svc / "campaign.json").write_text(json.dumps(campaign), encoding="utf-8")
+    (heldout_svc / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    with pytest.raises(ValueError, match="held-out session"):
+        validate_dev_session_dirs([heldout_svc])

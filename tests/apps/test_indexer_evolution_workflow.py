@@ -9,7 +9,11 @@ import pytest
 
 from inferrsi.apps.cli import main
 from inferrsi.apps.workflows.indexer_evolution import run_indexer_evolution
-from inferrsi.knowledge.ranking_policy import DEFAULT_RANKING_POLICY, RankingSpace
+from inferrsi.knowledge.ranking_policy import (
+    DEFAULT_RANKING_POLICY,
+    RankingPolicy,
+    RankingSpace,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEV_FIXTURE = REPO_ROOT / "tests/fixtures/indexer/development.json"
@@ -77,8 +81,20 @@ def test_cli_deterministic_evolution_runs_end_to_end_on_dev_fixture(tmp_path, ca
     assert written_doc["budget"]["holdout_evaluations"] == 1
     assert (out_dir / "plan.json").is_file()
     assert (out_dir / "frozen_candidate.json").is_file()
+    assert (out_dir / "candidate_policy.json").is_file()
     assert (out_dir / "holdout_claim.json").is_file()
     assert (out_dir / "holdout_result.json").is_file()
+    assert (out_dir / "selected_policy.json").is_file()
+    assert written_doc["candidate_policy_file"] == "candidate_policy.json"
+    assert written_doc["selected_policy_file"] == "selected_policy.json"
+
+    cand_doc = json.loads((out_dir / "candidate_policy.json").read_text(encoding="utf-8"))
+    cand_policy = RankingPolicy.from_configuration(cand_doc)
+    assert cand_policy.receipt() == written_doc["frozen_candidate"]["candidate_receipt"]
+
+    sel_doc = json.loads((out_dir / "selected_policy.json").read_text(encoding="utf-8"))
+    sel_policy = RankingPolicy.from_configuration(sel_doc)
+    assert sel_policy.receipt() == written_doc["selected_rule"]
 
 
 def test_provider_workflow_interruption_retains_h0_on_real_corpus(tmp_path):
@@ -145,3 +161,112 @@ def test_cli_refuses_existing_output_and_incomplete_provider_flags(tmp_path, cap
     assert exc.value.code == 2
     assert "--provider-base-url" in capsys.readouterr().err
     assert not (tmp_path / "missing_provider").exists()
+
+
+def test_cli_dev_session_ingests_service_reuse_session_end_to_end(tmp_path, capsys):
+    """CLI ``--dev-session`` ingests a real-layout service_reuse session and emits H1 policy."""
+    svc = tmp_path / "svc_session"
+    (svc / "knowledge").mkdir(parents=True)
+    text = "Speculative decoding draft verification budget guidance."
+    nbytes = len(text.encode("utf-8"))
+    h0_receipt = DEFAULT_RANKING_POLICY.receipt()
+    _write_json(svc / "knowledge" / "find-001.json", {
+        "kind": "service_knowledge_context",
+        "context_id": "find-001",
+        "request": {"query": "speculative draft budget", "backend": "cuda", "limit": 5},
+        "selection": {"method": "find-lexical-v1", "ranking_policy": h0_receipt},
+        "items": [{"id": "deepinfer.common.llm.speculative_verification_budget", "score": 99.0}],
+        "omissions": [],
+        "context_omissions": [],
+        "context_bytes_used": 0,
+        "contexts": [],
+        "retrieval": {"schema_version": 1, "entrypoint": "find", "display": {"matched": 10}},
+    })
+    _write_json(svc / "knowledge" / "read-001.json", {
+        "kind": "service_knowledge_context",
+        "context_id": "read-001",
+        "request": {"query": "speculative draft budget", "backend": "cuda", "limit": 1},
+        "selection": {"method": "explicit_ids", "ranking_policy": h0_receipt},
+        "items": [{"ref": "package:deepinfer.common.llm.speculative_verification_budget"}],
+        "omissions": [],
+        "context_omissions": [],
+        "context_bytes_used": nbytes,
+        "contexts": [{
+            "ref": "package:deepinfer.common.llm.speculative_verification_budget",
+            "revision": "abc123",
+            "content_bytes": nbytes,
+            "resources": [{"path": "record.json", "role": "core", "content": text}],
+        }],
+        "retrieval": {"schema_version": 1, "entrypoint": "read", "display": {}},
+    })
+    _write_json(svc / "plan.json", {
+        "schema_version": 3,
+        "evaluation_mode": "service_reuse",
+        "task": "project:example-engine",
+        "diagnosis_required": True,
+        "ranking_policy": DEFAULT_RANKING_POLICY.configuration(),
+        "evaluation_settings": {"protocol_id": "example-proto"},
+    })
+    _write_json(svc / "campaign.json", {
+        "campaign_id": "svc-dev-01",
+        "evaluation_mode": "service_reuse",
+        "protocol_id": "example-proto",
+        "diagnosis_required": True,
+        "ranking_policy": DEFAULT_RANKING_POLICY.configuration(),
+    })
+    _write_json(svc / "state.json", {
+        "schema_version": 2,
+        "protocol_id": "example-proto",
+        "state": "completed",
+        "rounds": [{"number": 1, "terminal": True, "attempt_ids": ["att-1"]}],
+        "accepted_attempt_ids": ["att-1"],
+        "contexts": [
+            {"path": "knowledge/find-001.json", "kind": "knowledge_search", "round": 1},
+            {"path": "knowledge/read-001.json", "kind": "delivered_context", "round": 1},
+        ],
+        "attempts": [{
+            "kind": "round",
+            "round_number": 1,
+            "attempt_id": "att-1",
+            "candidate_id": "candidate-001",
+            "hypothesis": "Tune draft length",
+            "contexts": [{"path": "knowledge/read-001.json"}],
+            "execution": {"elapsed_seconds": 12.0, "measurements": {"values": {"tpot": 4.5}}},
+            "assessment": {"status": "completed", "verdict": "PASS"},
+        }],
+        "best": {"kind": "candidate", "attempt_id": "att-1", "candidate_id": "candidate-001"},
+        "final": None,
+    })
+
+    space = RankingSpace(bounds={"applicability": (0.0, 6.0, 2.0)}, base=DEFAULT_RANKING_POLICY)
+    space_file = _write_json(tmp_path / "space.json", space.document())
+    out_dir = tmp_path / "evo_from_svc"
+
+    code = main([
+        "benchmarks", "indexer-evolve",
+        "--dev-session", str(svc),
+        "--dev-queries", str(DEV_FIXTURE),
+        "--space-file", str(space_file),
+        "--mode", "deterministic",
+        "--max-rounds", "2",
+        "--budget-units", "5",
+        "--installed-library",
+        "--output", str(out_dir),
+    ])
+    assert code == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["dev_sessions_ingested"] == 1
+    assert report["status"] == "ready_for_holdout"
+    assert (out_dir / "trace_evidence" / "session_01_trace.json").is_file()
+    delivery = json.loads(
+        (out_dir / "deliveries" / "round_001_receipt.json").read_text(encoding="utf-8")
+    )
+    delivered_ids = [item["evidence_id"] for item in delivery["delivered_evidence"]]
+    assert "session_01:trace" in delivered_ids
+    assert "session_01:capture:find-001" in delivered_ids
+    assert "session_01:capture:read-001" in delivered_ids
+    assert delivery["omitted_evidence"] == []
+    cand = RankingPolicy.from_configuration(
+        json.loads((out_dir / "candidate_policy.json").read_text(encoding="utf-8"))
+    )
+    assert cand.receipt() == report["frozen_candidate"]["candidate_receipt"]

@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -35,6 +36,8 @@ from .._agent_sessions import (
 SCHEMA_VERSION = 1
 HELDOUT_SPLIT = "heldout"
 _MAX_NON_CAPTURE_BYTES = 2 * 1024 * 1024
+_SERVICE_CAPTURE_KIND = "service_knowledge_context"
+_SAFE_CONTEXT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -88,12 +91,155 @@ def _read_json_dict(path: Path, *, label: str, max_bytes: int = _MAX_NON_CAPTURE
     return parsed
 
 
-def _summarize_capture_query(capture: Mapping, evidence_id: str) -> dict:
-    request = capture.get("request", {}) if isinstance(capture.get("request"), Mapping) else {}
+def _verify_service_capture(raw: bytes) -> tuple[dict | None, str]:
+    """Verify a retained ``service_reuse`` knowledge capture without weakening integrity checks."""
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+        return None, "invalid_format"
+    if not isinstance(parsed, dict) or parsed.get("kind") != _SERVICE_CAPTURE_KIND:
+        return None, "invalid_format"
+    context_id = parsed.get("context_id")
+    if not isinstance(context_id, str) or not _SAFE_CONTEXT_ID.fullmatch(context_id):
+        return None, "invalid_format"
+    request = parsed.get("request")
+    selection = parsed.get("selection")
+    retrieval = parsed.get("retrieval")
+    items = parsed.get("items")
+    contexts = parsed.get("contexts")
+    omissions = parsed.get("context_omissions")
+    context_bytes_used = parsed.get("context_bytes_used")
+    if (
+        not isinstance(request, dict)
+        or not isinstance(selection, dict)
+        or not isinstance(retrieval, dict)
+        or retrieval.get("entrypoint") not in ("find", "read")
+        or not isinstance(items, list)
+        or not isinstance(contexts, list)
+        or not isinstance(omissions, list)
+        or type(context_bytes_used) is not int
+        or context_bytes_used < 0
+    ):
+        return None, "invalid_format"
+    if any(not isinstance(item, dict) for item in items):
+        return None, "invalid_format"
+    total_bytes = 0
+    for ctx in contexts:
+        if not isinstance(ctx, dict):
+            return None, "invalid_format"
+        ref = ctx.get("ref")
+        resources = ctx.get("resources")
+        content_bytes = ctx.get("content_bytes")
+        if (
+            not isinstance(ref, str)
+            or not ref.strip()
+            or not isinstance(resources, list)
+            or type(content_bytes) is not int
+            or content_bytes < 0
+        ):
+            return None, "invalid_format"
+        resource_bytes = 0
+        for resource in resources:
+            if not isinstance(resource, dict):
+                return None, "invalid_format"
+            rpath = resource.get("path")
+            content = resource.get("content")
+            if not isinstance(rpath, str) or not isinstance(content, str):
+                return None, "invalid_format"
+            encoded = content.encode("utf-8")
+            resource_bytes += len(encoded)
+            expected_rsha = resource.get("sha256")
+            if (
+                expected_rsha is not None
+                and "content_range" not in resource
+                and "source_byte_ranges" not in resource
+                and expected_rsha != _sha256_bytes(encoded)
+            ):
+                return None, "content_hash_mismatch"
+        if resource_bytes != content_bytes:
+            return None, "invalid_format"
+        total_bytes += content_bytes
+    if total_bytes != context_bytes_used:
+        return None, "invalid_format"
+    return parsed, "verified"
+
+
+def _verify_any_capture(raw: bytes) -> tuple[dict | None, str, str]:
+    """Verify either a standard ``inferrsi.knowledge_context`` or ``service_knowledge_context``."""
+    parsed, state = verify_capture(raw)
+    if parsed is not None and state == "verified":
+        return parsed, "verified", "knowledge_context"
+    svc_parsed, svc_state = _verify_service_capture(raw)
+    if svc_parsed is not None and svc_state == "verified":
+        return svc_parsed, "verified", _SERVICE_CAPTURE_KIND
+    return None, (svc_state if svc_state == "content_hash_mismatch" else state), "invalid"
+
+
+def _service_capture_payload(
+    parsed: Mapping, *, evidence_id: str, kind: str, actual_sha: str,
+) -> dict:
+    entrypoint = parsed["retrieval"]["entrypoint"]
+    if entrypoint == "find":
+        req = parsed["request"]
+        display = parsed["retrieval"].get("display")
+        matched = display.get("matched") if isinstance(display, Mapping) else None
+        return {
+            "evidence_id": evidence_id,
+            "kind": kind,
+            "capture_kind": _SERVICE_CAPTURE_KIND,
+            "entrypoint": "find",
+            "sha256": actual_sha,
+            "context_id": parsed["context_id"],
+            "query": sanitized_text(req.get("relevance") or req.get("query"), "", 400),
+            "backend": req.get("backend"),
+            "scenario": req.get("scenario"),
+            "limit": req.get("limit"),
+            "matched": matched,
+            "ranking_policy": parsed["selection"].get("ranking_policy"),
+            "items": [
+                {
+                    "id": item.get("id"),
+                    "ref": item.get("material_ref") or item.get("ref") or item.get("id"),
+                    "kind": item.get("kind"),
+                    "score": item.get("score"),
+                    "title": sanitized_text(item.get("title"), "", 200),
+                }
+                for item in parsed["items"]
+            ],
+        }
+    parts: list[str] = []
+    delivered_refs: list[str] = []
+    for ctx in parsed["contexts"]:
+        ref = ctx["ref"]
+        delivered_refs.append(ref)
+        for resource in ctx["resources"]:
+            parts.append(f"=== {ref} :: {resource['path']} ===\n{resource['content']}")
+    assembled_text = "\n\n".join(parts)
     return {
         "evidence_id": evidence_id,
+        "kind": kind,
+        "capture_kind": _SERVICE_CAPTURE_KIND,
+        "entrypoint": "read",
+        "sha256": actual_sha,
+        "context_id": parsed["context_id"],
+        "delivered_refs": delivered_refs,
+        "context_bytes_used": parsed["context_bytes_used"],
+        "assembled_sha256": _sha256_bytes(assembled_text.encode("utf-8")),
+        "assembled_text": assembled_text,
+    }
+
+
+def _summarize_capture_query(capture: Mapping, evidence_id: str) -> dict:
+    request = capture.get("request", {}) if isinstance(capture.get("request"), Mapping) else {}
+    retrieval = (
+        capture.get("retrieval", {}) if isinstance(capture.get("retrieval"), Mapping) else {}
+    )
+    summary = {
+        "evidence_id": evidence_id,
         "context_id": capture.get("context_id"),
+        "entrypoint": retrieval.get("entrypoint"),
         "query": sanitized_text(request.get("relevance") or request.get("query"), "", 240),
+        "backend": request.get("backend"),
         "scenario": request.get("scenario"),
         "limit": request.get("limit"),
         "context_bytes_used": capture.get("context_bytes_used"),
@@ -113,6 +259,158 @@ def _summarize_capture_query(capture: Mapping, evidence_id: str) -> dict:
             if isinstance(item, Mapping)
         ],
     }
+    return summary
+
+
+def _load_and_validate_dev_session(
+    session_dir: Path,
+    *,
+    tag: str,
+    heldout_split: str,
+) -> tuple[Path, dict, dict, dict | None, bool]:
+    path = Path(session_dir)
+    if path.is_symlink() or not path.is_dir():
+        raise ValueError(f"Development session path must be a regular directory: {tag}")
+    session_root = path.resolve()
+    plan = _read_json_dict(session_root / "plan.json", label=f"{tag}/plan.json")
+    state = _read_json_dict(session_root / "state.json", label=f"{tag}/state.json")
+
+    campaign_doc: dict | None = None
+    campaign_path = session_root / "campaign.json"
+    if campaign_path.is_file() and not campaign_path.is_symlink():
+        campaign_doc = _read_json_dict(campaign_path, label=f"{tag}/campaign.json")
+
+    is_service_reuse = (
+        plan.get("evaluation_mode") == "service_reuse"
+        or plan.get("schema_version") == 3
+        or (campaign_doc is not None and campaign_doc.get("evaluation_mode") == "service_reuse")
+    )
+    if is_service_reuse:
+        if campaign_doc is None:
+            raise ValueError(f"{tag}: service_reuse session requires campaign.json")
+        eval_settings = plan.get("evaluation_settings")
+        plan_protocol_id = (
+            eval_settings.get("protocol_id") if isinstance(eval_settings, Mapping) else None
+        )
+        if (
+            plan.get("evaluation_mode") != "service_reuse"
+            or plan.get("schema_version") != 3
+            or state.get("schema_version") != 2
+            or campaign_doc.get("evaluation_mode") != "service_reuse"
+            or not isinstance(plan_protocol_id, str)
+            or campaign_doc.get("protocol_id") != plan_protocol_id
+            or (
+                not state.get("stage_index")
+                and state.get("protocol_id") != campaign_doc.get("protocol_id")
+            )
+            or campaign_doc.get("diagnosis_required", False)
+            != plan.get("diagnosis_required", False)
+        ):
+            raise ValueError(f"{tag}: incompatible service_reuse campaign records")
+        if "ranking_policy" in campaign_doc or "ranking_policy" in plan:
+            if campaign_doc.get("ranking_policy") != plan.get("ranking_policy"):
+                raise ValueError(
+                    f"{tag}: frozen ranking policy differs between campaign and plan"
+                )
+        if campaign_doc.get("ranking_policy_source") != plan.get("ranking_policy_source"):
+            raise ValueError(
+                f"{tag}: frozen ranking policy source differs between campaign and plan"
+            )
+    else:
+        if digest(plan) != state.get("plan_digest"):
+            raise ValueError(f"{tag}: frozen session plan_digest mismatch")
+        if (
+            campaign_doc is not None
+            and "plan_digest" in campaign_doc
+            and campaign_doc.get("plan_digest") != state.get("plan_digest")
+        ):
+            raise ValueError(f"{tag}: campaign and optimization plan disagree")
+
+    splits = (plan.get("split"), campaign_doc.get("split") if campaign_doc else None)
+    if any(split in (HELDOUT_SPLIT, heldout_split) for split in splits):
+        raise ValueError(f"{tag}: held-out session cannot supply Evolver development trace")
+
+    return session_root, plan, state, campaign_doc, is_service_reuse
+
+
+def _extract_service_metrics(
+    assessment: Mapping, execution: Mapping,
+) -> tuple[dict | None, dict | None]:
+    measurements_raw = execution.get("measurements")
+    values = (
+        dict(measurements_raw["values"])
+        if isinstance(measurements_raw, Mapping)
+        and isinstance(measurements_raw.get("values"), Mapping)
+        else None
+    )
+    perf = assessment.get("performance")
+    perf_metrics_raw = perf.get("metrics") if isinstance(perf, Mapping) else None
+    perf_metrics: dict | None = None
+    if isinstance(perf_metrics_raw, Mapping) and perf_metrics_raw:
+        perf_metrics = {}
+        for name, entry in perf_metrics_raw.items():
+            if not isinstance(entry, Mapping):
+                continue
+            perf_metrics[str(name)] = {
+                key: entry.get(key)
+                for key in (
+                    "value", "unit", "parent_change", "initial_change",
+                    "gain_passed", "limits_passed",
+                )
+                if key in entry
+            }
+    return values, perf_metrics
+
+
+def _summarize_service_attempt(
+    record: Mapping,
+    *,
+    fallback_round: int | None = None,
+    accepted_ids: set[str] | None = None,
+    best_attempt_id: str | None = None,
+) -> dict:
+    execution = (
+        record.get("execution") if isinstance(record.get("execution"), Mapping) else {}
+    )
+    assessment = (
+        record.get("assessment") if isinstance(record.get("assessment"), Mapping) else {}
+    )
+    measurements, perf_metrics = _extract_service_metrics(assessment, execution)
+    attempt_id = record.get("attempt_id")
+    contexts = record.get("contexts") if isinstance(record.get("contexts"), list) else []
+    context_refs = [
+        ctx["path"]
+        for ctx in contexts
+        if isinstance(ctx, Mapping)
+        and isinstance(ctx.get("path"), str)
+        and not ctx["path"].startswith("/")
+        and ".." not in Path(ctx["path"]).parts
+    ]
+    row: dict = {
+        "attempt_id": attempt_id,
+        "candidate_id": record.get("candidate_id"),
+        "hypothesis": sanitized_text(record.get("hypothesis"), "", 240),
+        "context_count": len(contexts),
+        "context_refs": context_refs,
+        "elapsed_seconds": execution.get("elapsed_seconds"),
+        "verdict": assessment.get("verdict"),
+        "status": assessment.get("status"),
+        "reason": assessment.get("reason"),
+        "quality_passed": assessment.get("quality_passed"),
+        "quality_score": execution.get("quality_score"),
+        "measurements": measurements,
+        "performance_metrics": perf_metrics,
+    }
+    if fallback_round is not None:
+        row["round"] = record.get("round_number") or fallback_round
+        row["adopted"] = bool(
+            isinstance(attempt_id, str)
+            and (
+                (accepted_ids is not None and attempt_id in accepted_ids)
+                or (best_attempt_id is not None and attempt_id == best_attempt_id)
+            )
+        )
+    return row
 
 
 def _collect_one_session(
@@ -123,25 +421,10 @@ def _collect_one_session(
     development_split: str,
     heldout_split: str,
 ) -> list[dict]:
-    session_dir = Path(session_dir)
-    if session_dir.is_symlink() or not session_dir.is_dir():
-        raise ValueError(f"Development session path must be a regular directory: {tag}")
-    session_root = session_dir.resolve()
-
-    plan = _read_json_dict(session_root / "plan.json", label=f"{tag}/plan.json")
-    state = _read_json_dict(session_root / "state.json", label=f"{tag}/state.json")
-    if digest(plan) != state.get("plan_digest"):
-        raise ValueError(f"{tag}: frozen session plan_digest mismatch")
-
-    plan_split = plan.get("split")
-    if plan_split in (HELDOUT_SPLIT, heldout_split):
-        raise ValueError(f"{tag}: held-out session cannot supply Evolver development trace")
-
-    campaign_id = None
-    campaign_path = session_root / "campaign.json"
-    if campaign_path.is_file() and not campaign_path.is_symlink():
-        campaign_doc = _read_json_dict(campaign_path, label=f"{tag}/campaign.json")
-        campaign_id = campaign_doc.get("campaign_id")
+    session_root, plan, state, campaign_doc, is_service_reuse = _load_and_validate_dev_session(
+        session_dir, tag=tag, heldout_split=heldout_split,
+    )
+    campaign_id = campaign_doc.get("campaign_id") if campaign_doc is not None else None
 
     # Gather all retained knowledge captures (state.contexts + knowledge/*.json).
     capture_entries: list[dict] = []
@@ -165,9 +448,9 @@ def _collect_one_session(
         if expected_sha is not None:
             entry["expected_sha256"] = expected_sha
         capture_entries.append(entry)
-        raw, rstate = _read_bounded_regular(resolved, MAX_CONTEXT_CAPTURE_BYTES)
+        raw, _ = _read_bounded_regular(resolved, MAX_CONTEXT_CAPTURE_BYTES)
         if raw is not None:
-            parsed, vstate = verify_capture(raw)
+            parsed, vstate, _ = _verify_any_capture(raw)
             if parsed is not None and vstate == "verified":
                 capture_queries.append(_summarize_capture_query(parsed, eid))
 
@@ -179,95 +462,174 @@ def _collect_one_session(
         for cap_path in sorted(knowledge_dir.glob("*.json")):
             _register_capture(cap_path, None)
 
-    # Extract sanitized per-round trajectory, optimization_trace steps, final and timing.
-    rounds_summary: list[dict] = []
-    raw_rounds = state.get("rounds") or state.get("attempts") or []
-    for index, record in enumerate(raw_rounds, 1):
-        if not isinstance(record, Mapping):
-            continue
-        assessment = (
-            record.get("assessment") if isinstance(record.get("assessment"), Mapping) else {}
-        )
-        best_after = (
-            record.get("best_after") if isinstance(record.get("best_after"), Mapping) else {}
-        )
-        trace_steps = None
-        if "optimization_trace_ref" in record:
-            trace_doc, _ = read_optimization_trace(
-                session_root, record.get("optimization_trace_ref"), campaign_id=campaign_id,
-            )
-            if isinstance(trace_doc, Mapping):
-                steps = trace_doc.get("steps", {})
-                items = steps.get("items", []) if isinstance(steps, Mapping) else []
-                trace_steps = [
-                    {
-                        "stage": item.get("stage"),
-                        "summary": sanitized_text(item.get("summary"), "", 200),
-                        "outcome": sanitized_text(item.get("outcome"), "", 120),
-                    }
-                    for item in items
-                    if isinstance(item, Mapping)
-                ]
-        row = {
-            "round": index,
-            "candidate_id": record.get("candidate_id"),
-            "diagnosis_id": record.get("diagnosis_id"),
-            "hypothesis": sanitized_text(record.get("hypothesis"), "", 240),
-            "knowledge_refs": record.get("knowledge_refs"),
-            "context_count": len(record.get("contexts", []))
-            if isinstance(record.get("contexts"), list)
-            else 0,
-            "elapsed_seconds": record.get("elapsed_seconds"),
-            "verdict": assessment.get("verdict"),
-            "status": assessment.get("status"),
-            "speedup": assessment.get("speedup"),
-            "score": assessment.get("score"),
-            "adopted": (
-                assessment.get("status") != "interrupted"
-                and best_after.get("candidate_id") == record.get("candidate_id")
-                and record.get("candidate_id") is not None
-            ),
-        }
-        if trace_steps is not None:
-            row["optimization_trace_steps"] = trace_steps
-        rounds_summary.append(row)
-
-    final_raw = state.get("final") if isinstance(state.get("final"), Mapping) else {}
-    final_assess = (
-        final_raw.get("assessment") if isinstance(final_raw.get("assessment"), Mapping) else {}
-    )
+    best_raw = state.get("best") if isinstance(state.get("best"), Mapping) else {}
     timing = None
     timing_path = session_root / "experiment-timing.json"
     if timing_path.is_file() and not timing_path.is_symlink():
         timing = _read_json_dict(timing_path, label=f"{tag}/experiment-timing.json")
 
-    best_raw = state.get("best") if isinstance(state.get("best"), Mapping) else {}
-    trace_doc = {
-        "schema_version": SCHEMA_VERSION,
-        "kind": "development_session_trace",
-        "session_tag": tag,
-        "campaign_id": campaign_id,
-        "task": sanitized_text(plan.get("task"), "unknown", 128),
-        "evaluation_mode": plan.get("evaluation_mode", "abba"),
-        "ranking_policy": plan.get("ranking_policy"),
-        "ranking_policy_source": plan.get("ranking_policy_source"),
-        "state": state.get("state"),
-        "stop_reason": state.get("stop_reason"),
-        "best": {
+    if is_service_reuse:
+        attempts = [a for a in state.get("attempts", []) if isinstance(a, Mapping)]
+        accepted_ids = {
+            aid for aid in state.get("accepted_attempt_ids", []) if isinstance(aid, str)
+        }
+        best_attempt_id = (
+            best_raw.get("attempt_id") if isinstance(best_raw.get("attempt_id"), str) else None
+        )
+        baseline_attempt = next((a for a in attempts if a.get("kind") == "baseline"), None)
+        baseline_summary = (
+            _summarize_service_attempt(baseline_attempt) if baseline_attempt is not None else None
+        )
+        round_attempts = [a for a in attempts if a.get("kind") == "round"]
+        rounds_summary = [
+            _summarize_service_attempt(
+                record,
+                fallback_round=index,
+                accepted_ids=accepted_ids,
+                best_attempt_id=best_attempt_id,
+            )
+            for index, record in enumerate(round_attempts, 1)
+        ]
+        final_attempt = (
+            state.get("final")
+            if isinstance(state.get("final"), Mapping)
+            else next((a for a in reversed(attempts) if a.get("kind") == "final"), None)
+        )
+        final_summary = (
+            _summarize_service_attempt(final_attempt) if final_attempt is not None else None
+        )
+        best_measurements = best_raw.get("measurements")
+        best_summary = {
             "kind": best_raw.get("kind"),
             "candidate_id": best_raw.get("candidate_id"),
-            "score": best_raw.get("score"),
-        },
-        "knowledge_queries": capture_queries,
-        "rounds": rounds_summary,
-        "final": {
-            "verdict": final_assess.get("verdict"),
-            "status": final_assess.get("status"),
-            "speedup": final_assess.get("speedup"),
-            "score": final_assess.get("score"),
-        } if final_raw else None,
-        "timing": timing,
-    }
+            "attempt_id": best_attempt_id,
+            "measurements": (
+                dict(best_measurements["values"])
+                if isinstance(best_measurements, Mapping)
+                and isinstance(best_measurements.get("values"), Mapping)
+                else None
+            ),
+            "quality_score": best_raw.get("quality_score"),
+        }
+        diagnoses_raw = state.get("diagnoses") if isinstance(state.get("diagnoses"), list) else []
+        diagnoses_summary = [
+            {
+                "id": item.get("id"),
+                "bottleneck": sanitized_text(item.get("bottleneck"), "", 240),
+                "measurement_summary": sanitized_text(item.get("measurement_summary"), "", 240),
+            }
+            for item in diagnoses_raw
+            if isinstance(item, Mapping)
+        ]
+        trace_doc: dict = {
+            "schema_version": SCHEMA_VERSION,
+            "kind": "development_session_trace",
+            "session_tag": tag,
+            "campaign_id": campaign_id,
+            "protocol_id": (
+                campaign_doc.get("protocol_id") if campaign_doc else state.get("protocol_id")
+            ),
+            "task": sanitized_text(
+                plan.get("task") or state.get("protocol_id"), "unknown", 128,
+            ),
+            "evaluation_mode": "service_reuse",
+            "ranking_policy": plan.get("ranking_policy"),
+            "ranking_policy_source": plan.get("ranking_policy_source"),
+            "state": state.get("state"),
+            "stop_reason": state.get("stop_reason"),
+            "baseline": baseline_summary,
+            "diagnoses": diagnoses_summary,
+            "best": best_summary,
+            "knowledge_queries": capture_queries,
+            "rounds": rounds_summary,
+            "final": final_summary,
+            "timing": timing,
+        }
+    else:
+        # Extract sanitized per-round trajectory, optimization_trace steps, final and timing.
+        rounds_summary = []
+        raw_rounds = state.get("rounds") or state.get("attempts") or []
+        for index, record in enumerate(raw_rounds, 1):
+            if not isinstance(record, Mapping):
+                continue
+            assessment = (
+                record.get("assessment") if isinstance(record.get("assessment"), Mapping) else {}
+            )
+            best_after = (
+                record.get("best_after") if isinstance(record.get("best_after"), Mapping) else {}
+            )
+            trace_steps = None
+            if "optimization_trace_ref" in record:
+                trace_doc_raw, _ = read_optimization_trace(
+                    session_root, record.get("optimization_trace_ref"), campaign_id=campaign_id,
+                )
+                if isinstance(trace_doc_raw, Mapping):
+                    steps = trace_doc_raw.get("steps", {})
+                    items = steps.get("items", []) if isinstance(steps, Mapping) else []
+                    trace_steps = [
+                        {
+                            "stage": item.get("stage"),
+                            "summary": sanitized_text(item.get("summary"), "", 200),
+                            "outcome": sanitized_text(item.get("outcome"), "", 120),
+                        }
+                        for item in items
+                        if isinstance(item, Mapping)
+                    ]
+            row = {
+                "round": index,
+                "candidate_id": record.get("candidate_id"),
+                "diagnosis_id": record.get("diagnosis_id"),
+                "hypothesis": sanitized_text(record.get("hypothesis"), "", 240),
+                "knowledge_refs": record.get("knowledge_refs"),
+                "context_count": len(record.get("contexts", []))
+                if isinstance(record.get("contexts"), list)
+                else 0,
+                "elapsed_seconds": record.get("elapsed_seconds"),
+                "verdict": assessment.get("verdict"),
+                "status": assessment.get("status"),
+                "speedup": assessment.get("speedup"),
+                "score": assessment.get("score"),
+                "adopted": (
+                    assessment.get("status") != "interrupted"
+                    and best_after.get("candidate_id") == record.get("candidate_id")
+                    and record.get("candidate_id") is not None
+                ),
+            }
+            if trace_steps is not None:
+                row["optimization_trace_steps"] = trace_steps
+            rounds_summary.append(row)
+
+        final_raw = state.get("final") if isinstance(state.get("final"), Mapping) else {}
+        final_assess = (
+            final_raw.get("assessment") if isinstance(final_raw.get("assessment"), Mapping) else {}
+        )
+        trace_doc = {
+            "schema_version": SCHEMA_VERSION,
+            "kind": "development_session_trace",
+            "session_tag": tag,
+            "campaign_id": campaign_id,
+            "task": sanitized_text(plan.get("task"), "unknown", 128),
+            "evaluation_mode": plan.get("evaluation_mode", "abba"),
+            "ranking_policy": plan.get("ranking_policy"),
+            "ranking_policy_source": plan.get("ranking_policy_source"),
+            "state": state.get("state"),
+            "stop_reason": state.get("stop_reason"),
+            "best": {
+                "kind": best_raw.get("kind"),
+                "candidate_id": best_raw.get("candidate_id"),
+                "score": best_raw.get("score"),
+            },
+            "knowledge_queries": capture_queries,
+            "rounds": rounds_summary,
+            "final": {
+                "verdict": final_assess.get("verdict"),
+                "status": final_assess.get("status"),
+                "speedup": final_assess.get("speedup"),
+                "score": final_assess.get("score"),
+            } if final_raw else None,
+            "timing": timing,
+        }
+
     output_dir.mkdir(parents=True, exist_ok=True)
     trace_path = output_dir / f"{tag}_trace.json"
     atomic_write_json(trace_path, trace_doc)
@@ -288,17 +650,9 @@ def validate_dev_session_dirs(
 ) -> None:
     """Pre-check development session directories before creating any output directory."""
     for index, session_dir in enumerate(session_dirs, 1):
-        tag = f"session_{index:02d}"
-        path = Path(session_dir)
-        if path.is_symlink() or not path.is_dir():
-            raise ValueError(f"Development session path must be a regular directory: {tag}")
-        root = path.resolve()
-        plan = _read_json_dict(root / "plan.json", label=f"{tag}/plan.json")
-        state = _read_json_dict(root / "state.json", label=f"{tag}/state.json")
-        if digest(plan) != state.get("plan_digest"):
-            raise ValueError(f"{tag}: frozen session plan_digest mismatch")
-        if plan.get("split") in (HELDOUT_SPLIT, heldout_split):
-            raise ValueError(f"{tag}: held-out session cannot supply Evolver development trace")
+        _load_and_validate_dev_session(
+            session_dir, tag=f"session_{index:02d}", heldout_split=heldout_split,
+        )
 
 
 def collect_session_trace_evidence(
@@ -425,7 +779,7 @@ def pack_evolver_context(
             continue
 
         if kind == "knowledge_capture":
-            parsed, state = verify_capture(raw)
+            parsed, state, capture_kind = _verify_any_capture(raw)
             if parsed is None or state != "verified":
                 omitted_evidence.append({
                     "evidence_id": evidence_id,
@@ -434,15 +788,20 @@ def pack_evolver_context(
                     "reason": state,
                 })
                 continue
-            payload = {
-                "evidence_id": evidence_id,
-                "kind": kind,
-                "sha256": actual_sha,
-                "campaign_id": parsed["campaign_id"],
-                "context_id": parsed["context_id"],
-                "assembled_sha256": parsed["assembled_sha256"],
-                "assembled_text": parsed["assembled_text"],
-            }
+            if capture_kind == _SERVICE_CAPTURE_KIND:
+                payload = _service_capture_payload(
+                    parsed, evidence_id=evidence_id, kind=kind, actual_sha=actual_sha,
+                )
+            else:
+                payload = {
+                    "evidence_id": evidence_id,
+                    "kind": kind,
+                    "sha256": actual_sha,
+                    "campaign_id": parsed["campaign_id"],
+                    "context_id": parsed["context_id"],
+                    "assembled_sha256": parsed["assembled_sha256"],
+                    "assembled_text": parsed["assembled_text"],
+                }
         else:
             try:
                 parsed = json.loads(raw.decode("utf-8"))
@@ -522,12 +881,20 @@ class IndexerEvolutionController:
         return self.root / "frozen_candidate.json"
 
     @property
+    def _candidate_policy_path(self) -> Path:
+        return self.root / "candidate_policy.json"
+
+    @property
     def _holdout_claim_path(self) -> Path:
         return self.root / "holdout_claim.json"
 
     @property
     def _holdout_result_path(self) -> Path:
         return self.root / "holdout_result.json"
+
+    @property
+    def _selected_policy_path(self) -> Path:
+        return self.root / "selected_policy.json"
 
     @classmethod
     def prepare(
@@ -1096,6 +1463,7 @@ class IndexerEvolutionController:
                 "rerun_summary": rerun_report.get("summary"),
             }
             durable_write_json(self._frozen_candidate_path, frozen, exclusive=True)
+            durable_write_json(self._candidate_policy_path, candidate_receipt, exclusive=True)
             round_record["outcome"] = "frozen_for_holdout"
             round_record["reason"] = "rerun_confirmed"
             state["frozen_candidate"] = frozen
@@ -1163,6 +1531,7 @@ class IndexerEvolutionController:
                 "selected_rule": state["selected_rule"],
             }
             durable_write_json(self._holdout_result_path, result_doc, exclusive=True)
+            durable_write_json(self._selected_policy_path, state["selected_rule"], exclusive=True)
             self._save_state(state)
             return {
                 "decision": gate["decision"],
