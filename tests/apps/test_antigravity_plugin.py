@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.plugin_references import assert_packaged_skill_references
 from tools.build_antigravity_plugin import MAX_SKILL_BODY_BYTES, build_plugin
 from tools.plugin_bundle import PROJECT, _io_path
 
@@ -79,16 +79,7 @@ def test_antigravity_plugin_bundle_layout_and_manifest(tmp_path):
         archive.extractall(extracted)
 
     plugin = extracted / "inferrsi"
-    entry_skill = plugin / "skills/inferrsi/SKILL.md"
-    raw_entry = entry_skill.read_bytes()
-    raw_parts = raw_entry.split(b"---", 2)
-    raw_body = raw_parts[2].lstrip(b"\r\n") if len(raw_parts) == 3 else raw_entry
-    assert len(raw_body) <= MAX_SKILL_BODY_BYTES
-    for rel_link in set(re.findall(
-        r"\]\((references/[^)#\s]+)\)",
-        entry_skill.read_text(encoding="utf-8"),
-    )):
-        assert (entry_skill.parent / rel_link).is_file()
+    assert_packaged_skill_references(plugin / "skills/inferrsi")
     metadata = json.loads((plugin / "plugin.json").read_text(encoding="utf-8"))
     assert set(metadata) <= ALLOWED_PLUGIN_JSON_KEYS
     assert metadata["name"] == "inferrsi"
