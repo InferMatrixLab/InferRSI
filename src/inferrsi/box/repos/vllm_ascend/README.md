@@ -1,4 +1,4 @@
-# vLLM-Ascend Box Adapter (Single-NPU Eager)
+# vLLM-Ascend Box Adapter
 
 Unified, extensible Box adapter for `vllm-ascend`, built on the shared Box
 transaction kernel (`SCHEMA_VERSION = 1`) with AST first-line witness counting
@@ -26,12 +26,32 @@ engine batches. Active requests can continue through the switch and span
 generations. Checks and state reset still drain HTTP responses and the engine
 before proceeding.
 
+Under one EngineCore, native serving supports tensor parallel workers and
+optional expert parallelism in eager mode. Use the declared worker count
+and visible devices together. Data, pipeline, and context parallel sizes must
+be one. Dynamic expert load balancing requires a separate profile.
+
+Use `box.source(module, role="core")` and `PatchSpec(..., role="core")` to
+update EngineCore Python code. The default role is `"worker"`. A single
+`CompoundPatchSpec(patch_id, edits=(...))` commits several module edits
+together. Uninstall uses the compound patch ID. The group verifies each
+participant's role, rank, process and transaction before settlement.
+With prefix caching disabled, a partial commit can recover only after
+every participant verifies reversal. A timeout closes admission until
+the prior process group is empty and Box respawns.
+
+Native check receipts include per-rank counts and aggregate witness proofs.
+`witness_policy="any_rank"` treats a positive total as a hit for the policy.
+`witness_policy="all_ranks"` requires a positive minimum across the ranks.
+Inspect `policy_satisfied` on each target. Explicit Core witness targets use
+`core@<module>:<target>`.
+
 ## Modules
 
 | Module | Core abstraction | Role |
 | --- | --- | --- |
 | `config.py` | `VllmAscendConfig` | Passes through `engine_args` over single-NPU eager `mp` defaults; supports V1/V2 runners, optional `enable_prefix_caching`, `module_prefixes`, and opt-in `allowed_modules` / `allowed_targets` / `source_roots` / `expected_versions`. |
-| `graphs.py` | `detect_graph_mode`, `validate_eager_worker` | Fails closed (`restart_required`) when any graph/compilation mode (`cudagraph_mode`, `compilation_config`, `xlite`, `npugraph_ex`, active graph caches) or unsupported topology is active; admits pure eager (`enforce_eager=True`, or explicit `NONE` compilation/cudagraph modes with graph features disabled). |
+| `graphs.py` | `detect_graph_mode`, `validate_eager_worker` | Returns `restart_required` when any graph/compilation mode (`cudagraph_mode`, `compilation_config`, `xlite`, `npugraph_ex`, active graph caches) or unsupported topology is active; admits pure eager (`enforce_eager=True`, or explicit `NONE` compilation/cudagraph modes with graph features disabled). |
 | `backend.py` | `AscendDeviceBackend` | Supplies Ascend device validation and synchronization to the shared vLLM worker. |
 | `worker.py` | `AscendWorkerExtension` | Sole `--worker-extension-cls`, exposing unified mode-agnostic `box_*` RPC methods (`box_boot`, `box_prepare`, `box_cancel_prepare`, `box_exchange`, `box_arm`, `box_abort_arm`, `box_finish`) with dynamic module resolution and AST witness windows. |
 | `runtime.py` | `VllmAscendFrontend` | Private `AsyncLLM` frontend supporting generic `check("generate", ...)` (`prompt` / `prompts`, optional `sampling_params`, optional `observe_targets`) and `check("tokenize", ...)`, conditional `reset_prefix_cache()`, and two-tier error isolation. |

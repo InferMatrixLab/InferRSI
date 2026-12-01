@@ -344,22 +344,22 @@ def _validate_proof(
             )
         )
     if operation == "install":
-        patch_id, module, targets = payload["patch_id"], payload["module"], payload["targets"]
-        expected_source = (
-            payload["base_hash"] if code == "rolled_back" else source_hash(payload["source"])
-        )
-        _require(
-            patch_id not in patches
-            and set(targets) <= bindings.get(module, {}).keys()
-            and sources.get(module) == expected_source
-        )
+        from .patch import install_specs, install_summary, module_key
+
+        patch_id, edits = install_specs(payload)
+        _require(patch_id not in patches)
+        for edit in edits:
+            expected_source = edit.base_hash if code == "rolled_back" else source_hash(edit.source)
+            roles = ("worker", "core") if edit.role == "all" else (edit.role,)
+            for role in roles:
+                module = module_key(role, edit.module)
+                _require(
+                    set(edit.targets) <= bindings.get(module, {}).keys()
+                    and sources.get(module) == expected_source
+                )
         if code == "ok":
             _require(
-                details.get("patch_id") == patch_id
-                and details.get("module") == module
-                and details.get("targets") == list(targets)
-                and details.get("baseline_revision") == payload["baseline_revision"]
-                and details.get("candidate_revision") == payload["candidate_revision"]
+                all(details.get(key) == value for key, value in install_summary(payload).items())
             )
             stack.append(patch_id)
     elif operation == "uninstall":

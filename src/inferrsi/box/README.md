@@ -52,5 +52,5 @@ Run `python -m pytest tests/box` to verify the CPU profile. The subprocess
 suite uses a private local socket on POSIX and the Harness foreground process
 supervisor.
 
-For native vLLM serving with a single eager Ascend worker, see the
+For native vLLM serving with eager Ascend workers, see the
 [vLLM-Ascend adapter](repos/vllm_ascend/README.md#native-vllm-serving).

@@ -5,6 +5,7 @@ import json
 import multiprocessing as mp
 import os
 import queue
+import signal
 from collections import deque
 from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,14 +14,27 @@ from threading import Thread, current_thread, main_thread
 from time import monotonic, sleep
 from types import SimpleNamespace
 
-from inferrsi.box.protocol import Command
+from inferrsi.box.protocol import Command, encode, receipt
 from inferrsi.box.repos.vllm_ascend.backend import AscendDeviceBackend
 from inferrsi.box.repos.vllm_ascend.worker import AscendWorkerExtension
 from inferrsi.box.repos.vllm_common.worker_base import WorkerExtension
 
 
 def render_token(value):
+    if "unreachable" in {"x", "y", "z"}:
+        return -1
     return value + 1
+
+
+def core_value(value):
+    return value
+
+
+def stop_on_term():
+    def stop(*_):
+        raise SystemExit
+
+    signal.signal(signal.SIGTERM, stop)
 
 
 class FakeNPU:
@@ -38,7 +52,7 @@ class FakeCudaBackend:
     default_distributions = ("vllm", "torch")
 
     def validate_worker(self, worker, config):
-        assert str(worker.device) == "cuda:0"
+        assert worker.device.type == "cuda"
 
     def device_context(self, worker):
         return nullcontext()
@@ -48,19 +62,18 @@ class FakeCudaBackend:
 
 
 class FakeDevice:
-    def __init__(self, kind):
+    def __init__(self, kind, index):
         self.type = kind
-        self.index = 0
+        self.index = index
 
     def __str__(self):
-        return f"{self.type}:0"
+        return f"{self.type}:{self.index}"
 
 
 class FakeWorker:
-    rank = 0
-
-    def __init__(self, caching):
-        self.device = FakeDevice(self.box_backend.device_prefix)
+    def __init__(self, caching, rank):
+        self.rank = rank
+        self.device = FakeDevice(self.box_backend.device_prefix, rank)
         self.model_runner = SimpleNamespace(execute_model_state=None)
         self.vllm_config = SimpleNamespace(
             cache_config=SimpleNamespace(enable_prefix_caching=caching)
@@ -69,13 +82,60 @@ class FakeWorker:
     def synchronize_device(self):
         pass
 
-    def infer(self, index):
+    def infer(self, index, sparse):
+        if sparse and self.rank % 2 == 0:
+            return index
         return render_token(index)
 
-    def box_exchange(self, data, cache_cleared):
-        if Command.parse(data).payload.get("patch_id") == "commit-fault":
-            raise RuntimeError("injected worker commit failure")
-        return super().box_exchange(data, cache_cleared)
+    def box_boot(self, *args):
+        reply = super().box_boot(*args)
+        if "error" in reply:
+            return reply
+        commit = self.box_service.group_commit
+        if self.rank == 0:
+
+            def commit_fault(data, cache_cleared):
+                patch_id = Command.parse(data).payload.get("patch_id")
+                if patch_id == "commit-fault":
+                    raise RuntimeError("injected worker commit failure")
+                if patch_id == "commit-timeout":
+                    raise TimeoutError("injected rank timeout")
+                return commit(data, cache_cleared)
+
+            self.box_service.group_commit = commit_fault
+        if self.rank == 1:
+            prepare = self.box_service.prepare
+
+            def prepare_fault(data, *, grouped=False):
+                command = Command.parse(data)
+                if command.operation_id == "preflight-no":
+                    return {
+                        "rejection": encode(
+                            receipt(
+                                command,
+                                self.box_service.endpoint.identity,
+                                "restart_required",
+                                details={"reason": "injected rank refusal"},
+                            )
+                        )
+                    }
+                return prepare(data, grouped=grouped)
+
+            self.box_service.prepare = prepare_fault
+        return reply
+
+    def box_group_rpc(self, action, data, *args):
+        frame = super().box_group_rpc(action, data, *args)
+        if self.rank != 1:
+            return frame
+        case = Command.parse(data).operation_id
+        if case == "repeated-rank":
+            frame["rank"] = 0
+        if case == "stale-transaction":
+            frame["transaction_id"] = "previous-transaction"
+        if case == "wrong-pid":
+            frame["pid"] = 1
+        return frame
 
 
 class AscendExtension(FakeWorker, AscendWorkerExtension):
@@ -86,8 +146,8 @@ class CudaExtension(FakeWorker, WorkerExtension):
     box_backend = FakeCudaBackend()
 
 
-def worker_main(pipe, extension, caching):
-    worker = globals()[extension.rsplit(".", 1)[-1]](caching)
+def worker_main(pipe, extension, caching, rank):
+    worker = globals()[extension.rsplit(".", 1)[-1]](caching, rank)
     while True:
         method, args = pipe.recv()
         try:
@@ -108,13 +168,25 @@ class Scheduler:
 
 
 class EngineCoreProc:
-    def __init__(self, incoming, outgoing, extension, caching):
+    def __init__(self, incoming, outgoing, extension, caching, ranks):
         ctx = mp.get_context("spawn")
-        self.pipe, worker_end = ctx.Pipe()
-        self.worker = ctx.Process(target=worker_main, args=(worker_end, extension, caching))
-        self.worker.start()
-        worker_end.close()
+        self.pipes = []
+        self.workers = []
+        for rank in range(ranks):
+            parent, child = ctx.Pipe()
+            self.pipes.append(parent)
+            process = ctx.Process(target=worker_main, args=(child, extension, caching, rank))
+            self.workers.append(process)
+            os.environ["PYTHONHASHSEED"] = str(rank + 1)
+            process.start()
+            child.close()
         self.outgoing = outgoing
+        self.vllm_config = SimpleNamespace(
+            parallel_config=SimpleNamespace(
+                world_size=ranks,
+                tensor_parallel_size=ranks,
+            )
+        )
         self.input_queue = queue.Queue()
         self.scheduler = Scheduler()
         self.batch_queue = deque()
@@ -126,13 +198,20 @@ class EngineCoreProc:
 
     def collective_rpc(self, method, args=(), timeout=None):
         assert current_thread() is main_thread()
-        self.pipe.send((method, args))
-        if not self.pipe.poll(timeout):
-            raise TimeoutError("fixture worker timed out")
-        ok, value = self.pipe.recv()
-        if not ok:
-            raise RuntimeError(value)
-        return [value]
+        deadline = None if timeout is None else monotonic() + timeout
+        for pipe in self.pipes:
+            pipe.send((method, args))
+        results = []
+        for pipe in self.pipes:
+            if deadline is not None and not pipe.poll(max(0, deadline - monotonic())):
+                raise TimeoutError("fixture worker timed out")
+            ok, value = pipe.recv()
+            if not ok:
+                raise RuntimeError(value)
+            results.append(value)
+        if method == "box_group_rpc" and Command.parse(args[1]).operation_id == "missing-rank":
+            return results[:-1]
+        return results
 
     def reset_prefix_cache(self):
         return not self.scheduler.has_requests() and not self.batch_queue
@@ -143,12 +222,13 @@ class EngineCoreProc:
 
     def _process_engine_step(self):
         if self.batch_queue:
-            request_id, index, count = self.batch_queue.popleft()
-            (token,) = self.collective_rpc("infer", args=(index,))
+            request_id, index, count, sparse = self.batch_queue.popleft()
+            rank_tokens = self.collective_rpc("infer", args=(core_value(index), sparse))
+            token = rank_tokens[-1]
             done = index + 1 == count
             self.outgoing.put((request_id, token, done))
             if not done:
-                self.scheduler.requests.append((request_id, index + 1, count))
+                self.scheduler.requests.append((request_id, index + 1, count, sparse))
         elif self.scheduler.has_requests():
             self.batch_queue.append(self.scheduler.requests.popleft())
 
@@ -161,10 +241,18 @@ class EngineCoreProc:
             self._process_engine_step()
 
 
-def engine_main(incoming, outgoing, extension, caching):
+def engine_main(incoming, outgoing, extension, caching, ranks):
     from vllm.v1.engine.core import EngineCoreProc as NativeCore
 
-    NativeCore(incoming, outgoing, extension, caching).run_busy_loop()
+    stop_on_term()
+    core = NativeCore(incoming, outgoing, extension, caching, ranks)
+    try:
+        core.run_busy_loop()
+    finally:
+        for process in core.workers:
+            process.terminate()
+        for process in core.workers:
+            process.join(timeout=1)
 
 
 def serve(argv):
@@ -179,6 +267,8 @@ def serve(argv):
     assert argv[argv.index("--distributed-executor-backend") + 1] == "mp"
     port = int(argv[argv.index("--port") + 1])
     extension = argv[argv.index("--worker-extension-cls") + 1]
+    ranks = int(argv[argv.index("--tensor-parallel-size") + 1])
+    stop_on_term()
     ctx = mp.get_context("spawn")
     incoming, outgoing = ctx.Queue(), ctx.Queue()
     core = ctx.Process(
@@ -188,6 +278,7 @@ def serve(argv):
             outgoing,
             extension,
             "--enable-prefix-caching" in argv,
+            ranks,
         ),
     )
     core.start()
@@ -222,7 +313,7 @@ def serve(argv):
                                 "headers": [(b"content-type", b"text/event-stream")],
                             }
                         )
-                    incoming.put((request_id, 0, request.get("max_tokens", 4)))
+                    incoming.put((request_id, 0, request.get("max_tokens", 4), prompt == "sparse"))
                     tokens = []
                     while True:
                         token, done = result.get(timeout=10)
@@ -310,5 +401,9 @@ def serve(argv):
         def log_message(self, *_):
             pass
 
-    with ThreadingHTTPServer(("127.0.0.1", port), HttpHandler) as server:
-        server.serve_forever()
+    try:
+        with ThreadingHTTPServer(("127.0.0.1", port), HttpHandler) as server:
+            server.serve_forever()
+    finally:
+        core.terminate()
+        core.join(timeout=2)

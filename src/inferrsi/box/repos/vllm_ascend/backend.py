@@ -34,10 +34,23 @@ class AscendDeviceBackend:
 
         if not isinstance(worker, NPUWorker):
             raise BoxError("restart_required", "worker must be an NPUWorker instance or subclass")
+        args = config.effective_engine_args()
+        expert_parallel = bool(args["enable_expert_parallel"])
+        ep_world_size = None
+        if expert_parallel:
+            from vllm.distributed.parallel_state import get_ep_group
+
+            try:
+                ep_world_size = get_ep_group().world_size
+            except (AssertionError, AttributeError):
+                pass
         validate_eager_worker(
             worker,
             ascend_config=get_ascend_config(),
             visible_device_count=self.npu.device_count(),
+            expected_tp=args["tensor_parallel_size"],
+            expert_parallel=expert_parallel,
+            ep_world_size=ep_world_size,
         )
 
     @contextmanager

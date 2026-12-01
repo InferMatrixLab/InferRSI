@@ -140,24 +140,30 @@ class NativeVllmServeLab(OwnedLab):
                 if "error" in value:
                     error = value["error"]
                     raise BoxError(error["code"], error["reason"])
-                worker = value["worker"]
+                workers = value["workers"]
                 group = self._owner["process_group_id"]
-                pids = (self._process.pid, value["pid"], worker["pid"])
+                pids = (self._process.pid, value["pid"], *(worker["pid"] for worker in workers))
+                expected_ranks = list(
+                    range(self.config.effective_engine_args()["tensor_parallel_size"])
+                )
                 if (
-                    len(set(pids)) != 3
+                    len(set(pids)) != len(pids)
+                    or [worker["rank"] for worker in workers] != expected_ranks
                     or any(type(pid) is not int or pid <= 0 for pid in pids)
                     or group != self._process.pid
                     or any(os.getpgid(pid) != group for pid in pids)
-                    or Identity.parse(worker["identity"]) != expected
-                    or worker["rank"] != 0
-                    or worker["device"].split(":", 1)[0] != worker["device_prefix"]
-                    or worker["device_sync_sequence"] < 1
-                    or worker["prefix_cache_enabled"] is not self.config.prefix_caching_enabled
+                    or any(
+                        Identity.parse(worker["identity"]) != expected
+                        or worker["device"].split(":", 1)[0] != worker["device_prefix"]
+                        or worker["device_sync_sequence"] < 1
+                        or worker["prefix_cache_enabled"] is not self.config.prefix_caching_enabled
+                        for worker in workers
+                    )
                     or not self._socket.is_socket()
                 ):
                     raise BoxError("in_doubt", "native readiness did not prove the owned domain")
                 if self._healthy(deadline) and self._process.poll() is None:
-                    self._record_startup(value, worker, group)
+                    self._record_startup(value, workers[0], group)
                     return expected
             if self._process.poll() is not None:
                 break

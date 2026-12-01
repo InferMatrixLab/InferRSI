@@ -24,7 +24,9 @@ from ...protocol import (
     receipt,
 )
 from .admission import Admission
+from .config import parse_workload
 from .core_hook import in_loop, remaining
+from .participants import Participants
 
 
 def read_frame(stream):
@@ -50,12 +52,6 @@ class EngineCoreHost:
         self.gate = Admission(self.directory)
         self.isolated = False
 
-    def rpc(self, method, *args, deadline):
-        replies = self.core.collective_rpc(method, args=args, timeout=remaining(deadline))
-        if not isinstance(replies, list) or len(replies) != 1:
-            raise BoxError("in_doubt", "expected exactly one worker reply")
-        return replies[0]
-
     @contextmanager
     def serve(self):
         owner = self.directory.stat()
@@ -65,16 +61,9 @@ class EngineCoreHost:
         self.identity = Identity.parse(raw["identity"])
         self.drain = raw["drain"]
         try:
-            boot = self.rpc(
-                "box_boot",
-                raw["identity"],
-                raw["config"],
-                True,
-                deadline=raw["deadline"],
-            )
-            if "error" in boot:
-                raise BoxError(boot["error"]["code"], boot["error"]["reason"])
-            self.prefix_cache = boot["prefix_cache_enabled"]
+            self.participants = Participants(self.core, raw)
+            workers = list(self.participants.workers.boot.values())
+            self.prefix_cache = workers[0]["prefix_cache_enabled"]
             self.gate.initialize()
         except BoxError as exc:
             write_ready(self.directory, error={"code": exc.code, "reason": str(exc)})
@@ -88,7 +77,7 @@ class EngineCoreHost:
             server = Thread(target=self._serve, args=(listener, stopped), daemon=True)
             server.start()
             try:
-                write_ready(self.directory, worker=boot)
+                write_ready(self.directory, worker=workers[0], workers=workers)
                 yield
             finally:
                 stopped.set()
@@ -127,18 +116,18 @@ class EngineCoreHost:
             if command.expected != self.identity:
                 reply = self._error(command, "stale_instance", "activation changed")
             elif command.operation == "check":
-                reply = self._check(command, data, channel, stream)
+                reply = self._check(command, channel, stream)
             elif command.operation in MUTATIONS:
-                reply = self._mutate(command, data)
+                reply = self._mutate(command)
             else:
                 reply = in_loop(
                     self.core,
-                    lambda: self.rpc("box_exchange", data, False, deadline=command.deadline),
+                    lambda: self.participants.source(command),
                     deadline=command.deadline,
                 )
             value = decode(reply)
             identity = Identity.parse(value["identity"])
-            advances = value["code"] == "ok" and command.operation in MUTATIONS
+            advances = value["code"] in {"ok", "rolled_back"} and command.operation in MUTATIONS
             if (
                 value["code"] == "in_doubt"
                 or value["operation"] != command.operation
@@ -157,11 +146,12 @@ class EngineCoreHost:
             if command.operation != "source":
                 self.gate.set_mode(b"open")
             channel.sendall(reply + b"\n")
-        except Exception:
+        except Exception as exc:
             self.isolated = True
             self.gate.isolate()
+            reason = str(exc) if isinstance(exc, BoxError) else "native control did not settle"
             try:
-                reply = self._error(command, "in_doubt", "native control did not settle")
+                reply = self._error(command, "in_doubt", reason)
                 channel.sendall(reply + b"\n")
             except OSError:
                 pass
@@ -172,46 +162,41 @@ class EngineCoreHost:
             receipt(command, self.identity, code, phase=phase, details={"reason": reason})
         )
 
-    def _mutate(self, command, data):
+    def _mutate(self, command):
         drain = "quiesce" if command.operation == "reset_state" else self.drain
 
         def change():
-            prepared = self.rpc("box_prepare", data, deadline=command.deadline)
-            if set(prepared) == {"rejection"}:
-                if decode(prepared["rejection"])["phase"] != "rejected":
-                    raise BoxError("in_doubt", "worker did not settle preflight")
-                return prepared["rejection"]
-            if prepared != {"authorized": command.transaction_id}:
-                raise BoxError("in_doubt", "worker authorized a different transaction")
-            remaining(command.deadline)
-            if self.gate.isolation.exists():
-                raise BoxError("in_doubt", "mutation control was isolated before commit")
-            if self.prefix_cache and self.core.reset_prefix_cache() is not True:
-                raise BoxError("in_doubt", "engine did not reset the idle prefix cache")
-            reply = self.rpc("box_exchange", data, self.prefix_cache, deadline=command.deadline)
-            if decode(reply)["code"] != "ok":
-                raise BoxError("in_doubt", "worker did not commit the authorized mutation")
-            return reply
+            return self.participants.mutate(
+                command,
+                self.prefix_cache,
+                self.core.reset_prefix_cache,
+                self.gate.isolation.exists,
+            )
 
         guard = self.gate.drain(command.deadline) if drain == "quiesce" else nullcontext()
         with guard:
             return in_loop(self.core, change, deadline=command.deadline, drain=drain)
 
-    def _check(self, command, data, channel, stream):
+    def _check(self, command, channel, stream):
         deadline = command.deadline
+        try:
+            _, options = parse_workload(command, native_http=True)
+        except BoxError as exc:
+            return self._error(command, exc.code, str(exc))
 
         def at_idle(method, *args):
             return in_loop(
                 self.core,
-                lambda: self.rpc(method, data, *args, deadline=deadline),
+                lambda: method(command, *args),
                 deadline=deadline,
                 drain="quiesce",
             )
 
         with self.gate.drain(deadline):
-            armed = at_idle("box_arm")
-            if set(armed) == {"rejection"}:
-                return armed["rejection"]
+            external_ids = tuple(f"box-{uuid4().hex}" for _ in options["prompts"])
+            rejected = at_idle(self.participants.arm, external_ids)
+            if rejected is not None:
+                return rejected
             window = uuid4().hex
             self.gate.set_mode(window.encode("ascii"))
         channel.settimeout(remaining(deadline))
@@ -221,7 +206,7 @@ class EngineCoreHost:
                     "schema_version": SCHEMA_VERSION,
                     "transaction_id": command.transaction_id,
                     "window": window,
-                    "external_ids": armed["external_ids"],
+                    "external_ids": list(external_ids),
                 }
             )
             + b"\n"
@@ -233,7 +218,11 @@ class EngineCoreHost:
             raise BoxError("in_doubt", "HTTP workload returned for a different check")
         with self.gate.drain(deadline):
             if result["failed"] is True and result["output"] is None:
-                return at_idle("box_abort_arm", "native HTTP workload failed")
+                return at_idle(self.participants.abort)
             if result["failed"] is not False:
                 raise BoxError("in_doubt", "invalid HTTP workload completion")
-            return at_idle("box_finish", result["output"])
+            return at_idle(
+                self.participants.finish,
+                result["output"],
+                options["witness_policy"],
+            )

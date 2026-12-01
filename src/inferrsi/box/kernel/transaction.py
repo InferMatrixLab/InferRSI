@@ -33,7 +33,7 @@ class Change:
 @dataclass
 class Installed:
     patch_id: str
-    undo: Change
+    undo: tuple[Change, ...]
 
 
 class TransactionLog:
@@ -91,14 +91,9 @@ class TransactionLog:
         return Change(module, module.source, codes)
 
     def install(self, patch: PatchSpec) -> tuple[list[Change], list[Installed], dict]:
-        module = self.inspect_module(patch.module)
-        if any(entry.patch_id == patch.patch_id for entry in self.stack):
-            raise BoxError("conflict", "patch ID is already installed")
-        change = Change(module, patch.source, module.prepare(patch))
-        stack = [*self.stack, Installed(patch.patch_id, self._snapshot(change))]
-        return (
-            [change],
-            stack,
+        return self.install_group(
+            patch.patch_id,
+            (patch,),
             {
                 "patch_id": patch.patch_id,
                 "module": patch.module,
@@ -107,6 +102,18 @@ class TransactionLog:
                 "candidate_revision": patch.candidate_revision,
             },
         )
+
+    def install_group(
+        self, patch_id: str, edits: Iterable[PatchSpec], details: dict
+    ) -> tuple[list[Change], list[Installed], dict]:
+        if any(entry.patch_id == patch_id for entry in self.stack):
+            raise BoxError("conflict", "patch ID is already installed")
+        changes = []
+        for patch in edits:
+            module = self.inspect_module(patch.module)
+            changes.append(Change(module, patch.source, module.prepare(patch)))
+        stack = [*self.stack, Installed(patch_id, tuple(map(self._snapshot, changes)))]
+        return changes, stack, details
 
     def uninstall(self, patch_id: str | None) -> tuple[list[Change], list[Installed], dict]:
         if patch_id is None:
@@ -120,7 +127,7 @@ class TransactionLog:
             keep = indices[0]
         removed = list(reversed(self.stack[keep:]))
         return (
-            [entry.undo for entry in removed],
+            [change for entry in removed for change in reversed(entry.undo)],
             self.stack[:keep],
             {
                 "removed_patch_ids": [entry.patch_id for entry in removed],
@@ -148,6 +155,47 @@ class TransactionLog:
 
     def _source_hashes(self) -> dict[str, str]:
         return {name: source_hash(module.source) for name, module in self.modules.items()}
+
+    def checkpoint(self, changes: list[Change]):
+        return (
+            tuple(map(self._snapshot, changes)),
+            set(self.modules),
+            self.stack,
+            self.state.snapshot(),
+        )
+
+    def reverse(self, checkpoint) -> dict:
+        undo, old_modules, stack, state = checkpoint
+        removed = {}
+        for change in reversed(undo):
+            module = change.module
+            name = module.module.__name__
+            if name in self.modules:
+                module.apply(change.codes)
+                module.source = change.source
+                if name not in old_modules:
+                    module.deactivate()
+                    removed[name] = self.modules.pop(name)
+        self.stack = stack
+        self.state.restore(state)
+        self.verify(quiescent=True, extra=removed.values())
+        if self.state.snapshot() != state:
+            raise BoxError("in_doubt", "group request state reversal did not verify")
+        bindings = self._bindings()
+        sources = self._source_hashes()
+        for change in undo:
+            module = change.module
+            name = module.module.__name__
+            proof = module.describe()
+            bindings.setdefault(name, proof["bindings"])
+            sources.setdefault(name, proof["source_hash"])
+        return {
+            "restored_request_state": True,
+            "patch_stack": [entry.patch_id for entry in self.stack],
+            "bindings": bindings,
+            "source_hashes": sources,
+            "reason": "group commit reversed",
+        }
 
     def execute(
         self,

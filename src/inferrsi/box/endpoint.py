@@ -11,7 +11,7 @@ from uuid import uuid4
 from .kernel.swap import ManagedModule
 from .kernel.transaction import RequestState, TransactionLog
 from .kernel.witness import observe
-from .patch import PatchSpec
+from .patch import PatchSpec, install_specs, install_summary
 from .protocol import (
     MUTATIONS,
     SCHEMA_VERSION,
@@ -64,19 +64,45 @@ class Endpoint:
         with self._lock:
             return self._handle(command, request)
 
-    def preflight_mutation(self, command: Command) -> None:
+    def preflight_mutation(self, command: Command, *, role: str | None = None):
         """Verify a drained worker command before an adapter resets external state."""
         with self._lock:
             self._require_admission(command, monotonic())
             if command.operation not in MUTATIONS or command.operation_id in self._journal:
                 raise BoxError("conflict", "mutation is already recorded or cannot be prepared")
-            changes, _, _ = self._plan_mutation(command)
+            plan = self._plan_mutation(command, role=role)
+            changes, _, _ = plan
             pending = [
                 change.module
                 for change in changes
                 if change.module.module.__name__ not in self.log.modules
             ]
             self.log.verify(quiescent=True, extra=pending)
+            return plan
+
+    def apply_prepared(self, command: Command, plan) -> bytes:
+        with self._lock:
+            return self._handle(command, command.wire(), plan=plan)
+
+    def settle_reversal(self, command: Command, details: dict) -> bytes:
+        with self._lock:
+            self.identity = replace(
+                command.expected,
+                generation=command.expected.generation + 1,
+                activation_id=command.transaction_id,
+            )
+            result = encode(
+                receipt(
+                    command,
+                    self.identity,
+                    "rolled_back",
+                    phase="rolled_back",
+                    details=details,
+                )
+            )
+            self._journal[command.operation_id] = (command.wire(), result)
+            self._isolated = False
+            return result
 
     def _require_admission(self, command: Command, started: float) -> None:
         if self._isolated:
@@ -86,7 +112,7 @@ class Endpoint:
         if started >= command.deadline:
             raise BoxError("deadline_exceeded", "command expired before admission")
 
-    def _handle(self, command: Command, request: bytes) -> bytes:
+    def _handle(self, command: Command, request: bytes, *, plan=None) -> bytes:
         previous = self._journal.get(command.operation_id)
         if previous is not None:
             if previous[0] == request:
@@ -105,12 +131,16 @@ class Endpoint:
         code, phase = "ok", "observed"
         try:
             self._require_admission(command, started)
-            code, details = self._dispatch(command)
+            code, details = (
+                self._dispatch(command)
+                if plan is None
+                else self.log.execute(*plan, command.deadline)
+            )
             if command.operation not in {"source", "check"}:
                 self.identity = replace(
                     self.identity,
                     generation=self.identity.generation + 1,
-                    activation_id=uuid4().hex,
+                    activation_id=uuid4().hex if plan is None else command.transaction_id,
                 )
                 phase = "committed" if code == "ok" else "rolled_back"
             details["elapsed_seconds"] = details.get("elapsed_seconds", monotonic() - started)
@@ -170,17 +200,27 @@ class Endpoint:
         changes, stack, details = self._plan_mutation(command)
         return self.log.execute(changes, stack, details, command.deadline)
 
-    def _plan_mutation(self, command: Command):
+    def _plan_mutation(self, command: Command, *, role: str | None = None):
         operation, payload = command.operation, command.payload
         if operation == "install":
-            patch = PatchSpec.parse(payload)
-            if patch.instance_id != self.identity.instance_id:
-                raise BoxError("stale_instance", "patch refers to another worker")
-            if patch.generation != self.identity.generation:
-                raise BoxError("base_mismatch", "patch refers to a stale generation")
-            return self.log.install(patch)
+            patch_id, edits = install_specs(payload)
+            if role is None:
+                if "edits" in payload or edits[0].role != "worker":
+                    raise BoxError("restart_required", "role patches require a native serving Lab")
+                return self.log.install(self._require_patch(edits[0]))
+            selected = [
+                self._require_patch(patch) for patch in edits if patch.role in {role, "all"}
+            ]
+            return self.log.install_group(patch_id, selected, install_summary(payload))
         if operation == "uninstall":
             patch_id = fields(payload, {"patch_id"})["patch_id"]
             return self.log.uninstall(identifier(patch_id) if patch_id is not None else None)
         fields(payload, set())
         return [], self.log.stack, {}
+
+    def _require_patch(self, patch: PatchSpec) -> PatchSpec:
+        if patch.instance_id != self.identity.instance_id:
+            raise BoxError("stale_instance", "patch refers to another worker")
+        if patch.generation != self.identity.generation:
+            raise BoxError("base_mismatch", "patch refers to a stale generation")
+        return patch

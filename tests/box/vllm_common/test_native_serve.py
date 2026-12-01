@@ -4,10 +4,11 @@ import json
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from http.client import HTTPConnection
 from pathlib import Path
+from subprocess import TimeoutExpired
 from time import monotonic, sleep
 
 import pytest
@@ -25,7 +26,7 @@ SRC = Path(__file__).resolve().parents[3] / "src"
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="native Box uses Unix sockets and flock")
 
 
-def _launch(tmp_path, backend, drain="quiesce"):
+def _launch(tmp_path, backend, drain="quiesce", ranks=1):
     engine = tmp_path / "vllm" / "v1" / "engine"
     engine.mkdir(parents=True)
     for package in (engine, engine.parent, engine.parent.parent):
@@ -48,11 +49,14 @@ def _launch(tmp_path, backend, drain="quiesce"):
         engine_args={
             "worker_extension_cls": f"native_fixture.{backend}Extension",
             "enable_prefix_caching": drain == "quiesce",
+            "tensor_parallel_size": ranks,
+            "enable_expert_parallel": ranks > 1,
         },
         allowed_modules=(MODULE,),
-        allowed_targets=(TARGET,),
+        allowed_targets=(TARGET, f"{MODULE}:core_value"),
     )
 
+    @contextmanager
     def launch(argv, count):
         env = {
             **os.environ,
@@ -60,13 +64,23 @@ def _launch(tmp_path, backend, drain="quiesce"):
             "VLLM_SERVER_DEV_MODE": "1",
             "VLLM_ALLOW_RUNTIME_LORA_UPDATING": "1",
         }
-        return supervised_service(
+        with supervised_service(
             argv,
             tmp_path,
             env,
             tmp_path / f"owned-{count}",
             {"kind": "native-box-fixture"},
-        )
+        ) as domain:
+            process, _ = domain
+            try:
+                yield domain
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=4)
+                    except TimeoutExpired:
+                        pass
 
     lab = NativeVllmServeLab(config, "cpu-fixture", launch, executable=str(executable), drain=drain)
     try:
@@ -255,7 +269,7 @@ def test_step_gap_and_commit_failure_quarantine(tmp_path):
                 (tmp_path / "hold-gap.release").touch()
             assert response.read().endswith(b"data: [DONE]\n\n")
         _assert_ok(box.uninstall())
-        assert box.install(_patch(box, "commit-fault"))["code"] == "in_doubt"
+        assert box.install(_patch(box, "commit-timeout"))["code"] == "in_doubt"
         assert box.isolated
         assert _status(lab, "/tokenize", {"prompt": "closed"}) == 503
         assert box.source(MODULE)["code"] == "in_doubt"

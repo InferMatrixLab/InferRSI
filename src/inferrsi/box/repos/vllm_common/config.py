@@ -346,7 +346,11 @@ def parse_workload(command: Command, *, native_http: bool = False) -> tuple[str,
     )
     http_options = {}
     if native_http:
-        allowed_keys.add("concurrent")
+        allowed_keys.update(("concurrent", "witness_policy"))
+        policy = parameters.get("witness_policy", "any_rank")
+        if policy not in ("any_rank", "all_ranks"):
+            raise BoxError("invalid_request", "witness_policy must be any_rank or all_ranks")
+        http_options["witness_policy"] = policy
         if name == "generate":
             allowed_keys.add("stream")
         for option in ("stream", "concurrent"):
