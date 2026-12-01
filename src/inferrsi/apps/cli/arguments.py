@@ -289,8 +289,9 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             stage.add_argument("--selection-reason",
                                help="Why this candidate was chosen to try (benchmark or AB/BA)")
             stage.add_argument("--knowledge-ref", action="append",
-                               help="Cite a read receipt in a benchmark or AB/BA campaign round "
-                               "(path, path#item-ref, or CANNBot receipt; repeatable)")
+                               help="Cite a read receipt in a benchmark, AB/BA or service-reuse "
+                               "round (repeatable). Benchmark/AB-BA: path, path#item-ref, "
+                               "or CANNBot receipt. Service-reuse: local Read receipt path only.")
             stage.add_argument("--mechanism-file", type=Path,
                                help="JSON mechanism with expected region/counter directions")
             if project:

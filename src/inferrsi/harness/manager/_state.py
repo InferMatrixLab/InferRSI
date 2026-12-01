@@ -874,7 +874,8 @@ def read_external_context(root: Path, provider, *, search_ref, locator, page,
         return {"reference": delivered, "receipt": receipt, "context": body}
 
 
-def _validate_knowledge_refs(root, contexts, refs):
+def _validate_knowledge_refs(root, contexts, refs, read_capture=None):
+    read_capture = read_capture or (lambda ref: knowledge_capture.read_retained(root, ref))
     if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
         raise ValueError("Knowledge references must be a list of delivered references")
     if len(set(refs)) != len(refs):
@@ -887,7 +888,7 @@ def _validate_knowledge_refs(root, contexts, refs):
         if reference is None or (separator and reference["kind"] != "delivered_context"):
             raise ValueError("Cite a delivered context or CANNBot read receipt from this session")
         if reference["kind"] == "delivered_context":
-            capture = knowledge_capture.read_retained(root, reference)
+            capture = read_capture(reference)
             if not any(not separator or entry["ref"] == item
                        for entry in knowledge_capture.delivered_contexts(capture)):
                 raise ValueError("Cite an item with delivered resources from this context")
@@ -897,6 +898,21 @@ def _validate_knowledge_refs(root, contexts, refs):
                 or capture["request"].get("search_ref") != reference["search_ref"]
             ):
                 raise ValueError("Cite a scoped Read receipt; legacy captures are audit-only")
+
+
+def _validate_service_knowledge_refs(root, state, refs):
+    """Cite only Read receipts delivered since the last reference refresh."""
+    if any("#" in ref for ref in refs):
+        raise ValueError("Service-reuse rounds cite a Read receipt without #item")
+    _validate_knowledge_refs(
+        root, state["contexts"], refs,
+        read_capture=lambda ref: service_io.read(service_io.safe_path(root, ref["path"])),
+    )
+    epochs = {item["id"]: item["reference_epoch"] for item in state.get("diagnoses", ())}
+    current = {entry["path"] for entry in state["contexts"]
+               if epochs.get(entry.get("diagnosis_id")) == state["reference_epoch"]}
+    if any(ref.partition("#")[0] not in current for ref in refs):
+        raise ValueError("Cite a Read receipt delivered under the current references")
 
 
 def _usage_record(source, *, fingerprint=True):
@@ -2577,6 +2593,8 @@ def _service_status_with_rounds(root, plan, state):
                if "stage_id" in attempt else {}),
             "attempt_id": attempt["attempt_id"],
             "verdict": attempt["assessment"]["verdict"],
+            **({"knowledge_refs": attempt["knowledge_refs"]}
+               if "knowledge_refs" in attempt else {}),
             "profiling": _service_profiling(root, attempt),
         }
         for number, attempt in latest_by_round.items()
@@ -2800,6 +2818,7 @@ def service_command(root, request, *, ranking_policy_for=None):
         open_round = _service_open_round(state)
         reusable = _service_reusable_round(state)
         refresh_epoch = state["reference_epoch"]
+        knowledge_refs = None
         if stages.due(state) and (kind == "round" or kind == "refresh" and not stage_action):
             raise ValueError("Mandatory stage switch due before another candidate or refresh")
         if kind == "baseline":
@@ -2838,6 +2857,9 @@ def service_command(root, request, *, ranking_policy_for=None):
                             raise ValueError("Insufficient search time for first stage round")
             if number > plan["round_limit"] or not request.hypothesis.strip():
                 raise ValueError("Round budget exhausted or hypothesis missing")
+            knowledge_refs = getattr(request, "knowledge_ref", None)
+            if knowledge_refs is not None:
+                _validate_service_knowledge_refs(root, state, knowledge_refs)
             if request.candidate.is_symlink():
                 raise ValueError("Candidate root cannot be symbolic")
             source = request.candidate.resolve()
@@ -2986,6 +3008,7 @@ def service_command(root, request, *, ranking_policy_for=None):
             "parent": parent,
             "initial": None if plan.get("stage_parent_only") else initial,
             "contexts": list(state["contexts"]),
+            **({"knowledge_refs": knowledge_refs} if knowledge_refs is not None else {}),
             "admission_failure": admission,
         }
         pending.update(stages.binding(state, plan))
