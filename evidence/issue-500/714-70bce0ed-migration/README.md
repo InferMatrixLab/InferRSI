@@ -20,4 +20,21 @@ This directory supplies the full ledger referenced by the [published installed-c
 - Each matching Task and the router returned the same L3 card bytes and pin. Seven public `skills enter` calls and seven `skills resource` calls checked the installed entry and card. The Day-0 and Performance entry probes checked the updated installed instructions for presence. The other five entry probes matched the frozen entry instruction fingerprints.
 - These are author-side installed receipts. Independent reproduction, retirement sign-off and formal legacy-package acceptance remain open.
 
+## Rebuild and replay on a reviewer machine
+
+Use Python 3.12 with pip, Git, and access to the repository and Python package index. On Windows, use a short absolute output path. The output directory must be absent and outside the checkout. From this evidence directory, fetch the three pinned source objects and invoke the script.
+
+```text
+git fetch origin 70bce0ed2072bb985110df877571c0c5d9d89d0d e2f3be102c66c358803ed2186ed67bf627ebcbdf 7626c58f8158986770f0515888572ebb550d1751
+python replay.py D:/r714
+```
+
+The script checks the three Git trees, reconstructs the exact sealed generation, builds an sdist and a wheel locally, and installs into a new environment. The package and virtual environment stay in the output directory. This path is for local review of the Git inputs. Run it in an environment authorized to access and verify those inputs. The resulting wheel may have a different archive digest across build hosts. The knowledge-generation ID and manifest SHA-256 are fixed.
+
+The seven `skills enter` results are compared using the UTF-8 digest of the parsed instructions. For each of seven `skills resource` results, the returned path must resolve to the expected installed card. Its exact size and SHA-256 are compared with [the frozen expectations](expected-replay.json). Five entries use the v0.3.4-compatible instructions, and Day-0 and Performance use the current candidate entry fingerprints. The resulting `receipt.json` records the wheel hash, sealed generation and all fourteen semantic checks. It uses repository-relative card names across hosts.
+
+The [maintainer's clean Windows rebuild](rebuild-receipt.json) reproduced the original wheel's exact SHA-256 and matched all 14 checks after a fresh installation.
+
+With an authorized copy of the original author wheel, pass `--wheel PATH` to verify its exact SHA-256 and skip rebuilding. Pass `--wheelhouse DIRECTORY` to use an offline Python package mirror.
+
 [SHA-256 checksums](SHA256SUMS)

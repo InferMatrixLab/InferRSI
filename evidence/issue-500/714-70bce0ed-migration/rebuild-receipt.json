@@ -1,0 +1,54 @@
+{
+  "candidate": "70bce0ed2072bb985110df877571c0c5d9d89d0d",
+  "code_tree": "6a6e1f08ea29d5550ad014de133adaa4c218ec78",
+  "generation": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e",
+  "manifest_sha256": "559d98d154afe96926302b8d5c0694d831ba098282e413bbe944b8a5418d0d8e",
+  "wheel_sha256": "48a12208bce75c2361bd88fe9f9dce0797aaa0b3e2f78b27f914bfaa3d4ba5ad",
+  "author_wheel_sha256_match": true,
+  "public_cli_calls": 14,
+  "tasks": {
+    "task-accuracy": {
+      "card_path": "references/routes/accuracy.json",
+      "card_bytes": 1411,
+      "card_sha256": "5a672842ec26262d8827f7ce8d92de9bd956859ff5244189c0519b8f0dd188e3",
+      "instructions_sha256": "684f9f5d106a8d5fc7b2c61e9409e9ade7b7490d435efb7c4844c005e096da00"
+    },
+    "task-day-0": {
+      "card_path": "references/routes/day0-model.json",
+      "card_bytes": 871,
+      "card_sha256": "77b26d1300e5535d8b595cef95c6c803ea1322e92f38b68ae2905f69355a814f",
+      "instructions_sha256": "3e1b0e6506e4913c1a8e95799610511181ba967eec0e1b56363b34214b89eeb6"
+    },
+    "task-debug": {
+      "card_path": "references/routes/debug.json",
+      "card_bytes": 782,
+      "card_sha256": "75241e43d12fb961d3f48d1b683e4df321c0f18e683959aedca9722e78a8b78f",
+      "instructions_sha256": "01707debe5adc0e5ffe8ad4f79acef5848544043f2aeede57f5b200a433326ba"
+    },
+    "task-derived-engine": {
+      "card_path": "references/routes/derived-engine.json",
+      "card_bytes": 983,
+      "card_sha256": "3ab030bcd04db76781d20dccb27b62963b4fd996e05edfb0c38e2680018d8222",
+      "instructions_sha256": "757fb5644051e8aba790fcdb1265244fbd29f3007ba5970adc88b60e8567c09a"
+    },
+    "task-independent-engine": {
+      "card_path": "references/routes/independent-engine.json",
+      "card_bytes": 960,
+      "card_sha256": "f2208c40871306fe4be21f84a099c551013eda26e55bff02d95ba60739b8fade",
+      "instructions_sha256": "6e698e4512a7934c7555d6e03c17035f808e892889f55320c5ba5be307d9a2f0"
+    },
+    "task-performance": {
+      "card_path": "references/routes/performance.json",
+      "card_bytes": 843,
+      "card_sha256": "4904e6b403f8390ddc6d11c962491ec42683ec7e29eb4a2be4075bb052bd31fa",
+      "instructions_sha256": "1a59706d86abb62a7ab4a135b840a2991de5d8fcfa5f3e655c97fc3b362ff021"
+    },
+    "task-version-alignment": {
+      "card_path": "references/routes/version-align.json",
+      "card_bytes": 919,
+      "card_sha256": "4243e305578e50ddc88bf4465447e716bbe9d22e4a0122189ad58a50e2267bf1",
+      "instructions_sha256": "d0685657b7a7ce02130276284a0e68b6998cf3aab55ee96a40d979975a8e7924"
+    }
+  },
+  "input": "independent_rebuild"
+}
