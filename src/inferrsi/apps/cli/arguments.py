@@ -224,11 +224,19 @@ def _optimization_start(start, *, project):
     else:
         start.add_argument("task")
         start.add_argument("--evaluation-args", required=True)
+        start.add_argument(
+            "--candidate-target-path",
+            help="Logical target relative path for single-file candidate pre-check routing",
+        )
         start.set_defaults(round_mode="exact")
     start.add_argument("--session", "--directory", dest="session", type=Path, required=True)
     start.add_argument("--rounds", type=int, required=True)
     start.add_argument("--max-minutes", type=float, required=True)
     start.add_argument("--evaluation-timeout-seconds", type=float, required=True)
+    start.add_argument("--candidate-pre-check", choices=("l0", "l1"), default=None,
+                       help="Run candidate pre-check gate (l0 static or l0->l1 runtime)")
+    start.add_argument("--l1-probe-timeout-seconds", type=float,
+                       help="L1 runtime probe wall-clock budget per candidate (default 120)")
     start.add_argument("--candidate-static-check", action=argparse.BooleanOptionalAction,
                        default=False,
                        help="Check retained candidate snapshots before runtime evaluation")

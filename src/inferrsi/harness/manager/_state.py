@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from inferrsi import __version__
 
 from .. import analyzer, evaluator, indexer
+from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import reference_guard
 from ..executor import TaskProtocolError, candidates
 from ..executor._ordinary import validate_frozen_files
@@ -23,6 +24,7 @@ from ..records.atomic_json import atomic_write_json, durable_write_json
 from ..records.evidence import bounded_record_bytes, sanitized_text
 from ..records.usage import normalize_usage, usage_totals
 from . import _attempt_recovery as attempt_recovery
+from . import _l1_worker as l1_worker
 from . import _service_stages as stages
 from . import _static_round as static_round
 
@@ -111,6 +113,7 @@ def _control(root):
                 != plan.get("diagnosis_required", False)
                 or manifest.get("allow_final_continuation") != plan.get("allow_final_continuation")
                 or manifest.get(static_round.CONFIG) != plan.get(static_round.CONFIG)
+                or manifest.get(static_round.LEVEL_KEY) != plan.get(static_round.LEVEL_KEY)
             )
         ):
             raise ValueError("Incompatible service campaign records")
@@ -182,7 +185,7 @@ def _load(root, *, read_only=False):
         observation = json.loads(raw)
         if any(observation.get(key) != record.get(key)
                for key in ("candidate_id", "hypothesis", "strategy", "alternatives",
-                           "selection_reason", "static_check")):
+                           "selection_reason", "static_check", "pre_check")):
             raise ValueError("Round submission differs from the retained observation")
         if any(observation.get(key) != record.get(key) for key in ("knowledge_refs", "contexts")):
             raise ValueError("Round knowledge attribution differs from the retained observation")
@@ -205,7 +208,7 @@ def _load(root, *, read_only=False):
                     or observation.get("recovery") != record.get("recovery")):
                 raise ValueError("Interrupted attempt differs from its retained observation")
             attempt_recovery.retained(root, record["recovery"], record["path"])
-        elif record.get("static_check") and record["execution"] is None:
+        elif (record.get("static_check") or record.get("pre_check")) and record["execution"] is None:
             if observation.get("execution") is not None or record["execution_sha256"] is not None:
                 raise ValueError("Static-only attempt has unexpected execution evidence")
         elif sha256(directory / "execution/execution.json") != record["execution_sha256"]:
@@ -1110,9 +1113,14 @@ def _publish_attempt(root, plan, state, record):
 
 
 def _stop_static_round(root, plan, state, pending):
-    check = pending["static_check"]
+    check = static_round.binding(pending)
     reason = check["feedback"]
-    if check["status"] in static_round.ALLOW:
+    allowed = (
+        check.get("allow_downstream", False)
+        if static_round.PRE_CHECK in pending
+        else check["status"] in static_round.ALLOW
+    )
+    if allowed:
         budget = "Stage" if "evaluation_deadline" in pending else "Search"
         reason = f"{budget} deadline reached before runtime evaluation"
     record = {
@@ -1131,14 +1139,62 @@ def _stop_static_round(root, plan, state, pending):
     return _publish_attempt(root, plan, state, record)
 
 
-def _advance_static_round(root, plan, state, pending, assess, *, report=None, cancel=None):
+def _settle_pre_check_rejection(root, plan, state, pending, assess, feedback):
+    service = plan.get("evaluation_mode") == "service_reuse"
+    if service:
+        _require_writable_service(plan)
+        plan = _retained_service_plan(root, plan, state)
+        result = {
+            "status": "not_started",
+            "cleanup_verified": True,
+            "elapsed_seconds": 0,
+            "assessment": evaluator.service_assessment("FAIL", feedback, eligible=False),
+        }
+        return _service_settle(root, plan, state, pending, result)
+    rejection = {
+        "status": "candidate_failure",
+        "score": None,
+        "verdict": "FAIL",
+        "reason": feedback,
+    }
+    return _settle(root, plan, state, pending, None, assess, static_rejection=rejection)
+
+
+def _dispatch_downstream_after_precheck(root, plan, state, pending, assess, deadline):
     from . import _round_worker as worker
 
+    relative = pending["path"]
+    service = plan.get("evaluation_mode") == "service_reuse"
+    if service:
+        _require_writable_service(plan)
+        plan = _retained_service_plan(root, plan, state)
+    else:
+        try:
+            validate_frozen_files(root / "frozen", plan["frozen_files"])
+        except (OSError, ValueError) as error:
+            return _reject_frozen_attempt(root, plan, state, error)
+    dispatch = worker.dispatch(root, pending, deadline)
+    if dispatch == worker.EXPIRED:
+        return _stop_static_round(root, plan, state, pending)
+    if dispatch == "running":
+        return status(root)
+    if service:
+        return _service_recover_execution(root, plan, state, pending)
+    if dispatch == "recover":
+        return _recover_attempt(root, plan, state, assess, manual=False)
+    execution = service_io.safe_path(root, relative + "/execution/execution.json")
+    return _settle(
+        root, plan, state, pending, json.loads(execution.read_text(encoding="utf-8")), assess
+    )
+
+
+def _advance_static_round(root, plan, state, pending, assess, *, report=None, cancel=None):
     if state.get("integrity_error"):
         return _reject_frozen_attempt(root, plan, state, state["integrity_error"])
     check = pending["static_check"]
     now = time.time()
     relative = pending["path"]
+    cand_files = static_round.candidate_files_for(root, plan, pending)
     if cancel and check["status"] != "waiting":
         raise ValueError("No waiting static check to cancel")
     if report and report.get("cancel"):
@@ -1162,58 +1218,370 @@ def _advance_static_round(root, plan, state, pending, assess, *, report=None, ca
     if decision == "version_changed":
         raise ValueError("Static check worker does not match the frozen rule version")
     if decision != check["status"] or report:
-        static_round.persist(root, state, pending, decision, now, report=report,
-                             cancel=cancel if decision == "cancelled" else None)
+        static_round.persist(
+            root, state, pending, decision, now, report=report,
+            cancel=cancel if decision == "cancelled" else None,
+            candidate_files=cand_files,
+        )
     if decision == "waiting":
         return None
-    static_round.retain_record(root, pending)
-    service = plan.get("evaluation_mode") == "service_reuse"
-    if service:
-        _require_writable_service(plan)
-        plan = _retained_service_plan(root, plan, state)
+    static_round.retain_record(root, pending, candidate_files=cand_files)
     if decision == "rejected":
-        feedback = pending["static_check"]["feedback"]
-        if service:
-            result = {"status": "not_started", "cleanup_verified": True, "elapsed_seconds": 0,
-                      "assessment": evaluator.service_assessment("FAIL", feedback, eligible=False)}
-            return _service_settle(root, plan, state, pending, result)
-        rejection = {"status": "candidate_failure", "score": None, "verdict": "FAIL",
-                     "reason": feedback}
-        return _settle(root, plan, state, pending, None, assess, static_rejection=rejection)
+        return _settle_pre_check_rejection(
+            root, plan, state, pending, assess, pending["static_check"]["feedback"]
+        )
     if decision not in static_round.ALLOW:
         return _stop_static_round(root, plan, state, pending)
-    if not service:
-        try:
-            validate_frozen_files(root / "frozen", plan["frozen_files"])
-        except (OSError, ValueError) as error:
-            return _reject_frozen_attempt(root, plan, state, error)
     deadline = pending.get("evaluation_deadline", check["search_deadline"])
-    dispatch = worker.dispatch(root, pending, deadline)
-    if dispatch == worker.EXPIRED:
-        # The static result has already been committed, including a prior timeout.
+    return _dispatch_downstream_after_precheck(root, plan, state, pending, assess, deadline)
+
+
+def _block_for_l1_cleanup(root, plan, state, pending):
+    if plan.get("evaluation_mode") == "service_reuse":
+        state["state"] = "blocked"
+        atomic_write_json(root / "state.json", state)
+        return _service_status(root, plan, state)
+    state["state"] = "blocked"
+    state["cleanup_unconfirmed"] = {
+        "attempt": pending["path"],
+        "stage": "l1_probe",
+        "stages": ["l1_probe"],
+    }
+    durable_write_json(root / "state.json", state)
+    return status(root)
+
+
+def _advance_l1_round(root, plan, state, pending, assess, *, handoff=None, cancel=None):
+    if state.get("integrity_error"):
+        return _reject_frozen_attempt(root, plan, state, state["integrity_error"])
+    pc = pending[static_round.PRE_CHECK]
+    now = time.time()
+    relative = pending["path"]
+    directory = service_io.safe_path(root, relative)
+    cand_files = static_round.candidate_files_for(root, plan, pending)
+    outer_deadline = min(pc["evaluation_deadline"], pc["search_deadline"])
+
+    if cancel and pc["phase"] == "settled":
+        raise ValueError("No waiting static check to cancel")
+    if handoff and handoff.get("cancel"):
+        cancel = "Static check interrupted by operator"
+        handoff = None
+
+    cancellation = service_io.safe_path(root, relative + "/static-cancellation.json")
+    if cancellation.is_file() and pc["phase"] in ("l0_waiting", "l0_committed", "l1_running"):
+        receipt = service_io.read(cancellation)
+        if receipt["attempt_id"] != pending["attempt_id"] or receipt["at"] >= outer_deadline:
+            raise ValueError("Static cancellation receipt does not match the pending attempt")
+        cancel = receipt["reason"]
+        now = receipt["at"]
+
+    if cancel and pc["phase"] in ("l0_waiting", "l0_committed", "l1_running"):
+        if pc["phase"] == "l1_running":
+            probe_status, _ = l1_worker.probe_state(
+                directory, pending["attempt_id"], pc["l1_deadline"], outer_deadline,
+                snapshot_id=pc["snapshot_id"],
+            )
+            if probe_status == "running":
+                return status(root)
+            if probe_status == "unconfirmed_cleanup":
+                static_round.persist_pre_check(
+                    root, state, pending, now=now, cancel=cancel,
+                    probe_cleanup_verified=False, candidate_files=cand_files,
+                )
+                return _block_for_l1_cleanup(root, plan, state, pending)
+        static_round.persist_pre_check(
+            root, state, pending, now=now, cancel=cancel, phase="settled",
+            verdict="INCONCLUSIVE", feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
+            basis="cancelled", device_executed=False, allow_downstream=False,
+            private_reason="cancelled", candidate_files=cand_files,
+        )
         return _stop_static_round(root, plan, state, pending)
-    if dispatch == "running":
-        return status(root)
-    if service:
-        return _service_recover_execution(root, plan, state, pending)
-    if dispatch == "recover":
-        return _recover_attempt(root, plan, state, assess, manual=False)
-    execution = service_io.safe_path(root, relative + "/execution/execution.json")
-    return _settle(root, plan, state, pending, json.loads(execution.read_text(encoding="utf-8")),
-                   assess)
+
+    if pc["phase"] == "l0_waiting":
+        if now >= outer_deadline:
+            static_round.persist_pre_check(
+                root, state, pending, now=now, phase="settled",
+                verdict="INCONCLUSIVE", feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
+                basis="session_ended", device_executed=False, allow_downstream=False,
+                private_reason="session_ended", candidate_files=cand_files,
+            )
+            return _stop_static_round(root, plan, state, pending)
+        if now >= pc["deadline"]:
+            pc = static_round.persist_pre_check(
+                root, state, pending, now=now, phase="settled",
+                verdict="timeout", feedback=l1_gate.L1_FEEDBACK["TIMEOUT_L0"],
+                basis="l0_timeout", device_executed=False, allow_downstream=True,
+                private_reason="l0_timeout", candidate_files=cand_files,
+            )
+        elif handoff is None:
+            return None
+        else:
+            admitted = l1_gate.admit_handoff(
+                handoff,
+                attempt_id=pc["attempt_id"],
+                baseline_id=pc["baseline_id"],
+                snapshot_id=pc["snapshot_id"],
+                workload_id=pc["workload_id"],
+                rules_version=pc["rules_version"],
+                now=now,
+                deadline=pc["deadline"],
+            )
+            action = admitted["action"]
+            if action == "expired":
+                if now >= outer_deadline:
+                    static_round.persist_pre_check(
+                        root, state, pending, now=now, phase="settled",
+                        verdict="INCONCLUSIVE", feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
+                        basis="session_ended", device_executed=False, allow_downstream=False,
+                        private_reason="session_ended", candidate_files=cand_files,
+                    )
+                    return _stop_static_round(root, plan, state, pending)
+                pc = static_round.persist_pre_check(
+                    root, state, pending, now=now, phase="settled",
+                    verdict="timeout", feedback=l1_gate.L1_FEEDBACK["TIMEOUT_L0"],
+                    basis="l0_timeout", device_executed=False, allow_downstream=True,
+                    private_reason="l0_timeout", candidate_files=cand_files,
+                )
+            elif action == "wait":
+                return None
+            elif action == "settle":
+                if admitted.get("basis") == "input_changed":
+                    raise ValueError("Retained static check inputs changed")
+                if admitted.get("basis") == "version_changed":
+                    raise ValueError("Static check worker does not match the frozen rule version")
+                pc = static_round.persist_pre_check(
+                    root, state, pending, now=now, phase="settled",
+                    verdict=admitted["verdict"], feedback=admitted["feedback"],
+                    basis=admitted["basis"], device_executed=admitted["device_executed"],
+                    allow_downstream=admitted["allow_downstream"],
+                    private_reason=admitted["private_reason"],
+                    handoff=handoff, l1_plan=admitted.get("l1_plan"),
+                    candidate_files=cand_files,
+                )
+            else:
+                l1_deadline = min(now + pc["l1_timeout_seconds"], outer_deadline)
+                pc = static_round.persist_pre_check(
+                    root, state, pending, phase="l0_committed",
+                    handoff=handoff, l1_plan=admitted["l1_plan"],
+                    l1_deadline=l1_deadline, candidate_files=cand_files,
+                )
+
+    if pc["phase"] in ("l0_committed", "l1_running"):
+        probe_status, receipt = l1_worker.probe_state(
+            directory, pending["attempt_id"], pc["l1_deadline"], outer_deadline,
+            snapshot_id=pc["snapshot_id"],
+        )
+        if probe_status == "running":
+            if pc["phase"] != "l1_running":
+                static_round.persist_pre_check(root, state, pending, phase="l1_running")
+            return status(root)
+        if probe_status == "unconfirmed_cleanup":
+            static_round.persist_pre_check(
+                root, state, pending, phase="l1_running", probe_cleanup_verified=False,
+            )
+            return _block_for_l1_cleanup(root, plan, state, pending)
+        if probe_status is None:
+            if now >= outer_deadline:
+                static_round.persist_pre_check(
+                    root, state, pending, now=now, phase="settled",
+                    verdict="INCONCLUSIVE", feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
+                    basis="session_ended", device_executed=False, allow_downstream=False,
+                    private_reason="session_ended", candidate_files=cand_files,
+                )
+                return _stop_static_round(root, plan, state, pending)
+            static_round.persist_pre_check(root, state, pending, phase="l1_running")
+            return None
+        if probe_status == l1_worker.EXPIRED:
+            # Check if a receipt arrived before outer_deadline with a timely hard-gate FAIL.
+            if (
+                receipt
+                and receipt.get("finished_at", now) < outer_deadline
+                and isinstance(receipt.get("evidence"), dict)
+            ):
+                verdict = l1_gate.evaluate_probe_evidence(
+                    pc["l1_plan"], receipt["evidence"],
+                    candidate_files=cand_files, thresholds=pc.get("probe_thresholds"),
+                )
+                if verdict["verdict"] == "FAIL":
+                    pc = static_round.persist_pre_check(
+                        root, state, pending, now=now, phase="settled",
+                        verdict=verdict["verdict"], feedback=verdict["feedback"],
+                        basis=verdict["basis"], device_executed=verdict["device_executed"],
+                        allow_downstream=False, private_reason=verdict["private_reason"],
+                        probe_cleanup_verified=bool(receipt.get("cleanup_verified", True)),
+                        probe_receipt=receipt, candidate_files=cand_files,
+                    )
+                    return _settle_pre_check_rejection(
+                        root, plan, state, pending, assess, pc["feedback"]
+                    )
+            static_round.persist_pre_check(
+                root, state, pending, now=now, phase="settled",
+                verdict="INCONCLUSIVE", feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
+                basis="session_ended", device_executed=False, allow_downstream=False,
+                private_reason="session_ended", probe_receipt=receipt,
+                candidate_files=cand_files,
+            )
+            return _stop_static_round(root, plan, state, pending)
+
+        evidence = dict((receipt or {}).get("evidence") or {})
+        finished_at = (receipt or {}).get("finished_at", now)
+        if probe_status == l1_worker.TIMEOUT and "status" not in evidence:
+            evidence["status"] = "timeout"
+        elif finished_at >= pc["l1_deadline"]:
+            # Late probe receipts cannot pass once the L1 probe budget has expired.
+            evidence["status"] = "timeout"
+        verdict = l1_gate.evaluate_probe_evidence(
+            pc["l1_plan"], evidence,
+            candidate_files=cand_files, thresholds=pc.get("probe_thresholds"),
+        )
+        if now >= outer_deadline and verdict["verdict"] != "FAIL":
+            static_round.persist_pre_check(
+                root, state, pending, now=now, phase="settled",
+                verdict="INCONCLUSIVE", feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
+                basis="session_ended", device_executed=False, allow_downstream=False,
+                private_reason="session_ended",
+                probe_cleanup_verified=bool((receipt or {}).get("cleanup_verified", True)),
+                probe_receipt=receipt, candidate_files=cand_files,
+            )
+            return _stop_static_round(root, plan, state, pending)
+
+        cleanup_ok = bool((receipt or {}).get("cleanup_verified", True))
+        pc = static_round.persist_pre_check(
+            root, state, pending, now=now, phase="settled",
+            verdict=verdict["verdict"], feedback=verdict["feedback"],
+            basis=verdict["basis"], device_executed=verdict["device_executed"],
+            allow_downstream=verdict["allow_downstream"],
+            private_reason=verdict["private_reason"],
+            probe_cleanup_verified=cleanup_ok,
+            probe_receipt=receipt, candidate_files=cand_files,
+        )
+        if not cleanup_ok:
+            return _block_for_l1_cleanup(root, plan, state, pending)
+
+    # pc["phase"] == "settled"
+    static_round.retain_record(root, pending, candidate_files=cand_files)
+    if pc["verdict"] == "FAIL":
+        return _settle_pre_check_rejection(root, plan, state, pending, assess, pc["feedback"])
+    if not pc["allow_downstream"]:
+        return _stop_static_round(root, plan, state, pending)
+    if not pc.get("probe_cleanup_verified", True):
+        return _block_for_l1_cleanup(root, plan, state, pending)
+    return _dispatch_downstream_after_precheck(
+        root, plan, state, pending, assess, outer_deadline
+    )
+
+
+def _wait_for_l1_static_deadline(root, relative, deadline, lock_deadline, assess):
+    try:
+        while (remaining := deadline - time.time()) > 0:
+            time.sleep(min(remaining, 0.25))
+            _, state = _control(root)
+            pending = state["pending"] or {}
+            pc = pending.get(static_round.PRE_CHECK) or {}
+            if pending.get("path") != relative or pc.get("phase") != "l0_waiting":
+                return status(root)
+    except KeyboardInterrupt:
+        reason = "Static check interrupted by operator"
+    else:
+        reason = None
+    with _reacquire_session(root, lock_deadline):
+        plan, state = _control(root)
+        pending = state["pending"]
+        if not pending or pending["path"] != relative:
+            return status(root)
+        result = _advance_l1_round(root, plan, state, pending, assess, cancel=reason)
+        if result is not None:
+            return result
+    return status(root)
+
+
+def _continue_l1_round(root, view, assess=None, *, cancel=None):
+    observed = view["pending"]
+    lock_deadline = time.monotonic() + view["remaining_seconds"]
+    dispatch_args = None
+    with ExitStack() as scanner:
+        with _reacquire_session(root, lock_deadline):
+            plan, state = _control(root)
+            pending = state["pending"]
+            if not pending or pending["path"] != observed["path"]:
+                return status(root)
+            result = _advance_l1_round(root, plan, state, pending, assess, cancel=cancel)
+            if result is not None:
+                return result
+            pc = pending[static_round.PRE_CHECK]
+            if pc["phase"] == "l0_waiting":
+                try:
+                    directory = service_io.safe_path(root, pending["path"])
+                    lock = service_io.safe_path(directory, static_round.SCAN_LOCK)
+                    scanner.enter_context(file_lock(lock))
+                except BlockingIOError:
+                    return status(root)
+                static_round.require_version(plan)
+                inputs = static_round.inputs(root, plan, pending)
+                options = static_round.scan_options(plan, pending)
+                l0_deadline = pc["deadline"]
+            elif pc["phase"] == "l1_running":
+                dispatch_args = (
+                    dict(pending),
+                    pc["l1_deadline"],
+                    min(pc["evaluation_deadline"], pc["search_deadline"]),
+                )
+        if dispatch_args is None:
+            handoff = static_round.scan_handoff(
+                inputs, l0_deadline, root / observed["path"] / "static-cancellation.json",
+                options=options,
+            )
+            with _reacquire_session(root, lock_deadline):
+                plan, state = _control(root)
+                pending = state["pending"]
+                if not pending or pending["path"] != observed["path"]:
+                    return status(root)
+                pc = pending[static_round.PRE_CHECK]
+                handoff = handoff if pc["phase"] == "l0_waiting" else None
+                result = _advance_l1_round(root, plan, state, pending, assess, handoff=handoff)
+                if result is not None:
+                    return result
+                pc = pending[static_round.PRE_CHECK]
+                if pc["phase"] == "l0_waiting":
+                    scanner.close()
+                    return _wait_for_l1_static_deadline(
+                        root, observed["path"], l0_deadline, lock_deadline, assess
+                    )
+                if pc["phase"] == "l1_running":
+                    dispatch_args = (
+                        dict(pending),
+                        pc["l1_deadline"],
+                        min(pc["evaluation_deadline"], pc["search_deadline"]),
+                    )
+
+    if dispatch_args is not None:
+        l1_worker.dispatch(root, *dispatch_args)
+        with _reacquire_session(root, lock_deadline):
+            plan, state = _control(root)
+            pending = state["pending"]
+            if not pending or pending["path"] != observed["path"]:
+                return status(root)
+            result = _advance_l1_round(root, plan, state, pending, assess)
+            if result is not None:
+                return result
+    return status(root)
 
 
 def continue_static_round(root, view, assess=None, *, cancel=None):
     """Continue the submitted attempt, with the scan outside the Manager's lock."""
     observed = view.get("pending") or {}
-    if observed.get("static_check") and view.get("integrity_error"):
+    has_static = bool(observed.get("static_check"))
+    has_l1 = bool(observed.get(static_round.PRE_CHECK)) and not has_static
+    if (has_static or has_l1) and view.get("integrity_error"):
         return view
-    if not observed.get("static_check"):
+    if not has_static and not has_l1:
         if cancel is not None:
             raise ValueError("No waiting static check to cancel")
         return view
     if cancel is not None and not cancel.strip():
         raise ValueError("Record a reason to cancel the static check")
+    if has_l1:
+        return _continue_l1_round(root, view, assess, cancel=cancel)
     lock_deadline = time.monotonic() + view["remaining_seconds"]
     with ExitStack() as scanner:
         with _reacquire_session(root, lock_deadline):
@@ -1231,11 +1599,14 @@ def continue_static_round(root, view, assess=None, *, cancel=None):
             except BlockingIOError:
                 return status(root)
             static_round.require_version(plan)
-            static_round.retain_record(root, pending)
+            cand_files = static_round.candidate_files_for(root, plan, pending)
+            static_round.retain_record(root, pending, candidate_files=cand_files)
             inputs = static_round.inputs(root, plan, pending)
+            options = static_round.scan_options(plan, pending)
             deadline = pending["static_check"]["deadline"]
-        report = static_round.scan(
+        report = static_round.scan_l0(
             inputs, deadline, root / observed["path"] / "static-cancellation.json",
+            options=options, candidate_files=cand_files,
         )
         # The scanner lock binds this receipt to its original attempt even if recovery settled it.
         durable_write_json(directory / f"static-report-{uuid.uuid4().hex}.json", {
@@ -1344,14 +1715,14 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
         if selection_reason is not None:
             pending["selection_reason"] = selection_reason
         deadline = state["deadline"] - (0 if final else plan["final_reserve_seconds"])
-        if not final and static_round.CONFIG in plan:
+        if not final and static_round.enabled(plan):
             pending["attempt_id"] = attempt_id
         static_round.begin(root, plan, pending, deadline)
         state["pending"] = pending
         if final:
             state["stop_reason"] = reason or "fixed_round_budget_completed"
         durable_write_json(root / "state.json", state)
-        if "static_check" in pending:
+        if static_round.has_check(pending):
             static_round.retain_record(root, pending)
             return status(root)
         try:
@@ -1435,6 +1806,24 @@ def _reject_frozen_attempt(root, plan, state, error):
                 # The worker can still publish execution or launch evidence.
                 durable_write_json(root / "state.json", state)
                 return status(root)
+        elif pc := pending.get(static_round.PRE_CHECK):
+            from ._round_worker import LOCK
+
+            state["state"] = "blocked"
+            if pc["phase"] == "l0_waiting":
+                static_round.persist_pre_check(
+                    root, state, pending, now=time.time(), phase="settled",
+                    verdict="INCONCLUSIVE", feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
+                    basis="input_changed", device_executed=False,
+                    allow_downstream=False, private_reason="input_changed",
+                )
+            for lock_name in (l1_worker.LOCK, LOCK):
+                try:
+                    lock = service_io.safe_path(root, pending["path"] + "/" + lock_name)
+                    owner.enter_context(file_lock(lock))
+                except BlockingIOError:
+                    durable_write_json(root / "state.json", state)
+                    return status(root)
         return _settle_frozen_attempt(root, plan, state, pending)
 
 
@@ -1478,6 +1867,40 @@ def _interrupted(root, plan, state, pending, reference):
 def _recover_attempt(root, plan, state, assess, *, manual):
     pending = state["pending"]
     gate = state.get("cleanup_unconfirmed")
+    if gate is not None and gate.get("stage") == "l1_probe":
+        if not manual:
+            return status(root)
+        pc = (pending or {}).get(static_round.PRE_CHECK)
+        if not pc:
+            del state["cleanup_unconfirmed"]
+            state["state"] = "active"
+            durable_write_json(root / "state.json", state)
+            return status(root)
+        directory = service_io.safe_path(root, pending["path"])
+        probe_status, _ = l1_worker.probe_state(
+            directory, pending["attempt_id"], pc["l1_deadline"],
+            min(pc["evaluation_deadline"], pc["search_deadline"]),
+            snapshot_id=pc["snapshot_id"],
+        )
+        if probe_status == "running":
+            raise ValueError("L1 probe worker is still running; confirm cleanup after it stops")
+        del state["cleanup_unconfirmed"]
+        state.pop("settled_at", None)
+        state["state"] = "active"
+        cand_files = static_round.candidate_files_for(root, plan, pending)
+        if pc["phase"] != "settled":
+            static_round.persist_pre_check(
+                root, state, pending, now=time.time(), phase="settled",
+                verdict="INCONCLUSIVE", feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
+                basis="missing_evidence", device_executed=False,
+                allow_downstream=True, private_reason="l1_probe_interrupted_cleanup_confirmed",
+                probe_cleanup_verified=True, candidate_files=cand_files,
+            )
+        else:
+            static_round.persist_pre_check(
+                root, state, pending, probe_cleanup_verified=True, candidate_files=cand_files,
+            )
+        return status(root)
     attempt = gate["attempt"] if gate else pending["path"]
     path = root / attempt / "execution/execution.json"
     receipt_present = pending is not None and path.is_file()
@@ -1526,10 +1949,10 @@ def _recover_attempt(root, plan, state, assess, *, manual):
 def recover(root: Path, assess, *, confirm_domain_empty=False, cancel_static_check=None) -> dict:
     with _locked(root):
         control_plan, control = _control(root)
-        if static_round.CONFIG in control_plan:
+        if static_round.enabled(control_plan):
             static_round.reap_abandoned(root)
         if control["state"] == "blocked" and (error := control.get("integrity_error")):
-            if (control["pending"] or {}).get("static_check"):
+            if static_round.has_check(control["pending"]):
                 return _reject_frozen_attempt(root, control_plan, control, error)
             return status(root)
         try:
@@ -1538,14 +1961,14 @@ def recover(root: Path, assess, *, confirm_domain_empty=False, cancel_static_che
             if control["pending"] is None:
                 raise
             return _reject_frozen_attempt(root, control_plan, control, error)
-        if cancel_static_check is not None and not (state["pending"] or {}).get("static_check"):
+        if cancel_static_check is not None and not static_round.has_check(state["pending"]):
             raise ValueError("No waiting static check to cancel")
         if confirm_domain_empty and not state.get("cleanup_unconfirmed"):
             raise ValueError("No interrupted cleanup is awaiting confirmation")
         if state["pending"] is None and not state.get("cleanup_unconfirmed"):
             atomic_write_json(root / "summary.json", _summary(root, plan, state))
             return status(root)
-        if (state["pending"] or {}).get("static_check") and not state.get("cleanup_unconfirmed"):
+        if static_round.has_check(state["pending"]) and not state.get("cleanup_unconfirmed"):
             return status(root)
         return _recover_attempt(root, plan, state, assess, manual=confirm_domain_empty)
 
@@ -1608,6 +2031,8 @@ def _service_initialize(root, plan):
             **({"ranking_policy": plan["ranking_policy"]} if "ranking_policy" in plan else {}),
             **({"allow_final_continuation": True} if plan.get("allow_final_continuation") else {}),
             **({static_round.CONFIG: config} if config else {}),
+            **({static_round.LEVEL_KEY: plan[static_round.LEVEL_KEY]}
+               if static_round.LEVEL_KEY in plan else {}),
         },
     )
     atomic_write_json(root / "state.json", state)
@@ -2418,7 +2843,7 @@ def _service_cleanup_confirmed(root, state, attempt):
     for event in reversed(state["recovery_events"]):
         if event["kind"] != "cleanup_inspection" or event["attempt_id"] != attempt["attempt_id"]:
             continue
-        if "static_check" in attempt:
+        if static_round.has_check(attempt):
             # An old inspection may predate owners created by the detached worker.
             try:
                 proof = service_io.read(service_io.safe_path(root, event["path"]))
@@ -2509,7 +2934,8 @@ def _service_cleanup_receipt(root, state, path):
     latest = pending or (state["attempts"][-1] if state["attempts"] else None)
     proof = service_io.read(path)
     with ExitStack() as ownership:
-        if pending and "static_check" in pending:
+        l1_confirmed = False
+        if pending and static_round.has_check(pending):
             from . import _round_worker as worker
 
             directory = service_io.safe_path(root, pending["path"])
@@ -2519,10 +2945,25 @@ def _service_cleanup_receipt(root, state, path):
                 raise ValueError(
                     "Runtime worker is still running; inspect cleanup after it stops"
                 ) from error
-            if not worker.accepted(directory, pending["attempt_id"]):
+            if static_round.PRE_CHECK in pending:
+                try:
+                    ownership.enter_context(
+                        file_lock(service_io.safe_path(directory, l1_worker.LOCK))
+                    )
+                except BlockingIOError as error:
+                    raise ValueError(
+                        "L1 probe worker is still running; inspect cleanup after it stops"
+                    ) from error
+            runtime_accepted = worker.accepted(directory, pending["attempt_id"])
+            l1_accepted = (
+                static_round.PRE_CHECK in pending
+                and l1_worker.accepted(directory, pending["attempt_id"])
+            )
+            if not runtime_accepted and not l1_accepted:
                 raise ValueError(
                     "Runtime worker has not accepted this attempt; recover without a receipt"
                 )
+            l1_confirmed = l1_accepted and not runtime_accepted
         _service_validate_cleanup(root, latest, proof)
         relative = "recoveries/cleanup-" + uuid.uuid4().hex + ".json"
         (root / "recoveries").mkdir(exist_ok=True)
@@ -2530,6 +2971,24 @@ def _service_cleanup_receipt(root, state, path):
         state["recovery_events"].append(
             {"kind": "cleanup_inspection", "attempt_id": latest["attempt_id"], "path": relative}
         )
+        if l1_confirmed and pending is not None:
+            pc = pending[static_round.PRE_CHECK]
+            if pc.get("phase") != "settled":
+                pending[static_round.PRE_CHECK] = {
+                    **pc,
+                    "phase": "settled",
+                    "verdict": "INCONCLUSIVE",
+                    "feedback": l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
+                    "basis": "missing_evidence",
+                    "device_executed": False,
+                    "allow_downstream": True,
+                    "private_reason": "l1_probe_interrupted_cleanup_confirmed",
+                    "probe_cleanup_verified": True,
+                    "elapsed_seconds": max(0, time.time() - pc["started_at"]),
+                }
+            else:
+                pending[static_round.PRE_CHECK] = {**pc, "probe_cleanup_verified": True}
+            state["state"] = "active"
         atomic_write_json(root / "state.json", state)
 
 
@@ -2557,7 +3016,7 @@ def _service_recover_execution(root, plan, state, pending):
                         "INCONCLUSIVE", "interrupted_execution_requires_full_retry"
                     ),
                 )
-    if pending.get("static_check") and pending["revision"] is None:
+    if static_round.has_check(pending) and pending["revision"] is None:
         from ._round_worker import bound_service_pending
 
         pending = bound_service_pending(directory, pending)
@@ -2670,10 +3129,10 @@ def service_command(root, request, *, ranking_policy_for=None):
         if action == "diagnose":
             return _retain_diagnosis(root, plan, state, request.bottleneck, request.evidence)
         if action == "recover":
-            if static_round.CONFIG in plan:
+            if static_round.enabled(plan):
                 static_round.reap_abandoned(root)
             if (getattr(request, "cancel_static_check", None) is not None
-                    and not (state["pending"] or {}).get("static_check")):
+                    and not static_round.has_check(state["pending"])):
                 raise ValueError("No waiting static check to cancel")
             if state["pending"] and state["pending"]["kind"] == "profile":
                 from . import _service_backfill as service_backfill
@@ -2689,7 +3148,7 @@ def service_command(root, request, *, ranking_policy_for=None):
             pending = state["pending"]
             if pending.get("switch_target"):
                 return _service_settle(root, plan, state, pending, {})
-            if "static_check" in pending:
+            if static_round.has_check(pending):
                 return _service_status(root, plan, state)
             return _service_recover_execution(root, plan, state, pending)
         if action == "resume":
@@ -2843,7 +3302,7 @@ def service_command(root, request, *, ranking_policy_for=None):
             source = request.candidate.resolve()
             if not source.is_dir():
                 raise ValueError("Service-reuse candidate must be a project directory")
-            commit = None if static_round.CONFIG in plan else executor.service_revision(
+            commit = None if static_round.enabled(plan) else executor.service_revision(
                 source, plan["candidate_includes"],
             )
             candidate_id = f"candidate-{number:03d}"
@@ -3052,14 +3511,14 @@ def service_command(root, request, *, ranking_policy_for=None):
         state["pending"] = pending
         static_round.begin(root, plan, pending, _service_deadline(state) - reserve,
                            snapshot_id=snapshot_id)
-        if "static_check" in pending:
+        if static_round.has_check(pending):
             durable_write_json(root / "state.json", state)
             static_round.retain_record(root, pending)
         else:
             atomic_write_json(root / "state.json", state)
         if transition or (continuation and "stage_id" in state):
             atomic_write_json(root / "summary.json", _service_summary(root, plan, state))
-        if "static_check" in pending:
+        if static_round.has_check(pending):
             return _service_status(root, plan, state)
         try:
             if admission:

@@ -12,7 +12,7 @@ from functools import partial
 from pathlib import Path
 
 from ._requests import SessionRequest, StartBenchmarkSession, StartProjectSession
-from ._static_round import CONFIG, configuration
+from ._static_round import CONFIG, LEVEL_KEY, configuration
 
 _PROJECT_OPTIONS = (
     "metric_key", "metric_unit", "quality_key", "quality_benchmark", "scope", "direction",
@@ -56,7 +56,9 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
         raise ValueError("One-shot projects require metric, quality, command and sampling options")
     if comparison != "abba" and (request.decision != "point" or request.require_explanation):
         raise ValueError("--decision paired and --require-explanation apply to AB/BA campaigns")
-    if not managed and comparison != "abba" and request.candidate_static_check:
+    if not managed and comparison != "abba" and (
+        request.candidate_static_check or request.candidate_pre_check is not None
+    ):
         raise ValueError(
             "Candidate static checks are not yet supported for one-shot sequential projects"
         )
@@ -108,9 +110,20 @@ def run_session(
     if isinstance(request, (StartProjectSession, StartBenchmarkSession)):
         project = isinstance(request, StartProjectSession)
         static_check = configuration(
-            request.candidate_static_check, request.static_check_timeout_seconds,
+            request.candidate_static_check,
+            request.static_check_timeout_seconds,
+            pre_check=request.candidate_pre_check,
+            l1_timeout=request.l1_probe_timeout_seconds,
         )
-        static_settings = {CONFIG: static_check} if static_check else {}
+        static_settings = (
+            {CONFIG: static_check, LEVEL_KEY: static_check["level"]}
+            if static_check else {}
+        )
+        target_path = getattr(request, "candidate_target_path", None)
+        if target_path is not None:
+            from inferrsi.harness.executor._snapshot_git import _validate_single_file_name
+
+            target_path = _validate_single_file_name(target_path)
         initialize = state.initialize
         if project and complete_project is not None:
             initialize = partial(complete_project, initialize=state.initialize)
@@ -235,6 +248,7 @@ def run_session(
             candidate = {"task": request.task, "task_source": "benchmark", "candidate_kind": "file",
                          "candidate_name": "candidate.py", "baseline_path": "frozen/baseline.py",
                          "working_candidate": "work/candidate.py",
+                         **({"candidate_target_path": target_path} if target_path else {}),
                          "selection": {"direction": "maximize", "initial_score": 1.0,
                                        "metric": "speedup"}}
         plan = {"schema_version": 4 if guard is not None else 2, "condition": request.condition,

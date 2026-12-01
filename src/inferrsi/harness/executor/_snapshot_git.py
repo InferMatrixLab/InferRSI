@@ -6,10 +6,26 @@ import stat
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from ..records.artifact_primitives import digest
 from .candidates import members, private_git_environment
+
+
+def _validate_single_file_name(name: str) -> str:
+    if (
+        not isinstance(name, str)
+        or not name
+        or "\\" in name
+        or "\0" in name
+        or name.startswith("/")
+        or name.endswith("/")
+    ):
+        raise ValueError("Invalid single-file logical entry path")
+    posix = PurePosixPath(name)
+    if posix.is_absolute() or any(part in ("", ".", "..") for part in posix.parts):
+        raise ValueError("Invalid single-file logical entry path")
+    return posix.as_posix()
 
 
 def _quoted(name):
@@ -25,8 +41,9 @@ class SnapshotChanged(ValueError):
     """The streamed bytes or file modes differ from the retained input identity."""
 
 
-def import_snapshots(repo: Path, snapshots):
+def import_snapshots(repo: Path, snapshots, *, single_file_name: str = "candidate.py"):
     """Write each snapshot to a bare repository in one streaming fast-import."""
+    logical_name = _validate_single_file_name(single_file_name)
     env = private_git_environment()
     git = ["git", "-C", str(repo)]
     subprocess.run(["git", "init", "--quiet", "--bare", "--template=", str(repo)],
@@ -42,7 +59,7 @@ def import_snapshots(repo: Path, snapshots):
             paths = members(source)
             single_file = source.is_file()
             if single_file:
-                paths = {"candidate.py": source}  # Both packaged arms share a logical name.
+                paths = {logical_name: source}  # Both packaged arms share a logical name.
             for removed in sorted(previous.keys() - paths.keys()):
                 stream.write(b"D " + _quoted(removed) + b"\n")
             entries = {}
@@ -51,7 +68,7 @@ def import_snapshots(repo: Path, snapshots):
                 entries[name] = _write_blob(stream, name, path)
                 if entries[name] == previous.get(name):
                     stream.seek(start)  # Reuse the verified blob inherited from the first tree.
-            received = entries["candidate.py"]["sha256"] if single_file else digest(entries)
+            received = entries[logical_name]["sha256"] if single_file else digest(entries)
             if received != expected_id:
                 raise SnapshotChanged("Streamed bytes differ from the retained snapshot")
             stream.write(b"\n")

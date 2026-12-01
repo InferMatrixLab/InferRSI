@@ -1,33 +1,122 @@
-"""Record a bounded static decision before handing the same attempt to runtime."""
+"""Record a bounded pre-check decision (L0 or L0->L1) before handing the same attempt to runtime."""
 
+import json
+from pathlib import Path
+
+from ..evaluator import _diagnostics
+from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import _static_check as checker
-from ..executor import _git_worker
+from ..executor import _git_worker, candidates
 from ..records import service_io
-from ..records.artifact_primitives import file_lock
+from ..records.artifact_primitives import digest, file_lock
 from ..records.atomic_json import durable_write_json
 from ._round_worker import LOCK as RUNTIME_LOCK
 from ._round_worker import child_command, child_directory
 
 CONFIG = "candidate_static_check"
+LEVEL_KEY = "candidate_pre_check"
 RECORD = "static-check.json"
+REPORT = "pre_check_report.json"
+PRE_CHECK = "pre_check"
 SCAN_LOCK = ".static-scan.lock"
 ALLOW = {"clear", "no_change", "warning", "timeout"}
+L0_TERMINAL = {
+    "rejected", "clear", "no_change", "warning", "timeout",
+    "session_ended", "cancelled", "input_changed", "version_changed",
+}
+_PRE_CHECK_PUBLIC_KEYS = (
+    "candidate_pre_check", "verdict", "feedback", "pre_check_status", "downstream_status",
+)
 
 
-def configuration(enabled, timeout):
+def configuration(enabled, timeout, *, pre_check=None, l1_timeout=None):
     if type(enabled) is not bool:
         raise ValueError("Candidate static check must be explicitly enabled")
-    if timeout is not None and (not enabled or not service_io.positive_number(timeout)):
-        raise ValueError("A positive static-check timeout requires --candidate-static-check")
-    return {"timeout_seconds": timeout or checker.DEFAULT_TIMEOUT,
-            "rules_version": checker.rules_version()} if enabled else None
+    if pre_check is not None and (type(pre_check) is not str or pre_check not in ("l0", "l1")):
+        raise ValueError("Candidate pre-check level must be 'l0' or 'l1'")
+    if enabled and pre_check is not None:
+        raise ValueError("Use either --candidate-pre-check or --candidate-static-check, not both")
+    level = pre_check if pre_check is not None else ("l0" if enabled else None)
+    if timeout is not None and (level is None or not service_io.positive_number(timeout)):
+        raise ValueError(
+            "A positive static-check timeout requires --candidate-pre-check or --candidate-static-check"
+        )
+    if l1_timeout is not None and (level != "l1" or not service_io.positive_number(l1_timeout)):
+        raise ValueError("A positive L1 probe timeout requires --candidate-pre-check=l1")
+    if level is None:
+        return None
+    config = {
+        "level": level,
+        "timeout_seconds": timeout or checker.DEFAULT_TIMEOUT,
+        "rules_version": checker.rules_version(),
+    }
+    if level == "l1":
+        config.update({
+            "l1_timeout_seconds": l1_timeout or l1_gate.DEFAULT_L1_TIMEOUT,
+            "l1_rules_version": l1_gate.rules_version(),
+            "probe_thresholds": dict(l1_gate.DEFAULT_PROBE_THRESHOLDS),
+        })
+    return config
+
+
+def effective_level(plan: dict) -> str | None:
+    if LEVEL_KEY in plan:
+        level = plan[LEVEL_KEY]
+        if level not in ("l0", "l1", None):
+            raise ValueError(f"Unsupported candidate_pre_check level in plan: {level!r}")
+        return level
+    return "l0" if plan.get(CONFIG) else None
+
+
+def enabled(plan: dict) -> bool:
+    return effective_level(plan) is not None
+
+
+def has_check(record: dict | None) -> bool:
+    return bool(record and ("static_check" in record or PRE_CHECK in record))
+
+
+def binding(pending: dict) -> dict:
+    return pending[PRE_CHECK] if PRE_CHECK in pending else pending["static_check"]
+
+
+def workload_id(plan: dict) -> str:
+    if existing := plan.get("workload_id"):
+        return str(existing)
+    return digest({
+        "task": plan.get("task"),
+        "evaluation_mode": plan.get("evaluation_mode"),
+        "conditions": plan.get("conditions"),
+        "evaluation_settings": plan.get("evaluation_settings"),
+    })
+
+
+def target_entry_name(plan: dict) -> str:
+    if plan.get("candidate_kind") != "file":
+        return "candidate.py"
+    return (
+        plan.get("candidate_target_path")
+        or (plan.get("evaluation_settings") or {}).get("candidate_target_path")
+        or "candidate.py"
+    )
+
+
+def candidate_files_for(root: Path, plan: dict, pending: dict) -> set[str]:
+    directory = service_io.safe_path(root, pending["path"])
+    candidate = service_io.safe_path(directory, plan["candidate_name"])
+    if candidate.is_file():
+        return {target_entry_name(plan)}
+    if candidate.is_dir():
+        return set(candidates.members(candidate))
+    return set()
 
 
 def begin(root, plan, pending, search_deadline, *, snapshot_id=None):
     if pending["kind"] != "round":
         return
     directory = root / pending["path"]
-    if CONFIG not in plan:
+    level = effective_level(plan)
+    if level is None:
         durable_write_json(directory / RECORD, {
             "status": "disabled", "candidate_id": pending["candidate_id"],
             "attempt_id": directory.name.removeprefix("attempt-"),
@@ -38,14 +127,57 @@ def begin(root, plan, pending, search_deadline, *, snapshot_id=None):
     started = pending["started_at"]
     candidate_deadline = started + config["timeout_seconds"]
     evaluation_deadline = min(search_deadline, pending.get("evaluation_deadline", search_deadline))
-    pending["static_check"] = {
-        **config, "status": "waiting", "feedback": checker.FEEDBACK["waiting"],
-        "candidate_id": pending["candidate_id"], "attempt_id": pending["attempt_id"],
-        "snapshot_id": pending.get("candidate_sha256") or snapshot_id,
+    baseline_id = plan.get("baseline_sha256") or config["baseline_id"]
+    snap_id = pending.get("candidate_sha256") or snapshot_id
+    w_id = workload_id(plan)
+    if level == "l0":
+        pending["static_check"] = {
+            **config,
+            "candidate_pre_check": "l0",
+            "status": "waiting",
+            "feedback": checker.FEEDBACK["waiting"],
+            "candidate_id": pending["candidate_id"],
+            "attempt_id": pending["attempt_id"],
+            "baseline_id": baseline_id,
+            "snapshot_id": snap_id,
+            "workload_id": w_id,
+            "started_at": started,
+            "deadline": min(candidate_deadline, evaluation_deadline),
+            "candidate_deadline": candidate_deadline,
+            "evaluation_deadline": evaluation_deadline,
+            "search_deadline": search_deadline,
+        }
+        return
+    pending[PRE_CHECK] = {
+        "candidate_pre_check": "l1",
+        "phase": "l0_waiting",
+        "verdict": "waiting",
+        "feedback": checker.FEEDBACK["waiting"],
+        "candidate_id": pending["candidate_id"],
+        "attempt_id": pending["attempt_id"],
+        "baseline_id": baseline_id,
+        "snapshot_id": snap_id,
+        "workload_id": w_id,
+        "rules_version": config["rules_version"],
+        "l1_rules_version": config.get("l1_rules_version") or l1_gate.rules_version(),
+        "timeout_seconds": config["timeout_seconds"],
+        "l1_timeout_seconds": config.get("l1_timeout_seconds", l1_gate.DEFAULT_L1_TIMEOUT),
+        "probe_thresholds": dict(config.get("probe_thresholds") or l1_gate.DEFAULT_PROBE_THRESHOLDS),
         "started_at": started,
         "deadline": min(candidate_deadline, evaluation_deadline),
-        "candidate_deadline": candidate_deadline, "evaluation_deadline": evaluation_deadline,
+        "candidate_deadline": candidate_deadline,
+        "l1_deadline": None,
+        "evaluation_deadline": evaluation_deadline,
         "search_deadline": search_deadline,
+        "handoff": None,
+        "l1_plan": None,
+        "basis": None,
+        "device_executed": False,
+        "private_reason": None,
+        "allow_downstream": False,
+        "probe_cleanup_verified": True,
+        "probe_receipt": None,
+        "downstream_dispatched": False,
     }
 
 
@@ -54,13 +186,31 @@ def inputs(root, plan, pending):
     base = service_io.safe_path(root, plan["baseline_path"])
     candidate = service_io.safe_path(directory, plan["candidate_name"])
     baseline_id = plan.get("baseline_sha256") or plan[CONFIG]["baseline_id"]
-    check = pending["static_check"]
+    check = binding(pending)
     return base, candidate, baseline_id, check["snapshot_id"], check["rules_version"]
 
 
+def scan_options(plan: dict, pending: dict) -> dict:
+    level = effective_level(plan) or "l0"
+    check = binding(pending)
+    return {
+        "mode": level,
+        "single_file_name": target_entry_name(plan),
+        "workload_id": check.get("workload_id") or workload_id(plan),
+        "attempt_id": pending.get("attempt_id"),
+    }
+
+
 def require_version(plan):
+    level = effective_level(plan)
+    if level is None:
+        return
     if plan[CONFIG]["rules_version"] != checker.rules_version():
         raise ValueError("Static check rules changed; use the frozen runtime to recover")
+    if level == "l1" and (
+        plan[CONFIG].get("l1_rules_version") not in (None, l1_gate.rules_version())
+    ):
+        raise ValueError("L1 pre-check rules changed; use the frozen runtime to recover")
 
 
 class _Cancellation:
@@ -71,23 +221,71 @@ class _Cancellation:
         return self.path.exists()
 
 
-def scan(inputs, deadline, cancellation):
+def _candidate_files_from_path(candidate: Path, single_file_name: str = "candidate.py") -> set[str]:
+    if candidate.is_file():
+        return {single_file_name}
+    if candidate.is_dir():
+        return set(candidates.members(candidate))
+    return set()
+
+
+def _run_scan(inputs, deadline, cancellation, *, options=None, candidate_files=None):
     """Kill a slow scanner and its Git children without involving the runtime evaluator."""
+    extra = (json.dumps(options, ensure_ascii=True),) if options else ()
+    if candidate_files is None:
+        candidate_files = _candidate_files_from_path(
+            Path(inputs[1]), (options or {}).get("single_file_name", "candidate.py")
+        )
     with _git_worker.scratch(cancellation.parent, _git_worker.SCAN_PREFIX) as directory:
         run = _git_worker.run(
             child_command("inferrsi.harness.evaluator._static_check", *inputs, deadline,
-                          directory / "inputs"),
+                          directory / "inputs", *extra),
             child_directory(), directory, deadline,
             cancellation=_Cancellation(cancellation),
         )
         if run["status"] == "completed":
             try:
                 report = service_io.read(directory / "result.txt")
+                feedback = report.get("feedback")
                 if report.get("status") in checker.REPORT_STATUSES and (
-                    report.get("feedback") in checker.FIXED_FEEDBACK
+                    (isinstance(feedback, str) and _diagnostics.is_allowed_feedback(
+                        feedback, fixed_set=checker.FIXED_FEEDBACK, candidate_files=candidate_files
+                    ))
                     or report["status"] in checker.REFUSALS
                 ):
                     return report
+            except (OSError, ValueError):
+                pass
+        if run.get("cancellation_source") == "keyboard_interrupt":
+            return {"cancel": True}
+        return {"status": "waiting", "coverage_gaps": 1}
+
+
+def scan(inputs, deadline, cancellation):
+    """Run the 3-arg L0 scan entrypoint (compatible with monkeypatched callers)."""
+    return _run_scan(inputs, deadline, cancellation)
+
+
+def scan_l0(inputs, deadline, cancellation, *, options=None, candidate_files=None):
+    """Run L0 scan, preserving 3-arg scan() when no custom single-file target is set."""
+    if not options or options.get("single_file_name", "candidate.py") == "candidate.py":
+        return scan(inputs, deadline, cancellation)
+    return _run_scan(inputs, deadline, cancellation, options=options, candidate_files=candidate_files)
+
+
+def scan_handoff(inputs, deadline, cancellation, *, options):
+    """Run L0 gatekeeper in handoff mode for L1 admission without writing static sidecars."""
+    extra = (json.dumps(options, ensure_ascii=True),)
+    with _git_worker.scratch(cancellation.parent, _git_worker.SCAN_PREFIX) as directory:
+        run = _git_worker.run(
+            child_command("inferrsi.harness.evaluator._static_check", *inputs, deadline,
+                          directory / "inputs", *extra),
+            child_directory(), directory, deadline,
+            cancellation=_Cancellation(cancellation),
+        )
+        if run["status"] == "completed":
+            try:
+                return service_io.read(directory / "result.txt")
             except (OSError, ValueError):
                 pass
         if run.get("cancellation_source") == "keyboard_interrupt":
@@ -108,10 +306,19 @@ def reap_abandoned(root):
                 continue
 
 
-def persist(root, state, pending, status, now, *, report=None, cancel=None):
+def persist(root, state, pending, status, now, *, report=None, cancel=None, candidate_files=None):
     previous = pending["static_check"]
+    feedback = checker.FEEDBACK.get(status)
+    if feedback is None and report is not None:
+        raw_feedback = report.get("feedback")
+        if isinstance(raw_feedback, str) and _diagnostics.is_allowed_feedback(
+            raw_feedback, fixed_set=checker.FIXED_FEEDBACK, candidate_files=candidate_files
+        ):
+            feedback = raw_feedback
+        else:
+            feedback = checker.RISK["comparison"]
     check = {**previous, "status": status,
-             "feedback": checker.FEEDBACK.get(status) or report["feedback"],
+             "feedback": feedback,
              "elapsed_seconds": max(0, now - previous["started_at"])}
     for key in ("blocks", "warnings", "coverage_gaps"):
         if report and report.get("status") == status and key in report:
@@ -126,14 +333,55 @@ def persist(root, state, pending, status, now, *, report=None, cancel=None):
     # State is the commit point. A later reader repairs the sidecar from this record.
     pending["static_check"] = check
     durable_write_json(root / "state.json", state)
-    retain_record(root, pending)
+    retain_record(root, pending, candidate_files=candidate_files)
 
 
-def retain_record(root, pending):
-    path = service_io.safe_path(root, pending["path"] + "/" + RECORD)
-    check = pending["static_check"]
-    if not path.is_file() or service_io.read(path) != check:
-        durable_write_json(path, check)
+def persist_pre_check(
+    root, state, pending, *, now=None, cancel=None, candidate_files=None, **updates
+):
+    """Atomically commit L1 pre-check state to state.json and emit report once settled."""
+    previous = pending[PRE_CHECK]
+    updated = {**previous, **updates}
+    if now is not None and updated.get("phase") == "settled" and "elapsed_seconds" not in updated:
+        updated["elapsed_seconds"] = max(0, now - previous["started_at"])
+    if cancel:
+        path = root / pending["path"] / "static-cancellation.json"
+        if not path.exists():
+            durable_write_json(path, {
+                "reason": cancel, "attempt_id": pending["attempt_id"], "at": now,
+            }, exclusive=True)
+    pending[PRE_CHECK] = updated
+    durable_write_json(root / "state.json", state)
+    retain_record(root, pending, candidate_files=candidate_files)
+    return updated
+
+
+def retain_record(root, pending, *, candidate_files=None):
+    if "static_check" in pending:
+        path = service_io.safe_path(root, pending["path"] + "/" + RECORD)
+        check = pending["static_check"]
+        if not path.is_file() or service_io.read(path) != check:
+            durable_write_json(path, check)
+        if check["status"] in L0_TERMINAL:
+            report_path = service_io.safe_path(root, pending["path"] + "/" + REPORT)
+            report_doc = l1_gate.build_public_report("l0", check)
+            if not report_path.is_file() or service_io.read(report_path) != report_doc:
+                durable_write_json(report_path, report_doc)
+        return
+    if PRE_CHECK not in pending:
+        return
+    pc = pending[PRE_CHECK]
+    if pc.get("phase") != "settled" or pc.get("verdict") not in l1_gate.L1_VERDICTS:
+        return
+    feedback = pc.get("feedback")
+    if not isinstance(feedback, str) or not _diagnostics.is_allowed_feedback(
+        feedback, fixed_set=l1_gate.L1_FIXED_FEEDBACK, candidate_files=candidate_files
+    ):
+        raise ValueError("Refusing to publish unvalidated pre-check feedback")
+    report_path = service_io.safe_path(root, pending["path"] + "/" + REPORT)
+    report_doc = l1_gate.build_public_report("l1", pc)
+    if not report_path.is_file() or service_io.read(report_path) != report_doc:
+        durable_write_json(report_path, report_doc)
 
 
 def outcome(check, now, report=None, cancel=None, *, evaluation_deadline=None):
@@ -153,15 +401,83 @@ def outcome(check, now, report=None, cancel=None, *, evaluation_deadline=None):
 
 
 def recovery_action(pending):
-    return ("recover_static_candidate_attempt" if "static_check" in pending
+    return ("recover_static_candidate_attempt" if has_check(pending)
             else "recover_existing_attempt_without_relaunch")
 
 
+def _pre_check_stage_label(level: str, value: str) -> str:
+    if level == "l0":
+        if value in ("clear", "warning", "no_change"):
+            return "预检通过"
+        if value == "rejected":
+            return "预检未通过"
+        if value == "timeout":
+            return "预检超时"
+        if value == "waiting":
+            return "预检进行中"
+        return "预检未形成结论"
+    if value == "PASS":
+        return "预检通过"
+    if value == "FAIL":
+        return "预检未通过"
+    if value == "timeout":
+        return "预检超时"
+    if value == "waiting":
+        return "预检进行中"
+    return "预检未形成结论"
+
+
+def _downstream_stage_label(record: dict, level: str, check: dict) -> str:
+    if "assessment" not in record:
+        if level == "l0":
+            return "下游评测进行中" if check["status"] in ALLOW else "未开始"
+        if check.get("phase") == "settled" and check.get("allow_downstream"):
+            return "下游评测进行中"
+        return "未开始"
+    execution = record.get("execution")
+    assessment = record.get("assessment") or {}
+    if execution is None or execution.get("status") == "not_started":
+        return "未执行"
+    verdict = assessment.get("verdict")
+    status = assessment.get("status")
+    if verdict == "PASS" or status == "completed":
+        return "下游评测通过"
+    if verdict == "FAIL" or status == "candidate_failure":
+        passed = (
+            check["status"] in ("clear", "warning", "no_change")
+            if level == "l0" else check.get("verdict") == "PASS"
+        )
+        return "下游验证失败" if passed else "下游评测失败"
+    return "下游评测未形成结论"
+
+
 def public(record):
-    if not record or "static_check" not in record:
+    if not record:
         return record
-    check = record["static_check"]
-    return {**record, "static_check": {key: check[key] for key in ("status", "feedback")}}
+    if "static_check" in record:
+        check = record["static_check"]
+        return {
+            **record,
+            "static_check": {key: check[key] for key in ("status", "feedback")},
+            "pre_check": {
+                "candidate_pre_check": "l0",
+                "status": check["status"],
+                "feedback": check["feedback"],
+                "pre_check_status": _pre_check_stage_label("l0", check["status"]),
+                "downstream_status": _downstream_stage_label(record, "l0", check),
+            },
+        }
+    if PRE_CHECK in record:
+        pc = record[PRE_CHECK]
+        projected = {
+            "candidate_pre_check": "l1",
+            "verdict": pc["verdict"],
+            "feedback": pc["feedback"],
+            "pre_check_status": _pre_check_stage_label("l1", pc["verdict"]),
+            "downstream_status": _downstream_stage_label(record, "l1", pc),
+        }
+        return {**record, PRE_CHECK: {key: projected[key] for key in _PRE_CHECK_PUBLIC_KEYS}}
+    return record
 
 
 def latest(state, key):

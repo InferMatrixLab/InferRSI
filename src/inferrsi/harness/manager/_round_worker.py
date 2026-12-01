@@ -78,9 +78,15 @@ def dispatch(root, pending, deadline):
     raise ValueError("Runtime worker exited before acknowledging the attempt")
 
 
+def _check_binding(pending):
+    from ._static_round import binding
+
+    return binding(pending)
+
+
 def _seal_service_candidate(directory, plan, pending, deadline):
     source = service_io.safe_path(directory, plan["candidate_name"])
-    snapshot_id = pending["static_check"]["snapshot_id"]
+    snapshot_id = _check_binding(pending)["snapshot_id"]
     repo = service_io.safe_path(directory, "source-git")
     with _git_worker.scratch(directory, _git_worker.SEAL_PREFIX) as scratch:
         staging = scratch / "inputs"
@@ -108,7 +114,7 @@ def bound_service_pending(directory, pending, receipt=None):
     if receipt is None:
         receipt = _record(directory, ACCEPTED, pending["attempt_id"])
     revision = receipt.get("revision") if receipt else None
-    if (not receipt or receipt.get("snapshot_id") != pending["static_check"]["snapshot_id"]
+    if (not receipt or receipt.get("snapshot_id") != _check_binding(pending)["snapshot_id"]
             or not isinstance(revision, str) or not _REVISION.fullmatch(revision)):
         raise ValueError("Runtime receipt does not bind the retained service candidate")
     return {**pending, "revision": revision,
@@ -122,7 +128,7 @@ def _execute(root, directory, plan, state, pending, deadline):
     receipt = directory / "execution/execution.json"
     try:
         if candidates.identity(directory / plan["candidate_name"]) != (
-            pending["static_check"]["snapshot_id"]
+            _check_binding(pending)["snapshot_id"]
         ):
             raise ValueError("Retained candidate changed before runtime evaluation")
         if candidates.identity(root / plan["baseline_path"]) != (
@@ -173,7 +179,7 @@ def accept(root, directory, relative):
     attempt_id = pending["attempt_id"]
     if accepted(directory, attempt_id) or _record(directory, FINISHED, attempt_id):
         return
-    deadline = pending.get("evaluation_deadline", pending["static_check"]["search_deadline"])
+    deadline = pending.get("evaluation_deadline", _check_binding(pending)["search_deadline"])
     status = EXPIRED
     receipt = {"attempt_id": attempt_id}
     service = plan.get("evaluation_mode") == "service_reuse"

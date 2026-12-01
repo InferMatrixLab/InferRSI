@@ -25,6 +25,8 @@ class _StartSession(_Session):
     ranking_policy: str = "default"
     candidate_static_check: bool = False
     static_check_timeout_seconds: float | None = None
+    candidate_pre_check: Literal["l0", "l1"] | None = None
+    l1_probe_timeout_seconds: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -32,6 +34,7 @@ class StartBenchmarkSession(_StartSession):
     task: str
     evaluation_args: str
     round_mode: Literal["exact", "up_to"] = "exact"
+    candidate_target_path: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

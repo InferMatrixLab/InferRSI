@@ -386,7 +386,8 @@ def service_settlement_reason(root, plan, state, record):
     if kind not in ("baseline", "round", "final") or assessed["verdict"] not in ("PASS", "FAIL"):
         return None
     if (kind == "round" and assessed["verdict"] == "FAIL"
-            and record.get("static_check", {}).get("status") == "rejected"
+            and (record.get("static_check", {}).get("status") == "rejected"
+                 or record.get("pre_check", {}).get("verdict") == "FAIL")
             and record["execution"].get("status") == "not_started"):
         return None
     if assessed["reason"] == "functional_check_rejected" and kind != "final":
