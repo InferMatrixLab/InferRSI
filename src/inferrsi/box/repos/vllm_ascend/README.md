@@ -69,6 +69,22 @@ Check receipts expose eager and replay hits and the native replay bucket
 counts per rank. Prefix caching must be disabled to recover from a partial
 recapture failure without respawning.
 
+### Triton kernel edits
+
+A loaded Triton JIT kernel can be a `PatchSpec` target by its Python
+binding name. Source receipts identify it with `kind="triton_jit"`.
+Box updates the native JIT object in place and invalidates the compiler
+and tuning caches for the kernel and its loaded transitive callers.
+A kernel's parameters, annotations, defaults and decorators must remain
+the same. A patch can include its Python wrapper in the same transaction.
+
+In eager mode, inference compiles the candidate lazily on its next launch.
+With ACLGraph, use `rebuild=["recapture"]` so capture records candidate
+binaries. Check receipts report native launch counts and compiled cache
+entries separately from graph replays. Per-rank `triton_witnesses`
+identify the launch sites. Undo restores the original graphs before it
+restores their JIT state and cached binaries.
+
 ## Modules
 
 | Module | Core abstraction | Role |

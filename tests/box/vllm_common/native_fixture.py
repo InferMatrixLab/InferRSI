@@ -15,6 +15,8 @@ from threading import Thread, current_thread, main_thread
 from time import monotonic, sleep
 from types import SimpleNamespace
 
+from fake_jit import FakeJit
+
 from inferrsi.box.protocol import Command, encode, receipt
 from inferrsi.box.repos.vllm_ascend.backend import AscendDeviceBackend
 from inferrsi.box.repos.vllm_ascend.graph_engine import AscendGraphEngine
@@ -27,6 +29,11 @@ def render_token(value):
     if "unreachable" in {"x", "y", "z"}:
         return -1
     return value + 1
+
+
+@FakeJit
+def render_kernel(value):
+    return 1 + value
 
 
 def core_value(value):
@@ -131,7 +138,8 @@ class FakeGraphEngine(AscendGraphEngine):
         return nullcontext()
 
     def capture(self, desc):
-        self.manager.graphs[desc] = Captured(render_token(0))
+        offset = render_kernel.run(0) if getattr(self.worker, "use_jit", False) else render_token(0)
+        self.manager.graphs[desc] = Captured(offset)
         self.params.events[desc.num_tokens].append(object())
         self.manager._graphs_captured = True
         if self.failure is not None:
@@ -159,6 +167,7 @@ class FakeDevice:
 class FakeWorker:
     def __init__(self, caching, rank):
         self.rank = rank
+        self.use_jit = os.environ.get("BOX_FIXTURE_USE_JIT") == "1"
         self.device = FakeDevice(self.box_backend.device_prefix, rank)
         self.model_runner = SimpleNamespace(execute_model_state=None)
         self.vllm_config = SimpleNamespace(
@@ -176,7 +185,7 @@ class FakeWorker:
             desc = manager.dispatch(graph_size, graph_size)
             if desc.cg_mode == "FULL":
                 return index + manager.run_fullgraph(desc)
-        return render_token(index)
+        return render_kernel.run(index) if self.use_jit else render_token(index)
 
     def box_boot(self, *args):
         reply = super().box_boot(*args)

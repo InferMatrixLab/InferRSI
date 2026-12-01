@@ -11,8 +11,9 @@ from typing import Any
 from uuid import uuid4
 
 from ...endpoint import Endpoint
+from ...kernel import jit
 from ...kernel.swap import ManagedModule, discover_targets
-from ...kernel.witness import WitnessWindow
+from ...kernel.witness import WitnessWindow, capture_snapshot
 from ...patch import install_rebuild, install_specs, module_role
 from ...protocol import (
     MUTATIONS,
@@ -462,12 +463,16 @@ class WorkerService:
                 "in_doubt",
                 "first-time module registration failed while arming check",
             ) from exc
-        bindings = {
-            f"{module_name}:{target}": binding.describe()
+        targets = {
+            f"{module_name}:{target}": binding
             for module_name, module in self.endpoint.log.modules.items()
             for target, binding in module.bindings.items()
         }
-        window = WitnessWindow(bindings, track_graphs=self.graphs is not None)
+        bindings = {key: binding.describe() for key, binding in targets.items()}
+        site_keys = tuple(
+            site for binding in targets.values() for site in binding.jit_witness_keys()
+        )
+        window = WitnessWindow((*bindings, *site_keys), track_graphs=self.graphs is not None)
         prompts = parsed["prompts"]
         if external_ids is None:
             external_ids = tuple(f"box-{uuid4().hex}" for _ in prompts)
@@ -515,31 +520,68 @@ class WorkerService:
             self.pending_reversal = (command, self.endpoint.log.checkpoint(self.plan[0]))
             if self.graphs is not None:
                 self.graph_checkpoint = self.graphs.snapshot()
+            restored_graphs = self._undo_graphs(command)
             self.prepared = None
             reply = decode(self.endpoint.apply_prepared(command, self.plan))
-            if reply["code"] == "ok" and self.graph_checkpoint is not None:
-                self._commit_graphs(command, reply["details"])
+            if reply["code"] == "ok":
+                details = reply["details"]
+                if self.capture_plan:
+                    self._commit_graphs(command, details)
+                elif restored_graphs:
+                    details["graphs"] = self.graphs.describe()
+                native = self._jit_mutation_proof()
+                if native:
+                    details["triton"] = native
             reply["details"]["abstain"] = not self.plan[0] and command.operation != "reset_state"
             return self._annotate_mutation_receipt(command, encode(reply), cache_cleared)
         finally:
             self.state.drained = False
 
-    def _commit_graphs(self, command, details):
-        stack = self.endpoint.log.stack
-        if self.capture_plan:
-            targets = tuple(
-                f"{change.module.module.__name__}:{target}"
-                for change in self.plan[0]
-                for target in change.codes
+    def _jit_mutation_proof(self, counts=None):
+        return {
+            f"{change.module.module.__name__}:{target}": jit.compilation_proof(
+                compiled.native.scope,
+                change.module.bindings[target].witness_key,
+                counts or {},
             )
-            details["graphs"] = self.graphs.rebuild(self.capture_plan, targets, command.deadline)
-            stack[-1].effects["graphs"] = self.graph_checkpoint
-        elif command.operation == "uninstall":
-            removed = self.pending_reversal[1][2][len(stack) :]
-            original = next(iter(self._graph_states(removed)), None)
-            if original is not None:
-                self.graphs.restore(original)
-                details["graphs"] = self.graphs.describe()
+            for change in self.plan[0]
+            for target, compiled in change.codes.items()
+            if compiled.native is not None
+        }
+
+    def _undo_graphs(self, command):
+        if self.graph_checkpoint is None or command.operation != "uninstall":
+            return False
+        removed = self.endpoint.log.stack[len(self.plan[1]) :]
+        original = next(iter(self._graph_states(removed)), None)
+        if original is None:
+            return False
+        self.graphs.restore(original)
+        return True
+
+    def _commit_graphs(self, command, details):
+        targets = tuple(
+            f"{change.module.module.__name__}:{target}"
+            for change in self.plan[0]
+            for target in change.codes
+        )
+        site_keys = tuple(
+            site
+            for change in self.plan[0]
+            for target, compiled in change.codes.items()
+            if compiled.native is not None
+            for site in jit.witness_keys(
+                compiled.native.scope,
+                change.module.bindings[target].witness_key,
+            )
+        )
+        before = capture_snapshot(site_keys, recorded=True)
+        details["graphs"] = self.graphs.rebuild(self.capture_plan, targets, command.deadline)
+        after = capture_snapshot(site_keys, recorded=True)
+        if site_keys:
+            counts = {key: {"calls": after[key] - before[key]} for key in site_keys}
+            details["graphs"]["triton"] = self._jit_mutation_proof(counts)
+        self.endpoint.log.stack[-1].effects["graphs"] = self.graph_checkpoint
 
     @staticmethod
     def _graph_states(stack):
@@ -701,6 +743,15 @@ class WorkerService:
                 "device": str(self.worker.device),
                 "device_sync_sequence": self.sync_sequence,
             }
+            binding = targets[key]
+            if binding.jit_scope is not None:
+                witnesses[key].update(
+                    jit.compilation_proof(
+                        binding.jit_scope,
+                        key,
+                        raw_witnesses,
+                    )
+                )
         details: dict[str, Any] = {
             "output": validated_output,
             "elapsed_seconds": elapsed,

@@ -334,6 +334,8 @@ class Participants:
             graph = proof.get("graphs")
             if graph is not None:
                 participants[label]["graphs"] = graph
+            if "triton" in proof:
+                participants[label]["triton"] = proof["triton"]
             signature = (
                 proof["source_hashes"],
                 (graph["captured_sizes"], graph["eager_sizes"]) if graph else None,
@@ -443,6 +445,16 @@ class Participants:
             participants[label]["witnesses"] = {
                 module_key(role, target): item["calls"] for target, item in observations.items()
             }
+            triton = {
+                module_key(role, target): {
+                    kind: item[kind]
+                    for kind in ("triton_launches", "compiled_cache_entries", "launch_sites")
+                }
+                for target, item in observations.items()
+                if "triton_launches" in item
+            }
+            if triton:
+                participants[label]["triton_witnesses"] = triton
             if "replay_buckets" in details:
                 participants[label]["replay_buckets"] = details["replay_buckets"]
             if any("replay_calls" in item for item in observations.values()):
@@ -506,4 +518,8 @@ def _merge_witnesses(observations, policy):
         if "replay_calls" in witness:
             for kind in ("eager_calls", "replay_calls", "capture_calls"):
                 result[target][kind] = sum(items[target][kind] for _, items in observations)
+        if "triton_launches" in witness:
+            for kind in ("triton_launches", "compiled_cache_entries"):
+                result[target][kind] = sum(items[target][kind] for _, items in observations)
+            result[target].pop("launch_sites", None)
     return result

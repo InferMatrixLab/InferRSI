@@ -88,7 +88,7 @@ class TransactionLog:
     @staticmethod
     def _snapshot(change: Change) -> Change:
         module = change.module
-        codes = {name: module.bindings[name].snapshot() for name in change.codes}
+        codes = {name: module.bindings[name].snapshot(code) for name, code in change.codes.items()}
         return Change(module, module.source, codes)
 
     def install(self, patch: PatchSpec) -> tuple[list[Change], list[Installed], dict]:

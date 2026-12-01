@@ -146,3 +146,58 @@ def test_one_rank_graph_failure_reverses_and_timeout_quarantines(tmp_path):
         assert _generate(box, "graph-narrow")["output"]["token_ids"] == [1, 2]
     finally:
         assert box.close()
+
+
+@pytest.mark.parametrize("graphs", [False, True])
+def test_native_jit_witness_and_graph_recapture(tmp_path, graphs):
+    from inferrsi.box.patch import PatchSpec
+
+    lab, box = _launch(tmp_path, "Cuda", ranks=4, graphs=graphs, use_jit=True)
+    try:
+        target = f"{MODULE}:render_kernel"
+        original = _generate(box, "warm-parent")
+        assert original["witnesses"][target]["triton_launches"] == 8
+        source = _assert_ok(box.source(MODULE))
+        assert source["bindings"]["render_kernel"]["kind"] == "triton_jit"
+        patch = PatchSpec(
+            patch_id="jit-native",
+            module=MODULE,
+            instance_id=box.identity.instance_id,
+            generation=box.identity.generation,
+            base_hash=source["source_hash"],
+            targets=("render_kernel", "render_token"),
+            source=source["source"]
+            .replace("return 1 + value", "return 9 + value")
+            .replace(
+                "return value + 1",
+                "return value + 6",
+            ),
+        )
+        options = {"rebuild": ["recapture"], "sizes": [1]} if graphs else {}
+        installed = _assert_ok(box.install(patch, **options))
+        for rank in range(4):
+            worker = installed["participants"][f"workers/rank{rank}"]
+            assert worker["triton"][target]["compiled_cache_entries"] == int(graphs)
+            if graphs:
+                assert worker["graphs"]["triton"][target]["triton_launches"] == 1
+
+        output = _generate(box, "graph-narrow")
+        assert output["output"]["token_ids"] == [9, 10]
+        proof = output["witnesses"][target]
+        assert proof["compiled_cache_entries"] == 4
+        assert proof["triton_launches"] == (0 if graphs else 8)
+        if graphs:
+            assert proof["replay_calls"] == 8
+            assert proof["capture_calls"] == 0
+            fallback = _generate(box, "graph-wide")
+            assert fallback["output"]["token_ids"] == [9, 10]
+            assert fallback["witnesses"][target]["triton_launches"] == 8
+
+        undone = _assert_ok(box.uninstall())
+        for rank in range(4):
+            worker = undone["participants"][f"workers/rank{rank}"]
+            assert worker["triton"][target]["compiled_cache_entries"] == 1
+        assert _generate(box, "warm-parent")["output"]["token_ids"] == [1, 2]
+    finally:
+        assert box.close()
+        assert lab.cleanup_proof["domain_empty"]
