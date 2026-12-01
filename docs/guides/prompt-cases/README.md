@@ -10,6 +10,10 @@ under [`src/inferrsi/knowledge/`](../../../src/inferrsi/knowledge/). It is not
 a place for traces. Maintainer-analysis traces belong in
 [`evidence/records/`](../../../evidence/records/README.md).
 
+When a case cites evidence, link only an approved public fixed version. If
+none exists, omit the link. Do not treat the case or its examples as
+performance proof.
+
 ## Add a case
 
 Add the case as `docs/guides/prompt-cases/<task-slug>.md`. Copy

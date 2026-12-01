@@ -39,11 +39,12 @@ role of each one. Do not paste traces, transcripts, or logs.
 ## Claims not to make from the case
 
 State the conclusions this case does not support. A prompt case is guidance.
-It is not a measured verdict and does not by itself justify `PASS`.
+Do not treat the case or its examples as performance proof. It is not a
+measured verdict and does not by itself justify `PASS`.
 
 ## Evidence link
 
-Optional. Link a public maintainer-analysis record or campaign bundle when
-one exists. Write `none` when it does not.
+Optional. When citing evidence, link only an approved public fixed version.
+If none exists, omit the link.
 
-- Record: `evidence/records/<record-id>/`
+- Approved public record: `evidence/records/<record-id>/` at `<fixed-revision>`
