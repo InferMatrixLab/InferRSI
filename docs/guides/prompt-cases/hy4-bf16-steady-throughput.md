@@ -2,7 +2,7 @@
 
 ## Task and preconditions
 
-这个案例适用于已经在 A3 单机跑通 Hy4-Flash BF16、需要优化长输入服务的开发者。准备好基线工程、同一份权重和 tokenizer，以及 vLLM timed trace、GSM8K 和 RULER 的冻结输入。下面的 prompt 根据历史压测与精度规程重新整理，首条用户消息未能核实。[部署与压测入口](https://github.com/jiaran-king/hy4-flash-a3-optimize/blob/571d7e85c5483eca2186e8ed9b664969fbedd08f/docs/benchmark.md) · [精度规程](https://github.com/jiaran-king/hy4-flash-a3-optimize/blob/571d7e85c5483eca2186e8ed9b664969fbedd08f/docs/accuracy.md)
+这个案例适用于已经在 A3 单机跑通 Hy4-Flash BF16、需要优化长输入服务的开发者。准备好基线工程、同一份权重和 tokenizer，以及 vLLM timed trace、GSM8K 和 RULER 的冻结输入。实验工程中的 `bench/timed_prompts.py` 用于构造计时请求，`bench/accuracy/evaluate.py` 用于精度评测。下面的 prompt 根据历史压测与精度规程重新整理，首条用户消息未能核实。
 
 ## Prompt
 
