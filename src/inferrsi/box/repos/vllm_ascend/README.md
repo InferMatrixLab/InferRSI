@@ -4,12 +4,35 @@ Unified, extensible Box adapter for `vllm-ascend`, built on the shared Box
 transaction kernel (`SCHEMA_VERSION = 1`) with AST first-line witness counting
 and on-demand dynamic module registration.
 
+## Native vLLM serving
+
+Use `inferrsi.box.repos.vllm_common.NativeVllmServeLab(config, lease_id, launch)`
+with a `VllmAscendConfig` and the same owned process launcher used by
+`VllmAscendLab`. Pass the Lab to `inferrsi.box.control.Box`. After Box starts,
+the Lab exposes the native HTTP endpoint as `lab.base_url`. Use `box.close()`
+to stop the owned process group and verify cleanup.
+
+Native vLLM handles completions, chat completions, tokenization, health, and
+metrics. Box management uses an owner-only Unix socket. The default
+`drain="quiesce"` returns HTTP 503 for new inference requests during a change
+and waits for existing responses, including the final SSE event. Health and
+metrics remain available. A check runs its own HTTP requests inside an
+exclusive witness window. Generate checks accept `stream=True` and
+`concurrent=True` with a list of prompts. Tokenization provides a zero-hit
+control for model-worker code.
+
+Use `drain="step_gap"` with prefix caching disabled to apply patches between
+engine batches. Active requests can continue through the switch and span
+generations. Checks and state reset still drain HTTP responses and the engine
+before proceeding.
+
 ## Modules
 
 | Module | Core abstraction | Role |
 | --- | --- | --- |
 | `config.py` | `VllmAscendConfig` | Passes through `engine_args` over single-NPU eager `mp` defaults; supports V1/V2 runners, optional `enable_prefix_caching`, `module_prefixes`, and opt-in `allowed_modules` / `allowed_targets` / `source_roots` / `expected_versions`. |
 | `graphs.py` | `detect_graph_mode`, `validate_eager_worker` | Fails closed (`restart_required`) when any graph/compilation mode (`cudagraph_mode`, `compilation_config`, `xlite`, `npugraph_ex`, active graph caches) or unsupported topology is active; admits pure eager (`enforce_eager=True`, or explicit `NONE` compilation/cudagraph modes with graph features disabled). |
+| `backend.py` | `AscendDeviceBackend` | Supplies Ascend device validation and synchronization to the shared vLLM worker. |
 | `worker.py` | `AscendWorkerExtension` | Sole `--worker-extension-cls`, exposing unified mode-agnostic `box_*` RPC methods (`box_boot`, `box_prepare`, `box_cancel_prepare`, `box_exchange`, `box_arm`, `box_abort_arm`, `box_finish`) with dynamic module resolution and AST witness windows. |
 | `runtime.py` | `VllmAscendFrontend` | Private `AsyncLLM` frontend supporting generic `check("generate", ...)` (`prompt` / `prompts`, optional `sampling_params`, optional `observe_targets`) and `check("tokenize", ...)`, conditional `reset_prefix_cache()`, and two-tier error isolation. |
 | `adapter.py` | `VllmAscendLab` | Implements `inferrsi.box.control.Lab`, owns subprocess domain launch and Unix socket control channel, records `observed_versions` / `observed_paths`, and proves `domain_empty` cleanup. |

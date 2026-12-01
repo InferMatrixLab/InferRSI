@@ -301,6 +301,12 @@ class Box:
 
     def _in_doubt(self, command: Command, reason: str) -> dict:
         self._isolated = True
+        isolate = getattr(self._lab, "isolate", None)
+        if isolate is not None:
+            try:
+                isolate()
+            except OSError:
+                self._lab.cleanup(monotonic() + self._timeout)
         result = receipt(
             command,
             self._identity,
