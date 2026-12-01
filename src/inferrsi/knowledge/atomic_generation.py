@@ -20,6 +20,7 @@ PUBLIC_TASKS = frozenset({
     "task-derived-engine", "task-independent-engine",
 })
 SEAL = "knowledge/generation.json"
+RELEASE_INTAKE_PIN = "_release_intake_generation.txt"
 FORMAT = 2
 
 

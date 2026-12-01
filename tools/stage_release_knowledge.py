@@ -13,7 +13,12 @@ from tempfile import TemporaryDirectory
 
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_composition import AtomPin
-from inferrsi.knowledge.atomic_generation import InstalledGeneration, filesystem_root, owned_path
+from inferrsi.knowledge.atomic_generation import (
+    RELEASE_INTAKE_PIN,
+    InstalledGeneration,
+    filesystem_root,
+    owned_path,
+)
 from inferrsi.knowledge.knowledge_operations import safe_path
 
 REPOSITORY = "https://github.com/InferMatrixLab/InferRSI"
@@ -90,6 +95,9 @@ def stage_release(checkout: Path, commit: str, destination: Path) -> tuple[Path,
     installed = checkout / "src/inferrsi/_atomic"
     if installed.exists() or installed.is_symlink():
         raise ValueError("Release checkout must start without a staged generation")
+    marker = checkout / "src/inferrsi" / RELEASE_INTAKE_PIN
+    if marker.exists() or marker.is_symlink():
+        raise ValueError("Release checkout must start without an Intake generation pin")
     config = tomllib.loads(_git(checkout, "show", f"{commit}:pyproject.toml").decode())
     settings = config["tool"]["inferrsi"]["release"]
     mode = settings.get("knowledge_mode", "legacy")
@@ -126,6 +134,8 @@ def stage_release(checkout: Path, commit: str, destination: Path) -> tuple[Path,
             path = owned_path(package, legacy)
             if path.exists():
                 shutil.rmtree(path)
+        with owned_path(package, RELEASE_INTAKE_PIN).open("xb") as marker:
+            marker.write(f"{expected}\n".encode("ascii"))
         staged.rename(destination)
     return destination, generation
 

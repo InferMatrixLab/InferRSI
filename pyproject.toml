@@ -24,6 +24,7 @@ namespaces = false
 
 [tool.setuptools.package-data]
 inferrsi = [
+    "_release_intake_generation.txt",
     "apps/views/*.html",
     "apps/cli/task-input/v1/*.json",
     "apps/cli/task-input/v1/*.yaml",

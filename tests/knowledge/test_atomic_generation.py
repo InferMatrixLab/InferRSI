@@ -13,8 +13,16 @@ from pathlib import Path
 
 import pytest
 
+from inferrsi.apps.cli import atomic_knowledge, task_intake
+from inferrsi.apps.cli.intake_contract import IntakeError
 from inferrsi.knowledge.atomic_build import build_generation
-from inferrsi.knowledge.atomic_generation import PUBLIC_TASKS, SEAL, InstalledGeneration, digest
+from inferrsi.knowledge.atomic_generation import (
+    PUBLIC_TASKS,
+    RELEASE_INTAKE_PIN,
+    SEAL,
+    InstalledGeneration,
+    digest,
+)
 from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
 from inferrsi.knowledge.knowledge_operations import Bundle, UnavailableRevision, _json
 from tests.fixtures.atomic_composition import composition, metadata, node
@@ -278,22 +286,69 @@ def test_release_artifacts_include_every_file_from_the_sealed_generation(author_
             for name, data in payload.items():
                 output.writestr(prefix + name, data)
 
-    write_zip(wheel, "inferrsi/_atomic/", files)
-    write_zip(codex, "inferrsi/runtime/inferrsi/_atomic/", files)
+    payload = {"_atomic/" + name: data for name, data in files.items()}
+    write_zip(wheel, "inferrsi/", payload)
+    write_zip(codex, "inferrsi/runtime/inferrsi/", payload)
     inner = io.BytesIO()
-    write_zip(inner, "inferrsi/_atomic/", files)
+    write_zip(inner, "inferrsi/", payload)
     write_zip(workswarm, "inferrsi/runtime/", {"payload.zip": inner.getvalue()})
     artifacts = (sdist, wheel, codex, workswarm)
     assert check_generation(staged, *artifacts) == expected
+    with pytest.raises(ValueError, match="Release Intake pin differs"):
+        check_generation(staged, *artifacts, expected_generation=expected)
+
+    pin = (expected + "\n").encode("ascii")
+    (source / RELEASE_INTAKE_PIN).write_bytes(pin)
+    bundle_runtime(
+        source, runtime, plugin_version="test", runtime_version="test", include_generation=True,
+    )
+    assert (runtime / "inferrsi" / RELEASE_INTAKE_PIN).read_bytes() == pin
+    stock_runtime = tmp_path / "stock-runtime"
+    bundle_runtime(source, stock_runtime, plugin_version="test", runtime_version="test")
+    assert not (stock_runtime / "inferrsi" / RELEASE_INTAKE_PIN).exists()
+    with pytest.raises(ValueError, match="Unexpected release Intake generation pin"):
+        check_generation(staged, *artifacts)
+    payload[RELEASE_INTAKE_PIN] = pin
+    with tarfile.open(sdist, "w:gz") as archive:
+        for name, data in payload.items():
+            member = tarfile.TarInfo(f"inferrsi-test/src/inferrsi/{name}")
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    with pytest.raises(ValueError, match="Wheel differs"):
+        check_generation(staged, *artifacts, expected_generation=expected)
+    misplaced = payload.copy()
+    misplaced.pop(RELEASE_INTAKE_PIN)
+    misplaced[f"_atomic/{RELEASE_INTAKE_PIN}"] = pin
+    write_zip(wheel, "inferrsi/", misplaced)
+    with pytest.raises(ValueError, match="Wheel differs"):
+        check_generation(staged, *artifacts, expected_generation=expected)
+    write_zip(wheel, "inferrsi/", payload)
+    with pytest.raises(ValueError, match="Codex ZIP differs"):
+        check_generation(staged, *artifacts, expected_generation=expected)
+    write_zip(codex, "inferrsi/runtime/inferrsi/", payload)
+    inner = io.BytesIO()
+    write_zip(inner, "inferrsi/", payload | {RELEASE_INTAKE_PIN: b"incorrect\n"})
+    write_zip(workswarm, "inferrsi/runtime/", {"payload.zip": inner.getvalue()})
+    with pytest.raises(ValueError, match="WorkSwarm ZIP differs"):
+        check_generation(staged, *artifacts, expected_generation=expected)
+    inner = io.BytesIO()
+    write_zip(inner, "inferrsi/", payload)
+    write_zip(workswarm, "inferrsi/runtime/", {"payload.zip": inner.getvalue()})
     assert check_generation(staged, *artifacts, expected_generation=expected) == expected
+    check_installed_generation(staged, expected)
+    (source / RELEASE_INTAKE_PIN).unlink()
+    with pytest.raises(ValueError, match="Release Intake pin differs"):
+        check_installed_generation(staged, expected)
+    check_installed_generation(source / "absent", None)
     with pytest.raises(ValueError, match="missing the planned Knowledge generation"):
         check_generation(source / "absent", *artifacts, expected_generation=expected)
 
+    (source / RELEASE_INTAKE_PIN).write_bytes(pin)
     with zipfile.ZipFile(wheel, "a") as archive:
         archive.writestr("inferrsi/knowledge/data/skill_library/surplus.json", b"{}")
     with pytest.raises(ValueError, match="contains legacy Knowledge"):
         check_generation(staged, *artifacts, expected_generation=expected)
-    write_zip(wheel, "inferrsi/_atomic/", files)
+    write_zip(wheel, "inferrsi/", payload)
 
     with tarfile.open(sdist, "w:gz") as archive:
         member = tarfile.TarInfo("inferrsi-test/src/inferrsi/data/skill_library")
@@ -301,11 +356,13 @@ def test_release_artifacts_include_every_file_from_the_sealed_generation(author_
         archive.addfile(member)
     with pytest.raises(ValueError, match="contains legacy Knowledge"):
         check_generation(staged, *artifacts, expected_generation=expected)
+    (source / RELEASE_INTAKE_PIN).unlink()
     with tarfile.open(sdist, "w:gz") as archive:
         for name, data in files.items():
             member = tarfile.TarInfo(f"inferrsi-test/src/inferrsi/_atomic/{name}")
             member.size = len(data)
             archive.addfile(member, io.BytesIO(data))
+    write_zip(wheel, "inferrsi/_atomic/", files)
 
     with pytest.raises(ValueError, match="Source distribution differs"):
         check_generation(source / "absent", sdist, wheel, codex, workswarm)
@@ -331,6 +388,31 @@ def test_release_artifacts_include_every_file_from_the_sealed_generation(author_
         )
 
 
+def test_intake_uses_packaged_release_pin_as_its_default(author_root, tmp_path, monkeypatch):
+    package = tmp_path / "inferrsi"
+    monkeypatch.setattr(atomic_knowledge, "__file__", str(package / "apps/cli/atomic_knowledge.py"))
+    monkeypatch.delenv(atomic_knowledge.GENERATION_SELECTOR, raising=False)
+    staged = package / "_atomic"
+    generation = build_release(author_root, staged, permits=allow)
+    marker = package / RELEASE_INTAKE_PIN
+    # The author fixture has no Intake JSON. Exercise the real installed and pinned
+    # selection while the existing task schema source has its own tests.
+    monkeypatch.setattr(task_intake, "_sealed_spec", lambda task, chosen: (task, chosen.generation))
+    assert task_intake.load_spec("task-day-0")["task"] == "task-day-0"
+    marker.write_bytes((generation + "\n").encode("ascii"))
+    assert task_intake.load_spec("task-day-0") == ("task-day-0", generation)
+    assert atomic_knowledge.AtomicKnowledgeCLI.installed() is None
+    monkeypatch.setenv(atomic_knowledge.GENERATION_SELECTOR, "sha256:" + "0" * 64)
+    with pytest.raises(IntakeError, match="Requested generation is unavailable"):
+        task_intake.load_spec("task-day-0")
+    marker.write_bytes(b"invalid\n")
+    monkeypatch.setenv(atomic_knowledge.GENERATION_SELECTOR, generation)
+    assert task_intake.load_spec("task-day-0") == ("task-day-0", generation)
+    monkeypatch.delenv(atomic_knowledge.GENERATION_SELECTOR)
+    with pytest.raises(IntakeError, match="Invalid release Intake generation pin"):
+        task_intake.load_spec("task-day-0")
+
+
 @pytest.mark.parametrize("compiler_options", [
     pytest.param([], id="default"),
     pytest.param(
@@ -346,6 +428,7 @@ def test_default_wheel_install_verifies_generation(tmp_path, compiler_options):
     with zipfile.ZipFile(wheel, "w") as archive:
         for name, data in file_bytes(staged).items():
             archive.writestr(f"inferrsi/_atomic/{name}", data)
+        archive.writestr(f"inferrsi/{RELEASE_INTAKE_PIN}", expected + "\n")
         dist = "atomic_fixture-0.0.0.dist-info"
         archive.writestr(
             f"{dist}/METADATA", "Metadata-Version: 2.1\nName: atomic-fixture\nVersion: 0.0.0\n",

@@ -11,7 +11,14 @@ from argparse import Namespace
 from pathlib import Path, PurePosixPath
 
 from ...knowledge.atomic_composition import select_routes
-from ...knowledge.atomic_generation import SEAL, InstalledGeneration, digest, filesystem_root
+from ...knowledge.atomic_generation import (
+    RELEASE_INTAKE_PIN,
+    SEAL,
+    InstalledGeneration,
+    digest,
+    filesystem_root,
+    owned_path,
+)
 from ...knowledge.atomic_reader import AtomicReader, GroupDelivery
 from ...knowledge.catalog import _skill_search_source
 from ...knowledge.decision_cards import DecisionSource
@@ -38,14 +45,23 @@ class AtomicKnowledgeCLI:
         self.findings = InstalledFindings(installed, self.reader)
 
     @classmethod
-    def installed(cls) -> AtomicKnowledgeCLI | None:
+    def installed(cls, *, for_intake: bool = False) -> AtomicKnowledgeCLI | None:
         expected = os.environ.get(GENERATION_SELECTOR)
+        package = Path(__file__).resolve().parents[2]
+        if expected is None and for_intake:
+            marker = owned_path(filesystem_root(package), RELEASE_INTAKE_PIN)
+            try:
+                data = marker.read_bytes()
+            except FileNotFoundError:
+                return None
+            if not re.fullmatch(rb"sha256:[0-9a-f]{64}\n", data):
+                raise ValueError("Invalid release Intake generation pin")
+            expected = data[:-1].decode("ascii")
         if expected is None:
             return None
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected):
             raise ValueError(f"{GENERATION_SELECTOR} requires a full SHA-256 generation")
-        root = Path(__file__).resolve().parents[2] / "_atomic"
-        return cls(InstalledGeneration(root, expected=expected))
+        return cls(InstalledGeneration(package / "_atomic", expected=expected))
 
     @classmethod
     def bundled(cls, seal_sha256: str) -> AtomicKnowledgeCLI:
