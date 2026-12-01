@@ -22,6 +22,11 @@ from .project import (
     project_steps,
     validate_quality_unit,
 )
+from .reference_guard import (
+    evaluate_reference_guard_precheck,
+    evaluate_short_check_result,
+    validate_reference_guard,
+)
 from .service import (
     ServiceStageDecision,
     aggregate_service_measurements,
@@ -61,6 +66,8 @@ __all__ = [
     "assess_project",
     "assess_service_performance",
     "check_service_quality_reference",
+    "evaluate_reference_guard_precheck",
+    "evaluate_short_check_result",
     "explain",
     "gate_speedup",
     "inspect_project_step",
@@ -93,6 +100,7 @@ __all__ = [
     "service_settlement_reason",
     "validate_mechanism",
     "validate_quality_unit",
+    "validate_reference_guard",
 ]
 
 

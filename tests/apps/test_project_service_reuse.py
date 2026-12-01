@@ -93,6 +93,303 @@ def events(campaign, attempt):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
+def guarded_start(campaign, *, max_age=300, max_rounds=7, legacy=False):
+    args = campaign["start"]
+    if not legacy:
+        mode = args.index("--evaluation-mode")
+        del args[mode:mode + 2]
+    protocol = Path(args[args.index("--protocol") + 1])
+    value = protocol.parent / "reference-value.txt"
+    value.write_text("100")
+    (protocol / "short_check.py").write_text('''
+import json
+import os
+import runpy
+import sys
+from pathlib import Path
+
+baseline, value, result = map(Path, sys.argv[1:])
+assert Path.cwd() == baseline
+assert runpy.run_path(str(baseline / "engine.py"))["CONFIG"]["version"] == "baseline"
+observed = value.read_text()
+if observed != "missing":
+    binding = json.loads(Path(os.environ["INFERRSI_ATTEMPT_REQUEST"]).read_text())
+    if observed == "unbound":
+        binding["attempt_id"] = "wrong-attempt"
+        observed = "100"
+    result.write_text(json.dumps({"status": "completed", "unit": "ms",
+                                  "metrics": {"latency": float(observed)}, "binding": binding}))
+''')
+    config = settings()
+    config["reference_guard"] = {
+        "max_age_seconds": max_age, "max_rounds_without_refresh": max_rounds,
+        "short_check": {
+            "command": [
+                "{python}", "{protocol}/short_check.py", "{baseline}", str(value), "{result}",
+            ],
+            "metric_key": "metrics.latency", "unit": "ms", "max_drift_pct": 5,
+            "check_point": "before_comparison",
+        },
+    }
+    campaign["config"].write_text(json.dumps(config))
+    return value
+
+
+@pytest.mark.parametrize(("cause", "reason"), [
+    ("age", "reference_age_exceeded"), ("rounds", "reference_rounds_exceeded"),
+    ("drift", "reference_drift_exceeded"), ("missing", "reference_check_unavailable"),
+    ("unbound", "reference_check_unavailable"),
+])
+def test_reference_guard_rejects_before_candidate_service(campaign, monkeypatch, cause, reason):
+    value = guarded_start(campaign, max_rounds=1 if cause == "rounds" else 7)
+    initial = begin(campaign)
+    assert initial["reference_guard_state"]["short_check_anchor"]["value"] == 100
+    assert initial["best"] == initial["initial_reference"]
+    if cause == "rounds":
+        value.write_text("105")
+        passed = submit(campaign, version="improved", a=90)
+        assert passed["latest_observation"]["execution"]["short_check"]["drift_pct"] == 5
+        assert passed["reference_guard_state"]["settled_rounds_in_epoch"] == 1
+    elif cause in ("drift", "missing", "unbound"):
+        value.write_text("106" if cause == "drift" else cause)
+    with monkeypatch.context() as patch:
+        if cause == "age":
+            instant = initial["reference_guard_state"]["established_at"] + 301
+            patch.setattr(optimization, "time", SimpleNamespace(time=lambda: instant))
+        blocked = submit(campaign, expected=2, version="blocked", a=80)
+    attempt = blocked["latest_observation"]
+    assert attempt["assessment"]["reason"] == blocked["reference_block_reason"] == reason
+    assert not (campaign["root"] / attempt["path"] / "service").exists()
+    assert blocked["state"] == "blocked" and not blocked["can_finalize"]
+    assert blocked["reference_guard_state"]["settled_rounds_in_epoch"] == (cause == "rounds")
+    before = {p: p.read_bytes() for p in campaign["root"].rglob("*") if p.is_file()}
+    assert call(campaign, "status", expected=2)["next_action"] == (
+        "refresh_stale_references" if cause in ("age", "rounds", "drift")
+        else "investigate_then_explicit_retry_or_refresh"
+    )
+    assert {p: p.read_bytes() for p in campaign["root"].rglob("*") if p.is_file()} == before
+    session = ["--session", str(campaign["root"])]
+    assert rejected(["session", "resume", *session, "--reason", "Investigated"]) == 2
+    round_args = ["--candidate", campaign["repo"], "--hypothesis", "Retest",
+                  "--retry-of", attempt["attempt_id"]]
+    if cause in ("missing", "unbound"):
+        value.write_text("100")
+        retried = call(campaign, "round", *round_args)
+        assert retried["completed_rounds"] == 1
+        assert retried["reference_guard_state"]["settled_rounds_in_epoch"] == 1
+        assert retried["reference_block_reason"] is None
+    else:
+        assert rejected(["session", "round", *session, *map(str, round_args)]) == 2
+        ended = call(campaign, "final", "--end-search", "--reason", "Stale reference")
+        assert ended["state"] == "completed" and ended["terminal_inconclusive"] == reason
+        assert ended["final"] is None
+        _, state, _ = manager.read_session_records(campaign["root"])
+        assert state["stop_reason"] == "Stale reference"
+        assert state["attempts"][-1]["execution"]["elapsed_seconds"] == 0
+
+
+def test_managed_baseline_requires_a_valid_probe_anchor(campaign):
+    value = guarded_start(campaign)
+    value.write_text("unbound")
+    call(campaign, "start")
+    result = call(campaign, "baseline", expected=2)
+    failed = result["latest_observation"]
+    assert result["state"] == "blocked" and result["reference_guard_state"] is None
+    assert failed["assessment"]["reason"] == "reference_check_unavailable"
+    assert not (campaign["root"] / failed["path"] / "service").exists()
+    value.write_text("100")
+    retry = call(campaign, "baseline", "--retry-of", failed["attempt_id"])
+    assert retry["state"] == "active"
+    assert retry["reference_guard_state"]["short_check_anchor"]["value"] == 100
+
+
+def test_dashboard_redacts_managed_probe_arguments(campaign):
+    from inferrsi.apps.views.dashboard import dashboard_snapshot, render_dashboard
+
+    guarded_start(campaign)
+    protocol = Path(campaign["start"][campaign["start"].index("--protocol") + 1])
+    probe = protocol / "short_check.py"
+    probe.write_text(probe.read_text().replace("sys.argv[1:]", "sys.argv[1:4]"))
+    config = json.loads(campaign["config"].read_text())
+    private_arg = "fixture-managed-probe-token"
+    config["reference_guard"]["short_check"]["command"].extend(("--token", private_arg))
+    campaign["config"].write_text(json.dumps(config))
+    baseline = begin(campaign)["latest_observation"]
+    step = next(step for step in baseline["execution"]["steps"] if step["id"] == "short-check")
+    assert step["argv"][-1] == private_arg
+
+    snapshot = dashboard_snapshot(campaign["root"])
+    assert snapshot["data"]["candidates"][0]["service_attempt"]["short_check"]["value"] == 100
+    assert private_arg not in json.dumps(snapshot)
+    assert private_arg not in render_dashboard(snapshot, live=True)
+    _, delivery, _ = project(campaign["root"], export_id="redacted-reference-policy")
+    assert private_arg not in json.dumps(delivery)
+
+
+@pytest.mark.parametrize("distinct_parent", [False, True])
+def test_drift_refresh_reanchors_and_keeps_an_incumbent(campaign, distinct_parent):
+    value = guarded_start(campaign)
+    rounds = campaign["start"].index("--rounds")
+    campaign["start"][rounds + 1] = "3" if distinct_parent else "2"
+    baseline = begin(campaign)
+    parent = (submit(campaign, version="parent", a=90) if distinct_parent else baseline)["best"]
+    value.write_text("110")
+    blocked = submit(campaign, version="blocked", a=80, expected=2)["latest_observation"]
+    refreshed = call(campaign, "refresh-references", "--drift", "--reason", "Host drift")
+    run = refreshed["latest_observation"]["execution"]
+    assert len(run["runs"]) == (2 if distinct_parent else 1)
+    assert refreshed["best"] == refreshed["comparison_parent"]
+    assert refreshed["best"]["revision"] == parent["revision"]
+    assert refreshed["best"]["kind"] == parent["kind"]
+    assert refreshed["no_candidate_selected"] is not distinct_parent
+    assert refreshed["reference_epoch"] == refreshed["reference_guard_state"]["epoch"] == 1
+    assert refreshed["reference_guard_state"]["short_check_anchor"]["value"] == 110
+    assert refreshed["reference_guard_state"]["settled_rounds_in_epoch"] == 0
+    assert refreshed["requires_current_conditions_acceptance"] and not refreshed["can_finalize"]
+    diagnose(campaign)
+    tie = submit(campaign, version="tie", a=90 if distinct_parent else 100)
+    latest = tie["latest_observation"]
+    assert latest["round_number"] == blocked["round_number"] and not latest["selected"]
+    assert tie["best"] == refreshed["best"] and not tie["can_finalize"]
+    winner = submit(campaign, version="winner", a=80)
+    assert winner["can_finalize"] and winner["best"]["revision"] != parent["revision"]
+    assert winner["best"]["parent_reference_at_acceptance"]["attempt_id"] == (
+        refreshed["comparison_parent"]["attempt_id"]
+    )
+
+
+def test_failed_drift_refresh_requires_linked_retry_and_reuses_last_round(campaign):
+    value = guarded_start(campaign)
+    rounds = campaign["start"].index("--rounds")
+    campaign["start"][rounds + 1] = "1"
+    baseline = begin(campaign)
+    value.write_text("110")
+    blocked = submit(campaign, version="blocked", a=90, expected=2)
+    value.write_text("missing")
+    refresh = ["--drift", "--reason", "Host drift"]
+    failed = call(campaign, "refresh-references", *refresh, expected=2)
+    attempt = failed["latest_observation"]
+    assert failed["pending"] is None and attempt["kind"] == "refresh"
+    assert failed["reference_epoch"] == 0 and failed["best"] == baseline["best"]
+    value.write_text("110")
+    with pytest.raises(SystemExit):
+        call(campaign, "refresh-references", *refresh)
+    assert "Retry the failed reference refresh with --retry-of" in (
+        campaign["capsys"].readouterr().err
+    )
+    refreshed = call(campaign, "refresh-references", *refresh, "--retry-of", attempt["attempt_id"])
+    assert refreshed["latest_observation"]["retry_of"] == attempt["attempt_id"]
+    assert refreshed["reference_epoch"] == 1
+    assert refreshed["next_action"] == "record_bottleneck_diagnosis"
+    diagnose(campaign)
+    read_first_hit(campaign, "前缀缓存")
+    _, state, _ = manager.read_session_records(campaign["root"])
+    assert [entry["round"] for entry in state["contexts"]] == [1, 1]
+    winner = submit(campaign, version="winner", a=90)
+    assert winner["latest_observation"]["round_number"] == (
+        blocked["latest_observation"]["round_number"]
+    )
+    assert winner["can_finalize"]
+
+
+def test_legacy_service_flag_warns_and_enforces_configured_guard(campaign):
+    value = guarded_start(campaign, legacy=True)
+    assert main(approved_start(campaign["start"])) == 0
+    message = campaign["capsys"].readouterr()
+    assert "DeprecationWarning" in message.err
+    assert json.loads(message.out)["comparison"]["reference_guard"]["short_check"]
+    call(campaign, "baseline")
+    diagnose(campaign)
+    value.write_text("200")
+    blocked = submit(campaign, version="blocked", a=90, expected=2)
+    assert blocked["reference_block_reason"] == "reference_drift_exceeded"
+
+
+def test_protocol_repair_keeps_the_frozen_short_check(campaign, tmp_path):
+    value = guarded_start(campaign)
+    begin(campaign)
+    value.write_text("missing")
+    blocked = submit(campaign, version="repair", a=90, expected=2)
+    repaired = tmp_path / "repaired"
+    shutil.copytree(tmp_path / "protocol", repaired)
+    (repaired / "short_check.py").write_text("raise SystemExit('Probe must stay frozen')\n")
+    value.write_text("100")
+    retried = call(
+        campaign, "round", "--retry-of", blocked["latest_observation"]["attempt_id"],
+        "--repair-protocol", repaired, "--repair-reason", "Repair measurement script",
+        "--candidate", campaign["repo"], "--hypothesis", "Retry candidate",
+    )
+    attempt = retried["latest_observation"]
+    assert attempt["selected"] and attempt["protocol_path"].endswith("/protocol")
+    assert attempt["execution"]["short_check"]["current"] == 100
+    assert not (campaign["root"] / attempt["path"] / "short-check-workspace").exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux process-group observation")
+@pytest.mark.parametrize("operation", ["round", "refresh-references"])
+def test_interrupted_short_check_needs_local_domain_proof(
+    campaign, tmp_path, monkeypatch, operation,
+):
+    from inferrsi.harness.executor import launch_records
+
+    guarded_start(campaign)
+    begin(campaign)
+    launched = launch_records.LaunchRecord.launched
+    with monkeypatch.context() as patch:
+        def interrupt_after_launch(launch, run):
+            launched(launch, run)
+            patch.setattr(launch_records, "linux_process_domain", lambda: ("unknown", "unknown"))
+            raise KeyboardInterrupt("Interrupted before recording the short check")
+
+        patch.setattr(launch_records.LaunchRecord, "launched", interrupt_after_launch)
+        patch.setattr(launch_records.LaunchRecord, "ended", lambda *args: None)
+        if operation == "round":
+            interrupted = submit(campaign, version="interrupted", a=90, expected=2)
+        else:
+            interrupted = call(
+                campaign, operation, "--drift", "--reason", "Refresh references", expected=2,
+            )
+        pending = interrupted["pending"]
+        attempt = campaign["root"] / pending["path"]
+        directory = attempt if operation == "round" else attempt / "baseline"
+        assert not (directory / "service").exists()
+        launch = directory / "execution/launch-short-check.json"
+        assert service_io.read(launch)["state"] == "launched"
+        workspace = directory / "short-check-workspace"
+        assert workspace.is_dir()
+        proof = tmp_path / "cleanup.json"
+        proof.write_text(json.dumps({
+            "attempt_id": pending["attempt_id"], "observed_at": time.time(),
+            "reason": "Inspected service owners", "cleanup_complete": True, "services": [],
+        }))
+        assert call(campaign, "recover", expected=2)["pending"] == pending
+        with pytest.raises(SystemExit):
+            call(campaign, "recover", "--cleanup-receipt", proof)
+        assert "short-check process domain" in campaign["capsys"].readouterr().err
+        assert call(campaign, "status", expected=2)["pending"] == pending
+        assert not (attempt / "observation.json").exists()
+
+    recovered = call(campaign, "recover", "--cleanup-receipt", proof, expected=2)
+    assert recovered["pending"] is None and not workspace.exists()
+    last = recovered["latest_observation"]
+    assert last["attempt_id"] == pending["attempt_id"]
+    assert last["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert not (directory / "service").exists()
+    assert call(campaign, "recover", expected=2)["latest_observation"] == last
+
+
+def test_guarded_final_checks_cumulative_limit_without_a_selected_candidate(campaign):
+    commit(campaign["repo"], final_a=110)
+    guarded_start(campaign)
+    baseline = begin(campaign)
+    tie = submit(campaign, version="tie")
+    assert tie["best"] == baseline["best"]
+    final = call(campaign, "final", "--reason", "Retest the retained baseline")
+    attempt = final["final"]
+    assert attempt["parent"] is None and attempt["assessment"]["verdict"] == "FAIL"
+    assert attempt["assessment"]["performance"]["metrics"]["a"]["initial_change"] == -10
+
+
 def test_manager_baseline_and_cli_status_share_one_service_attempt(campaign, monkeypatch):
     from inferrsi.knowledge.ranking_policy import managed_ranking_policy
 
@@ -116,6 +413,16 @@ def test_manager_baseline_and_cli_status_share_one_service_attempt(campaign, mon
     _, state, _ = manager.read_session_records(root)
     assert [record["attempt_id"] for record in state["attempts"]] == [attempt["attempt_id"]]
     assert events(campaign, attempt) == retained_events
+
+    monkeypatch.setattr(inferrsi, "__version__", plan["runtime_version"] + ".999")
+
+    def unavailable_policy(*args, **kwargs):
+        raise AssertionError("Read-only historical status cannot resolve the current policy")
+
+    direct = manager.run_session(
+        manager.SessionStatus(session=root), **{**ports, "ranking_policy_for": unavailable_policy},
+    )
+    assert direct["read_only"] and direct["next_action"] == "use_recorded_runtime_version"
 
 
 @pytest.mark.parametrize(("field", "replacement"), [
@@ -168,6 +475,7 @@ def test_frozen_blocked_service_guidance_is_live_and_read_only(
         if path.is_file()
     }
     plan = json.loads(before[Path("plan.json")])
+    assert plan["schema_version"] == 3 and "reference_guard" not in plan["evaluation_settings"]
     monkeypatch.setattr(inferrsi, "__version__", plan["runtime_version"])
     request = manager.SessionStatus(session=root)
     ports = {"ranking_policy_for": managed_ranking_policy,
@@ -199,6 +507,7 @@ def test_frozen_blocked_service_guidance_is_live_and_read_only(
     export_bundle(root, bundle_dir, export_id="frozen-blocked")
     result = read_bundle(bundle_dir)
     assert result["execution"]["state"] == "blocked"
+    assert "comparison" not in result["execution"]
     assert any(gap["code"] == "FINAL_NOT_RUN" for gap in result["gaps"])
     assert "blocked_action" not in json.dumps(result)
     after = {
@@ -314,7 +623,7 @@ def test_continue_after_failed_final_retains_each_final(campaign, second_verdict
     args = _continue_args(campaign, first)
     proc = subprocess.run(
         [sys.executable, "-m", "inferrsi", *args],
-        cwd=Path(optimization.__file__).resolve().parents[2],
+        cwd=Path(optimization.__file__).resolve().parents[3],
         check=True, capture_output=True, text=True, timeout=30,
     )
     resumed = json.loads(proc.stdout)
@@ -535,7 +844,7 @@ def test_conditions_refresh_cannot_finalize_without_new_acceptance(campaign):
     diagnose(campaign)
     assert refreshed["can_finalize"] is False
     assert refreshed["accepted_attempt_ids"] == []
-    assert refreshed["best"] is None
+    assert refreshed["best"] == refreshed["comparison_parent"]
     refresh = refreshed["latest_observation"]["execution"]
     assert refresh["parent_profile_applicability"] == "not_applicable"
     assert refresh["retained_parent_profile"] == selected["profile"]
@@ -788,6 +1097,9 @@ def test_baseline_comparison_quality_and_pause_resume(campaign):
     result = submit(campaign, version="worse-quality", a=90, quality=0.02, score_unit="fraction")
     assert result["state"] == "paused"
     assert result["latest_observation"]["assessment"]["quality_passed"] is False
+    with pytest.raises(SystemExit):
+        call(campaign, "refresh-references", "--drift", "--reason", "Try bypassing pause")
+    assert "Investigate and explicitly retry or resume" in campaign["capsys"].readouterr().err
     resumed = call(campaign, "resume", "--reason", "Reviewed system-wide bottlenecks")
     repeated = call(campaign, "resume", "--reason", "Reviewed system-wide bottlenecks")
     assert resumed["stagnation"] == repeated["stagnation"]
@@ -1212,7 +1524,7 @@ def test_reference_refresh_uses_baseline_cache_without_testing_parent_quality(
         log_path = campaign["root"] / reference["path"].removesuffix("/candidate") / "events.jsonl"
         stages = [json.loads(line)["stage"] for line in log_path.read_text().splitlines()]
         assert stages == ["ready", "warmup", "measure", "measure", "stop"]
-    assert result["best"] is None and result["can_finalize"] is False
+    assert result["best"] == result["comparison_parent"] and result["can_finalize"] is False
     assert failed_path.read_bytes() == before_retry
     diagnose(campaign)
     accepted = submit(campaign, version="current-conditions", a=80)
@@ -1353,7 +1665,7 @@ def test_exact_round_policy_and_legacy_argument_validation(campaign):
     ] == ["baseline", "candidate", "candidate", "baseline"]
 
 
-def test_current_epoch_candidate_can_seed_selection_below_old_parent_rank(campaign):
+def test_current_epoch_pass_below_incumbent_rank_does_not_replace_selection(campaign):
     begin(campaign)
     old = submit(campaign, version="old-parent", a=90)["best"]
     conditions = copy.deepcopy(settings()["conditions"])
@@ -1363,9 +1675,12 @@ def test_current_epoch_candidate_can_seed_selection_below_old_parent_rank(campai
     call(campaign, "refresh-references", "--conditions", path, "--reason", "New runtime")
     diagnose(campaign)
     result = submit(campaign, version="c1-accepted", a=92, b=90)
-    assert result["best"]["revision"] != old["revision"]
-    assert result["best"]["measurements"]["values"]["a"] > old["measurements"]["values"]["a"]
-    assert result["best"]["attempt_id"] in result["accepted_attempt_ids"]
+    attempt = result["latest_observation"]
+    assert attempt["assessment"]["verdict"] == "PASS" and not attempt["selected"]
+    assert result["best"] == result["comparison_parent"]
+    assert result["best"]["revision"] == old["revision"]
+    assert result["accepted_attempt_ids"] == [attempt["attempt_id"]]
+    assert result["requires_current_conditions_acceptance"] and not result["can_finalize"]
 
 
 def test_missing_mode_marker_rejects_without_falling_back_to_file_fingerprints(campaign):

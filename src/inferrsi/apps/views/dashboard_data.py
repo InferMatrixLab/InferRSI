@@ -709,7 +709,7 @@ def _managed_diagnoses(state: dict, submissions: list) -> list[dict]:
     for number, submission in enumerate(submissions, 1):
         identity = submission.get("diagnosis_id")
         if identity in rounds_by_id:
-            rounds_by_id[identity].add(number)
+            rounds_by_id[identity].add(submission.get("round_number") or number)
     for ref in state["contexts"]:
         identity, number = ref.get("diagnosis_id"), ref.get("round")
         if (ref["kind"] in ("delivered_context", "knowledge_search") and identity in rounds_by_id
@@ -731,6 +731,18 @@ def _managed_dashboard(root: Path, campaign: dict) -> dict:
     from .retrieval_projection import cited_knowledge, managed_knowledge
 
     plan, state, summary = read_session_records(root)
+    if plan["schema_version"] == 4:
+        from .dashboard_service import sequential_inputs
+
+        return {
+            "campaign_id": sanitized_text(campaign["campaign_id"]),
+            "round_token_usage": [
+                round_token_usage(root, attempt, round_number=attempt["round_number"],
+                                  attempt_id=attempt["attempt_id"])
+                for attempt in state["attempts"] if attempt["kind"] == "round"
+            ],
+            **sequential_inputs(root, plan, state, summary),
+        }
     pending = state["pending"]
     submissions = list(state["rounds"])
     if pending and pending["kind"] == "round":
@@ -867,6 +879,8 @@ def load_dashboard(source: Path) -> dict:
             return {
                 "campaign_id": sanitized_text(header["campaign_id"]),
                 "evaluation_mode": "service_reuse",
+                **public_value({key: plan[key] for key in ("comparison", "service_lifetime")
+                                if key in plan}),
                 "service_optimization": public_value(summary),
                 "round_token_usage": [
                     round_token_usage(root, attempt, round_number=attempt["round_number"],

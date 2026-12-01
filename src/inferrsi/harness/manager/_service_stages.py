@@ -1,7 +1,14 @@
 """Stage boundaries inside the existing service campaign lock and round ledger."""
 
 from .. import evaluator, executor
+from ..evaluator.reference_guard import REFERENCE_CHECK_UNAVAILABLE
 from ..records import service_io
+
+
+def _check_reference_guard(plan, settings):
+    if ("reference_guard" in settings
+            and settings["reference_guard"] != plan.get("comparison", {}).get("reference_guard")):
+        raise ValueError("A stage cannot change the frozen reference guard")
 
 
 def initialize(plan):
@@ -18,6 +25,7 @@ def settings_for(root, plan, row):
     settings = service_io.read(service_io.safe_path(root, row["stage_protocol"]))
     if row.get("settings") is not None and row["settings"] != settings:
         raise ValueError("Retained stage protocol differs from the frozen descriptor")
+    _check_reference_guard(plan, settings)
     return {**plan, "evaluation_settings": settings, "selection": {"ranking": settings["ranking"]}}
 
 
@@ -82,6 +90,7 @@ def append(root, plan, state, path):
         service_io.read(path), plan["evaluation_settings"], protocol, appended=True,
         parent_only=plan.get("stage_parent_only", False),
     )
+    _check_reference_guard(plan, row["settings"])
     ids = {r["stage_id"] for r in state["stage_transitions"]}
     ids.update(a["stage_id"] for a in state["attempts"])
     if row["stage_id"] in ids:
@@ -182,6 +191,9 @@ def references(root, plan, state, pending, *, deadline=None):
                 "revision": source["revision"],
                 "source_repo": source["source_repo"],
                 "candidate_id": source["candidate_id"],
+                "candidate_kind": (
+                    "baseline" if source["candidate_id"] == "baseline" else "candidate"
+                ),
                 "attempt_id": attempt["attempt_id"] + "-" + label,
                 "role": "baseline",
                 "reference_kind": "stage_" + label,
@@ -215,12 +227,17 @@ def references(root, plan, state, pending, *, deadline=None):
             and service_io.safe_path(root, pending["path"] + "/parent").exists()):
         complete_cleanup = False
     complete = len(references) == len(sources)
+    assessment = runs[-1].get("assessment") if runs else None
+    if isinstance(assessment, dict) and assessment.get("reason") == REFERENCE_CHECK_UNAVAILABLE:
+        reason = REFERENCE_CHECK_UNAVAILABLE
+    else:
+        reason = "stage_references_incomplete"
     return {
         "assessment": evaluator.service_assessment(
             "PASS" if complete else "INCONCLUSIVE",
             "references_refreshed_not_candidate_acceptance"
             if complete
-            else "stage_references_incomplete",
+            else reason,
             eligible=False,
         ),
         "references": references,

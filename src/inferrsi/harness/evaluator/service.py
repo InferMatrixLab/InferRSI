@@ -68,8 +68,9 @@ def assess_service_performance(settings, measured, parent, initial, *, screening
     metrics, limits, gain, actual_gain = {}, True, False, False
     for obj in settings["objectives"]:
         name = obj["id"]
-        p = service_metric_change(obj, measured["values"][name], parent["values"][name])
-        bounded = p >= -obj["parent_regression_limit"]
+        p = (service_metric_change(obj, measured["values"][name], parent["values"][name])
+             if parent is not None else None)
+        bounded = p is None or p >= -obj["parent_regression_limit"]
         thresholds = {k: obj[k] for k in (
             "threshold_type", "gain_threshold", "parent_regression_limit"
         )}
@@ -79,7 +80,7 @@ def assess_service_performance(settings, measured, parent, initial, *, screening
             thresholds["cumulative_regression_limit"] = obj["cumulative_regression_limit"]
             bounded &= change >= -obj["cumulative_regression_limit"]
             cumulative["initial_change"] = change
-        improved = obj["gain"] and p > 0
+        improved = obj["gain"] and p is not None and p > 0
         metrics[name] = {
             "value": measured["values"][name],
             "unit": obj["unit"],
@@ -92,7 +93,7 @@ def assess_service_performance(settings, measured, parent, initial, *, screening
         limits &= bounded
         actual_gain |= improved
         gain |= metrics[name]["gain_passed"]
-    passed = limits and (actual_gain if screening else gain)
+    passed = limits and (parent is None or (actual_gain if screening else gain))
     return {
         "passed": passed,
         "metrics": metrics,
@@ -118,6 +119,9 @@ def service_trial_gate(plan, attempt, measured, *, final_baseline=None):
             settings, measured, parent["measurements"],
             initial["measurements"] if initial else None,
         )
+    elif (attempt["role"] == "final" and initial is not None
+          and "reference_guard" in plan.get("comparison", {})):
+        gate = assess_service_performance(settings, measured, None, initial["measurements"])
     if not gate["passed"]:
         return gate
 

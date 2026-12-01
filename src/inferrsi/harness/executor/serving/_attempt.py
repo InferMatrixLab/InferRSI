@@ -1,14 +1,19 @@
 """Execute the service stages and persist the candidate checkpoint before cleanup."""
 
 import os
+import shutil
 import time
 import uuid
+from functools import partial
 from pathlib import Path
+from subprocess import SubprocessError
 
 from ... import evaluator
+from ...evaluator import service_evidence
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, retain
+from ..launch_records import LaunchRecord, observe
 from ._plan import retain_service_revision
 from .profile_receipt import (
     freeze_profile_capture,
@@ -18,10 +23,40 @@ from .profile_receipt import (
 )
 
 
+def short_check_domain(directory):
+    try:
+        launch = service_io.safe_path(directory, "execution/launch-short-check.json")
+        if launch.exists():
+            record = service_io.read(launch)
+            if record.get("schema_version") == 1 and record.get("stage") == launch.stem:
+                return observe(record)
+            return "invalid_record"
+        if service_io.safe_path(directory, "execution/short-check").exists():
+            return "missing_launch_record"
+    except (OSError, ValueError):
+        return "unreadable_launch_record"
+    return None
+
+
+def discard_short_check_workspace(directory):
+    workspace = service_io.safe_path(directory, "short-check-workspace")
+    if workspace.is_dir():
+        workspace.chmod(workspace.stat().st_mode | 0o700)
+        for location, dirs, files in os.walk(workspace):
+            for name in dirs + (files if os.name == "nt" else []):
+                entry = Path(location) / name
+                if not entry.is_symlink():
+                    entry.chmod(entry.stat().st_mode | 0o200)
+        shutil.rmtree(workspace)
+
+
+SHORT_CHECK_DOMAIN_CLEAR = frozenset({"not_spawned", "recorded_empty", "observed_empty"})
+
+
 def execute_service_attempt(root, directory, plan, pending, deadline, *, final_baseline=None):
     """One retained attempt, one owned service, ordered client stages, no silent retry."""
     from .. import runtime_environment
-    from ..local_process import supervised_service
+    from ..local_process import execute_command, supervised_service
     from ..trials.external import execute_trial
 
     settings = plan["evaluation_settings"]
@@ -58,7 +93,8 @@ def execute_service_attempt(root, directory, plan, pending, deadline, *, final_b
         environment["INFERRSI_EVALUATION_CONFIG"] = str(
             service_io.safe_path(root, pending["stage_protocol"])
         )
-    environment["PYTHONPATH"] = str(workspace) + os.pathsep + environment["PYTHONPATH"]
+    pythonpath = environment["PYTHONPATH"]
+    environment["PYTHONPATH"] = str(workspace) + os.pathsep + pythonpath
     timeout = pending.get("stage_timeout_seconds", plan["evaluation_timeout_seconds"])
     end = time.monotonic() + min(timeout, max(0, deadline - time.time()))
     record = {
@@ -99,8 +135,8 @@ def execute_service_attempt(root, directory, plan, pending, deadline, *, final_b
         capture_started = None
         save()
 
-    def command(argv):
-        for key, val in values.items():
+    def command(argv, replacements=None):
+        for key, val in (values if replacements is None else replacements).items():
             argv = [arg.replace("{" + key + "}", val) for arg in argv]
         return argv
 
@@ -172,6 +208,51 @@ def execute_service_attempt(root, directory, plan, pending, deadline, *, final_b
             {"id": name, "status": "skipped", "reason": reason} for name in names
         )
         save()
+
+    def short_check(check):
+        name = "short-check"
+        step = {"id": name, "status": "running", "started_at": time.time()}
+        record["steps"].append(step)
+        save()
+        baseline = directory / "short-check-workspace"
+        stage_end = min(end, time.monotonic() + check.get(
+            "timeout_seconds", sampling["stage_timeout_seconds"],
+        ))
+        launch = output / "launch-short-check.json"
+        try:
+            retain_service_revision(
+                plan["working_candidate"], baseline, plan["candidate_includes"],
+                plan["baseline_revision"], deadline=stage_end,
+            )
+            argv = command(check["command"], {
+                **values, "protocol": str(service_io.safe_path(root, "frozen/protocol")),
+                "baseline": str(baseline), "candidate": str(baseline),
+            })
+            executed = execute_command(
+                tuple([*plan["evaluation_prefix"], *argv]), baseline, output / name, stage_end,
+                environment={**environment, "PYTHONPATH": str(baseline) + os.pathsep + pythonpath},
+                include_cleanup=True,
+                record_launch=partial(LaunchRecord, launch, fingerprint=False),
+            )
+            atomic_write_json(output / name / "execution.json", executed)
+        except (OSError, ValueError, SubprocessError) as error:
+            executed = {"status": "failed",
+                        "error": service_io.error_excerpt(str(error))}
+        finally:
+            domain = short_check_domain(directory)
+            cleaned = domain is None or domain in SHORT_CHECK_DOMAIN_CLEAR
+            step["cleanup_verified"] = cleaned
+            if cleaned:
+                discard_short_check_workspace(directory)
+        step.update(executed, ended_at=time.time())
+        step["cleanup_verified"] = cleaned and step["cleanup_verified"] is True
+        if isinstance(step.get("error"), str):
+            step["error"] = service_io.error_excerpt(step["error"])
+        reason, record["short_check"] = service_evidence.service_short_check_receipt(
+            root, directory, check, pending, record,
+        )
+        save()
+        return reason
 
     measured, gate, score, profile, quality_ok = None, None, None, None, None
     prepared_profile = None
@@ -356,6 +437,7 @@ def execute_service_attempt(root, directory, plan, pending, deadline, *, final_b
         if not standalone and not source.exists():
             retain(workspace, source, fingerprint=False)
         precheck = stage("precheck", bound=False)
+        probe = service_evidence.service_short_check(plan, pending) if not standalone else None
         if not evaluator.service_precheck_passed(precheck):
             skipped(("service", "measurement", "quality", "profile"), "precheck_rejected")
             record["assessment"] = evaluator.service_assessment("FAIL", "functional_check_rejected")
@@ -365,6 +447,10 @@ def execute_service_attempt(root, directory, plan, pending, deadline, *, final_b
                     str(detail or "Functional check rejected")
                 )))
             record["cleanup_verified"] = True
+        elif probe and (probe_failure := short_check(probe)):
+            record["cleanup_verified"] = record["steps"][-1]["cleanup_verified"]
+            skipped(("service", "measurement", "quality", "profile"), probe_failure)
+            record["assessment"] = evaluator.service_assessment("INCONCLUSIVE", probe_failure)
         else:
             if standalone and time.monotonic() >= capture_started + profile_timeout:
                 record["failed_stage"] = "service"
@@ -461,6 +547,8 @@ def execute_service_attempt(root, directory, plan, pending, deadline, *, final_b
             record["cleanup_verified"] = (
                 owner["domain_empty"] is True and record.get("external_cleanup_verified") is True
             )
+        elif failed == "short-check":
+            record["cleanup_verified"] = record["steps"][-1].get("cleanup_verified")
         elif standalone and not any(step["id"] == "service" for step in record["steps"]):
             record["cleanup_verified"] = True
         for name in ("quality", "profile"):

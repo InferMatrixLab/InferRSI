@@ -701,9 +701,10 @@ __DASHBOARD_ROUND_DECISIONS__
     const missing=rows.flatMap(missingRefs).length;
     const external=rows.filter(r=>r.external?.metrics), metrics=external.flatMap(r=>r.external.metrics);
     const native=rows.filter(r=>!r.external?.metrics);
-    const figures=data.service_optimization ? [
-      ['Completed rounds',data.service_optimization.completed_rounds ?? 'Not recorded','', ''],
-      ['Accepted attempts',data.service_optimization.accepted_attempt_ids.length,'','green'],
+    const summary=data.sequential_optimization||data.service_optimization;
+    const figures=summary ? [
+      ['Completed rounds',summary.completed_rounds ?? 'Not recorded','', ''],
+      ['Accepted attempts',summary.accepted_attempt_ids.length,'','green'],
       ['Measurements',data.experiments.points.length,'',''],
       ['Recorded events',rows.reduce((n,row)=>n+row.events.length,0),'',''],
     ] : [
@@ -1187,10 +1188,10 @@ __DASHBOARD_ROUND_DECISIONS__
     if(row.artifacts.candidate_metadata)detailLine(benchmark,'Caller detail evidence',refText(row.artifacts.candidate_metadata),true);
   }
   function renderServiceSummary(){
-    const root=byId('service-summary'), summary=data.service_optimization;
+    const root=byId('service-summary'), summary=data.sequential_optimization||data.service_optimization;
     root.hidden=!summary;
     if(!summary)return;
-    root.replaceChildren(node('h2','Service-reuse optimization'));
+    root.replaceChildren(node('h2',data.sequential_optimization?'Sequential project optimization':'Service-reuse optimization'));
     const fields=node('div',undefined,'goal');
     const completed=summary.completed_rounds==null?'Not recorded':
       [summary.completed_rounds,summary.planned_rounds].filter(n=>n!=null).join(' / ');
@@ -1198,10 +1199,17 @@ __DASHBOARD_ROUND_DECISIONS__
       ['Campaign state',summary.state],['Completed rounds',completed],
       ['Selected candidate',summary.selected_candidate?.candidate_id],
       ['Independent final',summary.final_assessment?.verdict],
-      ['Final prerequisite',summary.final_block_reason],['Reference epoch',summary.reference_epoch],
+      ['Reference epoch',summary.reference_epoch],
       ['Initial reference',summary.initial_reference?.candidate_id],
       ['Comparison parent',summary.comparison_parent?.candidate_id],
     ])detailLine(fields,label,String(reading??'Not recorded'));
+    for(const [label,reading] of [
+      ['Comparison protocol',data.comparison?.protocol],['Service lifetime',data.service_lifetime?.scope],
+      ['Final prerequisite',summary.final_block_reason],['Reference guard reason',summary.reference_block_reason],
+      ['Next action',summary.next_action],
+      ['Search ended without acceptance',summary.terminal_inconclusive],
+      ['Stop reason',summary.stop_reason],
+    ])if(reading!=null)detailLine(fields,label,String(reading));
     if(summary.stage_id){
       for(const [label,reading] of [
         ['Evaluation stage',summary.stage_id],['Scope',summary.stage_scope],
@@ -1211,9 +1219,12 @@ __DASHBOARD_ROUND_DECISIONS__
     }
     const blockedActions=new Map([
       ['recover_existing_attempt_without_relaunch','Recover the existing attempt without relaunching the service'],
-      ['investigate_then_explicit_retry_or_resume','Investigate before explicitly retrying or resuming']
+      ['investigate_then_explicit_retry_or_resume','Investigate before explicitly retrying or resuming'],
+      ['refresh_stale_references','Refresh the stale references or end the search'],
+      ['retry_reference_check_or_refresh','Retry the reference check or refresh the references'],
+      ['confirm_interrupted_process_cleanup','Confirm cleanup before resuming the search']
     ]);
-    const blockedAction=blockedActions.get(summary.blocked_action);
+    const blockedAction=blockedActions.get(summary.blocked_action)||summary.blocked_action;
     if(blockedAction) detailLine(fields,'Recorded blocked action',translated(blockedAction));
     const finalId=summary.current_final_attempt_id;
     const finalField=node('div',undefined,'detail-line');
@@ -1235,6 +1246,25 @@ __DASHBOARD_ROUND_DECISIONS__
     }
     fields.append(finalField);
     root.append(fields);
+    if(summary.final_attempts?.length){
+      const detail=node('details');detail.id='independent-final-attempts';
+      detail.append(node('summary','Independent final attempts'));
+      const history=node('ul');
+      for(const attempt of summary.final_attempts){
+        const item=node('li',[
+          attempt.verdict,attempt.candidate_id,
+          attempt.reference_epoch==null?null:'Epoch '+attempt.reference_epoch,
+          attempt.attempt_id===finalId?'Current result':null,
+        ].filter(Boolean).join(' · '));
+        const row=data.candidates.find(row=>row.run_id===attempt.attempt_id);
+        if(row){
+          const open=node('button','Open final evidence','link');open.type='button';
+          open.addEventListener('click',()=>knowledgeView.openRun(row));item.append(open);
+        }
+        history.append(item);
+      }
+      detail.append(history);root.append(detail);
+    }
     const events=summary.stagnation?.events||[];
     if(events.length){
       const detail=node('details');detail.id='service-reminders';
@@ -1247,7 +1277,7 @@ __DASHBOARD_ROUND_DECISIONS__
   function renderServiceAttempt(root,row){
     const attempt=row.service_attempt;
     const grid=node('div',undefined,'insight-grid');root.append(grid);
-    const box=insight(grid,'Service objectives',null,true);
+    const box=insight(grid,data.sequential_optimization?'Objective':'Service objectives',null,true);
     const fields=node('div',undefined,'goal');
     for(const [label,reading] of [
       ['Why / hypothesis',row.optimization.hypothesis],['Retained revision',attempt.revision],
@@ -1255,7 +1285,7 @@ __DASHBOARD_ROUND_DECISIONS__
       ['Reference epoch',attempt.reference_epoch],['Retry of',attempt.retry_of],
       ['Repair reason',attempt.repair_reason],['Quality score',attempt.quality_score],
       ['Elapsed',attempt.elapsed_seconds==null?null:duration(attempt.elapsed_seconds)],
-      ['Profiling available',attempt.profile_available?'Available':'Not available'],
+      ['Profiling available',data.sequential_optimization?null:attempt.profile_available?'Available':'Not available'],
     ]){if(reading!=null)detailLine(fields,label,String(reading),false,label==='Why / hypothesis'||label==='Repair reason');}
     box.append(fields);
     if(!attempt.metrics.length)box.append(node('p','No objective values recorded.','hint'));
@@ -1274,7 +1304,14 @@ __DASHBOARD_ROUND_DECISIONS__
       }
       wrap.append(table);box.append(wrap);
     }
-    const refs=insight(grid,'Service evidence',null,true);
+    if(attempt.short_check){
+      const probe=attempt.short_check, check=insight(grid,'Reference short check',null,true);
+      for(const [label,reading] of [
+        ['Receipt',probe.receipt_path],['Current',probe.current??probe.value],['Anchor',probe.anchor],
+        ['Unit',probe.unit],['Drift (%)',probe.drift_pct],['Drift limit (%)',probe.max_drift_pct],
+      ])if(reading!=null)detailLine(check,label,String(reading));
+    }
+    const refs=insight(grid,data.sequential_optimization?'Evaluation evidence':'Service evidence',null,true);
     if(!Object.keys(row.artifacts).length)refs.append(node('p','Not recorded','hint'));
     for(const ref of Object.values(row.artifacts))refs.append(node('code',refText(ref)));
   }
@@ -1484,8 +1521,8 @@ __DASHBOARD_ROUND_DECISIONS__
   function renderStory(){
     const root=byId('story');clear(root);const story=data.story||{state:'not_recorded',versions:[]};
     const note=byId('story-note');
-    if(data.service_optimization && story.state!=='present'){
-      note.textContent='Recorded service attempts';
+    if((data.sequential_optimization||data.service_optimization) && story.state!=='present'){
+      note.textContent=data.sequential_optimization?'Recorded evaluation attempts':'Recorded service attempts';
       const rounds=data.candidates.filter(row=>row.round!=null);
       if(!rounds.length)root.append(node('p','No round attempts recorded.','empty'));
       for(const row of rounds){
@@ -1639,7 +1676,7 @@ __DASHBOARD_ROUND_DECISIONS__
     byId('sample').hidden=!data.synthetic;
     byId('metric-value').textContent=metricLabel(data.candidates[0]);
     if(data.candidates.length)byId('metric-value').setAttribute('data-no-translate','');else byId('metric-value').removeAttribute('data-no-translate');
-    const chart=data.service_optimization?'':snapshot.chart;
+    const chart=(data.sequential_optimization||data.service_optimization)?'':snapshot.chart;
     byId('chart').innerHTML=chart;
     byId('chart-note').textContent=data.chart_note;
     if(!chart)byId('chart').appendChild(node('p',data.chart_note,'empty'));

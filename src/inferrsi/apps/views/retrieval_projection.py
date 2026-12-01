@@ -12,6 +12,7 @@ from inferrsi.harness.records.evidence import (
     bounded_record_bytes,
     inside,
     relative_location,
+    safe_argv,
     sanitized_text,
 )
 from inferrsi.harness.records.knowledge_capture import MAX_CONTEXT_CAPTURE_BYTES, delivered_contexts
@@ -31,7 +32,11 @@ def public_value(value):
     if isinstance(value, list):
         return [public_value(item) for item in value]
     if isinstance(value, dict):
-        return {public_value(key): public_value(item) for key, item in value.items()}
+        return {
+            public_value(key): (safe_argv(item) if key in ("argv", "command")
+                                and isinstance(item, list) else public_value(item))
+            for key, item in value.items()
+        }
     if isinstance(value, float) and not math.isfinite(value):
         return None
     return value
