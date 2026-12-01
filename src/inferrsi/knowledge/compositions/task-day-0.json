@@ -12,6 +12,20 @@
         "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-day-0/SKILL.md",
         "sha256": "ca187de2205b3aa86b4ca5123fb0107a8235aa84f9d942d3771a8a665df1a0a3"
+      },
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "7626c58f8158986770f0515888572ebb550d1751",
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-day-0/SKILL.md",
+        "sha256": "eb8b6428edca7d5be281f82c86c5ed184e73c2610b8b8f95f138895b97b9f022"
+      },
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "7626c58f8158986770f0515888572ebb550d1751",
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-day-0/intake.json",
+        "sha256": "c36c31867d0c62bceeb120591450bfd8e9dda158da44aea427479498b05e7731"
       }
     ],
     "applicability": {
@@ -63,6 +77,14 @@
         "capture": {
           "ref": "package:task-capture-run",
           "revision": "sha256:4568b234dd60323423d75a563cf98236dfabfd8e34da0f04aa11dd552a6d741b"
+        },
+        "intake-prelude": {
+          "ref": "package:task-day-0-intake-prelude",
+          "revision": "sha256:225bd9fd7daa8c123a733d6323a83b8c8630370dff7b450a092ea9f7609dba7e"
+        },
+        "intake-spec": {
+          "ref": "package:task-day-0-intake-schema",
+          "revision": "sha256:8724bd92fa06bf4144ee170c520e3324d17a18d391fd145e684eee56f82d24bd"
         }
       },
       "routes": {
@@ -108,6 +130,13 @@
               "task-day-0"
             ]
           }
+        },
+        "intake-schema": {
+          "layer": "L3",
+          "required": [
+            "intake-spec"
+          ],
+          "resource": "references/intake.json"
         }
       },
       "skill": {
@@ -116,12 +145,14 @@
         "frontmatter": "host-header.yaml",
         "body": "navigation",
         "sections": [
-          "capture",
+          "intake-prelude",
           "procedure",
           "support",
           "acceptance"
         ],
-        "resources": {}
+        "resources": {
+          "references/intake.json": "intake-spec"
+        }
       }
     }
   },
@@ -129,5 +160,8 @@
     "host-header.yaml": {
       "path": "task-day-0-header.yaml"
     }
+  },
+  "host_original_resources": {
+    "references/intake.json": "intake-spec"
   }
 }

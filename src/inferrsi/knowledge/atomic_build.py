@@ -266,6 +266,20 @@ def _authored(directory, path, field, descriptor, material, roots) -> tuple[Atom
         content, origins = _pinned_resources(metadata, bindings, material)
         dependencies = directory_dependencies(metadata, bindings, content, origins, material, roots)
         resource_aliases.update(bindings)
+    if "host_original_resources" in descriptor:
+        bindings = descriptor["host_original_resources"]
+        skill = metadata[field].get("skill", {})
+        if (field != "composition" or metadata["kind"] != "skill"
+                or descriptor.get("authority", "package") != "package"
+                or not isinstance(skill, dict) or not isinstance(skill.get("resources"), dict)
+                or not isinstance(bindings, dict) or not bindings
+                or resource_aliases.keys() & bindings.keys()
+                or any(skill["resources"].get(name) != node for name, node in bindings.items())):
+            raise ValueError("Host Skill original bindings must match exported resources")
+        _, origins = _pinned_resources(metadata, bindings, material)
+        if any(origin not in metadata["sources"] for origin in origins.values()):
+            raise ValueError("Host Skill original bindings must declare their sources")
+        resource_aliases.update(bindings)
     for name, value in descriptor.get("content", {}).items():
         safe_path(name)
         if isinstance(value, dict) and value.keys() == {"path"}:
@@ -300,6 +314,14 @@ def _authored(directory, path, field, descriptor, material, roots) -> tuple[Atom
         if not required_l3.issuperset(resource_aliases.values()):
             raise ValueError("Resource aliases must bind required L3 route roots")
         metadata[field]["resource_aliases"] = resource_aliases
+    if field == "composition":
+        for route in metadata[field]["routes"].values():
+            resource = route.get("resource")
+            if resource is not None and (
+                not isinstance(resource, str) or resource not in resource_aliases
+                or resource_aliases[resource] not in route["required"]
+            ):
+                raise ValueError("A resource route must require its own verified resource alias")
     bundle = Bundle(metadata, content, dependencies)
     ref = descriptor.get("authority", "package") + ":" + metadata["id"]
     return AtomPin(ref, bundle.revision), bundle

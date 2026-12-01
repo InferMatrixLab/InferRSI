@@ -12,6 +12,20 @@
         "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
         "sha256": "bf5a137504566b6ee4eeaee18400d52aae99a1db3c8247dea7247d653103df0b"
+      },
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "7626c58f8158986770f0515888572ebb550d1751",
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
+        "sha256": "e7af9782977e0bcecab98b5244344aa480f6ad07e9c54354c6c9f6a333b9676d"
+      },
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "7626c58f8158986770f0515888572ebb550d1751",
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/intake.json",
+        "sha256": "165b2dbb445d8b27ed8523f95e9ed73b167ebe6b0554f166f8d64dfc2cc9e2d9"
       }
     ],
     "applicability": {
@@ -63,6 +77,14 @@
         "capture": {
           "ref": "package:task-capture-run",
           "revision": "sha256:4568b234dd60323423d75a563cf98236dfabfd8e34da0f04aa11dd552a6d741b"
+        },
+        "intake-prelude": {
+          "ref": "package:task-performance-intake-prelude",
+          "revision": "sha256:fc86ca3ecef24e271cccdcf81e941ea8036bda8252feb15ec448a95bbdcb3755"
+        },
+        "intake-spec": {
+          "ref": "package:task-performance-intake-schema",
+          "revision": "sha256:b537691b7c055a0dfd97f749938ac7e47f5feb7674a130a3cf07780509d9aa6d"
         }
       },
       "routes": {
@@ -108,6 +130,13 @@
               "task-performance"
             ]
           }
+        },
+        "intake-schema": {
+          "layer": "L3",
+          "required": [
+            "intake-spec"
+          ],
+          "resource": "references/intake.json"
         }
       },
       "skill": {
@@ -116,12 +145,14 @@
         "frontmatter": "host-header.yaml",
         "body": "navigation",
         "sections": [
-          "capture",
+          "intake-prelude",
           "procedure",
           "support",
           "acceptance"
         ],
-        "resources": {}
+        "resources": {
+          "references/intake.json": "intake-spec"
+        }
       }
     }
   },
@@ -129,5 +160,8 @@
     "host-header.yaml": {
       "path": "task-performance-header.yaml"
     }
+  },
+  "host_original_resources": {
+    "references/intake.json": "intake-spec"
   }
 }

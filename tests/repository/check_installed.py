@@ -656,7 +656,10 @@ inventory = {
     **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
     **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
 }
-assert len(inventory) == 776, f"installed resource count is {len(inventory)}, expected 776"
+# The candidate ships 776 existing resources plus the two #706 intake contracts.
+assert len(inventory) == 778, f"installed resource count is {len(inventory)}, expected 778"
+for task in ("task-day-0", "task-performance"):
+    assert f"knowledge/data/skill_library/tasks/{task}/intake.json" in inventory
 for name in inventory:
     if "/skill_library/" in name and name.endswith("/SKILL.md"):
         assert name.removesuffix("SKILL.md") + "metadata.json" not in inventory, name
