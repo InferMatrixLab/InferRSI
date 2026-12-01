@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from time import monotonic
-from types import CodeType
 from typing import Protocol
 
 from ..patch import PatchSpec
 from ..protocol import BoxError, source_hash
-from .swap import ManagedModule
+from .swap import CompiledCode, ManagedModule
 
 
 class RequestState(Protocol):
@@ -26,7 +26,7 @@ class RequestState(Protocol):
 class Change:
     module: ManagedModule
     source: str
-    codes: dict[str, CodeType]
+    codes: dict[str, CompiledCode]
 
 
 @dataclass
@@ -36,21 +36,34 @@ class Installed:
 
 
 class TransactionLog:
-    def __init__(self, modules: dict[str, ManagedModule], state: RequestState):
+    def __init__(
+        self,
+        modules: dict[str, ManagedModule],
+        state: RequestState,
+        *,
+        module_resolver: Callable[[str], ManagedModule] | None = None,
+    ):
         self.modules = modules
         self.state = state
+        self.module_resolver = module_resolver
         self.stack: list[Installed] = []
 
     def module(self, name: str) -> ManagedModule:
-        try:
-            return self.modules[name]
-        except KeyError as exc:
-            raise BoxError("restart_required", "module is outside the registered profile") from exc
+        managed = self.modules.get(name)
+        if managed is not None:
+            return managed
+        if self.module_resolver is not None:
+            resolved = self.module_resolver(name)
+            if not isinstance(resolved, ManagedModule) or resolved.module.__name__ != name:
+                raise BoxError("binding_mismatch", "resolver returned an unexpected module")
+            self.modules[name] = resolved
+            return resolved
+        raise BoxError("restart_required", "module is outside the registered profile")
 
     @staticmethod
     def _snapshot(change: Change) -> Change:
         module = change.module
-        codes = {name: module.bindings[name].code for name in change.codes}
+        codes = {name: module.bindings[name].snapshot() for name in change.codes}
         return Change(module, module.source, codes)
 
     def install(self, patch: PatchSpec) -> tuple[list[Change], list[Installed], dict]:

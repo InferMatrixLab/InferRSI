@@ -11,7 +11,7 @@ import marshal
 import sys
 import tokenize
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import CodeType, FunctionType, MethodType, ModuleType
@@ -19,8 +19,10 @@ from uuid import uuid4
 
 from ..patch import PatchSpec, validate_source
 from ..protocol import MAX_SOURCE_BYTES, BoxError, source_hash
+from .witness import HIT_HOOK, ensure_hook, record_hit
 
 _UNSUPPORTED_FLAGS = inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR
+_FORBIDDEN_METHOD_NAMES = frozenset({"__init__", "__new__", "__post_init__"})
 _MUTATION_NAMES = {
     "setattr",
     "delattr",
@@ -117,6 +119,14 @@ def _global_value(function: FunctionType, name: str):
     return function.__globals__.get(name, function.__builtins__.get(name, _MISSING))
 
 
+def _uses_hook_name(node: ast.FunctionDef) -> bool:
+    return any(
+        isinstance(child, ast.Name) and child.id == HIT_HOOK
+        for statement in node.body
+        for child in ast.walk(statement)
+    )
+
+
 def _unsafe_nodes(node: ast.FunctionDef) -> Counter:
     return Counter(
         ast.dump(child)
@@ -142,6 +152,43 @@ def _docstring(body: list[ast.stmt]) -> str | None:
 
 def _body(body: list[ast.stmt]) -> tuple[str, ...]:
     return tuple(ast.dump(statement) for statement in body)
+
+
+def _inject_witness_hook(node: ast.FunctionDef, witness_key: str) -> None:
+    """Insert ``__inferrsi_box_hit__(witness_key)`` before the first non-docstring statement."""
+    index = 1 if _docstring(node.body) is not None else 0
+    statement = ast.Expr(
+        value=ast.Call(
+            func=ast.Name(id=HIT_HOOK, ctx=ast.Load()),
+            args=[ast.Constant(value=witness_key)],
+            keywords=[],
+        )
+    )
+    anchor = (
+        node.body[index]
+        if index < len(node.body)
+        else (node.body[0] if node.body else node)
+    )
+    ast.copy_location(statement, anchor)
+    ast.fix_missing_locations(statement)
+    node.body.insert(index, statement)
+
+
+def _compile_live_codes(
+    source: str,
+    filename: str,
+    module_name: str,
+    target_names: Iterable[str],
+) -> dict[str, CodeType]:
+    names = tuple(target_names)
+    tree = _parse(source, filename)
+    paths: dict[str, list[ast.ClassDef | ast.FunctionDef]] = {}
+    for name in names:
+        path = _node(tree, name)
+        _inject_witness_hook(path[-1], f"{module_name}:{name}")
+        paths[name] = path
+    compiled = _compile(tree, filename)
+    return {name: _code(compiled, path) for name, path in paths.items()}
 
 
 # Format 2 serializes values without the reference table introduced in format 3.
@@ -192,10 +239,13 @@ def _code_hash(code: CodeType) -> str:
 
 def _resolve(module: ModuleType, name: str):
     value = module
-    for part in name.split("."):
+    parts = name.split(".")
+    for index, part in enumerate(parts):
         if not isinstance(value, (ModuleType, type)):
             return None
         value = vars(value).get(part)
+        if index == len(parts) - 1 and isinstance(value, (staticmethod, classmethod)):
+            value = value.__func__
     return value
 
 
@@ -203,18 +253,108 @@ def _function(value):
     return value.__func__ if isinstance(value, MethodType) else value
 
 
+def _module_origin(module: ModuleType, source_root: Path) -> Path:
+    try:
+        spec = module.__spec__
+        path = Path(module.__file__).resolve(strict=True)
+        if (
+            spec is None
+            or Path(spec.origin).resolve(strict=True) != path
+            or path.suffix != ".py"
+            or not path.is_relative_to(source_root)
+            or module is not sys.modules.get(spec.name)
+        ):
+            raise ValueError
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
+        raise BoxError("binding_mismatch", "module was not loaded from the managed source root")
+    return path
+
+
+def discover_targets(
+    source_root: Path,
+    module: ModuleType,
+    *,
+    allow_target: Callable[[str], bool] | None = None,
+) -> dict[str, tuple[Callable[[], object], ...]]:
+    """Discover all direct patchable synchronous functions and methods in a loaded module."""
+    resolved_root = source_root.resolve(strict=True)
+    path = _module_origin(module, resolved_root)
+    if HIT_HOOK in vars(module):
+        raise BoxError("binding_mismatch", "module shadows reserved witness hook")
+    source = _read_source(path)
+    filename = str(path)
+    tree = _parse(source, filename)
+    compiled = _compile(tree, filename)
+    candidates: list[str] = []
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            candidates.append(node.name)
+        elif isinstance(node, ast.ClassDef):
+            for child in node.body:
+                if isinstance(child, ast.FunctionDef):
+                    candidates.append(f"{node.name}.{child.name}")
+    discovered: dict[str, tuple[Callable[[], object], ...]] = {}
+    seen_codes: set[CodeType] = set()
+    for name in candidates:
+        if name.rsplit(".", 1)[-1] in _FORBIDDEN_METHOD_NAMES:
+            continue
+        if allow_target is not None and not allow_target(name):
+            continue
+        function = _resolve(module, name)
+        if (
+            not isinstance(function, FunctionType)
+            or function.__globals__ is not vars(module)
+            or function.__code__.co_flags & _UNSUPPORTED_FLAGS
+        ):
+            continue
+        code = function.__code__
+        try:
+            if Path(code.co_filename).resolve() != path:
+                continue
+            ast_path = _node(tree, name)
+            expected_code = _code(compiled, ast_path)
+        except (OSError, RuntimeError, BoxError):
+            continue
+        if expected_code != code:
+            continue
+        if _uses_hook_name(ast_path[-1]) or HIT_HOOK in _globals(code):
+            continue
+        if code in seen_codes:
+            continue
+        seen_codes.add(code)
+        discovered[name] = ()
+    return discovered
+
+
+@dataclass(frozen=True)
+class CompiledCode:
+    """Pair of uninstrumented canonical bytecode and AST-instrumented live bytecode."""
+
+    canonical: CodeType
+    live: CodeType
+
+
 @dataclass
 class _Binding:
     function: FunctionType
-    code: CodeType
+    canonical_code: CodeType
+    live_code: CodeType
     aliases: tuple[tuple[Callable[[], object], object], ...]
     globals: dict[str, object]
     binding_id: str
+    witness_key: str
+
+    @property
+    def code(self) -> CodeType:
+        return self.live_code
+
+    def snapshot(self) -> CompiledCode:
+        return CompiledCode(canonical=self.canonical_code, live=self.live_code)
 
     def describe(self) -> dict:
         return {
             "binding_id": self.binding_id,
-            "code_hash": _code_hash(self.function.__code__),
+            "code_hash": _code_hash(self.canonical_code),
             "verified_aliases": len(self.aliases),
         }
 
@@ -231,14 +371,26 @@ class ManagedModule:
         self.module = module
         self.source_root = source_root.resolve(strict=True)
         self.path = self._origin()
+        if HIT_HOOK in vars(module):
+            raise BoxError("binding_mismatch", "module shadows reserved witness hook")
         self.source = self.base_source = _read_source(self.path)
         if not targets:
             raise BoxError("restart_required", "managed module requires registered targets")
-        self.bindings: dict[str, _Binding] = {}
+        pending: list[
+            tuple[
+                str,
+                FunctionType,
+                CodeType,
+                tuple[tuple[Callable[[], object], object], ...],
+                dict[str, object],
+            ]
+        ] = []
+        seen_codes: list[CodeType] = []
+        canonical_trees: dict[str, tuple[ast.Module, CodeType]] = {}
         for name, aliases in targets.items():
             function = _resolve(module, name)
             if (
-                name.rsplit(".", 1)[-1] in {"__init__", "__new__", "__post_init__"}
+                name.rsplit(".", 1)[-1] in _FORBIDDEN_METHOD_NAMES
                 or not isinstance(function, FunctionType)
                 or function.__globals__ is not vars(module)
                 or function.__code__.co_flags & _UNSUPPORTED_FLAGS
@@ -247,42 +399,64 @@ class ManagedModule:
             code = function.__code__
             if Path(code.co_filename).resolve() != self.path:
                 raise BoxError("binding_mismatch", "target code was loaded outside the source file")
-            tree = _parse(self.source, code.co_filename)
-            if _code(_compile(tree, code.co_filename), _node(tree, name)) != code:
+            cached = canonical_trees.get(code.co_filename)
+            if cached is None:
+                tree = _parse(self.source, code.co_filename)
+                cached = (tree, _compile(tree, code.co_filename))
+                canonical_trees[code.co_filename] = cached
+            tree, compiled = cached
+            ast_path = _node(tree, name)
+            if _code(compiled, ast_path) != code:
                 raise BoxError("binding_mismatch", "loaded code differs from source definition")
+            if _uses_hook_name(ast_path[-1]) or HIT_HOOK in _globals(code):
+                raise BoxError("restart_required", "target references reserved witness hook")
             retained = tuple((alias, alias()) for alias in aliases)
             if any(_function(value) is not function for _, value in retained):
                 raise BoxError("binding_mismatch", "retained alias points at different code")
-            if any(code is binding.code for binding in self.bindings.values()):
+            if any(code is prior for prior in seen_codes):
                 raise BoxError(
                     "restart_required", "registered binding shares code with another target"
                 )
+            seen_codes.append(code)
             dependencies = {key: _global_value(function, key) for key in _globals(code)}
-            self.bindings[name] = _Binding(function, code, retained, dependencies, uuid4().hex)
+            pending.append((name, function, code, retained, dependencies))
+
+        # Instrument live code only after every binding passes validation.
+        by_filename: dict[str, list[str]] = {}
+        for name, _, code, _, _ in pending:
+            by_filename.setdefault(code.co_filename, []).append(name)
+        live_codes: dict[str, CodeType] = {}
+        for filename, group_names in by_filename.items():
+            live_codes.update(
+                _compile_live_codes(self.source, filename, self.module.__name__, group_names)
+            )
+        ensure_hook()
+        self.bindings: dict[str, _Binding] = {}
+        for name, function, canonical_code, retained, dependencies in pending:
+            live_code = live_codes[name]
+            function.__code__ = live_code
+            self.bindings[name] = _Binding(
+                function=function,
+                canonical_code=canonical_code,
+                live_code=live_code,
+                aliases=retained,
+                globals=dependencies,
+                binding_id=uuid4().hex,
+                witness_key=f"{self.module.__name__}:{name}",
+            )
 
     def _origin(self) -> Path:
-        try:
-            spec = self.module.__spec__
-            path = Path(self.module.__file__).resolve(strict=True)
-            if (
-                spec is None
-                or Path(spec.origin).resolve(strict=True) != path
-                or path.suffix != ".py"
-                or not path.is_relative_to(self.source_root)
-                or self.module is not sys.modules.get(spec.name)
-            ):
-                raise ValueError
-        except (OSError, RuntimeError, ValueError, TypeError, AttributeError):
-            raise BoxError("binding_mismatch", "module was not loaded from the managed source root")
-        return path
+        return _module_origin(self.module, self.source_root)
 
     def verify(self, *, quiescent: bool = False) -> None:
         if self._origin() != self.path or _read_source(self.path) != self.base_source:
             raise BoxError("binding_mismatch", "managed source origin changed")
+        if HIT_HOOK in vars(self.module) or getattr(builtins, HIT_HOOK, None) is not record_hit:
+            raise BoxError("binding_mismatch", "witness hook binding changed")
         for name, binding in self.bindings.items():
             if (
                 _resolve(self.module, name) is not binding.function
-                or binding.function.__code__ is not binding.code
+                or binding.function.__code__ is not binding.live_code
                 or any(getter() is not value for getter, value in binding.aliases)
                 or any(
                     _global_value(binding.function, key) is not value
@@ -291,7 +465,11 @@ class ManagedModule:
             ):
                 raise BoxError("binding_mismatch", "live target, alias, or dependency changed")
         if quiescent:
-            codes = {id(binding.code) for binding in self.bindings.values()}
+            codes = {
+                id(code)
+                for binding in self.bindings.values()
+                for code in (binding.live_code, binding.canonical_code)
+            }
             for frame in sys._current_frames().values():
                 while frame is not None:
                     if id(frame.f_code) in codes:
@@ -307,7 +485,7 @@ class ManagedModule:
             "bindings": {name: binding.describe() for name, binding in self.bindings.items()},
         }
 
-    def prepare(self, patch: PatchSpec) -> dict[str, CodeType]:
+    def prepare(self, patch: PatchSpec) -> dict[str, CompiledCode]:
         self.verify()
         if patch.base_hash != source_hash(self.source):
             raise BoxError("base_mismatch", "effective source differs from expected base")
@@ -318,19 +496,21 @@ class ManagedModule:
         if ast.dump(old) == ast.dump(new):
             raise BoxError("no_change", "candidate has no semantic change")
         compiled = _compile(new, filename)
-        replacements = {}
+        canonical_replacements: dict[str, CodeType] = {}
         for name in patch.targets:
             binding = self.bindings[name]
             old_node, new_path = _node(old, name)[-1], _node(new, name)
             new_node = new_path[-1]
             replacement = _code(compiled, new_path)
+            if _uses_hook_name(new_node) or HIT_HOOK in _globals(replacement):
+                raise BoxError("restart_required", "candidate references reserved witness hook")
             dependencies = [binding.globals.get(key, _MISSING) for key in _globals(replacement)]
             if (
                 _docstring(old_node.body) != _docstring(new_node.body)
                 or _unsafe_nodes(new_node) - _unsafe_nodes(old_node)
-                or replacement.co_freevars != binding.code.co_freevars
-                or replacement.co_cellvars != binding.code.co_cellvars
-                or replacement.co_flags != binding.code.co_flags
+                or replacement.co_freevars != binding.canonical_code.co_freevars
+                or replacement.co_cellvars != binding.canonical_code.co_cellvars
+                or replacement.co_flags != binding.canonical_code.co_flags
                 or _writes_globals(replacement)
                 or any(
                     dependency is forbidden
@@ -349,14 +529,22 @@ class ManagedModule:
             ):
                 raise BoxError("restart_required", "target changes unsupported function semantics")
             if _body(old_node.body) != _body(new_node.body):
-                replacements[name] = replacement
+                canonical_replacements[name] = replacement
             old_node.body = new_node.body = []
-        if ast.dump(old) != ast.dump(new) or set(replacements) != set(patch.targets):
+        if ast.dump(old) != ast.dump(new) or set(canonical_replacements) != set(patch.targets):
             raise BoxError("restart_required", "candidate changes outside the declared bodies")
-        return replacements
+        live_replacements = _compile_live_codes(
+            patch.source, filename, self.module.__name__, canonical_replacements.keys()
+        )
+        return {
+            name: CompiledCode(canonical=canonical, live=live_replacements[name])
+            for name, canonical in canonical_replacements.items()
+        }
 
-    def apply(self, codes: Mapping[str, CodeType]) -> None:
-        for name, code in codes.items():
+    def apply(self, codes: Mapping[str, CompiledCode]) -> None:
+        ensure_hook()
+        for name, compiled in codes.items():
             binding = self.bindings[name]
-            binding.function.__code__ = code
-            binding.code = code
+            binding.function.__code__ = compiled.live
+            binding.canonical_code = compiled.canonical
+            binding.live_code = compiled.live
