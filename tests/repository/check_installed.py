@@ -720,11 +720,14 @@ def check_legacy_knowledge(checkout):
 
 
 checkout = os.environ.get("INFERRSI_CHECKOUT_RESOURCES")
+expected_root = {"__init__.py", "__main__.py"}
 if len(sys.argv) == 3 and sys.argv[1] == "--atomic-generation":
-    from inferrsi.knowledge.atomic_generation import InstalledGeneration
+    from inferrsi.knowledge.atomic_generation import RELEASE_INTAKE_PIN, InstalledGeneration
 
     package = Path(inferrsi.__file__).parent
     expected = sys.argv[2]
+    expected_root.add(RELEASE_INTAKE_PIN)
+    assert (package / RELEASE_INTAKE_PIN).read_bytes() == (expected + "\n").encode("ascii")
     atomic = InstalledGeneration(package / "_atomic", expected=expected)
     assert atomic.catalog and atomic.release_pinned
     for legacy in ("knowledge/data/skill_library", "data/skill_library"):
@@ -866,7 +869,7 @@ for retired, canonical in r1_retired.items():
     else:
         raise AssertionError(f"retired module inferrsi.{retired} must not import")
 assert not installed_root & {f"{name}.py" for name in r1_retired}
-assert installed_root - {"_version.py"} == {"__init__.py", "__main__.py"}, sorted(installed_root)
+assert installed_root - {"_version.py"} == expected_root, sorted(installed_root)
 # #408 A1: the CLI and its parser ship only as inferrsi.apps.cli; neither root name imports.
 # #408 A2: the chart renderer and the task launcher ship only under inferrsi.apps.
 # #452 M1: the MindIE adapter ships only as inferrsi.apps.integrations.mindie.
