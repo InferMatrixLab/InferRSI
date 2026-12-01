@@ -1,0 +1,61 @@
+{
+  "by_owner": {
+    "casebooks": {
+      "total": 10,
+      "verified": 10
+    },
+    "playbooks": {
+      "total": 121,
+      "verified": 121
+    },
+    "shared": {
+      "total": 2,
+      "verified": 2
+    },
+    "systems/engines": {
+      "total": 353,
+      "verified": 353
+    },
+    "systems/frameworks": {
+      "total": 103,
+      "verified": 103
+    },
+    "systems/platforms": {
+      "total": 70,
+      "verified": 70
+    },
+    "tasks": {
+      "total": 15,
+      "verified": 15
+    },
+    "workflows": {
+      "total": 41,
+      "verified": 41
+    }
+  },
+  "candidate_commit": "70bce0ed2072bb985110df877571c0c5d9d89d0d",
+  "candidate_tree": "6a6e1f08ea29d5550ad014de133adaa4c218ec78",
+  "candidate_wheel_sha256": "48a12208bce75c2361bd88fe9f9dce0797aaa0b3e2f78b27f914bfaa3d4ba5ad",
+  "counts": {
+    "distinct_shared_paths": 715,
+    "document_bindings": 107,
+    "old_consumers": 107,
+    "paths_with_multiple_complete_pins": 2,
+    "public_package_refs_in_candidate": 27,
+    "refs_with_all_document_bytes": 107,
+    "refs_without_documents": 0,
+    "same_path_alternate_sources_excluded": 2,
+    "shared_path_bindings": 76505,
+    "unmapped_paths": 0,
+    "verified_bindings": 107,
+    "verified_whole_sources": 715
+  },
+  "frozen_consumer_receipt_sha256": "67e4671b215454a4f2d2104f9d853c41c40b2b64a601b068ce745d595a7817d7",
+  "frozen_resource_aggregate": "sha256:502067b90d93cae5a58c6afd65dae5a4cbe183fd29ffb21ea67e8d703e66425d",
+  "frozen_wheel_sha256": "9a1015f2c1e1347f46d1ca899d2cb8e32c8279a75e88669b9de1a8c8bda5b6c9",
+  "full_crosswalk": {
+    "bytes": 434318,
+    "sha256": "17ed248d62b5ee2ad6ac1ddc125a7c2ec0481e7772b0ae394d876005529aa54d"
+  },
+  "generation": "sha256:88d4dc31bff5f44bc148be214a14c97bef9e33d15c3f22791e48c4ae3b88882e"
+}
