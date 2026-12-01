@@ -532,12 +532,7 @@ def _pre_check_stage_label(level: str, value: str) -> str:
 
 def _downstream_stage_label(record: dict, level: str, check: dict) -> str:
     if "assessment" not in record:
-        if level == "l0":
-            return "下游评测进行中" if check["status"] in ALLOW else "未开始"
-        if (check.get("phase") == "settled" and check.get("allow_downstream")
-                and check["probe_cleanup_verified"]):
-            return "下游评测进行中"
-        return "未开始"
+        return "下游评测进行中" if _pending_downstream_active(record) else "未开始"
     execution = record.get("execution")
     assessment = record.get("assessment") or {}
     if execution is None or execution.get("status") == "not_started":
@@ -617,7 +612,8 @@ def _pending_downstream_active(pending) -> bool:
     if "static_check" in pending:
         return pending["static_check"].get("status") in ALLOW
     pc = pending[PRE_CHECK]
-    return pc.get("phase") == "settled" and bool(pc.get("allow_downstream"))
+    return (pc.get("phase") == "settled" and pc.get("allow_downstream") is True
+            and pc.get("probe_cleanup_verified") is True)
 
 
 def latest(state, key):

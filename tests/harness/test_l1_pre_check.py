@@ -564,6 +564,28 @@ def test_downstream_stage_label_prioritizes_verdict_over_completed_status():
         assert projected["pre_check"]["downstream_status"] == expected
 
 
+def test_latest_observation_keeps_previous_round_until_probe_cleanup():
+    previous = {
+        "attempt_id": "first", "started_at": 1,
+        "assessment": {"verdict": "PASS"}, "execution": {"status": "completed"},
+        "pre_check": {"verdict": "PASS", "feedback": l1_gate.L1_FEEDBACK["PASS"]},
+    }
+    pending = {
+        "attempt_id": "second", "started_at": 2,
+        "pre_check": {"phase": "settled", "verdict": "timeout",
+                      "feedback": l1_gate.L1_FEEDBACK["TIMEOUT_L1"],
+                      "allow_downstream": True, "probe_cleanup_verified": False},
+    }
+    state = {"rounds": [previous], "pending": pending}
+    assert static_round.latest(state, "rounds") == static_round.public(previous)
+    assert static_round.public(pending)["pre_check"]["downstream_status"] == "未开始"
+
+    pending["pre_check"]["probe_cleanup_verified"] = True
+    active = static_round.latest(state, "rounds")
+    assert active["attempt_id"] == "second"
+    assert active["pre_check"]["downstream_status"] == "下游评测进行中"
+
+
 def test_cpu_verdict_engine_shapes_cliffs_degradation_and_hard_gates():
     corpus = {
         "real": [f"real-{i}" for i in range(30)],

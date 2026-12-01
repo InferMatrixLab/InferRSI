@@ -149,29 +149,45 @@ def _start_benchmark_cli(task, root: Path, capsys, extra: list[str]):
 
 @pytest.mark.parametrize(("marker", "interrupt"), [
     ("input_changed", False), ("input_changed", True), ("version_changed", False),
+    ("worker_baseline_drift", True),
 ])
 def test_l1_worker_refusal_is_terminal_before_dispatch(
     tmp_path, capsys, monkeypatch, marker, interrupt,
 ):
     task = _make_benchmark_task(tmp_path, monkeypatch)
     root = tmp_path / "session"
-    _start_benchmark_cli(task, root, capsys, ["--candidate-pre-check", "l1"])
+    _start_benchmark_cli(task, root, capsys, [
+        "--candidate-pre-check", "l1", "--candidate-target-path", "kernels/op.py",
+    ])
+
     def refuse_scan(inputs, *args, **kwargs):
         if marker == "input_changed":
             inputs[1].write_text("FACTOR = 3\n")
         return {"status": marker}
 
-    monkeypatch.setattr(_static_round, "scan_handoff", refuse_scan)
-    monkeypatch.setattr(_l1_worker, "dispatch", lambda *a: pytest.fail("L1 dispatched"))
+    if marker == "worker_baseline_drift":
+        def refuse_worker(root, pending, *deadlines):
+            plan = json.loads((root / "plan.json").read_bytes())
+            (root / plan["baseline_path"]).unlink()
+            _l1_worker.accept(root, root / pending["path"], pending["path"])
+            raise RuntimeError("interrupted after worker refusal")
+
+        monkeypatch.setattr(_l1_worker, "dispatch", refuse_worker)
+    else:
+        monkeypatch.setattr(_static_round, "scan_handoff", refuse_scan)
+        monkeypatch.setattr(_l1_worker, "dispatch", lambda *a: pytest.fail("L1 dispatched"))
     monkeypatch.setattr(_round_worker, "dispatch", lambda *a: pytest.fail("Downstream dispatched"))
     candidate = root / "work/candidate.py"
     candidate.write_text("FACTOR = 2\n")
     command = ["benchmarks", "session"]
-    expected_exit = 2 if marker == "input_changed" else 0
     submit = [*command, "round", "--session", str(root), "--candidate", str(candidate),
               "--hypothesis", "Change factor"]
     recover = [*command, "recover", "--session", str(root)]
-    if interrupt:
+    if marker == "worker_baseline_drift":
+        with pytest.raises(RuntimeError, match="worker refusal"):
+            main(submit)
+        assert main(recover) == 2
+    elif interrupt:
         def after_commit(*args):
             raise RuntimeError("interrupted after gate commit")
 
@@ -179,20 +195,19 @@ def test_l1_worker_refusal_is_terminal_before_dispatch(
             patch.setattr(optimization, "_stop_static_round", after_commit)
             with pytest.raises(RuntimeError, match="after gate commit"):
                 main(submit)
-        assert main(recover) == expected_exit
+        assert main(recover) == 2
     else:
-        assert main(submit) == expected_exit
+        assert main(submit) == 2
     view = json.loads(capsys.readouterr().out)
     assert view["pending"] is None
-    if marker == "input_changed":
-        assert view["state"] == "blocked" and view["integrity_error"]
+    assert view["state"] == "blocked" and view["integrity_error"]
     state = json.loads((root / "state.json").read_bytes())
     assert not state["rounds"]
     observation, = state["unrun_attempts"]
     assert observation["pre_check"]["verdict"] == "INCONCLUSIVE"
     report = root / observation["path"] / "pre_check_report.json"
     before = report.read_bytes()
-    assert main(recover) == expected_exit
+    assert main(recover) == 2
     assert json.loads(capsys.readouterr().out)["pending"] is None
     assert report.read_bytes() == before
 
@@ -566,6 +581,60 @@ def _setup_service_classified_r3(service):
     ):
         subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
     service["start"] += ["--include", "models/layer.py"]
+
+
+@pytest.mark.parametrize("refusal", [
+    "input_changed", "version_changed", "worker_drift", "interrupted_baseline_drift",
+])
+def test_service_integrity_refusal_survives_recovery(campaign, monkeypatch, refusal):  # noqa: F811
+    _setup_service_classified_r3(campaign)
+    campaign["start"] += ["--candidate-pre-check", "l1"]
+    begin(campaign)
+    repo, root = campaign["repo"], campaign["root"]
+    (repo / "models/layer.py").write_text("CONFIG = {}\n")
+    if refusal == "interrupted_baseline_drift":
+        def interrupt_after_refusal(root, pending, *deadlines):
+            plan = json.loads((root / "plan.json").read_bytes())
+            baseline = root / plan["baseline_path"]
+            baseline.rename(baseline.with_name("missing-baseline"))
+            _l1_worker.accept(root, root / pending["path"], pending["path"])
+            raise RuntimeError("interrupted after worker refusal")
+
+        monkeypatch.setattr(_l1_worker, "dispatch", interrupt_after_refusal)
+    elif refusal == "worker_drift":
+        dispatch = _l1_worker.dispatch
+
+        def change_before_accept(root, pending, *deadlines):
+            plan = json.loads((root / "plan.json").read_bytes())
+            snapshot = root / pending["path"] / plan["candidate_name"]
+            (snapshot / "models/layer.py").write_text("CONFIG = None\n")
+            return dispatch(root, pending, *deadlines)
+
+        monkeypatch.setattr(_l1_worker, "dispatch", change_before_accept)
+    else:
+        monkeypatch.setattr(_static_round, "scan_handoff", lambda *a, **kw: {"status": refusal})
+        monkeypatch.setattr(_l1_worker, "dispatch", lambda *a: pytest.fail("L1 dispatched"))
+    monkeypatch.setattr(_round_worker, "dispatch", lambda *a: pytest.fail("Downstream dispatched"))
+    submit = ("round", "--candidate", repo, "--hypothesis", "test drift")
+    if refusal == "interrupted_baseline_drift":
+        with pytest.raises(RuntimeError, match="worker refusal"):
+            call(campaign, *submit)
+        view = call(campaign, "recover", expected=2)
+    else:
+        view = call(campaign, *submit, expected=2)
+    assert view["state"] == "blocked" and view["integrity_error"] and view["pending"] is None
+    saved = json.loads((root / "state.json").read_bytes())
+    attempt, = saved["unrun_attempts"]
+    assert not saved["rounds"]
+    directory = root / attempt["path"]
+    report = json.loads((directory / "pre_check_report.json").read_bytes())
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert not (directory / _l1_worker.ACCEPTED).exists()
+    for action in ("recover", "status"):
+        assert call(campaign, action, expected=2)["integrity_error"] == view["integrity_error"]
+    with pytest.raises(SystemExit):
+        call(campaign, "resume", "--reason", "investigated")
+    assert not (directory / _round_worker.ACCEPTED).exists()
 
 
 def test_l1_probe_timeout_missing_assets_cleanup_and_recovery_service_and_ordinary(

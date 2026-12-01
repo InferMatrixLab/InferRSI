@@ -133,6 +133,10 @@ Manager records L0 admission, recovery verifies the saved handoff and probe
 plan before launching a probe. Missing or mismatched records at that point
 end the attempt as `INCONCLUSIVE` without dispatch. Confirming cleanup after
 a cancellation releases the resources and preserves the cancellation.
+If the scanner reports a frozen-input or rule-version change, or the L1
+worker detects snapshot drift before acceptance, the session blocks. In
+service-reuse mode, a downstream worker that stops without a cleanup result
+requires a separate cleanup inspection taken after runtime acceptance.
 
 Both `l0` and `l1` apply one narrow exception to fixed feedback: trusted
 parser (`ast`) or compiler diagnostics confirmed to belong to the candidate's

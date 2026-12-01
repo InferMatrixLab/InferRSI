@@ -215,6 +215,8 @@ def accept(root, directory, relative):
             receipt.update(binding)
             pending = bound_service_pending(directory, pending, receipt)
     if time.time() < deadline and (not service or pending["revision"] is not None):
+        if service and "pre_check" in pending:
+            receipt["accepted_at"] = time.time()
         durable_write_json(directory / ACCEPTED, receipt, exclusive=True)
         status = _execute(root, directory, plan, state, pending, deadline)
     durable_write_json(directory / FINISHED, {"attempt_id": attempt_id, "status": status},

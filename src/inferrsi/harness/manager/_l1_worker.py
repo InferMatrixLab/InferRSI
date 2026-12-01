@@ -23,6 +23,7 @@ LOCK = ".l1-probe.lock"
 SUCCEEDED = "finished"
 TIMEOUT = "timeout"
 EXPIRED = "expired"
+INPUT_CHANGED = "input_changed"
 
 
 def _record(directory: Path, name: str, attempt_id: str, snapshot_id: str):
@@ -38,7 +39,7 @@ def _record(directory: Path, name: str, attempt_id: str, snapshot_id: str):
     if not service_io.finite_number(record.get(timestamp)):
         raise ValueError(f"L1 probe receipt missing valid {timestamp}")
     if name == FINISHED and (
-        record.get("status") not in (SUCCEEDED, TIMEOUT, EXPIRED)
+        record.get("status") not in (SUCCEEDED, TIMEOUT, EXPIRED, INPUT_CHANGED)
         or not isinstance(record.get("evidence"), dict)
     ):
         raise ValueError("Invalid finished L1 probe receipt")
@@ -141,30 +142,31 @@ def accept(root: Path, directory: Path, relative: str) -> None:
     l1_plan = static_round.committed_probe_plan(root, pending)
     if l1_plan is None:
         return
-    now = time.time()
-    if now >= evaluation_deadline:
-        durable_write_json(
-            directory / FINISHED,
-            {
-                "attempt_id": attempt_id,
-                "snapshot_id": snapshot_id,
-                "status": EXPIRED,
-                "cleanup_verified": True,
-                "evidence": {"status": EXPIRED, "cleanup_verified": True},
-                "finished_at": now,
-            },
-            exclusive=True,
+    try:
+        inputs_match = (
+            candidates.identity(directory / plan["candidate_name"]) == snapshot_id
+            and candidates.identity(root / plan["baseline_path"]) == pc["baseline_id"]
         )
-        return
-    if now >= l1_deadline:
+    except (OSError, ValueError):
+        inputs_match = False
+    now = time.time()
+    if not inputs_match:
+        status = INPUT_CHANGED
+    elif now >= evaluation_deadline:
+        status = EXPIRED
+    elif now >= l1_deadline:
+        status = TIMEOUT
+    else:
+        status = None
+    if status is not None:
         durable_write_json(
             directory / FINISHED,
             {
                 "attempt_id": attempt_id,
                 "snapshot_id": snapshot_id,
-                "status": TIMEOUT,
+                "status": status,
                 "cleanup_verified": True,
-                "evidence": {"status": TIMEOUT, "cleanup_verified": True},
+                "evidence": {"status": status, "cleanup_verified": True},
                 "finished_at": now,
             },
             exclusive=True,
@@ -177,11 +179,6 @@ def accept(root: Path, directory: Path, relative: str) -> None:
         exclusive=True,
     )
     try:
-        if candidates.identity(directory / plan["candidate_name"]) != snapshot_id:
-            raise ValueError("Retained candidate changed before L1 probe")
-        baseline_id = plan.get("baseline_sha256") or plan["candidate_static_check"]["baseline_id"]
-        if candidates.identity(root / plan["baseline_path"]) != baseline_id:
-            raise ValueError("Retained baseline changed before L1 probe")
         evidence = run_probes(
             directory, plan, pending, l1_plan, min(l1_deadline, evaluation_deadline)
         )

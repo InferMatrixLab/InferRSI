@@ -140,6 +140,24 @@ def test_frozen_protocol_drift_after_precheck_preserves_round_history(
     assert c.run(manager.RecoverSession)["integrity_error"] == view["integrity_error"]
 
 
+@pytest.mark.parametrize("marker", ["input_changed", "version_changed"])
+def test_l1_integrity_refusal_blocks_sequential_recovery(one_shot, monkeypatch, marker):
+    from inferrsi.harness.manager import _static_round
+
+    c = one_shot
+    c.start(candidate_pre_check="l1")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    monkeypatch.setattr(_static_round, "scan_handoff", lambda *a, **kw: {"status": marker})
+    view = c.submit("B", 12)
+    assert view["state"] == "blocked" and view["integrity_error"] and view["pending"] is None
+    assert c.run(manager.RecoverSession)["integrity_error"] == view["integrity_error"]
+    state = json.loads((c.root / "state.json").read_bytes())
+    attempt, = state["unrun_attempts"]
+    assert attempt["pre_check"]["verdict"] == "INCONCLUSIVE"
+    assert not state["rounds"] and c.events("measure") == ["A"]
+
+
 @pytest.mark.parametrize("record_shape", [
     "embedded", "embedded_unknown", "missing", "wrong_attempt", "wrong_plan",
     "missing_classification", "invalid_cache_mode", "invalid_cache_assets", "lost_at_launch",

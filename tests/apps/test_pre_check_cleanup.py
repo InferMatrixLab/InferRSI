@@ -1,6 +1,7 @@
 """CPU recovery of accepted L1 probes across cancellation, cleanup and deadlines."""
 
 import json
+import os
 import subprocess
 import time
 from threading import Event
@@ -126,7 +127,7 @@ def test_probe_runner_must_explicitly_confirm_cleanup(tmp_path, capsys, monkeypa
     directory = root / result["pending"]["path"]
     assert result["state"] == "blocked"
     assert result["pending"]["pre_check"]["downstream_status"] == "未开始"
-    assert result["latest_observation"]["pre_check"]["downstream_status"] == "未开始"
+    assert result["latest_observation"] is None
     assert json.loads((directory / worker.FINISHED).read_bytes())["cleanup_verified"] is False
     assert not (directory / "runtime-accepted.json").exists()
 
@@ -164,3 +165,77 @@ def test_dispatch_returns_at_budget_and_reaps_detached_worker(tmp_path, monkeypa
     finally:
         released.set()
     assert reaped.wait(2)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_runtime_crash_requires_fresh_cleanup_after_l1_inspection(
+    campaign, capsys, monkeypatch, legacy,  # noqa: F811
+):
+    from inferrsi.harness.manager import _round_worker as runtime
+
+    _setup_service_classified_r3(campaign)
+    campaign["start"] += ["--candidate-pre-check", "l1"]
+    begin(campaign)
+    root, repo = campaign["root"], campaign["repo"]
+    (repo / "models/layer.py").write_text("CONFIG = {'version': 'new'}\n", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, "dispatch", interrupt_after_accept)
+        with pytest.raises(RuntimeError, match="interrupted after L1 acceptance"):
+            call(campaign, "round", "--candidate", repo, "--hypothesis", "interrupted workers")
+
+    pending = call(campaign, "recover", expected=2)["pending"]
+    attempt_id = pending["attempt_id"]
+    directory = root / pending["path"]
+    l1_proof = root / "cleanup.json"
+    proof = {"attempt_id": attempt_id, "observed_at": time.time(), "reason": "L1 stopped",
+             "cleanup_complete": True, "services": []}
+    atomic_write_json(l1_proof, proof)
+
+    def run_in_process(root, pending, deadline):
+        with file_lock(directory / runtime.LOCK):
+            runtime.accept(root, directory, pending["path"])
+
+    def interrupt_before_service(*args):
+        raise RuntimeError("interrupted after runtime acceptance")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime, "dispatch", run_in_process)
+        patch.setattr(runtime, "_execute", interrupt_before_service)
+        with pytest.raises(RuntimeError, match="interrupted after runtime acceptance"):
+            call(campaign, "recover", "--cleanup-receipt", l1_proof)
+
+    state_path = root / "state.json"
+    state = json.loads(state_path.read_bytes())
+    assert state["recovery_events"][-1]["stage"] == "l1"
+    acceptance = directory / runtime.ACCEPTED
+    receipt = json.loads(acceptance.read_bytes())
+    assert receipt["accepted_at"] > proof["observed_at"]
+    assert not (directory / "service/owner.json").exists()
+    assert not (directory / "execution/execution.json").exists()
+    if legacy:
+        del state["recovery_events"][-1]["stage"]
+        atomic_write_json(state_path, state)
+        del receipt["accepted_at"]
+        atomic_write_json(acceptance, receipt)
+        # Coarse file timestamps alone cannot distinguish an earlier inspection.
+        coarse_time = int(proof["observed_at"])
+        os.utime(acceptance, (coarse_time, coarse_time))
+
+    with pytest.raises(SystemExit):
+        call(campaign, "recover")
+    assert "inspect cleanup" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        call(campaign, "recover", "--cleanup-receipt", l1_proof)
+    assert "after acceptance" in capsys.readouterr().err
+    state = json.loads(state_path.read_bytes())
+    assert state["pending"]["attempt_id"] == attempt_id
+    assert len(state["recovery_events"]) == 1
+
+    fresh_proof = root / "runtime-cleanup.json"
+    atomic_write_json(fresh_proof, {**proof, "reason": "Runtime stopped",
+                                    "observed_at": time.time()})
+    recovered = call(campaign, "recover", "--cleanup-receipt", fresh_proof, expected=2)
+    assert recovered["pending"] is None
+    assert recovered["latest_observation"]["execution"]["cleanup_verified"] is True
+    state = json.loads(state_path.read_bytes())
+    assert state["recovery_events"][-1]["stage"] == "runtime"
