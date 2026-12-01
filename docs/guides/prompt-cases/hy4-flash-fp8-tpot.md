@@ -5,7 +5,10 @@
 准备可用的 `vllm-ascend` checkout、InferRSI CLI、8 张昇腾 A5 和 Hy4-Flash-FP8 权重。
 准备 LongBench v2 的 20 条不同请求、AIME2026 全量题集，以及可用于核对部署条件和测试口径的基线记录。
 
-下方保留首条用户 prompt 的任务口径。末尾的 `--additional-config` 在原消息中已经截断。部署前应从基线记录核对完整配置。
+下方根据私有 Codex 会话的首条任务消息整理。TPOT 目标和 AIME2026 验收条件记录的是首轮口径。
+后续运行应使用该次任务冻结的验收条件。
+按任务提出人的要求，已去掉对 InferRSI 服务复用模式的描述。案例保留原测量和验收步骤。
+末尾的 `--additional-config` 在原消息中已经截断。部署前应从基线记录核对完整配置。
 
 ## Prompt
 
