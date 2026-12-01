@@ -467,9 +467,25 @@ class ManagedModule:
         if self._instrumented:
             return
         ensure_hook()
-        for binding in self.bindings.values():
-            binding.function.__code__ = binding.live_code
+        updated: list[_Binding] = []
+        try:
+            for binding in self.bindings.values():
+                binding.function.__code__ = binding.live_code
+                updated.append(binding)
+        except BaseException:
+            for binding in reversed(updated):
+                try:
+                    binding.function.__code__ = binding.canonical_code
+                except BaseException:
+                    pass
+            raise
         self._instrumented = True
+
+    def deactivate(self) -> None:
+        """Restore uninstrumented canonical code onto all targets of an unregistered module."""
+        for binding in reversed(list(self.bindings.values())):
+            binding.function.__code__ = binding.canonical_code
+        self._instrumented = False
 
     def _origin(self) -> Path:
         return _module_origin(self.module, self.source_root)

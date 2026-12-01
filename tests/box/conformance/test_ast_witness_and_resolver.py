@@ -409,3 +409,119 @@ def test_dynamic_module_resolver_on_demand_and_cpu_compatibility(tmp_path, monke
     assert checked_both["details"]["output"] == [13, 20]
     assert checked_both["details"]["witnesses"][f"{name_a}:alpha"] == {"hit": True, "calls": 1}
     assert checked_both["details"]["witnesses"][f"{name_b}:Beta.run"] == {"hit": True, "calls": 1}
+
+
+def test_first_time_activation_failure_isolates_without_reactivating_unregistered_module(
+    tmp_path, monkeypatch
+):
+    """First-time activation failure must not re-activate during undo and must isolate endpoint."""
+    src = "def first(x):\n    return x + 1\n\ndef second(x):\n    return x * 2\n"
+    mod_name = f"dyn_fail_once_{uuid4().hex[:8]}"
+    module = _load_temp_module(tmp_path, mod_name, src)
+    monkeypatch.setitem(sys.modules, mod_name, module)
+    orig_first = module.first.__code__
+    orig_second = module.second.__code__
+
+    created: list[ManagedModule] = []
+
+    class _FailOncePartialActivateModule(ManagedModule):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.activate_calls = 0
+
+        def activate(self) -> None:
+            self.activate_calls += 1
+            if self.activate_calls == 1:
+                # Simulate writing one binding's live __code__ before failing mid-activation.
+                first_binding = self.bindings["first"]
+                first_binding.function.__code__ = first_binding.live_code
+                raise RuntimeError("injected partial activation failure")
+            super().activate()
+
+    def resolver(name: str) -> ManagedModule:
+        assert name == mod_name
+        mod = sys.modules[name]
+        managed = _FailOncePartialActivateModule(
+            tmp_path, mod, discover_targets(tmp_path, mod), instrument=False
+        )
+        created.append(managed)
+        return managed
+
+    identity = Identity(uuid4().hex, "lease-fail-act", "cpu-0", 0, uuid4().hex)
+    endpoint = Endpoint(
+        identity,
+        {},
+        {"run": lambda x: [module.first(x), module.second(x)]},
+        _DummyState(),
+        module_resolver=resolver,
+    )
+
+    patch = PatchSpec(
+        "fail-first-reg",
+        mod_name,
+        identity.instance_id,
+        identity.generation,
+        source_hash(src),
+        ("first",),
+        src.replace("x + 1", "x + 99"),
+    )
+    reply = _send(endpoint, "install", patch.payload())
+
+    # Worker/Endpoint itself must return in_doubt and isolate without re-activating.
+    assert reply["code"] == "in_doubt"
+    assert reply["phase"] == "in_doubt"
+    assert endpoint._isolated is True
+    assert mod_name not in endpoint.log.modules
+    assert len(created) == 1
+    assert created[0].activate_calls == 1
+    assert created[0].instrumented is False
+    # Partial code write on `first` must be restored to canonical uninstrumented code.
+    assert module.first.__code__ is orig_first
+    assert module.second.__code__ is orig_second
+
+    # Subsequent commands on the isolated endpoint must be rejected with in_doubt.
+    follow_up = _send(endpoint, "source", {"module": mod_name})
+    assert follow_up["code"] == "in_doubt"
+    assert follow_up["phase"] == "in_doubt"
+
+    # Contrast: normal rollback on an already-registered module preserves rolled_back semantics.
+    ok_name = f"dyn_normal_rb_{uuid4().hex[:8]}"
+    ok_mod = _load_temp_module(tmp_path, ok_name, src)
+    monkeypatch.setitem(sys.modules, ok_name, ok_mod)
+
+    class _RollbackState(_DummyState):
+        fail_reset = False
+
+        def reset(self) -> tuple[str, ...]:
+            if self.fail_reset:
+                self.fail_reset = False
+                raise RuntimeError("injected reset failure")
+            return super().reset()
+
+    rb_state = _RollbackState()
+    rb_managed = ManagedModule(tmp_path, ok_mod, discover_targets(tmp_path, ok_mod))
+    rb_identity = Identity(uuid4().hex, "lease-rb", "cpu-0", 0, uuid4().hex)
+    rb_endpoint = Endpoint(
+        rb_identity,
+        {ok_name: rb_managed},
+        {"run": lambda x: ok_mod.first(x)},
+        rb_state,
+    )
+    rb_state.fail_reset = True
+    rb_patch = PatchSpec(
+        "rb-patch",
+        ok_name,
+        rb_identity.instance_id,
+        rb_identity.generation,
+        source_hash(src),
+        ("first",),
+        src.replace("x + 1", "x + 50"),
+    )
+    rb_reply = _send(rb_endpoint, "install", rb_patch.payload())
+    assert rb_reply["code"] == "rolled_back"
+    assert rb_reply["phase"] == "rolled_back"
+    assert rb_endpoint._isolated is False
+    assert ok_name in rb_endpoint.log.modules
+    assert rb_reply["details"]["source_hashes"][ok_name] == source_hash(src)
+    assert "first" in rb_reply["details"]["bindings"][ok_name]
+    assert _send(rb_endpoint, "check", {"workload": "run", "input": 3})["details"]["output"] == 4

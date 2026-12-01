@@ -61,6 +61,29 @@ class VllmAscendFrontend:
         return responses[0]
 
     @staticmethod
+    def _is_verified_rollback(command: Command, result_doc: Mapping[str, Any]) -> bool:
+        if result_doc.get("phase") != "rolled_back":
+            return False
+        details = result_doc.get("details")
+        if not isinstance(details, Mapping) or details.get("restored_request_state") is not True:
+            return False
+        if command.operation == "install":
+            module = command.payload.get("module")
+            targets = command.payload.get("targets")
+            bindings = details.get("bindings")
+            sources = details.get("source_hashes")
+            if (
+                not isinstance(module, str)
+                or not isinstance(targets, list)
+                or not isinstance(bindings, Mapping)
+                or not isinstance(sources, Mapping)
+                or not set(targets) <= set((bindings.get(module) or {}).keys())
+                or sources.get(module) != command.payload.get("base_hash")
+            ):
+                return False
+        return True
+
+    @staticmethod
     def _remaining(command: Command) -> float:
         seconds = command.deadline - monotonic()
         if seconds <= 0:
@@ -170,7 +193,12 @@ class VllmAscendFrontend:
             result_code = "in_doubt"
 
         if result_code != "ok":
-            if not cache_cleared and result is not None and result_code == "rolled_back":
+            if (
+                not cache_cleared
+                and result is not None
+                and result_code == "rolled_back"
+                and self._is_verified_rollback(command, result_doc)
+            ):
                 try:
                     self._remaining(command)
                     await self.engine.resume_generation()

@@ -171,9 +171,14 @@ class TransactionLog:
         self.verify(quiescent=True, extra=pending_modules)
         if monotonic() >= deadline:
             raise BoxError("deadline_exceeded", "command expired before mutation")
+        registration_failed = False
         try:
             for managed in pending_modules:
-                self.register_module(managed)
+                try:
+                    self.register_module(managed)
+                except BaseException:
+                    registration_failed = True
+                    raise
             for change in changes:
                 change.module.apply(change.codes)
             reset_items = list(self.state.reset())
@@ -184,8 +189,27 @@ class TransactionLog:
                 raise BoxError("deadline_exceeded", "command expired during mutation")
             bindings = self._bindings()
         except BaseException as exc:
+            if registration_failed:
+                for managed in reversed(pending_modules):
+                    self.modules.pop(managed.module.__name__, None)
+                    try:
+                        managed.deactivate()
+                    except BaseException:
+                        pass
+                try:
+                    self.state.restore(state)
+                except BaseException:
+                    pass
+                if not isinstance(exc, Exception):
+                    raise
+                raise BoxError(
+                    "in_doubt",
+                    "first-time module registration failed before commit",
+                ) from exc
             try:
                 for change in reversed(undo):
+                    if change.module.module.__name__ not in self.modules:
+                        raise ValueError("cannot roll back an unregistered module")
                     change.module.apply(change.codes)
                 self.state.restore(state)
                 self.verify(quiescent=True)

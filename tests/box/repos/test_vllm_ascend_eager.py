@@ -22,7 +22,15 @@ from uuid import uuid4
 import pytest
 
 from inferrsi.box.control import Box
-from inferrsi.box.kernel.swap import _code, _code_hash, _compile, _node, _parse
+from inferrsi.box.kernel.swap import (
+    ManagedModule,
+    _code,
+    _code_hash,
+    _compile,
+    _node,
+    _parse,
+    discover_targets,
+)
 from inferrsi.box.kernel.witness import HIT_HOOK
 from inferrsi.box.patch import PatchSpec
 from inferrsi.box.protocol import BoxError, Command, Identity, decode, encode, source_hash
@@ -1543,6 +1551,171 @@ def test_post_cache_clear_failure_and_timeout_isolate_until_respawn(tmp_path, mo
         ]
     finally:
         late_box.close()
+
+
+def test_first_time_activation_failure_with_prefix_cache_disabled_isolates_worker_and_frontend(
+    tmp_path, monkeypatch
+):
+    """When prefix caching is off, failed first-time activation must isolate worker & frontend."""
+    lab, _, runner_mod, layers_mod, _ = _build_stack(
+        tmp_path,
+        monkeypatch,
+        engine_args={"enable_prefix_caching": False},
+    )
+    box = Box(lab)
+    try:
+        layers_module = sys.modules[layers_mod]
+        orig_bias_code = layers_module.bias.__code__
+        orig_project_code = layers_module.LinearLayer.project.__code__
+        created: list[ManagedModule] = []
+
+        class _FailOncePartialActivateModule(ManagedModule):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.activate_calls = 0
+
+            def activate(self) -> None:
+                self.activate_calls += 1
+                if self.activate_calls == 1:
+                    # Write one function's live code before raising mid-activation.
+                    binding = self.bindings["bias"]
+                    binding.function.__code__ = binding.live_code
+                    raise RuntimeError("injected partial activation failure")
+                super().activate()
+
+        orig_resolve = lab.service._resolve_module
+
+        def faulty_resolve(module_name: str, *, instrument: bool = False) -> ManagedModule:
+            if module_name == layers_mod and not instrument:
+                mod = sys.modules[module_name]
+                root = lab.service._source_root_for(module_name, mod, record_observed=False)
+                targets = discover_targets(
+                    root,
+                    mod,
+                    allow_target=lambda t: lab.service.config.is_target_allowed(module_name, t),
+                )
+                managed = _FailOncePartialActivateModule(root, mod, targets, instrument=False)
+                created.append(managed)
+                return managed
+            return orig_resolve(module_name, instrument=instrument)
+
+        monkeypatch.setattr(lab.service, "_resolve_module", faulty_resolve)
+        lab.service.endpoint.log.module_resolver = faulty_resolve
+
+        # Read-only source works and does not trigger activation.
+        src_info = _ok(box.source(layers_mod))
+        assert layers_mod not in lab.service.endpoint.log.modules
+        assert layers_module.bias.__code__ is orig_bias_code
+
+        # Spy on raw worker reply returned by box_exchange.
+        raw_worker_replies: list[dict] = []
+
+        async def spy_exchange(method, args, timeout):
+            if method == "box_exchange":
+                raw = lab.service.exchange(*args)
+                raw_worker_replies.append(decode(raw))
+                return [raw]
+            return None
+
+        lab.engine.rpc_override = spy_exchange
+        lab.engine.calls.clear()
+
+        patch = PatchSpec(
+            "fail-first-activate",
+            layers_mod,
+            box.identity.instance_id,
+            box.identity.generation,
+            src_info["source_hash"],
+            ("bias",),
+            src_info["source"].replace("return value + 10", "return value + 77", 1),
+        )
+        install_cmd = Command(
+            "install",
+            uuid4().hex,
+            uuid4().hex,
+            monotonic() + 5.0,
+            box.identity,
+            patch.payload(),
+        )
+        frontend_reply = decode(asyncio.run(lab.frontend.handle(install_cmd.wire())))
+
+        # 1. Worker/Endpoint receipt itself must be in_doubt (never rolled_back).
+        assert len(raw_worker_replies) == 1
+        assert raw_worker_replies[0]["code"] == "in_doubt"
+        assert raw_worker_replies[0]["phase"] == "in_doubt"
+        assert lab.service.endpoint._isolated is True
+        assert layers_mod not in lab.service.endpoint.log.modules
+        # The failing instance was created on commit (after preflight); activate ran once only.
+        commit_managed = created[-1]
+        assert commit_managed.activate_calls == 1
+        assert commit_managed.instrumented is False
+        assert layers_module.bias.__code__ is orig_bias_code
+        assert layers_module.LinearLayer.project.__code__ is orig_project_code
+
+        # 2. Frontend (with prefix caching disabled) must isolate and NOT resume generation.
+        assert frontend_reply["code"] == "in_doubt"
+        assert frontend_reply["phase"] == "in_doubt"
+        assert lab.frontend.isolated is True
+        assert lab.engine.paused is True
+        assert "resume" not in lab.engine.calls
+        assert lab.engine.reset_prefix_cache_calls == 0
+
+        # 3. Frontend refuses subsequent requests without invoking generation.
+        next_check_cmd = Command(
+            "check",
+            uuid4().hex,
+            uuid4().hex,
+            monotonic() + 5.0,
+            box.identity,
+            {"workload": "generate", "input": {"prompt": "hello"}},
+        )
+        refused = decode(asyncio.run(lab.frontend.handle(next_check_cmd.wire())))
+        assert refused["code"] == "in_doubt"
+        assert refused["phase"] == "in_doubt"
+        assert "generate" not in lab.engine.calls
+    finally:
+        box.close()
+
+    # Contrast: verified rollback on an already-registered module with prefix cache disabled
+    # still resumes generation cleanly and keeps endpoint/frontend unisolated.
+    rb_lab, _, rb_runner, _, _ = _build_stack(
+        tmp_path,
+        monkeypatch,
+        engine_args={"enable_prefix_caching": False},
+    )
+    rb_box = Box(rb_lab)
+    try:
+        orig_reset = rb_lab.service.state.reset
+        fail_once = {"armed": True}
+
+        def fail_once_reset():
+            if fail_once["armed"]:
+                fail_once["armed"] = False
+                raise RuntimeError("injected worker reset failure")
+            return orig_reset()
+
+        monkeypatch.setattr(rb_lab.service.state, "reset", fail_once_reset)
+        rb_patch = _patch_for(
+            rb_box,
+            rb_runner,
+            "rb-runner",
+            "return [base + i for i in range(max_tokens)]",
+            "return [base + i + 5 for i in range(max_tokens)]",
+            ("FakeNPUModelRunner.step_tokens",),
+        )
+        rb_reply = rb_box.install(rb_patch)
+        assert rb_reply["code"] == "rolled_back"
+        assert rb_reply["phase"] == "rolled_back"
+        assert rb_lab.service.endpoint._isolated is False
+        assert rb_lab.frontend.isolated is False
+        assert rb_lab.engine.paused is False
+        assert _ok(rb_box.check("generate", {"prompt": "hello"}))["output"]["token_ids"] == [
+            30,
+            31,
+            32,
+        ]
+    finally:
+        rb_box.close()
 
 
 def test_vllm_ascend_lab_subprocess_supervision_and_cleanup(tmp_path):

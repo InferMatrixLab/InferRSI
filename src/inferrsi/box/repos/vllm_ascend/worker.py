@@ -400,9 +400,26 @@ class _WorkerService:
                     )
                 )
             }
-        for managed in pending_modules.values():
-            self.endpoint.log.register_module(managed)
-            self._source_root_for(managed.module.__name__, managed.module, record_observed=True)
+        try:
+            for managed in pending_modules.values():
+                self.endpoint.log.register_module(managed)
+                self._source_root_for(
+                    managed.module.__name__, managed.module, record_observed=True
+                )
+        except BaseException as exc:
+            for managed in reversed(list(pending_modules.values())):
+                self.endpoint.log.modules.pop(managed.module.__name__, None)
+                try:
+                    managed.deactivate()
+                except BaseException:
+                    pass
+            self.endpoint._isolated = True
+            if not isinstance(exc, Exception):
+                raise
+            raise BoxError(
+                "in_doubt",
+                "first-time module registration failed while arming check",
+            ) from exc
         bindings = {
             f"{module_name}:{target}": binding.describe()
             for module_name, module in self.endpoint.log.modules.items()
