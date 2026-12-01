@@ -283,7 +283,29 @@ def test_release_artifacts_include_every_file_from_the_sealed_generation(author_
     inner = io.BytesIO()
     write_zip(inner, "inferrsi/_atomic/", files)
     write_zip(workswarm, "inferrsi/runtime/", {"payload.zip": inner.getvalue()})
-    assert check_generation(staged, sdist, wheel, codex, workswarm) == expected
+    artifacts = (sdist, wheel, codex, workswarm)
+    assert check_generation(staged, *artifacts) == expected
+    assert check_generation(staged, *artifacts, expected_generation=expected) == expected
+    with pytest.raises(ValueError, match="missing the planned Knowledge generation"):
+        check_generation(source / "absent", *artifacts, expected_generation=expected)
+
+    with zipfile.ZipFile(wheel, "a") as archive:
+        archive.writestr("inferrsi/knowledge/data/skill_library/surplus.json", b"{}")
+    with pytest.raises(ValueError, match="contains legacy Knowledge"):
+        check_generation(staged, *artifacts, expected_generation=expected)
+    write_zip(wheel, "inferrsi/_atomic/", files)
+
+    with tarfile.open(sdist, "w:gz") as archive:
+        member = tarfile.TarInfo("inferrsi-test/src/inferrsi/data/skill_library")
+        member.type = tarfile.DIRTYPE
+        archive.addfile(member)
+    with pytest.raises(ValueError, match="contains legacy Knowledge"):
+        check_generation(staged, *artifacts, expected_generation=expected)
+    with tarfile.open(sdist, "w:gz") as archive:
+        for name, data in files.items():
+            member = tarfile.TarInfo(f"inferrsi-test/src/inferrsi/_atomic/{name}")
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
 
     with pytest.raises(ValueError, match="Source distribution differs"):
         check_generation(source / "absent", sdist, wheel, codex, workswarm)
