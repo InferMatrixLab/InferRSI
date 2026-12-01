@@ -18,6 +18,7 @@ def open_knowledge_store(
 
 def knowledge_reader(
     *, skill_root: Path | None = None, store_root: Path | None = None,
+    include_package: bool = True,
 ) -> KnowledgeReader:
     """Select a Knowledge reader without enabling store writes."""
     store = (
@@ -25,7 +26,7 @@ def knowledge_reader(
         if store_root is not None
         else None
     )
-    return KnowledgeReader(skill_root=skill_root, store=store)
+    return KnowledgeReader(skill_root=skill_root, store=store, include_package=include_package)
 
 
 def read(
