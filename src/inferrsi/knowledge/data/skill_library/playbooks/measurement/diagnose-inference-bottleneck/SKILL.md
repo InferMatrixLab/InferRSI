@@ -66,6 +66,9 @@ metadata:
       "references": [
         "references/trace-evidence.md"
       ],
+      "provenance_readsets": [
+        "references/trace-evidence.md"
+      ],
       "limitations": [
         "A trace overlap is descriptive. Confirm a mechanism under the target workload before crediting an end-to-end gain."
       ]
