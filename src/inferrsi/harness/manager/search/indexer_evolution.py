@@ -420,14 +420,17 @@ def _collect_one_session(
     output_dir: Path,
     development_split: str,
     heldout_split: str,
-) -> list[dict]:
+) -> tuple[dict, list[dict], list[dict]]:
     session_root, plan, state, campaign_doc, is_service_reuse = _load_and_validate_dev_session(
         session_dir, tag=tag, heldout_split=heldout_split,
     )
     campaign_id = campaign_doc.get("campaign_id") if campaign_doc is not None else None
 
     # Gather all retained knowledge captures (state.contexts + knowledge/*.json).
-    capture_entries: list[dict] = []
+    # Keep compact Find captures ahead of larger Read captures so query rankings
+    # are not crowded out when Evolver context_bytes is tight.
+    find_capture_entries: list[dict] = []
+    other_capture_entries: list[dict] = []
     capture_queries: list[dict] = []
     seen_paths: set[Path] = set()
 
@@ -447,12 +450,18 @@ def _collect_one_session(
         }
         if expected_sha is not None:
             entry["expected_sha256"] = expected_sha
-        capture_entries.append(entry)
+        is_find = False
         raw, _ = _read_bounded_regular(resolved, MAX_CONTEXT_CAPTURE_BYTES)
         if raw is not None:
             parsed, vstate, _ = _verify_any_capture(raw)
             if parsed is not None and vstate == "verified":
                 capture_queries.append(_summarize_capture_query(parsed, eid))
+                retrieval = parsed.get("retrieval")
+                is_find = isinstance(retrieval, Mapping) and retrieval.get("entrypoint") == "find"
+        if is_find:
+            find_capture_entries.append(entry)
+        else:
+            other_capture_entries.append(entry)
 
     for ref in state.get("contexts", []):
         if isinstance(ref, Mapping) and isinstance(ref.get("path"), str):
@@ -640,7 +649,7 @@ def _collect_one_session(
         "path": trace_path,
         "expected_sha256": sha256(trace_path),
     }
-    return [trace_entry, *capture_entries]
+    return trace_entry, find_capture_entries, other_capture_entries
 
 
 def validate_dev_session_dirs(
@@ -662,17 +671,27 @@ def collect_session_trace_evidence(
     development_split: str = "development",
     heldout_split: str = HELDOUT_SPLIT,
 ) -> list[dict]:
-    """Extract verified development-session traces and knowledge captures for the Evolver."""
-    collected: list[dict] = []
+    """Extract verified development-session traces and knowledge captures for the Evolver.
+
+    Orders all session trace summaries first, followed by compact ``find`` captures
+    and then ``read``/other captures so high-signal summaries are not crowded out
+    under a tight ``context_bytes`` budget.
+    """
+    traces: list[dict] = []
+    find_captures: list[dict] = []
+    other_captures: list[dict] = []
     for index, session_dir in enumerate(session_dirs, 1):
-        collected.extend(_collect_one_session(
+        trace_entry, find_entries, other_entries = _collect_one_session(
             session_dir,
             tag=f"session_{index:02d}",
             output_dir=output_dir,
             development_split=development_split,
             heldout_split=heldout_split,
-        ))
-    return collected
+        )
+        traces.append(trace_entry)
+        find_captures.extend(find_entries)
+        other_captures.extend(other_entries)
+    return [*traces, *find_captures, *other_captures]
 
 
 def pack_evolver_context(

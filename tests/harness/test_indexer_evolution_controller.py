@@ -1021,3 +1021,103 @@ def test_service_reuse_session_trace_and_captures_ingested_and_tamper_rejected(t
     (heldout_svc / "state.json").write_text(json.dumps(state), encoding="utf-8")
     with pytest.raises(ValueError, match="held-out session"):
         validate_dev_session_dirs([heldout_svc])
+
+
+def test_session_collector_prioritizes_traces_and_finds_ahead_of_large_reads(tmp_path):
+    """Under tight context_bytes, trace summaries and find captures precede bulky read captures."""
+    s1 = tmp_path / "svc_s1"
+    s2 = tmp_path / "svc_s2"
+    (s1 / "knowledge").mkdir(parents=True)
+    (s2 / "knowledge").mkdir(parents=True)
+
+    big_text = "x" * 12000
+    big_bytes = len(big_text.encode("utf-8"))
+    read_cap = {
+        "kind": "service_knowledge_context",
+        "context_id": "read-001",
+        "request": {"query": "big read", "backend": "cuda", "limit": 1},
+        "selection": {"method": "explicit_ids", "ranking_policy": H0_RECEIPT},
+        "items": [{"ref": "package:example.doc"}],
+        "omissions": [],
+        "context_omissions": [],
+        "context_bytes_used": big_bytes,
+        "contexts": [{
+            "ref": "package:example.doc",
+            "revision": "rev1",
+            "content_bytes": big_bytes,
+            "resources": [{"path": "record.json", "role": "core", "content": big_text}],
+        }],
+        "retrieval": {"schema_version": 1, "entrypoint": "read", "display": {}},
+    }
+    find_cap = {
+        "kind": "service_knowledge_context",
+        "context_id": "find-002",
+        "request": {"query": "compact find query", "backend": "cuda", "limit": 5},
+        "selection": {"method": "find-lexical-v1", "ranking_policy": H0_RECEIPT},
+        "items": [{"id": "example.doc", "score": 42.0, "title": "Example"}],
+        "omissions": [],
+        "context_omissions": [],
+        "context_bytes_used": 0,
+        "contexts": [],
+        "retrieval": {"schema_version": 1, "entrypoint": "find", "display": {"matched": 1}},
+    }
+    (s1 / "knowledge" / "read-001.json").write_text(json.dumps(read_cap), encoding="utf-8")
+    (s1 / "knowledge" / "find-002.json").write_text(json.dumps(find_cap), encoding="utf-8")
+
+    plan = {
+        "schema_version": 3,
+        "evaluation_mode": "service_reuse",
+        "task": "project:example-engine",
+        "diagnosis_required": False,
+        "ranking_policy": H0_RECEIPT,
+        "evaluation_settings": {"protocol_id": "example-proto"},
+    }
+    campaign = {
+        "campaign_id": "camp",
+        "evaluation_mode": "service_reuse",
+        "protocol_id": "example-proto",
+        "diagnosis_required": False,
+        "ranking_policy": H0_RECEIPT,
+    }
+    state_s1 = {
+        "schema_version": 2,
+        "protocol_id": "example-proto",
+        "state": "completed",
+        "rounds": [],
+        "attempts": [],
+        # Deliberately put bulky read before compact find in state.contexts.
+        "contexts": [
+            {"path": "knowledge/read-001.json", "kind": "delivered_context", "round": 1},
+            {"path": "knowledge/find-002.json", "kind": "knowledge_search", "round": 2},
+        ],
+    }
+    state_s2 = {**state_s1, "contexts": []}
+    for sdir, st, cid in ((s1, state_s1, "camp-1"), (s2, state_s2, "camp-2")):
+        (sdir / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+        (sdir / "campaign.json").write_text(
+            json.dumps({**campaign, "campaign_id": cid}), encoding="utf-8",
+        )
+        (sdir / "state.json").write_text(json.dumps(st), encoding="utf-8")
+
+    evidence = collect_session_trace_evidence([s1, s2], output_dir=tmp_path / "traces")
+    assert [e["evidence_id"] for e in evidence] == [
+        "session_01:trace",
+        "session_02:trace",
+        "session_01:capture:find-002",
+        "session_01:capture:read-001",
+    ]
+    _, receipt = pack_evolver_context(
+        evidence,
+        parent_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        context_bytes=6000,
+    )
+    assert [e["evidence_id"] for e in receipt["delivered_evidence"]] == [
+        "session_01:trace",
+        "session_02:trace",
+        "session_01:capture:find-002",
+    ]
+    assert [e["evidence_id"] for e in receipt["omitted_evidence"]] == [
+        "session_01:capture:read-001",
+    ]
+    assert receipt["omitted_evidence"][0]["reason"] == "context_limit"

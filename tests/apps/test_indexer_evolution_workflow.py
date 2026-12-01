@@ -262,9 +262,12 @@ def test_cli_dev_session_ingests_service_reuse_session_end_to_end(tmp_path, caps
         (out_dir / "deliveries" / "round_001_receipt.json").read_text(encoding="utf-8")
     )
     delivered_ids = [item["evidence_id"] for item in delivery["delivered_evidence"]]
-    assert "session_01:trace" in delivered_ids
-    assert "session_01:capture:find-001" in delivered_ids
-    assert "session_01:capture:read-001" in delivered_ids
+    assert delivered_ids == [
+        "h0_dev_baseline",
+        "session_01:trace",
+        "session_01:capture:find-001",
+        "session_01:capture:read-001",
+    ]
     assert delivery["omitted_evidence"] == []
     cand = RankingPolicy.from_configuration(
         json.loads((out_dir / "candidate_policy.json").read_text(encoding="utf-8"))

@@ -216,6 +216,13 @@ def run_indexer_evolution(
             heldout_split=config["heldout_split"],
         )
 
+    session_summaries = [
+        item for item in session_evidence if item.get("kind") == "development_summary"
+    ]
+    session_captures = [
+        item for item in session_evidence if item.get("kind") != "development_summary"
+    ]
+
     if evidence_inputs is None:
         baseline_report = compare_indexer_policies(
             queries_path=dev_queries_path,
@@ -232,18 +239,34 @@ def run_indexer_evolution(
         diag_path = controller.root / "diagnostics" / "h0_dev_baseline.json"
         diag_path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_json(diag_path, _summarize_dev_baseline(baseline_report))
+        h0_baseline_entry = {
+            "evidence_id": "h0_dev_baseline",
+            "split": config["development_split"],
+            "kind": "development_summary",
+            "path": diag_path,
+            "expected_sha256": _sha256_file(diag_path),
+        }
+        # Always prioritize compact summaries (h0_dev_baseline + session traces) ahead of
+        # raw session captures so long sessions cannot crowd out baseline diagnostics.
         active_evidence: list[dict] = [
-            *session_evidence,
-            {
-                "evidence_id": "h0_dev_baseline",
-                "split": config["development_split"],
-                "kind": "development_summary",
-                "path": diag_path,
-                "expected_sha256": _sha256_file(diag_path),
-            },
+            h0_baseline_entry,
+            *session_summaries,
+            *session_captures,
         ]
     else:
-        active_evidence = [*session_evidence, *(dict(item) for item in evidence_inputs)]
+        caller_items = [dict(item) for item in evidence_inputs]
+        caller_summaries = [
+            item for item in caller_items if item.get("kind") == "development_summary"
+        ]
+        caller_others = [
+            item for item in caller_items if item.get("kind") != "development_summary"
+        ]
+        active_evidence = [
+            *caller_summaries,
+            *session_summaries,
+            *session_captures,
+            *caller_others,
+        ]
 
     tried_vectors: set[tuple[tuple[str, float], ...]] = {canonical_weight_key(h0_policy.weights)}
 
