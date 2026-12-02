@@ -15,6 +15,7 @@ from textwrap import dedent
 from types import FunctionType, ModuleType
 
 from ..protocol import BoxError
+from .journal import MISSING
 from .witness import record_hit
 
 _REQUIRED = (
@@ -375,6 +376,8 @@ def _same_hooks(first, second):
 def enroll_new(scope, kernel, key):
     # A later launch populates the owned cache, independently of the undo snapshot.
     _clear_caches(kernel)
+    for tuner in scope.tuners:
+        tuner.cache = {}
     arm(scope, key)
 
 
@@ -389,3 +392,45 @@ def same_source(first, second):
             for (a, x), (b, y) in zip(first.attributes, second.attributes, strict=True)
         )
     )
+
+
+def registry():
+    runtime = sys.modules.get("triton.runtime.jit")
+    return vars(runtime).get("_triton_jit_function_registry") if runtime is not None else None
+
+
+def record_registrations(journal, registered, before, namespace, additions):
+    if registered is None:
+        return
+    for target, compiled in additions.items():
+        key = f"{namespace['__name__']}:{target}"
+        value = registered.get(key, MISSING)
+        old = before.get(key, MISSING)
+        function = getattr(value, "fn", None)
+        if (
+            value is not old
+            and isinstance(function, FunctionType)
+            and function.__globals__ is namespace
+            and function.__code__ == compiled.canonical
+        ):
+            journal.record_mapping(registered, key, old)
+
+
+def retire(journal, binding):
+    scope = discover_callers(binding.value)
+
+    def detach():
+        disarm(scope, binding.witness_key)
+        _clear_caches(binding.kernel)
+        for tuner in scope.tuners:
+            tuner.cache = {}
+
+    journal.change(
+        lambda: JitSnapshot.take(binding.kernel, scope, binding.jit_scope),
+        lambda saved: saved.restore(),
+        detach,
+        same=same_source,
+    )
+    registered = registry()
+    if registered is not None and registered.get(binding.witness_key) is binding.kernel:
+        journal.mapping(registered, binding.witness_key, MISSING)

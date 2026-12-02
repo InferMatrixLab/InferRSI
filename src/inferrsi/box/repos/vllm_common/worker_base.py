@@ -108,6 +108,7 @@ class WorkerService:
             module_resolver=self._resolve_module,
             create_module_policy=self._create_module_path,
             allowed_target=config.is_target_allowed,
+            allowed_import=config.is_module_allowed,
             observe_check=self._observed,
         )
 

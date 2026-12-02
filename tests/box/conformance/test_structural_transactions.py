@@ -16,7 +16,7 @@ from inferrsi.box.endpoint import Endpoint
 from inferrsi.box.kernel.swap import ManagedModule, discover_targets
 from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
 from inferrsi.box.protocol import BoxError, Command, Identity, decode
-from tests.box.vllm_common.fake_jit import FakeJit
+from tests.box.vllm_common.fake_jit import FakeJit, FakeTuner
 
 
 class State:
@@ -146,6 +146,9 @@ def test_stacked_globals_and_exact_reverse(setup):
     state.requests = 9
     assert box.install(patch(box, module.__name__, source_b, name="B"))["code"] == "rolled_back"
     assert state.requests == 9 and module.helper is helper and helper() == 2
+    failed = patch(box, module.__name__, source_b + "\nBROKEN = 1 / 0\n", name="B")
+    assert box.install(failed)["code"] == "rolled_back"
+    assert module.helper is helper and helper() == 2 and "BROKEN" not in vars(module)
     assert box.install(patch(box, module.__name__, source_b, name="B"))["code"] == "ok"
     assert box.uninstall("A")["details"]["removed_patch_ids"] == ["B", "A"]
     assert box.source(module.__name__)["details"]["structure_hash"] == baseline["structure_hash"]
@@ -206,7 +209,6 @@ def test_signature_docstring_and_super_use_live_class(setup):
         BASE + "\nPENDING.append('leak')\n",
         BASE + "\nif G:\n    PENDING.append('leak')\n",
         BASE + "\nimport structural_cold_unknown\n",
-        BASE + "\nclass Invalid:\n    @PENDING.append\n    def leak(self):\n        pass\n",
         BASE.replace("DEFAULT = 3", "DEFAULT = 5"),
         BASE.replace("def old(self):", "def __init__(self):"),
         BASE.replace("return x + G", "global G\n    G = x\n    return G"),
@@ -532,7 +534,7 @@ def test_regrouped_declarations_preserve_the_live_bindings(setup):
     assert "__annotations__" not in vars(module)
 
 
-def test_static_import_never_calls_module_descriptor(setup, monkeypatch):
+def test_native_import_calls_module_descriptor_only_at_commit(setup, monkeypatch):
     module, _, endpoint, box = setup
     calls = []
 
@@ -549,7 +551,7 @@ def test_static_import_never_calls_module_descriptor(setup, monkeypatch):
     endpoint.preflight_mutation(command(box, "install", candidate.payload()))
     assert calls == [] and "VALUE" not in vars(module)
     assert box.install(candidate)["code"] == "ok"
-    assert module.VALUE == 4 and calls == []
+    assert module.VALUE == 4 and calls == ["VALUE"]
     assert box.uninstall()["code"] == "ok"
 
 
@@ -558,9 +560,13 @@ def test_structural_preflight_detects_active_original_frame(setup):
     source = BASE + "\ndef active(callback):\n    return callback()\n"
     assert box.install(patch(box, module.__name__, source, name="add"))["code"] == "ok"
     code = module.active.__code__
-    candidate = patch(box, module.__name__, source.replace("callback()", "(callback(),)"), name="B")
+    probes = []
+    module.probe = lambda: probes.append("exec")
+    changed = source.replace("callback()", "(callback(),)") + "\nPROBED = probe()\n"
+    candidate = patch(box, module.__name__, changed, name="B")
     outcome = module.active(lambda: box.install(candidate))
     assert outcome["code"] == "unsafe_point"
+    assert probes == [] and "PROBED" not in vars(module)
     assert module.active.__code__ is code
     assert box.uninstall()["code"] == "ok"
 
@@ -607,8 +613,10 @@ def test_live_nested_function_default_changes_are_refused_until_recreated(setup)
         "restart_required"
     )
     assert retained() == 7
-    assert box.uninstall("patch")["code"] == "ok"
+    assert box.uninstall("body")["code"] == "ok"
     assert retained() == 6
+    assert box.uninstall("patch")["code"] == "in_doubt"
+    assert box.isolated
 
 
 def test_enrolled_cold_module_with_effects_is_not_imported(setup):
@@ -1038,8 +1046,13 @@ def test_removed_method_can_be_replaced_by_data_after_the_read_is_rewritten(setu
     assert box.uninstall("rewrite")["code"] == "ok" and instance.report()() == 17
 
 
-def test_new_property_is_not_a_callable_fallback_for_a_removed_method(setup):
+@pytest.mark.parametrize("decorator", ["property", "cached_property", "opaque"])
+def test_new_descriptor_is_not_a_callable_fallback_for_a_removed_method(setup, decorator):
+    from functools import cached_property
+
     module, _, _, box = setup
+    module.cached_property = cached_property
+    module.opaque = lambda function: property(function)
     score = "\n    def score(self):\n        return 17\n"
     source = BASE + score + "\n    def report(self):\n        return self.score()\n"
     assert box.install(patch(box, module.__name__, source))["code"] == "ok"
@@ -1047,14 +1060,14 @@ def test_new_property_is_not_a_callable_fallback_for_a_removed_method(setup):
     old = module.Model.score
     candidate = source.replace(score, "").replace(
         "class Model(Parent):",
-        "    @property\n    def score(self):\n        return 29\n\nclass Model(Parent):",
+        f"    @{decorator}\n    def score(self):\n        return 29\n\nclass Model(Parent):",
     )
     assert box.install(patch(box, module.__name__, candidate, name="invalid"))["code"] == (
         "restart_required"
     )
     assert "score" not in vars(module.Parent) and module.Model.score is old
     assert instance.report() == 17
-    safe = candidate.replace("    @property\n", "")
+    safe = candidate.replace(f"    @{decorator}\n", "")
     assert box.install(patch(box, module.__name__, safe, name="valid"))["code"] == "ok"
     assert instance.report() == 29
 
@@ -1204,3 +1217,336 @@ def test_same_line_non_call_read_does_not_inherit_an_unrelated_call_shape(setup,
     after, value = instance.report(other)
     assert after(29) == 29 and value == 9
     assert box.uninstall("remove")["code"] == "ok" and instance.report(other)[0](17) == 18
+
+
+@pytest.mark.parametrize("create", [False, True])
+def test_native_dataclass_annotations_and_constants(setup, create):
+    module, _, endpoint, box = setup
+    source = """\
+from dataclasses import dataclass, field
+from typing import Optional
+import math
+
+ROWS = tuple(range(8))
+ALIGNMENT = len(ROWS) // math.gcd(4, 6)
+
+@dataclass
+class Helper:
+    counts: dict[str, list[int]] | None = field(default_factory=dict)
+    entries: list[int] = field(default_factory=list)
+
+    def length(self, value: Optional[int] = None) -> int | None:
+        return value or ALIGNMENT
+
+class Values(list):
+    def __init__(self):
+        super().__init__(ROWS)
+"""
+    name = module.__package__ + ".helpers" if create else module.__name__
+    if not create:
+        source += BASE.replace("def value(x=1):", "def value(x: int | None = ALIGNMENT):")
+    spec = patch(box, name, source, create=create)
+    before = sys.modules.copy(), vars(module).copy()
+    endpoint.preflight_mutation(command(box, "install", spec.payload()))
+    assert before == (sys.modules, vars(module))
+    assert box.install(spec)["code"] == "ok"
+    active = sys.modules[name]
+    first, second = active.Helper(), active.Helper()
+    assert first.counts == second.counts == {} and first.counts is not second.counts
+    assert first.entries == second.entries == [] and first.entries is not second.entries
+    assert first.length() == 4 and active.Values() == list(range(8))
+    assert active.Helper.__annotations__["counts"] == dict[str, list[int]] | None
+    assert active.Helper.length.__annotations__ == {"value": int | None, "return": int | None}
+    if not create:
+        assert active.value.__annotations__ == {"x": int | None}
+        assert active.value() == 6
+    assert box.uninstall()["code"] == "ok"
+    assert before == (sys.modules, vars(module))
+    assert module.value.__annotations__ == {}
+
+
+def test_native_wrappers_abc_super_and_witness_only_execute_at_commit(setup):
+    module, _, endpoint, box = setup
+    source = ("from abc import ABC\n" + BASE).replace(
+        "class Model(Parent):", "class Model(Parent, ABC):"
+    )
+    # This class shape is the already loaded source before the structural method edit.
+    peer_name = module.__package__ + ".abstract_model"
+    Path(module.__file__).with_name("abstract_model.py").write_text(source, encoding="utf-8")
+    peer = importlib.import_module(peer_name)
+    endpoint.log.register_module(
+        ManagedModule(
+            Path(module.__file__).parent, peer, discover_targets(Path(module.__file__).parent, peer)
+        )
+    )
+    calls = []
+
+    def wrap():
+        calls.append("constructed")
+
+        def decorate(fn):
+            def wrapper(*args, **kwargs):
+                return fn(*args, **kwargs)
+
+            return wrapper
+
+        return decorate
+
+    peer.wrap = wrap
+    endpoint.workloads["abstract"] = lambda _: peer.Model().with_super() + peer.helper()
+    methods = """\
+
+    @wrap()
+    def with_super(self, scale=DEFAULT) -> int | None:
+        return scale + super().measure()
+
+    @classmethod
+    def type_name(cls):
+        return cls.__name__
+
+    @staticmethod
+    def static():
+        return 2
+
+    @property
+    def property_value(self):
+        return super().measure()
+"""
+    updated = source + methods + "\n@wrap()\ndef helper():\n    return G\n"
+    spec = patch(box, peer_name, updated)
+    endpoint.preflight_mutation(command(box, "install", spec.payload()))
+    assert calls == [] and "with_super" not in vars(peer.Model)
+    assert box.install(spec)["code"] == "ok"
+    assert calls == ["constructed", "constructed"]
+    model = peer.Model()
+    assert (model.type_name(), model.static(), model.property_value) == ("Model", 2, 10)
+    result = box.check("abstract")["details"]
+    assert result["output"] == 15
+    assert result["witnesses"][peer_name + ":Model.with_super"] == {"hit": True, "calls": 1}
+    assert result["witnesses"][peer_name + ":helper"] == {"hit": True, "calls": 1}
+    assert box.uninstall()["code"] == "ok"
+    assert "with_super" not in vars(peer.Model) and "helper" not in vars(peer)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_compound_native_imports_added_export_from_an_edit(setup, reverse):
+    module, _, endpoint, box = setup
+    root = module.__package__
+    peer_source = "def peer():\n    return 3\n"
+    Path(module.__file__).with_name("peer.py").write_text(peer_source, encoding="utf-8")
+    peer = importlib.import_module(root + ".peer")
+    directory = Path(module.__file__).parent
+    endpoint.log.register_module(ManagedModule(directory, peer, discover_targets(directory, peer)))
+    edits = (
+        patch(box, peer.__name__, peer_source + "\ndef new_export():\n    return 7\n"),
+        patch(
+            box,
+            module.__name__,
+            "from .peer import new_export\n"
+            + BASE.replace("return x + G", "return new_export() + x"),
+        ),
+    )
+    assert (
+        box.install(CompoundPatchSpec("edits", edits[::-1] if reverse else edits))["code"] == "ok"
+    )
+    assert module.new_export is peer.new_export and module.value() == 8
+    assert box.uninstall("edits")["code"] == "ok"
+    assert module.value() == 3 and not hasattr(peer, "new_export")
+    cycle = (
+        patch(box, peer.__name__, "from .model import value\n" + peer_source),
+        patch(box, module.__name__, "from .peer import peer\n" + BASE),
+    )
+    assert box.install(CompoundPatchSpec("cycle", cycle))["code"] == "invalid_request"
+    assert "value" not in vars(peer) and "peer" not in vars(module)
+
+
+def test_local_import_admission_and_cold_import_undo(setup):
+    module, _, endpoint, box = setup
+    new = module.__package__ + ".helpers"
+    candidate = CompoundPatchSpec(
+        "imports",
+        (
+            patch(
+                box,
+                module.__name__,
+                BASE.replace(
+                    "return x + G",
+                    "from .helpers import EXTRA\n    import math\n"
+                    "    import ipaddress\n"
+                    "    return EXTRA + math.gcd(x, 6) + ipaddress.IPv4Address(0).version",
+                ),
+            ),
+            patch(box, new, "EXTRA = 9\n", create=True),
+        ),
+    )
+    endpoint.preflight_mutation(command(box, "install", candidate.payload()))
+    assert new not in sys.modules
+    assert box.install(candidate)["code"] == "ok" and module.value() == 14
+    assert box.uninstall()["code"] == "ok" and new not in sys.modules
+    invalid = patch(
+        box,
+        module.__name__,
+        BASE.replace("return x + G", "import denied_cold_import\n    return x + G"),
+    )
+    assert box.install(invalid)["code"] == "restart_required"
+    assert "denied_cold_import" not in sys.modules
+
+    cold_name = module.__package__ + ".cold"
+    Path(module.__file__).with_name("cold.py").write_text("OFFSET = 4\n", encoding="utf-8")
+    endpoint.log.allowed_import = {cold_name}.__contains__
+    spec = patch(box, module.__name__, "from .cold import OFFSET\n" + BASE)
+    assert box.install(spec)["code"] == "ok" and module.OFFSET == 4
+    assert box.uninstall()["code"] == "ok"
+    assert cold_name not in sys.modules and "cold" not in vars(sys.modules[module.__package__])
+
+
+@pytest.mark.parametrize("pollution", [None, "module", "binding", "registry"])
+def test_native_exec_exception_settles_only_if_reversal_is_clean(setup, monkeypatch, pollution):
+    module, _, endpoint, box = setup
+    probes = []
+    registry = {}
+    runtime = ModuleType("triton.runtime.jit")
+    runtime._triton_jit_function_registry = registry
+    monkeypatch.setitem(sys.modules, runtime.__name__, runtime)
+    leaked_name = module.__package__ + ".residue"
+
+    def fail():
+        probes.append("exec")
+        if pollution == "module":
+            sys.modules[leaked_name] = ModuleType(leaked_name)
+        elif pollution == "binding":
+            module.LEAK = True
+        elif pollution == "registry":
+            registry["stray"] = object()
+        raise RuntimeError("constructor failed")
+
+    module.fail = fail
+    source = BASE + "\nTRANSIENT = tuple(range(8))\n\n@fail()\ndef added():\n    return 1\n"
+    rejected = source.replace("def old(self):", "def __init__(self):")
+    assert box.install(patch(box, module.__name__, rejected))["code"] == "restart_required"
+    spec = patch(box, module.__name__, source)
+    endpoint.preflight_mutation(command(box, "install", spec.payload()))
+    assert probes == [] and "TRANSIENT" not in vars(module)
+    result = box.install(spec)
+    assert probes == ["exec"] and "TRANSIENT" not in vars(module) and "added" not in vars(module)
+    if pollution:
+        assert result["code"] == "in_doubt" and box.isolated
+        assert box.source(module.__name__)["code"] == "in_doubt"
+    else:
+        assert result["code"] == "rolled_back" and not box.isolated
+        assert (
+            box.install(patch(box, module.__name__, BASE.replace("G = 2", "G = 5")))["code"] == "ok"
+        )
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_undo_checks_nested_functions_created_during_the_patch(setup, fallback):
+    module, _, _, box = setup
+    baseline = (
+        BASE + "\ndef factory(base):\n    def inner():\n        return base\n    return inner\n"
+    )
+    assert box.install(patch(box, module.__name__, baseline, name="baseline"))["code"] == "ok"
+    body = "inner" if fallback else "replacement"
+    candidate = baseline.replace("inner", body).replace("return base", "return 2 * base")
+    assert box.install(patch(box, module.__name__, candidate, name="candidate"))["code"] == "ok"
+    escaped = module.factory(7)
+    assert escaped() == 14
+    result = box.uninstall("candidate")
+    if fallback:
+        assert result["code"] == "ok" and escaped() == 7
+    else:
+        assert result["code"] == "in_doubt" and box.isolated
+
+
+def test_native_parameterized_jit_registration_deletion_and_restore(setup, monkeypatch):
+    module, _, _, box = setup
+    registry = {}
+    runtime = ModuleType("triton.runtime.jit")
+    runtime._triton_jit_function_registry = registry
+    monkeypatch.setitem(sys.modules, runtime.__name__, runtime)
+
+    def construct(*, debug):
+        assert debug
+
+        def decorator(fn):
+            assert "__inferrsi_box_hit__" not in fn.__code__.co_names
+            kernel = FakeJit(fn)
+            registry[f"{fn.__module__}:{fn.__qualname__}"] = kernel
+            return FakeTuner(kernel)
+
+        return decorator
+
+    def abort(_):
+        raise RuntimeError("outer decorator failed")
+
+    module.construct = construct
+    module.abort = abort
+    definition = "\n@construct(debug=True)\ndef fast(x):\n    return x + 10\n"
+    caller = BASE.replace("return x + G", "return fast.run(x)")
+    partial = definition.replace("@construct", "@abort\n@construct")
+    assert box.install(patch(box, module.__name__, caller + partial))["code"] == "rolled_back"
+    assert not registry and "fast" not in vars(module)
+    failed = patch(box, module.__name__, caller + definition + "\nBROKEN = 1 / 0\n")
+    assert box.install(failed)["code"] == "rolled_back"
+    assert not registry and "fast" not in vars(module)
+    assert box.install(patch(box, module.__name__, caller + definition))["code"] == "ok"
+    wrapped = module.fast
+    key = f"{module.__name__}:fast"
+    assert registry[key] is wrapped.fn
+    proof = box.check("value", 4)["details"]
+    assert proof["output"] == 14 and proof["witnesses"][key]["triton_launches"] == 1
+    assert proof["witnesses"][key]["compiled_cache_entries"] == 1
+
+    assert (
+        box.install(patch(box, module.__name__, caller, name="live"))["code"] == "restart_required"
+    )
+    module.alias = wrapped
+    assert (
+        box.install(patch(box, module.__name__, BASE, name="alias"))["code"] == "restart_required"
+    )
+    del module.alias
+    assert box.install(patch(box, module.__name__, BASE, name="delete"))["code"] == "ok"
+    assert key not in registry and not wrapped.fn.pre_run_hooks and not wrapped.cache
+    assert not wrapped.fn.device_caches
+    assert box.uninstall("delete")["code"] == "ok"
+    assert module.fast is wrapped and registry[key] is wrapped.fn
+    assert box.check("value", 4)["details"]["output"] == 14
+    assert box.uninstall()["code"] == "ok"
+    assert not registry and not wrapped.fn.pre_run_hooks and not wrapped.cache
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_construction_with_an_in_place_global_change_requires_respawn(setup, raises):
+    module, _, endpoint, box = setup
+    pending = module.PENDING
+
+    def mutate():
+        pending.append("side effect")
+        if raises:
+            raise RuntimeError("construction failed")
+        return None
+
+    module.mutate = mutate
+    candidate = patch(box, module.__name__, BASE + "\nCANDIDATE = mutate()\n")
+    endpoint.preflight_mutation(command(box, "install", candidate.payload()))
+    assert pending == [] and "CANDIDATE" not in vars(module)
+    assert box.install(candidate)["code"] == "in_doubt"
+    assert module.PENDING is pending and pending == ["side effect"] and box.isolated
+    assert box.uninstall()["code"] == "in_doubt"
+
+
+def test_failed_cold_import_reverses_loaded_parent_package(setup):
+    module, _, endpoint, box = setup
+    package = Path(module.__file__).parent / "cold_package"
+    package.mkdir()
+    (package / "__init__.py").write_text("LOADED = True\n", encoding="utf-8")
+    expected = module.__package__ + ".cold_package"
+    endpoint.log.allowed_import = {expected + ".absent"}.__contains__
+
+    candidate = patch(box, module.__name__, "from .cold_package.absent import VALUE\n" + BASE)
+    endpoint.preflight_mutation(command(box, "install", candidate.payload()))
+    assert expected not in sys.modules
+    assert box.install(candidate)["code"] == "rolled_back"
+    assert expected not in sys.modules and "cold_package" not in vars(
+        sys.modules[module.__package__]
+    )

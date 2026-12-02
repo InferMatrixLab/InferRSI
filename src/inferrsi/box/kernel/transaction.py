@@ -5,8 +5,10 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from functools import partial
 from graphlib import CycleError, TopologicalSorter
 from importlib.machinery import all_suffixes
+from itertools import chain
 from pathlib import Path
 from time import monotonic
 from types import ModuleType
@@ -15,9 +17,23 @@ from uuid import uuid4, uuid5
 
 from ..patch import PatchSpec, install_summary
 from ..protocol import BoxError, source_hash
-from . import syntax
-from .journal import Journal
-from .swap import ManagedModule, SourcePlan, _has_alias, _parse, _resolve, validate_method_removals
+from . import jit, syntax
+from .journal import MISSING, Journal, same_mapping
+from .swap import (
+    ManagedModule,
+    SourcePlan,
+    _has_alias,
+    _resolve,
+    validate_method_removals,
+)
+
+
+def _contents(value):
+    if type(value) is dict:
+        return tuple(chain.from_iterable(value.items()))
+    if type(value) is set:
+        return tuple(sorted(value, key=id))
+    return tuple(value)
 
 
 class RequestState(Protocol):
@@ -37,6 +53,7 @@ class Change:
     plan: SourcePlan
     creates: bool = False
     structural: bool = True
+    imports: frozenset[str] = frozenset()
 
     @property
     def codes(self):
@@ -49,6 +66,7 @@ class Installed:
     changes: tuple[Change, ...]
     undo: tuple = ()
     effects: dict[str, object] = field(default_factory=dict)
+    closures: tuple = ()
 
 
 @dataclass
@@ -56,8 +74,10 @@ class Checkpoint:
     changes: list[Change]
     stack: list[Installed]
     state: object
-    modules: dict
+    mappings: tuple
+    registry: dict | None
     journal: Journal = field(default_factory=Journal)
+    closures: tuple = ()
 
 
 class TransactionLog:
@@ -69,12 +89,14 @@ class TransactionLog:
         module_resolver: Callable[[str], ManagedModule] | None = None,
         create_module_policy=None,
         allowed_target=None,
+        allowed_import=None,
     ):
         self.modules = modules
         self.state = state
         self.module_resolver = module_resolver
         self.create_module_policy = create_module_policy
         self.allowed_target = allowed_target
+        self.allowed_import = allowed_import or (lambda _: False)
         self.stack: list[Installed] = []
         self._id_namespace = uuid4()
 
@@ -116,25 +138,24 @@ class TransactionLog:
 
     def _created_modules(self, candidates):
         created = {}
-        declarations = {}
-        for name, patch in candidates.items():
+        for name in candidates:
             if self.create_module_policy is None:
                 syntax.reject("no module creation policy is enrolled")
             root = Path(self.create_module_policy(name))
             if name in sys.modules:
                 syntax.reject("new module would shadow an existing source or module")
             parent, _, leaf = name.rpartition(".")
-            if parent not in candidates:
-                package = sys.modules.get(parent)
-                if not isinstance(package, ModuleType) or "__path__" not in syntax.raw_namespace(
-                    package
-                ):
-                    syntax.reject("new module needs an already loaded or staged parent package")
-                if leaf in syntax.raw_namespace(package):
-                    syntax.reject("new module would shadow a parent package attribute")
             locations = [root.with_suffix("")]
             if parent not in candidates:
-                paths = syntax.raw_namespace(package)["__path__"]
+                package = sys.modules.get(parent)
+                parent_namespace = (
+                    syntax.raw_namespace(package) if isinstance(package, ModuleType) else {}
+                )
+                if "__path__" not in parent_namespace:
+                    syntax.reject("new module needs an already loaded or staged parent package")
+                if leaf in parent_namespace:
+                    syntax.reject("new module would shadow a parent package attribute")
+                paths = parent_namespace["__path__"]
                 if type(paths) not in (list, tuple) or not all(
                     isinstance(item, str) for item in paths
                 ):
@@ -157,24 +178,47 @@ class TransactionLog:
                     else lambda target, name=name: self.allowed_target(name, target)
                 ),
             )
-            declarations[name] = _parse(patch.source, str(root))
+        return created
 
+    def _order_changes(self, changes, created):
         order = TopologicalSorter()
-        for name, tree in declarations.items():
-            dependencies = {name.rpartition(".")[0]}
-            for statement in tree.body:
-                if syntax._key(statement, False) and syntax._key(statement, False)[0] == "import":
-                    imports = syntax.imports(statement, created[name].module.__package__)
-                    for module, item in imports:
-                        dependencies.add(module)
-                        if item.member is not None:
-                            dependencies.add(f"{item.module}.{item.member}")
-            order.add(name, *(dependencies & candidates.keys()))
+
+        def allowed(name):
+            return (
+                sys.modules.get(name) is not None
+                or name in created
+                or name.partition(".")[0] in sys.stdlib_module_names
+                or self.allowed_import(name)
+            )
+
+        for name, change in changes.items():
+            names = set()
+            for source, members in change.plan.requested_imports:
+                names.add(source)
+                loaded = sys.modules.get(source)
+                namespace = syntax.raw_namespace(loaded) if loaded is not None else {}
+                exports = changes[source].plan.exports if source in changes else ()
+                for member in members:
+                    child = f"{source}.{member}"
+                    if child in changes or (
+                        "__path__" in namespace
+                        and member not in namespace
+                        and member not in exports
+                    ):
+                        names.add(child)
+            if any(not allowed(item) for item in names):
+                syntax.reject(
+                    "import needs an already loaded or staged module or an allowed source"
+                )
+            change.imports = frozenset(names)
+            dependencies = (names | {name.rpartition(".")[0]}) & changes.keys()
+            if not change.creates:
+                dependencies.discard(name)
+            order.add(name, *sorted(dependencies))
         try:
-            ordered = tuple(order.static_order())
+            return [changes[name] for name in order.static_order()]
         except CycleError as exc:
-            raise BoxError("invalid_request", "new module imports form a cycle") from exc
-        return created, ordered
+            raise BoxError("invalid_request", "compound patch imports form a cycle") from exc
 
     def install(self, patch: PatchSpec):
         return self.install_group(patch.patch_id, (patch,), install_summary(patch.payload()))
@@ -184,28 +228,27 @@ class TransactionLog:
     ) -> tuple[list[Change], list[Installed], dict]:
         if any(entry.patch_id == patch_id for entry in self.stack):
             raise BoxError("conflict", "patch ID is already installed")
-        edits = tuple(edits)
-        candidates = {patch.module: patch for patch in edits if patch.action == "create"}
-        created, order = self._created_modules(candidates)
-        staged = {name: ModuleType(name) for name in order}
-        changes = []
-        for name in order:
-            patch = candidates[name]
-            module = created[name]
-            plan = module.prepare(patch, staged=staged)
-            vars(staged[name]).update(plan.exported)
-            changes.append(Change(module, patch.source, plan, creates=True))
-        for patch in edits:
-            if patch.action == "edit":
-                module = self.inspect_module(patch.module)
-                changes.append(
-                    Change(
-                        module,
-                        patch.source,
-                        module.prepare(patch, staged=staged, enrolled=self.modules.values()),
-                        structural=not patch.targets,
-                    )
+        edits = {patch.module: patch for patch in edits}
+        created = self._created_modules(
+            {name for name, patch in edits.items() if patch.action == "create"}
+        )
+        modules = {
+            name: created[name] if name in created else self.inspect_module(name) for name in edits
+        }
+        enrolled = (*self.modules.values(), *modules.values())
+        changes = self._order_changes(
+            {
+                name: Change(
+                    module,
+                    edits[name].source,
+                    module.prepare(edits[name], enrolled=enrolled),
+                    creates=name in created,
+                    structural=not edits[name].targets,
                 )
+                for name, module in modules.items()
+            },
+            created,
+        )
         prospective = {name: (module, None, module.source) for name, module in self.modules.items()}
         prospective.update(
             (change.module.module.__name__, (change.module, change.plan, change.source))
@@ -260,19 +303,48 @@ class TransactionLog:
                 raise BoxError("in_doubt", "uninstall could not prove its live bindings") from exc
             raise
 
+    def _namespaces(self, changes):
+        modules = {name: module.module for name, module in self.modules.items()}
+        for change in changes:
+            module = change.module.module
+            name = module.__name__
+            modules[name] = module
+            parent = module.__package__
+            if parent in sys.modules:
+                modules[parent] = sys.modules[parent]
+        return tuple(syntax.raw_namespace(module) for module in modules.values())
+
     def checkpoint(self, changes: list[Change]):
         try:
-            return Checkpoint(changes, self.stack, self.state.snapshot(), sys.modules.copy())
+            registry = jit.registry()
+            spaces = (sys.modules, *self._namespaces(changes))
+            if registry is not None:
+                spaces = (*spaces, registry)
+            return Checkpoint(
+                changes,
+                self.stack,
+                self.state.snapshot(),
+                tuple((space, space.copy()) for space in spaces),
+                registry,
+            )
         except Exception as exc:
             raise BoxError("in_doubt", "could not record request state before mutation") from exc
 
     def _restore(self, checkpoint):
-        checkpoint.journal.undo_to(0)
+        try:
+            for closure in checkpoint.closures:
+                closure.restore(Journal())
+        finally:
+            checkpoint.journal.undo_to(0)
         self.state.restore(checkpoint.state)
         self.stack = checkpoint.stack
         self.verify(quiescent=True)
-        if not self._same_modules(checkpoint.modules):
-            raise BoxError("in_doubt", "untracked module changes survived reversal")
+        if (
+            sys.modules is not checkpoint.mappings[0][0]
+            or jit.registry() is not checkpoint.registry
+            or any(not same_mapping(space, before) for space, before in checkpoint.mappings)
+        ):
+            raise BoxError("in_doubt", "untracked bindings survived reversal")
         if self.state.snapshot() != checkpoint.state:
             raise BoxError("in_doubt", "request state reversal did not verify")
 
@@ -301,11 +373,43 @@ class TransactionLog:
         except BaseException as exc:
             raise BoxError("in_doubt", "could not verify group reversal") from exc
 
-    @staticmethod
-    def _same_modules(expected):
-        return sys.modules.keys() == expected.keys() and all(
-            sys.modules[name] is value for name, value in expected.items()
-        )
+    def _run_source(self, code, namespace, scratch, *, change, journal, containers):
+        cold = change.imports - sys.modules.keys()
+        modules = sys.modules.copy() if cold else {}
+        packages = {
+            name: space.copy()
+            for name, module in modules.items()
+            if isinstance(module, ModuleType)
+            and "__path__" in (space := syntax.raw_namespace(module))
+        }
+        # Native construction can change a container without rebinding its name.
+        mutable = [(value, _contents(value)) for value in containers]
+        fresh = namespace.copy() if namespace is scratch else None
+        registered = jit.registry()
+        before = registered.copy() if registered is not None else None
+        try:
+            exec(code, namespace, scratch)
+        finally:
+            if fresh is not None:
+                journal.track_mapping(namespace, fresh)
+            for name in sys.modules.keys() - modules.keys() if cold else ():
+                module = sys.modules[name]
+                space = syntax.raw_namespace(module) if isinstance(module, ModuleType) else {}
+                spec = space.get("__spec__")
+                if spec is None or spec.name != name or spec.loader is None:
+                    continue
+                journal.record_mapping(sys.modules, name, MISSING)
+                parent, _, leaf = name.rpartition(".")
+                if parent in packages:
+                    space = syntax.raw_namespace(modules[parent])
+                    if space.get(leaf) is module:
+                        journal.record_mapping(space, leaf, packages[parent].get(leaf, MISSING))
+            jit.record_registrations(journal, registered, before, namespace, change.plan.additions)
+            if any(
+                tuple(map(id, _contents(value))) != tuple(map(id, items))
+                for value, items in mutable
+            ):
+                raise BoxError("in_doubt", "source construction changed a live container")
 
     @staticmethod
     def _activate(journal, module):
@@ -332,9 +436,14 @@ class TransactionLog:
         self.verify_plan(changes, stack)
         if monotonic() >= deadline:
             raise BoxError("deadline_exceeded", "command expired before mutation")
-        modules = checkpoint.modules
         try:
             if len(stack) > len(self.stack):
+                containers = {
+                    id(value): value
+                    for _, before in checkpoint.mappings[1:]
+                    for key, value in before.items()
+                    if key != "__builtins__" and type(value) in (dict, list, set)
+                }
                 for change in changes:
                     module = change.module
                     name = module.module.__name__
@@ -354,11 +463,27 @@ class TransactionLog:
                         journal.mapping(syntax.raw_namespace(package), leaf, module.module)
                         self._activate(journal, module)
                         journal.mapping(self.modules, name, module)
-                        journal.attr(module, "source", change.source)
-                    module.apply(change.plan, change.source, journal)
-                    if not change.creates:
-                        journal.attr(module, "source", change.source)
+                    module.apply(
+                        change.plan,
+                        change.source,
+                        journal,
+                        partial(
+                            self._run_source,
+                            change=change,
+                            journal=journal,
+                            containers=containers.values(),
+                        ),
+                    )
+                    journal.attr(module, "source", change.source)
                 stack[-1].undo = journal.commit_slice(mark)
+                stack[-1].closures = checkpoint.closures = tuple(
+                    closure
+                    for change in changes
+                    for compiled in (*change.plan.codes.values(), *change.plan.additions.values())
+                    for closure in compiled.reversals
+                )
+                for closure in checkpoint.closures:
+                    closure.arm()
             elif len(stack) < len(self.stack):
                 for entry in reversed(self.stack[len(stack) :]):
                     retired, exports = [], []
@@ -373,12 +498,12 @@ class TransactionLog:
                             exports.extend((module, *definitions))
                             exports.extend(
                                 value
-                                for name in change.plan.writes
+                                for name, value in change.module._declarations.items()
                                 if name not in change.plan.imports
-                                and isinstance(
-                                    value := vars(module).get(name), (list, dict, set, frozenset)
-                                )
+                                and isinstance(value, (list, dict, set, frozenset))
                             )
+                    for closure in entry.closures:
+                        closure.restore(journal)
                     journal.revert(entry.undo)
                     if retired:
                         identities = {id(value) for value in retired}
@@ -395,18 +520,12 @@ class TransactionLog:
             if tuple(reset_items) != self.state.reset_items:
                 raise ValueError("actual reset items do not match the state profile")
             self.verify(quiescent=True)
-            expected_modules = modules.copy()
-            for change in changes:
-                module = change.module
-                if change.creates:
-                    name = module.module.__name__
-                    if name in self.modules:
-                        expected_modules[name] = module.module
-                    else:
-                        expected_modules.pop(name, None)
             proof = {**details, **self._proof(stack=stack), "reset_items": reset_items}
-            if not self._same_modules(expected_modules):
-                raise BoxError("in_doubt", "mutation made unjournaled changes to sys.modules")
+            journal.verify_mappings(checkpoint.mappings)
+            if sys.modules is not checkpoint.mappings[0][0]:
+                raise BoxError("in_doubt", "sys.modules identity changed")
+            if checkpoint.registry is not None and jit.registry() is not checkpoint.registry:
+                raise BoxError("in_doubt", "JIT registry identity changed")
             if monotonic() >= deadline:
                 raise BoxError("deadline_exceeded", "command expired during mutation")
         except BaseException as exc:

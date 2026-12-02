@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from operator import is_
 
 from ..protocol import BoxError
+from .syntax import raw_namespace
 
 MISSING = object()
 
@@ -15,8 +16,10 @@ def _put(mapping, name, value):
         mapping[name] = value
 
 
-def same_objects(first, second):
-    return all(a is b for a, b in zip(first, second, strict=True))
+def same_mapping(first, second):
+    return first.keys() == second.keys() and all(
+        first[key] is value for key, value in second.items()
+    )
 
 
 @dataclass(frozen=True)
@@ -26,6 +29,7 @@ class Entry:
     before: object
     after: object
     same: object = is_
+    slot: tuple | None = None
 
     def verify(self):
         if not self.same(self.read(), self.after):
@@ -44,20 +48,41 @@ class Journal:
     def commit_slice(self, mark):
         return tuple(self._entries[mark:])
 
-    def change(self, read, write, apply, *, same=is_):
+    def change(self, read, write, apply, *, same=is_, slot=None):
         before = read()
         try:
             apply()
         finally:
-            self._entries.append(Entry(read, write, before, read(), same))
+            self._entries.append(Entry(read, write, before, read(), same, slot))
 
-    def set(self, read, write, value, *, same=is_):
-        self.change(read, write, lambda: write(value), same=same)
-        if not same(self._entries[-1].after, value):
+    def set(self, read, write, value, *, slot=None):
+        self.change(read, write, lambda: write(value), slot=slot)
+        if self._entries[-1].after is not value:
             raise BoxError("in_doubt", "journaled write did not settle")
 
     def mapping(self, mapping, name, value):
-        self.set(lambda: mapping.get(name, MISSING), lambda item: _put(mapping, name, item), value)
+        self.set(
+            lambda: mapping.get(name, MISSING),
+            lambda item: _put(mapping, name, item),
+            value,
+            slot=(mapping, name),
+        )
+
+    def record_mapping(self, mapping, name, before):
+        self._entries.append(
+            Entry(
+                lambda: mapping.get(name, MISSING),
+                lambda item: _put(mapping, name, item),
+                before,
+                mapping.get(name, MISSING),
+                slot=(mapping, name),
+            )
+        )
+
+    def track_mapping(self, mapping, before):
+        for name in mapping.keys() | before.keys():
+            if mapping.get(name, MISSING) is not before.get(name, MISSING):
+                self.record_mapping(mapping, name, before.get(name, MISSING))
 
     def attr(self, obj, name, value):
         self.set(lambda: getattr(obj, name), lambda item: setattr(obj, name, item), value)
@@ -69,7 +94,7 @@ class Journal:
             else:
                 setattr(owner, name, item)
 
-        self.set(lambda: vars(owner).get(name, MISSING), write, value)
+        self.set(lambda: raw_namespace(owner).get(name, MISSING), write, value)
 
     @staticmethod
     def _undo(entry):
@@ -85,4 +110,23 @@ class Journal:
 
     def revert(self, entries):
         for entry in reversed(entries):
-            self.change(entry.read, entry.write, lambda: self._undo(entry), same=entry.same)
+            self.change(
+                entry.read,
+                entry.write,
+                lambda: self._undo(entry),
+                same=entry.same,
+                slot=entry.slot,
+            )
+
+    def verify_mappings(self, snapshots):
+        """Project owned writes onto checkpoint bindings, including inverse writes."""
+        expected = {id(space): before.copy() for space, before in snapshots}
+        for entry in self._entries:
+            if entry.slot is not None:
+                space, key = entry.slot
+                if (values := expected.get(id(space))) is not None:
+                    if values.get(key, MISSING) is not entry.before:
+                        raise BoxError("in_doubt", "a binding changed before a journaled write")
+                    _put(values, key, entry.after)
+        if any(not same_mapping(space, expected[id(space)]) for space, _ in snapshots):
+            raise BoxError("in_doubt", "mutation made unjournaled binding changes")
