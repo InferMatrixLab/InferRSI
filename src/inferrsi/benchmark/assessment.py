@@ -274,9 +274,8 @@ def _binding(prepared, evidence):
                  "Declared candidate identity differs.", "IdentityMismatch")
         for item in record["bound_inputs"]:
             if (isinstance(item, dict) and item.get("role") == record["candidate"]["input_role"]
-                    and item.get("attempt_id") == record["attempt_id"]
-                    and item.get("expected_sha256") is not None):
-                _require(item["expected_sha256"] == prepared["expected_candidate"]["sha256"],
+                    and item.get("attempt_id") == record["attempt_id"]):
+                _require(item.get("expected_sha256") == prepared["expected_candidate"]["sha256"],
                          "Declared candidate expectation differs.", "IdentityMismatch")
     return record
 
@@ -293,6 +292,13 @@ def _captured_candidate(prepared, record, reader):
     item = matches[0]
     ref, digest = item.get("retained_ref"), item.get("actual_sha256")
     if not isinstance(ref, dict) or digest != ref.get("sha256") or item.get("captured_at") is None:
+        return None
+    expected = prepared["expected_candidate"]
+    if expected is not None and digest != expected["sha256"]:
+        return None
+    if item.get("expected_sha256") is not None and digest != item["expected_sha256"]:
+        return None
+    if item.get("identity_status") in ("mismatched", "error"):
         return None
     try:
         _timestamp(item["captured_at"])
