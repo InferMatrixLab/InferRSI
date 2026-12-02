@@ -2,9 +2,12 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
+
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="Ascend replay uses POSIX device locks")
 
 
 def _write_hot_arm(root, profile, revision, cards, manifest):
@@ -51,3 +54,27 @@ def test_audit_requires_one_revision_across_profiles(tmp_path, monkeypatch, mixe
     assert report["verified_device_cases"] == report["required_device_cases"] == 2
     assert report["revision"] == (None if mixed else revision)
     assert report["profile_revisions"] == {"native-single": revision, "native-tp4": tp4_revision}
+
+
+def test_legacy_replay_retains_the_archived_activation_fixtures(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).with_name("vllm_ascend") / "launchers"))
+    from replay import REPO, SCRIPTS, retain_legacy_fixtures
+
+    workspace = tmp_path / "workspace"
+    source = workspace / SCRIPTS.relative_to(REPO) / "fixtures" / "legacy"
+    source.mkdir(parents=True)
+    fixtures = {"sitecustomize.py": b"# startup fixture\n", "run_activation_fault.py": b"# fault\n"}
+    for name, data in fixtures.items():
+        (source / name).write_bytes(data)
+    root = tmp_path / "legacy"
+    root.mkdir()
+
+    retain_legacy_fixtures(workspace, root)
+    retain_legacy_fixtures(workspace, root)
+    directory = root / "activation-fixture"
+    assert {fixture.name: fixture.read_bytes() for fixture in directory.iterdir()} == fixtures
+
+    (source / "sitecustomize.py").write_bytes(b"# changed checkout\n")
+    with pytest.raises(RuntimeError, match="retained activation fixture differs"):
+        retain_legacy_fixtures(workspace, root)
+    assert (directory / "sitecustomize.py").read_bytes() == fixtures["sitecustomize.py"]

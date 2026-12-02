@@ -278,11 +278,26 @@ def prepare_suite(root, manifest, revision, image_id, cards, profile):
     return spec
 
 
+def retain_legacy_fixtures(workspace, root):
+    source = workspace / SCRIPTS.relative_to(REPO) / "fixtures" / "legacy"
+    retained = root / "activation-fixture"
+    retained.mkdir(exist_ok=True)
+    for name in ("sitecustomize.py", "run_activation_fault.py"):
+        data = (source / name).read_bytes()
+        target = retained / name
+        if not target.exists():
+            target.write_bytes(data)
+        elif target.read_bytes() != data:
+            raise RuntimeError(f"retained activation fixture differs from the checkout: {name}")
+
+
 def run_suite(args, suite, workspace, spec, model, npu_smi):
     root = args.output / suite
     cards = spec["cards"]
     selected = (args.arm,) if args.arm else CASES[suite]
     with lock_cards(cards, args.lock_prefix):
+        if suite == "legacy":
+            retain_legacy_fixtures(workspace, root)
         for arm in selected:
             stage = root / "results" / arm
             if stage.exists():
