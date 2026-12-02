@@ -81,8 +81,10 @@ def check_case(root, suite, arm):
         and spec["profile"] == suite
         and manifest.is_file()
         and hashlib.sha256(manifest.read_bytes()).hexdigest() == spec["model_attestation_sha256"]
+        and (evidence.get("lease_id") == spec["lease"] if is_legacy else evidence.get("arm") == arm)
         and (
-            evidence.get("lease_id") == spec["lease"] if is_legacy else evidence.get("arm") == arm
+            suite not in {"triton-eager", "triton-full"}
+            or evidence.get("profile") == suite.removeprefix("triton-")
         ),
         "validator_completed": "failure" not in evidence
         and (is_legacy or evidence.get("complete") is True),
