@@ -650,7 +650,6 @@ def test_enter_namespace_mounts_parent_before_child_without_touching_existing_ta
         if argv and argv[0] == "mount":
             mount_calls.append(list(argv))
             if argv[1:3] == ["--bind", str(root)]:
-                # Simulate the host tree appearing inside the jail once root is bound.
                 target_trial = Path(argv[3]) / "trial"
                 real_mkdir(target_trial, parents=True, exist_ok=True)
                 real_touch(target_trial / "pinned.txt")
