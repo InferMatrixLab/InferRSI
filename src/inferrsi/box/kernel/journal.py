@@ -1,9 +1,11 @@
 """Reversible writes at a Box transaction safe point."""
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from itertools import chain
 from operator import is_
+from sys import getrefcount
+from types import FunctionType
 
 from ..protocol import BoxError
 from .syntax import raw_namespace
@@ -36,6 +38,53 @@ class Entry:
     def verify(self):
         if not self.same(self.read(), self.after):
             raise BoxError("in_doubt", "journaled binding was changed outside Box")
+
+
+class OwnedReferences:
+    """Attribute incoming references from journal values and their Python containers."""
+
+    def __init__(self, roots, counts, slots):
+        self.counts = counts
+        self.containers = {}
+        self.parents = defaultdict(set)
+        seen = set()
+        pending = list(roots)
+        while pending:
+            value = pending.pop()
+            key = id(value)
+            if key in seen:
+                continue
+            seen.add(key)
+            kind = type(value)
+            if kind is FunctionType:
+                for name in ("__defaults__", "__kwdefaults__"):
+                    defaults = getattr(value, name)
+                    if defaults is not None:
+                        if (key, name) not in slots:
+                            counts[id(defaults)] += 1
+                        pending.append(defaults)
+            if kind not in (dict, tuple, list, set, frozenset):
+                continue
+            self.containers[key] = value
+            counts[key] += 1  # This index itself retains the container.
+            items = chain.from_iterable(value.items()) if kind is dict else value
+            for item in items:
+                counts[id(item)] += 1
+                self.parents[id(item)].add(key)
+                pending.append(item)
+
+    def escaped_container(self, key):
+        seen = set()
+        pending = list(self.parents[key])
+        while pending:
+            parent = pending.pop()
+            if parent in seen:
+                continue
+            seen.add(parent)
+            if getrefcount(self.containers[parent]) > self.counts[parent] + 1:
+                return True
+            pending.extend(self.parents[parent])
+        return False
 
 
 class Journal:
@@ -87,7 +136,12 @@ class Journal:
                 self.record_mapping(mapping, name, before.get(name, MISSING))
 
     def attr(self, obj, name, value):
-        self.set(lambda: getattr(obj, name), lambda item: setattr(obj, name, item), value)
+        self.set(
+            lambda: getattr(obj, name),
+            lambda item: setattr(obj, name, item),
+            value,
+            slot=(obj, name),
+        )
 
     def class_attr(self, owner, name, value):
         def write(item):
@@ -96,7 +150,7 @@ class Journal:
             else:
                 setattr(owner, name, item)
 
-        self.set(lambda: raw_namespace(owner).get(name, MISSING), write, value)
+        self.set(lambda: raw_namespace(owner).get(name, MISSING), write, value, slot=(owner, name))
 
     @staticmethod
     def _undo(entry):
@@ -122,21 +176,28 @@ class Journal:
 
     def owned_references(self, retained, snapshots, containers):
         entries = {id(entry): entry for entry in chain(retained, self._entries)}.values()
-        counts = Counter(id(value) for entry in entries for value in (entry.before, entry.after))
-        slots, cells = {}, {}
+        roots = [value for entry in entries for value in (entry.before, entry.after)]
+        slots, cells, slot_refs = {}, {}, {}
         for entry in entries:
             if entry.slot is not None:
-                mapping, key = entry.slot
-                slots[id(mapping), key] = mapping
+                owner, key = entry.slot
+                slots[id(owner), key] = entry.read
+                slot_refs[id(entry.slot)] = entry.slot
             for operation in (entry.read, entry.write):
                 for cell in getattr(operation, "__closure__", None) or ():
                     cells[id(cell)] = cell
         # Reverting an entry retains its original binding and shares its read/write cells.
-        counts.update(id(mapping.get(key, MISSING)) for (_, key), mapping in slots.items())
+        counts = Counter(map(id, roots))
+        counts.update(id(read()) for read in slots.values())
+        counts.update(id(owner) for owner, _ in slot_refs.values())
         counts.update(id(cell.cell_contents) for cell in cells.values())
-        counts.update(id(value) for _, before in snapshots for value in before.values())
-        counts.update(id(value) for _, before in containers for value in before)
-        return counts
+        for value, before in snapshots:
+            counts[id(value)] += 1
+            counts.update(id(item) for pair in before.items() for item in pair)
+        for value, before in containers:
+            counts[id(value)] += 1
+            counts.update(map(id, before))
+        return OwnedReferences(roots, counts, slots)
 
     def verify_mappings(self, snapshots):
         """Project owned writes onto checkpoint bindings, including inverse writes."""

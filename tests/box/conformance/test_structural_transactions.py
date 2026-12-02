@@ -1613,7 +1613,7 @@ def test_undo_checks_nested_functions_created_by_declarations(setup, fallback, e
     assert module.CALLBACK() == 14
     escaped = None
     if escape:
-        escaped = module.CALLBACK if binding == "constant" else module.CALLBACK.__defaults__[0]
+        escaped = module.CALLBACK if binding == "constant" else module.CALLBACK.__defaults__
 
     result = box.uninstall("candidate")
     if escape and not fallback:
@@ -1621,10 +1621,11 @@ def test_undo_checks_nested_functions_created_by_declarations(setup, fallback, e
     else:
         assert result["code"] == "ok" and "CALLBACK" not in vars(module)
         if escaped is not None:
-            assert escaped() == 7
+            callback = escaped if binding == "constant" else escaped[0]
+            assert callback() == 7
 
 
-@pytest.mark.parametrize("later", ["delete", "rebind", "alias", "migrate"])
+@pytest.mark.parametrize("later", ["delete", "rebind", "alias", "wrap", "migrate"])
 @pytest.mark.parametrize("escape", [False, True])
 def test_stacked_uninstall_checks_declaration_callback_escape(setup, later, escape):
     module, _, _, box = setup
@@ -1639,7 +1640,7 @@ def test_stacked_uninstall_checks_declaration_callback_escape(setup, later, esca
         pass
 
     retained = Holder()
-    if escape:
+    if escape and later != "wrap":
         retained.callback = module.CALLBACK
     if later == "delete":
         updated = candidate.replace("CALLBACK = factory(7)\n", "")
@@ -1647,10 +1648,14 @@ def test_stacked_uninstall_checks_declaration_callback_escape(setup, later, esca
         updated = candidate.replace("CALLBACK = factory(7)", "CALLBACK = 42")
     elif later == "alias":
         updated = candidate + "ALIAS = CALLBACK\n"
+    elif later == "wrap":
+        updated = candidate + "ALIAS = ((CALLBACK,),)\n"
     else:
         updated = candidate.replace("return base", "return 2 * base")
     assert box.install(patch(box, module.__name__, updated, name="later"))["code"] == "ok"
 
+    if escape and later == "wrap":
+        retained.callback = module.ALIAS
     result = box.uninstall("candidate")
     if escape:
         assert retained.callback is not None and result["code"] == "in_doubt" and box.isolated
@@ -1696,3 +1701,27 @@ def test_uninstall_isolates_on_an_in_place_mutation_after_a_successful_install(s
     assert box.uninstall("candidate")["code"] == "in_doubt"
     assert module.PENDING is container and nested == ["untracked teardown effect"]
     assert box.isolated
+
+
+@pytest.mark.parametrize(("fallback", "escape"), [(True, True), (False, False), (False, True)])
+def test_uninstall_checks_closure_held_through_a_declaration_container(setup, fallback, escape):
+    module, _, _, box = setup
+    baseline = (
+        BASE + "\ndef factory(base):\n    def inner():\n        return base\n    return inner\n"
+    )
+    assert box.install(patch(box, module.__name__, baseline, name="baseline"))["code"] == "ok"
+    candidate = baseline.replace("return base", "return 2 * base")
+    candidate += "\nCALLBACKS = (factory(7),)\n\ndef call_snapshot():\n    return CALLBACKS[0]()\n"
+    if not fallback:
+        candidate = candidate.replace("inner", "replacement")
+    assert box.install(patch(box, module.__name__, candidate, name="candidate"))["code"] == "ok"
+    assert module.call_snapshot() == 14
+    kept = module.CALLBACKS if escape else None
+
+    result = box.uninstall("candidate")
+    if escape and not fallback:
+        assert result["code"] == "in_doubt" and box.isolated
+    else:
+        assert result["code"] == "ok" and "CALLBACKS" not in vars(module)
+        if kept is not None:
+            assert kept[0]() == 7

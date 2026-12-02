@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from functools import partial
+from functools import cache, partial
 from graphlib import CycleError, TopologicalSorter
 from importlib.machinery import all_suffixes
 from itertools import chain
@@ -96,7 +96,6 @@ class Checkpoint:
     containers: tuple
     journal: Journal = field(default_factory=Journal)
     closures: tuple = ()
-    construction_complete: bool = False
 
 
 class TransactionLog:
@@ -360,15 +359,17 @@ class TransactionLog:
             raise BoxError("in_doubt", "could not record request state before mutation") from exc
 
     def _closure_owners(self, checkpoint):
-        return checkpoint.journal.owned_references(
-            chain.from_iterable(entry.undo for entry in self.stack),
-            (*checkpoint.mappings, *checkpoint.container_mappings),
-            checkpoint.containers,
-        )
+        @cache
+        def owners():
+            return checkpoint.journal.owned_references(
+                chain.from_iterable(entry.undo for entry in self.stack),
+                (*checkpoint.mappings, *checkpoint.container_mappings),
+                checkpoint.containers,
+            )
+
+        return owners
 
     def _restore(self, checkpoint):
-        if checkpoint.closures and not checkpoint.construction_complete:
-            checkpoint.journal.undo_to(0)
         try:
             if checkpoint.closures:
                 owners = self._closure_owners(checkpoint)
@@ -510,11 +511,6 @@ class TransactionLog:
                     )
                     journal.attr(module, "source", change.source)
                 stack[-1].undo = journal.commit_slice(mark)
-                if checkpoint.closures:
-                    owners = self._closure_owners(checkpoint)
-                    for closure in checkpoint.closures:
-                        closure.settle_construction(owners)
-                    checkpoint.construction_complete = True
             elif len(stack) < len(self.stack):
                 for entry in reversed(self.stack[len(stack) :]):
                     retired, exports = [], []

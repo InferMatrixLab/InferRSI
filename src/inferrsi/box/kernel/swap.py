@@ -908,37 +908,32 @@ class ClosureReversal:
     namespace: dict
     migrated: frozenset
     baseline: int = 0
-    constructed: dict = field(default_factory=dict)
 
     def arm(self):
         self.baseline = sys.getrefcount(self.code)
 
-    def _functions(self):
-        if sys.getrefcount(self.code) > self.baseline:
-            for function in gc.get_referrers(self.code):
-                if (
-                    isinstance(function, FunctionType)
-                    and function.__code__ is self.code
-                    and function.__globals__ is self.namespace
-                    and ref(function) not in self.migrated
-                ):
-                    yield function
-
-    def settle_construction(self, owned):
-        if self.before is None:
-            self.constructed = {
-                ref(function): sys.getrefcount(function) - owned[id(function)]
-                for function in self._functions()
-            }
-
-    def restore(self, journal, owned):
-        for function in self._functions():
-            if self.before is None:
-                if (saved := self.constructed.get(ref(function))) is not None:
-                    if sys.getrefcount(function) - owned[id(function)] <= saved:
-                        continue
-                raise BoxError("in_doubt", "a new nested function escaped without an old version")
-            journal.attr(function, "__code__", self.before)
+    def restore(self, journal, ownership):
+        if sys.getrefcount(self.code) <= self.baseline:
+            return
+        for function in gc.get_referrers(self.code):
+            if (
+                isinstance(function, FunctionType)
+                and function.__code__ is self.code
+                and function.__globals__ is self.namespace
+                and ref(function) not in self.migrated
+            ):
+                if self.before is not None:
+                    journal.attr(function, "__code__", self.before)
+                else:
+                    owned = ownership()
+                    # The referrer list, loop variable and getrefcount argument are local.
+                    key = id(function)
+                    if sys.getrefcount(function) > owned.counts[key] + 3 or owned.escaped_container(
+                        key
+                    ):
+                        raise BoxError(
+                            "in_doubt", "a new nested function escaped without an old version"
+                        )
 
 
 def _namespace_retains(owner, identities, defining_slot=None):
@@ -1247,22 +1242,17 @@ class ManagedModule:
                 def item(content):
                     return normalize(content, nested)
 
-                if kind in (list, tuple):
-                    return kind.__name__, tuple(map(item, value))
-                if kind in (set, frozenset):
-                    return kind.__name__, tuple(
-                        sorted(
-                            marshal.dumps(item(member), _MARSHAL_VALUE_FORMAT) for member in value
-                        )
-                    )
                 if kind is dict:
-                    return "dict", tuple(
-                        sorted(
-                            marshal.dumps((item(key), item(member)), _MARSHAL_VALUE_FORMAT)
-                            for key, member in value.items()
-                        )
+                    members = ((item(key), item(member)) for key, member in value.items())
+                elif kind is slice:
+                    members = map(item, (value.start, value.stop, value.step))
+                else:
+                    members = map(item, value)
+                if kind in (set, frozenset, dict):
+                    members = sorted(
+                        marshal.dumps(member, _MARSHAL_VALUE_FORMAT) for member in members
                     )
-                return "slice", tuple(map(item, (value.start, value.stop, value.step)))
+                return kind.__name__, tuple(members)
             if kind in (int, float, bool, bytes, str, complex, type(None), type(Ellipsis)):
                 return "value", value
             if isinstance(value, (type, FunctionType)):
