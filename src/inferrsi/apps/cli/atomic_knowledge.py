@@ -226,7 +226,7 @@ class AtomicKnowledgeCLI:
                 source_location="installed", locally_verified=True,
             ))
         if backend is not None:
-            documents = [row for row in documents if row.backend in (None, "", backend)]
+            documents = [row for row in documents if row.backend in (None, "", "common", backend)]
         return Corpus(documents, sources=("installed",))
 
     def find_scoped(self, query, *, kinds, backend, repo, tier, scenario, revisions,

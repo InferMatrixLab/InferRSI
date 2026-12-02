@@ -95,7 +95,7 @@ def run_find(args, *, bundled_seal: str | None = None):
         )
         result = find(
             args.query,
-            atomic.corpus(kinds, backend=backend if release_default else None),
+            atomic.corpus(kinds, backend=backend),
             limit=args.limit,
             explain=args.explain,
             platform=args.platform,
