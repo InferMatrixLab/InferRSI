@@ -430,10 +430,12 @@ def test_refusals_recoverable_errors_and_commit_failure_isolation_respawn(tmp_pa
         assert failed_check["code"] == "workload_error"
         assert not box.isolated
 
-        # Malformed X-Inference-Time-S header fails without overwriting an existing artifact path.
+        # Malformed X-Inference-Time-S header fails without overwriting an existing artifact path,
+        # and a valid replacement preserves restrictive 0600 permissions and works with long names.
         preserved_artifact = tmp_path / "rec" / "existing.mp4"
         preserved_artifact.parent.mkdir(parents=True, exist_ok=True)
         preserved_artifact.write_bytes(b"ORIGINAL_ARTIFACT_BYTES")
+        os.chmod(preserved_artifact, 0o600)
         bad_hdr_check = box.check(
             "video_sync",
             {"prompt": "__BAD_HEADER__", "artifact_path": str(preserved_artifact)},
@@ -441,6 +443,27 @@ def test_refusals_recoverable_errors_and_commit_failure_isolation_respawn(tmp_pa
         assert bad_hdr_check["code"] == "workload_error"
         assert not box.isolated
         assert preserved_artifact.read_bytes() == b"ORIGINAL_ARTIFACT_BYTES"
+        assert (preserved_artifact.stat().st_mode & 0o777) == 0o600
+
+        # Valid write over an existing 0600 artifact preserves mode 0600.
+        overwrite_check = box.check(
+            "video_sync",
+            {"prompt": "overwrite-0600", "artifact_path": str(preserved_artifact)},
+        )
+        assert overwrite_check["code"] == "ok"
+        assert (preserved_artifact.stat().st_mode & 0o777) == 0o600
+        assert _parse_fake_mp4(preserved_artifact.read_bytes())["prompt"] == "overwrite-0600"
+
+        # Valid 230-byte ASCII filename succeeds without tripping NAME_MAX (255 bytes).
+        long_name = ("a" * 226) + ".mp4"
+        long_artifact = tmp_path / "rec" / long_name
+        long_check = box.check(
+            "video_sync",
+            {"prompt": "long-name", "artifact_path": str(long_artifact)},
+        )
+        assert long_check["code"] == "ok"
+        assert long_artifact.is_file()
+        assert (long_artifact.stat().st_mode & 0o777) == 0o600
 
         # Subsequent valid hot patch and check still succeed.
         valid_source = parent_source.replace(

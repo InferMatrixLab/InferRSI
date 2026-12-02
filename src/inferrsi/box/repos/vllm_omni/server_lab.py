@@ -6,8 +6,11 @@ import hashlib
 import http.client
 import json
 import math
+import os
 import socket
+import stat
 import sys
+import tempfile
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from threading import Timer
@@ -359,10 +362,21 @@ class NativeOmniServeLab(OwnedLab):
                 if artifact_path is not None:
                     destination = Path(artifact_path)
                     destination.parent.mkdir(parents=True, exist_ok=True)
-                    temporary = destination.with_name(f".{destination.name}.{uuid4().hex}.tmp")
+                    existing_mode: int | None = None
                     try:
-                        temporary.write_bytes(raw)
-                        temporary.replace(destination)
+                        existing_mode = stat.S_IMODE(destination.stat().st_mode)
+                    except FileNotFoundError:
+                        existing_mode = None
+                    fd, tmp_name = tempfile.mkstemp(
+                        prefix=".bx-art-", suffix=".tmp", dir=str(destination.parent)
+                    )
+                    temporary = Path(tmp_name)
+                    try:
+                        with os.fdopen(fd, "wb") as handle:
+                            handle.write(raw)
+                        if existing_mode is not None:
+                            os.chmod(temporary, existing_mode)
+                        os.replace(temporary, destination)
                     except BaseException:
                         with suppress(OSError):
                             temporary.unlink()
