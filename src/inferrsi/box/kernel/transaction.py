@@ -36,6 +36,19 @@ def _contents(value):
     return tuple(value)
 
 
+def _mutable_containers(roots):
+    pending, seen = list(roots), set()
+    while pending:
+        value = pending.pop()
+        kind = type(value)
+        if kind not in (dict, list, set, tuple, frozenset) or id(value) in seen:
+            continue
+        seen.add(id(value))
+        pending.extend(_contents(value))
+        if kind in (dict, list, set):
+            yield value
+
+
 class RequestState(Protocol):
     """State owned by the profile while its workload admission is closed."""
 
@@ -54,10 +67,6 @@ class Change:
     creates: bool = False
     structural: bool = True
     imports: frozenset[str] = frozenset()
-
-    @property
-    def codes(self):
-        return self.plan.codes
 
 
 @dataclass
@@ -284,11 +293,8 @@ class TransactionLog:
         quiescent: bool = False,
         extra: Iterable[ManagedModule] = (),
     ) -> None:
-        seen: set[int] = set()
-        for module in (*self.modules.values(), *extra):
-            if id(module) in seen:
-                continue
-            seen.add(id(module))
+        modules = {id(module): module for module in (*self.modules.values(), *extra)}
+        for module in modules.values():
             if not module.ephemeral or module.module.__name__ in self.modules:
                 module.verify(quiescent=quiescent)
 
@@ -331,12 +337,19 @@ class TransactionLog:
         except Exception as exc:
             raise BoxError("in_doubt", "could not record request state before mutation") from exc
 
+    def _closure_owners(self, checkpoint):
+        return checkpoint.journal.owned_references(
+            chain.from_iterable(entry.undo for entry in self.stack), checkpoint.mappings
+        )
+
     def _restore(self, checkpoint):
         if checkpoint.closures and not checkpoint.construction_complete:
             checkpoint.journal.undo_to(0)
         try:
-            for closure in checkpoint.closures:
-                closure.restore(Journal(), checkpoint.mappings)
+            if checkpoint.closures:
+                owners = self._closure_owners(checkpoint)
+                for closure in checkpoint.closures:
+                    closure.restore(Journal(), owners)
         finally:
             checkpoint.journal.undo_to(0)
         self.state.restore(checkpoint.state)
@@ -441,12 +454,14 @@ class TransactionLog:
             raise BoxError("deadline_exceeded", "command expired before mutation")
         try:
             if len(stack) > len(self.stack):
-                containers = {
-                    id(value): value
-                    for _, before in checkpoint.mappings[1:]
-                    for key, value in before.items()
-                    if key != "__builtins__" and type(value) in (dict, list, set)
-                }
+                containers = tuple(
+                    _mutable_containers(
+                        value
+                        for _, before in checkpoint.mappings[1:]
+                        for key, value in before.items()
+                        if key != "__builtins__"
+                    )
+                )
                 for change in changes:
                     module = change.module
                     name = module.module.__name__
@@ -482,14 +497,16 @@ class TransactionLog:
                             self._run_source,
                             change=change,
                             journal=journal,
-                            containers=containers.values(),
+                            containers=containers,
                         ),
                     )
                     journal.attr(module, "source", change.source)
                 stack[-1].undo = journal.commit_slice(mark)
-                for closure in checkpoint.closures:
-                    closure.settle_construction()
-                checkpoint.construction_complete = True
+                if checkpoint.closures:
+                    owners = self._closure_owners(checkpoint)
+                    for closure in checkpoint.closures:
+                        closure.settle_construction(owners)
+                    checkpoint.construction_complete = True
             elif len(stack) < len(self.stack):
                 for entry in reversed(self.stack[len(stack) :]):
                     retired, exports = [], []
@@ -508,8 +525,10 @@ class TransactionLog:
                                 if name not in change.plan.imports
                                 and isinstance(value, (list, dict, set, frozenset))
                             )
-                    for closure in entry.closures:
-                        closure.restore(journal, checkpoint.mappings)
+                    if entry.closures:
+                        owners = self._closure_owners(checkpoint)
+                        for closure in entry.closures:
+                            closure.restore(journal, owners)
                     journal.revert(entry.undo)
                     if retired:
                         identities = {id(value) for value in retired}

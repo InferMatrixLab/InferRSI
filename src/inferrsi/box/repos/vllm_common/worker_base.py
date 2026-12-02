@@ -489,7 +489,7 @@ class WorkerService:
     def _jit_mutation_bindings(self):
         bindings = {}
         for change in self.plan[0]:
-            for target in dict.fromkeys((*change.codes, *change.plan.additions)):
+            for target in dict.fromkeys((*change.plan.codes, *change.plan.additions)):
                 binding = change.module.bindings.get(target)
                 if binding is not None and binding.kernel is not None:
                     bindings[binding.witness_key] = (
@@ -526,7 +526,7 @@ class WorkerService:
         targets = tuple(
             f"{change.module.module.__name__}:{target}"
             for change in self.plan[0]
-            for target in (*change.codes, *change.plan.additions)
+            for target in (*change.plan.codes, *change.plan.additions)
         )
         native = self._jit_mutation_bindings()
         site_keys = tuple(

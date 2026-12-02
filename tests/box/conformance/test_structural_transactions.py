@@ -1516,12 +1516,16 @@ def test_native_parameterized_jit_registration_deletion_and_restore(setup, monke
 
 
 @pytest.mark.parametrize("raises", [False, True])
-def test_construction_with_an_in_place_global_change_requires_respawn(setup, raises):
+@pytest.mark.parametrize("nested", [False, True])
+def test_construction_with_an_in_place_global_change_requires_respawn(setup, raises, nested):
     module, _, endpoint, box = setup
     pending = module.PENDING
+    target = [] if nested else pending
+    if nested:
+        pending.append({"target": target, "cycle": pending})
 
     def mutate():
-        pending.append("side effect")
+        target.append("side effect")
         if raises:
             raise RuntimeError("construction failed")
         return None
@@ -1529,9 +1533,9 @@ def test_construction_with_an_in_place_global_change_requires_respawn(setup, rai
     module.mutate = mutate
     candidate = patch(box, module.__name__, BASE + "\nCANDIDATE = mutate()\n")
     endpoint.preflight_mutation(command(box, "install", candidate.payload()))
-    assert pending == [] and "CANDIDATE" not in vars(module)
+    assert target == [] and "CANDIDATE" not in vars(module)
     assert box.install(candidate)["code"] == "in_doubt"
-    assert module.PENDING is pending and pending == ["side effect"] and box.isolated
+    assert module.PENDING is pending and target == ["side effect"] and box.isolated
     assert box.uninstall()["code"] == "in_doubt"
 
 
@@ -1617,3 +1621,47 @@ def test_undo_checks_nested_functions_created_by_declarations(setup, fallback, e
         assert result["code"] == "ok" and "CALLBACK" not in vars(module)
         if escaped is not None:
             assert escaped() == 7
+
+
+@pytest.mark.parametrize("later", ["delete", "rebind", "alias", "migrate"])
+@pytest.mark.parametrize("escape", [False, True])
+def test_stacked_uninstall_checks_declaration_callback_escape(setup, later, escape):
+    module, _, _, box = setup
+    baseline = (
+        BASE + "\ndef factory(base):\n    def inner():\n        return base\n    return inner\n"
+    )
+    assert box.install(patch(box, module.__name__, baseline, name="baseline"))["code"] == "ok"
+    candidate = baseline.replace("inner", "replacement") + "\nCALLBACK = factory(7)\n"
+    assert box.install(patch(box, module.__name__, candidate, name="candidate"))["code"] == "ok"
+    retained = module.CALLBACK if escape else None
+    if later == "delete":
+        updated = candidate.replace("CALLBACK = factory(7)\n", "")
+    elif later == "rebind":
+        updated = candidate.replace("CALLBACK = factory(7)", "CALLBACK = 42")
+    elif later == "alias":
+        updated = candidate + "ALIAS = CALLBACK\n"
+    else:
+        updated = candidate.replace("return base", "return 2 * base")
+    assert box.install(patch(box, module.__name__, updated, name="later"))["code"] == "ok"
+
+    result = box.uninstall("candidate")
+    if retained is not None:
+        assert result["code"] == "in_doubt" and box.isolated
+    else:
+        assert result["code"] == "ok"
+        assert "CALLBACK" not in vars(module) and "ALIAS" not in vars(module)
+        assert module.factory(7)() == 7
+
+
+def test_failed_construction_requires_verified_profile_state_restore(setup):
+    module, state, _, box = setup
+    state.restore = lambda _: None
+
+    def mutate():
+        state.requests = 37
+        raise RuntimeError("construction failed")
+
+    module.mutate = mutate
+    candidate = patch(box, module.__name__, BASE + "\nCANDIDATE = mutate()\n")
+    assert box.install(candidate)["code"] == "in_doubt"
+    assert state.requests == 37 and "CANDIDATE" not in vars(module) and box.isolated

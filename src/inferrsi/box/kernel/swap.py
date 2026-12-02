@@ -517,6 +517,13 @@ def _inject_witness_hook(node: ast.FunctionDef, witness_key: str) -> None:
     node.body.insert(index, statement)
 
 
+def _compile_witnesses(tree, filename, module, paths):
+    for name, path in paths.items():
+        _inject_witness_hook(path[-1], f"{module}:{name}")
+    compiled = _compile(tree, filename)
+    return {name: _code(compiled, path) for name, path in paths.items()}
+
+
 # Format 2 serializes values without the reference table introduced in format 3.
 _MARSHAL_VALUE_FORMAT = 2
 
@@ -673,7 +680,7 @@ class CompiledCode:
     canonical: CodeType
     live: CodeType
     native: jit.JitEdit | None = None
-    metadata: object = None
+    stub: CodeType | None = None
     nested: tuple = ()
     reversals: tuple = ()
 
@@ -891,7 +898,7 @@ def _live_nested(pairs, namespace):
             ):
                 if not compatible:
                     syntax.reject("a live nested function has an incompatible signature or closure")
-                yield function, candidate
+                yield ref(function), candidate
 
 
 @dataclass
@@ -913,24 +920,22 @@ class ClosureReversal:
                     isinstance(function, FunctionType)
                     and function.__code__ is self.code
                     and function.__globals__ is self.namespace
-                    and id(function) not in self.migrated
+                    and ref(function) not in self.migrated
                 ):
                     yield function
 
-    def settle_construction(self):
+    def settle_construction(self, owned):
         if self.before is None:
             self.constructed = {
-                ref(function): sys.getrefcount(function) for function in self._functions()
+                ref(function): sys.getrefcount(function) - owned[id(function)]
+                for function in self._functions()
             }
 
-    def restore(self, journal, snapshots):
+    def restore(self, journal, owned):
         for function in self._functions():
             if self.before is None:
                 if (saved := self.constructed.get(ref(function))) is not None:
-                    copied = sum(
-                        value is function for _, before in snapshots for value in before.values()
-                    )
-                    if sys.getrefcount(function) <= saved + copied:
+                    if sys.getrefcount(function) - owned[id(function)] <= saved:
                         continue
                 raise BoxError("in_doubt", "a new nested function escaped without an old version")
             journal.attr(function, "__code__", self.before)
@@ -981,9 +986,21 @@ class _Binding:
     jit_scope: jit.JitScope | None = None
     origin: str = "base"
 
-    @property
-    def code(self) -> CodeType:
-        return self.live_code
+    @classmethod
+    def from_function(cls, name, function, canonical, value, kernel, *, aliases=(), origin="base"):
+        return cls(
+            function,
+            canonical,
+            function.__code__,
+            aliases,
+            {key: _global_value(function, key) for key in _globals(canonical)},
+            uuid4().hex,
+            f"{function.__globals__['__name__']}:{name}",
+            value,
+            kernel,
+            kernel._src if kernel is not None else None,
+            origin=origin,
+        )
 
     def jit_witness_keys(self):
         if self.kernel is None:
@@ -1081,17 +1098,8 @@ class ManagedModule:
                     "restart_required", "registered binding shares code with another target"
                 )
             seen_codes.append(code)
-            self.bindings[name] = _Binding(
-                function=function,
-                canonical_code=code,
-                live_code=code,
-                aliases=retained,
-                globals={key: _global_value(function, key) for key in _globals(code)},
-                binding_id=uuid4().hex,
-                witness_key=f"{module.__name__}:{name}",
-                value=value,
-                kernel=kernel,
-                kernel_text=kernel._src if kernel is not None else None,
+            self.bindings[name] = _Binding.from_function(
+                name, function, code, value, kernel, aliases=retained
             )
             if kernel is None:
                 by_filename.setdefault(code.co_filename, []).append(name)
@@ -1100,11 +1108,8 @@ class ManagedModule:
         for filename, names in by_filename.items():
             tree, _ = canonical_trees[filename]
             paths = {name: _node(tree, name) for name in names}
-            for name, path in paths.items():
-                _inject_witness_hook(path[-1], self.bindings[name].witness_key)
-            live = _compile(tree, filename)
-            for name, path in paths.items():
-                self.bindings[name].live_code = _code(live, path)
+            for name, code in _compile_witnesses(tree, filename, module.__name__, paths).items():
+                self.bindings[name].live_code = code
         self._instrumented = False
         if instrument:
             self.activate()
@@ -1500,13 +1505,12 @@ class ManagedModule:
                     jit.prepare(binding.kernel, filename, patch.source, after),
                 )
                 continue
-            metadata = (
+            stub = (
                 _definition_unit(after, flags, filename, shell=shell, stub=True)
                 if changed_signature
-                else None,
-                syntax.docstring(after.body),
+                else None
             )
-            python[target] = path, canonical, metadata, before
+            python[target] = path, canonical, stub, before
 
         plan.removals = tuple(removals)
         missing = plan.deleted | {target for target in removals if "." not in target}
@@ -1522,11 +1526,10 @@ class ManagedModule:
                 syntax.reject("a surviving binding depends on a removed module global")
 
         if python:
-            for target, (path, *_) in python.items():
-                _inject_witness_hook(path[-1], f"{self.module.__name__}:{target}")
-            live = _compile(new, filename)
-            for target, (path, canonical, metadata, before) in python.items():
-                replacement = _code(live, path)
+            paths = {target: entry[0] for target, entry in python.items()}
+            live = _compile_witnesses(new, filename, self.module.__name__, paths)
+            for target, (path, canonical, stub, before) in python.items():
+                replacement = live[target]
                 original = self.bindings[target].live_code if before is not None else None
                 old_signatures = _nested_signatures(before) if before is not None else {}
                 new_signatures = _nested_signatures(path[-1])
@@ -1535,7 +1538,7 @@ class ManagedModule:
                     for a, b in _nested_pairs(original, replacement)
                 )
                 nested = tuple(_live_nested(pairs, namespace))
-                migrated = frozenset(id(function) for function, _ in nested)
+                migrated = frozenset(reference for reference, _ in nested)
                 reversals = tuple(
                     ClosureReversal(b, a if compatible else None, namespace, migrated)
                     for a, b, compatible in pairs
@@ -1545,7 +1548,7 @@ class ManagedModule:
                 plans[target] = CompiledCode(
                     canonical,
                     replacement,
-                    metadata=metadata,
+                    stub=stub,
                     nested=nested,
                     reversals=reversals,
                 )
@@ -1598,26 +1601,13 @@ class ManagedModule:
             journal.attr(function, "__code__", compiled.live)
         else:
             function = kernel.fn
-        binding = _Binding(
-            function,
-            compiled.canonical,
-            function.__code__,
-            (),
-            {},
-            uuid4().hex,
-            f"{self.module.__name__}:{name}",
-            value,
-            kernel,
-            kernel._src if kernel is not None else None,
-            origin="added",
+        binding = _Binding.from_function(
+            name, function, compiled.canonical, value, kernel, origin="added"
         )
         if kernel is not None:
             scope = jit.discover_callers(value)
-            journal.change(
-                lambda: jit.JitSnapshot.take(kernel, scope, None),
-                lambda saved: saved.restore(),
-                lambda: jit.enroll_new(scope, kernel, binding.witness_key),
-                same=jit.same_source,
+            jit.record_change(
+                journal, kernel, scope, lambda: jit.enroll_new(scope, kernel, binding.witness_key)
             )
             binding.jit_scope = scope
         journal.mapping(self.bindings, name, binding)
@@ -1626,25 +1616,25 @@ class ManagedModule:
         binding = self.bindings[name]
         if compiled.native is not None:
             scope = jit.discover_callers(binding.value)
-            journal.change(
-                lambda: jit.JitSnapshot.take(binding.kernel, scope, binding.jit_scope),
-                lambda saved: saved.restore(),
+            jit.record_change(
+                journal,
+                binding.kernel,
+                scope,
                 lambda: compiled.native.apply(scope, binding.witness_key),
-                same=jit.same_source,
             )
             journal.attr(binding, "jit_scope", scope)
             journal.attr(binding, "kernel_text", binding.kernel._src)
         else:
-            stub, doc = compiled.metadata
             function = binding.function
-            defaults = self._run_definition(name, stub, run) if stub is not None else None
+            defaults = self._run_definition(name, compiled.stub, run) if compiled.stub else None
             journal.attr(function, "__code__", compiled.live)
-            for nested, code in compiled.nested:
-                journal.attr(nested, "__code__", code)
+            for reference, code in compiled.nested:
+                if (nested := reference()) is not None:
+                    journal.attr(nested, "__code__", code)
             if defaults is not None:
                 for attr in ("__defaults__", "__kwdefaults__", "__annotations__"):
                     journal.attr(function, attr, getattr(defaults, attr))
-            journal.attr(function, "__doc__", doc)
+            journal.attr(function, "__doc__", compiled.canonical.co_consts[0])
         journal.attr(binding, "canonical_code", compiled.canonical)
         journal.attr(binding, "live_code", compiled.live)
 

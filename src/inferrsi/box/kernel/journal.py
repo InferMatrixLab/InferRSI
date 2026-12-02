@@ -1,6 +1,8 @@
 """Reversible writes at a Box transaction safe point."""
 
+from collections import Counter
 from dataclasses import dataclass
+from itertools import chain
 from operator import is_
 
 from ..protocol import BoxError
@@ -117,6 +119,23 @@ class Journal:
                 same=entry.same,
                 slot=entry.slot,
             )
+
+    def owned_references(self, retained, snapshots):
+        entries = {id(entry): entry for entry in chain(retained, self._entries)}.values()
+        counts = Counter(id(value) for entry in entries for value in (entry.before, entry.after))
+        slots, cells = {}, {}
+        for entry in entries:
+            if entry.slot is not None:
+                mapping, key = entry.slot
+                slots[id(mapping), key] = mapping
+            for operation in (entry.read, entry.write):
+                for cell in getattr(operation, "__closure__", None) or ():
+                    cells[id(cell)] = cell
+        # Reverting an entry retains its original binding and shares its read/write cells.
+        counts.update(id(mapping.get(key, MISSING)) for (_, key), mapping in slots.items())
+        counts.update(id(cell.cell_contents) for cell in cells.values())
+        counts.update(id(value) for _, before in snapshots for value in before.values())
+        return counts
 
     def verify_mappings(self, snapshots):
         """Project owned writes onto checkpoint bindings, including inverse writes."""

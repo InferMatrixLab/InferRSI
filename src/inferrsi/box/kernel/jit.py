@@ -175,16 +175,6 @@ def discover_callers(value):
     )
 
 
-def merge_scopes(first, second):
-    def unique(items):
-        return tuple({id(item): item for item in items}.values())
-
-    return JitScope(
-        unique((*first.kernels, *second.kernels)),
-        unique((*first.tuners, *second.tuners)),
-    )
-
-
 def _site_key(key, kernel):
     return f"{key}#launch:{id(kernel)}"
 
@@ -323,13 +313,12 @@ def prepare(kernel, filename, source, node):
 class JitSnapshot:
     kernel: object
     scope: JitScope
-    active_scope: JitScope | None
     text: tuple
     attributes: tuple
     hooks: tuple
 
     @classmethod
-    def take(cls, kernel, scope, active_scope):
+    def take(cls, kernel, scope):
         attributes = tuple(
             (item, {name: getattr(item, name) for name in names if hasattr(item, name)})
             for item, names in (
@@ -340,7 +329,6 @@ class JitSnapshot:
         return cls(
             kernel,
             scope,
-            active_scope,
             _source_values(kernel),
             attributes,
             tuple(tuple(item.pre_run_hooks) for item in scope.kernels),
@@ -393,6 +381,12 @@ def same_source(first, second):
     )
 
 
+def record_change(journal, kernel, scope, apply):
+    journal.change(
+        lambda: JitSnapshot.take(kernel, scope), JitSnapshot.restore, apply, same=same_source
+    )
+
+
 def registry():
     runtime = sys.modules.get("triton.runtime.jit")
     return vars(runtime).get("_triton_jit_function_registry") if runtime is not None else None
@@ -424,12 +418,7 @@ def retire(journal, binding):
         for tuner in scope.tuners:
             tuner.cache = {}
 
-    journal.change(
-        lambda: JitSnapshot.take(binding.kernel, scope, binding.jit_scope),
-        lambda saved: saved.restore(),
-        detach,
-        same=same_source,
-    )
+    record_change(journal, binding.kernel, scope, detach)
     registered = registry()
     if registered is not None and registered.get(binding.witness_key) is binding.kernel:
         journal.mapping(registered, binding.witness_key, MISSING)

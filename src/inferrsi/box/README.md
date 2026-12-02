@@ -63,11 +63,14 @@ An unverifiable reversal isolates the participant until verified respawn.
   their module allowlist or prefixes and source roots.
 
 The Lab declares reset items, admits trusted candidate sources, and owns
-quiescence. Native construction must leave existing objects and external
-resources alone. Box verifies journaled bindings, existing built-in containers
-directly bound in managed modules during construction, and the request state enrolled by
-the Lab. Effects beyond that scope belong to candidate admission. Each
-managed workload stays within its admitted lifetime. Python witnesses count AST-inserted hits and keep the canonical `code_hash`. Native
+quiescence. During native construction, Box checks existing containers
+reachable through built-in containers in managed namespaces. The profile's
+`RequestState` snapshots, restores, and resets the state it owns. A clean
+rollback describes verified journal bindings and enrolled request state.
+The Lab admits candidates whose construction respects that scope, including
+their access to custom objects and external resources.
+
+Python witnesses count AST-inserted hits and keep the canonical `code_hash`. Native
 JIT witnesses report launches and compiled cache entries. Source receipts
 include a deterministic `structure_hash`, and mutation receipts include
 `structure_hashes` by module. The native coordinator checks those hashes
