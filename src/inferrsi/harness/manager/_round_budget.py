@@ -15,7 +15,12 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
-_FRACTIONAL_OFFSET = re.compile(r"\.(\d+)([+-]\d{2}:\d{2}(?::\d{2})?)$", re.ASCII)
+_DEADLINE = re.compile(
+    r"(?P<base>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})"
+    r"(?:\.(?P<fraction>\d{1,9}))?"
+    r"(?P<zone>Z|[+-](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)",
+    re.ASCII,
+)
 
 
 class BudgetError(ValueError):
@@ -171,22 +176,17 @@ def advance(
 
 
 def parse_deadline(deadline_utc: str) -> datetime:
-    """Parse an ISO-8601 timezone-aware deadline consistently across Python 3.10+."""
-    if type(deadline_utc) is not str:
+    """Parse an extended ISO-8601 timezone-aware deadline consistently across Python 3.10+."""
+    match = _DEADLINE.fullmatch(deadline_utc) if type(deadline_utc) is str else None
+    if match is None:
         raise BudgetError("deadline must be a timezone-aware timestamp")
-    normalized = deadline_utc[:-1] + "+00:00" if deadline_utc.endswith("Z") else deadline_utc
-    normalized = _FRACTIONAL_OFFSET.sub(
-        lambda match: "." + match.group(1)[:6].ljust(6, "0") + match.group(2),
-        normalized,
-        count=1,
-    )
+    fraction = match.group("fraction")
+    micros = "." + fraction[:6].ljust(6, "0") if fraction is not None else ""
+    zone = "+00:00" if match.group("zone") == "Z" else match.group("zone")
     try:
-        deadline = datetime.fromisoformat(normalized)
+        return datetime.fromisoformat(match.group("base") + micros + zone)
     except ValueError as exc:
         raise BudgetError("deadline must be a timezone-aware timestamp") from exc
-    if deadline.tzinfo is None or deadline.utcoffset() is None:
-        raise BudgetError("deadline and now must be timezone-aware")
-    return deadline
 
 
 def _deadline(deadline_utc: str, now: datetime) -> datetime:

@@ -93,7 +93,23 @@ def test_parse_deadline_handles_utc_z_fractional_seconds_and_offsets(raw, expect
 
 @pytest.mark.parametrize(
     "invalid",
-    [None, 123, "", "not-a-timestamp", "2099-10-30", "2099-10-30T00:00:00", "2099-02-30T00:00:00Z"],
+    [
+        None,
+        123,
+        "",
+        "not-a-timestamp",
+        "2099-10-30",
+        "2099-10-30T00:00:00",
+        "2099-02-30T00:00:00Z",
+        "20991030T000000+0000",
+        "20991030T000000Z",
+        "2099-10-30T00:00:00+0000",
+        "2099-10-30 00:00:00+00:00",
+        "2099-10-30T00:00Z",
+        "2099-10-30T00:00:00z",
+        "2099-W44-5T00:00:00Z",
+        "2099-10-30T00:00:00+00:60",
+    ],
 )
 def test_parse_deadline_rejects_naive_and_invalid_values(invalid):
     with pytest.raises(BudgetError, match="timezone-aware"):

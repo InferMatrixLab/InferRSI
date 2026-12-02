@@ -2029,7 +2029,14 @@ def test_changed_incumbent_bytes_are_refused(tmp_path):
 def test_prepare_validates_lane_deadlines(tmp_path):
     incumbent = tmp_path / "incumbent"
     _tree(incumbent, "10")
-    for invalid in (None, "", "not-a-timestamp", "2099-01-01T00:00:00", "2099-02-30T00:00:00Z"):
+    for invalid in (
+        None,
+        "",
+        "not-a-timestamp",
+        "2099-01-01T00:00:00",
+        "2099-02-30T00:00:00Z",
+        "20991030T000000+0000",
+    ):
         bad = _spec()
         bad["lanes"][0]["deadline_utc"] = invalid
         with pytest.raises(RoundPlanError, match="deadline"):
@@ -2099,7 +2106,6 @@ def test_serve_at_exact_deadline_rejects_without_charging_budget(tmp_path):
     cutoff = datetime(2099, 10, 30, 0, 0, tzinfo=timezone.utc)
     ticket = submit(round_dir, "L1", incumbent, work, now=before)["ticket"]
 
-    # First clock read passes pre-lock ensure_open; second hits exact deadline at admit_attempt.
     moments = [before, cutoff]
     rejected = serve_ticket(
         round_dir,
