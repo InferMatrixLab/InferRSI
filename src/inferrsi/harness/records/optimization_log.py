@@ -19,8 +19,6 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .evidence import read_regular
-
 MAX_LOG_BYTES = 2 * 1024 * 1024
 MAX_INDEX_BYTES = 2 * 1024 * 1024
 STAGES = ("diagnosis", "knowledge", "search", "execution", "validation", "review")
@@ -299,6 +297,21 @@ def record_log(root: Path, source: Path) -> tuple[Path, str]:
              "recorded_at": datetime.now(timezone.utc).isoformat()}
     append_index(index_path, (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8"))
     return target, digest
+
+
+def read_regular(path: Path, limit: int) -> bytes:
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode) or not before.st_ino:
+        raise ValueError("unsafe log path")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(path, flags)
+    with os.fdopen(descriptor, "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(opened.st_mode) or not opened.st_ino
+                or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)):
+            raise ValueError("unsafe log path")
+        return stream.read(limit + 1)
 
 
 def append_index(path: Path, payload: bytes) -> None:

@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import stat
 from pathlib import Path, PurePosixPath, PureWindowsPath
+
+from .optimization_log import read_regular
 
 STAGES = ("diagnosis", "knowledge", "search", "execution", "validation", "review")
 
@@ -178,21 +178,6 @@ def inside(root: Path, path: Path) -> bool:
         return True
     except (OSError, ValueError):
         return False
-
-
-def read_regular(path: Path, limit: int) -> bytes:
-    before = path.lstat()
-    if not stat.S_ISREG(before.st_mode) or not before.st_ino:
-        raise ValueError("unsafe log path")
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    flags |= getattr(os, "O_NONBLOCK", 0)
-    descriptor = os.open(path, flags)
-    with os.fdopen(descriptor, "rb") as stream:
-        opened = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(opened.st_mode) or not opened.st_ino
-                or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)):
-            raise ValueError("unsafe log path")
-        return stream.read(limit + 1)
 
 
 def bounded_record_bytes(root: Path, relative: object, limit: int) -> tuple[bytes | None, str]:
