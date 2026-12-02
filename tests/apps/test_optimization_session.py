@@ -95,9 +95,9 @@ def test_seven_step_trace_tracks_the_diagnosis_and_preserves_prior_results(sessi
     assert first["reference_epoch"] == diagnosis["reference_epoch"]
     assert first["rounds"] == []
     events = trace["traceEvents"]
-    assert [e["name"] for e in events] == [step["step"] for step in steps]
+    assert [e["name"] for e in events] == [f"Unassigned / {s['step']}" for s in steps]
     assert [e["args"] for e in events] == [
-        {"step": i, "status": s["status"], "result": s["result"],
+        {"step": i, "step_name": s["step"], "status": s["status"], "result": s["result"],
          "diagnosis_id": diagnosis["id"], "rounds": []} for i, s in enumerate(steps, 1)
     ]
     assert all(e["ph"] == "i" and "dur" not in e for e in events)
@@ -107,7 +107,7 @@ def test_seven_step_trace_tracks_the_diagnosis_and_preserves_prior_results(sessi
     submit(session, 3, capsys)
     reused = json.loads(path.read_bytes())
     assert reused["diagnoses"][0]["rounds"] == [1, 2]
-    assert len(reused["traceEvents"]) == 7
+    assert [e["name"] for e in reused["traceEvents"]] == [f"R1, R2 / {s['step']}" for s in steps]
     steps[-1].update(status="recorded", result="TPOT unchanged in the control.")
     source.write_text(json.dumps(steps), encoding="utf-8")
     assert main(args) == 0
@@ -118,6 +118,7 @@ def test_seven_step_trace_tracks_the_diagnosis_and_preserves_prior_results(sessi
     assert [d["rounds"] for d in trace["diagnoses"]] == [[1, 2], [3]]
     assert len(trace["traceEvents"]) == 14
     assert trace["traceEvents"][:7] == reused["traceEvents"]
+    assert [e["name"] for e in trace["traceEvents"][7:]] == [f"R3 / {s['step']}" for s in steps]
     for event in trace["traceEvents"][7:]:
         assert event["args"]["diagnosis_id"] == trace["diagnoses"][1]["diagnosis_id"]
         assert event["args"]["rounds"] == [3]

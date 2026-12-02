@@ -31,8 +31,11 @@ structured diagnosis with its ID and the round numbers that submitted a
 candidate using it. For example, if rounds 1 and 2 use the first diagnosis and
 round 3 uses a new one, the file has two entries with `rounds: [1, 2]` and
 `rounds: [3]`, and 14 step events in `traceEvents`. A new diagnosis starts
-with an empty round list. Each event carries the diagnosis ID, round numbers,
-step status and result; its timestamp records the diagnosis submission. The
+with an empty round list. Its first event is named `Unassigned / objective`.
+After candidate submission, the event name shows the linked rounds, for example
+`R1, R2 / objective` or `R3 / objective`. Use `args.rounds` to filter by
+round number and `args.step_name` to select the same step across rounds.
+Each event also records the diagnosis ID, status, result and submission time. The
 [bottleneck procedure](../../../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/SKILL.md#7-confirm-with-a-new-measurement)
 shows the input format. Summary-only diagnoses continue to use `--evidence`.
 When a campaign with older per-diagnosis trace files records its first new

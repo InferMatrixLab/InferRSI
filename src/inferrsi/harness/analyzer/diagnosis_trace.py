@@ -78,6 +78,7 @@ def campaign_trace(root: Path, state: dict) -> dict:
                  else _legacy_steps(root, diagnosis))
         identity = diagnosis["id"]
         linked = sorted(rounds[identity])
+        round_label = ", ".join(f"R{number}" for number in linked) or "Unassigned"
         pid = len(diagnoses) + 1
         diagnoses.append({
             "diagnosis_id": identity, "bottleneck": diagnosis["bottleneck"],
@@ -85,9 +86,11 @@ def campaign_trace(root: Path, state: dict) -> dict:
         })
         for index, step in enumerate(steps, start=1):
             events.append({
-                "name": step["step"], "cat": "bottleneck.diagnosis", "ph": "i", "s": "t",
+                "name": f"{round_label} / {step['step']}",
+                "cat": "bottleneck.diagnosis", "ph": "i", "s": "t",
                 "pid": pid, "tid": index, "ts": round(diagnosis["recorded_at"] * 1_000_000),
-                "args": {"diagnosis_id": identity, "rounds": linked, "step": index,
+                "args": {"diagnosis_id": identity, "rounds": linked,
+                         "step": index, "step_name": step["step"],
                          "status": step["status"], "result": step["result"]},
             })
     return {"schema_version": 2, "diagnoses": diagnoses, "traceEvents": events}
