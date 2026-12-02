@@ -97,6 +97,30 @@ def test_service_dashboard_keeps_reference_epochs_separate_and_missing_values_un
     assert pending["service_attempt"]["elapsed_seconds"] is None
 
 
+def test_dashboard_projects_recorded_measurements_for_managed_and_service_rounds():
+    fields = {"metric_and_scope": "batch RTF", "limiting_dependency": "input pacing",
+              "evidence": "trace /private/trace.json", "upper_bound": "2 ms",
+              "control": "remove one copy", "outcome": "pending"}
+    legacy = {"bottleneck": "decode", "measurement_summary": "Recorded evidence"}
+    state = {
+        "contexts": [],
+        "attempts": [{"round_number": 2, "diagnosis_id": "observed"}],
+        "diagnoses": [
+            {**legacy, "id": "observed", "measurement_fields": {**fields, "internal": "private"}},
+            {**legacy, "id": "legacy"},
+            {**legacy, "id": "malformed", "measurement_fields": {"evidence": 1}},
+        ],
+    }
+    expected = [
+        {**legacy, "rounds": [2],
+         "measurement_fields": {**fields, "evidence": "trace [redacted-path]"}},
+        {**legacy, "rounds": []}, {**legacy, "rounds": []},
+    ]
+    plan = {"evaluation_settings": {"scenarios": [], "objectives": []}}
+    assert service_inputs(plan, state, {})["managed_diagnoses"] == expected
+    assert dashboard_data._managed_diagnoses(state, state["attempts"]) == expected
+
+
 def test_service_knowledge_preserves_an_unavailable_capture_locator():
     plan = {"evaluation_settings": {"scenarios": [], "objectives": []}}
     locator = "knowledge/attempt-context.json"
