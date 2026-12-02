@@ -12,6 +12,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from ...contracts.runspec import revision_matches as _revision_matches
+from ...harness.records.knowledge_capture import empty_collect_summary
 from ...knowledge.catalog import BACKENDS, get_knowledge, list_knowledge
 from ...knowledge.knowledge_operations import KnowledgeReader
 from ..host.prepared_environment import inspect_environment
@@ -246,6 +247,12 @@ def _decision_cards(requests: list[str]) -> dict[str, str | None]:
             raise ValueError(f"Duplicate decision card request: {ref}")
         cards[ref] = finding if separator else None
     return cards
+
+
+def _collect_summary(result: dict) -> dict | None:
+    if result.get("context_bytes") == 0:
+        return empty_collect_summary(result["items"], result["context_omissions"])
+    return None
 
 
 def _tsv(value: str) -> str:
@@ -792,8 +799,15 @@ def main(argv: list[str] | None = None, *, entry_protocol: str | None = None) ->
                 return 0
             result = reader.collect(**options)
             if args.json:
-                _print(result)
+                summary = _collect_summary(result)
+                _print({"context_delivery": summary, **result} if summary else result)
             else:
+                if summary := _collect_summary(result):
+                    print(f"Context assembly: {summary['items_returned']} items returned, "
+                          "0 contexts delivered, 0 UTF-8 bytes.")
+                    if retry := summary.get("retry"):
+                        print(f"Retry {_tsv(retry['ref'])} @ {_tsv(retry['revision'])} "
+                              f"with --context-bytes {retry['required_bytes']}.")
                 for identity in result["collisions"]:
                     print(
                         f"{identity}\tcollision\towned by multiple authorities; qualify the ref"

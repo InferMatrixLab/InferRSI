@@ -29,12 +29,42 @@ CAPTURE_KIND = "inferrsi.knowledge_context"
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 
+def empty_collect_summary(items: list[dict], omissions: list[dict]) -> dict:
+    """Describe a bounded Collect that assembled no content."""
+    summary = {
+        "state": "empty_context" if items else "no_match",
+        "items_returned": len(items),
+        "contexts_delivered": 0,
+        "context_bytes": 0,
+    }
+    revisions = {item["ref"]: item["revision"] for item in items
+                 if isinstance(item.get("ref"), str)
+                 and isinstance(item.get("revision"), str) and item["revision"]}
+    candidates = []
+    for omission in omissions:
+        ref = omission.get("ref")
+        required = omission.get("required_bytes")
+        if (omission.get("reason") == "context_limit" and type(required) is int
+                and required > 0 and isinstance(ref, str) and ref in revisions):
+            candidates.append((required, ref))
+    if candidates:
+        required, ref = min(candidates)
+        summary["retry"] = {"ref": ref, "revision": revisions[ref], "required_bytes": required}
+    return summary
+
+
 def collect_envelope(document: dict, path: str, digest: str) -> dict:
     """Expose the retained reference and the exact context in a single Collect response."""
-    return {
-        "reference": {"path": path, "sha256": digest, "kind": "delivered_context"},
+    empty = (document.get("retrieval") or {}).get("receipt_kind") == "empty_context"
+    envelope = {
+        "reference": {"path": path, "sha256": digest,
+                      "kind": "empty_context" if empty else "delivered_context"},
         "context": document,
     }
+    if empty:
+        summary = empty_collect_summary(document["items"], document["context_omissions"])
+        return {"context_delivery": summary, **envelope}
+    return envelope
 
 
 def read_retained(root, reference):

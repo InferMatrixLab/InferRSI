@@ -136,7 +136,9 @@ def collect_archive(
     result = reader.collect(
         context_bytes=65536 if context_bytes is None else context_bytes, **options,
     )
-    result["retrieval"]["receipt_kind"] = "delivered_context"
+    result["retrieval"]["receipt_kind"] = (
+        "empty_context" if result["context_bytes"] == 0 else "delivered_context"
+    )
     document = prepare_retrieval(manifest, context_id, result, None, None, None)
     path, digest = knowledge_capture.store_capture(root, document)
     return knowledge_capture.collect_envelope(document, path.relative_to(root).as_posix(), digest)

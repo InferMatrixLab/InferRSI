@@ -71,6 +71,15 @@ window.InferRSIKnowledge={create({getData,getLanguage,openRun}){
   function trace(box,raw,scope='capture'){
     const c=captureById(raw.context_id)||raw, o=c.trace||{},request=o.request||c.request||{},selection=o.selection||{};
     const root=el('div');root.className='kt-view';box.append(root);
+    const delivery=c.context_delivery;
+    if(delivery){
+      const returned=delivery.items_returned;
+      p(root,tr(`${returned} items returned · 0 contexts delivered · 0 UTF-8 bytes`,
+        `返回 ${returned} 条 · 交付 0 组上下文 · 0 UTF-8 字节`),'kt-note');
+      const retry=delivery.retry;
+      if(retry)p(root,tr(`Retry one item with a ${retry.required_bytes}-byte budget`,
+        `使用 ${retry.required_bytes} 字节预算重试一条`)+` · ${retry.ref} @ ${retry.revision}`,'kt-note');
+    }
     fold(root,tr('Retrieval path and ranking','检索路径与排序')+' · '+c.context_id,scope+':'+c.context_id,b=>{
       p(b,captureTerms(c)||tr('No search terms recorded.','未记录检索词。'),'kt-query');
       if(c.purpose)p(b,c.purpose);

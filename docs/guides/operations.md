@@ -378,6 +378,14 @@ For either exact-ID assembly, `--relevance WORDS` guides optional file selection
 inside the specified bundles.
 See the [assembly rules](../knowledge-operations.md#ranked-discovery-and-budgeted-context).
 
+When bounded Collect assembles zero bytes, the CLI and verified archive view
+show the number of returned items and the empty delivery. The JSON response
+starts with `context_delivery`. The retry hint gives the qualified ref,
+revision and required bytes of the evaluated item that needs the fewest
+additional bytes. Retry that item alone with its source flags and the
+reported `--context-bytes` value. Empty archives carry an `empty_context`
+reference.
+
 #### Collect a pinned body and its L1 decision card
 
 Keep the qualified ref, revision and source options from Find or a known read.

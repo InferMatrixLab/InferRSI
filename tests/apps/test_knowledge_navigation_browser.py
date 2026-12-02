@@ -8,11 +8,61 @@ import pytest
 from inferrsi.apps.views.dashboard import dashboard_snapshot, render_dashboard
 from inferrsi.apps.views.dashboard_live import DashboardServer
 from inferrsi.apps.workflows.campaign import capture_context
-from tests.apps.test_optimization_story import FakeReader, context, log_document, write_log
+from inferrsi.apps.workflows.knowledge import collect_archive, knowledge_reader
+from tests.apps.test_optimization_story import (
+    COLLECT_REFS,
+    FakeReader,
+    context,
+    log_document,
+    write_log,
+)
 from tests.apps.test_optimization_story import campaign as make_campaign
 from tests.apps.test_retrieval_projection import FIXTURE
 
 playwright = pytest.importorskip("playwright.sync_api")
+
+
+@pytest.mark.parametrize("profile_first", [False, True])
+def test_empty_collect_summary_is_visible_in_knowledge_navigation(browser, tmp_path, profile_first):
+    make_campaign(tmp_path)
+    capture = collect_archive(
+        tmp_path, context_id="bounded", reader=knowledge_reader(),
+        ids=list(COLLECT_REFS), context_bytes=1,
+    )
+    document = log_document(capture["reference"]["sha256"])
+    document["knowledge"][0]["context_id"] = "bounded"
+    document["iterations"][0]["context_ids"] = ["bounded"]
+    write_log(tmp_path, document)
+    snapshot = dashboard_snapshot(tmp_path)
+    if profile_first:
+        snapshot["data"]["review_layout"] = "profile_first"
+    path = tmp_path / "dashboard.html"
+    path.write_text(render_dashboard(snapshot), encoding="utf-8")
+    page = browser.new_page()
+    try:
+        page.goto(path.as_uri() + "#knowledge-navigation")
+        if profile_first:
+            page.locator("#language").click()
+        root = page.locator("#knowledge-navigation")
+        root.get_by_role("button", name="bounded", exact=True).click()
+        capture_view = root.locator('[data-kt-key="navigation:bounded"]').locator("..")
+        playwright.expect(capture_view.get_by_text(
+            "2 items returned · 0 contexts delivered · 0 UTF-8 bytes", exact=True,
+        )).to_be_visible()
+        retry = capture["context_delivery"]["retry"]
+        playwright.expect(capture_view.get_by_text(
+            f"Retry one item with a {retry['required_bytes']}-byte budget"
+            f" · {retry['ref']} @ {retry['revision']}", exact=True,
+        )).to_be_visible()
+        if profile_first:
+            page.locator("#language").click()
+        else:
+            page.get_by_role("button", name="中文", exact=True).click()
+        playwright.expect(capture_view.get_by_text(
+            "返回 2 条 · 交付 0 组上下文 · 0 UTF-8 字节", exact=True,
+        )).to_be_visible()
+    finally:
+        page.close()
 
 
 def test_round_filter_shows_attempt_tokens_and_unknown_values(browser, tmp_path):
