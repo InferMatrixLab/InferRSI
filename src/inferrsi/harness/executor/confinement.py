@@ -138,7 +138,7 @@ def runtime_roots() -> tuple[Path, ...]:
     if base != prefix and base.is_dir():
         candidates.append(base)
     roots: list[Path] = []
-    for candidate in candidates:
+    for candidate in sorted(candidates, key=lambda path: (len(path.parts), str(path))):
         if candidate in _BROAD_RUNTIME_ROOTS or any(
             candidate == earlier or earlier in candidate.parents for earlier in roots
         ):
@@ -212,8 +212,11 @@ def runtime_files() -> tuple[Path, ...]:
     return tuple(unique)
 
 
-def _covered(path: Path, covered: list[Path]) -> bool:
-    return any(path == root or root in path.parents for root in covered)
+def _nearest_mode(path: Path, mounted_dirs: dict[Path, str]) -> str | None:
+    for parent in path.parents:
+        if parent in mounted_dirs:
+            return mounted_dirs[parent]
+    return None
 
 
 def namespace_plan(
@@ -224,31 +227,42 @@ def namespace_plan(
     env: dict | None = None,
 ) -> dict:
     """Mount list for a fresh root. The host root itself is not an entry."""
-    mounts: list[dict] = []
-    covered: list[Path] = []
+    requested: dict[Path, tuple[str, bool]] = {}
 
-    def add(path: Path, mode: str, *, directory: bool) -> None:
+    def record(path: Path, mode: str, *, directory: bool) -> None:
         source = str(path)
-        if source == "/" or ".." in path.parts:
+        if source == "/" or not path.is_absolute() or ".." in path.parts:
             raise ConfinementUnavailable("refusing a mount plan that exposes the host root")
-        if any(item["source"] == source for item in mounts) or _covered(path, covered):
+        existing = requested.get(path)
+        if existing is not None:
+            if existing[0] != mode:
+                raise ConfinementUnavailable(f"conflicting mount modes for {source}")
+            requested[path] = (mode, existing[1] or directory)
             return
-        mounts.append({"source": source, "mode": mode})
-        if directory:
-            covered.append(path)
+        requested[path] = (mode, directory)
 
     for path in writable:
-        add(path, "rw", directory=True)
+        record(path, "rw", directory=True)
     for path in devices:
-        add(path, "dev", directory=False)
+        record(path, "dev", directory=False)
     for path in readable:
-        add(path, "ro", directory=True)
+        record(path, "ro", directory=True)
     for path in runtime:
-        add(path, "ro", directory=path.is_dir())
+        record(path, "ro", directory=path.is_dir())
     for root in runtime_roots():
-        add(root, "ro", directory=True)
+        record(root, "ro", directory=True)
     for extra in runtime_files():
-        add(extra, "ro", directory=False)
+        record(extra, "ro", directory=False)
+
+    mounts: list[dict] = []
+    mounted_dirs: dict[Path, str] = {}
+    for path in sorted(requested, key=lambda item: (len(item.parts), str(item))):
+        mode, directory = requested[path]
+        if _nearest_mode(path, mounted_dirs) == mode:
+            continue
+        mounts.append({"source": str(path), "mode": mode})
+        if directory:
+            mounted_dirs[path] = mode
     return {"mounts": mounts, "env": minimal_environment(env), "proc": bool(devices)}
 
 
@@ -538,10 +552,13 @@ def enter_namespace(config_path: str) -> None:
             raise SystemExit("refusing to mount the host root")
         target = jail.joinpath(*source_path.parts[1:])
         if source_path.is_dir() and not source_path.is_symlink():
-            target.mkdir(parents=True, exist_ok=True)
+            if not target.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
         else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.touch()
+            if not target.parent.is_dir():
+                target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists() and not target.is_symlink():
+                target.touch()
         mount(["--bind", source, str(target)])
         if item["mode"] == "ro":
             mount(["-o", "remount,bind,ro", str(target)])

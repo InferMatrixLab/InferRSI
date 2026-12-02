@@ -582,3 +582,169 @@ def test_unshare_gpu_trial_sees_only_the_held_device(tmp_path):
     assert "COUNT 1" in lines
     assert f"SUM {256.0 * 256 * 256}" in lines
     assert f"NODES ['nvidia{device}']" in lines
+
+
+def test_namespace_plan_preserves_nested_mode_transitions_parent_before_child(tmp_path):
+    root = tmp_path.resolve()
+    work = root / "work"
+    frozen = work / "frozen"
+    sub_rw = work / "sub"
+    trial = root / "trial"
+    locked = trial / "locked"
+    for path in (frozen, sub_rw, locked):
+        path.mkdir(parents=True)
+
+    ro_under_rw = namespace_plan((work, sub_rw), (frozen,))
+    assert [
+        (item["source"], item["mode"])
+        for item in ro_under_rw["mounts"]
+        if str(root) in item["source"]
+    ] == [(str(work), "rw"), (str(frozen), "ro")]
+
+    rw_under_ro = namespace_plan((trial,), (root, locked))
+    assert [
+        (item["source"], item["mode"])
+        for item in rw_under_ro["mounts"]
+        if str(root) in item["source"]
+    ] == [(str(root), "ro"), (str(trial), "rw"), (str(locked), "ro")]
+
+    with pytest.raises(ConfinementUnavailable, match="conflicting mount modes"):
+        namespace_plan((work,), (work,))
+    with pytest.raises(ConfinementUnavailable, match="conflicting mount modes"):
+        namespace_plan((work,), (), runtime=(work,))
+
+
+def test_enter_namespace_mounts_parent_before_child_without_touching_existing_targets(
+    tmp_path, monkeypatch
+):
+    root = (tmp_path / "workspace").resolve()
+    trial = root / "trial"
+    trial.mkdir(parents=True)
+    pinned = trial / "pinned.txt"
+    pinned.write_text("frozen", encoding="utf-8")
+
+    plan = namespace_plan((trial,), (root,), runtime=(pinned,))
+    config = tmp_path / "config.json"
+    config.write_text(
+        json.dumps(
+            {
+                **plan,
+                "argv": ["/bin/true"],
+                "cwd": str(trial),
+                "result_marker": str(tmp_path / "marker.ran"),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    jail = (tmp_path / "jail").resolve()
+    jail.mkdir()
+    mount_calls: list[list[str]] = []
+    real_mkdir = Path.mkdir
+    real_touch = Path.touch
+    touched: list[Path] = []
+    mkdirs: list[Path] = []
+
+    def fake_run(argv, **kwargs):
+        del kwargs
+        if argv and argv[0] == "mount":
+            mount_calls.append(list(argv))
+            if argv[1:3] == ["--bind", str(root)]:
+                # Simulate the host tree appearing inside the jail once root is bound.
+                target_trial = Path(argv[3]) / "trial"
+                real_mkdir(target_trial, parents=True, exist_ok=True)
+                real_touch(target_trial / "pinned.txt")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def tracked_mkdir(self, *args, **kwargs):
+        mkdirs.append(self)
+        return real_mkdir(self, *args, **kwargs)
+
+    def tracked_touch(self, *args, **kwargs):
+        touched.append(self)
+        return real_touch(self, *args, **kwargs)
+
+    monkeypatch.setattr(confinement.subprocess, "run", fake_run)
+    monkeypatch.setattr(confinement.tempfile, "mkdtemp", lambda prefix="": str(jail))
+    monkeypatch.setattr(Path, "mkdir", tracked_mkdir)
+    monkeypatch.setattr(Path, "touch", tracked_touch)
+    monkeypatch.setattr(
+        confinement.os, "chroot", lambda _jail: (_ for _ in ()).throw(RuntimeError("stop"))
+    )
+
+    with pytest.raises(RuntimeError, match="stop"):
+        confinement.enter_namespace(str(config))
+
+    relevant = [argv for argv in mount_calls if any(str(root) in part for part in argv)]
+    assert [argv[:3] for argv in relevant] == [
+        ["mount", "--bind", str(root)],
+        ["mount", "-o", "remount,bind,ro"],
+        ["mount", "--bind", str(trial)],
+        ["mount", "--bind", str(pinned)],
+        ["mount", "-o", "remount,bind,ro"],
+    ]
+    assert relevant[1][3].endswith(str(root))
+    assert relevant[4][3].endswith(str(pinned))
+    assert not any(path.name == "trial" for path in mkdirs)
+    assert not any(path.name == "pinned.txt" for path in touched)
+
+
+def test_runtime_roots_have_no_ancestor_descendant_overlap():
+    roots = runtime_roots()
+    for i, first in enumerate(roots):
+        for j, second in enumerate(roots):
+            if i != j:
+                assert second not in first.parents
+
+
+@pytest.mark.skipif(not namespaces_available(), reason="user namespaces are unavailable")
+def test_unshare_enforces_nested_ro_under_rw_and_rw_under_ro(tmp_path):
+    work = tmp_path / "work"
+    frozen = work / "frozen"
+    frozen.mkdir(parents=True)
+    script_ro_under_rw = (
+        "import errno\n"
+        "from pathlib import Path\n"
+        f"Path({str(work / 'ok.txt')!r}).write_text('ok', encoding='utf-8')\n"
+        "try:\n"
+        f"    Path({str(frozen / 'blocked.txt')!r}).write_text('no', encoding='utf-8')\n"
+        "except OSError as exc:\n"
+        "    assert exc.errno == errno.EROFS, exc\n"
+        "else:\n"
+        "    raise AssertionError('nested read-only mount was writable')\n"
+    )
+    first = UnshareBackend().run(
+        (sys.executable, "-c", script_ro_under_rw),
+        work,
+        (work,),
+        (frozen,),
+        time.monotonic() + 30,
+    )
+    assert first["status"] == "completed", first
+    assert (work / "ok.txt").read_text(encoding="utf-8") == "ok"
+    assert not (frozen / "blocked.txt").exists()
+
+    root = tmp_path / "root"
+    trial = root / "trial"
+    trial.mkdir(parents=True)
+    script_rw_under_ro = (
+        "import errno\n"
+        "from pathlib import Path\n"
+        f"Path({str(trial / 'ok.txt')!r}).write_text('ok', encoding='utf-8')\n"
+        "try:\n"
+        f"    Path({str(root / 'blocked.txt')!r}).write_text('no', encoding='utf-8')\n"
+        "except OSError as exc:\n"
+        "    assert exc.errno == errno.EROFS, exc\n"
+        "else:\n"
+        "    raise AssertionError('read-only parent mount was writable')\n"
+    )
+    second = UnshareBackend().run(
+        (sys.executable, "-c", script_rw_under_ro),
+        trial,
+        (trial,),
+        (root,),
+        time.monotonic() + 30,
+    )
+    assert second["status"] == "completed", second
+    assert (trial / "ok.txt").read_text(encoding="utf-8") == "ok"
+    assert not (root / "blocked.txt").exists()
