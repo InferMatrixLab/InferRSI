@@ -151,24 +151,29 @@ def _install_cache_payload(
         return None
 
 
-def _alternate_cache_digests(requests: list[tuple[str, str, int]]) -> list[str]:
-    """Compile the sealed sources with the other CPython debug-range setting."""
-    if sys.implementation.name != "cpython" or sys.version_info < (3, 11):
-        return []
-    probe = compile("value = 1", "<cache-probe>", "exec", dont_inherit=True)
-    has_columns = any(position[2] is not None for position in probe.co_positions())
-    options = ["-X", "no_debug_ranges"] if has_columns else []
+def _installer_cache_digests(
+    requests: list[tuple[str, str, int]], *, debug_ranges: bool,
+) -> list[str]:
+    """Reproduce installer serialization using only the sealed source bytes."""
+    options = [] if debug_ranges else ["-X", "no_debug_ranges"]
     script = """\
 import hashlib
 import json
-import marshal
+import py_compile
 import sys
+import tempfile
+from pathlib import Path
 
-for source, filename, optimization in json.load(sys.stdin):
-    code = compile(
-        bytes.fromhex(source), filename, "exec", dont_inherit=True, optimize=optimization,
-    )
-    print(hashlib.sha256(marshal.dumps(code)).hexdigest())
+with tempfile.TemporaryDirectory() as directory:
+    source_path = Path(directory) / "source.py"
+    cache_path = Path(directory) / "source.pyc"
+    for source, filename, optimization in json.load(sys.stdin):
+        source_path.write_bytes(bytes.fromhex(source))
+        py_compile.compile(
+            str(source_path), cfile=str(cache_path), dfile=filename,
+            doraise=True, optimize=optimization,
+        )
+        print(hashlib.sha256(cache_path.read_bytes()[16:]).hexdigest())
 """
     try:
         result = subprocess.run(
@@ -199,11 +204,20 @@ def _verify_install_caches(
         if marshal.dumps(compiled) != payload:
             mismatches.append((path, digest(payload), (source.hex(), filename, optimization)))
 
+    # CPython 3.10 can assign different marshal reference flags in py_compile.
+    # On 3.11+ pip can also install with either debug-range setting.
+    debug_modes = (True, False) if sys.version_info >= (3, 11) else (True,)
+    for debug_ranges in debug_modes:
+        if not mismatches:
+            return
+        actual = _installer_cache_digests(
+            [request for _, _, request in mismatches], debug_ranges=debug_ranges,
+        )
+        mismatches = [item for i, item in enumerate(mismatches)
+                      if i >= len(actual) or actual[i] != item[1]]
     if mismatches:
-        alternatives = _alternate_cache_digests([request for _, _, request in mismatches])
-        for i, (path, expected, _) in enumerate(mismatches):
-            if i >= len(alternatives) or alternatives[i] != expected:
-                raise ValueError(f"Installed Python cache differs from sealed source: {path}")
+        path, _, _ = mismatches[0]
+        raise ValueError(f"Installed Python cache differs from sealed source: {path}")
 
 
 class InstalledGeneration:
