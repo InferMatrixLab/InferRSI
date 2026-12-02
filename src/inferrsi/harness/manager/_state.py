@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from inferrsi import __version__
 
 from .. import analyzer, evaluator, indexer
+from ..analyzer.diagnosis_trace import diagnosis_trace
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import reference_guard
 from ..executor import TaskProtocolError, candidates
@@ -454,7 +455,7 @@ def _diagnosis_reference(plan, state):
     return {}
 
 
-def _retain_diagnosis(root, plan, state, bottleneck, evidence):
+def _retain_diagnosis(root, plan, state, bottleneck, evidence, step_results):
     if plan.get("schema_version") == 4 and state["initial_reference"] is None:
         raise ValueError("Complete the initial baseline before diagnosing the project")
     deadline = (_service_deadline(state) if plan.get("evaluation_mode") == "service_reuse"
@@ -467,15 +468,29 @@ def _retain_diagnosis(root, plan, state, bottleneck, evidence):
     draft = analyzer.diagnosis_draft(bottleneck, evidence)
     diagnosis = {"id": "diagnosis-" + uuid.uuid4().hex, **draft,
                  "reference_epoch": state.get("reference_epoch"), "recorded_at": time.time()}
+    path = None
+    if step_results is not None:
+        trace = diagnosis_trace(step_results, diagnosis)
+        relative = f"diagnosis-traces/{diagnosis['id']}.trace.json"
+        path = service_io.safe_path(root, relative)
+        path.parent.mkdir(exist_ok=True)
+        durable_write_json(path, trace, exclusive=True)
+        diagnosis["trace_path"] = relative
     state.setdefault("diagnoses", []).append(diagnosis)
-    atomic_write_json(root / "state.json", state)
+    try:
+        atomic_write_json(root / "state.json", state)
+    except OSError:
+        if path is not None:
+            path.unlink(missing_ok=True)
+        raise
     return {"diagnosis": diagnosis}
 
 
-def record_diagnosis(root: Path, bottleneck: str, evidence: Path) -> dict:
+def record_diagnosis(root: Path, bottleneck: str, evidence: Path,
+                     step_results: Path | None = None) -> dict:
     with _locked(root):
         plan, state = _load(root)
-        return _retain_diagnosis(root, plan, state, bottleneck, evidence)
+        return _retain_diagnosis(root, plan, state, bottleneck, evidence, step_results)
 
 
 def _knowledge_round(plan, state):
@@ -3320,7 +3335,8 @@ def service_command(root, request, *, ranking_policy_for=None):
         if action == "final" and state.get("terminal_inconclusive"):
             return _service_status(root, plan, state)
         if action == "diagnose":
-            return _retain_diagnosis(root, plan, state, request.bottleneck, request.evidence)
+            return _retain_diagnosis(root, plan, state, request.bottleneck, request.evidence,
+                                     request.step_results)
         if action == "recover":
             if static_round.enabled(plan):
                 static_round.reap_abandoned(root)

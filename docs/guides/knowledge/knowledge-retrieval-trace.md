@@ -24,6 +24,14 @@ for the selected round, in both layouts and in offline/live views:
 | Final selection | Caller-declared candidate/option choices, reasons, knowledge references and trace attempts. This is selection **to try**, not adoption after validation. |
 | Execution results | Every recorded candidate/run in the round, its verdict, quality, measured values and post-validation decision. Caller decisions remain separate from run records; disagreements are visible. Open the exact run for change and execution evidence. |
 
+When recording a seven-step diagnosis, pass `--step-results steps.json` to
+`session diagnose`. Its receipt and campaign state point to
+`diagnosis-traces/<diagnosis-id>.trace.json`. Open this file in a Chrome Trace
+viewer to inspect the reported result and status of each step. The events
+share the diagnosis submission time. The
+[bottleneck procedure](../../../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/SKILL.md#7-confirm-with-a-new-measurement)
+shows the input format. Summary-only diagnoses continue to use `--evidence`.
+
 For an older managed capture with no recorded retrieval round, the dashboard
 verifies the file's SHA-256 and matches its path, kind and digest against the
 references retained by each submission. Every matching round shows the snapshot,

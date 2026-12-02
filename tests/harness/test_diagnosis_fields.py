@@ -1,8 +1,11 @@
+import json
 from pathlib import Path
 
 import pytest
 
 from inferrsi.harness.analyzer import diagnosis_draft, measurement_fields
+from inferrsi.harness.analyzer.diagnosis_trace import diagnosis_trace
+from tests.fixtures.diagnosis import diagnosis_steps
 
 _TEMPLATE = (
     "Metric and scope (unit, endpoints, useful work, quality): decode TPOT ms, C8\n"
@@ -12,6 +15,28 @@ _TEMPLATE = (
     "One change, predicted local signal, target outcome and falsifier: raise budget\n"
     "Observed local/target/output/quality, attribution status and next action: pending\n"
 )
+
+
+@pytest.mark.parametrize("invalid", ["missing", "duplicate", "status", "blank", "utf8", "size"])
+def test_invalid_step_results_are_rejected(tmp_path, invalid):
+    steps = diagnosis_steps()
+    if invalid == "missing":
+        steps.pop()
+    elif invalid == "duplicate":
+        steps[-1] = steps[0]
+    elif invalid == "status":
+        steps[3]["status"] = "estimated"
+    elif invalid == "blank":
+        steps[3]["result"] = " "
+    raw = json.dumps(steps).encode()
+    if invalid == "utf8":
+        raw = b"\xff"
+    elif invalid == "size":
+        raw += b" " * 65536
+    path = tmp_path / "steps.json"
+    path.write_bytes(raw)
+    with pytest.raises(ValueError, match="--step-results"):
+        diagnosis_trace(path, {"recorded_at": 1.0})
 
 
 def test_measurement_fields_parses_full_template():

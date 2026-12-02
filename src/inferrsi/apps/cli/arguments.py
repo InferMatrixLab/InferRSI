@@ -294,6 +294,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             stage.add_argument("--bottleneck", required=True)
             stage.add_argument("--evidence", type=Path, required=True,
                                help="UTF-8 profile or measurement summary from this workload")
+            stage.add_argument("--step-results", type=Path, metavar="JSON",
+                               help="Save the seven ordered bottleneck results as a Chrome trace")
         if name == "screen-candidates":
             stage.add_argument("--candidate", dest="candidates", type=Path, action="append",
                                required=True, help="Committed checkout to screen (repeatable)")

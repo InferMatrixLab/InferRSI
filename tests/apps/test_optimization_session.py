@@ -19,7 +19,7 @@ from inferrsi.harness import evaluator, executor, manager
 from inferrsi.harness.manager import _runtime, session_runtime_identity
 from inferrsi.harness.manager import _state as optimization
 from inferrsi.harness.manager._state import _locked
-from tests.fixtures.diagnosis import diagnosis_args
+from tests.fixtures.diagnosis import diagnosis_args, diagnosis_steps
 from tests.fixtures.session_process import kill_controller, target_python
 
 
@@ -74,6 +74,38 @@ def session(tmp_path, task, capsys):
 def diagnose(root, capsys):
     assert main(diagnosis_args(root, "benchmarks", "session")) == 0
     capsys.readouterr()
+
+
+def test_seven_step_trace_tracks_the_diagnosis_and_preserves_prior_results(session, capsys):
+    steps = diagnosis_steps()
+    source = session.parent / "steps.json"
+    args = [*diagnosis_args(session, "session"), "--step-results", str(source)]
+    state = session / "state.json"
+    assert "trace_path" not in json.loads(state.read_bytes())["diagnoses"][0]
+    source.write_text(json.dumps(steps), encoding="utf-8")
+    assert main(args) == 0
+    diagnosis = json.loads(capsys.readouterr().out)["diagnosis"]
+    assert diagnosis == json.loads(state.read_bytes())["diagnoses"][-1]
+    path = session / diagnosis["trace_path"]
+    original = path.read_bytes()
+    trace = json.loads(original)
+    assert trace["diagnosis_id"] == diagnosis["id"]
+    assert trace["reference_epoch"] == diagnosis["reference_epoch"]
+    events = trace["traceEvents"]
+    assert [e["name"] for e in events] == [step["step"] for step in steps]
+    assert [e["args"] for e in events] == [
+        {"step": i, "status": s["status"], "result": s["result"]} for i, s in enumerate(steps, 1)
+    ]
+    assert all(e["ph"] == "i" and "dur" not in e for e in events)
+    assert {e["ts"] for e in events} == {round(diagnosis["recorded_at"] * 1_000_000)}
+
+    steps[-1].update(status="recorded", result="TPOT unchanged in the control.")
+    source.write_text(json.dumps(steps), encoding="utf-8")
+    assert main(args) == 0
+    next_path = session / json.loads(capsys.readouterr().out)["diagnosis"]["trace_path"]
+    assert next_path != path and path.read_bytes() == original
+    confirmation = json.loads(next_path.read_bytes())["traceEvents"][-1]["args"]
+    assert confirmation == {"step": 7, "status": "recorded", "result": steps[-1]["result"]}
 
 
 def submit(root, factor, capsys, usage=None):
