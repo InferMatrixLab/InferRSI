@@ -148,7 +148,7 @@ def _retain(library, tmp_path, policy, *, query=CUE, limit=1, context_bytes=2048
     return binding, retained, path
 
 
-@pytest.mark.parametrize(("limit", "context_bytes"), [(1, 2048), (2, 2048), (2, 1)])
+@pytest.mark.parametrize(("limit", "context_bytes"), [(1, 2048), (2, 2048), (2, 13), (2, 1)])
 def test_frozen_candidate_rule_replays_ranking_delivery_and_omissions(
     library, tmp_path, limit, context_bytes,
 ):
@@ -163,18 +163,81 @@ def test_frozen_candidate_rule_replays_ranking_delivery_and_omissions(
         assert replay["state"] == "reproduced" and replay["mismatches"] == []
         assert replay["replayed"]["delivered"] == retained["delivered"]
         assert replay["replayed"]["omitted"] == retained["omitted"]
-        replays[policy.policy_id] = replay["replayed"]["items"]
-    assert replays[CANDIDATE.policy_id][0]["ref"] == "checkout:" + B
+        replays[policy.policy_id] = replay["replayed"]
+    assert replays[CANDIDATE.policy_id]["items"][0]["ref"] == "checkout:" + B
     difference = delivery_difference(replays["default"], replays[CANDIDATE.policy_id])
     if limit == 1:
         assert difference == {
-            "only_first": ["checkout:" + A], "only_second": ["checkout:" + B], "reordered": False,
+            "ranked": {
+                "only_first": ["checkout:" + A], "only_second": ["checkout:" + B],
+                "reordered": False,
+            },
+            "delivered": {
+                "only_first": ["checkout:" + A], "only_second": ["checkout:" + B],
+                "reordered": False,
+            },
+            "omitted": {"only_first": [], "only_second": [], "reordered": False},
+        }
+    elif context_bytes == 13:
+        # Both hit the same two cases, but 13 bytes fits only rank #1 so delivered & omitted swap.
+        assert difference == {
+            "ranked": {"only_first": [], "only_second": [], "reordered": True},
+            "delivered": {
+                "only_first": ["checkout:" + A], "only_second": ["checkout:" + B],
+                "reordered": False,
+            },
+            "omitted": {
+                "only_first": ["checkout:" + B], "only_second": ["checkout:" + A],
+                "reordered": False,
+            },
+        }
+    elif context_bytes == 1:
+        assert difference == {
+            "ranked": {"only_first": [], "only_second": [], "reordered": True},
+            "delivered": {"only_first": [], "only_second": [], "reordered": False},
+            "omitted": {"only_first": [], "only_second": [], "reordered": True},
         }
     else:
-        assert difference == {"only_first": [], "only_second": [], "reordered": True}
+        assert difference == {
+            "ranked": {"only_first": [], "only_second": [], "reordered": True},
+            "delivered": {"only_first": [], "only_second": [], "reordered": True},
+            "omitted": {"only_first": [], "only_second": [], "reordered": False},
+        }
 
 
-def test_archival_verification_and_exact_replay_are_separate(library, tmp_path):
+def test_delivery_replay_requires_pack_and_keeps_ranking_only_replay(library, tmp_path):
+    """Bound delivery budgets cannot silently pass as reproduced when pack is omitted."""
+    binding_full, retained_full, _ = _retain(
+        library, tmp_path / "full", CANDIDATE, limit=2, context_bytes=2048,
+    )
+    _, retained_tiny, _ = _retain(
+        library, tmp_path / "tiny", CANDIDATE, limit=2, context_bytes=1,
+    )
+    assert len(retained_full["delivered"]) == 2 and retained_tiny["delivered"] == []
+    # Omitting pack when context_bytes or delivered/omitted are bound must refuse, never pass.
+    with pytest.raises(ValueError, match="requires pack"):
+        verify_replay(binding_full, retained_tiny, _corpus(library))
+    with pytest.raises(ValueError, match="requires pack"):
+        verify_replay({**binding_full, "context_bytes": None}, retained_tiny, _corpus(library))
+    checked = verify_replay(
+        binding_full, retained_tiny, _corpus(library), pack=_packer(library, CUE, 2),
+    )
+    assert checked["state"] == "differs"
+    assert {next(iter(entry)) for entry in checked["mismatches"]} == {"delivered", "omitted"}
+
+    # Pure ranking-only replay (no byte budget and no retained delivered/omitted) still passes.
+    corpus = _corpus(library)
+    found = find(CUE, corpus, limit=2, pin_material=True, ranking_policy=CANDIDATE)
+    rank_only_binding = replay_binding(
+        query=CUE, limit=2, ranking_policy=found["ranking_policy"], corpus=corpus,
+    )
+    rank_only = verify_replay(rank_only_binding, {"items": found["items"]}, corpus)
+    assert rank_only["state"] == "reproduced" and rank_only["mismatches"] == []
+
+
+def test_archival_verification_and_exact_replay_are_separate(library, tmp_path, monkeypatch):
+    from inferrsi.knowledge import ranking_policy, ranking_replay
+
     query = f"{CUE} alpha"
     binding, retained, path = _retain(library, tmp_path, CANDIDATE, query=query, limit=2)
     cases = library / "demo" / "cases"
@@ -194,11 +257,37 @@ def test_archival_verification_and_exact_replay_are_separate(library, tmp_path):
     for missing in ("corpus_sha256", "context_bytes", "scoring_version"):
         with pytest.raises(ValueError, match=f"lacks {missing}"):
             replay_find({k: v for k, v in binding.items() if k != missing}, _corpus(library))
+
+    # Stripping config_sha256 and mutating an unhit weight must be rejected, never reproduced.
+    no_digest = {k: v for k, v in binding["ranking_policy"].items() if k != "config_sha256"}
+    no_digest["weights"] = {**no_digest["weights"], "tags": 9.0}
+    with pytest.raises(ValueError, match="config_sha256"):
+        verify_replay(
+            {**binding, "ranking_policy": no_digest}, retained, _corpus(library), pack=pack,
+        )
+
     changed = {**binding["ranking_policy"], "weights": {
         **binding["ranking_policy"]["weights"], "applicability": 4.0,
     }}
     with pytest.raises(ValueError, match="digest does not match"):
         replay_find({**binding, "ranking_policy": changed}, _corpus(library))
-    stale = verify_replay({**binding, "scoring_version": binding["scoring_version"] + 1},
-                          retained, _corpus(library), pack=pack)
+
+    # Mismatched outer scoring_version vs inner ranking_policy.version is rejected.
+    with pytest.raises(ValueError, match="differs from ranking_policy version"):
+        verify_replay(
+            {**binding, "scoring_version": binding["scoring_version"] + 1},
+            retained, _corpus(library), pack=pack,
+        )
+
+    # Real runtime upgrade: complete v1 binding replayed under runtime RANKING_VERSION=2
+    # must cleanly report scoring_changed instead of raising in from_configuration.
+    upgraded = binding["scoring_version"] + 1
+    monkeypatch.setattr(ranking_replay, "RANKING_VERSION", upgraded)
+    monkeypatch.setattr(ranking_policy, "RANKING_VERSION", upgraded)
+    stale = verify_replay(binding, retained, _corpus(library), pack=pack)
     assert stale["state"] == "scoring_changed"
+    assert stale["mismatches"] == []
+    assert stale["replayed"]["scoring_matches"] is False
+    # Even under an upgraded runtime, a tampered v1 receipt digest is still refused.
+    with pytest.raises(ValueError, match="digest does not match"):
+        verify_replay({**binding, "ranking_policy": changed}, retained, _corpus(library), pack=pack)
