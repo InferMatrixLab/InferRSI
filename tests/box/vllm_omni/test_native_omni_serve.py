@@ -168,14 +168,26 @@ def test_five_operations_witness_cold_parity_and_noop_rollback_attribution(tmp_p
         )
         assert base_check["code"] == "ok"
         assert box.accept_evidence(base_check)
-        assert base_check["details"]["witnesses"][TARGET]["hit"] is True
-        assert base_check["details"]["witnesses"][TARGET]["calls"] == 8
-        assert base_check["details"]["witnesses"][ZERO_TARGET]["hit"] is False
-        assert base_check["details"]["witnesses"][ZERO_TARGET]["calls"] == 0
+        worker_pid = lab.startup["worker"]["pid"]
+        target_witness = base_check["details"]["witnesses"][TARGET]
+        zero_witness = base_check["details"]["witnesses"][ZERO_TARGET]
+        # Same /v1/videos/sync request proves both on-path hit and off-path zero witness
+        # bound to the same activation, stage_id, rank, and worker PID.
+        assert target_witness["hit"] is True
+        assert target_witness["calls"] == 8
+        assert target_witness["stage_id"] == 0
+        assert target_witness["rank"] == 0
+        assert target_witness["pid"] == worker_pid
+        assert zero_witness["hit"] is False
+        assert zero_witness["calls"] == 0
+        assert zero_witness["stage_id"] == 0
+        assert zero_witness["rank"] == 0
+        assert zero_witness["pid"] == worker_pid
+        assert zero_witness["code_hash"]
         assert art_base.is_file()
         base_payload = _parse_fake_mp4(art_base.read_bytes())
 
-        # Zero-hit models route control.
+        # Unrelated GET /v1/models route control (supplementary, not replacing same-request zero).
         models_check = box.check("models", {"observe_targets": [TARGET]})
         assert models_check["code"] == "ok"
         assert models_check["details"]["witnesses"][TARGET]["calls"] == 0
@@ -290,38 +302,67 @@ def test_inflight_video_sync_drains_and_concurrent_admission_returns_503(tmp_pat
             inflight_future = pool.submit(
                 _post_public_video_sync,
                 lab,
-                {"prompt": "inflight-test", "seed": 1101, "num_inference_steps": 2, "delay_s": 0.9},
+                {
+                    "prompt": "inflight-test",
+                    "seed": 1101,
+                    "num_inference_steps": 2,
+                    "delay_s": 0.4,
+                    # Exercises post-worker response assembly still holding the ASGI lease.
+                    "post_worker_delay_s": 0.6,
+                },
             )
             # Wait until the slow request is actively inside the server.
             sleep(0.2)
-            drain_started_at = monotonic()
-            assert inflight_admitted_at < drain_started_at
+            drain_request_at = monotonic()
+            assert inflight_admitted_at < drain_request_at
             install_future = pool.submit(
                 box.install,
                 _patch(box, "p-drain", base_hash, visible_source),
             )
+            # Wait until Box has closed the admission gate before sending the 503 probe
+            # so probe_sent is strictly after drain start.
+            gate_mode = lab._socket.parent / "gate.mode"
+            gate_deadline = monotonic() + 3.0
+            while monotonic() < gate_deadline:
+                if gate_mode.is_file() and gate_mode.read_bytes() == b"closed":
+                    break
+                sleep(0.01)
 
-            # Actively probe /v1/videos/sync while drain is closed -> must observe HTTP 503.
-            observed_503 = False
-            deadline = monotonic() + 3.0
+            # Actively probe /v1/videos/sync after drain started -> must observe HTTP 503
+            # with send/response timestamps strictly inside the Box drain window.
+            probe_503: tuple[float, float] | None = None
+            deadline = monotonic() + 4.0
             while monotonic() < deadline:
+                send_ts = monotonic()
                 st, _, _ = _post_public_video_sync(
                     lab, {"prompt": "during-drain", "seed": 1101, "num_inference_steps": 1}
                 )
+                recv_ts = monotonic()
                 if st == 503:
-                    observed_503 = True
+                    probe_503 = (send_ts, recv_ts)
                     break
                 sleep(0.05)
 
             inflight_status, inflight_raw, _ = inflight_future.result(timeout=15.0)
+            inflight_released_at = monotonic()
             install_receipt = install_future.result(timeout=15.0)
 
-        assert observed_503, "expected HTTP 503 when probing /v1/videos/sync during drain"
+        assert probe_503 is not None, "expected HTTP 503 when probing /v1/videos/sync during drain"
+        drain_window = install_receipt["details"]["drain_window"]
+        probe_sent, probe_answered = probe_503
+        assert drain_window["started_monotonic"] <= probe_sent
+        assert probe_answered <= drain_window["settled_monotonic"]
+        # Drain must not acquire leases before the worker + post-worker response assembly finished.
+        assert drain_window["leases_drained_monotonic"] >= inflight_admitted_at + 0.9
+        assert drain_window["settled_monotonic"] >= drain_window["leases_drained_monotonic"]
         assert inflight_status == 200
         assert _parse_fake_mp4(inflight_raw) == pre_payload
         assert install_receipt["code"] == "ok"
 
         # After switch settles, the previously refused request is admitted under the new activation.
+        retry_sent = monotonic()
+        assert retry_sent >= drain_window["settled_monotonic"]
+        assert inflight_released_at <= retry_sent
         status_post, raw_post, _ = _post_public_video_sync(
             lab, {"prompt": "during-drain", "seed": 1101, "num_inference_steps": 2}
         )

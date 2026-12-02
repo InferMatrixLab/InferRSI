@@ -8,7 +8,7 @@ import socket
 from dataclasses import asdict, replace
 from pathlib import Path
 from threading import Event, Thread
-from time import sleep
+from time import monotonic, sleep
 from uuid import uuid4
 
 from ...protocol import (
@@ -562,9 +562,19 @@ class DiffusionEngineHost:
         )
 
     def _mutate(self, command: Command) -> tuple[bytes, Identity]:
+        drain_started_monotonic = monotonic()
         with self.gate.drain(command.deadline):
+            drain_acquired_monotonic = monotonic()
             self._wait_engine_idle(command.deadline)
-            return self.participants.mutate(command, self.gate.isolation.exists)
+            reply, settled = self.participants.mutate(command, self.gate.isolation.exists)
+            settled_monotonic = monotonic()
+        doc = decode(reply)
+        doc["details"]["drain_window"] = {
+            "started_monotonic": drain_started_monotonic,
+            "leases_drained_monotonic": drain_acquired_monotonic,
+            "settled_monotonic": settled_monotonic,
+        }
+        return encode(doc), settled
 
     def _check(self, command: Command, channel: socket.socket, stream) -> tuple[bytes, Identity]:
         deadline = command.deadline

@@ -426,8 +426,11 @@ def serve(argv: list[str]) -> None:
             seed = int(form.get("seed", "1101"))
             steps = int(form.get("num_inference_steps", "4"))
             delay_s = float(form.get("delay_s", "0.0"))
+            post_delay_s = float(form.get("post_worker_delay_s", "0.0"))
             started = monotonic()
             out = await asyncio.to_thread(call_stage, prompt, seed, steps, delay_s)
+            if post_delay_s > 0:
+                await asyncio.sleep(post_delay_s)
             elapsed = monotonic() - started
             await send(
                 {
