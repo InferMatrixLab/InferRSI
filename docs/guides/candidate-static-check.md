@@ -14,6 +14,120 @@ to override the L1 probe budget (default 120 seconds), and
 The plan freezes the level, rule versions and timeouts. The static stage uses
 Git locally for immutable diff objects, with no external act-base checkout or script.
 
+## Freezing device probe inputs
+
+To enable device replay for a benchmark, AB/BA project, sequential project or
+service-reuse session, add `--candidate-pre-check=l1 --l1-probe-manifest /path/to/manifest.json`
+to its start command. Python callers pass `candidate_pre_check="l1"` and
+`l1_probe_manifest=Path("/path/to/manifest.json")` to the corresponding start request.
+With no manifest, the static gate and missing-asset behavior remain available.
+
+The version 1 JSON manifest names the scheduler backend (`cuda` or `npu`), the
+expected device model, the probes this bundle supports, and operator-owned files.
+The worker requests one device with `gpu run --gpus 1 --` by default. An operator
+can set the private manifest's `scheduler_prefix` to a nonempty array of command
+arguments for another single-device scheduler. The executor appends the frozen
+Python child command to that prefix. The scheduler must set
+`CUDA_VISIBLE_DEVICES` for CUDA or `ASCEND_RT_VISIBLE_DEVICES` for Ascend to the
+allocated device. The worker clears inherited selectors before submitting the job.
+The allocated process uses the session's frozen `--python` interpreter. Cancelling
+a queued attempt revokes admission. If the scheduler exits while an admitted
+child is still running, recovery waits for the child and reads its measurement.
+For example, a Qwen2 operator and two-layer replay bundle can use:
+
+```json
+{
+  "schema_version": 1,
+  "backend": "cuda",
+  "device_model": "NVIDIA L20X",
+  "probes": ["L1_A", "L1_B", "multistream_fork_join"],
+  "assets": {
+    "adapter": "adapter.json",
+    "op_shape_corpus": "op_shape_corpus.json",
+    "layer_slice_2l": "layer_slice_2l.safetensors"
+  },
+  "thresholds": {"shape_target_count": 40, "steady_state_rounds": 50}
+}
+```
+
+All asset paths are relative to the manifest directory. Keep the manifest and
+assets in a private operator directory outside the candidate repository and
+the task or project protocol inputs. An alias pointing to the bundle directory
+is supported. The manifest, asset files and paths within that directory must be
+regular files or directories without symlinks.
+The adapter is JSON data consumed by the built-in replay implementation.
+For Qwen2 layer replay, `adapter.layers` names layer 0 and the middle layer.
+Each starting layer uses its captured `layers.<index>.input` activation and
+matching weights from the safetensors archive. With `adapter.cross_layer_fusion`
+set to `true`, declare a separate `adapter.entries.L1_B_fused` path in both
+snapshots for the two-layer entry. The runtime applies the starting layer and
+its immediate successor in sequence, with independently loaded baseline,
+candidate and FP32 reference instances and KV caching disabled. Freeze weights
+for both successors as well. A layer-only route needs the adapter and layer
+archive. Full unpadded prefill defaults to zero-based positions. To replay an
+offset, include `layers.<index>.position_ids` as a contiguous-position int64
+tensor of shape `[batch, sequence]`. A missing fused entry or adjacent layer's
+weights leaves the probe inconclusive.
+
+Under `adapter.entries`, name each workload's snapshot-relative Python file.
+Each file defines `forward(op, x)`, optionally preceded by `import torch`.
+The evaluator reads its syntax tree and runs the supported tensor operations.
+These include `op(x)`, arithmetic, dtype conversions, `square`, `pow`, `mean`
+with a literal `keepdim`, `clone`, `contiguous`, `torch.rsqrt`, `torch.sigmoid`
+and the functional `silu` and `rms_norm`. L1-A also provides RMSNorm's
+`op.weight` and `op.variance_epsilon`. An entry may create a backend stream,
+enter its context, wait on another stream and return a tensor with its recorded
+event. Unsupported expressions, additional changed files outside the registered
+workload entries, and other model families leave device replay inconclusive.
+This device implementation is a controlled Qwen2 replay for unquantized
+floating-point inputs on one device. Changes to Triton or native kernels,
+unregistered helper files, or other model families require a separate runtime
+adapter to establish coverage.
+Benchmark-scope attribution and layer-specific shape or lookup warnings without
+matching layer inputs remain coverage gaps. See the
+[Qwen2 CUDA acceptance runs](../../evidence/l1-precheck-qwen2-cuda/README.md)
+for the frozen input format, measured controls and backend coverage.
+
+The adapter's `expected_kernels` identifies the baseline trace. To attribute a
+changed path, the worker compares the candidate's kernel sequence and launch counts
+with an independent trace of the trusted operator on the same input. L1-A also
+recognizes PyTorch's fused RMSNorm. A repeatable above-threshold speedup with
+the same calibrated kernel sequence fails attribution. An unknown or unavailable
+trace leaves attribution inconclusive, even if another shape was attributed.
+Graph replay uses two distinct input updates. Each replay must pass
+the calibrated precision check and match its own eager control more closely than
+the other two controls.
+
+The optional `adapter.cxx17_syntax_entry` names one self-contained
+`.cpp`, `.cc` or `.cxx` translation unit. The executor runs GNU g++ inside
+bubblewrap. Literal system includes such as `#include <cstdint>` are supported.
+Project headers, macros and custom source locations require a task toolchain.
+A diagnostic can reach public feedback after the baseline compiles and the
+evaluator verifies the reported location against the candidate source. A
+matching single-file C++ candidate needs only the adapter asset for this check.
+After a successful compile its runtime verdict remains inconclusive. An
+unavailable sandbox or compiler also leaves the check inconclusive.
+
+The optional `thresholds` object overrides the frozen probe defaults. The
+shape sample count ranges from 30 to 50, the steady-state check takes at least
+50 rounds, and the sampling protocol fixes the complexity multiplier at 1.5.
+The gate rejects a repeatable shape cliff by default. A hardware exception
+requires a frozen `adapter.alignment_multiple` and a calibrated adjacent length
+on the specific center row. For example, a length-64 center can declare
+`"calibrated_alignment_neighbors": [63]` for a measured boundary with
+alignment 16. Length 65 remains subject to the gate. With `alignment_multiple`
+omitted or set to `null`, every sampled neighbor is subject to the gate.
+
+Startup copies the files once and binds their content hashes, device selection,
+probe names and thresholds to `candidate_static_check.l1_manifest_id` in the
+plan. Project intake approval includes that identifier. The frozen configuration
+and assets live under `.private/l1-probes/` in the session. The private manifest
+supplies the thresholds for both measurement and the final verdict. The allocated
+worker verifies the assets and reads each snapshot once for both the compiler
+and the tensor interpreter. The private per-attempt device result lives under
+`.private/l1-device-<attempt_id>/`. The public `pre_check_report.json` contract
+is unchanged.
+
 InferRSI compares the retained candidate and frozen baseline, including a
 single-file benchmark candidate or a project directory submitted before
 committing. Service-reuse baselines use the existing committed reference.

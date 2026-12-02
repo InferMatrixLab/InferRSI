@@ -1,0 +1,58 @@
+{
+  "asset_preparation_seconds": 6.143863096833229,
+  "asset_sha256": {
+    "adapter.json": "1b38ed31a5da85549c6434f1a28ffdc349b42cf5e0c44531e316bc4e34452c52",
+    "layer_slice_2l.safetensors": "b50a34b2bed0f3ec136d3b2cd952c6a9b161e5eb7c32227edfd71dd9a1fd8980",
+    "op_shape_corpus.json": "e6969c71ff5beeab78594b2ad406d50f4856fb491655c27b332afd31ee9deece"
+  },
+  "checkpoint_sha256": "dd924a11b4c220f385b51ffa522daea7c9f3d850e31b162bb5661df483c6d3ee",
+  "cuda": "13.0",
+  "device": "NVIDIA L20X",
+  "driver": "570.133.20",
+  "fixture_load_seconds": 4.685728495940566,
+  "layers": [
+    0,
+    14
+  ],
+  "model": "Qwen/Qwen2.5-1.5B-Instruct",
+  "os": "Linux",
+  "prompt_corpus_revision": "2e273f43f40eb831091bf6a6d126fb95639dd0fc",
+  "python": "3.12.13",
+  "replay_input_shapes": [
+    [
+      1,
+      30,
+      1536
+    ],
+    [
+      1,
+      30,
+      1536
+    ]
+  ],
+  "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+  "safetensors": "0.8.0",
+  "shape_counts": {
+    "holdout": 10,
+    "non_aligned": 30,
+    "real": 20
+  },
+  "tolerances": {
+    "L1_A": {
+      "bfloat16": {
+        "atol": 0.000244140625,
+        "cosine_min": 0.9999,
+        "rtol": 0.015625
+      }
+    },
+    "L1_B": {
+      "bfloat16": {
+        "atol": 8,
+        "cosine_min": 0.8905339241027832,
+        "rtol": 0.015625
+      }
+    }
+  },
+  "torch": "2.11.0+cu130",
+  "transformers": "5.14.1"
+}

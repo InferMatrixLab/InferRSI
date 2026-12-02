@@ -51,12 +51,19 @@ _SPECIALIZED_CHECK_TO_PROBE = {
 }
 
 
+def probe_source_hashes() -> dict[str, str]:
+    root = Path(__file__).parent.parent
+    return {name: sha256(root / name) for name in (
+        "evaluator/_l1_gate.py", "evaluator/_device_probes.py", "evaluator/_device_runtime.py",
+        "evaluator/_tensor_entry.py", "evaluator/_qwen2_replay.py", "evaluator/_native_probe.py",
+        "evaluator/_diagnostics.py", "evaluator/_act_base/l0_gatekeeper.py",
+        "executor/candidates.py", "executor/cxx_syntax.py",
+    )}
+
+
 def rules_version() -> str:
     """Fingerprint L1 gate and diagnostic rules without exposing internal hash keys."""
-    return digest({
-        "l1_gate": sha256(Path(__file__)),
-        "diagnostics": sha256(Path(_diagnostics.__file__)),
-    })
+    return digest(probe_source_hashes())
 
 
 def _map_warn_rule_to_probe(rule_id: str) -> str | None:
@@ -419,7 +426,8 @@ def sample_op_shapes(
     base_non_aligned = round(target_count * 0.40)
     clue_target = target_count - real_target - base_non_aligned
     non_aligned_target = (
-        round(base_non_aligned * 1.5) if complexity_spike else base_non_aligned
+        round(base_non_aligned * DEFAULT_PROBE_THRESHOLDS["complexity_non_aligned_multiplier"])
+        if complexity_spike else base_non_aligned
     )
     # Keep the denser non-aligned sweep and the clue quota within the 50-shape budget.
     real_target = min(real_target, 50 - non_aligned_target - clue_target)

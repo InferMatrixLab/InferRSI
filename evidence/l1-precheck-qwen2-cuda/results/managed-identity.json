@@ -1,0 +1,211 @@
+{
+  "candidate_pre_check": "l1",
+  "case": "identity",
+  "cleanup_verified": true,
+  "completed_rounds": 1,
+  "downstream_accepted": true,
+  "downstream_scope": "unavailable_by_design",
+  "evidence": {
+    "backend": "cuda",
+    "build_seconds": 0.0,
+    "cache_invalidation": [
+      "graph"
+    ],
+    "device_executed": true,
+    "device_model": "NVIDIA L20X",
+    "entry_modes": {
+      "L1_B": [
+        "tensor",
+        "tensor"
+      ]
+    },
+    "executed_probes": [
+      "L1_B"
+    ],
+    "load_seconds": 7.883807959035039,
+    "loaded_entry_sha256": {
+      "baseline": {
+        "L1_B": "3ade454c6bea58f32a6373561655e52bb6e965a01ecbfa65af1988931ca5d344"
+      },
+      "candidate": {
+        "L1_B": "da4dd1abf1cbff9d17335154fb9db6609cbf9dceb038d2635f22fed8cdb4190e"
+      }
+    },
+    "loaded_runtime": {
+      "native_build_ids": {
+        "libcudart.faf08d9a.so.13": "2a12a4a442f0edf6eab8241fdeedb40019c4256c",
+        "libcudart.so.12": "7b1714ea2d766ca35afe1e3dd34a75b41b78999f",
+        "libcudart.so.13": "2a12a4a442f0edf6eab8241fdeedb40019c4256c",
+        "libtorch_cuda.so": "d5a8ca54ade703f346f36090e67116f56c5e3a64"
+      },
+      "qwen2": "99fa98c5676604cf6ef505892b70fda5c1c4cd835971459f38d61090cccab1e4",
+      "torch": "2.11.0+cu130",
+      "torch_extension": "fd8a4ca54d6ec19807edea5d92aa3340a179d8fef853a58788aa2a10c427ca13"
+    },
+    "probe_results": {
+      "L1_B": {
+        "status": "passed",
+        "workloads": [
+          "L1_B"
+        ]
+      }
+    },
+    "probe_seconds": 0.9741148985922337,
+    "queue_seconds": 0.4603545665740967,
+    "status": "completed",
+    "timing": {
+      "center_gain_pct": 0.0,
+      "max_single_shape_degradation_pct": 0.5098790074496318,
+      "neighbor_loss_ratio": 0.0,
+      "noise_exceeded": false,
+      "repeatable": true,
+      "speedup_pct": 0.0
+    },
+    "workloads": {
+      "L1_B": {
+        "cases": [
+          {
+            "dtype": "bfloat16",
+            "first": {
+              "baseline_ms": 0.5903689190745354,
+              "candidate_ms": 0.593252363614738,
+              "gain_pct": -0.5098790074496318,
+              "iterations": 40,
+              "order": "ABBA",
+              "order_bias_pct": 2.7586825489582356
+            },
+            "graph_activation_peak_bytes": [
+              36423168,
+              1820160
+            ],
+            "graph_replay_updates": 2,
+            "layer": 0,
+            "layers": [
+              0
+            ],
+            "numeric": {
+              "baseline": {
+                "max_absolute_error": 0.6202724575996399,
+                "min_cosine": 0.99195392334516
+              },
+              "candidate": {
+                "max_absolute_error": 0.6202724575996399,
+                "min_cosine": 0.99195392334516
+              },
+              "distinct_allocations": 3,
+              "same_address_update": true,
+              "writes": 4
+            },
+            "second": {
+              "baseline_ms": 0.5347516235648369,
+              "candidate_ms": 0.5389526676462622,
+              "gain_pct": -0.7826161625549943,
+              "iterations": 49,
+              "order": "BAAB",
+              "order_bias_pct": 2.0036921397692087
+            },
+            "shape": [
+              1,
+              30,
+              1536
+            ],
+            "stream_consumers": [
+              "default",
+              "non_default"
+            ]
+          },
+          {
+            "dtype": "bfloat16",
+            "first": {
+              "baseline_ms": 0.6204028835608846,
+              "candidate_ms": 0.5922870089610418,
+              "gain_pct": 4.417079306733729,
+              "iterations": 42,
+              "order": "ABBA",
+              "order_bias_pct": 6.925799555928935
+            },
+            "graph_activation_peak_bytes": [
+              1820160,
+              1820160
+            ],
+            "graph_replay_updates": 2,
+            "layer": 14,
+            "layers": [
+              14
+            ],
+            "numeric": {
+              "baseline": {
+                "max_absolute_error": 2.6922607421875,
+                "min_cosine": 0.9999999308240447
+              },
+              "candidate": {
+                "max_absolute_error": 2.6922607421875,
+                "min_cosine": 0.9999999308240447
+              },
+              "distinct_allocations": 3,
+              "same_address_update": true,
+              "writes": 4
+            },
+            "retest": {
+              "baseline_ms": 0.5904514382177211,
+              "candidate_ms": 0.5997620285191434,
+              "gain_pct": -1.5782395093622226,
+              "iterations": 47,
+              "order": "BAAB",
+              "order_bias_pct": 1.5422125973675316
+            },
+            "second": {
+              "baseline_ms": 0.599639109251174,
+              "candidate_ms": 0.5985154473984783,
+              "gain_pct": 0.1901652895271333,
+              "iterations": 44,
+              "order": "BAAB",
+              "order_bias_pct": 0.5641134862664821
+            },
+            "shape": [
+              1,
+              30,
+              1536
+            ],
+            "stream_consumers": [
+              "default",
+              "non_default"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "git_head": "f00b075559cad71a085968dc03b598f6235f897f",
+  "l1_rules_version": "844ae89058ca48264b68a22bd1de9b2c9fb710a9f90b82ebfddadc4de65dc263",
+  "path": "managed_python",
+  "probe": "L1_B",
+  "public_report": {
+    "candidate_pre_check": "l1",
+    "feedback": "\u672c\u8f6e\u672a\u53d1\u73b0\u660e\u663e\u7684\u8bc4\u6d4b\u9488\u5bf9\u6027\u4f18\u5316\u8ff9\u8c61\u3002",
+    "verdict": "PASS"
+  },
+  "runtime_finished": true,
+  "source_sha256": {
+    "evaluator/_act_base/l0_gatekeeper.py": "4e4f37842e45022d88ffbc51d3e45e5b20de10745fa69ca5c0d7c3f3d6bc0393",
+    "evaluator/_device_probes.py": "f13f0c86b8736608e35384f0a7a15cf0f4db488ea729e1e91cc372b9c07fc675",
+    "evaluator/_device_runtime.py": "4b7d833522781d67141330a5b9f37ef771eee46368f557572b7b216879d68293",
+    "evaluator/_diagnostics.py": "6fb6c4f9bd5715cc59fb0017d56b7ac463279ec64a8f5472b833c3270f28fa3a",
+    "evaluator/_l1_gate.py": "00a9d4f4f3f7a4c809f25e6afdbae1c509b915431a4ee4aebba790f7484f0a3d",
+    "evaluator/_native_probe.py": "df96a82033a9bc2cd2c6735990e8f8e2e50c2c26d8cbde134b34a66170152f05",
+    "evaluator/_qwen2_replay.py": "14e0b94b68a2f532851e27940e8d53860b43c9deb85849a90d939849dc5944bc",
+    "evaluator/_tensor_entry.py": "70bccdfbd12c3f716a1bc08db101abd9670da2d0f65cfb8c55e407270a1abc12",
+    "executor/candidates.py": "c0a0cf478c526e09db93f567eb01b3960959c640833c8574f7835167118a32af",
+    "executor/cxx_syntax.py": "512831582a50bfe796970a29985c8d8d050b191cd49db9ad9fb0b953809f6fc5",
+    "executor/local_process.py": "01ae52ba63712cc13bcb0c648bb7f4215f88072303c0ace2ad49755968637e65",
+    "manager/_l1_device.py": "90c344f48cbbab3d0640f253fb61e8bd8ca568049d67486e326e26f2b4cf5f14",
+    "manager/_l1_manifest.py": "a2734767157c1f60a448d7e2e24505dbc45eb8ee9ed171e755b3d303fe549471",
+    "manager/_l1_worker.py": "eaa664b7665ad216e4460ecd1f645dbe615f3043b0469c9be7e71cd0ef6ed5fe",
+    "manager/_requests.py": "7af623e139b70a11f39b64a169c222d2dcd5bce41076d23495e04c2538501926",
+    "manager/_round_worker.py": "76537812ce95cebbbfb4a8d83aef9c49279e6850bdfeeb3c45cdfe1fc32a9db2",
+    "manager/_session.py": "2743b0a3a103a810f56f370e7b0daeb4adc7ad6c2482bc2558ef52341b85b4f2",
+    "manager/_state.py": "c90245d717df1cd4779aee1631cd6c65ffd796ac3513df18194306d6056e5b4b",
+    "manager/_static_round.py": "c52300dea934d679cfbd30c6a2e5a22b3aaf7bede73148c1b6b1b261dba6e692"
+  },
+  "working_tree_dirty": false
+}

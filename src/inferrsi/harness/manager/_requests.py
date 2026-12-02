@@ -29,6 +29,7 @@ class _StartSession(_Session):
     static_check_timeout_seconds: float | None = None
     candidate_pre_check: Literal["l0", "l1"] | None = None
     l1_probe_timeout_seconds: float | None = None
+    l1_probe_manifest: Path | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

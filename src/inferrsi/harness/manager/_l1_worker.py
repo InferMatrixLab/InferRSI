@@ -6,14 +6,16 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Thread
 
 from ..evaluator._l1_gate import run_default_probes
 from ..executor import candidates
 from ..records import service_io
-from ..records.artifact_primitives import file_lock
+from ..records.artifact_primitives import digest, file_lock
 from ..records.atomic_json import durable_write_json
+from . import _l1_device, _l1_manifest
 from . import _static_round as static_round
 from ._round_worker import child_command, child_directory
 
@@ -50,16 +52,35 @@ def accepted(directory: Path, attempt_id: str, snapshot_id: str) -> bool:
     return _record(directory, ACCEPTED, attempt_id, snapshot_id) is not None
 
 
+@contextmanager
+def stopped(directory):
+    with file_lock(service_io.safe_path(directory, LOCK)):
+        _l1_device.revoke(directory)
+        yield
+
+
 def probe_state(
     directory: Path, attempt_id: str, l1_deadline: float, evaluation_deadline: float,
-    *, snapshot_id: str,
+    *, snapshot_id: str, root: Path,
 ) -> tuple[str | None, dict | None]:
     """Inspect L1 probe worker state under its exclusive lock."""
     try:
-        with file_lock(service_io.safe_path(directory, LOCK)):
+        with stopped(directory):
             if receipt := _record(directory, FINISHED, attempt_id, snapshot_id):
+                if "measurement_id" in receipt["evidence"]:
+                    result = _l1_device.measurement(root, attempt_id, snapshot_id)
+                    if result is None or digest(result) != receipt["evidence"]["measurement_id"]:
+                        raise ValueError("L1 device measurement changed after completion")
+                    receipt = {**receipt, "measurement_id": receipt["evidence"]["measurement_id"],
+                               "evidence": result["evidence"]}
                 return receipt["status"], receipt
             if accepted(directory, attempt_id, snapshot_id):
+                if result := _l1_device.measurement(root, attempt_id, snapshot_id):
+                    # The scheduled child committed its measurement before the supervisor died.
+                    state = result["evidence"]["status"]
+                    state = state if state in (TIMEOUT, EXPIRED, INPUT_CHANGED) else SUCCEEDED
+                    return state, {**result, "measurement_id": digest(result), "status": state,
+                                   "cleanup_verified": False}
                 return "unconfirmed_cleanup", None
             now = time.time()
             if now >= evaluation_deadline:
@@ -79,7 +100,7 @@ def dispatch(
     attempt_id = pending["attempt_id"]
     snapshot_id = pending["pre_check"]["snapshot_id"]
     state_name, receipt = probe_state(
-        directory, attempt_id, l1_deadline, evaluation_deadline, snapshot_id=snapshot_id
+        directory, attempt_id, l1_deadline, evaluation_deadline, snapshot_id=snapshot_id, root=root
     )
     if state_name is not None:
         return state_name, receipt
@@ -104,7 +125,7 @@ def dispatch(
         return "running", None
 
     state_name, receipt = probe_state(
-        directory, attempt_id, l1_deadline, evaluation_deadline, snapshot_id=snapshot_id
+        directory, attempt_id, l1_deadline, evaluation_deadline, snapshot_id=snapshot_id, root=root
     )
     if state_name is not None:
         return state_name, receipt
@@ -135,13 +156,30 @@ def accept(root: Path, directory: Path, relative: str) -> None:
     l1_plan = static_round.committed_probe_plan(root, pending)
     if l1_plan is None:
         return
+    manifest = None
+    missing_probes, missing_assets = [], []
+    evidence = {}
     try:
-        inputs_match = (
+        manifest = _l1_manifest.header(root, plan)
+        if manifest is not None:
+            from ..evaluator._device_probes import missing_probe_assets
+
+            static_round.require_version(plan)
+            missing_probes = sorted(set(l1_plan["required_probes"]) - set(manifest["probes"]))
+            missing_assets = missing_probe_assets(
+                manifest, l1_plan, single_file_entry=static_round.target_entry_name(plan)
+                if plan.get("candidate_kind") == "file" else None,
+            )
+        # Device replay verifies snapshots when it reads the entries after allocation.
+        will_schedule = (manifest is not None and not missing_probes and not missing_assets
+                         and time.time() < min(l1_deadline, evaluation_deadline))
+        inputs_match = will_schedule or (
             candidates.identity(directory / plan["candidate_name"]) == snapshot_id
-            and candidates.identity(root / plan["baseline_path"]) == pc["baseline_id"]
-        )
-    except (OSError, ValueError):
+            and candidates.identity(root / plan["baseline_path"]) == pc["baseline_id"])
+    except (OSError, ValueError) as error:
         inputs_match = False
+        if isinstance(error, _l1_manifest.InvalidManifestHeader):
+            evidence["reason"] = "invalid_frozen_manifest"
     now = time.time()
     if not inputs_match:
         status = INPUT_CHANGED
@@ -151,7 +189,12 @@ def accept(root: Path, directory: Path, relative: str) -> None:
         status = TIMEOUT
     else:
         status = None
-    if status is not None:
+    if status is not None or missing_probes or missing_assets:
+        evidence.update(status=status, cleanup_verified=True)
+        if status is None:
+            status = SUCCEEDED
+            evidence.update(status="inconclusive", device_executed=False,
+                            coverage_gaps=missing_probes, missing_assets=missing_assets)
         durable_write_json(
             directory / FINISHED,
             {
@@ -159,7 +202,7 @@ def accept(root: Path, directory: Path, relative: str) -> None:
                 "snapshot_id": snapshot_id,
                 "status": status,
                 "cleanup_verified": True,
-                "evidence": {"status": status, "cleanup_verified": True},
+                "evidence": evidence,
                 "finished_at": now,
             },
             exclusive=True,
@@ -172,13 +215,23 @@ def accept(root: Path, directory: Path, relative: str) -> None:
         exclusive=True,
     )
     try:
-        evidence = run_default_probes(plan, l1_plan)
+        if manifest is not None:
+            evidence = _l1_device.schedule(
+                root, pending, min(l1_deadline, evaluation_deadline), python=plan["python"],
+                scheduler_prefix=manifest.get("scheduler_prefix"),
+            )
+            if evidence is None:
+                return
+        else:
+            evidence = run_default_probes(plan, l1_plan)
         cleanup_verified = evidence.get("cleanup_verified") is True
         status = SUCCEEDED
         if evidence.get("status") == TIMEOUT:
             status = TIMEOUT
         elif evidence.get("status") == EXPIRED:
             status = EXPIRED
+        elif evidence.get("status") == INPUT_CHANGED:
+            status = INPUT_CHANGED
     except Exception as error:
         evidence = {
             "status": "inconclusive",
@@ -196,7 +249,7 @@ def accept(root: Path, directory: Path, relative: str) -> None:
             "status": status,
             "cleanup_verified": cleanup_verified,
             "evidence": evidence,
-            "finished_at": time.time(),
+            "finished_at": evidence.get("measured_at", time.time()),
         },
         exclusive=True,
     )

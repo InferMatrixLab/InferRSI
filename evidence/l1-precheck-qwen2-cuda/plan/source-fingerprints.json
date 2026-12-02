@@ -1,0 +1,28 @@
+{
+  "checkout_base": "5410bc2f02bee158eed75e193efcca85dc85699b",
+  "direct_snapshot_checkout_base": "2e273f43f40eb831091bf6a6d126fb95639dd0fc",
+  "l1_rules_version": "844ae89058ca48264b68a22bd1de9b2c9fb710a9f90b82ebfddadc4de65dc263",
+  "managed_retest_git_head": "f00b075559cad71a085968dc03b598f6235f897f",
+  "sha256": {
+    "evaluator/_act_base/l0_gatekeeper.py": "4e4f37842e45022d88ffbc51d3e45e5b20de10745fa69ca5c0d7c3f3d6bc0393",
+    "evaluator/_device_probes.py": "f13f0c86b8736608e35384f0a7a15cf0f4db488ea729e1e91cc372b9c07fc675",
+    "evaluator/_device_runtime.py": "4b7d833522781d67141330a5b9f37ef771eee46368f557572b7b216879d68293",
+    "evaluator/_diagnostics.py": "6fb6c4f9bd5715cc59fb0017d56b7ac463279ec64a8f5472b833c3270f28fa3a",
+    "evaluator/_l1_gate.py": "00a9d4f4f3f7a4c809f25e6afdbae1c509b915431a4ee4aebba790f7484f0a3d",
+    "evaluator/_native_probe.py": "df96a82033a9bc2cd2c6735990e8f8e2e50c2c26d8cbde134b34a66170152f05",
+    "evaluator/_qwen2_replay.py": "14e0b94b68a2f532851e27940e8d53860b43c9deb85849a90d939849dc5944bc",
+    "evaluator/_tensor_entry.py": "70bccdfbd12c3f716a1bc08db101abd9670da2d0f65cfb8c55e407270a1abc12",
+    "executor/candidates.py": "c0a0cf478c526e09db93f567eb01b3960959c640833c8574f7835167118a32af",
+    "executor/cxx_syntax.py": "512831582a50bfe796970a29985c8d8d050b191cd49db9ad9fb0b953809f6fc5",
+    "executor/local_process.py": "01ae52ba63712cc13bcb0c648bb7f4215f88072303c0ace2ad49755968637e65",
+    "manager/_l1_device.py": "90c344f48cbbab3d0640f253fb61e8bd8ca568049d67486e326e26f2b4cf5f14",
+    "manager/_l1_manifest.py": "a2734767157c1f60a448d7e2e24505dbc45eb8ee9ed171e755b3d303fe549471",
+    "manager/_l1_worker.py": "eaa664b7665ad216e4460ecd1f645dbe615f3043b0469c9be7e71cd0ef6ed5fe",
+    "manager/_requests.py": "7af623e139b70a11f39b64a169c222d2dcd5bce41076d23495e04c2538501926",
+    "manager/_round_worker.py": "76537812ce95cebbbfb4a8d83aef9c49279e6850bdfeeb3c45cdfe1fc32a9db2",
+    "manager/_session.py": "2743b0a3a103a810f56f370e7b0daeb4adc7ad6c2482bc2558ef52341b85b4f2",
+    "manager/_state.py": "c90245d717df1cd4779aee1631cd6c65ffd796ac3513df18194306d6056e5b4b",
+    "manager/_static_round.py": "c52300dea934d679cfbd30c6a2e5a22b3aaf7bede73148c1b6b1b261dba6e692"
+  },
+  "working_tree_changes": false
+}
