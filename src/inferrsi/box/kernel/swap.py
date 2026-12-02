@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from ..patch import PatchSpec, validate_source
 from ..protocol import MAX_SOURCE_BYTES, BoxError, source_hash
+from . import jit
 from .witness import HIT_HOOK, ensure_hook, record_hit
 
 _UNSUPPORTED_FLAGS = inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR
@@ -164,11 +165,7 @@ def _inject_witness_hook(node: ast.FunctionDef, witness_key: str) -> None:
             keywords=[],
         )
     )
-    anchor = (
-        node.body[index]
-        if index < len(node.body)
-        else (node.body[0] if node.body else node)
-    )
+    anchor = node.body[index] if index < len(node.body) else (node.body[0] if node.body else node)
     ast.copy_location(statement, anchor)
     ast.fix_missing_locations(statement)
     node.body.insert(index, statement)
@@ -250,7 +247,12 @@ def _resolve(module: ModuleType, name: str):
 
 
 def _function(value):
-    return value.__func__ if isinstance(value, MethodType) else value
+    if isinstance(value, MethodType):
+        return value.__func__
+    if isinstance(value, FunctionType):
+        return value
+    kernel, _ = jit.unwrap(value)
+    return kernel.fn if kernel is not None else value
 
 
 def _module_origin(module: ModuleType, source_root: Path) -> Path:
@@ -300,7 +302,7 @@ def discover_targets(
             continue
         if allow_target is not None and not allow_target(name):
             continue
-        function = _resolve(module, name)
+        function = _function(_resolve(module, name))
         if (
             not isinstance(function, FunctionType)
             or function.__globals__ is not vars(module)
@@ -332,6 +334,7 @@ class CompiledCode:
 
     canonical: CodeType
     live: CodeType
+    native: jit.JitEdit | jit.JitSnapshot | None = None
 
 
 @dataclass
@@ -343,19 +346,55 @@ class _Binding:
     globals: dict[str, object]
     binding_id: str
     witness_key: str
+    value: object
+    kernel: object | None = None
+    kernel_text: str | None = None
+    jit_scope: jit.JitScope | None = None
 
     @property
     def code(self) -> CodeType:
         return self.live_code
 
-    def snapshot(self) -> CompiledCode:
-        return CompiledCode(canonical=self.canonical_code, live=self.live_code)
+    def snapshot(self, replacement=None) -> CompiledCode:
+        native = None
+        if self.kernel is not None:
+            edit = replacement.native if replacement is not None else None
+            scope = edit.scope if edit is not None else self.jit_scope
+            if scope is None:
+                scope = jit.discover_callers(self.value)
+            elif isinstance(edit, jit.JitSnapshot):
+                scope = jit.merge_scopes(scope, jit.discover_callers(self.value))
+            native = jit.JitSnapshot.take(self.kernel, scope, self.jit_scope)
+        return CompiledCode(self.canonical_code, self.live_code, native)
+
+    def jit_witness_keys(self):
+        if self.kernel is None:
+            return ()
+        if self.jit_scope is None:
+            scope = jit.discover_callers(self.value)
+            jit.arm(scope, self.witness_key)
+            self.jit_scope = scope
+        return jit.witness_keys(self.jit_scope, self.witness_key)
+
+    def live_matches(self, value, instrumented):
+        if self.kernel is not None:
+            kernel, _ = jit.unwrap(value)
+            return (
+                value is self.value
+                and kernel is self.kernel
+                and kernel.fn is self.function
+                and self.function.__code__ is self.live_code
+                and kernel._src == self.kernel_text
+            )
+        expected = self.live_code if instrumented else self.canonical_code
+        return value is self.function and self.function.__code__ is expected
 
     def describe(self) -> dict:
         return {
             "binding_id": self.binding_id,
             "code_hash": _code_hash(self.canonical_code),
             "verified_aliases": len(self.aliases),
+            **({"kind": "triton_jit"} if self.kernel is not None else {}),
         }
 
 
@@ -385,12 +424,16 @@ class ManagedModule:
                 CodeType,
                 tuple[tuple[Callable[[], object], object], ...],
                 dict[str, object],
+                object,
+                object | None,
             ]
         ] = []
         seen_codes: list[CodeType] = []
         canonical_trees: dict[str, tuple[ast.Module, CodeType]] = {}
         for name, aliases in targets.items():
-            function = _resolve(module, name)
+            value = _resolve(module, name)
+            kernel, _ = jit.unwrap(value)
+            function = _function(value)
             if (
                 name.rsplit(".", 1)[-1] in _FORBIDDEN_METHOD_NAMES
                 or not isinstance(function, FunctionType)
@@ -412,6 +455,11 @@ class ManagedModule:
                 raise BoxError("binding_mismatch", "loaded code differs from source definition")
             if _uses_hook_name(ast_path[-1]) or HIT_HOOK in _globals(code):
                 raise BoxError("restart_required", "target references reserved witness hook")
+            if kernel is not None:
+                live_tree = _parse(kernel._src, code.co_filename)
+                expression = _node(live_tree, function.__name__)[-1]
+                if _body(expression.body) != _body(ast_path[-1].body):
+                    raise BoxError("binding_mismatch", "native JIT body differs from source")
             retained = tuple((alias, alias()) for alias in aliases)
             if any(_function(value) is not function for _, value in retained):
                 raise BoxError("binding_mismatch", "retained alias points at different code")
@@ -421,20 +469,21 @@ class ManagedModule:
                 )
             seen_codes.append(code)
             dependencies = {key: _global_value(function, key) for key in _globals(code)}
-            pending.append((name, function, code, retained, dependencies))
+            pending.append((name, function, code, retained, dependencies, value, kernel))
 
         # Compile live code in memory; only attach to function.__code__ when activated.
         by_filename: dict[str, list[str]] = {}
-        for name, _, code, _, _ in pending:
-            by_filename.setdefault(code.co_filename, []).append(name)
+        for name, _, code, _, _, _, kernel in pending:
+            if kernel is None:
+                by_filename.setdefault(code.co_filename, []).append(name)
         live_codes: dict[str, CodeType] = {}
         for filename, group_names in by_filename.items():
             live_codes.update(
                 _compile_live_codes(self.source, filename, self.module.__name__, group_names)
             )
         self.bindings: dict[str, _Binding] = {}
-        for name, function, canonical_code, retained, dependencies in pending:
-            live_code = live_codes[name]
+        for name, function, canonical_code, retained, dependencies, value, kernel in pending:
+            live_code = live_codes.get(name, canonical_code)
             self.bindings[name] = _Binding(
                 function=function,
                 canonical_code=canonical_code,
@@ -443,6 +492,9 @@ class ManagedModule:
                 globals=dependencies,
                 binding_id=uuid4().hex,
                 witness_key=f"{self.module.__name__}:{name}",
+                value=value,
+                kernel=kernel,
+                kernel_text=kernel._src if kernel is not None else None,
             )
         self._instrumented = False
         if instrument:
@@ -470,8 +522,9 @@ class ManagedModule:
         updated: list[_Binding] = []
         try:
             for binding in self.bindings.values():
-                binding.function.__code__ = binding.live_code
-                updated.append(binding)
+                if binding.kernel is None:
+                    binding.function.__code__ = binding.live_code
+                    updated.append(binding)
         except BaseException:
             for binding in reversed(updated):
                 try:
@@ -484,7 +537,11 @@ class ManagedModule:
     def deactivate(self) -> None:
         """Restore uninstrumented canonical code onto all targets of an unregistered module."""
         for binding in reversed(list(self.bindings.values())):
-            binding.function.__code__ = binding.canonical_code
+            if binding.kernel is None:
+                binding.function.__code__ = binding.canonical_code
+            elif binding.jit_scope is not None:
+                jit.disarm(binding.jit_scope, binding.witness_key)
+                binding.jit_scope = None
         self._instrumented = False
 
     def _origin(self) -> Path:
@@ -498,10 +555,8 @@ class ManagedModule:
         if self._instrumented and getattr(builtins, HIT_HOOK, None) is not record_hit:
             raise BoxError("binding_mismatch", "witness hook binding changed")
         for name, binding in self.bindings.items():
-            expected_code = binding.live_code if self._instrumented else binding.canonical_code
             if (
-                _resolve(self.module, name) is not binding.function
-                or binding.function.__code__ is not expected_code
+                not binding.live_matches(_resolve(self.module, name), self._instrumented)
                 or any(getter() is not value for getter, value in binding.aliases)
                 or any(
                     _global_value(binding.function, key) is not value
@@ -542,6 +597,7 @@ class ManagedModule:
             raise BoxError("no_change", "candidate has no semantic change")
         compiled = _compile(new, filename)
         canonical_replacements: dict[str, CodeType] = {}
+        jit_nodes: dict[str, ast.FunctionDef] = {}
         for name in patch.targets:
             binding = self.bindings[name]
             old_node, new_path = _node(old, name)[-1], _node(new, name)
@@ -575,21 +631,40 @@ class ManagedModule:
                 raise BoxError("restart_required", "target changes unsupported function semantics")
             if _body(old_node.body) != _body(new_node.body):
                 canonical_replacements[name] = replacement
+                if binding.kernel is not None:
+                    jit_nodes[name] = new_node
             old_node.body = new_node.body = []
         if ast.dump(old) != ast.dump(new) or set(canonical_replacements) != set(patch.targets):
             raise BoxError("restart_required", "candidate changes outside the declared bodies")
         live_replacements = _compile_live_codes(
-            patch.source, filename, self.module.__name__, canonical_replacements.keys()
+            patch.source,
+            filename,
+            self.module.__name__,
+            (name for name in canonical_replacements if name not in jit_nodes),
         )
-        return {
-            name: CompiledCode(canonical=canonical, live=live_replacements[name])
-            for name, canonical in canonical_replacements.items()
-        }
+        result = {}
+        for name, canonical in canonical_replacements.items():
+            binding = self.bindings[name]
+            if name in jit_nodes:
+                native = jit.prepare(binding.value, filename, patch.source, jit_nodes[name])
+                result[name] = CompiledCode(canonical, binding.live_code, native)
+            else:
+                result[name] = CompiledCode(canonical, live_replacements[name])
+        return result
 
     def apply(self, codes: Mapping[str, CompiledCode]) -> None:
         self.activate()
         for name, compiled in codes.items():
             binding = self.bindings[name]
-            binding.function.__code__ = compiled.live
+            if isinstance(compiled.native, jit.JitEdit):
+                compiled.native.apply(binding.witness_key)
+                binding.jit_scope = compiled.native.scope
+            elif isinstance(compiled.native, jit.JitSnapshot):
+                compiled.native.restore()
+                binding.jit_scope = compiled.native.active_scope
+            else:
+                binding.function.__code__ = compiled.live
+            if binding.kernel is not None:
+                binding.kernel_text = binding.kernel._src
             binding.canonical_code = compiled.canonical
             binding.live_code = compiled.live

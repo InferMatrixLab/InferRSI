@@ -11,7 +11,7 @@ from time import monotonic
 from typing import Protocol
 from uuid import uuid4
 
-from .patch import PatchSpec, validate_source
+from .patch import CompoundPatchSpec, PatchSpec, module_key, validate_source
 from .protocol import (
     BoxError,
     Command,
@@ -86,11 +86,18 @@ class Box:
             self._isolated = True
             return self._lab.cleanup(monotonic() + self._timeout)
 
-    def source(self, module: str, **options) -> dict:
-        return self._run("source", {"module": module}, **options)
+    def source(self, module: str, *, role: str = "worker", **options) -> dict:
+        return self._run("source", {"module": module_key(role, module)}, **options)
 
-    def install(self, patch: PatchSpec, **options) -> dict:
-        return self._run("install", patch.payload(), **options)
+    def install(
+        self, patch: PatchSpec | CompoundPatchSpec, *, rebuild=None, sizes=None, **options
+    ) -> dict:
+        payload = patch.payload()
+        if rebuild is not None:
+            payload["rebuild"] = rebuild
+        if sizes is not None:
+            payload["sizes"] = sizes
+        return self._run("install", payload, **options)
 
     def check(self, workload: str, payload=None, **options) -> dict:
         return self._run("check", {"workload": workload, "input": payload}, **options)
@@ -189,7 +196,8 @@ class Box:
             command = Command(operation, op_id, uuid4().hex, deadline, expected or current, payload)
             try:
                 if operation == "install":
-                    validate_source(payload["source"])
+                    for edit in payload.get("edits", (payload,)):
+                        validate_source(edit["source"])
                 key = encode(
                     {
                         "operation": operation,
@@ -290,7 +298,9 @@ class Box:
                 }
         if result["code"] == "ok" and command.operation == "install":
             self._patches[details["patch_id"]] = tuple(
-                f"{details['module']}:{name}" for name in details["targets"]
+                f"{edit['module']}:{name}"
+                for edit in details.get("edits", (details,))
+                for name in edit["targets"]
             )
         if result["code"] == "ok" and command.operation == "uninstall":
             for patch_id in details["removed_patch_ids"]:
@@ -301,6 +311,12 @@ class Box:
 
     def _in_doubt(self, command: Command, reason: str) -> dict:
         self._isolated = True
+        isolate = getattr(self._lab, "isolate", None)
+        if isolate is not None:
+            try:
+                isolate()
+            except OSError:
+                self._lab.cleanup(monotonic() + self._timeout)
         result = receipt(
             command,
             self._identity,

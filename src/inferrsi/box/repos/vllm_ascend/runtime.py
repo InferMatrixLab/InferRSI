@@ -22,6 +22,8 @@ from ...protocol import (
     receipt,
     validate_receipt,
 )
+from ..vllm_common.core_hook import remaining as _remaining_seconds
+from ..vllm_common.host import write_ready as _write_ready
 from .config import VllmAscendConfig, parse_workload
 
 
@@ -60,12 +62,29 @@ class VllmAscendFrontend:
             raise BoxError("in_doubt", "RPC did not prove one worker response")
         return responses[0]
 
+    def _error(
+        self,
+        command: Command,
+        reason: str,
+        *,
+        code: str = "in_doubt",
+        isolate: bool = True,
+    ) -> bytes:
+        if isolate:
+            self.isolated = True
+        phase = "in_doubt" if code == "in_doubt" else "rejected"
+        return encode(
+            receipt(command, command.expected, code, phase=phase, details={"reason": reason})
+        )
+
     @staticmethod
     def _is_verified_rollback(command: Command, result_doc: Mapping[str, Any]) -> bool:
-        if result_doc.get("phase") != "rolled_back":
-            return False
         details = result_doc.get("details")
-        if not isinstance(details, Mapping) or details.get("restored_request_state") is not True:
+        if (
+            result_doc.get("phase") != "rolled_back"
+            or not isinstance(details, Mapping)
+            or details.get("restored_request_state") is not True
+        ):
             return False
         if command.operation == "install":
             module = command.payload.get("module")
@@ -85,10 +104,7 @@ class VllmAscendFrontend:
 
     @staticmethod
     def _remaining(command: Command) -> float:
-        seconds = command.deadline - monotonic()
-        if seconds <= 0:
-            raise TimeoutError("Ascend command expired")
-        return seconds
+        return _remaining_seconds(command.deadline)
 
     def _build_sampling_params(self, overrides: Mapping[str, Any]) -> Any:
         merged = {**self.config.default_sampling_params, **overrides}
@@ -96,21 +112,21 @@ class VllmAscendFrontend:
             return self.sampling_params_factory(merged)
         return merged
 
+    async def _resume(self, command: Command, state: dict[str, Any], label: str) -> bytes | None:
+        try:
+            self._remaining(command)
+            await self.engine.resume_generation()
+            state["paused"] = False
+            return None
+        except Exception as exc:
+            return self._error(command, f"failed to resume after {label}: {exc}")
+
     async def handle(self, data: bytes, *, state: dict[str, Any] | None = None) -> bytes:
         if state is None:
             state = {"commit_entered": False, "paused": False, "armed_data": None}
-        if self.isolated:
-            command = Command.parse(data)
-            return encode(
-                receipt(
-                    command,
-                    command.expected,
-                    "in_doubt",
-                    phase="in_doubt",
-                    details={"reason": "frontend is isolated"},
-                )
-            )
         command = Command.parse(data)
+        if self.isolated:
+            return self._error(command, "frontend is isolated")
         if command.operation == "check":
             return await self._check(command, data, state)
         if command.operation not in MUTATIONS:
@@ -119,16 +135,7 @@ class VllmAscendFrontend:
                     "box_exchange", data, False, timeout=self._remaining(command)
                 )
             except (TimeoutError, OSError, BoxError) as exc:
-                self.isolated = True
-                return encode(
-                    receipt(
-                        command,
-                        command.expected,
-                        "in_doubt",
-                        phase="in_doubt",
-                        details={"reason": str(exc)},
-                    )
-                )
+                return self._error(command, str(exc))
             if decode(reply)["code"] == "in_doubt":
                 self.isolated = True
             return reply
@@ -145,16 +152,7 @@ class VllmAscendFrontend:
         try:
             prepared = await self.rpc("box_prepare", data, timeout=self._remaining(command))
         except Exception as exc:
-            self.isolated = True
-            return encode(
-                receipt(
-                    command,
-                    command.expected,
-                    "in_doubt",
-                    phase="in_doubt",
-                    details={"reason": f"worker prepare failed: {exc}"},
-                )
-            )
+            return self._error(command, f"worker prepare failed: {exc}")
         if isinstance(prepared, dict) and set(prepared) == {"rejection"}:
             reply = prepared["rejection"]
             rejected, _ = validate_receipt(command, reply, {}, {}, self.reset_items)
@@ -172,7 +170,6 @@ class VllmAscendFrontend:
             self.isolated = True
             raise BoxError("in_doubt", "worker prepared a different mutation")
 
-        # Point of no return: cache reset and live mutation begin.
         state["commit_entered"] = True
         cache_cleared = False
         if self.prefix_cache_enabled:
@@ -189,64 +186,23 @@ class VllmAscendFrontend:
             result_doc = decode(result)
             result_code = result_doc["code"]
         except Exception:
-            result = None
-            result_code = "in_doubt"
+            result, result_doc, result_code = None, {}, "in_doubt"
 
-        if result_code != "ok":
-            if (
-                not cache_cleared
-                and result is not None
-                and result_code == "rolled_back"
-                and self._is_verified_rollback(command, result_doc)
-            ):
-                try:
-                    self._remaining(command)
-                    await self.engine.resume_generation()
-                    state["paused"] = False
-                except Exception as exc:
-                    self.isolated = True
-                    return encode(
-                        receipt(
-                            command,
-                            command.expected,
-                            "in_doubt",
-                            phase="in_doubt",
-                            details={"reason": f"failed to resume after rollback: {exc}"},
-                        )
-                    )
-                return result
-            self.isolated = True
-            reason = (
-                "worker did not commit after scheduler cache clear"
-                if cache_cleared
-                else "worker mutation did not settle cleanly"
-            )
-            return encode(
-                receipt(
-                    command,
-                    command.expected,
-                    "in_doubt",
-                    phase="in_doubt",
-                    details={"reason": reason},
-                )
-            )
-
-        try:
-            self._remaining(command)
-            await self.engine.resume_generation()
-            state["paused"] = False
-        except Exception as exc:
-            self.isolated = True
-            return encode(
-                receipt(
-                    command,
-                    command.expected,
-                    "in_doubt",
-                    phase="in_doubt",
-                    details={"reason": f"failed to resume after commit: {exc}"},
-                )
-            )
-        return result
+        if result_code == "ok":
+            return await self._resume(command, state, "commit") or result
+        if (
+            not cache_cleared
+            and result is not None
+            and result_code == "rolled_back"
+            and self._is_verified_rollback(command, result_doc)
+        ):
+            return await self._resume(command, state, "rollback") or result
+        reason = (
+            "worker did not commit after scheduler cache clear"
+            if cache_cleared
+            else "worker mutation did not settle cleanly"
+        )
+        return self._error(command, reason)
 
     async def _abort_armed(
         self,
@@ -259,22 +215,12 @@ class VllmAscendFrontend:
             reply = await self.rpc(
                 "box_abort_arm", data, reason, timeout=self._remaining(command)
             )
-            decoded = decode(reply)
-            if decoded["code"] == "in_doubt":
+            if decode(reply)["code"] == "in_doubt":
                 self.isolated = True
             state["armed_data"] = None
             return reply
         except Exception as exc:
-            self.isolated = True
-            return encode(
-                receipt(
-                    command,
-                    command.expected,
-                    "in_doubt",
-                    phase="in_doubt",
-                    details={"reason": f"could not recover after workload failure: {exc}"},
-                )
-            )
+            return self._error(command, f"could not recover after workload failure: {exc}")
 
     async def _check(
         self,
@@ -285,28 +231,11 @@ class VllmAscendFrontend:
         try:
             name, parsed = parse_workload(command)
         except BoxError as exc:
-            return encode(
-                receipt(
-                    command,
-                    command.expected,
-                    exc.code,
-                    phase="rejected",
-                    details={"reason": str(exc)},
-                )
-            )
+            return self._error(command, str(exc), code=exc.code, isolate=False)
         try:
             armed = await self.rpc("box_arm", data, timeout=self._remaining(command))
         except Exception as exc:
-            self.isolated = True
-            return encode(
-                receipt(
-                    command,
-                    command.expected,
-                    "in_doubt",
-                    phase="in_doubt",
-                    details={"reason": f"worker arm failed: {exc}"},
-                )
-            )
+            return self._error(command, f"worker arm failed: {exc}")
         if isinstance(armed, dict) and "rejection" in armed:
             reply = armed["rejection"]
             if decode(reply)["code"] == "in_doubt":
@@ -330,48 +259,19 @@ class VllmAscendFrontend:
                     parsed["sampling_params"],
                 )
         except (TimeoutError, asyncio.CancelledError) as exc:
-            self.isolated = True
-            return encode(
-                receipt(
-                    command,
-                    command.expected,
-                    "in_doubt",
-                    phase="in_doubt",
-                    details={"reason": str(exc) or "request timed out or cancelled"},
-                )
-            )
+            return self._error(command, str(exc) or "request timed out or cancelled")
         except BoxError as exc:
             if exc.code == "in_doubt":
-                self.isolated = True
-                return encode(
-                    receipt(
-                        command,
-                        command.expected,
-                        "in_doubt",
-                        phase="in_doubt",
-                        details={"reason": str(exc)},
-                    )
-                )
+                return self._error(command, str(exc))
             return await self._abort_armed(command, data, state, str(exc))
         except Exception as exc:
             return await self._abort_armed(command, data, state, str(exc))
 
         state["commit_entered"] = True
         try:
-            reply = await self.rpc(
-                "box_finish", data, output, timeout=self._remaining(command)
-            )
+            reply = await self.rpc("box_finish", data, output, timeout=self._remaining(command))
         except Exception as exc:
-            self.isolated = True
-            return encode(
-                receipt(
-                    command,
-                    command.expected,
-                    "in_doubt",
-                    phase="in_doubt",
-                    details={"reason": f"worker finish failed: {exc}"},
-                )
-            )
+            return self._error(command, f"worker finish failed: {exc}")
         state["armed_data"] = None
         if decode(reply)["code"] == "in_doubt":
             self.isolated = True
@@ -393,9 +293,7 @@ class VllmAscendFrontend:
             }
             for external_id, prompt in zip(external_ids, prompts, strict=True)
         ]
-        if multi:
-            return {"outputs": entries}
-        return entries[0]
+        return {"outputs": entries} if multi else entries[0]
 
     async def _run_generate(
         self,
@@ -406,12 +304,11 @@ class VllmAscendFrontend:
         sampling_overrides: Mapping[str, Any],
     ) -> dict[str, Any]:
         sampling_params = self._build_sampling_params(sampling_overrides)
-        entries = []
-        for external_id, prompt in zip(external_ids, prompts, strict=True):
-            entries.append(await self._generate_one(command, external_id, prompt, sampling_params))
-        if multi:
-            return {"outputs": entries}
-        return entries[0]
+        entries = [
+            await self._generate_one(command, external_id, prompt, sampling_params)
+            for external_id, prompt in zip(external_ids, prompts, strict=True)
+        ]
+        return {"outputs": entries} if multi else entries[0]
 
     async def _generate_one(
         self,
@@ -441,19 +338,18 @@ class VllmAscendFrontend:
         except BaseException:
             if collector is not None:
                 remaining = command.deadline - monotonic()
-                if remaining > 0:
-                    try:
-                        await asyncio.wait_for(
-                            self.engine.abort(collector.request_id, internal=True),
-                            timeout=remaining,
-                        )
-                    except Exception as abort_exc:
-                        raise BoxError(
-                            "in_doubt",
-                            f"failed to abort in-flight request: {abort_exc}",
-                        ) from abort_exc
-                else:
+                if remaining <= 0:
                     raise TimeoutError("Ascend command expired during request abort")
+                try:
+                    await asyncio.wait_for(
+                        self.engine.abort(collector.request_id, internal=True),
+                        timeout=remaining,
+                    )
+                except Exception as abort_exc:
+                    raise BoxError(
+                        "in_doubt",
+                        f"failed to abort in-flight request: {abort_exc}",
+                    ) from abort_exc
             raise
         finally:
             if collector is not None:
@@ -465,7 +361,6 @@ class VllmAscendFrontend:
             async with self.lock:
                 frame = await reader.readline()
                 if not frame or not frame.endswith(b"\n"):
-                    # Client disconnected before transmitting a complete command frame.
                     return
                 raw_frame = frame[:-1]
                 try:
@@ -475,27 +370,15 @@ class VllmAscendFrontend:
                     await writer.drain()
                     return
                 if self.isolated:
-                    reply = encode(
-                        receipt(
-                            command,
-                            command.expected,
-                            "in_doubt",
-                            phase="in_doubt",
-                            details={"reason": "frontend is isolated"},
-                        )
-                    )
-                    writer.write(reply + b"\n")
+                    writer.write(self._error(command, "frontend is isolated") + b"\n")
                     await writer.drain()
                     return
                 if monotonic() >= command.deadline:
-                    reply = encode(
-                        receipt(
-                            command,
-                            command.expected,
-                            "deadline_exceeded",
-                            phase="rejected",
-                            details={"reason": "command expired before admission"},
-                        )
+                    reply = self._error(
+                        command,
+                        "command expired before admission",
+                        code="deadline_exceeded",
+                        isolate=False,
                     )
                     writer.write(reply + b"\n")
                     await writer.drain()
@@ -516,7 +399,6 @@ class VllmAscendFrontend:
                         if state["commit_entered"] or state["armed_data"] is not None:
                             self.isolated = True
                             return
-                        # Pre-commit client disconnect: recover cleanly without isolating.
                         try:
                             if command.operation in MUTATIONS:
                                 await self.rpc("box_cancel_prepare", raw_frame, timeout=5.0)
@@ -568,8 +450,7 @@ def _start_engine(config: VllmAscendConfig):
     config.check_versions()
     config.check_source_roots(sys.modules)
 
-    engine_args = AsyncEngineArgs(**config.effective_engine_args())
-    engine = AsyncLLM.from_engine_args(engine_args)
+    engine = AsyncLLM.from_engine_args(AsyncEngineArgs(**config.effective_engine_args()))
 
     def make_sampling_params(overrides: Mapping[str, Any]):
         params = dict(overrides)
@@ -577,12 +458,6 @@ def _start_engine(config: VllmAscendConfig):
         return SamplingParams(**params)
 
     return engine, make_sampling_params
-
-
-def _write_ready(directory: Path, **details: Any) -> None:
-    temporary = directory / "ready.tmp"
-    temporary.write_text(json.dumps({"pid": os.getpid(), **details}), encoding="utf-8")
-    temporary.replace(directory / "ready.json")
 
 
 async def _serve(config_path: Path) -> None:
@@ -594,9 +469,7 @@ async def _serve(config_path: Path) -> None:
         try:
             engine, sampling_factory = _start_engine(config)
             frontend = VllmAscendFrontend(
-                engine,
-                config,
-                sampling_params_factory=sampling_factory,
+                engine, config, sampling_params_factory=sampling_factory
             )
             worker = await frontend.rpc("box_boot", raw["identity"], config.to_dict())
             if isinstance(worker, dict) and "error" in worker:
