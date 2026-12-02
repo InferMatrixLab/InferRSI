@@ -249,7 +249,6 @@ def compilation_proof(scope, key, counts):
 
 
 _TEXT_FIELDS = ("raw_src", "starting_line_number", "def_file_line_number")
-_MISSING = object()
 
 
 def _source_values(kernel):
@@ -278,12 +277,12 @@ def _set_source(kernel, text, attributes):
 
 @contextmanager
 def _source_cache(filename, source):
-    previous = linecache.cache.get(filename, _MISSING)
+    previous = linecache.cache.get(filename, MISSING)
     linecache.cache[filename] = (len(source), None, source.splitlines(keepends=True), filename)
     try:
         yield
     finally:
-        if previous is _MISSING:
+        if previous is MISSING:
             linecache.cache.pop(filename, None)
         else:
             linecache.cache[filename] = previous

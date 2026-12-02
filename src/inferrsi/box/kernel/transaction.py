@@ -78,6 +78,7 @@ class Checkpoint:
     registry: dict | None
     journal: Journal = field(default_factory=Journal)
     closures: tuple = ()
+    construction_complete: bool = False
 
 
 class TransactionLog:
@@ -331,9 +332,11 @@ class TransactionLog:
             raise BoxError("in_doubt", "could not record request state before mutation") from exc
 
     def _restore(self, checkpoint):
+        if checkpoint.closures and not checkpoint.construction_complete:
+            checkpoint.journal.undo_to(0)
         try:
             for closure in checkpoint.closures:
-                closure.restore(Journal())
+                closure.restore(Journal(), checkpoint.mappings)
         finally:
             checkpoint.journal.undo_to(0)
         self.state.restore(checkpoint.state)
@@ -450,6 +453,14 @@ class TransactionLog:
                     if not change.creates and name not in self.modules:
                         self._activate(journal, module)
                         journal.mapping(self.modules, name, module)
+                stack[-1].closures = checkpoint.closures = tuple(
+                    closure
+                    for change in changes
+                    for compiled in (*change.plan.codes.values(), *change.plan.additions.values())
+                    for closure in compiled.reversals
+                )
+                for closure in checkpoint.closures:
+                    closure.arm()
                 mark = journal.mark()
                 for change in changes:
                     module = change.module
@@ -476,14 +487,9 @@ class TransactionLog:
                     )
                     journal.attr(module, "source", change.source)
                 stack[-1].undo = journal.commit_slice(mark)
-                stack[-1].closures = checkpoint.closures = tuple(
-                    closure
-                    for change in changes
-                    for compiled in (*change.plan.codes.values(), *change.plan.additions.values())
-                    for closure in compiled.reversals
-                )
                 for closure in checkpoint.closures:
-                    closure.arm()
+                    closure.settle_construction()
+                checkpoint.construction_complete = True
             elif len(stack) < len(self.stack):
                 for entry in reversed(self.stack[len(stack) :]):
                     retired, exports = [], []
@@ -503,7 +509,7 @@ class TransactionLog:
                                 and isinstance(value, (list, dict, set, frozenset))
                             )
                     for closure in entry.closures:
-                        closure.restore(journal)
+                        closure.restore(journal, checkpoint.mappings)
                     journal.revert(entry.undo)
                     if retired:
                         identities = {id(value) for value in retired}

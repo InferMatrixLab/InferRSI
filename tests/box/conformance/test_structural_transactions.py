@@ -1550,3 +1550,70 @@ def test_failed_cold_import_reverses_loaded_parent_package(setup):
     assert expected not in sys.modules and "cold_package" not in vars(
         sys.modules[module.__package__]
     )
+
+
+def test_native_declarations_see_earlier_function_updates(setup):
+    module, _, _, box = setup
+    original = module.value
+    original_code = original.__code__
+    original_method_defaults = module.Model.measure.__defaults__
+    source = BASE.replace("return x + G", "return x + G + 10").replace(
+        "scale=DEFAULT", "scale=value()"
+    )
+    source += (
+        "\nSNAPSHOT = value()\nMETHOD_SNAPSHOT = Model().measure()\n"
+        "\ndef snapshot(x=value()):\n    return x\n"
+    )
+    cold = {}
+    exec(compile(source, "<cold candidate>", "exec"), cold)
+
+    failed = patch(box, module.__name__, source + "\nBROKEN = 1 / 0\n")
+    assert box.install(failed)["code"] == "rolled_back"
+    assert original() == 3 and original.__code__ is original_code
+    assert module.Model.measure.__defaults__ is original_method_defaults
+    assert {"SNAPSHOT", "METHOD_SNAPSHOT", "snapshot"}.isdisjoint(vars(module))
+
+    assert box.install(patch(box, module.__name__, source))["code"] == "ok"
+    assert module.value is original and module.value() == cold["value"]() == 13
+    assert module.SNAPSHOT == cold["SNAPSHOT"] == 13
+    assert module.snapshot() == cold["snapshot"]() == 13
+    assert module.Model().measure() == module.METHOD_SNAPSHOT == cold["METHOD_SNAPSHOT"] == 15
+
+    assert box.uninstall()["code"] == "ok"
+    assert original() == 3 and original.__code__ is original_code
+    assert module.Model.measure.__defaults__ is original_method_defaults
+    assert {"SNAPSHOT", "METHOD_SNAPSHOT", "snapshot"}.isdisjoint(vars(module))
+
+
+@pytest.mark.parametrize(("fallback", "escape"), [(True, True), (False, False), (False, True)])
+@pytest.mark.parametrize("binding", ["constant", "default"])
+def test_undo_checks_nested_functions_created_by_declarations(setup, fallback, escape, binding):
+    module, _, _, box = setup
+    baseline = (
+        BASE + "\ndef factory(base):\n    def inner():\n        return base\n    return inner\n"
+    )
+    assert box.install(patch(box, module.__name__, baseline, name="baseline"))["code"] == "ok"
+    declaration = (
+        "CALLBACK = factory(7)\n"
+        if binding == "constant"
+        else "def CALLBACK(callback=factory(7)):\n    return callback()\n"
+    )
+    candidate = baseline.replace("return base", "return 2 * base") + "\n" + declaration
+    if not fallback:
+        candidate = candidate.replace("inner", "replacement")
+    failed = patch(box, module.__name__, candidate + "\nBROKEN = 1 / 0\n")
+    assert box.install(failed)["code"] == "rolled_back"
+    assert "CALLBACK" not in vars(module)
+    assert box.install(patch(box, module.__name__, candidate, name="candidate"))["code"] == "ok"
+    assert module.CALLBACK() == 14
+    escaped = None
+    if escape:
+        escaped = module.CALLBACK if binding == "constant" else module.CALLBACK.__defaults__[0]
+
+    result = box.uninstall("candidate")
+    if escape and not fallback:
+        assert result["code"] == "in_doubt" and box.isolated
+    else:
+        assert result["code"] == "ok" and "CALLBACK" not in vars(module)
+        if escaped is not None:
+            assert escaped() == 7

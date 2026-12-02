@@ -14,7 +14,7 @@ import marshal
 import sys
 import tokenize
 from collections import ChainMap, Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from copy import copy
 from dataclasses import dataclass, field
 from functools import cache, lru_cache
@@ -23,6 +23,7 @@ from itertools import chain, pairwise
 from pathlib import Path
 from types import CodeType, FunctionType, MethodType, ModuleType
 from uuid import uuid4
+from weakref import ref
 
 from ..patch import PatchSpec, validate_source
 from ..protocol import MAX_SOURCE_BYTES, BoxError, source_hash
@@ -32,7 +33,6 @@ from .witness import HIT_HOOK, ensure_hook, record_hit
 
 _UNSUPPORTED_FLAGS = inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR
 _FORBIDDEN_METHOD_NAMES = frozenset({"__init__", "__new__", "__post_init__"})
-_MISSING = MISSING
 _LEGACY_GLOBALS = (MISSING, vars, globals, locals, exec, eval, setattr, delattr)
 _FUTURES = sum(getattr(__future__, name).compiler_flag for name in __future__.all_feature_names)
 _SHELL_METACLASS = "__inferrsi_box_live_body__"
@@ -486,7 +486,7 @@ def validate_method_removals(entries):
 
 
 def _global_value(function: FunctionType, name: str):
-    return function.__globals__.get(name, function.__builtins__.get(name, _MISSING))
+    return function.__globals__.get(name, function.__builtins__.get(name, MISSING))
 
 
 def _uses_hook_name(node: ast.FunctionDef) -> bool:
@@ -497,21 +497,13 @@ def _uses_hook_name(node: ast.FunctionDef) -> bool:
     )
 
 
-def _docstring(body: list[ast.stmt]) -> str | None:
-    if body and isinstance(body[0], ast.Expr):
-        value = body[0].value
-        if isinstance(value, ast.Constant) and isinstance(value.value, str):
-            return value.value
-    return None
-
-
 def _body(body: list[ast.stmt]) -> tuple[str, ...]:
     return tuple(ast.dump(statement) for statement in body)
 
 
 def _inject_witness_hook(node: ast.FunctionDef, witness_key: str) -> None:
     """Insert ``__inferrsi_box_hit__(witness_key)`` before the first non-docstring statement."""
-    index = 1 if _docstring(node.body) is not None else 0
+    index = 1 if syntax.docstring(node.body) is not None else 0
     statement = ast.Expr(
         value=ast.Call(
             func=ast.Name(id=HIT_HOOK, ctx=ast.Load()),
@@ -523,23 +515,6 @@ def _inject_witness_hook(node: ast.FunctionDef, witness_key: str) -> None:
     ast.copy_location(statement, anchor)
     ast.fix_missing_locations(statement)
     node.body.insert(index, statement)
-
-
-def _compile_live_codes(
-    source: str,
-    filename: str,
-    module_name: str,
-    target_names: Iterable[str],
-) -> dict[str, CodeType]:
-    names = tuple(target_names)
-    tree = _parse(source, filename)
-    paths: dict[str, list[ast.ClassDef | ast.FunctionDef]] = {}
-    for name in names:
-        path = _node(tree, name)
-        _inject_witness_hook(path[-1], f"{module_name}:{name}")
-        paths[name] = path
-    compiled = _compile(tree, filename)
-    return {name: _code(compiled, path) for name, path in paths.items()}
 
 
 # Format 2 serializes values without the reference table introduced in format 3.
@@ -709,7 +684,6 @@ class SourcePlan:
     additions: dict[str, CompiledCode] = field(default_factory=dict)
     units: list = field(default_factory=list)
     classes: dict = field(default_factory=dict)
-    class_docs: list = field(default_factory=list)
     deleted: set = field(default_factory=set)
     removed_annotations: set = field(default_factory=set)
     removals: tuple = ()
@@ -927,25 +901,39 @@ class ClosureReversal:
     namespace: dict
     migrated: frozenset
     baseline: int = 0
+    constructed: dict = field(default_factory=dict)
 
     def arm(self):
         self.baseline = sys.getrefcount(self.code)
 
-    def restore(self, journal):
-        if sys.getrefcount(self.code) <= self.baseline:
-            return
-        for function in gc.get_referrers(self.code):
-            if (
-                isinstance(function, FunctionType)
-                and function.__code__ is self.code
-                and function.__globals__ is self.namespace
-                and id(function) not in self.migrated
-            ):
-                if self.before is None:
-                    raise BoxError(
-                        "in_doubt", "a new nested function escaped without an old version"
+    def _functions(self):
+        if sys.getrefcount(self.code) > self.baseline:
+            for function in gc.get_referrers(self.code):
+                if (
+                    isinstance(function, FunctionType)
+                    and function.__code__ is self.code
+                    and function.__globals__ is self.namespace
+                    and id(function) not in self.migrated
+                ):
+                    yield function
+
+    def settle_construction(self):
+        if self.before is None:
+            self.constructed = {
+                ref(function): sys.getrefcount(function) for function in self._functions()
+            }
+
+    def restore(self, journal, snapshots):
+        for function in self._functions():
+            if self.before is None:
+                if (saved := self.constructed.get(ref(function))) is not None:
+                    copied = sum(
+                        value is function for _, before in snapshots for value in before.values()
                     )
-                journal.attr(function, "__code__", self.before)
+                    if sys.getrefcount(function) <= saved + copied:
+                        continue
+                raise BoxError("in_doubt", "a new nested function escaped without an old version")
+            journal.attr(function, "__code__", self.before)
 
 
 def _namespace_retains(owner, identities, defining_slot=None):
@@ -1110,10 +1098,13 @@ class ManagedModule:
 
         # Compile in memory and attach to functions only on activation.
         for filename, names in by_filename.items():
-            for name, code in _compile_live_codes(
-                self.source, filename, module.__name__, names
-            ).items():
-                self.bindings[name].live_code = code
+            tree, _ = canonical_trees[filename]
+            paths = {name: _node(tree, name) for name in names}
+            for name, path in paths.items():
+                _inject_witness_hook(path[-1], self.bindings[name].witness_key)
+            live = _compile(tree, filename)
+            for name, path in paths.items():
+                self.bindings[name].live_code = _code(live, path)
         self._instrumented = False
         if instrument:
             self.activate()
@@ -1334,10 +1325,8 @@ class ManagedModule:
             ),
         )
         names = {}
-        shells = {}
-        before_declarations, after_declarations = (
-            syntax.declarations(tree.body) for tree in (old, new)
-        )
+        before_declarations = syntax.declarations(old.body)
+        after_declarations = syntax.declarations(new.body)
         annotations = {
             node.target.id
             for node in new.body
@@ -1351,10 +1340,16 @@ class ManagedModule:
 
         plan.exports = definitions | after_declarations.keys()
 
+        def function_unit(name, before, after, *, shell=None):
+            names[name] = before, after, shell
+            if after is not None:
+                code = None if before else _definition_unit(after, flags, filename, shell=shell)
+                plan.units.append((("definition", name), code))
+
         def new_class_members(node, prefix):
             for member in node.body:
                 if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    names[f"{prefix}.{member.name}"] = None, member
+                    names[f"{prefix}.{member.name}"] = None, member, None
                 elif isinstance(member, ast.ClassDef):
                     new_class_members(member, f"{prefix}.{member.name}")
                 elif isinstance(member, ast.AnnAssign) and not isinstance(member.target, ast.Name):
@@ -1369,7 +1364,7 @@ class ManagedModule:
                 if isinstance(node, ast.ClassDef):
                     new_class(node)
                 elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    names[node.name] = None, node
+                    names[node.name] = None, node, None
             for name in plan.exports - {"__all__"}:
                 syntax.check_name(name)
             plan.imports.update(_import_bindings(new.body, self.module.__package__))
@@ -1377,9 +1372,7 @@ class ManagedModule:
         for key, before, after in changes:
             kind = key[0]
             if kind == "function":
-                names[key[1]] = before, after
-                if before is None:
-                    plan.units.append((key, _definition_unit(after, flags, filename)))
+                function_unit(key[1], before, after)
             elif kind == "class":
                 if before is None:
                     syntax.check_name(after.name)
@@ -1400,21 +1393,10 @@ class ManagedModule:
                         before.body, after.body, methods=True
                     ):
                         if member_kind == "doc":
-                            owner = _resolve(self.module, after.name)
-                            plan.class_docs.append(
-                                (owner, b.value.value if b is not None else None)
-                            )
-                            continue
-                        qualified = f"{after.name}.{parts[0]}"
-                        names[qualified] = a, b
-                        shells[qualified] = after
-                        if a is None:
-                            plan.units.append(
-                                (
-                                    ("method", qualified),
-                                    _definition_unit(b, flags, filename, shell=after),
-                                )
-                            )
+                            doc = b.value.value if b is not None else None
+                            plan.units.append((("class_doc", after.name), doc))
+                        else:
+                            function_unit(f"{after.name}.{parts[0]}", a, b, shell=after)
             elif kind == "doc":
                 plan.units.append((key, after.value.value if after is not None else None))
             elif kind == "typing":
@@ -1443,15 +1425,15 @@ class ManagedModule:
 
         if patch.targets and (
             set(patch.targets) != names.keys()
-            or plan.class_docs
+            or any(key[0] == "class_doc" for key, _ in plan.units)
             or any(key[0] not in ("function", "class") for key, _, _ in changes)
-            or any(before is None or after is None for before, after in names.values())
+            or any(before is None or after is None for before, after, _ in names.values())
         ):
             syntax.reject("candidate changes outside the declared function targets")
 
         python = {}
         removals = []
-        for target, (before, after) in names.items():
+        for target, (before, after, shell) in names.items():
             top, _, member = target.partition(".")
             if not self.allow_target(target):
                 syntax.reject("target is outside the enrolled target policy")
@@ -1498,7 +1480,7 @@ class ManagedModule:
             )
             if patch.targets and (
                 changed_signature
-                or _docstring(before.body) != _docstring(after.body)
+                or syntax.docstring(before.body) != syntax.docstring(after.body)
                 or syntax.legacy_body_changes(before, after)
                 or canonical.co_flags != binding.canonical_code.co_flags
                 or _global_writes(canonical)
@@ -1519,10 +1501,10 @@ class ManagedModule:
                 )
                 continue
             metadata = (
-                _definition_unit(after, flags, filename, shell=shells.get(target), stub=True)
+                _definition_unit(after, flags, filename, shell=shell, stub=True)
                 if changed_signature
                 else None,
-                _docstring(after.body),
+                syntax.docstring(after.body),
             )
             python[target] = path, canonical, metadata, before
 
@@ -1580,27 +1562,30 @@ class ManagedModule:
         )
 
     def _check_slot(self, owner, leaf):
-        if isinstance(owner, type):
-            if any(
-                inspect.isdatadescriptor(syntax.raw_namespace(base).get(leaf))
-                for base in _class_mro(owner)[1:]
-            ):
-                syntax.reject("existing class cannot safely accept this method")
+        if isinstance(owner, type) and any(
+            inspect.isdatadescriptor(syntax.raw_namespace(base).get(leaf))
+            for base in _class_mro(owner)[1:]
+        ):
+            syntax.reject("existing class cannot safely accept this method")
         if leaf in syntax.raw_namespace(owner):
             syntax.reject("new definition would replace a live binding")
 
-    def _run_definition(self, name, code, run):
+    def _run_definition(self, name, code, run, *, journal=None):
         owner, leaf = _location(self.module, name)
-        scratch = {}
-        if isinstance(owner, type):
-            scratch[_SHELL_METACLASS] = _LiveBody(owner)
-        run(code, vars(self.module), scratch)
-        if not isinstance(owner, type):
-            return scratch[leaf]
-        body = scratch[name.partition(".")[0]]
+        namespace = vars(self.module)
+        method = isinstance(owner, type)
+        scratch = {_SHELL_METACLASS: _LiveBody(owner)} if method else {}
+        run(code, namespace, scratch)
+        body = scratch[name.partition(".")[0]] if method else scratch
         if "__classcell__" in body:
             body["__classcell__"].cell_contents = owner
-        return body[leaf]
+        value = body[leaf]
+        if journal is None:
+            return value
+        if method:
+            journal.class_attr(owner, leaf, value)
+        else:
+            journal.mapping(namespace, leaf, value)
 
     def _enroll(self, name, compiled, journal):
         value = _resolve(self.module, name)
@@ -1637,6 +1622,32 @@ class ManagedModule:
             binding.jit_scope = scope
         journal.mapping(self.bindings, name, binding)
 
+    def _apply_code(self, name, compiled, journal, run):
+        binding = self.bindings[name]
+        if compiled.native is not None:
+            scope = jit.discover_callers(binding.value)
+            journal.change(
+                lambda: jit.JitSnapshot.take(binding.kernel, scope, binding.jit_scope),
+                lambda saved: saved.restore(),
+                lambda: compiled.native.apply(scope, binding.witness_key),
+                same=jit.same_source,
+            )
+            journal.attr(binding, "jit_scope", scope)
+            journal.attr(binding, "kernel_text", binding.kernel._src)
+        else:
+            stub, doc = compiled.metadata
+            function = binding.function
+            defaults = self._run_definition(name, stub, run) if stub is not None else None
+            journal.attr(function, "__code__", compiled.live)
+            for nested, code in compiled.nested:
+                journal.attr(nested, "__code__", code)
+            if defaults is not None:
+                for attr in ("__defaults__", "__kwdefaults__", "__annotations__"):
+                    journal.attr(function, attr, getattr(defaults, attr))
+            journal.attr(function, "__doc__", doc)
+        journal.attr(binding, "canonical_code", compiled.canonical)
+        journal.attr(binding, "live_code", compiled.live)
+
     def apply(self, plan: SourcePlan, source, journal, run) -> None:
         namespace = vars(self.module)
         if plan.additions or self.ephemeral:
@@ -1661,57 +1672,38 @@ class ManagedModule:
             declaration(name, MISSING)
         for name in plan.removed_annotations:
             journal.mapping(namespace["__annotations__"], name, MISSING)
-        for owner, doc in plan.class_docs:
-            journal.class_attr(owner, "__doc__", doc)
         for key, code in plan.units:
             kind = key[0]
             if kind == "doc":
                 journal.mapping(namespace, "__doc__", code)
-            elif kind in ("method", "class", "function"):
+            elif kind == "class_doc":
+                journal.class_attr(_resolve(self.module, key[1]), "__doc__", code)
+            elif kind in ("definition", "class"):
                 name = key[1]
-                value = self._run_definition(name, code, run)
-                owner, leaf = _location(self.module, name)
-                if isinstance(owner, type):
-                    journal.class_attr(owner, leaf, value)
-                else:
-                    journal.mapping(namespace, leaf, value)
+                if code is None:
+                    compiled = plan.codes[name]
+                    if compiled.native is None:
+                        self._apply_code(name, compiled, journal, run)
+                    continue
+                self._run_definition(name, code, run, journal=journal)
             else:
                 scratch = {}
                 run(code, namespace, scratch)
                 for name in key[1]:
                     journal.mapping(namespace, name, scratch[name])
                     declaration(name, scratch[name])
-                for name, value in scratch.get("__annotations__", {}).items():
+                annotations = scratch.get("__annotations__", {})
+                for name in annotations:
                     if "__annotations__" not in namespace:
                         journal.mapping(namespace, "__annotations__", {})
-                    journal.mapping(namespace["__annotations__"], name, value)
+                    journal.mapping(namespace["__annotations__"], name, annotations[name])
+                del scratch, annotations
         for name, compiled in plan.additions.items():
             self._enroll(name, compiled, journal)
+        # Discover native callers after all new definitions have been bound.
         for name, compiled in plan.codes.items():
-            binding = self.bindings[name]
             if compiled.native is not None:
-                scope = jit.discover_callers(binding.value)
-                journal.change(
-                    lambda b=binding, s=scope: jit.JitSnapshot.take(b.kernel, s, b.jit_scope),
-                    lambda saved: saved.restore(),
-                    lambda edit=compiled.native, b=binding, s=scope: edit.apply(s, b.witness_key),
-                    same=jit.same_source,
-                )
-                journal.attr(binding, "jit_scope", scope)
-                journal.attr(binding, "kernel_text", binding.kernel._src)
-            else:
-                journal.attr(binding.function, "__code__", compiled.live)
-                for function, code in compiled.nested:
-                    journal.attr(function, "__code__", code)
-                stub, doc = compiled.metadata
-                function = binding.function
-                if stub is not None:
-                    defaults = self._run_definition(name, stub, run)
-                    for attr in ("__defaults__", "__kwdefaults__", "__annotations__"):
-                        journal.attr(function, attr, getattr(defaults, attr))
-                journal.attr(function, "__doc__", doc)
-            journal.attr(binding, "canonical_code", compiled.canonical)
-            journal.attr(binding, "live_code", compiled.live)
+                self._apply_code(name, compiled, journal, run)
         for name in plan.removals:
             owner, leaf = _location(self.module, name)
             binding = self.bindings[name]

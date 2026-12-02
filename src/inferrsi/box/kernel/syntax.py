@@ -19,10 +19,12 @@ def shape(node):
     return ast.dump(node) if node is not None else None
 
 
-def docstring(node):
-    if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
-        return isinstance(node.value.value, str)
-    return False
+def docstring(body):
+    if body and isinstance(body[0], ast.Expr):
+        value = body[0].value
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            return value.value
+    return None
 
 
 def _constant_names(node):
@@ -74,7 +76,7 @@ def _declarations(body, methods):
     protected = []
     order = []
     for index, node in enumerate(body):
-        key = ("doc",) if index == 0 and docstring(node) else _key(node, methods)
+        key = ("doc",) if index == 0 and docstring(body) is not None else _key(node, methods)
         if key is None or counts[key] > 1:
             order.append(("protected", len(protected)))
             protected.append(shape(node))
