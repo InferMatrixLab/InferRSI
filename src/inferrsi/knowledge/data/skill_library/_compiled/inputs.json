@@ -421,7 +421,7 @@
       "description": "Attribute an inference latency, throughput or batch RTF limit to a measured dependency. Use when a profile shows a hotspot but its impact on the target metric is uncertain, or a candidate improves a local signal without moving the objective."
     },
     "files": {
-      "SKILL.md": "9d7baf10499115b5bd1fcdeb36ada8ef4a55d7bc372f666404367af50a03a8c5",
+      "SKILL.md": "b7071d0aa6b3175830670de01371a868edc3db6bef6b86beb7d7c9e034650d41",
       "references/trace-evidence.md": "8135413a96ddbb35a3bb01bd42f71aeb7ba5bcdaeda419e54778dcba1b4c335e"
     }
   },
