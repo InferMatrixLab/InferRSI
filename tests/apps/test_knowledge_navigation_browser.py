@@ -5,10 +5,10 @@ import threading
 
 import pytest
 
+from inferrsi.apps.cli import main
 from inferrsi.apps.views.dashboard import dashboard_snapshot, render_dashboard
 from inferrsi.apps.views.dashboard_live import DashboardServer
 from inferrsi.apps.workflows.campaign import capture_context
-from inferrsi.apps.workflows.knowledge import collect_archive, knowledge_reader
 from tests.apps.test_optimization_story import (
     COLLECT_REFS,
     FakeReader,
@@ -23,12 +23,14 @@ playwright = pytest.importorskip("playwright.sync_api")
 
 
 @pytest.mark.parametrize("profile_first", [False, True])
-def test_empty_collect_summary_is_visible_in_knowledge_navigation(browser, tmp_path, profile_first):
+def test_empty_collect_summary_is_visible_in_knowledge_navigation(
+    browser, tmp_path, capsys, profile_first,
+):
     make_campaign(tmp_path)
-    capture = collect_archive(
-        tmp_path, context_id="bounded", reader=knowledge_reader(),
-        ids=list(COLLECT_REFS), context_bytes=1,
-    )
+    ids = [option for ref in COLLECT_REFS for option in ("--id", ref)]
+    assert main(["collect", *ids, "--context-bytes", "1",
+                 "--archive", str(tmp_path), "--capture-id", "bounded"]) == 0
+    capture = json.loads(capsys.readouterr().out)
     document = log_document(capture["reference"]["sha256"])
     document["knowledge"][0]["context_id"] = "bounded"
     document["iterations"][0]["context_ids"] = ["bounded"]
