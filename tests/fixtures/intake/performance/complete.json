@@ -22,6 +22,7 @@
       "environment.rounds": 4,
       "protocol.timing_boundary": "server-side, includes queueing but not client transfer",
       "protocol.comparison": "abba",
+      "protocol.profiling": "no",
       "protocol.quality_failure_policy": "revert_candidate",
       "protocol.target_kind": "absolute",
       "protocol.target_value": 180,

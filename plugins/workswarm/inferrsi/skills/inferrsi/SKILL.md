@@ -116,7 +116,7 @@ decisions in WorkSwarm and wait for the reply. Record only actual replies with
 or `--unknown`, then re-evaluate. Use `--source repo_inspection` for workspace
 facts and `--frozen <user-selected-file>` for a frozen acceptance file the user
 selects. Resolve the numeric performance goal, workload and benchmark identity,
-quality metric and tolerance, baseline, environment and budget before launch.
+quality metric and tolerance, profiling choice, baseline, environment and budget before launch.
 Ordinary optimization does not require Benchmark; Benchmark supplies packaged
 tasks and their task-specific rules for the task-library entry.
 

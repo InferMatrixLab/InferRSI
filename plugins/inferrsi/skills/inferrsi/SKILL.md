@@ -114,7 +114,7 @@ measurements. A planning-only brief can be reviewed without a launch.
 When `brief_review` becomes `awaiting_confirmation`, read back the **complete
 task brief** in the user's language. Include the performance and accuracy
 inequalities, both benchmark inputs, baseline, model/device, timing and
-comparison, commands, change scope, failure policy and budget from
+comparison, profiling choice, commands, change scope, failure policy and budget from
 `task_brief.conditions`. Then send a **separate native card** asking the user
 to approve this exact brief or request changes. Wait for a fresh explicit reply.
 Record it with `task intake answer` using the returned `q:task_brief:...` ID and
@@ -156,9 +156,10 @@ knowledge condition allows retrieval, follow the
 Submit each hypothesis and candidate with `session round`, read the feedback,
 and keep failed attempts. For a Codex rollout, close the search archive after
 each round using the linked import procedure.
-Profiling and new knowledge queries are driven by the current problem, not
-mandatory every round. Use `up_to` for a declared round limit or `exact` for fixed
-rounds. End an up-to search with `session final --reason <why>`; it retests the
+Collect new profiles only when the user chose profiling and the current problem
+calls for a trace. Run new knowledge queries as needed. Use `up_to` for a declared
+round limit or `exact` for fixed rounds. End an up-to search with
+`session final --reason <why>`; it retests the
 retained best candidate, not unsubmitted working edits. Reserve final time.
 Report the result scope, gaps and summary; `dashboard` reads the same campaign.
 Actual usage exports are optional; unknown tokens are never zero.

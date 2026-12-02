@@ -13,6 +13,7 @@ from inferrsi.apps.cli import intake_contract as intake
 from inferrsi.apps.cli import task_intake
 from inferrsi.harness.records.artifact_primitives import file_lock
 from tests.apps.test_project_optimization import project, start_arguments  # noqa: F401
+from tests.apps.test_staged_evaluation import configure as configure_stages
 from tests.fixtures.campaign_intake import approved_start, write_start_record
 from tests.fixtures.service_reuse import campaign  # noqa: F401
 
@@ -101,6 +102,22 @@ def test_new_sequential_intake_requires_explicit_guard_and_execution_protocol():
 def test_day0_fields_stay_out_of_task_input_v1():
     spec = spec_for("task-day-0")
     assert all(field["maps_to"] == "day0-spec" for field in spec["fields"])
+
+
+@pytest.mark.parametrize("choice", ["yes", "no"])
+def test_profiling_card_records_user_choice_in_final_brief(choice):
+    spec = spec_for()
+    field = "protocol.profiling"
+    record = build(set(ALL_VALUES) - {field})
+    record, view = ask(record, spec)
+    question, = view["questions"]
+    assert question["field"] == field
+    assert [option["value"] for option in question["options"]] == ["yes", "no"]
+    assert view["allowed_next"] == ["read_only_preparation"]
+    record = intake.answer(record, spec, question_id=question["id"], value=choice)
+    view = intake.evaluate(record, spec)
+    assert view["brief_review"] == "awaiting_confirmation"
+    assert view["task_brief"]["conditions"][field] == choice
 
 
 def approved_record():
@@ -876,6 +893,30 @@ def test_sequential_launch_uses_exact_guard_from_approved_brief(
     assert json.loads(capsys.readouterr().out)["state"] == "needs_baseline"
     plan = json.loads((project[3] / "plan.json").read_text())
     assert plan["schema_version"] == 4 and plan["comparison"]["reference_guard"] == guard
+
+
+@pytest.mark.parametrize("collector", ["initial", "formal", "absent"])
+def test_managed_profiling_must_match_the_answer(campaign, capsys, collector):  # noqa: F811
+    if collector == "formal":
+        configure_stages(campaign)
+    config = json.loads(campaign["config"].read_text())
+    if collector != "initial":
+        profile = config["commands"].pop("profile")
+        campaign["config"].write_text(json.dumps(config))
+        if collector == "formal":
+            formal = campaign["config"].parent / "protocol/formal.json"
+            stage = json.loads(formal.read_text())
+            stage["commands"]["profile"] = profile
+            formal.write_text(json.dumps(stage))
+    answer = "yes" if collector == "absent" else "no"
+    record = write_start_record(campaign["start"], overrides={"protocol.profiling": answer})
+    assert cli.main([*campaign["start"], "--intake", str(record), "--prepare-intake"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["conflicts"] == [{
+        "field": "protocol.profiling", "approved": answer,
+        "actual": "no" if collector == "absent" else "yes",
+    }]
+    assert not campaign["root"].exists()
 
 
 @pytest.mark.parametrize("legacy_flag", [False, True])

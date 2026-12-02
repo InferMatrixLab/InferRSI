@@ -78,7 +78,7 @@ quality inequality and identifies the retained baseline if the limit is relative
 
 When the prepared brief reports `brief_review` as `awaiting_confirmation`, show
 the full brief in the user's language. Include the metric and quality conditions,
-pinned setup, commands, scope, comparison protocol and time budget. Ask for a
+pinned setup, commands, scope, comparison protocol, profiling choice and time budget. Ask for a
 separate approve-or-revise decision and wait for a new explicit answer. Submit it
 against the issued `q:task_brief:...` ID. Re-evaluate and show a new card if the
 user revises the brief or the effective launch changes.
@@ -91,9 +91,9 @@ replay. Device and service actions continue to require their own authorization.
 ## Run the procedure
 
 1. Replay the supplied benchmark unchanged. Pin requests, shape/batch mix, concurrency, warmup, timing boundary, repetitions, aggregation rule and quality oracle. Capture the baseline distribution and end-to-end output on the actual engine and device.
-2. Profile the stage dominating the target metric. Separate queueing, prefill, decode, transfer or modality generation where observable. Estimate how much changing that stage can move the end-to-end metric.
+2. Identify the stage dominating the target metric. If the user chose profiling, collect diagnostic traces separately from timed measurements. If they declined, use existing traces and benchmark evidence. Separate queueing, prefill, decode, transfer or modality generation where observable. Estimate how much changing that stage can move the end-to-end metric.
 3. Choose one change inside the allowed search space whose mechanism matches the measured bottleneck and the installed hardware/engine. Record the predicted profile signature. Compare the candidate against retained references using the same workload, quality evaluation and resource conditions. Alternate unchanged baseline and candidate trials only when the approved brief selects AB/BA. If the sequential guard marks a reference stale, refresh both the initial baseline and the incumbent before submitting another candidate.
-4. After each change, compare the target metric, uncertainty and quality gate. Restore the incumbent if quality fails or the benefit is indistinguishable. Re-profile when the bottleneck moves. Recheck the selected change end to end with the original script.
+4. After each change, compare the target metric, uncertainty and quality gate. Restore the incumbent if quality fails or the benefit is indistinguishable. When the bottleneck moves, revisit the evidence within the approved profiling choice. Recheck the selected change end to end with the original script.
 
 ## Select supporting skills from observed evidence
 
@@ -105,7 +105,7 @@ symptom, then verify any result against the actual model, engine, OS and device.
 | --- | --- | --- |
 | The supplied benchmark lacks an agreed workload boundary or modality quality oracle. | `inference-benchmark-design` | Obtain a workload and parity protocol. Resolve the missing gate and measure the baseline before comparing candidates. |
 | A profile hotspot or queue is visible, but which dependency delays the target is unclear. | `diagnose-inference-bottleneck` | Trace the metric to an event or capacity limit, retain the replayable evidence and choose one falsifiable control. |
-| The candidate dependency is known and its achievable end-to-end contribution needs a bound. | `performance-ceiling-analysis` | Estimate stage share and achievable headroom. Profile the next limiting stage if even eliminating this one cannot meet the target. |
+| The candidate dependency is known and its achievable end-to-end contribution needs a bound. | `performance-ceiling-analysis` | Estimate stage share and achievable headroom. Investigate the next limiting stage if even eliminating this one cannot meet the target. |
 | Several legal changes could address the profiled limit. | `optimization-search-policy` | Obtain a ranked shortlist with mechanisms, expected signals and cost. Test one bounded candidate, then retain or revert it using the paired evidence. |
 | A prior trial appears to match the bottleneck or an earlier candidate failed. | `inference-optimization-casebook` | Retrieve the prior workload, decision and retry condition. Reuse its hypothesis only after comparing target conditions and retest on this run. |
 
