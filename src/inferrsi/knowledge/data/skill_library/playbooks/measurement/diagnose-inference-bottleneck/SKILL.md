@@ -173,8 +173,9 @@ the hypothesis is not supported, return to step 2 and re-measure another hotspot
 | The local mechanism changes as predicted, with comparable work and quality, but the target shows no demonstrated gain | This round did not support the proposed end-to-end attribution. Lower this candidate's priority under these conditions and inspect overlap, other queues or the next dependency. Distinguish a noisy small delta from a measured regression. |
 | The local intervention missed its target, the endpoint or clock is missing, work differs, or the measurements cannot discriminate between predictions | Insufficient evidence. Name the missing marker, comparison or signal. Use the frozen campaign policy to determine candidate retention separately. |
 
-Use this compact UTF-8 summary for `inferrsi session diagnose --directory
-<campaign-dir> --bottleneck '<scoped hypothesis>' --evidence <summary.txt>`:
+Write the evidence as a UTF-8 text file for `inferrsi session diagnose --directory
+<campaign-dir> --bottleneck '<scoped hypothesis>' --evidence <summary.txt>`.
+The following prompts can help organize the summary.
 
 ```text
 Metric and scope (unit, endpoints, useful work, quality):
@@ -185,11 +186,9 @@ One change, predicted local signal, target outcome and falsifier:
 Observed local/target/output/quality, attribution status and next action:
 ```
 
-Fill in all six fields to attach structured evidence. The two parenthetical
-hints are optional. At baseline, enter `pending` for an unmeasured outcome.
-This adds attribution evidence to the existing diagnosis-to-intervention loop
-before selecting a scheduling, caching or parallelism change. Free-form
-summaries and historical records remain valid. [Integration scope in RFC 131](https://github.com/InferMatrixLab/InferRSI/issues/131)
+At baseline, write `pending` for an unmeasured outcome. The session records the
+summary as text. Use it to explain why a scheduling, caching or parallelism
+change should improve the chosen metric. [Integration scope in RFC 131](https://github.com/InferMatrixLab/InferRSI/issues/131)
 
 In an active campaign, use its permitted knowledge route. Reuse the diagnosis
 while it applies and record a fresh diagnosis when the limiting dependency changes. Use
