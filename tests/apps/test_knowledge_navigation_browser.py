@@ -83,7 +83,12 @@ def test_round_filter_shows_attempt_tokens_and_unknown_values(browser, tmp_path)
         page.goto(html.as_uri())
         page.get_by_role("link", name="Knowledge trace", exact=True).click()
         usage = page.locator('[data-kt-key="round-usage"]')
+        # Let the native toggle record the open panel before the filter replaces it.
+        usage.evaluate("""details => details.addEventListener('toggle', () => {
+            details.dataset.toggleObserved = 'true';
+        }, {once: true})""")
         usage.locator("summary").click()
+        playwright.expect(usage).to_have_attribute("data-toggle-observed", "true")
         rows = usage.get_by_role("row")
         playwright.expect(rows).to_have_count(3)
         playwright.expect(rows.nth(1).get_by_role("cell", name="0", exact=True)).to_have_count(5)
