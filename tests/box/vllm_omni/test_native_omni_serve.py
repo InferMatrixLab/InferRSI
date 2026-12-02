@@ -430,6 +430,18 @@ def test_refusals_recoverable_errors_and_commit_failure_isolation_respawn(tmp_pa
         assert failed_check["code"] == "workload_error"
         assert not box.isolated
 
+        # Malformed X-Inference-Time-S header fails without overwriting an existing artifact path.
+        preserved_artifact = tmp_path / "rec" / "existing.mp4"
+        preserved_artifact.parent.mkdir(parents=True, exist_ok=True)
+        preserved_artifact.write_bytes(b"ORIGINAL_ARTIFACT_BYTES")
+        bad_hdr_check = box.check(
+            "video_sync",
+            {"prompt": "__BAD_HEADER__", "artifact_path": str(preserved_artifact)},
+        )
+        assert bad_hdr_check["code"] == "workload_error"
+        assert not box.isolated
+        assert preserved_artifact.read_bytes() == b"ORIGINAL_ARTIFACT_BYTES"
+
         # Subsequent valid hot patch and check still succeed.
         valid_source = parent_source.replace(
             "return xt + sigma_t * v",

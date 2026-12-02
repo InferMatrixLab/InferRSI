@@ -434,6 +434,20 @@ def serve(argv: list[str]) -> None:
                 await send({"type": "http.response.start", "status": 500, "headers": []})
                 await send({"type": "http.response.body", "body": b"simulated failure"})
                 return
+            if prompt == "__BAD_HEADER__":
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 200,
+                        "headers": [
+                            (b"content-type", b"video/mp4"),
+                            (b"x-request-id", b"video_sync-badhdr"),
+                            (b"x-inference-time-s", b"not-a-number"),
+                        ],
+                    }
+                )
+                await send({"type": "http.response.body", "body": b"FAKE_MP4:bad-header"})
+                return
             seed = int(form.get("seed", "1101"))
             steps = int(form.get("num_inference_steps", "4"))
             delay_s = float(form.get("delay_s", "0.0"))

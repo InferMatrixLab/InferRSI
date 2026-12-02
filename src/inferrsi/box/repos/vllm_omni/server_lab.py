@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import math
 import socket
 import sys
 from contextlib import closing, contextmanager, suppress
@@ -343,21 +344,37 @@ class NativeOmniServeLab(OwnedLab):
                 raw = response.read()
                 if not raw:
                     raise http.client.HTTPException("video_sync returned empty body")
+                # Parse and validate all response metadata before publishing any artifact file
+                # so a malformed header never overwrites an existing output path.
+                infer_header = response.getheader("X-Inference-Time-S")
+                infer_s: float | None = None
+                if infer_header is not None:
+                    infer_s = float(infer_header)
+                    if not math.isfinite(infer_s) or infer_s < 0.0:
+                        raise ValueError("X-Inference-Time-S must be a finite non-negative float")
+                digest = hashlib.sha256(raw).hexdigest()
+                request_id = response.getheader("X-Request-Id")
+                resp_content_type = response.getheader("Content-Type")
                 saved_path: str | None = None
                 if artifact_path is not None:
                     destination = Path(artifact_path)
                     destination.parent.mkdir(parents=True, exist_ok=True)
-                    destination.write_bytes(raw)
+                    temporary = destination.with_name(f".{destination.name}.{uuid4().hex}.tmp")
+                    try:
+                        temporary.write_bytes(raw)
+                        temporary.replace(destination)
+                    except BaseException:
+                        with suppress(OSError):
+                            temporary.unlink()
+                        raise
                     saved_path = str(destination)
-                infer_header = response.getheader("X-Inference-Time-S")
-                infer_s = float(infer_header) if infer_header is not None else None
                 return {
                     "external_id": external_id,
                     "status": response.status,
-                    "request_id": response.getheader("X-Request-Id"),
-                    "content_type": response.getheader("Content-Type"),
+                    "request_id": request_id,
+                    "content_type": resp_content_type,
                     "bytes_len": len(raw),
-                    "sha256": hashlib.sha256(raw).hexdigest(),
+                    "sha256": digest,
                     "artifact_path": saved_path,
                     "inference_time_s": infer_s,
                 }
