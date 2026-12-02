@@ -291,3 +291,91 @@ def test_read_only_control_does_not_create_or_change_tables(control):
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         reader.update("campaign", before["revision"], lambda _: {"incumbent": "denied"})
     assert control.read("campaign") == before
+
+
+def _track_campaign_updates(control):
+    with control.store.work_control_connection(write=True) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS campaign_update_audit (n INTEGER)")
+        db.execute(
+            "CREATE TRIGGER IF NOT EXISTS track_campaign_updates AFTER UPDATE ON work_campaigns "
+            "BEGIN INSERT INTO campaign_update_audit VALUES (1); END"
+        )
+
+    def count():
+        with control.store.work_control_connection() as db:
+            return db.execute("SELECT COUNT(*) FROM campaign_update_audit").fetchone()[0]
+
+    return count
+
+
+def test_idempotent_settle_replay_preserves_revision_and_returns_campaign(control):
+    claim(control)
+    control.launch("campaign", "work")
+    first = control.settle(
+        "campaign", "work", {"proof": "bound"}, actual_ms=50, cleanup_verified=True
+    )
+    updates = _track_campaign_updates(control)
+    replay = control.settle(
+        "campaign",
+        "work",
+        {"proof": "bound"},
+        actual_ms=50,
+        cleanup_verified=True,
+        transition=lambda _: pytest.fail("idempotent settle replay must not rerun transition"),
+    )
+    assert replay == first
+    assert control.read("campaign") == first
+    assert updates() == 0
+    claimed = control.claim_final(
+        "campaign", first["revision"], "heldout-replay", {"candidate": "c"}
+    )
+    assert claimed["revision"] == first["revision"] + 1
+
+
+def test_idempotent_finish_final_replay_preserves_revision_and_returns_campaign(control):
+    before = control.read("campaign")
+    control.claim_final("campaign", before["revision"], "heldout-final-replay", {"candidate": "c"})
+    first = control.finish_final(
+        "campaign",
+        {"candidate": "c"},
+        {"verdict": "PASS"},
+        transition=lambda state: state | {"incumbent": "c"},
+    )
+    updates = _track_campaign_updates(control)
+    replay = control.finish_final(
+        "campaign",
+        {"candidate": "c"},
+        {"verdict": "PASS"},
+        transition=lambda _: pytest.fail("idempotent finish_final replay must not rerun"),
+    )
+    assert replay == first
+    assert control.read("campaign") == first
+    assert updates() == 0
+
+
+def test_recover_unstarted_skips_update_when_raced_before_write_transaction(control, monkeypatch):
+    claim(control, "overrun", domains=("first-device",))
+    control.launch("campaign", "overrun")
+    claim(control, "reserved")
+    control.settle("campaign", "overrun", {}, actual_ms=201, cleanup_verified=False)
+    before = control.read("campaign")
+    other = WorkControl(control.store)
+    updates = _track_campaign_updates(control)
+    real_read = control.read
+    raced = False
+
+    def read_with_concurrent_release(name):
+        nonlocal raced
+        doc = real_read(name)
+        if not raced:
+            raced = True
+            other.recover_unstarted(name)
+        return doc
+
+    monkeypatch.setattr(control, "read", read_with_concurrent_release)
+    result = control.recover_unstarted("campaign")
+    assert raced
+    assert updates() == 1
+    assert result == real_read("campaign")
+    assert result["revision"] == before["revision"] + 1
+    assert result["operations"]["reserved"]["receipt"] == {"not_started": "blocked"}

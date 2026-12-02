@@ -23,6 +23,10 @@ def _positive(value):
         raise ValueError("Work limits must be positive integer milliseconds")
 
 
+class _NoChange(Exception):
+    pass
+
+
 class WorkControl:
     # Included in the binding so an older finalizer cannot join a guarded claim.
     FINAL_OWNER_PROTOCOL = "campaign-file-lock-v1"
@@ -51,20 +55,23 @@ class WorkControl:
 
     @contextmanager
     def _transaction(self, campaign, revision=None):
-        with self.store.work_control_connection(write=True) as db:
-            row = db.execute(
-                "SELECT revision, body FROM work_campaigns WHERE id=?", (campaign,)
-            ).fetchone()
-            if row is None:
-                raise ValueError("Unknown campaign")
-            if revision is not None and row[0] != revision:
-                raise ValueError("Stale campaign revision")
-            body = json.loads(row[1])
-            yield db, body
-            db.execute(
-                "UPDATE work_campaigns SET revision=?, body=? WHERE id=?",
-                (row[0] + 1, _json(body), campaign),
-            )
+        try:
+            with self.store.work_control_connection(write=True) as db:
+                row = db.execute(
+                    "SELECT revision, body FROM work_campaigns WHERE id=?", (campaign,)
+                ).fetchone()
+                if row is None:
+                    raise ValueError("Unknown campaign")
+                if revision is not None and row[0] != revision:
+                    raise ValueError("Stale campaign revision")
+                body = json.loads(row[1])
+                yield db, body
+                db.execute(
+                    "UPDATE work_campaigns SET revision=?, body=? WHERE id=?",
+                    (row[0] + 1, _json(body), campaign),
+                )
+        except _NoChange:
+            return
 
     def create(self, campaign, contract, state, *, cap_ms, final_reserve_ms, deadline):
         _positive(cap_ms)
@@ -231,9 +238,13 @@ class WorkControl:
             return doc
         with self._transaction(campaign) as (db, body):
             now = time.time()
+            changed = False
             for name, op in body["operations"].items():
                 if op["status"] == "claimed" and (reason := self._stop_reason(body, op, now)):
                     self._release_unstarted(db, campaign, body, name, reason, now)
+                    changed = True
+            if not changed:
+                raise _NoChange
         return self.read(campaign)
 
     def launch(self, campaign, operation):
@@ -276,7 +287,7 @@ class WorkControl:
             if op["status"] == "settled":
                 if _json(op.get("settlement")) != _json(settlement):
                     raise ValueError("Conflicting duplicate settlement")
-                return
+                raise _NoChange
             if op["status"] not in ("launched", "unknown"):
                 raise ValueError("Cannot settle an unlaunched operation")
             known_ms = max(op.get("known_ms", 0), actual_ms or 0)
@@ -378,7 +389,7 @@ class WorkControl:
             if body["final_result"] is not None:
                 if _json(body["final_result"]) != _json(result):
                     raise ValueError("Final result is immutable; export the existing result")
-                return
+                raise _NoChange
             if any(op["status"] != "settled" for op in body["operations"].values()):
                 raise ValueError("Unknown final usage or cleanup; recover the existing receipt")
             if unreserved:
