@@ -225,3 +225,95 @@ def test_parity_rejects_missing_audio_track_and_non_finite_samples():
     nan_cold = _media(bytes([10, 20, 30] * 4), (float("nan"), -0.2, 0.3))
     with pytest.raises(ValueError, match="non-finite audio sample"):
         derive_parity_rule([valid_cold1, nan_cold])
+
+
+def test_parity_tolerance_mode_rejects_non_positive_video_or_audio_durations():
+    # Two valid cold baselines with 1.0 s and 2.0 s produce a 1.5 s tolerance rule.
+    cold_1s = _media(bytes([10, 20, 30] * 4), (0.5, -0.2, 0.3), duration=1.0)
+    cold_2s = _media(bytes([10, 20, 30] * 4), (0.5, -0.2, 0.3), duration=2.0)
+    rule = derive_parity_rule([cold_1s, cold_2s], margin_factor=1.5)
+    assert rule.mode == "tolerance"
+    assert rule.video_duration_abs_diff_s == pytest.approx(1.5)
+    assert rule.audio_duration_abs_diff_s == pytest.approx(1.5)
+
+    # A valid 1.5 s candidate passes within the 1.5 s tolerance.
+    valid_cand = _media(bytes([10, 20, 30] * 4), (0.5, -0.2, 0.3), duration=1.5)
+    ok_valid, reasons_valid = evaluate_parity(compare_decoded_media(cold_1s, valid_cand), rule)
+    assert ok_valid and not reasons_valid
+
+    # Zero or negative video duration must be rejected even though |1.0 - 0.0| <= 1.5.
+    for bad_video_dur in (0.0, -0.2):
+        bad_vid = DecodedMedia(
+            video_frames=cold_1s.video_frames,
+            width=cold_1s.width,
+            height=cold_1s.height,
+            video_timestamps_s=cold_1s.video_timestamps_s,
+            video_duration_s=bad_video_dur,
+            audio_samples=cold_1s.audio_samples,
+            audio_sample_rate=cold_1s.audio_sample_rate,
+            audio_channels=cold_1s.audio_channels,
+            audio_duration_s=1.0,
+        )
+        ok_v, reasons_v = evaluate_parity(compare_decoded_media(cold_1s, bad_vid), rule)
+        assert not ok_v
+        assert any("non-positive video duration" in r for r in reasons_v)
+
+    # Zero or negative audio duration must be rejected even though |1.0 - 0.0| <= 1.5.
+    for bad_audio_dur in (0.0, -0.2):
+        bad_aud = DecodedMedia(
+            video_frames=cold_1s.video_frames,
+            width=cold_1s.width,
+            height=cold_1s.height,
+            video_timestamps_s=cold_1s.video_timestamps_s,
+            video_duration_s=1.0,
+            audio_samples=cold_1s.audio_samples,
+            audio_sample_rate=cold_1s.audio_sample_rate,
+            audio_channels=cold_1s.audio_channels,
+            audio_duration_s=bad_audio_dur,
+        )
+        ok_a, reasons_a = evaluate_parity(compare_decoded_media(cold_1s, bad_aud), rule)
+        assert not ok_a
+        assert any("non-positive audio duration" in r for r in reasons_a)
+
+
+def test_server_lab_domain_pid_validation_for_inline_host_vs_worker():
+    from inferrsi.box.protocol import Identity
+    from inferrsi.box.repos.vllm_omni import NativeOmniServeLab
+
+    cfg = VllmOmniConfig(model="/models/MiniMax-H3")
+    lab = NativeOmniServeLab(cfg, "lease-1", lambda argv, n: None)
+    lab._process = SimpleNamespace(pid=100, poll=lambda: None)
+    lab._owner = {"process_group_id": 100}
+    lab._verify_domain = lambda pids, *, distinct=True: True
+    lab._healthy = lambda deadline: True
+
+    expected = Identity("inst", "lease-1", "stage0-rank0", 0, "act-0")
+
+    def _worker_boot(pid: int) -> dict:
+        return {
+            "identity": {
+                "instance_id": "inst",
+                "lease_id": "lease-1",
+                "participant": "stage0-rank0",
+                "generation": 0,
+                "activation_id": "act-0",
+            },
+            "stage_id": 0,
+            "rank": 0,
+            "pid": pid,
+            "device": "npu:0",
+            "device_prefix": "npu",
+            "device_sync_sequence": 1,
+            "enforce_eager": True,
+            "diffusion_use_graph": False,
+        }
+
+    # Inline single-stage mode: host pid == APIServer pid (100), distinct worker pid (200) -> OK.
+    assert lab._validate_readiness_pids(100, (200,)) is True
+    # Separate StageDiffusionProc host pid (150), distinct worker pid (200) -> OK.
+    assert lab._validate_readiness_pids(150, (200,)) is True
+    # Worker pid colliding with APIServer or host pid, or duplicated worker pid -> rejected.
+    assert lab._validate_readiness_pids(100, (100,)) is False
+    assert lab._validate_readiness_pids(150, (150,)) is False
+    assert lab._validate_readiness_pids(150, (200, 200)) is False
+    assert lab._verify_diffusion_worker(_worker_boot(200), expected, rank=0) is True

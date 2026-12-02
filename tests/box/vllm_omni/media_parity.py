@@ -61,6 +61,7 @@ class ParityMetrics:
     has_video: bool
     has_audio: bool
     all_values_finite: bool
+    validation_issues: tuple[str, ...]
     frame_count_delta: int
     video_max_abs_diff: int
     video_mean_abs_diff: float
@@ -135,7 +136,23 @@ def compare_decoded_media(
     require_video: bool = True,
     require_audio: bool = True,
 ) -> ParityMetrics:
-    """Compare decoded RGB24 video frames, float32 audio samples, and timestamps/durations."""
+    """Compare decoded RGB24 video frames, float32 audio samples, and timestamps/durations.
+
+    Runs the same required-track validity check (``_validate_media_payload``) on both
+    ``reference`` and ``candidate`` before computing tolerances so missing tracks,
+    non-finite samples, or non-positive durations are always recorded and rejected.
+    """
+    ref_issues = _validate_media_payload(
+        reference, require_video=require_video, require_audio=require_audio
+    )
+    cand_issues = _validate_media_payload(
+        candidate, require_video=require_video, require_audio=require_audio
+    )
+    validation_issues = tuple(
+        [f"reference: {item}" for item in ref_issues]
+        + [f"candidate: {item}" for item in cand_issues]
+    )
+
     has_video = (
         bool(reference.video_frames)
         and bool(candidate.video_frames)
@@ -282,6 +299,7 @@ def compare_decoded_media(
         has_video=has_video,
         has_audio=has_audio,
         all_values_finite=all_values_finite,
+        validation_issues=validation_issues,
         frame_count_delta=frame_count_delta,
         video_max_abs_diff=max_px,
         video_mean_abs_diff=mean_px,
@@ -400,11 +418,15 @@ def evaluate_parity(
 ) -> tuple[bool, list[str]]:
     """Evaluate measured decoded-media metrics against a frozen ``ParityRule``."""
     reasons: list[str] = []
-    if require_video and not metrics.has_video:
+    if metrics.validation_issues:
+        reasons.extend(metrics.validation_issues)
+    if require_video and not metrics.has_video and not any("video" in r for r in reasons):
         reasons.append("missing decoded video frames")
-    if require_audio and not metrics.has_audio:
+    if require_audio and not metrics.has_audio and not any("audio" in r for r in reasons):
         reasons.append("missing decoded audio track or samples")
-    if not metrics.all_values_finite:
+    if not metrics.all_values_finite and not any("non-finite" in r for r in reasons) and (
+        (not require_audio or metrics.has_audio) and (not require_video or metrics.has_video)
+    ):
         reasons.append("non-finite video/audio sample or duration detected")
     if not metrics.same_shape:
         reasons.append("decoded video/audio shape or timestamp count mismatch")

@@ -167,6 +167,26 @@ class NativeOmniServeLab(OwnedLab):
             and worker.get("diffusion_use_graph") is False
         )
 
+    def _validate_readiness_pids(self, host_pid: int, worker_pids: tuple[int, ...]) -> bool:
+        """Verify all PIDs share the owned process group and every worker PID is distinct.
+
+        In single-stage ``vllm serve --omni``, ``InlineStageDiffusionClient`` hosts
+        ``DiffusionEngine`` inside the APIServer process (``host_pid == self._process.pid``),
+        whereas multi-stage/out-of-process launches spawn a separate ``StageDiffusionProc``
+        (``host_pid != self._process.pid``). Both layouts require every ``mp`` worker PID
+        to be distinct from the frontend/host PIDs and from each other.
+        """
+        all_pids = (self._process.pid, host_pid, *worker_pids)
+        if not self._verify_domain(all_pids, distinct=False):
+            return False
+        if not self.require_distinct_worker_pid:
+            return True
+        return (
+            len(set(worker_pids)) == len(worker_pids)
+            and self._process.pid not in worker_pids
+            and host_pid not in worker_pids
+        )
+
     def start(self, deadline: float) -> Identity:
         port = self.port
         if port is None:
@@ -187,18 +207,8 @@ class NativeOmniServeLab(OwnedLab):
             self._raise_if_error(value)
             workers = value["workers"]
             worker_pids = tuple(worker["pid"] for worker in workers)
-            # In single-stage inline diffusion mode, the host lives inside APIServer so
-            # value["pid"] may equal self._process.pid while every mp worker is still a
-            # distinct owned child process in the same process group.
-            all_pids = (self._process.pid, value["pid"], *worker_pids)
-            distinct_workers = (
-                len(set(worker_pids)) == len(worker_pids)
-                and self._process.pid not in worker_pids
-                and value["pid"] not in worker_pids
-            )
             if (
-                not self._verify_domain(all_pids, distinct=False)
-                or (self.require_distinct_worker_pid and not distinct_workers)
+                not self._validate_readiness_pids(value["pid"], worker_pids)
                 or value.get("stage_id") != self.config.stage_id
                 or len(workers) != len(expected_ranks)
                 or not all(
