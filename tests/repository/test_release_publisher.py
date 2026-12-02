@@ -136,8 +136,11 @@ def test_windows_replay_uses_the_same_distribution_and_gates_publication():
     generation = "needs.build.outputs.generation"
     replay = "needs.windows-tasks.result"
     assert f"{generation} != ''" in windows["if"]
-    assert f"({generation} != '' && {replay} == 'success')" in jobs["publish"]["if"]
-    assert f"({generation} == '' && {replay} == 'skipped')" in jobs["publish"]["if"]
+    publish = jobs["publish"]["if"]
+    assert f"({generation} != '' && {replay} == 'success')" in publish
+    assert f"({generation} == '' && {replay} == 'skipped')" in publish
+    assert "vars.INFERRSI_ATOMIC_RELEASE_APPROVAL == 'automatic'" in publish
+    assert f"format('{{0}}@{{1}}', needs.plan.outputs.commit, {generation})" in publish
     actions = [("build", "upload"), ("windows-tasks", "download"), ("publish", "download")]
     for job, action in actions:
         step = next(step for step in jobs[job]["steps"]

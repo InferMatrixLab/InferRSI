@@ -194,6 +194,15 @@ gh workflow run release.yml --repo InferMatrixLab/InferRSI --ref <default-branch
   -F weekly=true -F dry_run=true
 ```
 
+For the first Atomic Knowledge release, leave `INFERRSI_ATOMIC_RELEASE_APPROVAL`
+unset while running the official dry run. Record its successful four-package
+build and Windows replay, including the planned source commit and installation
+generation. Set the repository variable to `<commit>@<generation>` for the first
+live run. Both scheduled and manual publication check this approval against the
+built source and generation. After verifying the first published release, set
+the variable to `automatic` to resume routine publication. Clear the approval
+to hold publication while keeping dry runs available.
+
 Actions artifacts are retained for seven days. Package versions come from Git
 tags/build-generated `_version.py`; plain unbuilt source imports report
 `0+unknown`. Build from a full checkout or the supplied sdist. Git archives use

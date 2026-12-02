@@ -320,6 +320,9 @@ jobs:
       needs.plan.outputs.release == 'true' && needs.build.result == 'success' &&
       ((needs.build.outputs.generation != '' && needs.windows-tasks.result == 'success') ||
        (needs.build.outputs.generation == '' && needs.windows-tasks.result == 'skipped')) &&
+      (needs.build.outputs.generation == '' ||
+       vars.INFERRSI_ATOMIC_RELEASE_APPROVAL == 'automatic' ||
+       vars.INFERRSI_ATOMIC_RELEASE_APPROVAL == format('{0}@{1}', needs.plan.outputs.commit, needs.build.outputs.generation)) &&
       (github.event_name == 'schedule' || !inputs.dry_run)
     runs-on: ubuntu-latest
     timeout-minutes: 10
