@@ -46,7 +46,8 @@ by default. Use `--direct-npu-smi` when the current user can query the devices.
 Each arm records the source revision, image identity, input-manifest digest,
 validator receipt, container exit and removal, process-domain cleanup, and
 initial and settled HBM readings. The audit rebuilds `evidence-index.json` for
-the full matrix, including per-arm receipt SHA-256 digests. Concurrent SSE
-observations cover admission and activation isolation. Cold-output parity uses
+the full matrix, including per-arm receipt SHA-256 digests. The index records
+the source revision and rejects a selection made from multiple revisions.
+Concurrent SSE observations cover admission and activation isolation. Cold-output parity uses
 quiet requests. Normalize private connection details and runtime identifiers
 before sharing raw observations, following the [repository privacy rules](../../../../docs/privacy-security.md).

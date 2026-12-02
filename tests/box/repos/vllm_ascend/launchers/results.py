@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from container import HBM, IDLE, command
@@ -112,6 +113,7 @@ def check_case(root, suite, arm):
         )
     return {
         "verified": all(checks.values()),
+        "revision": spec.get("revision"),
         "checks": checks,
         "evidence": str(raw.relative_to(root.parent)),
         "sha256": hashlib.sha256(data).hexdigest(),
@@ -120,6 +122,17 @@ def check_case(root, suite, arm):
 
 def audit(root, selected, *, filename):
     root.mkdir(parents=True, exist_ok=True)
+    profile_revisions = {}
+    for suite in selected:
+        spec = root / suite / "runspec.json"
+        revision = json.loads(spec.read_text()).get("revision") if spec.is_file() else None
+        profile_revisions[suite] = (
+            revision
+            if isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision)
+            else None
+        )
+    revisions = set(profile_revisions.values())
+    revision = next(iter(revisions)) if len(revisions) == 1 else None
     cases = {
         f"{suite}/{arm}": check_case(root / suite, suite, arm)
         for suite, arms in selected.items()
@@ -127,7 +140,8 @@ def audit(root, selected, *, filename):
     }
     legacy = None
     if (
-        "legacy" in selected
+        revision is not None
+        and "legacy" in selected
         and len(selected["legacy"]) == 9
         and all(cases[f"legacy/{arm}"]["verified"] for arm in selected["legacy"])
     ):
@@ -139,9 +153,16 @@ def audit(root, selected, *, filename):
             (root / "legacy-audit-error.txt").write_text(result.stderr)
             legacy = False
     count = sum(case["verified"] for case in cases.values())
-    passed = count == len(cases) and legacy is not False
+    passed = (
+        revision is not None
+        and count == len(cases)
+        and all(case.get("revision") == revision for case in cases.values())
+        and legacy is not False
+    )
     report = {
         "verified": passed,
+        "revision": revision,
+        "profile_revisions": profile_revisions,
         "verified_device_cases": count,
         "required_device_cases": len(cases),
         "legacy_cross_arm_audit": legacy,
