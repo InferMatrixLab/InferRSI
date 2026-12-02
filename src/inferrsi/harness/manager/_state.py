@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from inferrsi import __version__
 
 from .. import analyzer, evaluator, indexer
-from ..analyzer.diagnosis_trace import TRACE_PATH, read_step_results
+from ..analyzer.diagnosis_trace import read_step_results
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import reference_guard
 from ..executor import TaskProtocolError, candidates
@@ -473,7 +473,7 @@ def _retain_diagnosis(root, plan, state, bottleneck, evidence, step_results):
     diagnosis = {"id": "diagnosis-" + uuid.uuid4().hex, **draft,
                  "reference_epoch": state.get("reference_epoch"), "recorded_at": time.time()}
     if step_results is not None:
-        diagnosis.update(trace_path=TRACE_PATH, step_results=read_step_results(step_results))
+        diagnosis.update(trace_paths={}, step_results=read_step_results(step_results))
     state.setdefault("diagnoses", []).append(diagnosis)
     diagnosis_trace.save_state(root, state, atomic_write_json)
     return {"diagnosis": diagnosis}

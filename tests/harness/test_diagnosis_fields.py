@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.harness.analyzer import diagnosis_draft, measurement_fields
-from inferrsi.harness.analyzer.diagnosis_trace import TRACE_PATH, campaign_trace, read_step_results
+from inferrsi.harness.analyzer.diagnosis_trace import read_step_results
 from inferrsi.harness.manager import _diagnosis_trace as publication
 from inferrsi.harness.records.atomic_json import durable_write_json
 from tests.fixtures.diagnosis import diagnosis_steps
@@ -41,13 +41,13 @@ def test_invalid_step_results_are_rejected(tmp_path, invalid):
         read_step_results(path)
 
 
-def test_campaign_trace_preserves_v1_and_deduplicates_round_retries(tmp_path):
+def test_per_round_trace_imports_old_diagnoses_and_deduplicates_retries(tmp_path):
     archived = tmp_path / "diagnosis-traces" / "diagnosis-old.trace.json"
     archived.parent.mkdir()
     older = {"id": "diagnosis-old", "recorded_at": 10, "reference_epoch": 0,
              "trace_path": archived.relative_to(tmp_path).as_posix(), "bottleneck": "host"}
     current = {**older, "id": "diagnosis-new", "recorded_at": 20,
-               "trace_path": TRACE_PATH, "step_results": diagnosis_steps()}
+               "trace_path": "diagnosis.trace.json", "step_results": diagnosis_steps()}
     data = {"schema_version": 1, "diagnosis_id": older["id"], "reference_epoch": 0,
             "bottleneck": "host", "traceEvents": [
                 {"name": s["step"],
@@ -57,21 +57,33 @@ def test_campaign_trace_preserves_v1_and_deduplicates_round_retries(tmp_path):
     old_attempt = {"kind": "round", "round_number": 1, "diagnosis_id": older["id"]}
     retry = {**old_attempt, "diagnosis_id": current["id"]}
     state = {"diagnoses": [older, {"id": "summary-only"}, current], "rounds": [],
-             "attempts": [old_attempt, retry], "pending": retry}
-    trace = campaign_trace(tmp_path, state)
-    assert [d["rounds"] for d in trace["diagnoses"]] == [[1], [1]]
+             "attempts": [old_attempt]}
+    output = tmp_path / "diagnosis-traces/round-001.trace.json"
+    publication.save_state(tmp_path, state, durable_write_json)
+    assert len(json.loads(output.read_bytes())["traceEvents"]) == 7
+    state["pending"] = retry
+    publication.save_state(tmp_path, state, durable_write_json)
+    state["attempts"].append(retry)
+    publication.save_state(tmp_path, state, durable_write_json)
+    trace = json.loads(output.read_bytes())
+    assert [d["diagnosis_id"] for d in trace["diagnoses"]] == [older["id"], current["id"]]
     assert [e["pid"] for e in trace["traceEvents"]] == [1] * 7 + [2] * 7
+    assert all(e["args"]["round"] == 1 for e in trace["traceEvents"])
+    expected = {"1": output.relative_to(tmp_path).as_posix()}
+    assert older["trace_paths"] == current["trace_paths"] == expected
     assert json.loads(archived.read_bytes()) == data
 
 
 @pytest.mark.parametrize("state_committed", [False, True])
 def test_interrupted_trace_publish_recovers_committed_state(tmp_path, monkeypatch, state_committed):
     diagnosis = {"id": "d1", "recorded_at": 10, "reference_epoch": None,
-                 "trace_path": TRACE_PATH, "step_results": diagnosis_steps(), "bottleneck": "host"}
-    state = {"rounds": [], "diagnoses": [diagnosis]}
+                 "trace_paths": {}, "step_results": diagnosis_steps(), "bottleneck": "host"}
+    state = {"rounds": [{"kind": "round", "round_number": 1, "diagnosis_id": "d1"}],
+             "diagnoses": [diagnosis]}
     publication.save_state(tmp_path, state, durable_write_json)
-    original = (tmp_path / TRACE_PATH).read_bytes()
-    state["pending"] = {"kind": "round", "round_number": 1, "diagnosis_id": "d1"}
+    directory = tmp_path / "diagnosis-traces"
+    original = (directory / "round-001.trace.json").read_bytes()
+    state["pending"] = {"kind": "round", "round_number": 2, "diagnosis_id": "d1"}
     with monkeypatch.context() as m:
         def interrupted(path, value):
             if path.name != "state.json" or state_committed:
@@ -82,11 +94,30 @@ def test_interrupted_trace_publish_recovers_committed_state(tmp_path, monkeypatc
         m.setattr(publication, "durable_write_json", interrupted)
         with pytest.raises(OSError, match="interrupted"):
             publication.save_state(tmp_path, state, durable_write_json)
-    assert (tmp_path / TRACE_PATH).read_bytes() == original
+    output = directory / "round-002.trace.json"
+    assert not output.exists()
     publication.recover(tmp_path)
-    trace = json.loads((tmp_path / TRACE_PATH).read_bytes())
-    assert trace["diagnoses"][0]["rounds"] == ([1] if state_committed else [])
-    assert len(trace["traceEvents"]) == 7
+    assert (directory / "round-001.trace.json").read_bytes() == original
+    assert output.is_file() == state_committed
+    if state_committed:
+        assert len(json.loads(output.read_bytes())["traceEvents"]) == 7
+    assert not list(tmp_path.glob("*.pending"))
+
+
+def test_old_pending_export_backfills_only_committed_rounds(tmp_path):
+    diagnosis = {"id": "d1", "bottleneck": "host", "recorded_at": 10, "reference_epoch": None,
+                 "trace_path": "diagnosis.trace.json", "step_results": diagnosis_steps()}
+    state = {"rounds": [{"kind": "round", "round_number": 2, "diagnosis_id": "d1"}],
+             "diagnoses": [diagnosis]}
+    durable_write_json(tmp_path / "state.json", state)
+    durable_write_json(tmp_path / ".diagnosis.trace.pending", {
+        "schema_version": 2, "diagnoses": [{"diagnosis_id": "d1", "rounds": [2, 3]}],
+    })
+    publication.recover(tmp_path)
+    relative = "diagnosis-traces/round-002.trace.json"
+    assert list(tmp_path.rglob("*.trace.json")) == [tmp_path / relative]
+    committed = json.loads((tmp_path / "state.json").read_bytes())
+    assert committed["diagnoses"][0]["trace_paths"] == {"2": relative}
     assert not list(tmp_path.glob("*.pending"))
 
 

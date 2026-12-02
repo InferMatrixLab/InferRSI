@@ -197,13 +197,15 @@ step is pending or skipped. For example, a baseline diagnosis could record:
 ]
 ```
 
-Open the returned `trace_path`, `diagnosis.trace.json` at the campaign root.
-It holds all structured diagnoses in recording order. Each entry in
-`diagnoses` lists the rounds that used it. Submitting a round with an existing
-diagnosis updates its round list; recording a new diagnosis adds seven instant
-events to `traceEvents`. Each event identifies its diagnosis and its rounds.
-The timestamps mark when the diagnosis was recorded. Use the referenced
-profiler artifacts for measured intervals.
+After submitting a round, open its file in the campaign’s `diagnosis-traces/`
+directory, for example `round-001.trace.json` for round 1. Inspect
+`diagnoses[].bottleneck` and each step’s result in `traceEvents[].args.result`.
+A diagnosis reused across rounds contributes all seven steps to each round’s
+file. A retry using a different diagnosis adds a separate seven-step group to
+that round’s file. A diagnosis awaiting submission retains its steps in
+`state.json`. Its `trace_paths` map lists the exported files by round number.
+Timestamps mark when the diagnosis was recorded. Use the referenced profiler
+artifacts for measured intervals.
 
 The following prompts can help organize `summary.txt`.
 

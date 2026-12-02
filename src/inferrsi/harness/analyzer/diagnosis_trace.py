@@ -8,7 +8,6 @@ from pathlib import Path
 from ..records.optimization_log import read_regular
 from ..records.service_io import safe_path
 
-TRACE_PATH = "diagnosis.trace.json"
 _STEPS = ("objective", "hotspot", "scope", "metrics", "attribution", "kernel", "confirmation")
 
 
@@ -59,38 +58,51 @@ def _legacy_steps(root, diagnosis):
     return _validate_steps(steps)
 
 
-def campaign_trace(root: Path, state: dict) -> dict:
-    """Group the seven observations once and link only rounds actually submitted."""
+def round_trace_path(number: int) -> str:
+    if type(number) is not int or number < 1:
+        raise ValueError("Expected a positive optimization round number")
+    return f"diagnosis-traces/round-{number:03d}.trace.json"
+
+
+def round_diagnoses(state: dict) -> dict:
+    """Group distinct structured diagnoses by the round that actually used them."""
+    structured = {d["id"]: d for d in state.get("diagnoses", ())
+                  if "step_results" in d or d.get("trace_path")}
+    if not structured:
+        return {}
     rounds = defaultdict(set)
-    attempts = state.get("attempts", state["rounds"])
+    attempts = state.get("attempts", state.get("rounds", ()))
     for record in chain(attempts, state.get("unrun_attempts", ()), (state.get("pending") or {},)):
-        if record.get("kind") == "round" and record.get("diagnosis_id"):
+        if record.get("kind") == "round" and record.get("diagnosis_id") in structured:
             number = record.get("round_number")
             if number is None:  # Packaged and AB/BA sessions identify rounds by candidate ID.
                 number = int(record["candidate_id"].removeprefix("candidate-"))
             rounds[record["diagnosis_id"]].add(number)
 
-    diagnoses, events = [], []
-    for diagnosis in state["diagnoses"]:
-        if not diagnosis.get("trace_path"):
-            continue
-        steps = (diagnosis["step_results"] if diagnosis["trace_path"] == TRACE_PATH
+    groups = defaultdict(list)
+    for identity, diagnosis in structured.items():
+        for number in rounds[identity]:
+            groups[number].append(diagnosis)
+    return groups
+
+
+def round_trace(root: Path, number: int, diagnoses: list[dict]) -> dict:
+    summaries, events = [], []
+    for pid, diagnosis in enumerate(diagnoses, start=1):
+        steps = (diagnosis["step_results"] if "step_results" in diagnosis
                  else _legacy_steps(root, diagnosis))
         identity = diagnosis["id"]
-        linked = sorted(rounds[identity])
-        round_label = ", ".join(f"R{number}" for number in linked) or "Unassigned"
-        pid = len(diagnoses) + 1
-        diagnoses.append({
+        summaries.append({
             "diagnosis_id": identity, "bottleneck": diagnosis["bottleneck"],
-            "reference_epoch": diagnosis["reference_epoch"], "rounds": linked, "pid": pid,
+            "reference_epoch": diagnosis["reference_epoch"], "pid": pid,
         })
         for index, step in enumerate(steps, start=1):
             events.append({
-                "name": f"{round_label} / {step['step']}",
+                "name": f"R{number} / {step['step']}",
                 "cat": "bottleneck.diagnosis", "ph": "i", "s": "t",
                 "pid": pid, "tid": index, "ts": round(diagnosis["recorded_at"] * 1_000_000),
-                "args": {"diagnosis_id": identity, "rounds": linked,
+                "args": {"diagnosis_id": identity, "round": number,
                          "step": index, "step_name": step["step"],
                          "status": step["status"], "result": step["result"]},
             })
-    return {"schema_version": 2, "diagnoses": diagnoses, "traceEvents": events}
+    return {"schema_version": 3, "round": number, "diagnoses": summaries, "traceEvents": events}

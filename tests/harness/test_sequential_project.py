@@ -90,7 +90,7 @@ def _short_check():
             "check_point": "before_comparison"}
 
 
-def test_sequential_round_links_shared_diagnosis_trace(one_shot, tmp_path):
+def test_sequential_round_exports_its_diagnosis_trace(one_shot, tmp_path):
     c = one_shot
     c.start()
     c.run(manager.BaselineSession)
@@ -99,8 +99,8 @@ def test_sequential_round_links_shared_diagnosis_trace(one_shot, tmp_path):
     diagnosis = c.run(manager.DiagnoseSession, bottleneck="Host",
                       evidence=diagnosis_evidence(c.root), step_results=steps)["diagnosis"]
     c.submit("B", 12)
-    trace = json.loads((c.root / diagnosis["trace_path"]).read_bytes())
-    assert trace["diagnoses"][0]["rounds"] == [1]
+    trace = json.loads((c.root / "diagnosis-traces/round-001.trace.json").read_bytes())
+    assert trace["round"] == 1 and trace["diagnoses"][0]["diagnosis_id"] == diagnosis["id"]
 
 
 def test_python_entry_validates_policy_before_writes(one_shot):

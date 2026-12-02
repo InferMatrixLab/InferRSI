@@ -59,7 +59,7 @@ def test_diagnosis_gate_applies_to_service_knowledge(campaign, tmp_path):
     steps.write_text(json.dumps(diagnosis_steps()), encoding="utf-8")
     result = call(campaign, "diagnose", "--bottleneck", "Service operation", "--evidence", evidence,
                   "--step-results", steps)
-    assert (campaign["root"] / result["diagnosis"]["trace_path"]).is_file()
+    assert result["diagnosis"]["trace_paths"] == {}
     assert result["diagnosis"]["reference_epoch"] == 0
     assert call(campaign, "status")["diagnosis"] == result["diagnosis"]
     delivery = read_first_hit(campaign, "前缀缓存")
@@ -98,7 +98,7 @@ def events(campaign, attempt):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
-def test_service_round_links_shared_diagnosis_trace(campaign, tmp_path):
+def test_service_round_exports_its_diagnosis_trace(campaign, tmp_path):
     begin(campaign)
     steps = tmp_path / "steps.json"
     steps.write_text(json.dumps(diagnosis_steps()), encoding="utf-8")
@@ -107,8 +107,8 @@ def test_service_round_links_shared_diagnosis_trace(campaign, tmp_path):
     diagnosis = call(campaign, "diagnose", "--bottleneck", "Host", "--evidence", summary,
                      "--step-results", steps)["diagnosis"]
     submit(campaign, version="candidate", a=80, b=80)
-    trace = json.loads((campaign["root"] / diagnosis["trace_path"]).read_bytes())
-    assert trace["diagnoses"][0]["rounds"] == [1]
+    trace = json.loads((campaign["root"] / "diagnosis-traces/round-001.trace.json").read_bytes())
+    assert trace["round"] == 1 and trace["diagnoses"][0]["diagnosis_id"] == diagnosis["id"]
 
 
 def guarded_start(campaign, *, max_age=300, max_rounds=7, legacy=False):

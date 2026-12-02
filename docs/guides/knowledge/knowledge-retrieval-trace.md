@@ -25,21 +25,23 @@ for the selected round, in both layouts and in offline/live views:
 | Execution results | Every recorded candidate/run in the round, its verdict, quality, measured values and post-validation decision. Caller decisions remain separate from run records; disagreements are visible. Open the exact run for change and execution evidence. |
 
 When recording a seven-step diagnosis, pass `--step-results steps.json` to
-`session diagnose`. Its receipt and campaign state point to
-`diagnosis.trace.json` at the campaign root. Its `diagnoses` array lists each
-structured diagnosis with its ID and the round numbers that submitted a
-candidate using it. For example, if rounds 1 and 2 use the first diagnosis and
-round 3 uses a new one, the file has two entries with `rounds: [1, 2]` and
-`rounds: [3]`, and 14 step events in `traceEvents`. A new diagnosis starts
-with an empty round list. Its first event is named `Unassigned / objective`.
-After candidate submission, the event name shows the linked rounds, for example
-`R1, R2 / objective` or `R3 / objective`. Use `args.rounds` to filter by
-round number and `args.step_name` to select the same step across rounds.
-Each event also records the diagnosis ID, status, result and submission time. The
+`session diagnose`. Submitting a round that uses the diagnosis writes one file
+in the campaign’s `diagnosis-traces/` directory. For round 28, open
+`diagnosis-traces/round-028.trace.json` directly in an editor or in Perfetto.
+The top-level `round` is 28. Read `diagnoses[].bottleneck` for the hypothesis
+and `traceEvents[].args.result` for each step’s observation or reason.
+Event names run from `R28 / objective` to `R28 / confirmation`.
+
+Two rounds that use the same diagnosis each get the full seven steps. A retry
+under a new diagnosis adds its seven steps to the same round file, linked by
+`args.diagnosis_id`. Reusing the same diagnosis on a retry keeps one set.
+Before submission the results are retained in `state.json`. Once bound,
+the diagnosis’s `trace_paths` maps round numbers to campaign-relative paths.
+Summary-only diagnoses continue to use `--evidence`. Earlier structured
+diagnoses with recorded round links can also be exported on the next diagnosis
+or round submission. See the
 [bottleneck procedure](../../../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/SKILL.md#7-confirm-with-a-new-measurement)
-shows the input format. Summary-only diagnoses continue to use `--evidence`.
-When a campaign with older per-diagnosis trace files records its first new
-seven-step diagnosis, the shared trace includes those earlier seven-step results.
+for the input format.
 
 For an older managed capture with no recorded retrieval round, the dashboard
 verifies the file's SHA-256 and matches its path, kind and digest against the
