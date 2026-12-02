@@ -151,3 +151,72 @@ deterministic comparisons live outside the adapter runtime in
 
 Device qualification remains `INCONCLUSIVE` until all 6 arms are executed and
 independently verified on an exclusive Ascend NPU.
+
+## Managed serving frontend
+
+The single-NPU eager runtime exposes `serve_eager_box` for the Harness managed
+search service launcher. The launcher reads the private bootstrap from `INFERRSI_BOX_SERVICE`,
+supplies a `VllmAscendConfig` whose source roots and allowlists enroll the
+module in the materialized parent checkout, and passes the module name,
+loaded revision and bootstrap startup deadline to the context.
+The context verifies the eager worker, its process domain and parent source, then serves the
+private Box route on the Executor-owned socket using the existing eager frontend
+and worker extension. [Frontend bridge](serving.py)
+
+Route each ordinary generation request through `EagerBoxServing.generate`.
+Pass the collector's stage ID when present and await the ordinary response
+writer in the `emit(output, lineage)` callback. The admission scope runs
+through final delivery. A cancelled or failed stream isolates the frontend and
+aborts the engine request. Both ordinary generation and Box checks use the same
+`AsyncLLM`. Harness runs the frozen benchmark and Evaluator.
+
+Register a deployment with Harness only after independent profile qualification
+for the exact model, versions, device, and serving workload. The device-free
+bridge test exercises routing and drain behavior. It records no Ascend device
+qualification.
+
+### Qualify the eager Harness lifecycle
+
+Run `tests/box/repos/run_ascend_eager_harness.py` in a new owned container with
+one visible NPU. Use the same model input attestation and exclusive lease
+as the independently reviewed eager receipts. Put the completed receipts at
+`<EAGER_PROOFS>/<ARM>/evidence.json` for `hot`, `cold-parent`, `cold-equivalent`,
+`cold-zeroed`, `fault-recovery`, and `graph-refusal`. The `cold-zeroed` run
+uses `--candidate candidate` on the eager qualification driver. Prepare a
+tracked-clean parent checkout at the attested Ascend source revision and two
+direct child commits that differ only in the runner file. Their contents must
+match `sample_equivalent.py` and `sample_visible.py` retained by the hot arm.
+
+Freeze a Harness service-reuse settings document with a single latency scenario,
+`latency_ms` measured in `ms`, and an absolute exact-output check
+(`key: exact`, `threshold: 1`). Supply the approved latency gates and reference age or round limit in that
+document. The runner provides the frozen stage commands. Set
+`conditions.model` to the attested model revision and
+`conditions.effective_config` to an object containing the `lease_id`.
+The plan pins `settings_sha256`, `proofs` (all six receipt SHA-256 values),
+`attestation_sha256`, `lease_id`, `device`, `vllm_revision`,
+`ascend_revision`, `native_files` and `budget` (`max_minutes`,
+`attempt_seconds`, and `final_reserve_seconds`). The native inventory maps
+package-relative paths to size and SHA-256. Use the image's `_build_info.py`,
+extension, `libengram_hixl.so` and every runtime file in the
+`_cann_ops_custom` tree. The tracked root `.gitkeep` stays in the workspace.
+The runner copies verified native files without replacing retained source.
+
+```sh
+python tests/box/repos/run_ascend_eager_harness.py \
+  --plan <PLAN_JSON> --plan-sha256 <PLAN_SHA256> --settings <SETTINGS_JSON> \
+  --eager-proofs <EAGER_PROOFS> --input-attestation <INPUTS_JSON> \
+  --owner-proof <OWNER_JSON> --model <MODEL_MOUNT> --lease <LEASE_ID> \
+  --lease-directory <DEVICE_LOCK_DIRECTORY> --vllm-root <VLLM_ROOT> \
+  --native-root <ASCEND_IMAGE_SOURCE> --parent <PARENT_CHECKOUT> \
+  --equivalent <EQUIVALENT_CHECKOUT> --zeroed <ZEROED_CHECKOUT> --output <NEW_OUTPUT_DIR>
+```
+
+The first two hot candidates go through one owned service. A third activation
+resubmits the first candidate and uses a previous request receipt to exercise
+the stale-sample check. The run compares native outputs with the eager
+qualification references and retains the Harness assessments and owner cleanup evidence.
+The round and final use their own services. A formal gain-gate failure stays
+a failure, and measured outputs remain available for the functional comparison.
+Managed device qualification for the delivered revision is `INCONCLUSIVE`
+until the independent on-device run records the comparisons and cleanup.

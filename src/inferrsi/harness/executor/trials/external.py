@@ -20,6 +20,8 @@ def execute_trial(
     environment: dict | None = None,
     include_cleanup: bool = False,
     launch_path: Path | None = None,
+    cancellation=None,
+    before_spawn: Callable[[], None] | None = None,
 ) -> dict:
     """Run one command and retain its record.
 
@@ -32,6 +34,10 @@ def execute_trial(
     options = {"environment": environment} if environment is not None else {}
     if include_cleanup:
         options["include_cleanup"] = True
+    if cancellation is not None:
+        options["cancellation"] = cancellation
+    if before_spawn is not None:
+        options["before_spawn"] = before_spawn
     if launch_path is not None:
         from ..launch_records import LaunchRecord
 

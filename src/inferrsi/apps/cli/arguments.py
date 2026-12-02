@@ -277,7 +277,7 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
     if historical:
         actions += ("knowledge",)
     if project:
-        actions += ("baseline", "refresh-references", "resume", "profile")
+        actions += ("baseline", "refresh-references", "resume", "profile", "screen-candidates")
     for name in actions:
         stage = stages.add_parser(name)
         stage.set_defaults(session_action=name)
@@ -292,6 +292,9 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             stage.add_argument("--bottleneck", required=True)
             stage.add_argument("--evidence", type=Path, required=True,
                                help="UTF-8 profile or measurement summary from this workload")
+        if name == "screen-candidates":
+            stage.add_argument("--candidate", dest="candidates", type=Path, action="append",
+                               required=True, help="Committed checkout to screen (repeatable)")
         if name == "round":
             stage.add_argument("--candidate", type=Path, required=True)
             stage.add_argument("--hypothesis", required=True)
