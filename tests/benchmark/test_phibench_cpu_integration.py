@@ -27,6 +27,7 @@ def test_phibench_cpu_task_scores_baseline_and_reference_candidate(tmp_path):
     revision = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
     assert revision == SUITE_REVISION
     assert not subprocess.check_output([*git, "status", "--porcelain"], text=True).strip()
+    package = root / "tasks" / TASK / "task"
 
     for mode in ("noop", "oracle"):
         completed = subprocess.run(
@@ -39,7 +40,8 @@ def test_phibench_cpu_task_scores_baseline_and_reference_candidate(tmp_path):
             text=True,
         )
         assert completed.returncode == 0, (completed.stdout, completed.stderr)
-        result = json.loads((tmp_path / mode / "result.json").read_text(encoding="utf-8"))
+        mode_dir = tmp_path / mode
+        result = json.loads((mode_dir / "result.json").read_text(encoding="utf-8"))
         assert result["status"] == "graded", result
         assert result["grade"]["exit_code"] == 0, result
         assert result["task"]["task"] == TASK
@@ -51,6 +53,33 @@ def test_phibench_cpu_task_scores_baseline_and_reference_candidate(tmp_path):
         assert set(result["score"]["hard_fail_reasons"]) <= {"speedup_not_above_baseline"}, (
             result
         )
-        assert (Path(result["verifier_dir"]) / "reward.json").is_file()
+        run_dir = (mode_dir / f"{TASK.split('/')[-1]}-{mode}").resolve()
+        assert run_dir.parent == mode_dir.resolve()
+        assert Path(result["verifier_dir"]).resolve() == run_dir / "verifier"
+        assert Path(result["artifacts"]).resolve() == run_dir / "artifacts"
+        reward_file = run_dir / "verifier" / "reward.json"
+        assert reward_file.resolve() == reward_file
+        raw_reward = json.loads(reward_file.read_text(encoding="utf-8"))
+        assert raw_reward["reward"] == result["score"]["reward"]
+        patch_file = run_dir / "artifacts" / "model.patch"
+        assert patch_file.resolve() == patch_file
+        captured_patch = patch_file.read_bytes()
+        assert result["model_patch_bytes"] == len(captured_patch)
         if mode == "oracle":
-            assert result["model_patch_bytes"] > 0, result
+            # The upstream and captured diffs can use different hunk context.
+            baseline = (package / "environment/repo/blocked_dot.py").read_bytes()
+            postimages = []
+            for label, patch in (
+                ("reference", (package / "solution/oracle.patch").read_bytes()),
+                ("captured", captured_patch),
+            ):
+                replay = tmp_path / label
+                replay.mkdir()
+                source = replay / "blocked_dot.py"
+                source.write_bytes(baseline)
+                subprocess.run(["git", "apply", "-"], cwd=replay, input=patch, check=True)
+                assert list(replay.iterdir()) == [source]
+                postimages.append(source.read_bytes())
+            assert postimages[0] == postimages[1] != baseline
+        else:
+            assert captured_patch == b""
