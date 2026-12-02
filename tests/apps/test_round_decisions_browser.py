@@ -7,7 +7,9 @@ from contextlib import contextmanager
 import pytest
 
 from inferrsi.apps.views.dashboard import dashboard_snapshot, render_dashboard
+from inferrsi.apps.views.dashboard_data import _managed_diagnoses
 from inferrsi.apps.views.dashboard_live import DashboardServer
+from inferrsi.apps.views.dashboard_service import service_inputs
 from inferrsi.harness.records.campaign_records import record_decision
 from tests.apps.test_optimization_story import campaign, log_document, write_log
 from tests.apps.test_optimization_trace import record, setup_campaign, trace_document, write_trace
@@ -437,18 +439,35 @@ def test_measurement_fields_follow_round_and_language(cpu_browser, tmp_path, pro
     fields = {
         "metric_and_scope": "Dispatch P95 for 16 requests",
         "limiting_dependency": "Repeated kernel dispatch",
-        "evidence": "Recorded trace\n<em>dispatch sample</em>",
+        "evidence": "Recorded trace\n<em>dispatch sample\nSource [redacted-path]",
         "upper_bound": "",
         "control": "Batch two launches",
         "outcome": "Batch runtime held steady",
     }
-    snapshot["data"]["managed_diagnoses"] = [
-        {
-            "rounds": [1],
+    state = {
+        "contexts": [],
+        "attempts": [{"round_number": 1, "diagnosis_id": "dispatch"}],
+        "diagnoses": [{
+            "id": "dispatch",
             "bottleneck": "Repeated dispatch",
             "measurement_summary": "Retained first-round summary.",
-            "measurement_fields": {**fields, "internal": "Extra field stays hidden"},
-        },
+            "measurement_fields": {
+                **fields,
+                "evidence": fields["evidence"].replace("[redacted-path]", "/private/trace.json"),
+            },
+        }],
+    }
+    # Exercise each snapshot projection through one of the two browser layouts.
+    if profile:
+        plan = {"evaluation_settings": {"scenarios": [], "objectives": []}}
+        projected, = service_inputs(plan, state, {})["managed_diagnoses"]
+    else:
+        projected, = _managed_diagnoses(state, state["attempts"])
+    projected["measurement_fields"]["internal"] = "Extra field stays hidden"
+    translated_outcome = "整批运行时间持平"
+    snapshot["data"]["translations"] = {"zh": {fields["outcome"]: translated_outcome}}
+    snapshot["data"]["managed_diagnoses"] = [
+        projected,
         {
             "rounds": [2],
             "bottleneck": "Historical diagnosis",
@@ -500,7 +519,7 @@ def test_measurement_fields_follow_round_and_language(cpu_browser, tmp_path, pro
         expect(round_picker).to_have_value("1")
         expect(terms).to_have_text(["指标与范围", "限制依赖", "证据", "上界", "对照", "记录结果"])
         expect(values.nth(3)).to_have_text("未记录")
-        expect(values.nth(5)).to_have_text(fields["outcome"])
+        expect(values.nth(5)).to_have_text(translated_outcome)
 
         round_picker.select_option("2")
         expect(analysis.locator("article h4:first-child")).to_have_text([

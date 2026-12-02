@@ -58,7 +58,7 @@ window.InferRSIRoundDecisions={create({getData,getLanguage,narrative,openCapture
       if (measurementFields.every(([key]) => typeof fields?.[key] === 'string')) {
         const list = el('dl', null, 'rd-measurements');
         for (const [key, en, zh] of measurementFields) {
-          list.append(el('dt', tr(en, zh), 'rd-note'), el('dd', raw(fields[key])));
+          list.append(el('dt', tr(en, zh), 'rd-note'), el('dd', text(fields[key])));
         }
         card.append(list);
       }
