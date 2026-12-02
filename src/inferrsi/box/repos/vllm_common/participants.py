@@ -257,10 +257,16 @@ class Participants:
             details["source_hash"],
             _fingerprints(details["bindings"]),
             details["patch_stack"],
+            details.get("structure_hash"),
         )
         _require(
             all(
-                (proof["source_hash"], _fingerprints(proof["bindings"]), proof["patch_stack"])
+                (
+                    proof["source_hash"],
+                    _fingerprints(proof["bindings"]),
+                    proof["patch_stack"],
+                    proof.get("structure_hash"),
+                )
                 == attested
                 for proof in (reply["details"] for reply in replies.values())
             ),
@@ -290,9 +296,7 @@ class Participants:
             return result, command.expected
 
         plans = [
-            f["result"].get("capture_plan")
-            for f in prepared.values()
-            if f["role"] == "worker"
+            f["result"].get("capture_plan") for f in prepared.values() if f["role"] == "worker"
         ]
         _require(all(p == plans[0] for p in plans), "workers did not agree on the recapture plan")
         remaining(command.deadline)
@@ -301,9 +305,7 @@ class Participants:
             _require(reset_cache() is True, "engine did not reset the idle prefix cache")
 
         committed = self.call("commit", command, cache_enabled)
-        replies = self._replies(
-            command, {k: f for k, f in committed.items() if f["error"] is None}
-        )
+        replies = self._replies(command, {k: f for k, f in committed.items() if f["error"] is None})
         settled = _identity_next(command)
         if len(replies) == len(committed) and all(
             r["code"] == "ok" and r["phase"] == "committed" for r in replies.values()
@@ -336,7 +338,7 @@ class Participants:
         return encode(doc), settled
 
     def _mutation_receipt(self, command, frames, replies, code, settled):
-        canonical, groups, bindings, hashes = None, {}, {}, {}
+        canonical, groups, bindings, hashes, structures = None, {}, {}, {}, {}
         participants = self._evidence(frames, replies)
         expected_identity = asdict(settled)
         for label, reply in replies.items():
@@ -356,9 +358,13 @@ class Participants:
                 proof["source_hashes"],
                 (graph["captured_sizes"], graph["eager_sizes"]) if graph else None,
                 {name: _fingerprints(items) for name, items in proof["bindings"].items()},
+                proof.get("structure_hashes", {}),
             )
             participants[label].update(
-                source_hashes=sig[0], code_hashes=sig[2], abstain=proof.get("abstain", False)
+                source_hashes=sig[0],
+                code_hashes=sig[2],
+                structure_hashes=sig[3],
+                abstain=proof.get("abstain", False),
             )
             if role in groups:
                 _require(groups[role] == sig, "workers disagree on source or code fingerprint")
@@ -368,10 +374,13 @@ class Participants:
                     bindings[module_key(role, name)] = item
                 for name, item in proof["source_hashes"].items():
                     hashes[module_key(role, name)] = item
+                for name, item in sig[3].items():
+                    structures[module_key(role, name)] = item
         details = {
             **canonical,
             "bindings": bindings,
             "source_hashes": hashes,
+            **({"structure_hashes": structures} if structures else {}),
             "participants": participants,
         }
         details.pop("abstain", None)

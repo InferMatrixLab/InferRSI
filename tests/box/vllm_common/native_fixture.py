@@ -195,8 +195,11 @@ class FakeWorker:
         if self.rank == 0:
 
             def commit_fault(data, cache_cleared):
-                patch_id = Command.parse(data).payload.get("patch_id")
-                if patch_id == "commit-fault":
+                command = Command.parse(data)
+                patch_id = command.payload.get("patch_id")
+                if patch_id in {"commit-fault", "undo-loss"} or (
+                    command.operation_id == "uninstall-fault"
+                ):
                     raise RuntimeError("injected worker commit failure")
                 if patch_id == "commit-timeout":
                     raise TimeoutError("injected rank timeout")
@@ -239,6 +242,9 @@ class FakeWorker:
         return reply
 
     def box_group_rpc(self, action, data, *args):
+        if self.rank == 1 and action == "rollback":
+            if Command.parse(data).payload.get("patch_id") == "undo-loss":
+                globals()["STRUCTURAL_TABLE"] = frozenset({"changed"})
         frame = super().box_group_rpc(action, data, *args)
         if self.rank != 1:
             return frame
@@ -291,7 +297,7 @@ class EngineCoreProc:
             self.pipes.append(parent)
             process = ctx.Process(target=worker_main, args=(child, extension, caching, rank))
             self.workers.append(process)
-            os.environ["PYTHONHASHSEED"] = str(rank + 1)
+            os.environ["PYTHONHASHSEED"] = str((0, 1, 42, 99999)[rank % 4])
             process.start()
             child.close()
         self.outgoing = outgoing

@@ -140,3 +140,55 @@ def test_invalid_rank_reply_isolates_and_respawn_rebinds(case, tmp_path):
         _visible(lab, [1, 2])
     finally:
         assert box.close()
+
+
+def test_structural_fingerprints_and_partial_commit_undo(tmp_path):
+    lab, box = _launch(tmp_path, "Cuda", drain="step_gap", ranks=4, structural=True)
+    try:
+        parent = _assert_ok(box.source(MODULE))
+        old_hash = parent["structure_hash"]
+
+        def patch(name):
+            worker = _patch(box, name)
+            body = worker.source.replace("return value + 6", "return structural_helper(value)")
+            source = (
+                body
+                + """\n
+STRUCTURAL_TABLE = dict({("z", 1), ("b", 2), ("k", 3)})
+
+def structural_helper(value, choices=STRUCTURAL_TABLE):
+    return value + len(choices)
+"""
+            )
+            return CompoundPatchSpec(
+                name, (replace(worker, targets=(), source=source), _core_patch(box))
+            )
+
+        rejected = box.install(patch("refused"), operation_id="preflight-no")
+        assert rejected["code"] == "restart_required"
+        assert _assert_ok(box.source(MODULE))["structure_hash"] == old_hash
+        assert box.install(patch("commit-fault"))["code"] == "rolled_back"
+        assert _assert_ok(box.source(MODULE))["structure_hash"] == old_hash
+        _visible(lab, [1, 2])
+
+        installed = _assert_ok(box.install(patch("structural")))
+        structure = installed["structure_hashes"][MODULE]
+        assert structure != old_hash
+        assert {
+            proof["structure_hashes"][MODULE]
+            for label, proof in installed["participants"].items()
+            if label.startswith("workers/")
+        } == {structure}
+        _visible(lab, [23, 24])
+        assert box.uninstall(operation_id="uninstall-fault")["code"] == "rolled_back"
+        assert _assert_ok(box.source(MODULE))["structure_hash"] == structure
+        _visible(lab, [23, 24])
+        _assert_ok(box.uninstall())
+        assert _assert_ok(box.source(MODULE))["structure_hash"] == old_hash
+        _visible(lab, [1, 2])
+
+        assert box.install(patch("undo-loss"))["code"] == "in_doubt"
+        assert box.source(MODULE)["code"] == "in_doubt"
+        assert _status(lab, "/tokenize", {"prompt": "closed"}) == 503
+    finally:
+        assert box.close()

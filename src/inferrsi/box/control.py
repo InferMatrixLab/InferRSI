@@ -16,6 +16,7 @@ from .protocol import (
     BoxError,
     Command,
     Identity,
+    PatchHistory,
     decode,
     encode,
     identifier,
@@ -51,7 +52,7 @@ class Box:
             raise ValueError("Lab reset items must be unique")
         self._timeout = timeout
         self._lock = Lock()
-        self._patches: dict[str, tuple[str, ...]] = {}
+        self._patches: dict[str, PatchHistory] = {}
         self._modules: dict[str, tuple[str, dict]] = {}
         self._settled: dict[str, tuple[bytes, bytes]] = {}
         self._diagnostics: deque[dict] = deque(maxlen=100)
@@ -284,6 +285,18 @@ class Box:
         except Exception:
             return self._in_doubt(command, "control transport failed")
         details = result["details"]
+        if result["code"] == "ok" and command.operation == "install":
+            from .patch import install_specs, module_key
+
+            patch_id, edits = install_specs(command.payload)
+            previous, targets = {}, {}
+            for edit in edits:
+                roles = ("worker", "core") if edit.role == "all" else (edit.role,)
+                for role in roles:
+                    name = module_key(role, edit.module)
+                    previous[name] = self._modules.get(name, (edit.base_hash, None))
+                    targets[name] = edit.targets
+            self._patches[patch_id] = PatchHistory(previous, targets)
         if result["code"] == "ok":
             if command.operation == "source":
                 if details.get("registered", True) is not False:
@@ -296,12 +309,6 @@ class Box:
                     module: (details["source_hashes"][module], deepcopy(bindings))
                     for module, bindings in details["bindings"].items()
                 }
-        if result["code"] == "ok" and command.operation == "install":
-            self._patches[details["patch_id"]] = tuple(
-                f"{edit['module']}:{name}"
-                for edit in details.get("edits", (details,))
-                for name in edit["targets"]
-            )
         if result["code"] == "ok" and command.operation == "uninstall":
             for patch_id in details["removed_patch_ids"]:
                 del self._patches[patch_id]

@@ -36,14 +36,22 @@ class Endpoint:
         state: RequestState,
         *,
         module_resolver: Callable[[str], ManagedModule] | None = None,
+        create_module_policy=None,
+        allowed_target=None,
         observe_check: Callable[[Command, dict], dict] | None = None,
     ):
-        if not modules and module_resolver is None:
+        if not modules and module_resolver is None and create_module_policy is None:
             raise BoxError("restart_required", "worker requires registered modules")
         self.identity = identity
         self.workloads = dict(workloads)
         self._observe_check = observe_check
-        self.log = TransactionLog(dict(modules), state, module_resolver=module_resolver)
+        self.log = TransactionLog(
+            dict(modules),
+            state,
+            module_resolver=module_resolver,
+            create_module_policy=create_module_policy,
+            allowed_target=allowed_target,
+        )
         self._lock = Lock()
         self._journal: dict[str, tuple[bytes, bytes]] = {}
         self._isolated = False
@@ -71,18 +79,17 @@ class Endpoint:
             if command.operation not in MUTATIONS or command.operation_id in self._journal:
                 raise BoxError("conflict", "mutation is already recorded or cannot be prepared")
             plan = self._plan_mutation(command, role=role)
-            changes, _, _ = plan
-            pending = [
-                change.module
-                for change in changes
-                if change.module.module.__name__ not in self.log.modules
-            ]
-            self.log.verify(quiescent=True, extra=pending)
+            try:
+                self.log.verify_plan(*plan[:2])
+            except BoxError as exc:
+                if exc.code == "in_doubt":
+                    self._isolated = True
+                raise
             return plan
 
-    def apply_prepared(self, command: Command, plan) -> bytes:
+    def apply_prepared(self, command: Command, plan, *, checkpoint=None) -> bytes:
         with self._lock:
-            return self._handle(command, command.wire(), plan=plan)
+            return self._handle(command, command.wire(), plan=plan, checkpoint=checkpoint)
 
     def settle_reversal(self, command: Command, details: dict) -> bytes:
         with self._lock:
@@ -112,7 +119,7 @@ class Endpoint:
         if started >= command.deadline:
             raise BoxError("deadline_exceeded", "command expired before admission")
 
-    def _handle(self, command: Command, request: bytes, *, plan=None) -> bytes:
+    def _handle(self, command: Command, request: bytes, *, plan=None, checkpoint=None) -> bytes:
         previous = self._journal.get(command.operation_id)
         if previous is not None:
             if previous[0] == request:
@@ -134,7 +141,7 @@ class Endpoint:
             code, details = (
                 self._dispatch(command)
                 if plan is None
-                else self.log.execute(*plan, command.deadline)
+                else self.log.execute(*plan, command.deadline, checkpoint=checkpoint)
             )
             if command.operation not in {"source", "check"}:
                 self.identity = replace(
@@ -205,9 +212,15 @@ class Endpoint:
         if operation == "install":
             patch_id, edits = install_specs(payload)
             if role is None:
-                if {"edits", "rebuild", "sizes"} & payload.keys() or edits[0].role != "worker":
+                if {"rebuild", "sizes"} & payload.keys() or any(
+                    edit.role != "worker" for edit in edits
+                ):
                     raise BoxError("restart_required", "role patches require a native serving Lab")
-                return self.log.install(self._require_patch(edits[0]))
+                return self.log.install_group(
+                    patch_id,
+                    [self._require_patch(edit) for edit in edits],
+                    install_summary(payload),
+                )
             selected = [
                 self._require_patch(patch) for patch in edits if patch.role in {role, "all"}
             ]

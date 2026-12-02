@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import inspect
 import linecache
 import symtable
 import sys
@@ -290,34 +291,32 @@ def _source_cache(filename, source):
 @dataclass(frozen=True)
 class JitEdit:
     kernel: object
-    scope: JitScope
     filename: str
     source: str
     text: str
     attributes: dict
 
-    def apply(self, key):
-        for kernel in self.scope.kernels:
+    def apply(self, scope, key):
+        for kernel in scope.kernels:
             _clear_caches(kernel)
         with _source_cache(self.filename, self.source):
             _set_source(self.kernel, self.text, self.attributes)
-        for tuner in self.scope.tuners:
+        for tuner in scope.tuners:
             tuner.cache = {}
-        arm(self.scope, key)
+        arm(scope, key)
 
 
-def prepare(value, filename, source, node):
-    kernel, _ = unwrap(value)
+def prepare(kernel, filename, source, node):
     lines = source.splitlines(keepends=True)
     first = min((decorator.lineno for decorator in node.decorator_list), default=node.lineno)
     attributes = {
         "raw_src": lines[first - 1 : node.end_lineno],
         "starting_line_number": first,
     }
-    if hasattr(kernel, "def_file_line_number"):
+    if inspect.getattr_static(kernel, "def_file_line_number", None) is not None:
         attributes["def_file_line_number"] = node.lineno
     text = dedent("".join(lines[node.lineno - 1 : node.end_lineno]))
-    return JitEdit(kernel, discover_callers(value), filename, source, text, attributes)
+    return JitEdit(kernel, filename, source, text, attributes)
 
 
 @dataclass(frozen=True)
@@ -327,6 +326,7 @@ class JitSnapshot:
     active_scope: JitScope | None
     text: tuple
     attributes: tuple
+    hooks: tuple
 
     @classmethod
     def take(cls, kernel, scope, active_scope):
@@ -337,7 +337,14 @@ class JitSnapshot:
                 *((item, ("cache",)) for item in scope.tuners),
             )
         )
-        return cls(kernel, scope, active_scope, _source_values(kernel), attributes)
+        return cls(
+            kernel,
+            scope,
+            active_scope,
+            _source_values(kernel),
+            attributes,
+            tuple(tuple(item.pre_run_hooks) for item in scope.kernels),
+        )
 
     def restore(self):
         current = discover_callers(self.kernel)
@@ -352,3 +359,33 @@ class JitSnapshot:
         for item, attributes in self.attributes:
             for name, value in attributes.items():
                 setattr(item, name, value)
+                if getattr(item, name) is not value:
+                    raise BoxError("in_doubt", "JIT cache or hook identity did not restore")
+        if not _same_hooks(self.hooks, (tuple(item.pre_run_hooks) for item in self.scope.kernels)):
+            raise BoxError("in_doubt", "JIT hook members did not restore")
+
+
+def _same_hooks(first, second):
+    return all(
+        len(a) == len(b) and all(x is y for x, y in zip(a, b, strict=True))
+        for a, b in zip(first, second, strict=True)
+    )
+
+
+def enroll_new(scope, kernel, key):
+    # A later launch populates the owned cache, independently of the undo snapshot.
+    _clear_caches(kernel)
+    arm(scope, key)
+
+
+def same_source(first, second):
+    """Match stable JIT source and hook ownership while allowing normal compilation caches."""
+    return (
+        first.kernel is second.kernel
+        and first.text == second.text
+        and _same_hooks(first.hooks, second.hooks)
+        and all(
+            a is b and x.get("pre_run_hooks") is y.get("pre_run_hooks")
+            for (a, x), (b, y) in zip(first.attributes, second.attributes, strict=True)
+        )
+    )

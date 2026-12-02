@@ -127,9 +127,24 @@ class WitnessWindow:
 
 def observe(workload: Callable, payload: object, targets: Mapping[str, object]) -> dict:
     """Run an admitted workload and report AST-counted hits for each managed target."""
-    window = WitnessWindow(targets.keys())
+    from . import jit
+
+    native = {
+        key: binding
+        for key, binding in targets.items()
+        if getattr(binding, "kernel", None) is not None
+    }
+    keys = (*targets, *(site for binding in native.values() for site in binding.jit_witness_keys()))
+    window = WitnessWindow(keys)
     output = workload(payload)
-    elapsed, witnesses = window.finish()
+    elapsed, hits = window.finish()
+    witnesses = {
+        key: {
+            **hits[key],
+            **(jit.compilation_proof(native[key].jit_scope, key, hits) if key in native else {}),
+        }
+        for key in targets
+    }
     return {
         "output": output,
         "elapsed_seconds": elapsed,

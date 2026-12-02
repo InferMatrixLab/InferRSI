@@ -26,7 +26,9 @@ SRC = Path(__file__).resolve().parents[3] / "src"
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="native Box uses Unix sockets and flock")
 
 
-def _launch(tmp_path, backend, drain="quiesce", ranks=1, *, graphs=False, use_jit=False):
+def _launch(
+    tmp_path, backend, drain="quiesce", ranks=1, *, graphs=False, use_jit=False, structural=False
+):
     engine = tmp_path / "vllm" / "v1" / "engine"
     engine.mkdir(parents=True)
     for package in (engine, engine.parent, engine.parent.parent):
@@ -58,6 +60,7 @@ def _launch(tmp_path, backend, drain="quiesce", ranks=1, *, graphs=False, use_ji
             TARGET,
             f"{MODULE}:core_value",
             *((f"{MODULE}:render_kernel",) if use_jit else ()),
+            *((f"{MODULE}:structural_helper",) if structural else ()),
         ),
         env={"BOX_FIXTURE_USE_JIT": "1"} if use_jit else {},
     )

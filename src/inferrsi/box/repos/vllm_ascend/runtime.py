@@ -11,6 +11,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
+from ...patch import install_specs
 from ...protocol import (
     MAX_MESSAGE_BYTES,
     MUTATIONS,
@@ -87,19 +88,16 @@ class VllmAscendFrontend:
         ):
             return False
         if command.operation == "install":
-            module = command.payload.get("module")
-            targets = command.payload.get("targets")
+            _, edits = install_specs(command.payload)
             bindings = details.get("bindings")
             sources = details.get("source_hashes")
-            if (
-                not isinstance(module, str)
-                or not isinstance(targets, list)
-                or not isinstance(bindings, Mapping)
-                or not isinstance(sources, Mapping)
-                or not set(targets) <= set((bindings.get(module) or {}).keys())
-                or sources.get(module) != command.payload.get("base_hash")
-            ):
+            if not isinstance(bindings, Mapping) or not isinstance(sources, Mapping):
                 return False
+            for edit in edits:
+                if sources.get(edit.module) != edit.base_hash:
+                    return False
+                if not set(edit.targets) <= (bindings.get(edit.module) or {}).keys():
+                    return False
         return True
 
     @staticmethod
