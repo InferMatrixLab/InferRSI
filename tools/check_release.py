@@ -130,12 +130,15 @@ def _reject_unsealed_knowledge_member(name: str, package: str) -> None:
     if not name.startswith(package):
         return
     relative = name.removeprefix(package).rstrip("/")
-    for root in (
-        "knowledge/data/skill_library", "data/skill_library", "knowledge/atoms",
-        "knowledge/compositions", "knowledge/skill-registry.json",
+    for root, kind in (
+        ("knowledge/data/skill_library", "legacy"),
+        ("data/skill_library", "legacy"),
+        ("knowledge/atoms", "unsealed"),
+        ("knowledge/compositions", "unsealed"),
+        ("knowledge/skill-registry.json", "unsealed"),
     ):
         if relative == root or relative.startswith(root + "/"):
-            raise ValueError(f"Atomic release contains unsealed Knowledge: {name}")
+            raise ValueError(f"Atomic release contains {kind} Knowledge: {name}")
 
 
 def _sdist_generation(path: Path, pin_file: str, *, stock_free: bool) -> dict[str, str]:
