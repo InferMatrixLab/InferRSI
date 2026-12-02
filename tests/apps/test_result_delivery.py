@@ -370,7 +370,7 @@ def test_oversized_optional_observation_keeps_cached_history_without_reading_it(
     assert entry["integrity"] == "not_checked"
     assert entry["observed_sha256"] is None
     assert entry["sha256"] == record["observation_sha256"]
-    assert "read limit" in entry["access"]
+    assert entry["access"] == "Document exceeds the 8 MiB read limit; bytes were not read"
 
 
 @pytest.mark.parametrize("name", ["plan.json", "state.json", "campaign.json"])
@@ -1120,15 +1120,23 @@ def test_snapshot_oversized_mixed_document_reads_stay_stable_and_detect_mutation
         else:
             value, ref = snap.object("big.json", "document")
             assert value is None
+            if not refs:
+                assert (
+                    snap.entries[ref]["access"]
+                    == "Document exceeds the 8 MiB read limit; bytes were not read"
+                )
             refs.append(ref)
     assert refs[0] == refs[1]
     entry = snap.entries[refs[0]]
     assert entry["availability"] == "unreadable"
     assert entry["observed_sha256"] == sha256(big)
+    assert (
+        entry["access"]
+        == "Document exceeds the 8 MiB read limit; hashed without loading as a document"
+    )
     assert "big.json" not in snap.documents
     assert snap.stable() is True
 
-    # In-place same-size modification is still detected.
     big.write_bytes(b"x" + b" " * 64)
     assert snap.stable() is False
     with pytest.raises(snapshot_module.SnapshotChanged):

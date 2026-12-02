@@ -107,6 +107,14 @@ class Snapshot:
             integrity = "mismatch" if expected_sha and observed != expected_sha else "verified"
         else:
             integrity = "not_checked"
+        if availability == "unreadable":
+            access = (
+                "Document exceeds the 8 MiB read limit; hashed without loading as a document"
+                if observed is not None
+                else "Document exceeds the 8 MiB read limit; bytes were not read"
+            )
+        else:
+            access = "Requires the original input directory; no remote fetch was performed"
         entry = {
             "id": identity,
             "role": role,
@@ -120,11 +128,7 @@ class Snapshot:
             "availability": availability,
             "integrity": integrity,
             "checked_at": self.observed_at,
-            "access": (
-                "Document exceeds the 8 MiB read limit; bytes were not read"
-                if availability == "unreadable"
-                else "Requires the original input directory; no remote fetch was performed"
-            ),
+            "access": access,
         }
         if previous:
             upgraded_unreadable = (
