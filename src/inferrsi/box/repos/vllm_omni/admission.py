@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from time import monotonic
 
 from ..vllm_common.admission import ALWAYS_OPEN, WINDOW_HEADER, Admission
 from .engine_hook import SOCKET_ENV
 
+ADMITTED_HEADER = b"x-inferrsi-box-admitted-monotonic"
 OMNI_EVAL_PATHS = frozenset({"/v1/videos/sync", "/v1/models"})
 OMNI_PUBLIC_READ = frozenset({"/v1/models", "/version", "/load", "/ping"})
-OMNI_PUBLIC_POST = frozenset({"/v1/videos/sync", "/v1/videos"})
+# Only synchronous /v1/videos/sync is qualified for ASGI-lease drain in the pilot.
+# Async POST /v1/videos spawns background work that outlives the HTTP response and
+# is therefore refused (404) before reaching the ASGI app.
+OMNI_PUBLIC_POST = frozenset({"/v1/videos/sync"})
 
 
 def _public_omni_route(method: str, path: str) -> bool:
@@ -57,6 +62,7 @@ class OmniBoxAdmissionMiddleware:
         if public and (not tokens or private_check):
             with self.gate.admit(tokens) as admitted:
                 if admitted:
+                    admitted_monotonic = f"{monotonic():.6f}".encode("ascii")
                     if tokens:
                         scope = {
                             **scope,
@@ -64,7 +70,15 @@ class OmniBoxAdmissionMiddleware:
                                 (name, value) for name, value in headers if name != WINDOW_HEADER
                             ],
                         }
-                    await self.app(scope, receive, send)
+
+                    async def send_with_admitted(message):
+                        if message.get("type") == "http.response.start":
+                            resp_headers = list(message.get("headers") or ())
+                            resp_headers.append((ADMITTED_HEADER, admitted_monotonic))
+                            message = {**message, "headers": resp_headers}
+                        await send(message)
+
+                    await self.app(scope, receive, send_with_admitted)
                     return
         status = 503 if public else 404
         await send({"type": "http.response.start", "status": status, "headers": []})

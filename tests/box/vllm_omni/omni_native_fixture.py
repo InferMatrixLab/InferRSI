@@ -408,6 +408,12 @@ def serve(argv: list[str]) -> None:
             )
             await send({"type": "http.response.body", "body": body})
             return
+        if method == "POST" and path == "/v1/videos":
+            # Unqualified async route: middleware must refuse this before it reaches the app.
+            await asyncio.to_thread(call_stage, "async-should-not-run", 0, 1, 0.0)
+            await send({"type": "http.response.start", "status": 202, "headers": []})
+            await send({"type": "http.response.body", "body": b'{"id":"async-job"}'})
+            return
         if method == "POST" and path == "/v1/videos/sync":
             chunks = []
             while True:

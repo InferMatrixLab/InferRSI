@@ -103,17 +103,23 @@ def _launch(tmp_path: Path, *, extra_env: dict[str, str] | None = None, enforce_
     return lab, box
 
 
-def _post_public_video_sync(
-    lab: NativeOmniServeLab, fields: dict[str, object]
+def _post_public_route(
+    lab: NativeOmniServeLab, path: str, fields: dict[str, object]
 ) -> tuple[int, bytes, dict]:
     port = int(lab.base_url.rsplit(":", 1)[-1])
     body, content_type = encode_multipart_form(fields)
     conn = HTTPConnection("127.0.0.1", port, timeout=15)
     with closing(conn):
-        conn.request("POST", "/v1/videos/sync", body=body, headers={"Content-Type": content_type})
+        conn.request("POST", path, body=body, headers={"Content-Type": content_type})
         resp = conn.getresponse()
         data = resp.read()
         return resp.status, data, dict(resp.getheaders())
+
+
+def _post_public_video_sync(
+    lab: NativeOmniServeLab, fields: dict[str, object]
+) -> tuple[int, bytes, dict]:
+    return _post_public_route(lab, "/v1/videos/sync", fields)
 
 
 def _parse_fake_mp4(raw: bytes) -> dict:
@@ -290,6 +296,16 @@ def test_inflight_video_sync_drains_and_concurrent_admission_returns_503(tmp_pat
             "return xt + sigma_t * v + 1.0",
         )
 
+        # Unqualified async POST /v1/videos must be refused (404) before dispatching to the worker.
+        st_async, _, _ = _post_public_route(
+            lab, "/v1/videos", {"prompt": "async-refused", "seed": 1101, "num_inference_steps": 1}
+        )
+        assert st_async == 404
+        # Confirm the refused async submission did not run worker code via a zero-hit models check.
+        models_after_async = box.check("models", {"observe_targets": [TARGET]})
+        assert models_after_async["code"] == "ok"
+        assert models_after_async["details"]["witnesses"][TARGET]["calls"] == 0
+
         # Baseline output before switch.
         status_pre, raw_pre, _ = _post_public_video_sync(
             lab, {"prompt": "inflight-test", "seed": 1101, "num_inference_steps": 2}
@@ -343,17 +359,23 @@ def test_inflight_video_sync_drains_and_concurrent_admission_returns_503(tmp_pat
                     break
                 sleep(0.05)
 
-            inflight_status, inflight_raw, _ = inflight_future.result(timeout=15.0)
+            inflight_status, inflight_raw, inflight_headers = inflight_future.result(timeout=15.0)
             inflight_released_at = monotonic()
             install_receipt = install_future.result(timeout=15.0)
 
         assert probe_503 is not None, "expected HTTP 503 when probing /v1/videos/sync during drain"
         drain_window = install_receipt["details"]["drain_window"]
         probe_sent, probe_answered = probe_503
+        # Server-side ASGI lease acquisition timestamp proves the in-flight request was
+        # admitted under the old activation before drain began.
+        hdr_lower = {k.lower(): v for k, v in inflight_headers.items()}
+        assert "x-inferrsi-box-admitted-monotonic" in hdr_lower
+        server_admitted_at = float(hdr_lower["x-inferrsi-box-admitted-monotonic"])
+        assert server_admitted_at < drain_window["started_monotonic"]
         assert drain_window["started_monotonic"] <= probe_sent
         assert probe_answered <= drain_window["settled_monotonic"]
         # Drain must not acquire leases before the worker + post-worker response assembly finished.
-        assert drain_window["leases_drained_monotonic"] >= inflight_admitted_at + 0.9
+        assert drain_window["leases_drained_monotonic"] >= server_admitted_at + 0.9
         assert drain_window["settled_monotonic"] >= drain_window["leases_drained_monotonic"]
         assert inflight_status == 200
         assert _parse_fake_mp4(inflight_raw) == pre_payload
@@ -363,9 +385,13 @@ def test_inflight_video_sync_drains_and_concurrent_admission_returns_503(tmp_pat
         retry_sent = monotonic()
         assert retry_sent >= drain_window["settled_monotonic"]
         assert inflight_released_at <= retry_sent
-        status_post, raw_post, _ = _post_public_video_sync(
+        status_post, raw_post, post_headers = _post_public_video_sync(
             lab, {"prompt": "during-drain", "seed": 1101, "num_inference_steps": 2}
         )
+        post_hdr_lower = {k.lower(): v for k, v in post_headers.items()}
+        assert float(post_hdr_lower["x-inferrsi-box-admitted-monotonic"]) >= drain_window[
+            "settled_monotonic"
+        ]
         assert status_post == 200
         post_payload = _parse_fake_mp4(raw_post)
         assert post_payload["values"] != pre_payload["values"]
