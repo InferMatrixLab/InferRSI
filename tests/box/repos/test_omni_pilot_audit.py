@@ -1,0 +1,241 @@
+"""Unit tests for the #937 Ascend 910B1 vLLM-Omni pilot offline receipt auditor."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+from tests.box.vllm_omni.media_parity import DecodedMedia
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "vllm_omni"))
+from audit_pilot import audit_pilot_bundle  # noqa: E402
+
+TARGET = (
+    "vllm_omni.diffusion.models.minimax_h3.scheduling_minimax_h3_euler_ancestral:"
+    "minimax_h3_rf_v_to_x0"
+)
+ZERO = (
+    "vllm_omni.diffusion.models.minimax_h3.scheduling_minimax_h3_euler_ancestral:"
+    "MiniMaxH3EulerAncestralEta0SchedulerAdapter.step_denoising"
+)
+
+
+def _media(px: int, sample: float) -> DecodedMedia:
+    return DecodedMedia(
+        video_frames=(bytes([px, px, px] * 4), bytes([px, px, px] * 4)),
+        width=2,
+        height=2,
+        video_timestamps_s=(0.0, 0.0416667),
+        video_duration_s=4.458,
+        audio_samples=(sample, -sample, sample),
+        audio_sample_rate=32000,
+        audio_channels=2,
+        audio_duration_s=4.45,
+    )
+
+
+def _check_receipt(pid: int, calls: int = 8, zero_calls: int = 0) -> dict:
+    return {
+        "code": "ok",
+        "details": {
+            "witnesses": {
+                TARGET: {"hit": calls > 0, "calls": calls, "stage_id": 0, "rank": 0, "pid": pid},
+                ZERO: {
+                    "hit": zero_calls > 0,
+                    "calls": zero_calls,
+                    "stage_id": 0,
+                    "rank": 0,
+                    "pid": pid,
+                },
+            }
+        },
+    }
+
+
+def _startup(pid: int, *, eager: bool = True) -> dict:
+    return {
+        "stage_id": 0,
+        "worker": {
+            "stage_id": 0,
+            "rank": 0,
+            "pid": pid,
+            "enforce_eager": eager,
+            "diffusion_use_graph": False,
+        },
+    }
+
+
+def _write_bundle(root: Path) -> dict[Path, DecodedMedia]:
+    parent_media = _media(20, 0.25)
+    cand_media = _media(90, 0.75)
+    media_map: dict[Path, DecodedMedia] = {}
+    clock = {
+        "hostname": "npu-host",
+        "kernel_boot_id": "boot-123",
+        "clock_source": "CLOCK_MONOTONIC",
+    }
+
+    def _put_mp4(arm: str, filename: str, media: DecodedMedia) -> str:
+        path = root / arm / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"stub")
+        media_map[path] = media
+        return str(path)
+
+    for arm in ("cold-parent-1", "cold-parent-2"):
+        p = _put_mp4(arm, f"{arm}.mp4", parent_media)
+        (root / arm / "evidence.json").write_text(
+            json.dumps(
+                {
+                    "arm": arm,
+                    "target": TARGET,
+                    "zero_target": ZERO,
+                    "host_clock": clock,
+                    "startup": _startup(101),
+                    "code_hash": "parent-hash",
+                    "check_receipt": _check_receipt(101),
+                    "mp4_path": p,
+                    "cleanup_ok": True,
+                    "cleanup_proof": {"domain_empty": True},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    cand_p = _put_mp4("cold-candidate", "cold-candidate.mp4", cand_media)
+    (root / "cold-candidate" / "evidence.json").write_text(
+        json.dumps(
+            {
+                "arm": "cold-candidate",
+                "target": TARGET,
+                "zero_target": ZERO,
+                "host_clock": clock,
+                "startup": _startup(102),
+                "code_hash": "cand-hash",
+                "check_receipt": _check_receipt(102),
+                "mp4_path": cand_p,
+                "cleanup_ok": True,
+                "cleanup_proof": {"domain_empty": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    hot_doc = {
+        "arm": "hot",
+        "target": TARGET,
+        "zero_target": ZERO,
+        "host_clock": clock,
+        "startup": _startup(201),
+        "async_videos_route_status": 404,
+        "parent_code_hash": "parent-hash",
+        "restored_code_hash": "parent-hash",
+        "base": {
+            "receipt": _check_receipt(201),
+            "mp4_path": _put_mp4("hot", "hot_parent.mp4", parent_media),
+        },
+        "noop": {
+            "receipt": _check_receipt(201),
+            "mp4_path": _put_mp4("hot", "hot_noop.mp4", parent_media),
+        },
+        "after_noop_undo": {
+            "receipt": _check_receipt(201),
+            "mp4_path": _put_mp4("hot", "hot_after_noop_undo.mp4", parent_media),
+        },
+        "visible": {
+            "receipt": _check_receipt(201),
+            "mp4_path": _put_mp4("hot", "hot_visible.mp4", cand_media),
+        },
+        "restored": {
+            "receipt": _check_receipt(201),
+            "mp4_path": _put_mp4("hot", "hot_restored.mp4", parent_media),
+        },
+        "inflight_drain": {
+            "host_clock": clock,
+            "inflight_server_admitted_monotonic": 100.0,
+            "drain_window": {
+                "started_monotonic": 105.0,
+                "leases_drained_monotonic": 120.0,
+                "settled_monotonic": 120.2,
+            },
+            "probe_503": {
+                "status": 503,
+                "sent_monotonic": 105.1,
+                "answered_monotonic": 105.2,
+            },
+            "inflight_status": 200,
+            "inflight_mp4_path": _put_mp4("hot", "inflight_old_activation.mp4", parent_media),
+            "post_settle_server_admitted_monotonic": 120.3,
+            "post_settle_status": 200,
+            "post_settle_mp4_path": _put_mp4("hot", "post_settle_new_activation.mp4", cand_media),
+            "drain_install_receipt": {"code": "ok"},
+            "drain_undo_receipt": {"code": "ok"},
+        },
+        "recoverable_refusal": {"code": "restart_required"},
+        "post_refusal_models": {"code": "ok"},
+        "cleanup_ok": True,
+        "cleanup_proof": {"domain_empty": True},
+    }
+    (root / "hot" / "evidence.json").write_text(json.dumps(hot_doc), encoding="utf-8")
+
+    (root / "graph-refusal").mkdir(parents=True, exist_ok=True)
+    (root / "graph-refusal" / "evidence.json").write_text(
+        json.dumps(
+            {
+                "arm": "graph-refusal",
+                "refused_code": "restart_required",
+                "cleanup_proof": {"domain_empty": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    (root / "fault-isolation").mkdir(parents=True, exist_ok=True)
+    (root / "fault-isolation" / "evidence.json").write_text(
+        json.dumps(
+            {
+                "arm": "fault-isolation",
+                "isolated_after_timeout": True,
+                "isolated_public_http_status": 503,
+                "cleanup_before_respawn": {"domain_empty": True},
+                "respawn_receipt": {"code": "ok"},
+                "post_respawn_models": {"code": "ok"},
+                "cleanup_ok": True,
+                "cleanup_proof": {"domain_empty": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return media_map
+
+
+def test_audit_passes_valid_six_arm_bundle(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    report = audit_pilot_bundle(tmp_path, decoder=lambda p: media_map[Path(p)])
+    assert report["verified"] is True, report["failures"]
+    assert report["parity_rule"]["mode"] == "exact"
+    assert report["rollback_verdict"] == "pass"
+    assert report["expected_on_path_calls"] == 8
+
+
+def test_audit_marks_rollback_unattributable_when_noop_control_fails(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    # Corrupt only the no-op uninstall output; restored arm still matches parent.
+    media_map[tmp_path / "hot" / "hot_after_noop_undo.mp4"] = _media(35, 0.25)
+    report = audit_pilot_bundle(tmp_path, decoder=lambda p: media_map[Path(p)])
+    assert report["verified"] is False
+    assert report["rollback_verdict"] == "unattributable"
+    assert report["checks"]["noop_control_passed"] is False
+
+
+def test_audit_rejects_503_probe_outside_drain_window_or_different_boot(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    doc["inflight_drain"]["probe_503"]["answered_monotonic"] = 121.0
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    report = audit_pilot_bundle(tmp_path, decoder=lambda p: media_map[Path(p)])
+    assert report["verified"] is False
+    assert report["checks"]["inflight_drain_503_order"] is False
