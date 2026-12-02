@@ -1,15 +1,25 @@
 import sqlite3
-import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 
+from inferrsi.harness.manager.search import work_control as work_control_module
 from inferrsi.harness.manager.search.work_control import WorkControl
 from inferrsi.harness.records import RunStore
 
+FIXED_NOW = 1_700_000_000.0
+
 
 @pytest.fixture
-def control(tmp_path):
+def clock(monkeypatch):
+    now = [FIXED_NOW]
+    monkeypatch.setattr(work_control_module, "time", SimpleNamespace(time=lambda: now[0]))
+    return now
+
+
+@pytest.fixture
+def control(tmp_path, clock):
     result = WorkControl(RunStore(tmp_path / "store", "controls"))
     result.create(
         "campaign",
@@ -17,7 +27,7 @@ def control(tmp_path):
         {"incumbent": "root"},
         cap_ms=1000,
         final_reserve_ms=100,
-        deadline=time.time() + 60,
+        deadline=clock[0] + 60,
     )
     return result
 
@@ -27,9 +37,9 @@ def claim(control, op="work", **changes):
     return control.claim("campaign", control.read("campaign")["revision"], op, **(args | changes))
 
 
-def test_atomic_resource_and_budget_reservation_across_controllers(control):
+def test_atomic_resource_and_budget_reservation_across_controllers(control, clock):
     other = WorkControl(control.store)
-    other.create("other", {}, {}, cap_ms=1000, final_reserve_ms=100, deadline=time.time() + 60)
+    other.create("other", {}, {}, cap_ms=1000, final_reserve_ms=100, deadline=clock[0] + 60)
     with ThreadPoolExecutor(2) as pool:
 
         def reserve(name):
@@ -59,7 +69,9 @@ def test_unknown_cleanup_or_usage_retains_reservation_and_never_relaunches(contr
     assert reopened.read("campaign")["operations"]["work"]["status"] == "unknown"
 
 
-def test_known_overrun_with_unknown_cleanup_blocks_other_domains_and_reconciles_once(control):
+def test_known_overrun_with_unknown_cleanup_blocks_other_domains_and_reconciles_once(
+    control, clock
+):
     claim(control)
     control.launch("campaign", "work")
     control.settle(
@@ -72,7 +84,7 @@ def test_known_overrun_with_unknown_cleanup_blocks_other_domains_and_reconciles_
     assert reopened.available(result) == -50
     with pytest.raises(ValueError, match="blocked"):
         claim(reopened, "other-domain", cap_ms=700, domains=("other-device",))
-    reopened.create("other", {}, {}, cap_ms=1000, final_reserve_ms=100, deadline=time.time() + 60)
+    reopened.create("other", {}, {}, cap_ms=1000, final_reserve_ms=100, deadline=clock[0] + 60)
     with pytest.raises(ValueError, match="leased"):
         reopened.claim(
             "other", 0, "work", category="verify", cap_ms=200, domains=("device",), binding={}
@@ -144,13 +156,15 @@ def test_blocked_reconciliation_requires_settlement_and_preserves_accounting(con
     }
 
 
-def test_expired_claim_cannot_start_and_does_not_charge_unstarted_work(control, monkeypatch):
+@pytest.mark.parametrize("advance_s", [0.2, 60.0])
+def test_expired_claim_cannot_start_and_does_not_charge_unstarted_work(control, clock, advance_s):
     claim(control)
-    monkeypatch.setattr("inferrsi.harness.manager.search.work_control.time.time", lambda: 1e12)
+    clock[0] += advance_s
     with pytest.raises(ValueError, match="expired"):
         control.launch("campaign", "work")
     result = control.read("campaign")
     assert result["operations"]["work"]["status"] == "settled"
+    assert result["operations"]["work"]["receipt"] == {"not_started": "deadline"}
     assert result["spent_ms"] == 0
 
 
@@ -196,10 +210,10 @@ def test_cas_and_failed_transition_roll_back_accounting(control):
     assert control.read("campaign")["spent_ms"] == 0
 
 
-def test_holdout_is_once_across_campaigns_even_after_interruption(control):
+def test_holdout_is_once_across_campaigns_even_after_interruption(control, clock):
     before = control.read("campaign")
     control.claim_final("campaign", before["revision"], "heldout-data-v1", {"candidate": "c"})
-    control.create("second", {}, {}, cap_ms=1000, final_reserve_ms=100, deadline=time.time() + 60)
+    control.create("second", {}, {}, cap_ms=1000, final_reserve_ms=100, deadline=clock[0] + 60)
     with pytest.raises(ValueError, match="consumed"):
         control.claim_final("second", 0, "heldout-data-v1", {"candidate": "other"})
     with pytest.raises(ValueError, match="frozen"):
@@ -229,8 +243,8 @@ def test_final_commit_rechecks_unreserved_operations_and_outstanding_usage(contr
     assert control.read("campaign") == settled
 
 
-def test_final_owner_uses_the_stored_campaign_identity(control):
-    control.create("1", {}, {}, cap_ms=500, final_reserve_ms=100, deadline=time.time() + 60)
+def test_final_owner_uses_the_stored_campaign_identity(control, clock):
+    control.create("1", {}, {}, cap_ms=500, final_reserve_ms=100, deadline=clock[0] + 60)
     with control.final_owner("1") as stored:
         assert stored == "1"
         with pytest.raises(BlockingIOError), control.final_owner(1):
