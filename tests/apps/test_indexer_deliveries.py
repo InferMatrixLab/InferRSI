@@ -118,7 +118,6 @@ def test_explicit_ids_keep_caller_order_under_alternative_policy(library):
     assert result["selection"]["ranking_applied"] is False
 
 
-
 def _corpus(library):
     return Corpus(load_documents(library, kinds=("case",)))
 
@@ -291,3 +290,43 @@ def test_archival_verification_and_exact_replay_are_separate(library, tmp_path, 
     # Even under an upgraded runtime, a tampered v1 receipt digest is still refused.
     with pytest.raises(ValueError, match="digest does not match"):
         verify_replay({**binding, "ranking_policy": changed}, retained, _corpus(library), pack=pack)
+
+
+def test_deleted_omitted_body_reports_corpus_changed_with_unreadable_diagnostics(
+    library, tmp_path,
+):
+    """Deleting an omitted entry's body keeps the archive verified and returns corpus_changed."""
+    binding, retained, path = _retain(
+        library, tmp_path, DEFAULT_RANKING_POLICY, query=CUE, limit=2, context_bytes=13,
+    )
+    assert retained["delivered"] == ["checkout:" + A]
+    assert retained["omitted"] == ["checkout:" + B]
+    assert verify_capture(path.read_bytes())[1] == "verified"
+
+    # Delete the omitted item's body file while keeping the delivered item intact.
+    (library / "demo" / "cases" / "bravo.md").unlink()
+    reloaded = _corpus(library)
+    assert verify_capture(path.read_bytes())[1] == "verified"
+
+    pack = _packer(library, CUE, 2)
+    replay = verify_replay(binding, retained, reloaded, pack=pack)
+    assert replay["state"] == "corpus_changed"
+    assert replay["replayed"]["corpus_matches"] is False
+    assert replay["replayed"]["delivered"] == ["checkout:" + A]
+    assert len(replay["replayed"]["unreadable"]) == 1
+    unreadable_entry = replay["replayed"]["unreadable"][0]
+    assert unreadable_entry["id"] == B
+    assert "ref" not in unreadable_entry and unreadable_entry["unreadable"]
+
+    # Direct projection and delivery_difference also handle unfiltered unreadable hits cleanly.
+    raw_found = find(CUE, reloaded, limit=2, pin_material=True,
+                     ranking_policy=DEFAULT_RANKING_POLICY)
+    projected = [entry for entry in raw_found["items"] if "unreadable" in entry]
+    assert len(projected) == 1
+    diff = delivery_difference(retained["items"], raw_found["items"])
+    assert diff["only_first"] == ["checkout:" + B]
+    assert diff["only_second"] == [f"unreadable:{B}"]
+
+    # Missing delivered/omitted in retained raises an explicit ValueError when pack is supplied.
+    with pytest.raises(ValueError, match="Retained delivery lacks delivered"):
+        verify_replay(binding, {"items": retained["items"]}, reloaded, pack=pack)

@@ -83,13 +83,25 @@ def replay_binding(*, query: str, limit: int, ranking_policy: Mapping, corpus: C
     }
 
 
+def _project_hit(item: Mapping) -> dict:
+    ref = item.get("material_ref") or item.get("ref")
+    if ref is not None:
+        return {"ref": ref, "revision": item.get("revision"), "score": item.get("score")}
+    if "unreadable" in item:
+        projected: dict = {"score": item.get("score"), "unreadable": item["unreadable"]}
+        if "id" in item:
+            projected["id"] = item["id"]
+        if "path" in item:
+            projected["path"] = item["path"]
+        if "revision" in item:
+            projected["revision"] = item["revision"]
+        return projected
+    raise ValueError("Ranking hit requires material_ref, ref, or unreadable status")
+
+
 def ranked_items(items: Iterable[Mapping]) -> list[dict]:
     """Project hits to the fields a replay must reproduce, in rank order."""
-    return [
-        {"ref": item.get("material_ref") or item["ref"], "revision": item["revision"],
-         "score": item["score"]}
-        for item in items
-    ]
+    return [_project_hit(item) for item in items]
 
 
 def replay_find(binding: Mapping, corpus: Corpus, *,
@@ -98,6 +110,9 @@ def replay_find(binding: Mapping, corpus: Corpus, *,
 
     ``pack(hits, policy, context_bytes)`` assembles the delivery the same way the
     original call did and returns its ``contexts`` and ``context_omissions``.
+    Unreadable hits are collected separately (matching production delivery) and
+    returned under ``unreadable`` as diagnostics so ``pack`` receives only
+    readable pinned hits and corpus changes still report ``corpus_changed``.
     When ``binding`` was produced under a different scoring version, its receipt
     integrity is still verified and ``scoring_matches`` is returned as ``False``
     without attempting to rebuild the rule under the newer runtime version.
@@ -121,6 +136,7 @@ def replay_find(binding: Mapping, corpus: Corpus, *,
             "corpus_matches": corpus_matches,
             "ranking_policy": recorded_receipt,
             "items": [],
+            "unreadable": [],
         }
         if pack is not None:
             replayed["delivered"] = []
@@ -128,13 +144,15 @@ def replay_find(binding: Mapping, corpus: Corpus, *,
         return replayed
 
     policy = RankingPolicy.from_configuration(recorded_receipt)
+    unreadable: list[dict] = []
     result = find(binding["query"], corpus, limit=binding["limit"], pin_material=True,
-                  ranking_policy=policy, backend=binding["backend"])
+                  unreadable_hits=unreadable, ranking_policy=policy, backend=binding["backend"])
     replayed = {
         "scoring_matches": True,
         "corpus_matches": corpus_matches,
         "ranking_policy": policy.receipt(),
         "items": ranked_items(result["items"]),
+        "unreadable": ranked_items(unreadable),
     }
     if pack is not None:
         delivery = pack(result["items"], policy, binding["context_bytes"])
@@ -162,6 +180,10 @@ def verify_replay(binding: Mapping, retained: Mapping, corpus: Corpus, *,
         raise ValueError(
             "Delivery replay requires pack when context_bytes or delivered/omitted refs are bound"
         )
+    if pack is not None:
+        for key in ("delivered", "omitted"):
+            if key not in retained:
+                raise ValueError(f"Retained delivery lacks {key}")
     replayed = replay_find(binding, corpus, pack=pack)
     if not replayed["scoring_matches"]:
         return {"state": "scoring_changed", "mismatches": [], "replayed": replayed}
@@ -192,9 +214,13 @@ def _extract_refs(entries: Iterable[str | Mapping]) -> list[str]:
             refs.append(entry)
         elif isinstance(entry, Mapping):
             ref = entry.get("material_ref") or entry.get("ref")
-            if not isinstance(ref, str):
+            if isinstance(ref, str):
+                refs.append(ref)
+            elif "unreadable" in entry:
+                ident = entry.get("id") or entry.get("path") or "unknown"
+                refs.append(f"unreadable:{ident}")
+            else:
                 raise ValueError("Ranking entry requires a string ref")
-            refs.append(ref)
         else:
             raise ValueError("Ranking entry must be a string ref or mapping")
     return refs
