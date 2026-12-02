@@ -42,6 +42,9 @@ checkout, workload, and quality criteria before starting an experiment.
 
 **🧪 Run your first experiment.** [Try a packaged benchmark](docs/benchmarks/optimization-benchmarks.md#start-the-complete-workflow) · [Bring your own workload](docs/quickstart.md#real-remote-experiment)
 
+> [!TIP]
+> **[Browse prompt cases](docs/guides/prompt-cases/)**
+
 <a id="architecture"></a>
 
 <a id="how-it-works"></a>
