@@ -18,7 +18,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "f37c53d65d49755cc1a30534c4484f314bcef458",
+        "commit": "d8cd76f10af6127f9dc42e3cb09a907a56e6bd06",
         "path": "src/inferrsi/knowledge/atoms/engines/husky/navigation.md",
         "sha256": "12d399242413edfa39d1d4614e4f0c6f7be4f29909309ea2540997ac800b40b4"
       }
