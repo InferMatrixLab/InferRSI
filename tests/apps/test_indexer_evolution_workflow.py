@@ -498,3 +498,207 @@ def test_max_rounds_exhaustion_finalizes_terminal_h0_and_feeds_round_history(tmp
     assert "retained_h0" in seen_prompts[1]
     r2_ids = [ev["evidence_id"] for ev in seen_receipts[1]["delivered_evidence"]]
     assert "dev_round_history_r001" in r2_ids
+
+
+def _copy_ranking_corpus(tmp_path: Path) -> Path:
+    import shutil
+
+    src = REPO_ROOT / "tests/fixtures/indexer/ranking-corpus"
+    dst = tmp_path / "ranking-corpus"
+    shutil.copytree(src, dst)
+    return dst
+
+
+def _ranking_corpus_suite(split: str = "development") -> dict:
+    return {
+        "schema_version": 1,
+        "label_scope": f"ranking-corpus {split} fixture",
+        "cases": [
+            {
+                "id": "rc-1",
+                "split": split,
+                "query": "qxrankprobe",
+                "filters": {"kind": "case"},
+                "limit": 2,
+                "context_bytes": 2048,
+                "relevant_ids": ["case.alternate"],
+            },
+        ],
+    }
+
+
+def test_workflow_applies_proposal_on_frozen_h0_weights_not_space_base(tmp_path):
+    """Proposal overrides apply on top of frozen H0 weights rather than RankingSpace.base."""
+    corpus = _copy_ranking_corpus(tmp_path)
+    space = RankingSpace(
+        bounds={"title": (4.0, 8.0, 1.0), "applicability": (1.0, 6.0, 1.0)},
+        base=DEFAULT_RANKING_POLICY,
+    )
+    h0 = RankingPolicy("applicability", {"applicability": 3.0})
+
+    def _propose_title_only(job_id, handoff, delivery_receipt):
+        first_ev = delivery_receipt["delivered_evidence"][0]
+        return {
+            "job_id": job_id,
+            "session_id": "s-h0-overlay",
+            "state": "completed",
+            "budget_units_used": 1.0,
+            "usage": {"input_tokens": 40, "output_tokens": 20},
+            "proposal": {
+                "parent_rule_id": h0.policy_id,
+                "parent_config_sha256": h0.receipt()["config_sha256"],
+                "candidate_id": "cand-title-6",
+                "weight_overrides": {"title": 6.0},
+                "hypothesis": "Adjust title only while preserving H0 applicability=3.0.",
+                "cited_evidence": [
+                    {"evidence_id": first_ev["evidence_id"], "sha256": first_ev["sha256"]},
+                ],
+                "applicability": "ranking-corpus probe",
+            },
+        }
+
+    report = run_indexer_evolution(
+        output_dir=tmp_path / "evo_h0_overlay",
+        dev_query_suite=_ranking_corpus_suite("development"),
+        baseline_name="applicability",
+        space=space,
+        evolution_config={
+            "max_rounds": 1,
+            "total_budget_units": 5.0,
+            "call_reservation_units": 1.0,
+            "context_bytes": 65536,
+        },
+        evolver_mode="provider",
+        provider_submit_fn=_propose_title_only,
+        skill_root=corpus,
+    )
+    cand_weights = report["rounds"][0]["candidate_receipt"]["weights"]
+    assert cand_weights["title"] == 6.0
+    # Preserved from H0 (applicability=3.0), NOT silently reset to space.base (2.0).
+    assert cand_weights["applicability"] == 3.0
+
+
+def test_workflow_pins_corpus_snapshot_and_rejects_midrun_corpus_mutation(tmp_path, monkeypatch):
+    """Mutating the corpus between dev eval and rerun (or before holdout) refuses freeze/accept."""
+    from inferrsi.apps.workflows import indexer_evolution as wf_mod
+    from inferrsi.harness.manager.search.indexer_evolution import IndexerEvolutionController
+
+    corpus = _copy_ranking_corpus(tmp_path)
+    space = RankingSpace(bounds={"applicability": (0.0, 6.0, 1.0)}, base=DEFAULT_RANKING_POLICY)
+    bravo_json = corpus / "demo" / "cases" / "bravo.json"
+    orig_compare = wf_mod.compare_indexer_policies
+    call_count = {"n": 0}
+
+    def _mutate_before_rerun(*args, **kwargs):
+        call_count["n"] += 1
+        # Call #1: H0 baseline, Call #2: round-1 dev eval, Call #3: mandatory rerun.
+        if call_count["n"] == 3:
+            doc = json.loads(bravo_json.read_text(encoding="utf-8"))
+            doc["applicability"] = str(doc.get("applicability", "")) + " unrelatedtoken"
+            bravo_json.write_text(json.dumps(doc), encoding="utf-8")
+        return orig_compare(*args, **kwargs)
+
+    monkeypatch.setattr(wf_mod, "compare_indexer_policies", _mutate_before_rerun)
+    out_rerun = tmp_path / "evo_corpus_rerun_tamper"
+    with pytest.raises(
+        ValueError, match="Development knowledge corpus changed after evolution plan freeze",
+    ):
+        run_indexer_evolution(
+            output_dir=out_rerun,
+            dev_query_suite=_ranking_corpus_suite("development"),
+            baseline_name="default",
+            space=space,
+            evolution_config={
+                "max_rounds": 2,
+                "total_budget_units": 5.0,
+                "call_reservation_units": 1.0,
+                "context_bytes": 65536,
+            },
+            evolver_mode="deterministic",
+            skill_root=corpus,
+        )
+    assert IndexerEvolutionController(out_rerun).status()["frozen_candidate"] is None
+    monkeypatch.setattr(wf_mod, "compare_indexer_policies", orig_compare)
+
+    # Also verify corpus mutation before holdout gate is refused before claiming.
+    corpus2 = _copy_ranking_corpus(tmp_path / "second")
+    bravo2 = corpus2 / "demo" / "cases" / "bravo.json"
+    call_count2 = {"n": 0}
+
+    def _mutate_after_rerun(*args, **kwargs):
+        res = orig_compare(*args, **kwargs)
+        call_count2["n"] += 1
+        # After call #3 (rerun), mutate corpus before holdout runs.
+        if call_count2["n"] == 3:
+            doc = json.loads(bravo2.read_text(encoding="utf-8"))
+            doc["applicability"] = str(doc.get("applicability", "")) + " holdouttamper"
+            bravo2.write_text(json.dumps(doc), encoding="utf-8")
+        return res
+
+    monkeypatch.setattr(wf_mod, "compare_indexer_policies", _mutate_after_rerun)
+    out_holdout = tmp_path / "evo_corpus_holdout_tamper"
+    with pytest.raises(
+        ValueError, match="Held-out knowledge corpus changed after evolution plan freeze",
+    ):
+        run_indexer_evolution(
+            output_dir=out_holdout,
+            dev_query_suite=_ranking_corpus_suite("development"),
+            heldout_query_suite=_ranking_corpus_suite("heldout"),
+            baseline_name="default",
+            space=space,
+            evolution_config={
+                "max_rounds": 2,
+                "total_budget_units": 5.0,
+                "call_reservation_units": 1.0,
+                "context_bytes": 65536,
+            },
+            evolver_mode="deterministic",
+            skill_root=corpus2,
+        )
+    st_h = IndexerEvolutionController(out_holdout).status()
+    assert st_h["holdout_claimed"] is False
+    assert st_h["status"] != "accepted_h1"
+
+
+def test_builtin_provider_enforces_fixed_call_cost_before_dispatch(tmp_path, monkeypatch):
+    """Built-in provider with fixed cost 1.0 refuses dispatch when budget/reservation is 0.5."""
+    import urllib.request
+
+    from inferrsi.apps.workflows.indexer_evolution import make_openai_compatible_provider
+
+    corpus = _copy_ranking_corpus(tmp_path)
+    space = RankingSpace(bounds={"applicability": (0.0, 6.0, 1.0)}, base=DEFAULT_RANKING_POLICY)
+    http_calls: list[object] = []
+
+    def _fail_if_called(request, timeout=None):
+        http_calls.append(request)
+        raise AssertionError("HTTP adapter should never dispatch when budget < fixed call cost")
+
+    monkeypatch.setenv("TEST_EVOLVER_KEY", "dummy-key")
+    monkeypatch.setattr(urllib.request, "urlopen", _fail_if_called)
+    adapter = make_openai_compatible_provider(
+        base_url="http://127.0.0.1:9999/v1",
+        model="mock-evolver",
+        api_key_env="TEST_EVOLVER_KEY",
+    )
+    report = run_indexer_evolution(
+        output_dir=tmp_path / "evo_under_budget",
+        dev_query_suite=_ranking_corpus_suite("development"),
+        baseline_name="default",
+        space=space,
+        evolution_config={
+            "max_rounds": 2,
+            "total_budget_units": 0.5,
+            "call_reservation_units": 0.5,
+            "context_bytes": 65536,
+        },
+        evolver_mode="provider",
+        provider_submit_fn=adapter,
+        skill_root=corpus,
+    )
+    assert len(http_calls) == 0
+    assert report["status"] == "completed_h0_retained"
+    assert report["stop_reason"] == "budget_exhausted"
+    assert report["budget"]["spent_units"] == pytest.approx(0.0)
+    assert report["budget"]["effective_remaining_units"] == pytest.approx(0.5)
+    assert report["budget"]["evolver_calls_submitted"] == 0

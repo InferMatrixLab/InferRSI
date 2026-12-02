@@ -180,6 +180,14 @@ def test_selection_rerun_and_holdout_rules():
         dev_ok, _comparison_report(split="development", kind="improved", mrr=0.8)
     )["decision"] == "retain_h0"
 
+    # Identical metrics across different corpus snapshots MUST NOT confirm rerun.
+    dev_snap_a = {**dev_ok, "metadata": {"corpora": {"default": {"corpus_sha256": "1" * 64}}}}
+    dev_snap_b = {**dev_ok, "metadata": {"corpora": {"default": {"corpus_sha256": "2" * 64}}}}
+    assert check_rerun_agreement(dev_snap_a, dev_snap_a)["decision"] == "freeze_for_holdout"
+    mismatch_corpus = check_rerun_agreement(dev_snap_a, dev_snap_b)
+    assert mismatch_corpus["decision"] == "retain_h0"
+    assert mismatch_corpus["reason"] == "rerun_corpus_mismatch"
+
     # Split isolation enforced on selection and holdout gate.
     with pytest.raises(ValueError, match="Development selection requires split"):
         select_development_candidate(_comparison_report(split="heldout", kind="improved"))

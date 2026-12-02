@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import urllib.request
 import uuid
@@ -28,11 +29,13 @@ from inferrsi.harness.manager.search.indexer_evolution import (
     collect_session_trace_evidence,
     validate_dev_session_dirs,
 )
+from inferrsi.knowledge.knowledge_find import installed_skill_root, load_corpus
 from inferrsi.knowledge.ranking_policy import (
     MANAGED_RANKING_POLICIES,
     RankingPolicy,
     RankingSpace,
 )
+from inferrsi.knowledge.ranking_replay import corpus_digest
 
 from ..storage.artifacts import atomic_write_json
 from .indexer_comparison import (
@@ -40,9 +43,12 @@ from .indexer_comparison import (
     MAX_SUITE_BYTES,
     _read_json_object,
     _resolve_policy,
+    _scope_key,
+    _scope_label,
     _space_from_document,
     compare_indexer_policies,
 )
+from .knowledge import open_knowledge_store
 
 
 def _sha256_file(path: Path) -> str:
@@ -95,6 +101,38 @@ def _verify_pinned_query_suite(
     return raw_doc
 
 
+def _snapshot_corpora_sha256(
+    validated_suite: Mapping,
+    *,
+    skill_root: Path | None,
+    installed_library: bool,
+    store_root: Path | None,
+) -> dict[str, str]:
+    """Compute per-scope corpus SHA-256 digests for a validated query suite."""
+    effective_skill_root = installed_skill_root() if installed_library else skill_root
+    store = (
+        open_knowledge_store(store_root=store_root, skill_root=effective_skill_root, writable=False)
+        if store_root is not None
+        else None
+    )
+    digests: dict[str, str] = {}
+    for case in validated_suite["cases"]:
+        key = _scope_key(case["scope"])
+        label = _scope_label(key)
+        if label not in digests:
+            kwargs = {
+                name: value for name, value in key if name != "backend" and value is not None
+            }
+            corpus = load_corpus(effective_skill_root, store=store, **kwargs)
+            digests[label] = corpus_digest(corpus)
+    return dict(sorted(digests.items()))
+
+
+def _report_corpora_sha256(report: Mapping) -> dict[str, str]:
+    corpora = report.get("metadata", {}).get("corpora", {})
+    return dict(sorted((str(scope), info["corpus_sha256"]) for scope, info in corpora.items()))
+
+
 def _summarize_dev_baseline(report: Mapping) -> dict:
     """Compact development-only failure/ranking summary for Evolver evidence."""
     return {
@@ -124,6 +162,7 @@ def make_openai_compatible_provider(
     model: str,
     api_key_env: str = "OPENAI_API_KEY",
     timeout_seconds: float = 60.0,
+    call_budget_units: float = 1.0,
 ) -> Callable[[str, Mapping, Mapping], Mapping | None]:
     """Create a real LLM Evolver submit callback reading credentials only at call time.
 
@@ -133,6 +172,13 @@ def make_openai_compatible_provider(
         raise ValueError("base_url must be an http(s) URL")
     if not isinstance(model, str) or not model.strip():
         raise ValueError("model must be a nonempty string")
+    if (
+        type(call_budget_units) not in (int, float)
+        or not math.isfinite(call_budget_units)
+        or call_budget_units <= 0
+    ):
+        raise ValueError("call_budget_units must be finite and positive")
+    fixed_units = float(call_budget_units)
 
     endpoint = base_url.rstrip("/") + "/chat/completions"
 
@@ -188,10 +234,11 @@ def make_openai_compatible_provider(
             "creation_receipt": {"job_id": job_id, "response_id": session_id, "model": model},
             "native_receipt": {"job_id": job_id, "response_id": session_id, "model": model},
             "usage": usage,
-            "budget_units_used": 1.0,
+            "budget_units_used": fixed_units,
             "proposal": proposal,
         }
 
+    _submit.call_budget_units = fixed_units  # type: ignore[attr-defined]
     return _submit
 
 
@@ -246,22 +293,41 @@ def run_indexer_evolution(
     if dev_sessions:
         validate_dev_session_dirs(dev_sessions, heldout_split=config["heldout_split"])
 
-    # Pin and validate both dev and (optional) held-out query suites BEFORE creating plan.json
-    # so missing or late-created suites are refused with zero writes and only digests are frozen.
+    # Pin and validate both dev and (optional) held-out query suites AND per-scope corpora
+    # BEFORE creating plan.json so missing suites fail with zero writes and only digests freeze.
     pinned_dev_suite, dev_suite_sha256 = _load_and_pin_query_suite(
         path=dev_queries_path,
         suite=dev_query_suite,
         label="--dev-queries",
         allowed_split=config["development_split"],
     )
+    validated_dev_suite = validate_query_suite(
+        pinned_dev_suite, allowed_splits=(config["development_split"],),
+    )
+    dev_corpora_sha256 = _snapshot_corpora_sha256(
+        validated_dev_suite,
+        skill_root=skill_root,
+        installed_library=installed_library,
+        store_root=store_root,
+    )
     has_holdout = heldout_queries_path is not None or heldout_query_suite is not None
     heldout_suite_sha256: str | None = None
+    heldout_corpora_sha256: dict[str, str] | None = None
     if has_holdout:
-        _, heldout_suite_sha256 = _load_and_pin_query_suite(
+        pinned_holdout_suite, heldout_suite_sha256 = _load_and_pin_query_suite(
             path=heldout_queries_path,
             suite=heldout_query_suite,
             label="--heldout-queries",
             allowed_split=config["heldout_split"],
+        )
+        validated_holdout_suite = validate_query_suite(
+            pinned_holdout_suite, allowed_splits=(config["heldout_split"],),
+        )
+        heldout_corpora_sha256 = _snapshot_corpora_sha256(
+            validated_holdout_suite,
+            skill_root=skill_root,
+            installed_library=installed_library,
+            store_root=store_root,
         )
 
     controller = IndexerEvolutionController.prepare(
@@ -275,6 +341,8 @@ def run_indexer_evolution(
         effort=effort,
         dev_query_suite_sha256=dev_suite_sha256,
         heldout_query_suite_sha256=heldout_suite_sha256,
+        dev_corpora_sha256=dev_corpora_sha256,
+        heldout_corpora_sha256=heldout_corpora_sha256,
     )
 
     session_evidence: list[dict] = []
@@ -341,9 +409,18 @@ def run_indexer_evolution(
         )
 
     def _build_candidate(validated_proposal: dict) -> dict:
-        cand = resolved_space.apply(
-            validated_proposal["candidate_id"],
-            validated_proposal["weight_overrides"],
+        overrides = validated_proposal["weight_overrides"]
+        for field in overrides:
+            if field not in resolved_space.bounds:
+                raise ValueError(
+                    f"Ranking weight for {field} is fixed at "
+                    f"{resolved_space.base.weights[field]} in this space"
+                )
+        # Apply overrides on top of the frozen H0 parent weights, then verify the full
+        # resulting weight vector lies inside the declared RankingSpace.
+        merged_weights = {**h0_policy.weights, **overrides}
+        cand = resolved_space.check(
+            RankingPolicy(validated_proposal["candidate_id"], merged_weights)
         )
         tried_vectors.add(canonical_weight_key(cand.weights))
         return cand.receipt()
@@ -357,7 +434,7 @@ def run_indexer_evolution(
             allowed_split=config["development_split"],
         )
         cand_policy = RankingPolicy.from_configuration(candidate_receipt)
-        return compare_indexer_policies(
+        dev_report = compare_indexer_policies(
             query_suite=verified_dev_suite,
             baseline_policy=h0_policy,
             candidate_policy=cand_policy,
@@ -369,6 +446,9 @@ def run_indexer_evolution(
             installed_library=installed_library,
             store_root=store_root,
         )
+        if _report_corpora_sha256(dev_report) != dev_corpora_sha256:
+            raise ValueError("Development knowledge corpus changed after evolution plan freeze")
+        return dev_report
 
     def _select_dev(dev_report: dict) -> dict:
         return select_development_candidate(
@@ -397,6 +477,17 @@ def run_indexer_evolution(
             round_index=round_index,
         )
 
+    adapter_min_units = (
+        getattr(provider_submit_fn, "call_budget_units", None)
+        if evolver_mode == "provider"
+        else None
+    )
+    effective_reservation = (
+        max(float(config["call_reservation_units"]), float(adapter_min_units))
+        if adapter_min_units is not None
+        else None
+    )
+
     round_outcomes: list[dict] = []
     prior_round_summaries: list[dict] = []
     history_entry: dict | None = None
@@ -418,6 +509,7 @@ def run_indexer_evolution(
             deterministic_propose_fn=(
                 _deterministic_propose if evolver_mode == "deterministic" else None
             ),
+            call_reservation_units=effective_reservation,
         )
         round_outcomes.append(step)
         terminal = ("frozen_for_holdout", "stopped", "declined", "interrupted_uncertain")
@@ -464,14 +556,28 @@ def run_indexer_evolution(
     current_state = controller.status()
     if current_state["frozen_candidate"] is not None and has_holdout:
         assert heldout_suite_sha256 is not None
-        # Verify the pinned held-out suite still matches plan.json BEFORE claiming the gate.
-        _verify_pinned_query_suite(
+        assert heldout_corpora_sha256 is not None
+        # Verify BOTH the pinned held-out suite AND its corpus snapshot BEFORE claiming the gate.
+        pre_holdout_suite = _verify_pinned_query_suite(
             path=heldout_queries_path,
             suite=heldout_query_suite,
             expected_sha256=heldout_suite_sha256,
             label="--heldout-queries",
             allowed_split=config["heldout_split"],
         )
+        pre_holdout_validated = validate_query_suite(
+            pre_holdout_suite, allowed_splits=(config["heldout_split"],),
+        )
+        if (
+            _snapshot_corpora_sha256(
+                pre_holdout_validated,
+                skill_root=skill_root,
+                installed_library=installed_library,
+                store_root=store_root,
+            )
+            != heldout_corpora_sha256
+        ):
+            raise ValueError("Held-out knowledge corpus changed after evolution plan freeze")
 
         def _evaluate_holdout(candidate_receipt: Mapping) -> dict:
             verified_holdout_suite = _verify_pinned_query_suite(
@@ -482,7 +588,7 @@ def run_indexer_evolution(
                 allowed_split=config["heldout_split"],
             )
             cand_policy = RankingPolicy.from_configuration(candidate_receipt)
-            return compare_indexer_policies(
+            holdout_report = compare_indexer_policies(
                 query_suite=verified_holdout_suite,
                 baseline_policy=h0_policy,
                 candidate_policy=cand_policy,
@@ -494,6 +600,9 @@ def run_indexer_evolution(
                 installed_library=installed_library,
                 store_root=store_root,
             )
+            if _report_corpora_sha256(holdout_report) != heldout_corpora_sha256:
+                raise ValueError("Held-out knowledge corpus changed after evolution plan freeze")
+            return holdout_report
 
         def _gate_holdout(holdout_report: dict) -> dict:
             return evaluate_holdout_gate(
@@ -521,6 +630,8 @@ def run_indexer_evolution(
         "dev_sessions_ingested": len(dev_sessions or ()),
         "dev_query_suite_sha256": dev_suite_sha256,
         "heldout_query_suite_sha256": heldout_suite_sha256,
+        "dev_corpora_sha256": dev_corpora_sha256,
+        "heldout_corpora_sha256": heldout_corpora_sha256,
         "status": final_state["status"],
         "stop_reason": final_state["stop_reason"],
         "h0_receipt": final_state["h0_receipt"],

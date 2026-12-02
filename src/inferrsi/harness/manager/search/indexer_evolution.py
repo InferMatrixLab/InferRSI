@@ -453,7 +453,11 @@ def _collect_one_session(
             entry["expected_sha256"] = expected_sha
         is_find = False
         raw, _ = _read_bounded_regular(resolved, MAX_CONTEXT_CAPTURE_BYTES)
-        if raw is not None:
+        sha_matches = (
+            expected_sha is None
+            or (raw is not None and _sha256_bytes(raw) == expected_sha)
+        )
+        if raw is not None and sha_matches:
             parsed, vstate, _ = _verify_any_capture(raw)
             if parsed is not None and vstate == "verified":
                 capture_queries.append(_summarize_capture_query(parsed, eid))
@@ -930,6 +934,8 @@ class IndexerEvolutionController:
         effort: str | None = None,
         dev_query_suite_sha256: str | None = None,
         heldout_query_suite_sha256: str | None = None,
+        dev_corpora_sha256: Mapping[str, str] | None = None,
+        heldout_corpora_sha256: Mapping[str, str] | None = None,
     ) -> IndexerEvolutionController:
         """Freeze the evolution plan before any candidate search; refuses existing directories."""
         root = Path(root).resolve()
@@ -945,6 +951,30 @@ class IndexerEvolutionController:
                 not isinstance(value, str) or not _SHA256_RE.fullmatch(value)
             ):
                 raise ValueError(f"{label} must be a 64-hex lowercase SHA-256 digest")
+
+        def _validate_corpora_map(label: str, mapping: Mapping[str, str] | None) -> dict | None:
+            if mapping is None:
+                return None
+            if not isinstance(mapping, Mapping) or not mapping:
+                raise ValueError(f"{label} must be a nonempty scope-to-sha256 mapping")
+            normalized: dict[str, str] = {}
+            for scope, sha_val in mapping.items():
+                if (
+                    not isinstance(scope, str)
+                    or not scope.strip()
+                    or not isinstance(sha_val, str)
+                    or not _SHA256_RE.fullmatch(sha_val)
+                ):
+                    raise ValueError(
+                        f"{label} requires nonempty scope keys and 64-hex lowercase SHA-256 values"
+                    )
+                normalized[scope] = sha_val
+            return dict(sorted(normalized.items()))
+
+        norm_dev_corpora = _validate_corpora_map("dev_corpora_sha256", dev_corpora_sha256)
+        norm_heldout_corpora = _validate_corpora_map(
+            "heldout_corpora_sha256", heldout_corpora_sha256,
+        )
 
         plan = {
             "schema_version": SCHEMA_VERSION,
@@ -962,6 +992,10 @@ class IndexerEvolutionController:
             plan["dev_query_suite_sha256"] = dev_query_suite_sha256
         if heldout_query_suite_sha256 is not None:
             plan["heldout_query_suite_sha256"] = heldout_query_suite_sha256
+        if norm_dev_corpora is not None:
+            plan["dev_corpora_sha256"] = norm_dev_corpora
+        if norm_heldout_corpora is not None:
+            plan["heldout_corpora_sha256"] = norm_heldout_corpora
         plan_digest = digest(plan)
         state = {
             "schema_version": SCHEMA_VERSION,
@@ -1007,6 +1041,69 @@ class IndexerEvolutionController:
 
     def _save_state(self, state: dict) -> None:
         durable_write_json(self._state_path, state, exclusive=False)
+
+    def _reconcile_durable_frozen_candidate(self, plan: dict, state: dict) -> dict | None:
+        """Reconcile a durable ``frozen_candidate.json`` written before ``_save_state``."""
+        if not self._frozen_candidate_path.is_file():
+            return None
+        frozen = json.loads(self._frozen_candidate_path.read_text(encoding="utf-8"))
+        max_rounds = plan["config"]["max_rounds"]
+        if (
+            not isinstance(frozen, Mapping)
+            or frozen.get("schema_version") != SCHEMA_VERSION
+            or frozen.get("parent_receipt") != plan["h0_receipt"]
+            or not isinstance(frozen.get("candidate_receipt"), Mapping)
+            or not isinstance(frozen["candidate_receipt"].get("config_sha256"), str)
+            or type(frozen.get("round")) is not int
+            or not 1 <= frozen["round"] <= max_rounds
+        ):
+            raise ValueError("Durable frozen_candidate.json does not match evolution plan")
+        cand_receipt = dict(frozen["candidate_receipt"])
+        if not self._candidate_policy_path.exists():
+            durable_write_json(self._candidate_policy_path, cand_receipt, exclusive=True)
+        else:
+            existing_cand = json.loads(self._candidate_policy_path.read_text(encoding="utf-8"))
+            if existing_cand != cand_receipt:
+                raise ValueError(
+                    "Durable candidate_policy.json disagrees with frozen_candidate.json"
+                )
+
+        changed = False
+        frozen_dict = dict(frozen)
+        if state.get("frozen_candidate") is None:
+            state["frozen_candidate"] = frozen_dict
+            changed = True
+        elif state["frozen_candidate"] != frozen_dict:
+            raise ValueError("State frozen_candidate disagrees with durable frozen_candidate.json")
+        if state["current_round"] < frozen_dict["round"]:
+            state["current_round"] = frozen_dict["round"]
+            changed = True
+        if not any(
+            isinstance(rnd, Mapping) and rnd.get("round") == frozen_dict["round"]
+            for rnd in state["rounds"]
+        ):
+            state["rounds"].append({
+                "round": frozen_dict["round"],
+                "candidate_receipt": cand_receipt,
+                "proposal": frozen_dict.get("proposal"),
+                "dev_summary": frozen_dict.get("dev_summary"),
+                "rerun_summary": frozen_dict.get("rerun_summary"),
+                "outcome": "frozen_for_holdout",
+                "reason": "rerun_confirmed",
+                "reconciled_from_frozen_candidate": True,
+            })
+            changed = True
+        if (
+            not state.get("holdout_claimed")
+            and state.get("holdout_decision") is None
+            and (state.get("status") != "ready_for_holdout" or state.get("stop_reason") is not None)
+        ):
+            state["status"] = "ready_for_holdout"
+            state["stop_reason"] = None
+            changed = True
+        if changed:
+            self._save_state(state)
+        return frozen_dict
 
     def _reconcile_durable_holdout(self, plan: dict, state: dict) -> dict | None:
         """Reconcile a durable ``holdout_result.json`` into terminal state after a crash."""
@@ -1074,6 +1171,7 @@ class IndexerEvolutionController:
         """Read current durable controller state and remaining budget."""
         with self._lock():
             plan, state = self._load()
+            self._reconcile_durable_frozen_candidate(plan, state)
             self._reconcile_durable_holdout(plan, state)
             return self._view(plan, state)
 
@@ -1168,7 +1266,9 @@ class IndexerEvolutionController:
             raise ValueError(f"Corrupt or mismatched durable settlement receipt for {job_id}")
         return dict(doc)
 
-    def _finalize_if_exhausted(self, plan: dict, state: dict) -> None:
+    def _finalize_if_exhausted(
+        self, plan: dict, state: dict, *, min_reservation: float | None = None,
+    ) -> None:
         """Persist terminal H0 retention immediately when no further round can start."""
         if state["status"] != "running":
             return
@@ -1179,6 +1279,12 @@ class IndexerEvolutionController:
             state["stop_reason"] = "max_rounds_exhausted"
             return
         reserve_units = config.get("call_reservation_units")
+        if _finite_positive(min_reservation):
+            reserve_units = (
+                max(float(reserve_units), float(min_reservation))
+                if _finite_positive(reserve_units)
+                else float(min_reservation)
+            )
         if (
             not budget["active_reservations"]
             and _finite_positive(reserve_units)
@@ -1186,6 +1292,81 @@ class IndexerEvolutionController:
         ):
             state["status"] = "completed_h0_retained"
             state["stop_reason"] = "budget_exhausted"
+
+    def _complete_native_session_from_settlement(
+        self, job_dir: Path, job_id: str, settlement_doc: Mapping,
+    ) -> None:
+        """Finish pending ``_agent_sessions`` bind/record steps using durable settlement data."""
+        job_status = agent_session_status(job_dir)
+        workspace = Path(job_status["request"]["workspace"])
+        workspace.mkdir(exist_ok=True)
+        host = settlement_doc.get("host") or "evolver_provider"
+
+        if settlement_doc["status"] == "not_created":
+            if job_status["state"] not in ("completed", "failed", "cancelled"):
+                obs_doc = {
+                    "state": "failed",
+                    "creation_outcome": "not_created",
+                    "host": host,
+                    "session_id": None,
+                    "native_receipt": settlement_doc.get("native_receipt") or {"job_id": job_id},
+                }
+                obs_path = workspace / "not_created_observation.json"
+                atomic_write_json(obs_path, obs_doc)
+                record_agent_session(job_dir, observation=obs_path)
+            return
+
+        if job_status["state"] in ("completed", "failed", "cancelled"):
+            return
+
+        session_id = settlement_doc.get("session_id")
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise ValueError(
+                f"Durable settlement receipt for {job_id} lacks session_id to complete native job"
+            )
+        host_id = settlement_doc.get("host_id")
+        if job_status["state"] == "dispatching":
+            creation_receipt = settlement_doc.get("creation_receipt") or {
+                "job_id": job_id,
+                "session_id": session_id,
+            }
+            receipt_path = workspace / "creation_receipt.json"
+            atomic_write_json(receipt_path, creation_receipt)
+            bind_agent_session(
+                job_dir,
+                host=host,
+                session_id=session_id,
+                host_id=host_id,
+                receipt=receipt_path,
+            )
+            job_status = agent_session_status(job_dir)
+
+        if job_status["state"] not in ("completed", "failed", "cancelled"):
+            proposal = settlement_doc.get("proposal")
+            artifacts: list[Path] = []
+            if proposal is not None:
+                proposal_path = workspace / "proposal.json"
+                atomic_write_json(proposal_path, proposal)
+                artifacts.append(proposal_path)
+
+            terminal_state = settlement_doc.get("terminal_state", "completed")
+            obs_doc = {
+                "state": terminal_state,
+                "host": host,
+                "session_id": session_id,
+                "host_id": host_id,
+                "native_receipt": settlement_doc.get("native_receipt") or {
+                    "job_id": job_id,
+                    "session_id": session_id,
+                },
+            }
+            usage_payload = settlement_doc.get("usage")
+            if isinstance(usage_payload, Mapping):
+                obs_doc["usage_scope"] = "session_total"
+                obs_doc["usage"] = dict(usage_payload)
+            obs_path = workspace / "observation.json"
+            atomic_write_json(obs_path, obs_doc)
+            record_agent_session(job_dir, observation=obs_path, artifacts=artifacts)
 
     def _reconcile_pending_jobs(
         self,
@@ -1202,6 +1383,27 @@ class IndexerEvolutionController:
             reservation = budget["active_reservations"][job_id]
             job_dir = Path(reservation["job_dir"])
             job_status = agent_session_status(job_dir)
+            receipt = self._load_settlement_receipt(job_dir, job_id)
+            if receipt is not None:
+                # Complete native session (even if still dispatching/running) and settle once
+                # directly from the durable receipt without requiring a provider re-query.
+                self._complete_native_session_from_settlement(job_dir, job_id, receipt)
+                self._apply_settlement_to_budget(budget, job_id, receipt)
+                outcome = {
+                    "status": receipt["status"],
+                    "terminal_state": receipt.get("terminal_state"),
+                    "charged_units": float(receipt["charged_units"]),
+                    "usage": receipt.get("usage"),
+                    "proposal": receipt.get("proposal"),
+                }
+                reconciled.append({"job_id": job_id, "outcome": "settled_from_receipt", **outcome})
+                for rnd in state["rounds"]:
+                    if rnd.get("job_id") == job_id:
+                        rnd["reconciliation"] = outcome
+                        if outcome["status"] == "reconciled":
+                            rnd["proposal_raw"] = outcome.get("proposal")
+                continue
+
             if job_status["state"] in ("completed", "failed", "cancelled"):
                 if job_id in settled_ids:
                     budget["active_reservations"].pop(job_id, None)
@@ -1209,24 +1411,6 @@ class IndexerEvolutionController:
                         item for item in budget["uncertain_calls"] if item.get("job_id") != job_id
                     ]
                     reconciled.append({"job_id": job_id, "outcome": "already_settled"})
-                    continue
-                receipt = self._load_settlement_receipt(job_dir, job_id)
-                if receipt is not None:
-                    self._apply_settlement_to_budget(budget, job_id, receipt)
-                    outcome = {
-                        "status": receipt["status"],
-                        "terminal_state": receipt.get("terminal_state"),
-                        "charged_units": float(receipt["charged_units"]),
-                        "usage": receipt.get("usage"),
-                        "proposal": receipt.get("proposal"),
-                    }
-                    reconciled.append({"job_id": job_id, "outcome": "settled_from_receipt",
-                                       **outcome})
-                    for rnd in state["rounds"]:
-                        if rnd.get("job_id") == job_id:
-                            rnd["reconciliation"] = outcome
-                            if outcome["status"] == "reconciled":
-                                rnd["proposal_raw"] = outcome.get("proposal")
                     continue
                 # Fail closed: a terminal provider job without a durable settlement receipt
                 # must NEVER release its reservation for free.
@@ -1267,9 +1451,6 @@ class IndexerEvolutionController:
             raise ValueError(
                 f"Provider reply job_id {reply['job_id']!r} does not match dispatched {job_id!r}"
             )
-        job_status = agent_session_status(job_dir)
-        workspace = Path(job_status["request"]["workspace"])
-        workspace.mkdir(exist_ok=True)
         reserved_units = float(reservation["units"])
         settlement_path = self._settlement_path(job_dir)
 
@@ -1283,6 +1464,8 @@ class IndexerEvolutionController:
                 "usage": None,
                 "usage_units_unknown": False,
                 "proposal": None,
+                "host": reply.get("host", "evolver_provider"),
+                "native_receipt": reply.get("native_receipt") or {"job_id": job_id},
             }
             if not settlement_path.exists():
                 durable_write_json(settlement_path, settlement_doc, exclusive=True)
@@ -1290,17 +1473,8 @@ class IndexerEvolutionController:
                 existing = self._load_settlement_receipt(job_dir, job_id)
                 if existing is None or existing["status"] != "not_created":
                     raise ValueError(f"Conflicting durable settlement receipt for {job_id}")
-            if job_status["state"] not in ("completed", "failed", "cancelled"):
-                obs_doc = {
-                    "state": "failed",
-                    "creation_outcome": "not_created",
-                    "host": reply.get("host", "evolver_provider"),
-                    "session_id": None,
-                    "native_receipt": reply.get("native_receipt") or {"job_id": job_id},
-                }
-                obs_path = workspace / "not_created_observation.json"
-                atomic_write_json(obs_path, obs_doc)
-                record_agent_session(job_dir, observation=obs_path)
+                settlement_doc = existing
+            self._complete_native_session_from_settlement(job_dir, job_id, settlement_doc)
             self._apply_settlement_to_budget(budget, job_id, settlement_doc)
             return {"status": "not_created", "charged_units": 0.0}
 
@@ -1324,6 +1498,14 @@ class IndexerEvolutionController:
         usage = reply.get("usage")
         usage_payload = dict(usage) if isinstance(usage, Mapping) else None
         terminal_state = reply.get("state", "completed")
+        creation_receipt = reply.get("creation_receipt") or {
+            "job_id": job_id,
+            "session_id": session_id,
+        }
+        native_receipt = reply.get("native_receipt") or {
+            "job_id": job_id,
+            "session_id": session_id,
+        }
         settlement_doc = {
             "schema_version": SCHEMA_VERSION,
             "job_id": job_id,
@@ -1333,9 +1515,14 @@ class IndexerEvolutionController:
             "usage": usage_payload,
             "usage_units_unknown": usage_units_unknown,
             "proposal": proposal,
+            "host": host,
+            "session_id": session_id,
+            "host_id": reply.get("host_id"),
+            "creation_receipt": creation_receipt,
+            "native_receipt": native_receipt,
         }
-        # Persist durable settlement BEFORE transitioning _agent_sessions to terminal state so
-        # any crash before _save_state still settles the exact charge once on recovery.
+        # Persist durable settlement (including native completion metadata) BEFORE binding/
+        # recording _agent_sessions so any crash at any write boundary settles once on recovery.
         if not settlement_path.exists():
             durable_write_json(settlement_path, settlement_doc, exclusive=True)
         else:
@@ -1346,46 +1533,9 @@ class IndexerEvolutionController:
                 or float(existing["charged_units"]) != charged
             ):
                 raise ValueError(f"Conflicting durable settlement receipt for {job_id}")
+            settlement_doc = existing
 
-        if job_status["state"] == "dispatching":
-            creation_receipt = reply.get("creation_receipt") or {
-                "job_id": job_id,
-                "session_id": session_id,
-            }
-            receipt_path = workspace / "creation_receipt.json"
-            atomic_write_json(receipt_path, creation_receipt)
-            bind_agent_session(
-                job_dir,
-                host=host,
-                session_id=session_id,
-                host_id=reply.get("host_id"),
-                receipt=receipt_path,
-            )
-
-        if job_status["state"] not in ("completed", "failed", "cancelled"):
-            artifacts: list[Path] = []
-            if proposal is not None:
-                proposal_path = workspace / "proposal.json"
-                atomic_write_json(proposal_path, proposal)
-                artifacts.append(proposal_path)
-
-            obs_doc = {
-                "state": terminal_state,
-                "host": host,
-                "session_id": session_id,
-                "host_id": reply.get("host_id"),
-                "native_receipt": reply.get("native_receipt") or {
-                    "job_id": job_id,
-                    "session_id": session_id,
-                },
-            }
-            if usage_payload is not None:
-                obs_doc["usage_scope"] = "session_total"
-                obs_doc["usage"] = usage_payload
-            obs_path = workspace / "observation.json"
-            atomic_write_json(obs_path, obs_doc)
-            record_agent_session(job_dir, observation=obs_path, artifacts=artifacts)
-
+        self._complete_native_session_from_settlement(job_dir, job_id, settlement_doc)
         self._apply_settlement_to_budget(budget, job_id, settlement_doc)
         return {
             "status": "reconciled",
@@ -1398,11 +1548,12 @@ class IndexerEvolutionController:
     def reconcile_uncertain_calls(
         self,
         *,
-        reconcile_fn: Callable[[str], Mapping | None],
+        reconcile_fn: Callable[[str], Mapping | None] | None = None,
     ) -> dict:
         """Reconcile any previously dropped Evolver calls without resending them."""
         with self._lock():
             plan, state = self._load()
+            self._reconcile_durable_frozen_candidate(plan, state)
             self._reconcile_durable_holdout(plan, state)
             results = self._reconcile_pending_jobs(plan, state, reconcile_fn=reconcile_fn)
             if not state["budget"]["active_reservations"] and state["status"] == "blocked":
@@ -1429,6 +1580,7 @@ class IndexerEvolutionController:
         """Execute at most one bounded evolution round (propose -> dev -> mandatory rerun)."""
         with self._lock():
             plan, state = self._load()
+            self._reconcile_durable_frozen_candidate(plan, state)
             self._reconcile_durable_holdout(plan, state)
             if state["holdout_claimed"]:
                 raise ValueError(
@@ -1624,7 +1776,7 @@ class IndexerEvolutionController:
                         else f"provider_{settled.get('terminal_state')}"
                     )
                     state["rounds"].append(round_record)
-                    self._finalize_if_exhausted(plan, state)
+                    self._finalize_if_exhausted(plan, state, min_reservation=reserve_units)
                     self._save_state(state)
                     return {
                         "round": round_record,
@@ -1644,7 +1796,7 @@ class IndexerEvolutionController:
                 round_record["outcome"] = "rejected_proposal"
                 round_record["reason"] = str(exc)
                 state["rounds"].append(round_record)
-                self._finalize_if_exhausted(plan, state)
+                self._finalize_if_exhausted(plan, state, min_reservation=reserve_units)
                 self._save_state(state)
                 return {
                     "round": round_record,
@@ -1667,7 +1819,7 @@ class IndexerEvolutionController:
                 round_record["outcome"] = "retained_h0"
                 round_record["reason"] = dev_decision["reason"]
                 state["rounds"].append(round_record)
-                self._finalize_if_exhausted(plan, state)
+                self._finalize_if_exhausted(plan, state, min_reservation=reserve_units)
                 self._save_state(state)
                 return {
                     "round": round_record,
@@ -1686,7 +1838,7 @@ class IndexerEvolutionController:
                 round_record["outcome"] = "retained_h0"
                 round_record["reason"] = rerun_decision["reason"]
                 state["rounds"].append(round_record)
-                self._finalize_if_exhausted(plan, state)
+                self._finalize_if_exhausted(plan, state, min_reservation=reserve_units)
                 self._save_state(state)
                 return {
                     "round": round_record,
@@ -1730,6 +1882,7 @@ class IndexerEvolutionController:
         """Consume the single-use held-out claim durably and accept H1 or retain H0."""
         with self._lock():
             plan, state = self._load()
+            self._reconcile_durable_frozen_candidate(plan, state)
             if state["holdout_decision"] is None and self._holdout_result_path.is_file():
                 # Crash recovery between durable holdout_result.json and _save_state:
                 # reconcile the verified durable result without re-running holdout evaluation.

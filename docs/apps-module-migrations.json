@@ -558,6 +558,7 @@
       "src/inferrsi/apps/cli/__init__.py",
       "src/inferrsi/apps/workflows/campaign.py",
       "src/inferrsi/apps/workflows/indexer_comparison.py",
+      "src/inferrsi/apps/workflows/indexer_evolution.py",
       "src/inferrsi/apps/workflows/session_knowledge.py",
       "tests/apps/test_apps_context_provider.py",
       "tests/apps/test_apps_knowledge.py",

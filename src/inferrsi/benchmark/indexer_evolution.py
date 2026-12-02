@@ -296,6 +296,21 @@ def select_development_candidate(
     }
 
 
+def _corpora_digests(report: Mapping) -> dict[str, str] | None:
+    metadata = report.get("metadata")
+    if not isinstance(metadata, Mapping) or "corpora" not in metadata:
+        return None
+    corpora = metadata.get("corpora")
+    if not isinstance(corpora, Mapping) or not corpora:
+        return {}
+    digests: dict[str, str] = {}
+    for scope, info in corpora.items():
+        if not isinstance(info, Mapping) or not isinstance(info.get("corpus_sha256"), str):
+            return {}
+        digests[str(scope)] = info["corpus_sha256"]
+    return digests
+
+
 def check_rerun_agreement(
     dev_report: Mapping,
     rerun_report: Mapping,
@@ -303,7 +318,16 @@ def check_rerun_agreement(
     development_split: str = "development",
     require_zero_regressions: bool = True,
 ) -> dict:
-    """Require the mandatory rerun to confirm the development improvement."""
+    """Require the mandatory rerun to confirm the development improvement on the same corpus."""
+    dev_corpora = _corpora_digests(dev_report)
+    rerun_corpora = _corpora_digests(rerun_report)
+    if dev_corpora is not None or rerun_corpora is not None:
+        if not dev_corpora or not rerun_corpora or dev_corpora != rerun_corpora:
+            return {
+                "decision": "retain_h0",
+                "reason": "rerun_corpus_mismatch",
+                "scope": "cpu_retrieval_only",
+            }
     rerun_selection = select_development_candidate(
         rerun_report,
         development_split=development_split,

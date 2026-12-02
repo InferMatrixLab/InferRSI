@@ -1378,3 +1378,278 @@ def test_provider_settlement_crash_boundary_is_idempotent_and_never_free(
     assert held["state"]["budget"]["reserved_units"] == pytest.approx(6.0)
     assert held["state"]["budget"]["effective_remaining_units"] == pytest.approx(4.0)
     assert held["state"]["budget"]["usage_tokens_known"] is False
+
+
+def test_settlement_receipt_recovers_dispatching_and_running_native_jobs_without_callback(
+    tmp_path, monkeypatch,
+):
+    """Crash after durable settlement.json before bind or record recovers without provider query."""
+    from inferrsi.harness.manager._agent_sessions import agent_session_status
+    from inferrsi.harness.manager.search import indexer_evolution as mod
+
+    cap_path, cap_sha = _write_verified_capture(tmp_path / "cap.json", "cap1", "dev evidence")
+    evidence = [{"evidence_id": "cap1", "split": "development", "path": cap_path}]
+    config = validate_evolution_config({
+        "max_rounds": 3,
+        "total_budget_units": 10.0,
+        "call_reservation_units": 6.0,
+        "context_bytes": 65536,
+    })
+
+    def _reply_2_units(job_id, handoff, delivery_receipt):
+        return {
+            "job_id": job_id,
+            "session_id": f"sess-{job_id[:8]}",
+            "state": "completed",
+            "budget_units_used": 2.0,
+            "usage": {"input_tokens": 300, "output_tokens": 120},
+            "proposal": _proposal_for("cand-paid", 4.0, "cap1", cap_sha),
+        }
+
+    # 1. Crash after settlement.json is durable and BEFORE bind_agent_session (state=dispatching).
+    run_before_bind = tmp_path / "crash_before_bind"
+    c1 = IndexerEvolutionController.prepare(
+        run_before_bind,
+        config=config,
+        h0_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+    )
+    orig_bind = mod.bind_agent_session
+    monkeypatch.setattr(
+        mod, "bind_agent_session",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("crash before bind")),
+    )
+    with pytest.raises(RuntimeError, match="crash before bind"):
+        c1.run_round(
+            evidence_inputs=evidence,
+            validate_proposal_fn=_validate_prop,
+            build_candidate_fn=_build_cand,
+            evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
+            select_dev_fn=select_development_candidate,
+            check_rerun_fn=check_rerun_agreement,
+            provider_submit_fn=_reply_2_units,
+        )
+    monkeypatch.setattr(mod, "bind_agent_session", orig_bind)
+    job_dir_1 = run_before_bind / "evolver_jobs" / "round_001" / "session"
+    assert agent_session_status(job_dir_1)["state"] == "dispatching"
+    assert (run_before_bind / "evolver_jobs" / "round_001" / "settlement.json").is_file()
+
+    # Reopen and reconcile WITHOUT any provider lookup (None callback or returning None).
+    r1 = IndexerEvolutionController(run_before_bind)
+    rec1 = r1.reconcile_uncertain_calls(reconcile_fn=None)
+    assert rec1["reconciled"][0]["outcome"] == "settled_from_receipt"
+    assert agent_session_status(job_dir_1)["state"] == "completed"
+    rec1_again = r1.reconcile_uncertain_calls(reconcile_fn=lambda jid: None)
+    assert rec1_again["reconciled"] == []
+    b1 = rec1_again["state"]["budget"]
+    assert b1["spent_units"] == pytest.approx(2.0)
+    assert b1["reserved_units"] == pytest.approx(0.0)
+    assert b1["effective_remaining_units"] == pytest.approx(8.0)
+    assert b1["total_input_tokens"] == 300
+    assert b1["total_output_tokens"] == 120
+
+    # 2. Crash after bind_agent_session and BEFORE record_agent_session (state=running).
+    run_before_record = tmp_path / "crash_before_record"
+    c2 = IndexerEvolutionController.prepare(
+        run_before_record,
+        config=config,
+        h0_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+    )
+    orig_record = mod.record_agent_session
+    monkeypatch.setattr(
+        mod, "record_agent_session",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("crash before record")),
+    )
+    with pytest.raises(RuntimeError, match="crash before record"):
+        c2.run_round(
+            evidence_inputs=evidence,
+            validate_proposal_fn=_validate_prop,
+            build_candidate_fn=_build_cand,
+            evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
+            select_dev_fn=select_development_candidate,
+            check_rerun_fn=check_rerun_agreement,
+            provider_submit_fn=_reply_2_units,
+        )
+    monkeypatch.setattr(mod, "record_agent_session", orig_record)
+    job_dir_2 = run_before_record / "evolver_jobs" / "round_001" / "session"
+    assert agent_session_status(job_dir_2)["state"] == "running"
+
+    r2 = IndexerEvolutionController(run_before_record)
+    rec2 = r2.reconcile_uncertain_calls(reconcile_fn=None)
+    assert rec2["reconciled"][0]["outcome"] == "settled_from_receipt"
+    assert agent_session_status(job_dir_2)["state"] == "completed"
+    b2 = r2.status()["budget"]
+    assert b2["spent_units"] == pytest.approx(2.0)
+    assert b2["reserved_units"] == pytest.approx(0.0)
+    assert b2["effective_remaining_units"] == pytest.approx(8.0)
+    assert b2["total_input_tokens"] == 300
+    assert b2["total_output_tokens"] == 120
+
+
+def test_durable_frozen_candidate_recovers_on_last_round_before_max_rounds_check(
+    tmp_path, monkeypatch,
+):
+    """Crash after frozen_candidate.json on the last round still recovers ready_for_holdout."""
+    from inferrsi.harness.manager.search import indexer_evolution as mod
+
+    cap_path, cap_sha = _write_verified_capture(tmp_path / "cap.json", "cap1", "dev evidence")
+    evidence = [{"evidence_id": "cap1", "split": "development", "path": cap_path}]
+    config = validate_evolution_config({
+        "max_rounds": 1,
+        "total_budget_units": 6.0,
+        "call_reservation_units": 1.0,
+        "context_bytes": 65536,
+    })
+
+    def _crash_after_frozen_write(run_dir: Path) -> None:
+        ctrl = IndexerEvolutionController.prepare(
+            run_dir,
+            config=config,
+            h0_receipt=H0_RECEIPT,
+            space_document=SPACE.document(),
+            space_sha256=SPACE.digest(),
+        )
+        orig_durable = mod.durable_write_json
+
+        def _fail_candidate_policy(path, payload, *, exclusive=False):
+            if Path(path).name == "candidate_policy.json":
+                raise RuntimeError("crash after frozen_candidate.json")
+            return orig_durable(path, payload, exclusive=exclusive)
+
+        monkeypatch.setattr(mod, "durable_write_json", _fail_candidate_policy)
+        with pytest.raises(RuntimeError, match="crash after frozen_candidate.json"):
+            ctrl.run_round(
+                evidence_inputs=evidence,
+                validate_proposal_fn=_validate_prop,
+                build_candidate_fn=_build_cand,
+                evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
+                select_dev_fn=select_development_candidate,
+                check_rerun_fn=check_rerun_agreement,
+                provider_submit_fn=lambda jid, h, d: {
+                    "job_id": jid,
+                    "session_id": f"s-{jid[:8]}",
+                    "state": "completed",
+                    "budget_units_used": 1.0,
+                    "usage": {"input_tokens": 50, "output_tokens": 20},
+                    "proposal": _proposal_for("cand-last-round", 4.0, "cap1", cap_sha),
+                },
+            )
+        monkeypatch.setattr(mod, "durable_write_json", orig_durable)
+        assert (run_dir / "frozen_candidate.json").is_file()
+        assert not (run_dir / "candidate_policy.json").exists()
+        raw_state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+        assert raw_state["frozen_candidate"] is None
+        assert raw_state["current_round"] == 1
+
+    # 1. Reopen and call run_round -> must recognize frozen candidate instead of max_rounds H0.
+    run1 = tmp_path / "frozen_last_round_1"
+    _crash_after_frozen_write(run1)
+    reopened1 = IndexerEvolutionController(run1)
+    with pytest.raises(ValueError, match="Candidate is already frozen"):
+        reopened1.run_round(
+            evidence_inputs=evidence,
+            validate_proposal_fn=_validate_prop,
+            build_candidate_fn=_build_cand,
+            evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
+            select_dev_fn=select_development_candidate,
+            check_rerun_fn=check_rerun_agreement,
+            provider_submit_fn=lambda jid, h, d: None,
+        )
+    assert (run1 / "candidate_policy.json").is_file()
+    st1 = reopened1.status()
+    assert st1["status"] == "ready_for_holdout"
+    assert st1["frozen_candidate"]["candidate_receipt"]["id"] == "cand-last-round"
+
+    # Holdout gate proceeds cleanly on the recovered frozen candidate.
+    gate = reopened1.run_holdout_gate(
+        evaluate_holdout_fn=lambda cand: _make_report("heldout", "improved"),
+        gate_holdout_fn=evaluate_holdout_gate,
+    )
+    assert gate["decision"] == "accept_h1"
+    assert reopened1.status()["status"] == "accepted_h1"
+
+    # 2. Reopen and call status() directly -> also restores candidate_policy.json & state.
+    run2 = tmp_path / "frozen_last_round_2"
+    _crash_after_frozen_write(run2)
+    reopened2 = IndexerEvolutionController(run2)
+    st2 = reopened2.status()
+    assert st2["status"] == "ready_for_holdout"
+    assert (run2 / "candidate_policy.json").is_file()
+
+
+def test_trace_summary_ignores_capture_whose_bytes_disagree_with_expected_sha(tmp_path):
+    """A capture file replaced after recording its sha256 must not leak into session_01:trace."""
+    sdir = tmp_path / "dev_sess_tampered_cap"
+    (sdir / "knowledge").mkdir(parents=True)
+    cap_path = sdir / "knowledge" / "cap-001.json"
+
+    first_path, first_sha = _write_verified_capture(
+        cap_path, "cap-001", "first legitimate content",
+    )
+    assert first_path == cap_path
+    # Overwrite with a second valid capture referencing package:skill.second.
+    second_cap = {
+        "kind": "service_knowledge_context",
+        "context_id": "cap-001",
+        "request": {"query": "second query", "backend": "cuda", "limit": 5},
+        "selection": {"method": "find-lexical-v1", "ranking_policy": H0_RECEIPT},
+        "items": [{"id": "package:skill.second", "score": 42.0}],
+        "omissions": [],
+        "context_omissions": [],
+        "context_bytes_used": 0,
+        "contexts": [],
+        "retrieval": {"schema_version": 1, "entrypoint": "find", "display": {"matched": 1}},
+    }
+    cap_path.write_text(json.dumps(second_cap), encoding="utf-8")
+
+    plan = {
+        "schema_version": 3,
+        "evaluation_mode": "service_reuse",
+        "task": "project:example-engine",
+        "diagnosis_required": False,
+        "ranking_policy": H0_RECEIPT,
+        "evaluation_settings": {"protocol_id": "example-proto"},
+    }
+    campaign = {
+        "campaign_id": "camp-sha-check",
+        "evaluation_mode": "service_reuse",
+        "protocol_id": "example-proto",
+        "diagnosis_required": False,
+        "ranking_policy": H0_RECEIPT,
+    }
+    state = {
+        "schema_version": 2,
+        "protocol_id": "example-proto",
+        "state": "completed",
+        "rounds": [],
+        "attempts": [],
+        "contexts": [
+            {
+                "path": "knowledge/cap-001.json",
+                "kind": "knowledge_search",
+                "round": 1,
+                "sha256": first_sha,
+            },
+        ],
+    }
+    (sdir / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    (sdir / "campaign.json").write_text(json.dumps(campaign), encoding="utf-8")
+    (sdir / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    evidence = collect_session_trace_evidence([sdir], output_dir=tmp_path / "traces")
+    serialized, receipt = pack_evolver_context(
+        evidence,
+        parent_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        context_bytes=65536,
+    )
+    assert "package:skill.second" not in serialized
+    trace_doc = json.loads((tmp_path / "traces" / "session_01_trace.json").read_text("utf-8"))
+    assert trace_doc["knowledge_queries"] == []
+    assert any(
+        om["evidence_id"] == "session_01:capture:cap-001" and om["reason"] == "hash_mismatch"
+        for om in receipt["omitted_evidence"]
+    )
