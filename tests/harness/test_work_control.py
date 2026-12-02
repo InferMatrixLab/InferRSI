@@ -156,9 +156,20 @@ def test_blocked_reconciliation_requires_settlement_and_preserves_accounting(con
     }
 
 
-@pytest.mark.parametrize("advance_s", [0.2, 60.0])
-def test_expired_claim_cannot_start_and_does_not_charge_unstarted_work(control, clock, advance_s):
-    claim(control)
+@pytest.mark.parametrize(
+    ("claim_offset_s", "advance_s", "expected_deadline"),
+    [
+        pytest.param(0.0, 0.2, FIXED_NOW + 0.2, id="operation-cap"),
+        pytest.param(59.95, 0.05, FIXED_NOW + 60.0, id="campaign-cutoff"),
+    ],
+)
+def test_expired_claim_cannot_start_and_does_not_charge_unstarted_work(
+    control, clock, claim_offset_s, advance_s, expected_deadline
+):
+    clock[0] += claim_offset_s
+    claimed = claim(control)
+    assert claimed["deadline"] == FIXED_NOW + 60.0
+    assert claimed["operations"]["work"]["deadline"] == expected_deadline
     clock[0] += advance_s
     with pytest.raises(ValueError, match="expired"):
         control.launch("campaign", "work")
