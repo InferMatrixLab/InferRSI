@@ -10,7 +10,10 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from inferrsi.benchmark.indexer_comparison import DEFAULT_COMPARISON_POLICY
+from inferrsi.benchmark.indexer_comparison import (
+    DEFAULT_COMPARISON_POLICY,
+    validate_query_suite,
+)
 from inferrsi.benchmark.indexer_evolution import (
     canonical_weight_key,
     check_rerun_agreement,
@@ -34,6 +37,7 @@ from inferrsi.knowledge.ranking_policy import (
 from ..storage.artifacts import atomic_write_json
 from .indexer_comparison import (
     MAX_POLICY_BYTES,
+    MAX_SUITE_BYTES,
     _read_json_object,
     _resolve_policy,
     _space_from_document,
@@ -43,6 +47,52 @@ from .indexer_comparison import (
 
 def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _hash_query_suite_mapping(suite: Mapping) -> str:
+    raw = json.dumps(
+        suite, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _load_and_pin_query_suite(
+    *,
+    path: Path | None,
+    suite: Mapping | None,
+    label: str,
+    allowed_split: str,
+) -> tuple[dict, str]:
+    """Read, validate, and SHA-256-pin a query suite before creating the evolution plan."""
+    if path is not None:
+        raw_doc, suite_sha256 = _read_json_object(
+            path, label=label, max_bytes=MAX_SUITE_BYTES,
+        )
+    else:
+        assert suite is not None
+        if not isinstance(suite, Mapping):
+            raise ValueError(f"{label} must be a mapping")
+        raw_doc = dict(suite)
+        suite_sha256 = _hash_query_suite_mapping(raw_doc)
+    validate_query_suite(raw_doc, allowed_splits=(allowed_split,))
+    return raw_doc, suite_sha256
+
+
+def _verify_pinned_query_suite(
+    *,
+    path: Path | None,
+    suite: Mapping | None,
+    expected_sha256: str,
+    label: str,
+    allowed_split: str,
+) -> dict:
+    """Re-read and verify a query suite still matches the SHA-256 frozen in plan.json."""
+    raw_doc, actual_sha256 = _load_and_pin_query_suite(
+        path=path, suite=suite, label=label, allowed_split=allowed_split,
+    )
+    if actual_sha256 != expected_sha256:
+        raise ValueError(f"{label} changed after evolution plan freeze")
+    return raw_doc
 
 
 def _summarize_dev_baseline(report: Mapping) -> dict:
@@ -196,6 +246,24 @@ def run_indexer_evolution(
     if dev_sessions:
         validate_dev_session_dirs(dev_sessions, heldout_split=config["heldout_split"])
 
+    # Pin and validate both dev and (optional) held-out query suites BEFORE creating plan.json
+    # so missing or late-created suites are refused with zero writes and only digests are frozen.
+    pinned_dev_suite, dev_suite_sha256 = _load_and_pin_query_suite(
+        path=dev_queries_path,
+        suite=dev_query_suite,
+        label="--dev-queries",
+        allowed_split=config["development_split"],
+    )
+    has_holdout = heldout_queries_path is not None or heldout_query_suite is not None
+    heldout_suite_sha256: str | None = None
+    if has_holdout:
+        _, heldout_suite_sha256 = _load_and_pin_query_suite(
+            path=heldout_queries_path,
+            suite=heldout_query_suite,
+            label="--heldout-queries",
+            allowed_split=config["heldout_split"],
+        )
+
     controller = IndexerEvolutionController.prepare(
         output_dir,
         config=config,
@@ -205,6 +273,8 @@ def run_indexer_evolution(
         evolver_mode=evolver_mode,
         model=model,
         effort=effort,
+        dev_query_suite_sha256=dev_suite_sha256,
+        heldout_query_suite_sha256=heldout_suite_sha256,
     )
 
     session_evidence: list[dict] = []
@@ -225,8 +295,7 @@ def run_indexer_evolution(
 
     if evidence_inputs is None:
         baseline_report = compare_indexer_policies(
-            queries_path=dev_queries_path,
-            query_suite=dev_query_suite,
+            query_suite=pinned_dev_suite,
             baseline_policy=h0_policy,
             candidate_policy=h0_policy,
             context_bytes_override=context_bytes_override,
@@ -248,11 +317,8 @@ def run_indexer_evolution(
         }
         # Always prioritize compact summaries (h0_dev_baseline + session traces) ahead of
         # raw session captures so long sessions cannot crowd out baseline diagnostics.
-        active_evidence: list[dict] = [
-            h0_baseline_entry,
-            *session_summaries,
-            *session_captures,
-        ]
+        leading_evidence: list[dict] = [h0_baseline_entry, *session_summaries]
+        trailing_evidence: list[dict] = [*session_captures]
     else:
         caller_items = [dict(item) for item in evidence_inputs]
         caller_summaries = [
@@ -261,12 +327,8 @@ def run_indexer_evolution(
         caller_others = [
             item for item in caller_items if item.get("kind") != "development_summary"
         ]
-        active_evidence = [
-            *caller_summaries,
-            *session_summaries,
-            *session_captures,
-            *caller_others,
-        ]
+        leading_evidence = [*caller_summaries, *session_summaries]
+        trailing_evidence = [*session_captures, *caller_others]
 
     tried_vectors: set[tuple[tuple[str, float], ...]] = {canonical_weight_key(h0_policy.weights)}
 
@@ -287,10 +349,16 @@ def run_indexer_evolution(
         return cand.receipt()
 
     def _evaluate_dev(candidate_receipt: Mapping, _stage: str) -> dict:
+        verified_dev_suite = _verify_pinned_query_suite(
+            path=dev_queries_path,
+            suite=dev_query_suite,
+            expected_sha256=dev_suite_sha256,
+            label="--dev-queries",
+            allowed_split=config["development_split"],
+        )
         cand_policy = RankingPolicy.from_configuration(candidate_receipt)
         return compare_indexer_policies(
-            queries_path=dev_queries_path,
-            query_suite=dev_query_suite,
+            query_suite=verified_dev_suite,
             baseline_policy=h0_policy,
             candidate_policy=cand_policy,
             space=resolved_space,
@@ -330,9 +398,16 @@ def run_indexer_evolution(
         )
 
     round_outcomes: list[dict] = []
+    prior_round_summaries: list[dict] = []
+    history_entry: dict | None = None
     for _ in range(config["max_rounds"]):
+        round_evidence = (
+            [*leading_evidence, history_entry, *trailing_evidence]
+            if history_entry is not None
+            else [*leading_evidence, *trailing_evidence]
+        )
         step = controller.run_round(
-            evidence_inputs=active_evidence,
+            evidence_inputs=round_evidence,
             validate_proposal_fn=_validate_proposal,
             build_candidate_fn=_build_candidate,
             evaluate_dev_fn=_evaluate_dev,
@@ -346,18 +421,69 @@ def run_indexer_evolution(
         )
         round_outcomes.append(step)
         terminal = ("frozen_for_holdout", "stopped", "declined", "interrupted_uncertain")
-        if step["outcome"] in terminal:
+        if (
+            step["outcome"] in terminal
+            or step["state"]["status"] == "completed_h0_retained"
+        ):
             break
+        round_rec = step.get("round")
+        if isinstance(round_rec, Mapping):
+            proposal = round_rec.get("proposal") or {}
+            prior_round_summaries.append({
+                "round": round_rec.get("round"),
+                "outcome": round_rec.get("outcome"),
+                "reason": round_rec.get("reason"),
+                "candidate_id": proposal.get("candidate_id"),
+                "weight_overrides": proposal.get("weight_overrides"),
+                "dev_conclusion": round_rec.get("dev_conclusion"),
+                "dev_summary": round_rec.get("dev_summary"),
+            })
+            history_path = (
+                controller.root
+                / "diagnostics"
+                / f"round_history_through_{len(prior_round_summaries):03d}.json"
+            )
+            history_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(
+                history_path,
+                {
+                    "kind": "development_round_history",
+                    "split": config["development_split"],
+                    "rounds": list(prior_round_summaries),
+                },
+            )
+            history_entry = {
+                "evidence_id": f"dev_round_history_r{len(prior_round_summaries):03d}",
+                "split": config["development_split"],
+                "kind": "development_summary",
+                "path": history_path,
+                "expected_sha256": _sha256_file(history_path),
+            }
 
     holdout_outcome: dict | None = None
-    has_holdout = heldout_queries_path is not None or heldout_query_suite is not None
     current_state = controller.status()
     if current_state["frozen_candidate"] is not None and has_holdout:
+        assert heldout_suite_sha256 is not None
+        # Verify the pinned held-out suite still matches plan.json BEFORE claiming the gate.
+        _verify_pinned_query_suite(
+            path=heldout_queries_path,
+            suite=heldout_query_suite,
+            expected_sha256=heldout_suite_sha256,
+            label="--heldout-queries",
+            allowed_split=config["heldout_split"],
+        )
+
         def _evaluate_holdout(candidate_receipt: Mapping) -> dict:
+            verified_holdout_suite = _verify_pinned_query_suite(
+                path=heldout_queries_path,
+                suite=heldout_query_suite,
+                expected_sha256=heldout_suite_sha256,
+                label="--heldout-queries",
+                allowed_split=config["heldout_split"],
+            )
             cand_policy = RankingPolicy.from_configuration(candidate_receipt)
             return compare_indexer_policies(
-                queries_path=heldout_queries_path,
-                query_suite=heldout_query_suite,
+                query_suite=verified_holdout_suite,
                 baseline_policy=h0_policy,
                 candidate_policy=cand_policy,
                 space=resolved_space,
@@ -393,6 +519,8 @@ def run_indexer_evolution(
         ),
         "evolver_mode": evolver_mode,
         "dev_sessions_ingested": len(dev_sessions or ()),
+        "dev_query_suite_sha256": dev_suite_sha256,
+        "heldout_query_suite_sha256": heldout_suite_sha256,
         "status": final_state["status"],
         "stop_reason": final_state["stop_reason"],
         "h0_receipt": final_state["h0_receipt"],

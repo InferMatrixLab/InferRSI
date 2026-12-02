@@ -827,7 +827,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         help="Optional uniform context byte budget override for Indexer evaluation",
     )
     indexer_evolve.add_argument(
-        "--metric", action="append", choices=INDEXER_METRICS, default=[],
+        "--metric", action="append", choices=_INDEXER_METRICS, default=[],
         help="Select metrics for descriptive comparison; repeatable",
     )
     indexer_evolve.add_argument("--tolerance", type=float, default=0.0)

@@ -1121,3 +1121,260 @@ def test_session_collector_prioritizes_traces_and_finds_ahead_of_large_reads(tmp
         "session_01:capture:read-001",
     ]
     assert receipt["omitted_evidence"][0]["reason"] == "context_limit"
+
+
+def test_holdout_durable_result_crash_window_reconciles_without_reevaluating(
+    tmp_path, monkeypatch,
+):
+    """Crash after durable holdout_result.json before _save_state reconciles cleanly."""
+    from inferrsi.harness.manager.search import indexer_evolution as mod
+
+    cap_path, cap_sha = _write_verified_capture(tmp_path / "cap.json", "cap1", "dev evidence")
+    evidence = [{"evidence_id": "cap1", "split": "development", "path": cap_path}]
+    config = validate_evolution_config({
+        "max_rounds": 2, "total_budget_units": 6.0, "call_reservation_units": 1.0,
+        "context_bytes": 65536,
+    })
+
+    def _prepare_and_crash_after_holdout_result(run_dir: Path) -> tuple[list[str], dict]:
+        controller = IndexerEvolutionController.prepare(
+            run_dir,
+            config=config,
+            h0_receipt=H0_RECEIPT,
+            space_document=SPACE.document(),
+            space_sha256=SPACE.digest(),
+        )
+
+        def _submit(job_id, handoff, delivery_receipt):
+            return {
+                "job_id": job_id,
+                "session_id": f"s-{job_id[:8]}",
+                "state": "completed",
+                "budget_units_used": 1.0,
+                "usage": {"input_tokens": 50, "output_tokens": 20},
+                "proposal": _proposal_for("cand-win", 4.0, "cap1", cap_sha),
+            }
+
+        frozen_step = controller.run_round(
+            evidence_inputs=evidence,
+            validate_proposal_fn=_validate_prop,
+            build_candidate_fn=_build_cand,
+            evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
+            select_dev_fn=select_development_candidate,
+            check_rerun_fn=check_rerun_agreement,
+            provider_submit_fn=_submit,
+        )
+        assert frozen_step["outcome"] == "frozen_for_holdout"
+        cand_receipt = frozen_step["round"]["candidate_receipt"]
+
+        eval_calls: list[str] = []
+        orig_durable = mod.durable_write_json
+
+        def _crash_on_selected_policy(path, payload, *, exclusive=False):
+            if Path(path).name == "selected_policy.json":
+                raise RuntimeError("simulated crash between holdout_result.json and _save_state")
+            return orig_durable(path, payload, exclusive=exclusive)
+
+        monkeypatch.setattr(mod, "durable_write_json", _crash_on_selected_policy)
+        with pytest.raises(RuntimeError, match="simulated crash"):
+            controller.run_holdout_gate(
+                evaluate_holdout_fn=lambda cand: eval_calls.append(cand["id"])
+                or _make_report("heldout", "improved"),
+                gate_holdout_fn=evaluate_holdout_gate,
+            )
+        monkeypatch.setattr(mod, "durable_write_json", orig_durable)
+        # Verify the exact pre-recovery on-disk boundary: holdout_result.json exists,
+        # selected_policy.json does not, and raw state.json still says holdout_claimed.
+        assert (run_dir / "holdout_claim.json").is_file()
+        assert (run_dir / "holdout_result.json").is_file()
+        assert not (run_dir / "selected_policy.json").exists()
+        raw_state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+        assert raw_state["status"] == "holdout_claimed"
+        assert raw_state["holdout_decision"] is None
+        return eval_calls, cand_receipt
+
+    # 1. Recovery via run_holdout_gate reconciles into accepted_h1 without re-running evaluator.
+    run_gate = tmp_path / "crash_recover_gate"
+    eval_calls, cand_receipt = _prepare_and_crash_after_holdout_result(run_gate)
+    reloaded = IndexerEvolutionController(run_gate)
+    recovered = reloaded.run_holdout_gate(
+        evaluate_holdout_fn=lambda cand: eval_calls.append("SHOULD_NOT_RUN")
+        or _make_report("heldout", "regressed"),
+        gate_holdout_fn=evaluate_holdout_gate,
+    )
+    assert recovered["decision"] == "accept_h1"
+    assert recovered["reconciled"] is True
+    assert recovered["selected_rule"] == cand_receipt
+    assert eval_calls == ["cand-win"]
+    assert (run_gate / "selected_policy.json").is_file()
+    assert reloaded.status()["status"] == "accepted_h1"
+    assert reloaded.status()["selected_rule"] == cand_receipt
+    # Once reconciled into terminal state, any subsequent holdout call is still refused.
+    with pytest.raises(ValueError, match="single-use and has already been claimed"):
+        reloaded.run_holdout_gate(
+            evaluate_holdout_fn=lambda cand: eval_calls.append("SHOULD_NOT_RUN_2")
+            or _make_report("heldout", "improved"),
+            gate_holdout_fn=evaluate_holdout_gate,
+        )
+    assert eval_calls == ["cand-win"]
+
+    # 2. Recovery via status() alone also reconciles durable holdout_result.json into state.json.
+    run_status = tmp_path / "crash_recover_status"
+    _, cand_receipt_2 = _prepare_and_crash_after_holdout_result(run_status)
+    reloaded_2 = IndexerEvolutionController(run_status)
+    st2 = reloaded_2.status()
+    assert st2["status"] == "accepted_h1"
+    assert st2["holdout_decision"]["decision"] == "accept_h1"
+    assert st2["selected_rule"] == cand_receipt_2
+    assert (run_status / "selected_policy.json").is_file()
+
+    # 3. Tampered holdout_result.json is rejected during recovery.
+    run_tampered = tmp_path / "crash_tampered"
+    _prepare_and_crash_after_holdout_result(run_tampered)
+    res_path = run_tampered / "holdout_result.json"
+    tampered = json.loads(res_path.read_text(encoding="utf-8"))
+    tampered["selected_rule"] = H0_RECEIPT
+    res_path.write_text(json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(ValueError, match="selected_rule disagrees"):
+        IndexerEvolutionController(run_tampered).status()
+
+
+def test_provider_settlement_crash_boundary_is_idempotent_and_never_free(
+    tmp_path, monkeypatch,
+):
+    """Completed provider call interrupted before state save charges exactly once on restart."""
+    cap_path, cap_sha = _write_verified_capture(tmp_path / "cap.json", "cap1", "dev evidence")
+    evidence = [{"evidence_id": "cap1", "split": "development", "path": cap_path}]
+    config = validate_evolution_config({
+        "max_rounds": 3,
+        "total_budget_units": 10.0,
+        "call_reservation_units": 6.0,
+        "context_bytes": 65536,
+    })
+
+    def _reply_2_units(job_id, handoff, delivery_receipt):
+        return {
+            "job_id": job_id,
+            "session_id": f"sess-{job_id[:8]}",
+            "state": "completed",
+            "budget_units_used": 2.0,
+            "usage": {"input_tokens": 300, "output_tokens": 120},
+            "proposal": _proposal_for("cand-paid", 4.0, "cap1", cap_sha),
+        }
+
+    # 1. Crash inside evaluate_dev_fn after provider reply & native terminal state.
+    run_eval_crash = tmp_path / "eval_crash"
+    c1 = IndexerEvolutionController.prepare(
+        run_eval_crash,
+        config=config,
+        h0_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+    )
+    with pytest.raises(RuntimeError, match="eval interrupted"):
+        c1.run_round(
+            evidence_inputs=evidence,
+            validate_proposal_fn=_validate_prop,
+            build_candidate_fn=_build_cand,
+            evaluate_dev_fn=lambda cand, stage: (_ for _ in ()).throw(
+                RuntimeError("eval interrupted")
+            ),
+            select_dev_fn=select_development_candidate,
+            check_rerun_fn=check_rerun_agreement,
+            provider_submit_fn=_reply_2_units,
+        )
+    r1 = IndexerEvolutionController(run_eval_crash)
+    for _ in range(2):
+        rec = r1.reconcile_uncertain_calls(reconcile_fn=lambda jid: None)
+        b = rec["state"]["budget"]
+        assert b["spent_units"] == pytest.approx(2.0)
+        assert b["reserved_units"] == pytest.approx(0.0)
+        assert b["effective_remaining_units"] == pytest.approx(8.0)
+        assert b["total_input_tokens"] == 300
+        assert b["total_output_tokens"] == 120
+        assert b["evolver_calls_reconciled"] == 1
+
+    # 2. Exact write-boundary crash: fail the _save_state right AFTER record_agent_session
+    # so state.json on disk still has reserved=6, spent=0 while native job is completed.
+    run_save_crash = tmp_path / "save_crash"
+    c2 = IndexerEvolutionController.prepare(
+        run_save_crash,
+        config=config,
+        h0_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+    )
+    orig_save = c2._save_state
+    save_calls = {"n": 0}
+
+    def _crash_on_settlement_save(state):
+        save_calls["n"] += 1
+        # Save #1 reserves budget, #2 records submission, #3 persists post-reply settlement.
+        if save_calls["n"] == 3:
+            raise RuntimeError("simulated crash before settlement _save_state")
+        return orig_save(state)
+
+    monkeypatch.setattr(c2, "_save_state", _crash_on_settlement_save)
+    with pytest.raises(RuntimeError, match="before settlement _save_state"):
+        c2.run_round(
+            evidence_inputs=evidence,
+            validate_proposal_fn=_validate_prop,
+            build_candidate_fn=_build_cand,
+            evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
+            select_dev_fn=select_development_candidate,
+            check_rerun_fn=check_rerun_agreement,
+            provider_submit_fn=_reply_2_units,
+        )
+    raw_pre = json.loads((run_save_crash / "state.json").read_text(encoding="utf-8"))
+    assert raw_pre["budget"]["spent_units"] == 0.0
+    assert len(raw_pre["budget"]["active_reservations"]) == 1
+
+    r2 = IndexerEvolutionController(run_save_crash)
+    first_rec = r2.reconcile_uncertain_calls(reconcile_fn=lambda jid: None)
+    assert first_rec["reconciled"][0]["outcome"] == "settled_from_receipt"
+    second_rec = r2.reconcile_uncertain_calls(reconcile_fn=lambda jid: None)
+    assert second_rec["reconciled"] == []
+    b2 = second_rec["state"]["budget"]
+    assert b2["spent_units"] == pytest.approx(2.0)
+    assert b2["reserved_units"] == pytest.approx(0.0)
+    assert b2["effective_remaining_units"] == pytest.approx(8.0)
+    assert b2["total_input_tokens"] == 300
+    assert b2["total_output_tokens"] == 120
+    assert b2["evolver_calls_reconciled"] == 1
+
+    # 3. Fail closed: terminal native job missing settlement.json retains its reservation.
+    run_missing = tmp_path / "missing_settlement"
+    c3 = IndexerEvolutionController.prepare(
+        run_missing,
+        config=config,
+        h0_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+    )
+    orig_save_3 = c3._save_state
+    save_calls_3 = {"n": 0}
+
+    def _crash_on_settlement_save_3(state):
+        save_calls_3["n"] += 1
+        if save_calls_3["n"] == 3:
+            raise RuntimeError("crash")
+        return orig_save_3(state)
+
+    monkeypatch.setattr(c3, "_save_state", _crash_on_settlement_save_3)
+    with pytest.raises(RuntimeError, match="crash"):
+        c3.run_round(
+            evidence_inputs=evidence,
+            validate_proposal_fn=_validate_prop,
+            build_candidate_fn=_build_cand,
+            evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
+            select_dev_fn=select_development_candidate,
+            check_rerun_fn=check_rerun_agreement,
+            provider_submit_fn=_reply_2_units,
+        )
+    (run_missing / "evolver_jobs" / "round_001" / "settlement.json").unlink()
+    r3 = IndexerEvolutionController(run_missing)
+    held = r3.reconcile_uncertain_calls(reconcile_fn=lambda jid: None)
+    assert held["reconciled"][0]["outcome"] == "terminal_missing_settlement_reservation_held"
+    assert held["state"]["budget"]["reserved_units"] == pytest.approx(6.0)
+    assert held["state"]["budget"]["effective_remaining_units"] == pytest.approx(4.0)
+    assert held["state"]["budget"]["usage_tokens_known"] is False

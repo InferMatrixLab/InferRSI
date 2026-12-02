@@ -273,3 +273,228 @@ def test_cli_dev_session_ingests_service_reuse_session_end_to_end(tmp_path, caps
         json.loads((out_dir / "candidate_policy.json").read_text(encoding="utf-8"))
     )
     assert cand.receipt() == report["frozen_candidate"]["candidate_receipt"]
+
+
+def test_workflow_pins_dev_and_holdout_suites_and_rejects_late_or_mutated_suites(tmp_path):
+    """Missing holdout at prepare time or swapped dev/holdout mid-run never yields acceptance."""
+    from inferrsi.harness.manager.search.indexer_evolution import IndexerEvolutionController
+
+    space = RankingSpace(bounds={"applicability": (0.0, 6.0, 2.0)}, base=DEFAULT_RANKING_POLICY)
+    dev_copy = tmp_path / "dev_copy.json"
+    dev_copy.write_text(DEV_FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
+    holdout_suite_doc = {
+        "schema_version": 1,
+        "label_scope": "synthetic CPU pin test only",
+        "cases": [
+            {
+                "id": "synth-pin-h1",
+                "split": "heldout",
+                "relevance": "UNIQUE_HOLDOUT_SENTINEL_XYZ P2pNccl KV transfer",
+                "limit": 5,
+                "context_bytes": 262144,
+                "relevant_ids": ["inferrsi.cuda.skills.audit_afd_p2p_exchanges"],
+            },
+        ],
+    }
+
+    # 1. Missing holdout path at prepare time is refused with ZERO writes, even if provider
+    # would have created it during round 1.
+    missing_holdout = tmp_path / "late_created_holdout.json"
+    out_missing = tmp_path / "evo_missing_holdout"
+    with pytest.raises(ValueError, match="--heldout-queries must name a regular JSON file"):
+        run_indexer_evolution(
+            output_dir=out_missing,
+            dev_queries_path=dev_copy,
+            heldout_queries_path=missing_holdout,
+            baseline_name="default",
+            space=space,
+            evolution_config={
+                "max_rounds": 2,
+                "total_budget_units": 6.0,
+                "call_reservation_units": 1.0,
+                "context_bytes": 65536,
+            },
+            evolver_mode="deterministic",
+            installed_library=True,
+        )
+    assert not out_missing.exists()
+
+    # 2. Replacing the holdout file after plan creation is refused before acceptance.
+    swapped_holdout = _write_json(tmp_path / "swapped_holdout.json", holdout_suite_doc)
+    out_swapped = tmp_path / "evo_swapped_holdout"
+
+    def _propose_and_swap_holdout(job_id, handoff, delivery_receipt):
+        assert "synth-pin-h1" not in handoff["prompt"]
+        assert "UNIQUE_HOLDOUT_SENTINEL_XYZ" not in handoff["prompt"]
+        mutated = {
+            **holdout_suite_doc,
+            "label_scope": "tampered after plan freeze",
+        }
+        _write_json(swapped_holdout, mutated)
+        first_ev = delivery_receipt["delivered_evidence"][0]
+        return {
+            "job_id": job_id,
+            "session_id": f"s-{job_id[:8]}",
+            "state": "completed",
+            "budget_units_used": 1.0,
+            "usage": {"input_tokens": 100, "output_tokens": 40},
+            "proposal": {
+                "parent_rule_id": DEFAULT_RANKING_POLICY.policy_id,
+                "parent_config_sha256": DEFAULT_RANKING_POLICY.receipt()["config_sha256"],
+                "candidate_id": "cand-app-6",
+                "weight_overrides": {"applicability": 6.0},
+                "hypothesis": "Lift applicability based on development baseline.",
+                "cited_evidence": [
+                    {"evidence_id": first_ev["evidence_id"], "sha256": first_ev["sha256"]},
+                ],
+                "applicability": "development CPU queries",
+            },
+        }
+
+    with pytest.raises(ValueError, match="--heldout-queries changed after evolution plan freeze"):
+        run_indexer_evolution(
+            output_dir=out_swapped,
+            dev_queries_path=dev_copy,
+            heldout_queries_path=swapped_holdout,
+            baseline_name="default",
+            space=space,
+            evolution_config={
+                "max_rounds": 2,
+                "total_budget_units": 6.0,
+                "call_reservation_units": 1.0,
+                "context_bytes": 65536,
+            },
+            evolver_mode="provider",
+            provider_submit_fn=_propose_and_swap_holdout,
+            installed_library=True,
+        )
+    # Plan pinned only the SHA-256 digest (zero holdout content), and holdout was never accepted.
+    plan_text = (out_swapped / "plan.json").read_text(encoding="utf-8")
+    plan_doc = json.loads(plan_text)
+    assert len(plan_doc["dev_query_suite_sha256"]) == 64
+    assert len(plan_doc["heldout_query_suite_sha256"]) == 64
+    assert "synth-pin-h1" not in plan_text
+    assert "UNIQUE_HOLDOUT_SENTINEL_XYZ" not in plan_text
+    st_swapped = IndexerEvolutionController(out_swapped).status()
+    assert st_swapped["holdout_claimed"] is False
+    assert st_swapped["status"] != "accepted_h1"
+
+    # 3. Replacing the development query suite mid-run is refused before evaluation.
+    dev_mutable = tmp_path / "dev_mutable.json"
+    dev_mutable.write_text(DEV_FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
+    out_dev_swap = tmp_path / "evo_swapped_dev"
+
+    def _propose_and_swap_dev(job_id, handoff, delivery_receipt):
+        mutated_dev = json.loads(dev_mutable.read_text(encoding="utf-8"))
+        mutated_dev["label_scope"] = "tampered dev suite"
+        _write_json(dev_mutable, mutated_dev)
+        first_ev = delivery_receipt["delivered_evidence"][0]
+        return {
+            "job_id": job_id,
+            "session_id": f"s-{job_id[:8]}",
+            "state": "completed",
+            "budget_units_used": 1.0,
+            "usage": {"input_tokens": 100, "output_tokens": 40},
+            "proposal": {
+                "parent_rule_id": DEFAULT_RANKING_POLICY.policy_id,
+                "parent_config_sha256": DEFAULT_RANKING_POLICY.receipt()["config_sha256"],
+                "candidate_id": "cand-app-6-devswap",
+                "weight_overrides": {"applicability": 6.0},
+                "hypothesis": "Test dev suite tamper refusal.",
+                "cited_evidence": [
+                    {"evidence_id": first_ev["evidence_id"], "sha256": first_ev["sha256"]},
+                ],
+                "applicability": "development CPU queries",
+            },
+        }
+
+    with pytest.raises(ValueError, match="--dev-queries changed after evolution plan freeze"):
+        run_indexer_evolution(
+            output_dir=out_dev_swap,
+            dev_queries_path=dev_mutable,
+            baseline_name="default",
+            space=space,
+            evolution_config={
+                "max_rounds": 2,
+                "total_budget_units": 6.0,
+                "call_reservation_units": 1.0,
+                "context_bytes": 65536,
+            },
+            evolver_mode="provider",
+            provider_submit_fn=_propose_and_swap_dev,
+            installed_library=True,
+        )
+
+
+def test_max_rounds_exhaustion_finalizes_terminal_h0_and_feeds_round_history(tmp_path):
+    """Exhausting max_rounds persists completed_h0_retained and feeds round-1 outcome to round 2."""
+    from inferrsi.harness.manager.search.indexer_evolution import IndexerEvolutionController
+
+    space = RankingSpace(bounds={"applicability": (0.0, 6.0, 1.0)}, base=DEFAULT_RANKING_POLICY)
+    out_dir = tmp_path / "evo_exhaust_2rounds"
+    seen_prompts: list[str] = []
+    seen_receipts: list[dict] = []
+    # Both values (0.0 and 1.0) fail to beat H0 (applicability=2.0) on DEV_FIXTURE.
+    planned_proposals = [
+        ("cand-r1-regress", {"applicability": 0.0}),
+        ("cand-r2-regress", {"applicability": 1.0}),
+    ]
+
+    def _two_round_provider(job_id, handoff, delivery_receipt):
+        idx = len(seen_prompts)
+        seen_prompts.append(handoff["prompt"])
+        seen_receipts.append(delivery_receipt)
+        cand_id, overrides = planned_proposals[idx]
+        first_ev = delivery_receipt["delivered_evidence"][0]
+        return {
+            "job_id": job_id,
+            "session_id": f"s-{idx + 1}",
+            "state": "completed",
+            "budget_units_used": 1.0,
+            "usage": {"input_tokens": 120, "output_tokens": 50},
+            "proposal": {
+                "parent_rule_id": DEFAULT_RANKING_POLICY.policy_id,
+                "parent_config_sha256": DEFAULT_RANKING_POLICY.receipt()["config_sha256"],
+                "candidate_id": cand_id,
+                "weight_overrides": overrides,
+                "hypothesis": f"Round {idx + 1} probe.",
+                "cited_evidence": [
+                    {"evidence_id": first_ev["evidence_id"], "sha256": first_ev["sha256"]},
+                ],
+                "applicability": "development CPU queries",
+            },
+        }
+
+    report = run_indexer_evolution(
+        output_dir=out_dir,
+        dev_queries_path=DEV_FIXTURE,
+        baseline_name="default",
+        space=space,
+        evolution_config={
+            "max_rounds": 2,
+            "total_budget_units": 10.0,
+            "call_reservation_units": 1.0,
+            "context_bytes": 65536,
+        },
+        evolver_mode="provider",
+        provider_submit_fn=_two_round_provider,
+        installed_library=True,
+    )
+    assert len(seen_prompts) == 2
+    assert report["rounds_attempted"] == 2
+    assert report["status"] == "completed_h0_retained"
+    assert report["stop_reason"] == "max_rounds_exhausted"
+    assert report["selected_rule"] == DEFAULT_RANKING_POLICY.receipt()
+
+    # Reopened controller agrees immediately without needing an extra run_round() call.
+    reopened = IndexerEvolutionController(out_dir).status()
+    assert reopened["status"] == "completed_h0_retained"
+    assert reopened["stop_reason"] == "max_rounds_exhausted"
+    assert reopened["selected_rule"] == DEFAULT_RANKING_POLICY.receipt()
+
+    # Round 2 receives a distinct prompt containing round 1's verified dev-only history summary.
+    assert seen_prompts[0] != seen_prompts[1]
+    assert "cand-r1-regress" in seen_prompts[1]
+    assert "retained_h0" in seen_prompts[1]
+    r2_ids = [ev["evidence_id"] for ev in seen_receipts[1]["delivered_evidence"]]
+    assert "dev_round_history_r001" in r2_ids
