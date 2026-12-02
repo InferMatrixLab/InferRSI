@@ -571,6 +571,12 @@ def test_bounded_collect_reports_empty_assembly_and_a_usable_retry(tmp_path, cap
     assert first == "Context assembly: 2 items returned, 0 contexts delivered, 0 UTF-8 bytes."
     assert second == f"Retry {ref} @ {returned[ref]} with --context-bytes {budget}."
 
+    assert main(["collect", "--id", largest["ref"], "--id", ref, "--limit", "1",
+                 "--context-bytes", "1", "--json"]) == 0
+    limited = json.loads(capsys.readouterr().out)
+    assert limited["omissions"] == [{"id": ref, "reason": "output_limit"}]
+    assert limited["context_delivery"]["retry"]["ref"] == largest["ref"]
+
     assert main(["collect", "--id", ref, "--revision", f"{ref}={returned[ref]}",
                  "--context-bytes", str(budget), "--json"]) == 0
     retry = json.loads(capsys.readouterr().out)

@@ -441,9 +441,17 @@ def test_collect_receipt_retains_identifiable_source(tmp_path, source):
 @pytest.mark.parametrize("empty", [False, True])
 def test_collect_inventory_receipt_is_not_a_search(tmp_path, empty):
     argv, stdout = _archive_collect(tmp_path, inventory=True, empty=empty)
+    response = json.loads(stdout)
+    capture = response["context"]
+    assert response["reference"]["kind"] == "empty_context"
+    assert "retry" not in response["context_delivery"]
     if empty:
-        capture = json.loads(stdout)["context"]
         assert capture["items"] == capture["contexts"] == []
+        assert response["context_delivery"]["state"] == "no_match"
+    else:
+        omission, = capture["context_omissions"]
+        assert omission["reason"] == "unsupported_context"
+        assert response["context_delivery"]["state"] == "empty_context"
     rows = _operation(tmp_path, argv, stdout, "collect")
     for record in _import(tmp_path, rows, context_ids=["r1"]):
         assert record["coverage"] == "complete"
