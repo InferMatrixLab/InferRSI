@@ -5,7 +5,6 @@ import hashlib
 import io
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +15,7 @@ import pytest
 
 from tests.apps.test_project_optimization import project, start_arguments  # noqa: F401
 from tests.fixtures.campaign_intake import approved_start
+from tests.fixtures.plugin_references import assert_packaged_skill_references
 from tools.build_dsh_plugin import build_bundle
 from tools.plugin_bundle import PROJECT, _io_path
 
@@ -62,11 +62,7 @@ def test_manual_bundle_runs_from_an_external_workspace(tmp_path, project):  # no
         assert (skill / relative).read_bytes() == (shared_skill / relative).read_bytes()
     for ref_file in (shared_skill / "references").glob("*.md"):
         assert (skill / "references" / ref_file.name).read_bytes() == ref_file.read_bytes()
-    for rel_link in set(re.findall(
-        r"\]\((references/[^)#\s]+)\)",
-        (skill / "SKILL.md").read_text(encoding="utf-8"),
-    )):
-        assert (skill / rel_link).is_file()
+    assert_packaged_skill_references(skill)
     guide = PROJECT / "docs/dashboard.md"
     assert (skill / "docs/dashboard.md").read_bytes() == guide.read_bytes()
 

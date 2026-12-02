@@ -149,28 +149,13 @@ both AB/BA and service reuse. Show the approved score scale and, for a service
 baseline tolerance on percent scores, the allowed difference in percentage points.
 This command uses the same Harness controller as the packaged task path below.
 
-Edit the returned working candidate. Submit each hypothesis and candidate with
-`session round`, read the feedback, and keep failed attempts. Retrieve needed
-knowledge with `find "<question>" --session <dir>` when the frozen condition
-allows it. Follow a hit's scoped `read` command to receive its body and a
-round receipt. Use a pinned `read --resource` for a particular attachment.
-If a read returns `next_read_args`, run those arguments to continue the same
-resource, revision and search. Read all needed pages before treating a file as
-fully received; each receipt records only its returned bytes.
-When a passage you read changes the candidate or check you choose, explain
-that choice in the existing `--hypothesis` and append
-`[use REF | EXACT SOURCE EXCERPT]`. Use the read result's material `ref`
-and a verbatim passage on one line. Leave the reason without a citation
-when reading did not affect it.
-For a Codex rollout, record the line boundary in its own tool call before
-retrieval. Run each Find and each emitted `read_args` as a simple command in
-its own tool call. Keep the full output visible. At round close, import both
-receipts and the round response as described in
-[Record research and campaign evidence](references/evidence-and-attribution.md).
-If a submitted AB/BA round finished asynchronously and its response was clipped,
-run `session status --session <dir> --round-receipt <round>` after completion
-and include its short return in the same import window. A benchmark uses
-`session status` with the same options.
+Edit the returned working candidate. For a Codex rollout, record the round's
+starting line in a separate tool call before the first `find`. When the frozen
+knowledge condition allows retrieval, follow the
+[managed-round evidence workflow](references/evidence-and-attribution.md#for-managed-rounds).
+Submit each hypothesis and candidate with `session round`, read the feedback,
+and keep failed attempts. For a Codex rollout, close the search archive after
+each round using the linked import procedure.
 Profiling and new knowledge queries are driven by the current problem, not
 mandatory every round. Use `up_to` for a declared round limit or `exact` for fixed
 rounds. End an up-to search with `session final --reason <why>`; it retests the
@@ -212,15 +197,17 @@ In the execution conversation, use `session --help` through
 the selected runtime. The first iterative task is `qwen21-denoise-npu`.
 Start a new session with the user's round/time budget, condition label,
 evaluation prefix and sampling arguments. Read its returned frozen TASK.md and
-edit the returned working candidate. When knowledge is permitted, retrieve it
-with `find "<question>" --session <dir>` and follow the selected hit's scoped
-`read` command. When the benchmark supplies a required delivery, run its frozen
-Find request and read the named card before submitting the first round. Submit each changed
+edit the returned working candidate. For a Codex rollout, record the round's
+starting line in a separate tool call before the first `find`. When the frozen
+knowledge condition allows retrieval, follow the
+[managed-round evidence workflow](references/evidence-and-attribution.md#for-managed-rounds).
+When the benchmark supplies a required delivery, run its frozen Find request
+and read the named card before submitting the first round. Submit each changed
 candidate and hypothesis with `session round`, then inspect the independent
-feedback before the next change. Use the same conditional `[use REF | EXACT SOURCE EXCERPT]`
-in the hypothesis and close the Codex search archive as in `session round`.
-Keep failed rounds. Complete the frozen budget
-and use `session final` for independent retesting. Report `summary.json` and its
+feedback before the next change. For a Codex rollout, close the search archive
+after each round using the linked import procedure. Keep failed rounds.
+Complete the frozen budget and use `session final` for independent retesting.
+Report `summary.json` and its
 per-round curve data. Import actual usage exports when available and preserve
 unknown values. Use `session recover` to collect an interrupted existing attempt.
 The current host Agent drives these operations. `benchmarks run` evaluates one

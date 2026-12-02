@@ -21,6 +21,7 @@ from inferrsi.knowledge.catalog import _split_skill_metadata
 from tests.apps import test_project_optimization
 from tests.fixtures.campaign_intake import write_start_record
 from tests.fixtures.diagnosis import diagnosis_args
+from tests.fixtures.plugin_references import assert_packaged_skill_references
 from tools.build_codex_plugin import build_plugin
 from tools.build_workswarm_plugin import build_plugin as build_workswarm_plugin
 from tools.check_release import check_plugin
@@ -260,6 +261,11 @@ def test_isolated_runtime_and_exact_knowledge_reads(distribution, tmp_path):
     )
     assert stale.returncode == 2
     assert "unavailable" in stale.stderr
+
+
+@pytest.mark.parametrize("distribution", ["codex"], indirect=True)
+def test_codex_bundle_includes_managed_round_evidence(distribution):
+    assert_packaged_skill_references(distribution / "skills/inferrsi")
 
 
 def test_entry_loads_the_required_primary_before_search(distribution, tmp_path):
