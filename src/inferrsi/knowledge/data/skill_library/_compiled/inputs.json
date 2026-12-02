@@ -1218,8 +1218,8 @@
       "description": "Use when a correct inference baseline misses a latency, throughput, memory or cost target. Compare compatible changes under the user's workload and quality gate."
     },
     "files": {
-      "SKILL.md": "1c967ac998d144bd497401d4e0866c442dd032fd3c6127eb9a9489b4092b99dd",
-      "intake.json": "8eaa2401914ac4146b324c652353b8cb3b44c6730fadbbb090b959a32fa1a43b"
+      "SKILL.md": "73a3df020feb505d93c93bcf6c4f75137647c70d3158c18d232846ec72346b2b",
+      "intake.json": "4f5c00ceb11d48fcdf576efb8eb94c2da11123d0bac25f69b28d38e729349210"
     }
   },
   "task-version-alignment": {
