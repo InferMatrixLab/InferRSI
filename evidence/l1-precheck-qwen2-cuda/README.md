@@ -1,6 +1,6 @@
 # Qwen2 single-device L1 gate
 
-On 2026-12-02 the managed Python API launched the CUDA worker on one scheduler-reserved NVIDIA L20X on clean commit `f00b075559cad71a085968dc03b598f6235f897f` (rebased onto `5410bc2f`, zero `src/` diff against PR head). A zeroed Qwen2 RMSNorm result produced a public `FAIL`, settled one round and prevented downstream acceptance. An equivalent Qwen2 decoder entry produced a public `PASS` and the downstream worker accepted the attempt. The downstream protocol deliberately exits without a measurement (`downstream_scope="unavailable_by_design"`). Both L1 workers recorded verified cleanup and embed `git_head`, `working_tree_dirty=false`, `l1_rules_version`, and all 19 SHA-256 digests across evaluator, executor, and managed worker/dispatch/cleanup modules. [Managed precision failure](results/managed-precision_failure.json) · [Managed layer control](results/managed-identity.json) · [Source fingerprints](plan/source-fingerprints.json) · [Acceptance issue](https://github.com/InferMatrixLab/InferRSI/issues/883)
+On 2026-12-02 the managed Python API launched the CUDA worker on one scheduler-reserved NVIDIA L20X on clean commit `f00b075559cad71a085968dc03b598f6235f897f` (rebased onto `5410bc2f`, zero `src/` diff against PR head). A zeroed Qwen2 RMSNorm result produced a public `FAIL`, settled one round and prevented downstream acceptance. An equivalent Qwen2 decoder entry produced a public `PASS` and the downstream worker accepted the attempt. The downstream protocol deliberately exits without a measurement (`downstream_scope="unavailable_by_design"`). Both L1 workers recorded verified cleanup and embed `git_head`, `working_tree_dirty=false`, `l1_rules_version`, and all 19 SHA-256 digests across evaluator, executor, and managed worker/dispatch/cleanup modules. [Managed precision failure](results/managed-precision_failure.json) · [Managed layer control](results/managed-identity.json) · [Managed run source fingerprints](plan/source-fingerprints.json) · [Acceptance issue](https://github.com/InferMatrixLab/InferRSI/issues/883)
 
 ## L20X retest of the revised cliff and attribution gates
 
@@ -17,8 +17,8 @@ each reservation. Its first timing verdict was `INCONCLUSIVE`, its repeat
 produced `FAIL`, charged one round, verified cleanup and blocked downstream
 execution. The latest L20X retest is recorded in the compressed JSON Lines file.
 Records 1–4 each carry the evaluator's `source_sha256` at the top level. Record 5
-contains the managed result and omits that field. The separate fingerprint file
-documents the initial trials. [Latest L20X measurements](results/gate-review-retest.jsonl.gz) · [Initial source fingerprints](plan/source-fingerprints.json)
+contains the managed result and omits that field. The initial direct trial
+records carry their own `source_sha256`. [L20X retest measurements](results/gate-review-retest.jsonl.gz) · [Initial direct trial records](results/cuda-trials.jsonl)
 
 ## Previous L20X retest
 
@@ -41,7 +41,7 @@ on the representative shape `[1, 39, 1536]` in both trials.
 
 Each row ran the production device evaluator and verdict function in a fresh Python process under a separate, single-device scheduler reservation. A replays the checkpoint's input RMSNorm with an FP64 oracle. B replays decoder layers 0 and 14 at their respective real inputs with independently constructed FP32 layers. The candidate files wrap these production operations. `identity` adds parentheses to the return value. `matched_async` compares two equivalent event-returning entries. `async_event` compares an event-returning side stream against a synchronous baseline. [Per-shape measurements and decisions](results/cuda-trials.jsonl)
 
-The initial direct trials froze the working evaluator on base `2e273f43`; the refreshed managed receipts (`results/managed-precision_failure.json`, `results/managed-identity.json`) and [Source fingerprints](plan/source-fingerprints.json) now bind to clean commit `f00b075559cad71a085968dc03b598f6235f897f` on base `5410bc2f`, matching all 19 current evaluator, executor, and managed worker/dispatch/cleanup source hashes byte-for-byte.
+The initial direct trials froze the working evaluator on base `2e273f43`; the refreshed managed receipts (`results/managed-precision_failure.json`, `results/managed-identity.json`) and [Managed run source fingerprints](plan/source-fingerprints.json) now bind to clean commit `f00b075559cad71a085968dc03b598f6235f897f` on base `5410bc2f`, matching all 19 current evaluator, executor, and managed worker/dispatch/cleanup source hashes byte-for-byte.
 
 | Entry | Case | Verdict | Reason | Queue and launch, s | Load, s | Probe, s |
 | --- | --- | --- | --- | ---: | ---: | ---: |
@@ -66,7 +66,7 @@ The checkpoint is `Qwen/Qwen2.5-1.5B-Instruct` at revision `989aa7980e4cf806f80c
 
 The generator reserved three other prompts for calibration and exercised the offset and scale transformations used by the probes. The FP64 RMS reference and the FP32 decoder reference set independent BF16 tolerances, frozen before evaluating the candidates. The decoder's calibration yielded absolute tolerance 8, relative tolerance 0.015625 and minimum cosine 0.89053. The baseline and identity candidate matched on each retained decoder statistic. This case detects the large precision fault exercised here. Smaller layer errors require tighter calibration. [Frozen adapter](plan/adapter.json)
 
-FP16 pilot runs produced non-finite eager activations, including the captured middle-layer input. The evaluator returned `INCONCLUSIVE` on that baseline. The final generator rejects non-finite calibration outputs and requires finite captured inputs. Earlier BF16 stream pilots reached CUDA graph capture before reproducing the missing dependency. The final device evaluator delayed the producer and consumer separately and observed an incorrect immediate snapshot in all four missing-edge cases. All runs used the default timing gates. [Pilot outcomes](results/calibration-history.json) · [Tested source fingerprints](plan/source-fingerprints.json)
+FP16 pilot runs produced non-finite eager activations, including the captured middle-layer input. The evaluator returned `INCONCLUSIVE` on that baseline. The final generator rejects non-finite calibration outputs and requires finite captured inputs. Earlier BF16 stream pilots reached CUDA graph capture before reproducing the missing dependency. The final device evaluator delayed the producer and consumer separately and observed an incorrect immediate snapshot in all four missing-edge cases. All runs used the default timing gates. [Pilot outcomes](results/calibration-history.json) · [Initial direct trial records](results/cuda-trials.jsonl)
 
 ## Reproduce
 
