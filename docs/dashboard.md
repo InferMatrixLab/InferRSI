@@ -79,7 +79,7 @@ Use the optional `--alternative` once per other option considered and
 ways to reuse a position table.
 
 ```sh
-inferrsi campaign round --directory <CAMPAIGN_DIRECTORY> --candidate <CANDIDATE> \
+inferrsi session round --directory <CAMPAIGN_DIRECTORY> --candidate <CANDIDATE> \
   --hypothesis 'Reuse the position table across decoder layers' \
   --strategy 'Compute the table once per forward pass' \
   --alternative 'Cache tables across requests' \
@@ -97,7 +97,7 @@ The Markdown feedback export includes the selected round's inputs and path.
 
 Before starting a candidate, save the final assembled context verbatim. Freeze
 its options and rationale in the trace template, then use
-`campaign assemble-trace --context-file <FILE>` as shown below. Record a new
+`evidence assemble-trace --context-file <FILE>` as shown below. Record a new
 snapshot for each round and retain the initial one when appending results.
 The optional `search_space.selection_rules` array holds the criteria in order.
 For example, a lossless image campaign might require identical decoded RGB
@@ -169,14 +169,19 @@ metric is replaced with zero.
 
 For managed [service-reuse campaigns](guides/service-reuse-campaigns.md), the dashboard
 reads the control record and displays per-objective values, stage verdicts,
-selections, repairs, references, reminders and final prerequisites. The compact
-live view refreshes the full page.
+selections, repairs, references, reminders and final prerequisites. It uses the
+same navigation, filters, language controls and local review export. The live
+view refreshes its records while preserving the selected candidate and expanded
+details. Objective trends use recorded values and keep reference epochs separate.
+Registered knowledge captures that cannot be read appear as unavailable with
+their recorded locator. Older service captures show the number of retained
+contexts where a returned-item count was never recorded.
 
 The following optional layout associates multiple runs with candidate and round
 records. Create the manifest and supply your own campaign ID and optional target:
 
 ```sh
-inferrsi campaign init --directory <CAMPAIGN_DIRECTORY> --id <CAMPAIGN_ID> \
+inferrsi evidence init --directory <CAMPAIGN_DIRECTORY> --id <CAMPAIGN_ID> \
   --target-pct <TARGET_FROM_ACCEPTANCE_ISSUE>
 ```
 
@@ -184,13 +189,13 @@ Use `inferrsi run --output-dir <CAMPAIGN_DIRECTORY>/runs` to produce the existin
 run directories. After a run ID exists, associate it with a candidate and round:
 
 ```sh
-inferrsi campaign record --directory <CAMPAIGN_DIRECTORY> --candidate <CANDIDATE_ID> \
+inferrsi evidence record --directory <CAMPAIGN_DIRECTORY> --candidate <CANDIDATE_ID> \
   --run-id <RUN_ID> --round <ROUND_NUMBER> --title '<CANDIDATE_TITLE>'
 ```
 
 Optional `--agent-trace` and `--profile` arguments point to existing,
 campaign-relative files; the recorder hashes them and does not copy them. The
-caller assigns IDs and must serialize campaign record updates. Neither command
+caller assigns IDs and must serialize evidence record updates. Neither command
 starts an agent or validates the experiment.
 
 ### Import one round's searches
@@ -224,34 +229,40 @@ inferrsi read checkout:case.qwen-ascend-rejected-directions \
 
 # End of round 1. FIRST is the value retained at the start of this round.
 LAST=$(wc -l < "$trace")
-inferrsi campaign import-search --directory "$campaign" --round 1 \
+inferrsi evidence import-search --directory "$campaign" --round 1 \
   --trace "$trace" --lines "$FIRST" "$LAST" --knowledge-root "$corpus" --complete
 ```
 
 For round 2 take a new first/last pair, even in the same session. Windows are
 one-based and inclusive. If the host buffers events, import after they have
-flushed. After an interruption the host can do the same handoff. Use
-`--context-id <id>` once per `campaign capture-context` performed in this round.
-These inputs can be combined with the rollout or used alone for an Indexer-only
-round. Each capture is verified and its returned refs, revisions, request and
-resource paths are recorded. Opening a resource and receiving a prepared context
-are distinct observations. For a new Collect retrieval that must be retained, use
-`campaign capture-context` with the same query or exact IDs.
+flushed. After an interruption the host can do the same handoff. For scoped
+Find and read receipts with a `sha256`, add
+`--context-id <find-id> --context-id <read-id>` to the import.
+Take each ID from the respective `reference.path` (`knowledge/<id>.json`).
+A manual campaign creates each search receipt with `find QUERY --session DIR`. Follow the hit's scoped
+`read` to retain the selected body. For an inventory or assembly of already
+known IDs, use `collect --archive DIR --capture-id ID`. Captures can be imported with a
+rollout or on their own. Each verified capture supplies the recorded request,
+returned refs, revisions and resource paths. A tool return with the body
+establishes visibility. A later decision citation identifies declared use.
 
 The importer reads Desktop `CommandExecution` events. Run `find` and `read` in
-separate simple tool calls and retain both call/return pairs in the selected
+separate simple tool calls, apart from line counting, pipes and redirections.
+Retain both call/return pairs in the selected
 window. It accepts Find's default text and `--json` output. Find records result
 references in returned order, including separately qualified external hits.
 When an installed Skill links to its package projection, `read_ref` gives the
 identity in the open command. Read records the resolved reference and
-returned revision. Only `read --material` or `read --resource` can verify a
-returned body. A metadata-only read records a visible reference.
+returned revision. For a standalone read, `--material` or `--resource`
+returns a body. In a session, the emitted `read_args` include `--search-ref`
+and bind the read to the hit in the saved search. A metadata-only read records
+a visible reference.
 
 The importer verifies direct CLI delivery against the agent-facing tool
 response. Missing, clipped or uncorrelated outputs leave coverage partial
-even with `--complete`. Compatibility queries through `collect`, `knowledge
-search`, `knowledge research` and `context` require separate capture evidence
-for their results. The importer marks these standalone calls unresolved.
+even with `--complete`. Historical traces may contain `collect`, `knowledge search`, `knowledge research`
+or `context` text queries. Their results require the original capture evidence.
+A standalone legacy call without that evidence remains unresolved.
 Remote tools and external card reads also require their own evidence.
 
 For file searches the importer supports text and filename matches with `rg`
@@ -324,7 +335,15 @@ retrievals require separate evidence. Review query text and paths before sharing
   dashboard derives a percentage only for a `complete` part, never shows 0%
   for a zero denominator, and shows "Not recorded" for earlier records without
   this block. These figures are associations; they do not establish causal or
-  performance credit, and they include no token or cost data.
+  performance credit.
+- In **Knowledge trace**, **Managed search attempt tokens** shows the input,
+  cached input, uncached input, output and total from each retained caller usage
+  export. The round filter includes each settled attempt, including separate
+  service retries under the same round number. Follow the receipt path in the
+  session directory to inspect the recorded source. Verified counts stay visible
+  when a receipt has missing fields. Missing or unverifiable values show
+  **Unknown**, and a recorded zero shows **0**. Total requires both input and
+  output. Uncached input requires input and a valid cached subset.
 - Supply `--complete` only when the selected inputs cover every in-scope
   retrieval for the round. Otherwise only observed counts are known and
   `counts` is null. A complete round without a search has zero searches.
@@ -375,9 +394,12 @@ retrievals require separate evidence. Review query text and paths before sharing
 
 If a delivered passage changes a candidate or validation choice, explain that
 choice in the round's existing reason and append `[use REF | EXACT SOURCE EXCERPT]`.
-Use the qualified reference from `read` or the reference in the delivered
-context. Pick a short verbatim excerpt on one source line that identifies the
-passage. A round whose choice did not depend on a passage needs no citation.
+Use the material `ref` from `read` or the reference in the delivered context.
+The read's `reference.path` is the receipt for `round --knowledge-ref`.
+Pick a short verbatim excerpt on one source line that identifies the
+passage. If a compact record includes a URL or private path on that same line,
+the archive can retain just the cited excerpt when it survives redaction.
+A round whose choice did not depend on a passage needs no citation.
 
 For managed project and benchmark rounds, use the existing `--hypothesis`.
 A local mask-memory experiment submitted this hypothesis.
@@ -385,19 +407,31 @@ A local mask-memory experiment submitted this hypothesis.
 > Sum the visible interval for each row as it is scored. The reported mask-retention failure made me choose immediate scoring over a cache of mask rows [use checkout:case.qwen-ascend-rejected-directions | NPU OOM.].
 
 At round close, after the completed round response is in the rollout, run
-the existing `campaign import-search` over that round. Use the start boundary
+the existing `evidence import-search` over that round. Use the start boundary
 captured before retrieval and the end of the flushed rollout. A review file
 with `task`, `corpus` and `"decisions": []` is enough for automatic alignment.
-Include `--context-id` for AB/BA or benchmark captures used in the round.
+Include a `--context-id` for each standard Find and read capture returned in the round.
 The importer locates matching managed JSON returns within the window for those
 captures. It locates the submitted hypothesis from the round call and verifies
 the round receipt. The return containing the source passage must precede the
-round call. Service-reuse sessions retain knowledge in their own records.
+round call. If the round ran asynchronously and its final output was clipped,
+read its short receipt after completion and include that call and its return
+in the same window:
+
+```sh
+inferrsi session status --session "$campaign" --round-receipt 1
+```
+
+Both session modes accept the same options. The
+receipt identifies the original submitted observation by its path and digest.
+The original round call still determines when the decision was made. A receipt read
+after a historical window supplies no evidence inside that window.
+Service-reuse sessions retain knowledge in their own records.
 See [service reuse](guides/service-reuse-campaigns.md#records-compatibility-and-validation).
 
 For a manual campaign, put the citation in the existing log's round
 `rationale` or `decision.reason`. State that same reason in the conversation
-when making the choice, then retain it with `campaign log` before closing the
+when making the choice, then retain it with `evidence log` before closing the
 round. The log receipt binds the reason to the round and the assistant message
 establishes its position.
 
@@ -455,7 +489,7 @@ still takes the readable corpus from `--knowledge-root`, not by opening that
 recorded path.
 
 ```sh
-inferrsi campaign import-search --directory "$campaign" --round 1 \
+inferrsi evidence import-search --directory "$campaign" --round 1 \
   --trace "$trace" --lines "$FIRST" "$LAST" --knowledge-root "$corpus" \
   --archive-review review.json --complete
 ```
@@ -519,7 +553,7 @@ jq --arg ref "$ref" '{
 
 ### Record the optimization story (campaign trace)
 
-Use `campaign init --profile-first` for a new profiled campaign, or set
+Use `evidence init --profile-first` for a new profiled campaign, or set
 `"review_layout": "profile_first"` in an existing `campaign.json`.
 To revisit an optimization, pass its original campaign directory to
 `inferrsi dashboard --input`. In both the live page and the offline export,
@@ -554,7 +588,7 @@ directory. Write a small UTF-8 review, for example:
 ```
 
 ```sh
-inferrsi campaign attach-profile --directory <campaign> --id baseline \
+inferrsi evidence attach-profile --directory <campaign> --id baseline \
   --source profiles/baseline.chrome.json.gz --review baseline-review.json
 ```
 
@@ -672,35 +706,31 @@ to understand the whole optimization: what knowledge was retrieved and why, the
 declared search space and how it was narrowed, each round's hypothesis and
 reason, the decision, and the success and failure summaries. It has two parts.
 
-**1. Capture the knowledge context while working.** Run the same retrieval the
-agent uses through `campaign capture-context`. It calls `collect` to rank the
-question with Find and assemble resources within a context budget. The capture
-keeps the request, the selected items,
-everything left out and why, and every resource body with its SHA-256. The
-dashboard re-derives the assembled text from those resources and withholds a
-capture whose bytes or hashes no longer match.
+**1. Capture the knowledge context while working.** Run Find in the manual
+campaign. Give the search a fresh ID, then run the scoped read returned for
+the hit whose body you need.
 
 ```sh
-inferrsi campaign capture-context --directory <CAMPAIGN_DIRECTORY> --id r1-diagnosis \
-  --relevance '<WHAT_THE_PROFILE_SHOWED>' --backend <BACKEND> --context-bytes 65536
+inferrsi find '<WHAT_THE_PROFILE_SHOWED>' --session <CAMPAIGN_DIRECTORY>
 ```
 
-Each call writes a new `knowledge/<id>.json` and prints its SHA-256; an
-existing id is never overwritten. The capture records what InferRSI prepared,
-not what a model read. Hash checks detect changes relative to the cited bytes
-and internal inconsistencies; they do not authenticate who produced a capture.
+The search record identifies the hits. The read records which revision and
+resource were returned. Use `--knowledge-ref` when a managed round actually
+uses a delivery. In a manual campaign, enter the read and its use in the
+optimization log below. The dashboard verifies retained resources and assembled
+text against their recorded hashes. A hash establishes byte consistency.
 The campaign root and its `knowledge` directory must remain trusted and stable
 while reading or writing. Captured text comes from the selected knowledge
 sources; review it before sharing if a store or checkout source was added.
 
 **2. Record the optimization log.** Write a JSON log (`schema_version: 2`) and
-record it with `campaign log`. Every call adds a numbered version
+record it with `evidence log`. Every call adds a numbered version
 (`optimization-log-vN.json`) and an entry in `optimization-log.jsonl`; earlier
 versions remain. The latest version is shown only when its hash matches;
 otherwise the dashboard reports the problem instead of silently falling back.
 
 ```sh
-inferrsi campaign log --directory <CAMPAIGN_DIRECTORY> --file <LOG_JSON>
+inferrsi evidence log --directory <CAMPAIGN_DIRECTORY> --file <LOG_JSON>
 ```
 
 To show a retrieval in **Run review**, list its ID in the matching iteration's
@@ -823,12 +853,12 @@ truncating it; this creates a **new** snapshot and never overwrites an existing
 file:
 
 ```sh
-inferrsi campaign assemble-trace --directory <CAMPAIGN_DIRECTORY> \
+inferrsi evidence assemble-trace --directory <CAMPAIGN_DIRECTORY> \
   --template <TRACE_TEMPLATE_JSON> --context-file <REVIEWED_CONTEXT_FILE> \
   --output optimization-v1.json
 ```
 
-Use `--optimization-trace optimization-v1.json` with `campaign record`.
+Use `--optimization-trace optimization-v1.json` with `evidence record`.
 An existing candidate record may instead contain an explicit
 `optimization_trace_ref` with the snapshot filename and SHA-256:
 
@@ -848,7 +878,7 @@ replaced. IDs, optional round/run, filename and SHA-256 are
 checked before the content is shown. Source references in the narrative remain
 caller assertions; inspect the separate evidence artifacts for measured claims.
 
-To explain a candidate, pass `--details-json <FILE>` to `campaign record`.
+To explain a candidate, pass `--details-json <FILE>` to `evidence record`.
 Supported fields are filtered and saved in the candidate record. The JSON can
 contain these optional fields (text is caller-supplied, not inferred or verified
 by the dashboard):
@@ -884,7 +914,7 @@ callers must still supply only information safe to retain and share. Additional
 commands and their labels are caller-supplied and do not prove execution.
 Missing notes or locations are shown as not recorded.
 
-Record one decision for a round with `inferrsi campaign decide --directory
+Record one decision for a round with `inferrsi evidence decide --directory
 <CAMPAIGN_DIRECTORY> --candidate <CANDIDATE_ID> --round <ROUND_NUMBER>
 --outcome <OUTCOME>`. Existing decisions are not overwritten.
 

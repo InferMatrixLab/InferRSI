@@ -11,13 +11,15 @@ from inferrsi import __version__
 from . import knowledge_capture
 
 _REFUSALS = {"over_budget", "unavailable_revision", "permission_denied",
-             "not_applicable", "conflict"}
+             "not_applicable", "conflict", "resource_unavailable"}
 
 
 def _verify_receipt(receipt, bodies, request):
     selection = receipt["selection"]
     if any(selection[key] != request[key] for key in ("ref", "revision", "layer", "finding")):
         raise ValueError("Reader receipt belongs to a different selection")
+    if selection.get("resource") != request.get("resource"):
+        raise ValueError("Reader receipt belongs to a different resource")
     records = receipt["delivered"]
     if not isinstance(records, list) or len(records) != len(bodies):
         raise ValueError("Reader receipt must enumerate exactly the delivered bodies")
@@ -82,15 +84,21 @@ def verify_stored(document):
 
 def prepare_selection(root: Path, *, reader, context_id, reference, revision, layer, max_bytes,
                       context, assemble_text, finding=None, diagnosis_binding=None,
-                      ranking_policy=None):
+                      ranking_policy=None, resource=None, search_ref=None,
+                      knowledge_generation=None):
     campaign = knowledge_capture.capture_campaign(root, context_id)
     request = {"mode": "pinned_selection", "ref": reference, "revision": revision, "layer": layer,
                "finding": finding, "max_bytes": max_bytes, "context": dict(context),
                "operations": ["read", "retain"]}
     if ranking_policy is not None:
         request["ranking_policy"] = ranking_policy
+    resource_options = {} if resource is None else {"resource": resource}
+    request.update(resource_options)
+    if search_ref is not None:
+        request.update(search_ref=search_ref, knowledge_generation=knowledge_generation)
     delivery = reader.read_selection(reference, revision=revision, layer=layer, finding=finding,
-                                     max_bytes=max_bytes, context=context, operations=("retain",))
+                                     max_bytes=max_bytes, context=context, operations=("retain",),
+                                     **resource_options)
     receipt, bodies = delivery.receipt, delivery.bodies
     _verify_receipt(receipt, bodies, request)
     items = [{"ref": record["ref"], "revision": record["revision"]}

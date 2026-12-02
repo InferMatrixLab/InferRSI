@@ -9,7 +9,7 @@ description = "CLI-first reproducible inference experiments and source-grounded 
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.10"
-dependencies = ["PyYAML>=6.0"]
+dependencies = ["PyYAML>=6.0", "tomli>=2.0; python_version < '3.11'"]
 
 [project.scripts]
 inferrsi = "inferrsi.apps.cli:main"
@@ -59,13 +59,16 @@ prerelease = true
 [project.optional-dependencies]
 # PyYAML is a core dependency; the skills extra stays as a compatibility alias.
 skills = ["PyYAML>=6.0"]
-dev = ["pytest>=7.4", "ruff>=0.6", "PyYAML>=6.0", "jsonschema>=4.18"]
+dev = ["pytest>=7.4", "pytest-xdist==3.8.0", "ruff>=0.6", "PyYAML>=6.0", "jsonschema>=4.18"]
 image = ["numpy>=1.24", "Pillow>=10", "scikit-image>=0.21"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
 addopts = "-q"
+markers = [
+    "serial: inspects every process of the current user, so CI runs it outside pytest-xdist workers",
+]
 
 [tool.ruff]
 line-length = 100

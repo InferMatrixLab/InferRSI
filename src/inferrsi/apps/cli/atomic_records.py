@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from argparse import Namespace
+from collections.abc import Iterator
 
 from ...knowledge.atomic_generation import InstalledGeneration
 from ...knowledge.atomic_reader import AtomicReader, GroupDelivery
@@ -17,6 +18,21 @@ class InstalledRecords:
     def __init__(self, source: InstalledGeneration, reader: AtomicReader) -> None:
         self.source = source
         self.reader = reader
+
+    def catalog_record(self, record_id: str) -> dict:
+        ref = f"package:{record_id}"
+        if self.supports(ref):
+            record = self._material(ref, self.source.compositions[ref]["revision"])
+            if record is not None:
+                return record
+        raise ValueError(f"Unknown knowledge ID: {record_id}")
+
+    def catalog_records(self) -> Iterator[dict]:
+        for ref, entry in self.source.compositions.items():
+            if self.supports(ref):
+                record = self._material(ref, entry["revision"])
+                if record is not None:
+                    yield record
 
     def supports(self, ref: str) -> bool:
         entry = self.source.compositions.get(ref)

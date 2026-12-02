@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from .atomic_composition import AtomPin, applies, select_routes
 from .atomic_generation import (
     FORMAT,
+    LEGACY_PACKAGE_PATH,
     PUBLIC_TASKS,
     SEAL,
     InstalledGeneration,
@@ -473,7 +474,8 @@ def _authored_inputs(directory: Path, field: str, material: dict, roots=None):
             yield path.stem + "." + name, child_pin, child
 
 
-def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mapping[str, Path]):
+def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mapping[str, Path],
+             legacy_package: Path | None = None):
     files, entries, material, compositions = {}, {}, {}, {}
     skills = {}
     for family, field in (("atoms", "atom"), ("compositions", "composition")):
@@ -533,6 +535,16 @@ def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mappi
     missing = PUBLIC_TASKS - skills.keys()
     if missing:
         raise ValueError(f"Missing public task compositions: {', '.join(sorted(missing))}")
+    if legacy_package is not None:
+        from .atomic_legacy_package import LegacyPackage
+
+        members = LegacyPackage.read_files(legacy_package)
+        package = LegacyPackage.from_files(members)
+        for declaration in package.callers:
+            pin = declaration.proof.pin
+            if not all(permits(pin, operation) for operation in _PUBLISH):
+                raise PermissionError(f"Publication denied for {pin.ref}")
+        files.update({f"{LEGACY_PACKAGE_PATH}/{name}": body for name, body in members.items()})
     portable = {name.casefold() for name in files}
     parents = (p.as_posix().casefold() for name in files for p in PurePosixPath(name).parents)
     if len(portable) != len(files) or any(p in portable for p in parents):
@@ -545,7 +557,8 @@ def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mappi
 
 
 def build_generation(source: Path, target: Path, *, permits: Callable[[AtomPin, str], bool],
-                     source_roots: Mapping[str, Path] | None = None) -> str:
+                     source_roots: Mapping[str, Path] | None = None,
+                     legacy_package: Path | None = None) -> str:
     """Stage and verify a complete new generation; repeat installs must have identical bytes."""
     source = filesystem_root(source).resolve(strict=True)
     target = filesystem_root(target)
@@ -555,7 +568,7 @@ def build_generation(source: Path, target: Path, *, permits: Callable[[AtomPin, 
         raise ValueError("Separate the authored and installed generation roots")
     roots = {key: filesystem_root(path).resolve(strict=True)
              for key, path in (source_roots or {}).items()}
-    generation, files = _prepare(source, permits, roots)
+    generation, files = _prepare(source, permits, roots, legacy_package)
     if target.exists():
         return InstalledGeneration(
             target, expected=generation, allow_install_cache=False,

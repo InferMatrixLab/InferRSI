@@ -23,7 +23,12 @@ class _StartSession(_Session):
     evaluation_prefix: str = ""
     final_reserve_seconds: float | None = None
     knowledge: Literal["on", "off"] = "on"
-    ranking_policy: str = "default"
+    # A registered policy name, or a candidate configuration frozen by full value.
+    ranking_policy: str | Mapping = "default"
+    candidate_static_check: bool = False
+    static_check_timeout_seconds: float | None = None
+    candidate_pre_check: Literal["l0", "l1"] | None = None
+    l1_probe_timeout_seconds: float | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -31,6 +36,7 @@ class StartBenchmarkSession(_StartSession):
     task: str
     evaluation_args: str
     round_mode: Literal["exact", "up_to"] = "exact"
+    candidate_target_path: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -40,8 +46,11 @@ class StartProjectSession(_StartSession):
     protocol: Path
     instructions: Path
     round_mode: Literal["exact", "up_to"] = "up_to"
-    evaluation_mode: Literal["abba", "service_reuse"] = "abba"
+    comparison: Literal["reference_then_candidate", "abba"] | None = None
+    evaluation_mode: Literal["abba", "service_reuse"] | None = None
     evaluation_config: Path | None = None
+    reference_guard: Path | dict | None = None
+    cumulative_regression_limit: float = 0.0
     allow_final_continuation: bool = False
     measure_command: str | None = None
     quality_command: str | None = None
@@ -129,6 +138,7 @@ class EvaluateSessionRound(_Retryable):
 
 @dataclass(frozen=True, kw_only=True)
 class FinalizeSession(_Session):
+    end_search: bool = False
     action: ClassVar[str] = "final"
     usage_export: Path | None = None
     reason: str | None = None
@@ -139,6 +149,7 @@ class RecoverSession(_Session):
     action: ClassVar[str] = "recover"
     confirm_domain_empty: bool = False
     cleanup_receipt: Path | None = None
+    cancel_static_check: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -150,7 +161,10 @@ class ProfileSession(_Session):
 @dataclass(frozen=True, kw_only=True)
 class RefreshSessionReferences(_Retryable):
     action: ClassVar[str] = "refresh-references"
-    conditions: Path
+    conditions: Path | None = None
+    next_stage: bool = False
+    stage_config: Path | None = None
+    drift: bool = False
     reason: str
 
 
@@ -163,7 +177,6 @@ class ResumeSession(_Session):
 
 SessionRequest = (
     StartProjectSession | StartBenchmarkSession | SessionStatus | DiagnoseSession
-    | QuerySessionKnowledge | ReadSessionKnowledge | SelectSessionKnowledge
-    | BaselineSession | EvaluateSessionRound
+    | ReadSessionKnowledge | SelectSessionKnowledge | BaselineSession | EvaluateSessionRound
     | FinalizeSession | RecoverSession | ProfileSession | RefreshSessionReferences | ResumeSession
 )

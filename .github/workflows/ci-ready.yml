@@ -49,6 +49,8 @@ jobs:
       matrix:
         python: ["3.10", "3.11"]
     runs-on: ubuntu-latest
+    # About 10 minutes today; a slowdown past 30 fails the job instead of running for hours.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,9 +66,17 @@ jobs:
         continue-on-error: true
         run: python -m pytest -q tests/repository/test_architecture_anchors.py::test_architecture_anchors_resolve_to_existing_sources_and_checks
       - name: Tests (smoke + unit)
+        id: parallel-tests
+        # Four workers match the standard runner's CPUs; durations keep slow tests visible.
         run: >-
-          pytest -rs --deselect
+          pytest -rs -n 4 --durations=30 -m "not serial" --deselect
           tests/repository/test_architecture_anchors.py::test_architecture_anchors_resolve_to_existing_sources_and_checks
+      - name: Tests that inspect every user process (serial)
+        # Run after either parallel outcome; a parallel failure still fails the job.
+        if: >-
+          ${{ !cancelled() && (steps.parallel-tests.outcome == 'success'
+          || steps.parallel-tests.outcome == 'failure') }}
+        run: pytest -rs -m serial
 
   dashboard-browser:
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}

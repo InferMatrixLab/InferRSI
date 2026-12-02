@@ -8,6 +8,8 @@ import re
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
+from fractions import Fraction
 from types import MappingProxyType
 
 # Bump when the scoring or tie-breaking semantics change.
@@ -48,8 +50,129 @@ class RankingPolicy:
         raw = json.dumps(configuration, sort_keys=True, separators=(",", ":")).encode("utf-8")
         return {**configuration, "config_sha256": hashlib.sha256(raw).hexdigest()}
 
+    @classmethod
+    def from_configuration(cls, configuration: Mapping) -> RankingPolicy:
+        """Rebuild a policy from a frozen configuration or receipt and verify it.
+
+        The configuration must name every weight field, carry no extra fields or
+        hooks, use the current scoring version and, when it carries
+        ``config_sha256``, match its own digest.
+        """
+        if not isinstance(configuration, Mapping):
+            raise ValueError("Ranking configuration must be a mapping")
+        keys = set(configuration)
+        if keys - {"config_sha256"} != {"id", "version", "weights"}:
+            raise ValueError("Ranking configuration requires id, version and weights only")
+        version = configuration["version"]
+        if type(version) is not int or version != RANKING_VERSION:
+            raise ValueError(
+                f"Ranking configuration version {version!r} differs from {RANKING_VERSION}"
+            )
+        weights = configuration["weights"]
+        if not isinstance(weights, Mapping) or set(weights) != set(_DEFAULT_WEIGHTS):
+            raise ValueError("Ranking configuration must list every weight field")
+        policy = cls(configuration["id"], dict(weights))
+        if any(policy.weights[name] != weights[name] for name in weights):
+            raise ValueError("Ranking configuration weights are not canonical")
+        if "config_sha256" in configuration and (
+            configuration["config_sha256"] != policy.receipt()["config_sha256"]
+        ):
+            raise ValueError("Ranking configuration digest does not match its weights")
+        return policy
+
 
 DEFAULT_RANKING_POLICY = RankingPolicy()
+
+
+@dataclass(frozen=True)
+class RankingSpace:
+    """Caller-declared editable weights: inclusive bounds and a step per field.
+
+    Fields absent from ``bounds`` stay fixed at ``base``'s effective weights
+    (defaulting to ``DEFAULT_RANKING_POLICY``). Bounds belong to a frozen
+    experiment plan; this module declares no default search range. Step
+    membership is decided by exact rational divisibility of the shortest
+    decimal form of each value, so ``0.3`` lies on a ``0.1`` grid regardless of
+    binary rounding, and the result does not depend on magnitude or the
+    caller's decimal context.
+    """
+
+    bounds: Mapping[str, tuple[float, float, float]]
+    base: RankingPolicy = DEFAULT_RANKING_POLICY
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.base, RankingPolicy):
+            raise ValueError("Ranking space base must be a RankingPolicy")
+        if not isinstance(self.bounds, Mapping) or not self.bounds:
+            raise ValueError("Ranking space requires at least one editable weight field")
+        if self.bounds.keys() - _DEFAULT_WEIGHTS.keys():
+            raise ValueError("Unknown ranking weight field in ranking space")
+        canonical = {}
+        for name, bound in self.bounds.items():
+            if not isinstance(bound, (tuple, list)) or len(bound) != 3 or any(
+                type(value) not in (float, int)
+                or not -sys.float_info.max <= value <= sys.float_info.max
+                for value in bound
+            ):
+                raise ValueError(f"Ranking space for {name} needs finite minimum, maximum and step")
+            low, high, step = (float(value) for value in bound)
+            if not 0 <= low <= high or step <= 0:
+                raise ValueError(
+                    f"Ranking space for {name} needs 0 <= minimum <= maximum, step > 0"
+                )
+            canonical[name] = (low + 0.0, high + 0.0, step)
+        object.__setattr__(self, "bounds", MappingProxyType(dict(sorted(canonical.items()))))
+
+    def document(self) -> dict:
+        return {
+            "version": RANKING_VERSION,
+            "base": self.base.configuration(),
+            "fixed": {k: v for k, v in self.base.weights.items() if k not in self.bounds},
+            "bounds": {k: list(v) for k, v in self.bounds.items()},
+        }
+
+    def digest(self) -> str:
+        raw = json.dumps(self.document(), sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
+
+    def check(self, policy: RankingPolicy) -> RankingPolicy:
+        """Return ``policy`` if every weight lies inside this space, else raise."""
+        if not isinstance(policy, RankingPolicy):
+            raise ValueError("Ranking space checks a RankingPolicy")
+        for name, value in policy.weights.items():
+            if name not in self.bounds:
+                if value != self.base.weights[name]:
+                    raise ValueError(
+                        f"Ranking weight for {name} is fixed at {self.base.weights[name]} "
+                        "in this space"
+                    )
+                continue
+            low, high, step = self.bounds[name]
+            steps = (_exact(value) - _exact(low)) / _exact(step)
+            if not low <= value <= high or steps.denominator != 1:
+                raise ValueError(
+                    f"Ranking weight for {name} must lie on [{low}, {high}] in steps of {step}"
+                )
+        return policy
+
+    def apply(self, policy_id: str, overrides: Mapping[str, float]) -> RankingPolicy:
+        """Derive a candidate from ``base`` with partial ``overrides`` and check it."""
+        if not isinstance(overrides, Mapping):
+            raise ValueError("Ranking space overrides must be a mapping")
+        if overrides.keys() - _DEFAULT_WEIGHTS.keys():
+            raise ValueError("Unknown ranking weight field")
+        for name in overrides:
+            if name not in self.bounds:
+                raise ValueError(
+                    f"Ranking weight for {name} is fixed at {self.base.weights[name]} in this space"
+                )
+        return self.check(RankingPolicy(policy_id, {**self.base.weights, **overrides}))
+
+
+def _exact(value: float) -> Fraction:
+    # The shortest decimal form, as an exact rational: no rounding, no Decimal context.
+    return Fraction(Decimal(repr(float(value))))
+
 
 MANAGED_RANKING_POLICIES = MappingProxyType({
     "default": DEFAULT_RANKING_POLICY,
@@ -57,10 +180,21 @@ MANAGED_RANKING_POLICIES = MappingProxyType({
 })
 
 
-def managed_ranking_policy(name: str) -> RankingPolicy:
+def managed_ranking_policy(name: str | Mapping) -> RankingPolicy:
+    """Resolve a registered policy name, or rebuild a candidate from its frozen configuration.
+
+    A candidate cannot reuse a registered name, so a frozen name always means the
+    installed registry entry and a frozen configuration always means itself.
+    """
+    if isinstance(name, Mapping):
+        if isinstance(name.get("id"), str) and name["id"] in MANAGED_RANKING_POLICIES:
+            raise ValueError(
+                f"Candidate ranking policy cannot reuse the registered name {name['id']!r}"
+            )
+        return RankingPolicy.from_configuration(name)
     try:
         return MANAGED_RANKING_POLICIES[name]
-    except KeyError:
+    except (KeyError, TypeError):
         raise ValueError(
             f"Unknown frozen ranking policy {name!r}, use its original runtime"
         ) from None

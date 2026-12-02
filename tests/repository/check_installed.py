@@ -21,7 +21,14 @@ from inferrsi.benchmark.registry import builtin_tasks, describe_task, task_resou
 from inferrsi.benchmark.skill_eval_engineering import REQUEST
 from inferrsi.contracts import RunSpec, claim, evidence, json_v1
 from inferrsi.knowledge._source_snapshot import BUNDLE_LIBRARY, LIBRARY
-from inferrsi.knowledge.catalog import _split_skill_metadata, knowledge_records, search_knowledge
+from inferrsi.knowledge.atomic_generation import RELEASE_INTAKE_PIN
+from inferrsi.knowledge.catalog import (
+    _split_skill_metadata,
+    get_knowledge,
+    knowledge_records,
+    search_knowledge,
+)
+from inferrsi.knowledge.knowledge_find import find, load_corpus
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from inferrsi.resources import repository_packs
 from inferrsi.resources.repository_packs import REPO_TYPES, repository_pack
@@ -53,10 +60,14 @@ for old in (
 ):
     assert find_spec("inferrsi.harness." + old) is None, old
 from inferrsi.harness import api
-from inferrsi.harness.executor import LocalCpuTarget
-from inferrsi.harness.records import RunStore, RunStoreReader
+from inferrsi.harness.executor import LocalCpuTarget, execute_attempt
+from inferrsi.harness.records import RunStore, RunStoreReader, allocate_attempt
 
 assert not hasattr(api, "LocalCpuTarget")
+assert not hasattr(api, "Harness")
+assert find_spec("inferrsi.harness.api._harness") is None
+assert callable(execute_attempt)
+assert callable(allocate_attempt)
 try:
     LocalCpuTarget("cpu", "1", Path("relative"))
 except PublicError as error:
@@ -75,11 +86,14 @@ else:
 # The new Harness binding port ships independently of Apps and Benchmark.
 subprocess.run([
     sys.executable, "-I", "-B", "-c",
-    "import sys; from inferrsi.harness import executor; "
-    "from inferrsi.harness.executor import _entry_code; "
-    "assert callable(_entry_code.capture_module); "
-    "from inferrsi.harness.executor import _evidence_capture; "
-    "assert callable(_evidence_capture.observe); "
+    "import sys; from importlib.util import find_spec; "
+    "from inferrsi.harness import executor; "
+    "from inferrsi.harness.executor import entry_code, evidence_capture; "
+    "assert callable(entry_code.capture_module); "
+    "assert callable(evidence_capture.observe); "
+    "assert set(executor.__all__).isdisjoint(('entry_code', 'evidence_capture')); "
+    "assert find_spec('inferrsi.harness.executor._entry_code') is None; "
+    "assert find_spec('inferrsi.harness.executor._evidence_capture') is None; "
     "assert all(callable(getattr(executor, n)) for n in ('prepare_generation', "
     "'read_prepared_binding', 'project_prepared_binding', 'verify_prepared_binding')); "
     "assert not any(n == root or n.startswith(root + '.') for n in sys.modules "
@@ -89,6 +103,13 @@ subprocess.run([
 assert Path(inferrsi.__file__).resolve().parent.parent.name != "src", (
     "This check requires an installed package"
 )
+
+
+def find_records(query, *, limit=10, **scope):
+    hits = find(query, load_corpus(kinds=("skill", "record"), **scope),
+                limit=limit, pin_material=True)
+    return [get_knowledge(hit["material_ref"].removeprefix("package:"))
+            for hit in hits["items"] if hit.get("material_ref", "").startswith("package:")]
 
 
 def bundle_key(logical):
@@ -121,8 +142,6 @@ for benchmark_name in builtin_tasks():
     root = task_resources(benchmark_name)
     for resource_name in ("task.json", "TASK.md", "benchmark.py", "LICENSE"):
         assert root.joinpath(resource_name).is_file(), (benchmark_name, resource_name)
-
-
 def _inventory(root, prefix):
     found = {}
     pending = [(root, prefix)]
@@ -302,13 +321,16 @@ def check_legacy_knowledge(checkout):
         ("MiniMax-H3", h3_identity, None), ("AFD", afd_identity, "cuda"),
         ("WGMMA", hopper_identity, "cuda"),
     ):
-        assert any(item["id"] == identity for item in search_knowledge(
+        assert any(item["id"] == identity for item in find_records(
             query, repo="inferrsi", backend=backend, limit=100,
         ))
     selection_reader = KnowledgeReader()
-    selection = selection_reader.collect(
-        "cgroupv2 cpu.stat.local", kind="knowledge", context_bytes=65536, limit=1,
-    )
+    found = find("cgroupv2 cpu.stat.local", load_corpus(repo="inferrsi"), limit=1,
+                 pin_material=True)
+    pin, = found["items"]
+    selection = selection_reader.collect(ids=[pin["material_ref"]],
+                                         revisions={pin["material_ref"]: pin["revision"]},
+                                         context_bytes=65536, limit=1)
     assert selection["items"][0]["id"] == "inferrsi.common.skills.cgroup_resource_controls"
     assert not selection["context_omissions"]
     selection_context = selection["contexts"][0]
@@ -331,7 +353,7 @@ def check_legacy_knowledge(checkout):
         imported = search_knowledge(tier=tier, limit=100)
         assert len(imported) >= count, f"Missing installed {tier} records"
         assert all(item["tier"] == tier for item in imported)
-    qwen_tts = search_knowledge(
+    qwen_tts = find_records(
         "Qwen3-TTS", tier="peer", repo="qwen3_tts_engine",
         backend="ascend", scenario="audio.tts", limit=10,
     )
@@ -349,8 +371,8 @@ def check_legacy_knowledge(checkout):
             if digest != expected_hash:
                 digest = hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
             assert digest == expected_hash, relative
-    index = library.joinpath("skill-index.json")
-    registry = json.loads(index.read_text(encoding="utf-8"))["skills"]
+    skill_index_path = library.joinpath("skill-index.json")
+    registry = json.loads(skill_index_path.read_text(encoding="utf-8"))["skills"]
     assert len(registry) == 89
     for entry in registry.values():
         assert library.joinpath(*entry["path"].split("/"), "SKILL.md").is_file()
@@ -417,9 +439,7 @@ def check_legacy_knowledge(checkout):
                 assert resource(reference).is_file(), reference
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            assert main([
-                "context", imported[0]["id"], "--repo-type", repo, "--backend", "cpu",
-            ]) == 0
+            assert main(["context", "--id", imported[0]["id"]]) == 0
         assert '"skill_documents"' in output.getvalue()
         assert '"locally_verified": false' in output.getvalue()
     assert router.joinpath("SKILL.md").is_file()
@@ -466,7 +486,7 @@ def check_legacy_knowledge(checkout):
         "torch", "vllm", "sglang", "sglang_omni", "vllm_omni", "transformers", "mlx",
     }
     assert not inference_modules & sys.modules.keys()
-    ascend_image = search_knowledge(
+    ascend_image = find_records(
         "Qwen-Image-2.1", repo="vllm_omni", backend="ascend", scenario="diffusion.image_generation"
     )
     assert ascend_image[0]["id"] == "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i"
@@ -482,48 +502,45 @@ def check_legacy_knowledge(checkout):
         assert main(["skills", "resource", "audit-h3-runtime-residency",
                      "references/phase-residency.md"]) == 0
     assert Path(json.loads(output.getvalue())["path"]).is_file()
-    output = io.StringIO()
-    with contextlib.redirect_stdout(output):
-        assert main([
-            "knowledge", "research", "MiniMax-H3", "--framework", "mlx",
-            "--target-backend", "metal", "--target-device", "M5 Mac Studio",
-            "--target-memory-gib", "64", "--limit", "12",
-        ]) == 0
-    research = json.loads(output.getvalue())
-    assert research["profile"]["model"] == "MiniMax-H3"
-    assert research["target_validation"] == "unverified"
-    assert research["target"]["device"] == "M5 Mac Studio"
-    framework_first = search_knowledge("mlx", limit=1)[0]["id"]
-    assert any(
-        item["record"]["id"] == framework_first
-        and {"group": "framework", "query": "mlx"} in item["matched_queries"]
-        for item in research["items"]
-    )
-    assert {item["group"] for item in research["queries"]} == {
-        "model", "framework", "task", "modality", "mechanism",
-    }
-    for key in ("procedure_resource", "worked_example_resource"):
-        assert resource(research[key]).read_text(encoding="utf-8")
-    for key in ("skill_resource", "inventory_resource"):
-        assert resource(research["profile"][key]).read_text(encoding="utf-8")
-    assert set(research["profile"]["knowledge_ids"]) <= {
-        item["record"]["id"] for item in research["items"]
-    }
-    output = io.StringIO()
-    with contextlib.redirect_stdout(output):
-        assert main([
-            "knowledge", "research", "MiniMax-H3", "--framework", "mlx",
-            "--mechanism", "lazy evaluation", "--repo-type", "inferrsi",
-            "--scenario", "skills.discovery", "--limit", "12",
-        ]) == 0
-    mlx_research = json.loads(output.getvalue())
-    mlx_lifecycle = next(
-        item for item in mlx_research["items"]
-        if item["record"]["id"] == "inferrsi.common.skills.lazy_evaluation_stream_lifetimes"
-    )
-    assert mlx_lifecycle["record"]["skill_documents"]["original"] == mlx_document
-    assert {"group": "framework", "query": "mlx"} in mlx_lifecycle["matched_queries"]
-    assert {"group": "mechanism", "query": "lazy evaluation"} in mlx_lifecycle["matched_queries"]
+
+
+    def cli_json(*words):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            assert main(list(words)) == 0
+        return json.loads(output.getvalue())
+
+
+    h3_hit, = cli_json("find", "MiniMax-H3 component inventory on Apple Silicon",
+                       "--repo-type", "inferrsi", "--limit", "1", "--json")["items"]
+    profile_key = "references/minimax-h3-profile.json"
+    h3_read = cli_json(*h3_hit["read_args"])
+    h3_body = [h3_read["content"]]
+    page = h3_read
+    while continuation := page.get("next_read_args"):
+        page = cli_json(*continuation)
+        assert page["revision"] == h3_read["revision"]
+        assert page["content_resource"] == h3_read["content_resource"]
+        h3_body.append(page["content"])
+    assert profile_key in "".join(h3_body)
+    h3_args = h3_hit["read_args"][:]
+    if "--resource" in h3_args:
+        at = h3_args.index("--resource")
+        del h3_args[at:at + 2]
+    h3_profile_read = cli_json(*h3_args, "--resource", profile_key)
+    assert h3_profile_read["revision"] == h3_read["revision"]
+    assert h3_read["revision"] == h3_args[h3_args.index("--revision") + 1]
+    profile = json.loads(h3_profile_read["content"])
+    assert profile["model"] == "MiniMax-H3" and h3_hit["id"] in profile["knowledge_ids"]
+    for key in ("skill_resource", "inventory_resource", "worked_example_resource"):
+        assert resource(profile[key]).read_text(encoding="utf-8")
+    mlx_hit, = cli_json(
+        "find", "MLX lazy evaluation and buffer lifetime", "--repo-type", "inferrsi",
+        "--limit", "1", "--json",
+    )["items"]
+    assert mlx_hit["id"] == "inferrsi.common.skills.lazy_evaluation_stream_lifetimes"
+    mlx_read = cli_json(*mlx_hit["read_args"])
+    assert mlx_read["content_resource"] == mlx_document and mlx_read["content"]
     assert not inference_modules & sys.modules.keys()
     print(
         f"Installed package: {inferrsi.__file__}; "
@@ -543,16 +560,14 @@ def check_legacy_knowledge(checkout):
     # Maya retains safe support and unverified-native candidate state in the wheel.
     maya = library.joinpath("systems", "engines", "project-maya")
     assert maya.joinpath("LICENSE").is_file()
-    assert maya.joinpath(
-        "sub-skills", "model-runtime", "scripts", "audit_runtime_plan.py",
-    ).is_file()
+    audit_runtime = maya.joinpath("sub-skills", "model-runtime", "scripts", "audit_runtime_plan.py")
+    assert audit_runtime.is_file()
     assert owner_fields(maya.joinpath("SKILL.md").read_bytes())["status"] == "candidate"
 
     # vLLM Metal remains a source/CPU-only candidate with complete bundled helpers.
     vllm_metal_skill = library.joinpath("systems", "engines", "vllm-metal")
-    identity = json.loads(
-        vllm_metal_skill.joinpath("references", "source-identity.json").read_text(),
-    )
+    source_identity = vllm_metal_skill.joinpath("references", "source-identity.json")
+    identity = json.loads(source_identity.read_text())
     assert hashlib.sha256(vllm_metal_skill.joinpath("LICENSE").read_bytes()).hexdigest() == (
         identity["files"]["LICENSE"]
     )
@@ -572,9 +587,8 @@ def check_legacy_knowledge(checkout):
     mistral_meta = owner_fields(mistral.joinpath("SKILL.md").read_bytes())
     assert mistral_meta["status"] == "candidate"
     assert mistral_meta["empirical_validation"] == "not_run"
-    mistral_identity = json.loads(
-        mistral.joinpath("references", "source-identity.json").read_text(),
-    )
+    source_identity = mistral.joinpath("references", "source-identity.json")
+    mistral_identity = json.loads(source_identity.read_text())
     for upstream, relative in (
         ("LICENSE", "LICENSE"),
         ("mistralrs-paged-attn/LICENSE-APACHE", "references/apache-component-license.md"),
@@ -676,8 +690,8 @@ def check_legacy_knowledge(checkout):
         **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
         **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
     }
-    # The candidate ships 776 existing resources plus the two #706 intake contracts.
-    assert len(inventory) == 778, f"installed resource count is {len(inventory)}, expected 778"
+    assert len(inventory) == 780, f"installed resource count is {len(inventory)}, expected 780"
+    assert "knowledge/data/ranking/query_aliases.json" in inventory
     for task in ("task-day-0", "task-performance"):
         assert f"knowledge/data/skill_library/tasks/{task}/intake.json" in inventory
     for name in inventory:
@@ -703,7 +717,7 @@ def check_legacy_knowledge(checkout):
         # in this isolated install matches the checkout byte-for-byte.
         expected = _inventory(Path(checkout) / "knowledge" / "data", "knowledge/data")
         expected.update(
-            _inventory(Path(checkout) / "resources" / "repo_packs", "resources/repo_packs"),
+            _inventory(Path(checkout) / "resources" / "repo_packs", "resources/repo_packs")
         )
         only_installed = sorted(set(inventory) - set(expected))[:8]
         only_checkout = sorted(set(expected) - set(inventory))[:8]
@@ -720,16 +734,15 @@ def check_legacy_knowledge(checkout):
 
 
 checkout = os.environ.get("INFERRSI_CHECKOUT_RESOURCES")
-expected_root = {"__init__.py", "__main__.py"}
-if len(sys.argv) == 3 and sys.argv[1] == "--atomic-generation":
-    from inferrsi.knowledge.atomic_generation import RELEASE_INTAKE_PIN, InstalledGeneration
+atomic_release = len(sys.argv) == 3 and sys.argv[1] == "--atomic-generation"
+if atomic_release:
+    from inferrsi.knowledge.atomic_generation import InstalledGeneration
 
     package = Path(inferrsi.__file__).parent
     expected = sys.argv[2]
-    expected_root.add(RELEASE_INTAKE_PIN)
-    assert (package / RELEASE_INTAKE_PIN).read_bytes() == (expected + "\n").encode("ascii")
     atomic = InstalledGeneration(package / "_atomic", expected=expected)
     assert atomic.catalog and atomic.release_pinned
+    assert (package / RELEASE_INTAKE_PIN).read_bytes() == f"{expected}\n".encode("ascii")
     for legacy in ("knowledge/data/skill_library", "data/skill_library"):
         assert not (package / legacy).exists(), legacy
     env = dict(os.environ, INFERRSI_KNOWLEDGE_GENERATION=expected)
@@ -841,8 +854,8 @@ assert not installed_root & {"_repo_pack_data.py", "evidence_paths.py"}
 
 # #412 R1: the seven root Knowledge shells, the three old-run forwarders and the root
 # inspection binding are not in the wheel and have no alias. Their implementations ship
-# at the canonical Knowledge and Apps paths, and the wheel root is the exact ten files
-# plus the build-generated version metadata.
+# at the canonical Knowledge and Apps paths. The root also carries the generated
+# version metadata and, in atomic release mode, the packaged Intake generation pin.
 r1_retired = {
     "_skill_selection": "inferrsi.knowledge._skill_selection",
     "_source_snapshot": "inferrsi.knowledge._source_snapshot",
@@ -869,6 +882,9 @@ for retired, canonical in r1_retired.items():
     else:
         raise AssertionError(f"retired module inferrsi.{retired} must not import")
 assert not installed_root & {f"{name}.py" for name in r1_retired}
+expected_root = {"__init__.py", "__main__.py"}
+if atomic_release:
+    expected_root.add(RELEASE_INTAKE_PIN)
 assert installed_root - {"_version.py"} == expected_root, sorted(installed_root)
 # #408 A1: the CLI and its parser ship only as inferrsi.apps.cli; neither root name imports.
 # #408 A2: the chart renderer and the task launcher ship only under inferrsi.apps.
@@ -1091,7 +1107,8 @@ check_installed_abba_runner()
 for retired in ("inferrsi.model.protocols", "inferrsi.model.validators"):
     assert_not_importable(retired)
 for canonical in ("inferrsi.benchmark.metrics", "inferrsi.benchmark.artifacts",
-                  "inferrsi.benchmark.validators.flare", "inferrsi.benchmark.validators.image"):
+                  "inferrsi.benchmark.validators.flare", "inferrsi.benchmark.validators.image",
+                  "inferrsi.benchmark.validators.video"):
     assert find_spec(canonical) is not None, canonical
 # The flare CLI runs from the installed wheel only under its new path.
 with tempfile.TemporaryDirectory(prefix="inferrsi-flare-cli-") as cli_cwd:

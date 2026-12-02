@@ -115,6 +115,38 @@ def installed_records(tmp_path_factory, originals):
     return InstalledGeneration(target, expected=generation)
 
 
+def test_installed_record_catalog_and_context_use_the_sealed_records(
+    installed_records, originals, monkeypatch, capsys,
+):
+    from inferrsi.apps import cli as commands
+
+    cli = AtomicKnowledgeCLI(installed_records)
+    monkeypatch.setattr(AtomicKnowledgeCLI, "installed", lambda **_options: cli)
+    ref = "package:cache_dit.common.diffusion.residual_cache_calibration"
+    record_id = ref.removeprefix("package:")
+    expected = json.loads(originals[ref])
+
+    assert commands.main(["knowledge", "show", record_id]) == 0
+    assert json.loads(capsys.readouterr().out) == expected
+
+    filters = ["--repo-type", "cache_dit", "--backend", "cuda"]
+    assert commands.main(["knowledge", "list", *filters, "--limit", "1", "--explain"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert listed["items"] == [expected]
+    assert listed["retrieval"]["items"][0]["ref"] == ref
+
+    assert commands.main(["context", "--id", ref]) == 0
+    exact_context = capsys.readouterr().out
+    assert expected["title"] in exact_context
+    assert expected["sources"][0]["url"] in exact_context
+    assert commands.main(["context", *filters, "--limit", "1"]) == 0
+    assert capsys.readouterr().out == exact_context
+
+    with pytest.raises(SystemExit, match="2"):
+        commands.main(["knowledge", "show", f"{record_id}.original"])
+    assert "Unknown knowledge ID" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(("expected_status", "missing_fields"), [
     ("complete", []),
     ("partial", ["validation"]),
@@ -125,7 +157,7 @@ def test_public_find_opens_an_installed_record_card(
     from inferrsi.apps import cli as commands
 
     cli = AtomicKnowledgeCLI(installed_records)
-    monkeypatch.setattr(AtomicKnowledgeCLI, "installed", lambda: cli)
+    monkeypatch.setattr(AtomicKnowledgeCLI, "installed", lambda **_options: cli)
     ref = "package:cache_dit.common.diffusion.residual_cache_calibration"
     revision = installed_records.compositions[ref]["revision"]
     if missing_fields:

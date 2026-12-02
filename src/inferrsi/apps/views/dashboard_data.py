@@ -27,6 +27,7 @@ from inferrsi.harness.records.evidence import (
 from inferrsi.harness.records.optimization_trace import read_optimization_trace
 
 from .dashboard_workflow import command_state, run_workflow, validation_progress
+from .round_usage import round_token_usage
 
 PHASE_STAGES = {
     "source_snapshot": "execution",
@@ -702,24 +703,35 @@ def _managed_submission(record: dict) -> dict:
     }
 
 
+def _diagnosis_view(record: dict, rounds: set[int]) -> dict:
+    view = {
+        "rounds": sorted(rounds),
+        "bottleneck": sanitized_text(record["bottleneck"], limit=None),
+        "measurement_summary": sanitized_text(record["measurement_summary"], limit=None),
+    }
+    fields = record.get("measurement_fields")
+    keys = ("metric_and_scope", "limiting_dependency", "evidence",
+            "upper_bound", "control", "outcome")
+    if isinstance(fields, dict) and all(isinstance(fields.get(key), str) for key in keys):
+        view["measurement_fields"] = {
+            key: sanitized_text(fields[key], "", limit=None) for key in keys
+        }
+    return view
+
+
 def _managed_diagnoses(state: dict, submissions: list) -> list[dict]:
     """Keep each measurement once and associate only explicitly bound rounds."""
     rounds_by_id = {d["id"]: set() for d in state.get("diagnoses", [])}
     for number, submission in enumerate(submissions, 1):
         identity = submission.get("diagnosis_id")
         if identity in rounds_by_id:
-            rounds_by_id[identity].add(number)
+            rounds_by_id[identity].add(submission.get("round_number") or number)
     for ref in state["contexts"]:
         identity, number = ref.get("diagnosis_id"), ref.get("round")
-        if (ref["kind"] == "delivered_context" and identity in rounds_by_id
+        if (ref["kind"] in ("delivered_context", "knowledge_search") and identity in rounds_by_id
                 and type(number) is int and number > 0):
             rounds_by_id[identity].add(number)
-    return [
-        {"rounds": sorted(rounds_by_id[d["id"]]),
-         "bottleneck": sanitized_text(d["bottleneck"], limit=None),
-         "measurement_summary": sanitized_text(d["measurement_summary"], limit=None)}
-        for d in state.get("diagnoses", [])
-    ]
+    return [_diagnosis_view(d, rounds_by_id[d["id"]]) for d in state.get("diagnoses", [])]
 
 
 def _managed_dashboard(root: Path, campaign: dict) -> dict:
@@ -727,9 +739,21 @@ def _managed_dashboard(root: Path, campaign: dict) -> dict:
     from inferrsi.harness.manager import read_session_records
 
     from .optimization_story import build_story
-    from .retrieval_projection import managed_knowledge
+    from .retrieval_projection import cited_knowledge, managed_knowledge
 
     plan, state, summary = read_session_records(root)
+    if plan["schema_version"] == 4:
+        from .dashboard_service import sequential_inputs
+
+        return {
+            "campaign_id": sanitized_text(campaign["campaign_id"]),
+            "round_token_usage": [
+                round_token_usage(root, attempt, round_number=attempt["round_number"],
+                                  attempt_id=attempt["attempt_id"])
+                for attempt in state["attempts"] if attempt["kind"] == "round"
+            ],
+            **sequential_inputs(root, plan, state, summary),
+        }
     pending = state["pending"]
     submissions = list(state["rounds"])
     if pending and pending["kind"] == "round":
@@ -782,8 +806,7 @@ def _managed_dashboard(root: Path, campaign: dict) -> dict:
             measured_score=_number(assessment.get("score")),
             score_key=sanitized_text(plan["selection"]["metric"]),
             managed_submission=_managed_submission(record),
-            knowledge_uses=[citations[ref] for ref in record.get("knowledge_refs") or []
-                            if ref in citations],
+            knowledge_uses=cited_knowledge(record, citations),
         )
         row.pop("_comparison_signature")
         rows.append(row)
@@ -795,8 +818,7 @@ def _managed_dashboard(root: Path, campaign: dict) -> dict:
         pending_candidate = {
             "round": len(rows) + 1, "candidate_id": pending["candidate_id"],
             "managed_submission": _managed_submission(pending),
-            "knowledge_uses": [citations[ref] for ref in pending.get("knowledge_refs") or []
-                               if ref in citations],
+            "knowledge_uses": cited_knowledge(pending, citations),
         }
     displayed_summary = _managed_summary(summary)
     displayed_summary["final_reference"] = (
@@ -812,6 +834,11 @@ def _managed_dashboard(root: Path, campaign: dict) -> dict:
         "campaign_id": sanitized_text(campaign["campaign_id"]), "synthetic": False,
         "rounds": rounds, "rounds_state": "present", "corrupt_round_lines": [],
         "candidates": rows, "optimization_session": displayed_summary,
+        "round_token_usage": [
+            round_token_usage(root, record, round_number=number,
+                              attempt_id=Path(record["path"]).name)
+            for number, record in enumerate(state["rounds"], 1)
+        ],
         "managed_retrievals": retrievals, "pending_candidate": pending_candidate,
         "managed_diagnoses": _managed_diagnoses(state, submissions),
         "integration": {"state": "connected" if rows else "not_connected",
@@ -854,15 +881,24 @@ def load_dashboard(source: Path) -> dict:
                 or plan_header.get("schema_version") == 3
             )
         if service_mode:
-            from inferrsi.harness.manager import read_session_records
+            from inferrsi.harness.manager import observe_service_records
 
+            from .dashboard_service import service_inputs
             from .retrieval_projection import public_value
 
-            _, _, summary = read_session_records(root)
+            plan, state, summary, captures = observe_service_records(root)
             return {
                 "campaign_id": sanitized_text(header["campaign_id"]),
                 "evaluation_mode": "service_reuse",
+                **public_value({key: plan[key] for key in ("comparison", "service_lifetime")
+                                if key in plan}),
                 "service_optimization": public_value(summary),
+                "round_token_usage": [
+                    round_token_usage(root, attempt, round_number=attempt["round_number"],
+                                      attempt_id=attempt["attempt_id"], require_sha256=False)
+                    for attempt in state["attempts"] if attempt["kind"] == "round"
+                ],
+                **service_inputs(plan, state, captures),
             }
     single = (root / "run.lock.json").is_file()
     campaign, campaign_state = read_object(root / "campaign.json", root)
