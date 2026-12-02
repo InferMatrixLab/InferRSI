@@ -122,6 +122,21 @@ def run_session(
         initialize = state.initialize
         if project and complete_project is not None:
             initialize = partial(complete_project, initialize=state.initialize)
+        if request.l1_probe_manifest is not None:
+            from . import _l1_manifest
+
+            if request.candidate_pre_check != "l1":
+                raise ValueError("A device probe manifest requires --candidate-pre-check=l1")
+            if project:
+                public_inputs = (request.repo.resolve(), request.protocol.resolve(),
+                                 request.instructions.resolve())
+            else:
+                public_inputs = (task_source.resolve(),) if task_source else ()
+            source_root = request.l1_probe_manifest.parent.resolve()
+            manifest_path = source_root / request.l1_probe_manifest.name
+            manifest = _l1_manifest.prepare(manifest_path, public_inputs)
+            initialize = partial(_l1_manifest.freeze, manifest=manifest, source_root=source_root,
+                                 initialize=initialize)
         from inferrsi.harness.executor import prepare_task_protocol
         from inferrsi.harness.executor.candidates import identity, retain
         from inferrsi.harness.records.artifact_primitives import sha256

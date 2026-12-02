@@ -138,6 +138,17 @@ def admit_handoff(pending, handoff, *, now):
     )
 
 
+def cancellation_at(directory: Path, attempt_id: str) -> float | None:
+    path = service_io.safe_path(directory, "static-cancellation.json")
+    if not path.exists():
+        return None
+    receipt = service_io.read(path)
+    at = receipt.get("at")
+    if receipt.get("attempt_id") != attempt_id or not service_io.finite_number(at):
+        raise ValueError("Static cancellation receipt does not match the pending attempt")
+    return at
+
+
 def committed_probe_plan(root: Path, pending: dict) -> dict | None:
     check = pending[PRE_CHECK]
     audit = read_private_audit(root, pending["attempt_id"])
@@ -280,7 +291,6 @@ def begin(root, plan, pending, search_deadline, *, snapshot_id=None):
         "l1_rules_version": config["l1_rules_version"],
         "timeout_seconds": config["timeout_seconds"],
         "l1_timeout_seconds": config["l1_timeout_seconds"],
-        "probe_thresholds": dict(config["probe_thresholds"]),
         "started_at": started,
         "deadline": min(candidate_deadline, evaluation_deadline),
         "candidate_deadline": candidate_deadline,

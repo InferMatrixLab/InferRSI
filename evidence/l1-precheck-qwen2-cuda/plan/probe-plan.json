@@ -1,0 +1,21 @@
+{
+  "assets": {
+    "adapter": "adapter.json",
+    "layer_slice_2l": "layer_slice_2l.safetensors",
+    "op_shape_corpus": "op_shape_corpus.json"
+  },
+  "backend": "cuda",
+  "device_model": "NVIDIA L20X",
+  "probes": [
+    "L1_A",
+    "L1_B",
+    "multistream_fork_join",
+    "stream_resource_50x",
+    "cache_content_aliasing",
+    "shape_domain_sweep",
+    "graph_and_trace_attribution",
+    "precision_reference",
+    "scope_attribution"
+  ],
+  "schema_version": 1
+}

@@ -24,6 +24,7 @@ from ..records.atomic_json import atomic_write_json, durable_write_json
 from ..records.evidence import bounded_record_bytes, sanitized_text
 from ..records.usage import normalize_usage, usage_totals
 from . import _attempt_recovery as attempt_recovery
+from . import _l1_manifest
 from . import _l1_worker as l1_worker
 from . import _service_stages as stages
 from . import _static_round as static_round
@@ -1318,6 +1319,7 @@ def _confirm_l1_cleanup(root, plan, state, pending, gate, *, manual):
         probe_status, _ = l1_worker.probe_state(
             directory, pending["attempt_id"], pc["l1_deadline"],
             min(pc["evaluation_deadline"], pc["search_deadline"]), snapshot_id=pc["snapshot_id"],
+            root=root,
         )
         if probe_status == "running":
             raise ValueError("L1 probe worker is still running; confirm cleanup after it stops")
@@ -1349,7 +1351,7 @@ def _recover_l1_input_refusal(root, plan, state):
         status, _ = l1_worker.probe_state(
             service_io.safe_path(root, pending["path"]), pending["attempt_id"],
             pc["l1_deadline"], min(pc["evaluation_deadline"], pc["search_deadline"]),
-            snapshot_id=pc["snapshot_id"],
+            snapshot_id=pc["snapshot_id"], root=root,
         )
         if status == l1_worker.INPUT_CHANGED:
             return _stop_l1_integrity_error(root, plan, state, pending, status, time.time())
@@ -1381,15 +1383,13 @@ def _advance_l1_round(
         cancel = "Static check interrupted by operator"
         handoff = None
 
-    cancelled_at = None
-    cancellation = service_io.safe_path(root, relative + "/static-cancellation.json")
-    if cancellation.is_file() and pc["phase"] != "settled":
-        receipt = service_io.read(cancellation)
-        if (receipt["attempt_id"] != pending["attempt_id"]
-                or not service_io.finite_number(receipt.get("at"))):
-            raise ValueError("Static cancellation receipt does not match the pending attempt")
-        if receipt["at"] < outer_deadline:
-            cancelled_at = receipt["at"]
+    cancelled_at = (
+        static_round.cancellation_at(directory, pending["attempt_id"])
+        if pc["phase"] != "settled" else None
+    )
+    if cancelled_at is not None:
+        if cancelled_at >= outer_deadline:
+            cancelled_at = None
     elif cancel and now < outer_deadline:
         static_round.persist_pre_check(root, state, pending, now=now, cancel=cancel,
                                        candidate_files=cand_files)
@@ -1500,7 +1500,7 @@ def _advance_l1_round(
     if pc["phase"] in ("l0_committed", "l1_running"):
         probe_status, receipt = l1_worker.probe_state(
             directory, pending["attempt_id"], pc["l1_deadline"], outer_deadline,
-            snapshot_id=pc["snapshot_id"],
+            snapshot_id=pc["snapshot_id"], root=root,
         )
         if probe_status == l1_worker.INPUT_CHANGED:
             return _stop_l1_integrity_error(root, plan, state, pending, probe_status, now)
@@ -1517,6 +1517,9 @@ def _advance_l1_round(
             )
             return _block_for_l1_cleanup(root, plan, state, pending)
         cleanup_ok = confirmed or receipt is None or receipt.get("cleanup_verified") is True
+        audit_receipt = receipt
+        if receipt and "measurement_id" in receipt:
+            audit_receipt = {key: value for key, value in receipt.items() if key != "evidence"}
         l1_plan = static_round.committed_probe_plan(root, pending)
         if l1_plan is None:
             static_round.persist_pre_check(
@@ -1524,7 +1527,7 @@ def _advance_l1_round(
                 feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"], basis="untrusted_handoff",
                 allow_downstream=False, private_reason="invalid_committed_plan",
                 device_executed=(receipt or {}).get("evidence", {}).get("device_executed") is True,
-                probe_cleanup_verified=cleanup_ok, probe_receipt=receipt,
+                probe_cleanup_verified=cleanup_ok, probe_receipt=audit_receipt,
                 candidate_files=cand_files,
             )
             if not cleanup_ok:
@@ -1552,10 +1555,18 @@ def _advance_l1_round(
             evidence = {
                 "status": "inconclusive", "reason": "l1_probe_interrupted_cleanup_confirmed",
             }
+        try:
+            thresholds = _l1_manifest.thresholds(root, plan)
+        except ValueError:
+            if not cleanup_ok:
+                return _block_for_l1_cleanup(root, plan, state, pending)
+            return _stop_l1_integrity_error(
+                root, plan, state, pending, l1_worker.INPUT_CHANGED, now,
+            )
         verdict = l1_gate.evaluate_probe_evidence(
             l1_plan, evidence, candidate_files=cand_files,
             candidate_root=directory / plan["candidate_name"],
-            thresholds=pc["probe_thresholds"],
+            thresholds=thresholds,
         )
         timely_failure = verdict["verdict"] == "FAIL" and (
             cancelled_at is None or finished_at < cancelled_at
@@ -1573,7 +1584,8 @@ def _advance_l1_round(
             basis=verdict["basis"], device_executed=verdict["device_executed"],
             allow_downstream=verdict["allow_downstream"], private_reason=verdict["private_reason"],
             hard_gate_reasons=verdict.get("hard_gate_reasons"),
-            probe_cleanup_verified=cleanup_ok, probe_receipt=receipt, candidate_files=cand_files,
+            probe_cleanup_verified=cleanup_ok, probe_receipt=audit_receipt,
+            candidate_files=cand_files,
         )
 
     static_round.retain_record(root, pending, candidate_files=cand_files)
@@ -1947,13 +1959,13 @@ def _reject_frozen_attempt(root, plan, state, error):
                     basis="input_changed", device_executed=False,
                     allow_downstream=False, private_reason="input_changed",
                 )
-            for lock_name in (l1_worker.LOCK, LOCK):
-                try:
-                    lock = service_io.safe_path(root, pending["path"] + "/" + lock_name)
-                    owner.enter_context(file_lock(lock))
-                except BlockingIOError:
-                    durable_write_json(root / "state.json", state)
-                    return status(root)
+            directory = service_io.safe_path(root, pending["path"])
+            try:
+                owner.enter_context(l1_worker.stopped(directory))
+                owner.enter_context(file_lock(service_io.safe_path(directory, LOCK)))
+            except BlockingIOError:
+                durable_write_json(root / "state.json", state)
+                return status(root)
         return _settle_frozen_attempt(root, plan, state, pending)
 
 
@@ -3072,9 +3084,7 @@ def _service_cleanup_receipt(root, state, path):
                 ) from error
             if static_round.PRE_CHECK in pending:
                 try:
-                    ownership.enter_context(
-                        file_lock(service_io.safe_path(directory, l1_worker.LOCK))
-                    )
+                    ownership.enter_context(l1_worker.stopped(directory))
                 except BlockingIOError as error:
                     raise ValueError(
                         "L1 probe worker is still running; inspect cleanup after it stops"

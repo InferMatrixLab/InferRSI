@@ -139,7 +139,8 @@ def test_unbound_or_undated_l1_receipt_cannot_authorize_runtime(tmp_path, omitte
     del receipt[omitted]
     atomic_write_json(tmp_path / worker.FINISHED, receipt)
     with pytest.raises(ValueError, match="snapshot|finished_at"):
-        worker.probe_state(tmp_path, "a", time.time() + 1, time.time() + 2, snapshot_id="s")
+        worker.probe_state(tmp_path, "a", time.time() + 1, time.time() + 2,
+                           snapshot_id="s", root=tmp_path)
 
 
 def test_dispatch_returns_at_budget_and_reaps_detached_worker(tmp_path, monkeypatch):

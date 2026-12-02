@@ -280,6 +280,14 @@
       "external": [
         "Original managed controller records, complete source snapshots, request results, server logs and media remain operator-local and are not published as a downloadable archive. Exact original replay is unverified; broad quality and performance acceptance is INCONCLUSIVE."
       ]
+    },
+    "l1-precheck-qwen2-cuda": {
+      "kind": "campaign",
+      "manifests": [],
+      "external": [
+        "Qwen/Qwen2.5-1.5B-Instruct checkpoint weights (revision 989aa7980e4cf806f80c7fef2b1adb7bc71aa306) and generated layer_slice_2l.safetensors remain external and are regenerated locally via plan/prepare.py.",
+        "Ascend hardware execution, cross-layer fusion, native compilation failures, and production traffic screening rates remain outside this CUDA validation bundle."
+      ]
     }
   }
 }

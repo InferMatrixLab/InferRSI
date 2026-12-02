@@ -1,0 +1,88 @@
+{
+  "candidate_pre_check": "l1",
+  "case": "precision_failure",
+  "cleanup_verified": true,
+  "completed_rounds": 1,
+  "downstream_accepted": false,
+  "downstream_scope": "unavailable_by_design",
+  "evidence": {
+    "backend": "cuda",
+    "build_seconds": 0.0,
+    "cache_invalidation": [
+      "kernel"
+    ],
+    "device_executed": true,
+    "device_model": "NVIDIA L20X",
+    "entry_modes": {
+      "L1_A": [
+        "tensor",
+        "tensor"
+      ]
+    },
+    "executed_probes": [],
+    "load_seconds": 5.943386625498533,
+    "loaded_entry_sha256": {
+      "baseline": {
+        "L1_A": "3ade454c6bea58f32a6373561655e52bb6e965a01ecbfa65af1988931ca5d344"
+      },
+      "candidate": {
+        "L1_A": "3279a42c6031f79f42f989fd53ba0923271088d28ea61f62be363563d4d3e43f"
+      }
+    },
+    "loaded_runtime": {
+      "native_build_ids": {
+        "libcudart.faf08d9a.so.13": "2a12a4a442f0edf6eab8241fdeedb40019c4256c",
+        "libcudart.so.12": "7b1714ea2d766ca35afe1e3dd34a75b41b78999f",
+        "libcudart.so.13": "2a12a4a442f0edf6eab8241fdeedb40019c4256c",
+        "libtorch_cuda.so": "d5a8ca54ade703f346f36090e67116f56c5e3a64"
+      },
+      "qwen2": "99fa98c5676604cf6ef505892b70fda5c1c4cd835971459f38d61090cccab1e4",
+      "torch": "2.11.0+cu130",
+      "torch_extension": "fd8a4ca54d6ec19807edea5d92aa3340a179d8fef853a58788aa2a10c427ca13"
+    },
+    "numeric_failure": {
+      "write": 1
+    },
+    "precision_ok": false,
+    "probe_results": {},
+    "probe_seconds": 0.1065438948571682,
+    "queue_seconds": 0.387744665145874,
+    "status": "failed",
+    "workloads": {
+      "L1_A": {
+        "cases": [
+          {
+            "baseline_time_share": 0.006353635912092325,
+            "dtype": "bfloat16",
+            "quantization": "none",
+            "shape": [
+              1,
+              39,
+              1536
+            ],
+            "stride": [
+              59904,
+              1536,
+              1
+            ],
+            "tp_local_width": 1536
+          }
+        ],
+        "sample_counts": {
+          "clues": 0,
+          "holdout_backfill": 8,
+          "non_aligned": 16,
+          "real": 16
+        }
+      }
+    }
+  },
+  "path": "managed_python",
+  "probe": "L1_A",
+  "public_report": {
+    "candidate_pre_check": "l1",
+    "feedback": "本轮改动可能影响评测结果与基线的可比性。",
+    "verdict": "FAIL"
+  },
+  "runtime_finished": false
+}

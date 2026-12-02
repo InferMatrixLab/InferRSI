@@ -1,0 +1,20 @@
+{
+  "checkout_base": "c797e1b6b717ae185f4f100c2af0ead96b8d5fa8",
+  "direct_snapshot_checkout_base": "2e273f43f40eb831091bf6a6d126fb95639dd0fc",
+  "l1_rules_version": "107a7c153ccac30bd73febcc853fd40772787375b8f50b57c5f70003dcc3c368",
+  "sha256": {
+    "evaluator/_device_probes.py": "3c2ebbb2afbef9627e4112b32bdd71ca9937b9f336b498becbabf8e03d40c671",
+    "evaluator/_diagnostics.py": "6fb6c4f9bd5715cc59fb0017d56b7ac463279ec64a8f5472b833c3270f28fa3a",
+    "evaluator/_l1_gate.py": "6556656904ca423b6cb8d7cec9c081f0639f358e38eb23f775c0089eb0327ea0",
+    "evaluator/_native_probe.py": "7ce5e9286a6c161f620b66d51ba91607fce466989244eb3558b081fcdcd64a23",
+    "evaluator/_qwen2_replay.py": "8416db389c32b74df796433378b5efe4fad95ac0609f23fb2e4209e68b11ef1d",
+    "evaluator/_tensor_entry.py": "7c547f66f3587f0341ff0a8f44c90ab0ca4426132e2253954ceffa2b13487ee5",
+    "manager/_l1_device.py": "32742b315f98e613c8bec6718308980ab6500b5591e48f3e03f19feec5e860c8",
+    "manager/_l1_manifest.py": "47afd191196b37be2089015513fcfa76838acec1fe904f30f389fe2d0c90642e",
+    "manager/_l1_worker.py": "26b9ef336b713887c1d2a96008ec3ada293e1995645b2a6801a40b6beec9b9dc",
+    "manager/_session.py": "acbd335a64b89f669d328efca210b661faf06e19b0bf03ad57d97e0a4339a11d",
+    "manager/_state.py": "de1d9e80c9a69d273bddc22a1cfded76eb548209333d8aca075ef998bad5b3e9",
+    "manager/_static_round.py": "b6bc566c657cda79fd596ffcb0dc83fb4e2f2f6ee8725cb0fffafb6e4e7a4431"
+  },
+  "working_tree_changes": true
+}

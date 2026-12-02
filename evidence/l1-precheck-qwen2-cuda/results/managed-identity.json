@@ -1,0 +1,178 @@
+{
+  "candidate_pre_check": "l1",
+  "case": "identity",
+  "cleanup_verified": true,
+  "completed_rounds": 1,
+  "downstream_accepted": true,
+  "downstream_scope": "unavailable_by_design",
+  "evidence": {
+    "backend": "cuda",
+    "build_seconds": 0.0,
+    "cache_invalidation": [
+      "graph"
+    ],
+    "device_executed": true,
+    "device_model": "NVIDIA L20X",
+    "entry_modes": {
+      "L1_B": [
+        "tensor",
+        "tensor"
+      ]
+    },
+    "executed_probes": [
+      "L1_B"
+    ],
+    "load_seconds": 7.578221492469311,
+    "loaded_entry_sha256": {
+      "baseline": {
+        "L1_B": "3ade454c6bea58f32a6373561655e52bb6e965a01ecbfa65af1988931ca5d344"
+      },
+      "candidate": {
+        "L1_B": "da4dd1abf1cbff9d17335154fb9db6609cbf9dceb038d2635f22fed8cdb4190e"
+      }
+    },
+    "loaded_runtime": {
+      "native_build_ids": {
+        "libcudart.faf08d9a.so.13": "2a12a4a442f0edf6eab8241fdeedb40019c4256c",
+        "libcudart.so.12": "7b1714ea2d766ca35afe1e3dd34a75b41b78999f",
+        "libcudart.so.13": "2a12a4a442f0edf6eab8241fdeedb40019c4256c",
+        "libtorch_cuda.so": "d5a8ca54ade703f346f36090e67116f56c5e3a64"
+      },
+      "qwen2": "99fa98c5676604cf6ef505892b70fda5c1c4cd835971459f38d61090cccab1e4",
+      "torch": "2.11.0+cu130",
+      "torch_extension": "fd8a4ca54d6ec19807edea5d92aa3340a179d8fef853a58788aa2a10c427ca13"
+    },
+    "probe_results": {
+      "L1_B": {
+        "status": "passed",
+        "workloads": [
+          "L1_B"
+        ]
+      }
+    },
+    "probe_seconds": 0.83012730255723,
+    "queue_seconds": 0.5776650905609131,
+    "status": "completed",
+    "timing": {
+      "alignment_unverified": false,
+      "center_gain_pct": 0.0,
+      "max_single_shape_degradation_pct": 0.0,
+      "neighbor_loss_ratio": 0.0,
+      "noise_exceeded": false,
+      "repeatable": true,
+      "speedup_pct": 0.08520388901015474
+    },
+    "workloads": {
+      "L1_B": {
+        "cases": [
+          {
+            "dtype": "bfloat16",
+            "first": {
+              "baseline_ms": 0.5285434511511824,
+              "candidate_ms": 0.5294043180900951,
+              "gain_pct": -0.1643600861162442,
+              "iterations": 43,
+              "order": "ABBA",
+              "order_bias_pct": 0.7241777952265438
+            },
+            "graph_activation_peak_bytes": [
+              40103424,
+              5316096
+            ],
+            "layer": 0,
+            "layers": [
+              0
+            ],
+            "numeric": {
+              "baseline": {
+                "max_absolute_error": 0.6202724575996399,
+                "min_cosine": 0.99195392334516
+              },
+              "candidate": {
+                "max_absolute_error": 0.6202724575996399,
+                "min_cosine": 0.99195392334516
+              },
+              "distinct_allocations": 3,
+              "same_address_update": true,
+              "writes": 4
+            },
+            "second": {
+              "baseline_ms": 0.5238978719373918,
+              "candidate_ms": 0.5216728017296431,
+              "gain_pct": 0.4249940195876212,
+              "iterations": 53,
+              "order": "ABBA",
+              "order_bias_pct": 0.23057340862775444
+            },
+            "shape": [
+              1,
+              30,
+              1536
+            ],
+            "stream_consumers": [
+              "default",
+              "non_default"
+            ]
+          },
+          {
+            "dtype": "bfloat16",
+            "first": {
+              "baseline_ms": 0.5203661449412084,
+              "candidate_ms": 0.5199116991555437,
+              "gain_pct": 0.08520388901015474,
+              "iterations": 47,
+              "order": "ABBA",
+              "order_bias_pct": 0.7013912293962421
+            },
+            "graph_activation_peak_bytes": [
+              5500416,
+              5316096
+            ],
+            "layer": 14,
+            "layers": [
+              14
+            ],
+            "numeric": {
+              "baseline": {
+                "max_absolute_error": 2.6922607421875,
+                "min_cosine": 0.9999999308240447
+              },
+              "candidate": {
+                "max_absolute_error": 2.6922607421875,
+                "min_cosine": 0.9999999308240447
+              },
+              "distinct_allocations": 3,
+              "same_address_update": true,
+              "writes": 4
+            },
+            "second": {
+              "baseline_ms": 0.5158358507535675,
+              "candidate_ms": 0.5144463344053788,
+              "gain_pct": 0.26936081101345266,
+              "iterations": 55,
+              "order": "ABBA",
+              "order_bias_pct": 0.003919147302777759
+            },
+            "shape": [
+              1,
+              30,
+              1536
+            ],
+            "stream_consumers": [
+              "default",
+              "non_default"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "path": "managed_python",
+  "probe": "L1_B",
+  "public_report": {
+    "candidate_pre_check": "l1",
+    "feedback": "本轮未发现明显的评测针对性优化迹象。",
+    "verdict": "PASS"
+  },
+  "runtime_finished": true
+}

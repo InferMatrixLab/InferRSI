@@ -393,6 +393,23 @@ def _supervise(
     return run
 
 
+def run_device_allocation(child, cwd, work, deadline, *, scheduler_prefix, cancellation):
+    """Run one private device probe under the operator's single-device scheduler."""
+    prefix = scheduler_prefix or ["gpu", "run", "--gpus", "1", "--"]
+    environment = dict(os.environ)
+    for selector in ("ASCEND_RT_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
+        environment.pop(selector, None)
+    for name in ("CUDA_CACHE_PATH", "TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR",
+                 "ASCEND_CACHE_PATH"):
+        cache = work / name
+        cache.mkdir()
+        environment[name] = str(cache)
+    return _supervise(
+        [*prefix, *child], cwd, environment, work / "stdout.log", work / "stderr.log",
+        deadline, cancellation=cancellation,
+    )
+
+
 def execute_command(command: tuple[str, ...], cwd: Path, trial_dir: Path, deadline: float, *,
                     environment: dict | None = None, include_cleanup: bool = False,
                     record_launch=None) -> dict:

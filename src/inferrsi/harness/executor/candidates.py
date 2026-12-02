@@ -1,11 +1,12 @@
 """Retain declared candidate inputs; never copy an undeclared project environment."""
 
+import hashlib
 import os
 import shutil
 import stat
 from pathlib import Path
 
-from ..records.artifact_primitives import digest, sha256
+from ..records.artifact_primitives import digest
 
 
 def private_git_environment():
@@ -44,11 +45,41 @@ def members(source: Path, includes: list[str] | None = None) -> dict[str, Path]:
     return dict(sorted(selected.items()))
 
 
+def describe(source: Path, includes=None, *, capture=(), byte_limit=0, single_name=None):
+    """Hash members once and retain requested source bytes from the same file handles."""
+    files = members(source, includes)
+    single = source.is_file()
+    if single and single_name is not None:
+        files = {single_name: source}
+    descriptors, contents = {}, {}
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+    for name, path in files.items():
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError("Candidate member must be a regular file")
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not os.path.samestat(before, info):
+                raise ValueError("Candidate member changed before opening")
+            checksum = hashlib.sha256()
+            data = bytearray() if name in capture and info.st_size <= byte_limit else None
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                checksum.update(block)
+                if data is not None:
+                    if len(data) + len(block) <= byte_limit:
+                        data.extend(block)
+                    else:
+                        data = None
+            if data is not None:
+                contents[name] = bytes(data)
+            descriptors[name] = {"sha256": checksum.hexdigest(), "mode": stat.S_IMODE(info.st_mode)}
+    identity = next(iter(descriptors.values()))["sha256"] if single else digest(descriptors)
+    return identity, descriptors, contents
+
+
 def identity(source: Path, includes: list[str] | None = None) -> str:
-    if source.is_file() and not source.is_symlink():
-        return sha256(source)
-    return digest({name: {"sha256": sha256(path), "mode": stat.S_IMODE(path.stat().st_mode)}
-                   for name, path in members(source, includes).items()})
+    return describe(source, includes)[0]
 
 
 def retain(source: Path, destination: Path, includes: list[str] | None = None, *,
