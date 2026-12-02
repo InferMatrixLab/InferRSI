@@ -149,6 +149,10 @@
       "path": "systems/platforms/cuda/diagnose-attention-bottlenecks",
       "backend": "cuda"
     },
+    "diagnose-inference-bottleneck": {
+      "path": "playbooks/measurement/diagnose-inference-bottleneck",
+      "backend": "common"
+    },
     "diagnose-vllm-admission-pressure": {
       "path": "systems/engines/vllm/diagnose-vllm-admission-pressure",
       "backend": "common"
