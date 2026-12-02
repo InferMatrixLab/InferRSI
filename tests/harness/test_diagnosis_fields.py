@@ -31,7 +31,6 @@ def test_measurement_fields_parses_full_template():
 
 def test_measurement_fields_none_for_free_form():
     assert measurement_fields("just a prose note about a slow kernel") is None
-    # A partial template is not treated as structured evidence.
     assert measurement_fields("Metric and scope: x\nEvidence: y") is None
 
 
@@ -45,16 +44,26 @@ def test_measurement_fields_none_for_free_form():
             "Evidence unrelated",
         ),
         _TEMPLATE.replace("(unit, endpoints, useful work, quality)", "(other hint)"),
+        _TEMPLATE + "Observed local/target/output/quality, attribution status and next action: "
+        "measured 12 ms\n",
+        _TEMPLATE + "Evidence: updated-trace.json\n",
     ],
-    ids=["empty-template", "one-blank-value", "wrong-prefix", "undocumented-hint"],
+    ids=["empty-template", "one-blank-value", "wrong-prefix", "undocumented-hint",
+         "conflicting-outcome", "conflicting-bare-label"],
 )
-def test_incomplete_evidence_keeps_only_the_raw_summary(tmp_path: Path, summary: str):
+def test_unstructured_diagnosis_keeps_only_the_raw_summary(tmp_path: Path, summary: str):
     evidence = tmp_path / "summary.txt"
     evidence.write_text(summary, encoding="utf-8")
     assert diagnosis_draft("decode tail", evidence) == {
         "bottleneck": "decode tail",
         "measurement_summary": summary.strip(),
     }
+
+
+def test_identical_evidence_values_are_accepted():
+    fields = measurement_fields(_TEMPLATE + "Evidence: trace.json\n")
+    assert fields is not None
+    assert fields["evidence"] == "trace.json"
 
 
 def test_bare_labels_accept_explicit_pending():
