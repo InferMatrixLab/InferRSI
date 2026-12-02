@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from inferrsi.knowledge.knowledge_find import installed_skill_root
 from inferrsi.knowledge.knowledge_operations import (
     Bundle,
     IdentityError,
@@ -16,6 +17,48 @@ from inferrsi.knowledge.knowledge_operations import (
 )
 
 ROOT = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/data/skill_library"
+
+
+@pytest.mark.parametrize(("reader_options", "find_options", "expected_ref"), [
+    ({"include_package": False}, {}, "checkout:cgroup-resource-controls"),
+    ({}, {"include_package": False}, "checkout:cgroup-resource-controls"),
+    ({}, {}, "package:inferrsi.common.skills.cgroup_resource_controls"),
+], ids=("reader-scope", "call-scope", "default-scope"))
+def test_installed_skill_find_pin_reopens(reader_options, find_options, expected_ref):
+    reader = KnowledgeReader(skill_root=installed_skill_root(), **reader_options)
+    hit, = reader.find("cgroupv2", kinds=("skill",), limit=1, pin_material=True,
+                       **find_options)["items"]
+    view, context = reader.read_hit(hit)
+    assert hit["material_ref"] == view["ref"] == context["ref"] == expected_ref
+    assert hit["revision"] == view["revision"] == context["revision"]
+    assert hit["body_resource"] == view["content_resource"]
+    assert "cpu.max" in view["content"]
+
+
+def test_checkout_only_find_does_not_fall_back_to_package_without_yaml(monkeypatch):
+    from inferrsi.knowledge.knowledge_find import find, load_corpus
+
+    corpus = load_corpus(installed_skill_root(), kinds=("skill",), include_package=False)
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    hit, = find("cgroupv2", corpus, limit=1)["items"]
+    assert "read_args" not in hit
+    assert "[skills]" in hit["unreadable"]
+
+
+def test_retained_service_read_obeys_package_scope(tmp_path):
+    default = KnowledgeReader()
+    destination = tmp_path / "service"
+    result = default.find("cgroupv2", limit=1, retained_source=destination)
+    hit, = result["items"]
+    material = destination / hit["id"]
+    view, _ = default.read_hit(hit, retained_source=material)
+    assert view["content"]
+
+    checkout_only = KnowledgeReader(include_package=False)
+    with pytest.raises(ValueError, match="requires the installed package catalog"):
+        checkout_only.find("cgroupv2", retained_source=tmp_path / "disabled")
+    with pytest.raises(ValueError, match="requires the installed package catalog"):
+        checkout_only.read_hit(hit, retained_source=material)
 
 
 def test_service_attachments_belong_to_the_source_record_or_a_declared_edition():

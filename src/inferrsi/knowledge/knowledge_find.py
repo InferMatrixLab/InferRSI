@@ -631,10 +631,11 @@ class Corpus:
 
     def __init__(
         self, documents: list[Document], *, _searchspace_index: SearchspaceIndex | None = None,
-        sources: tuple[str, ...] = (),
+        sources: tuple[str, ...] = (), include_package: bool = True,
     ):
         self.documents = documents
         self.sources = sources
+        self.include_package = include_package
         self._searchspace_index = _searchspace_index
         total = len(documents)
         appearances = Counter()
@@ -751,8 +752,9 @@ def load_corpus(
     scenario: str | None = None, store: KnowledgeStore | None = None,
     revisions: Mapping[str, str] | None = None,
     unavailable_store_revisions: list[str] | None = None,
+    include_package: bool = True,
 ) -> Corpus:
-    """Apply the caller's source and workload scope before computing ranking weights."""
+    """Rank within the requested sources, optionally using only an explicit checkout and store."""
     from .catalog import SCENARIO_ALIASES, knowledge_records
     from .knowledge_operations import UnavailableRevision, _store_document
 
@@ -764,7 +766,15 @@ def load_corpus(
             raise ValueError("SearchSpace coordinate and Find corpus require the same Skill root")
         skill_root = searchspace_index.skill_root
     catalog_scope = any(value is not None for value in (repo, tier, scenario))
-    custom = skill_root is not None and Path(skill_root).resolve() != installed_skill_root()
+    local_kinds = kinds
+    if not include_package:
+        if catalog_scope:
+            raise ValueError("Package catalog filters (--repo-type, --tier, --scenario) "
+                             "require the installed package catalog")
+        local_kinds = tuple(kind for kind in kinds if kind != "record") if skill_root else ()
+    custom = include_package and skill_root is not None and (
+        Path(skill_root).resolve() != installed_skill_root()
+    )
     supplement = custom and not catalog_scope and searchspace_index is None and (
         "skill" in kinds and "record" in kinds
     )
@@ -772,13 +782,13 @@ def load_corpus(
         raise ValueError("Package catalog filters (--repo-type, --tier, --scenario) cannot "
                          "select a custom --skill-root or --store")
     records = ({r["id"]: r for r in knowledge_records()}
-               if catalog_scope or supplement or store else {})
+               if include_package and (catalog_scope or supplement or store) else {})
     documents = load_documents(
-        None if catalog_scope else skill_root, kinds=kinds, _searchspace_index=searchspace_index,
-        records=records.values() if records else None,
+        None if catalog_scope else skill_root, kinds=local_kinds,
+        _searchspace_index=searchspace_index, records=records.values() if records else None,
     )
-    sources = ["package"] if "record" in kinds else []
-    if "case" in kinds or "skill" in kinds:
+    sources = ["package"] if "record" in local_kinds else []
+    if "case" in local_kinds or "skill" in local_kinds:
         sources.append("checkout")
     if supplement:
         # A custom owner wins over its installed mirror. The package still supplies
@@ -790,7 +800,7 @@ def load_corpus(
             doc.package_record = installed_skill_projection(doc, records)
             if doc.package_record is not None:
                 documents.append(doc)
-    if catalog_scope or (store and skill_root is None):
+    if catalog_scope or (include_package and store and skill_root is None):
         sources = ["package"]
         scenario = SCENARIO_ALIASES.get(scenario, scenario)
         eligible = []
@@ -836,7 +846,8 @@ def load_corpus(
         raise ValueError("--revision on find requires a selected store:ID from --store")
     if backend:
         documents = [doc for doc in documents if doc.backend in (backend, "common")]
-    return Corpus(documents, _searchspace_index=searchspace_index, sources=tuple(sources))
+    return Corpus(documents, _searchspace_index=searchspace_index, sources=tuple(sources),
+                  include_package=include_package)
 
 
 @lru_cache(maxsize=1)
@@ -935,6 +946,7 @@ class _ReadPreview:
 
 def _read_preview(
     document: Document, readers: dict, package_skills: bool = False,
+    include_package: bool = True,
 ) -> _ReadPreview | None:
     """Validate a hit once and keep the exact material used for its preview."""
     from .knowledge_operations import KnowledgeReader
@@ -950,15 +962,19 @@ def _read_preview(
         return _ReadPreview(args, size, bundle, view, document.store_args)
     reader = readers.get(document.root)
     if reader is None:
-        reader = readers[document.root] = KnowledgeReader(skill_root=document.root)
-    record = document.package_record
-    if record is None and package_skills:
+        reader = readers[document.root] = KnowledgeReader(
+            skill_root=document.root, include_package=include_package,
+        )
+    record = document.package_record if include_package else None
+    if include_package and record is None and package_skills:
         record = installed_skill_projection(document, reader.record)
     if record is None:
         try:
             bundle = reader.read(document.qualified)
             material = bundle.view(material=True)
         except MissingSkillsExtra:
+            if not include_package:
+                raise
             record = installed_skill_projection(document, reader.record)
             if record is None:
                 raise
@@ -1139,7 +1155,7 @@ def find(
         document = corpus.documents[position]
         mismatch = None
         try:
-            preview = _read_preview(document, readers, pin_material)
+            preview = _read_preview(document, readers, pin_material, corpus.include_package)
             if preview is not None and document.ranked_sources:
                 mismatch = _ranked_source_mismatch(document, preview)
                 if mismatch:
@@ -1156,7 +1172,7 @@ def find(
             continue
         if preview:
             view["next_read_content_bytes"] = preview.size
-            if document.package_record is not None:
+            if corpus.include_package and document.package_record is not None:
                 view.update(id=document.package_record["id"], authority="package")
             if pin_material:
                 view.update(preview.session_pin())
