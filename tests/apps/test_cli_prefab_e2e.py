@@ -128,7 +128,6 @@ def test_cli_prefab_dual_candidate_rejects_quality_failure_and_finalizes_winner(
 
     _run_cli(diagnosis_args(root, "session"), cwd=tmp_path)
 
-    # Round 1: 5x faster than baseline, but breaks output quality -> rejected and retained.
     (repo / "engine.py").write_text("def compute(x):\n    return 0\n", encoding="utf-8")
     (repo / "config.json").write_text(json.dumps({"latency_ms": 2.0}), encoding="utf-8")
     round1 = _run_cli(
@@ -154,7 +153,6 @@ def test_cli_prefab_dual_candidate_rejects_quality_failure_and_finalizes_winner(
     rejected_obs_bytes = rejected_obs_path.read_bytes()
     assert (root / obs1["path"] / "execution/execution.json").is_file()
 
-    # Round 2: 2x faster than baseline with intact quality -> adopted as best.
     (repo / "engine.py").write_text("def compute(x):\n    return x * 2\n", encoding="utf-8")
     (repo / "config.json").write_text(json.dumps({"latency_ms": 5.0}), encoding="utf-8")
     round2 = _run_cli(
@@ -179,7 +177,6 @@ def test_cli_prefab_dual_candidate_rejects_quality_failure_and_finalizes_winner(
     assert round2["can_finalize"] is True
     assert (root / obs2["path"] / "execution/execution.json").is_file()
 
-    # Dirty the workspace after Round 2; independent final must retest the retained snapshot.
     (repo / "engine.py").write_text("raise RuntimeError('unsubmitted edit')\n", encoding="utf-8")
     final_view = _run_cli(
         [
@@ -220,7 +217,6 @@ def test_cli_prefab_dual_candidate_rejects_quality_failure_and_finalizes_winner(
         "observation_sha256": obs2["observation_sha256"],
     }
 
-    # Verify on-disk records, summary, retained rejected evidence, and published delivery bundle.
     _, state, summary = read_session_records(root)
     assert state["final"]["candidate_sha256"] == state["best"]["sha256"] == obs2["candidate_sha256"]
     assert rejected_obs_path.read_bytes() == rejected_obs_bytes
