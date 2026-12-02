@@ -49,6 +49,13 @@ def _mutable_containers(roots):
             yield value
 
 
+def _verify_contents(snapshots):
+    if any(
+        tuple(map(id, _contents(value))) != tuple(map(id, before)) for value, before in snapshots
+    ):
+        raise BoxError("in_doubt", "native effects changed a live container")
+
+
 class RequestState(Protocol):
     """State owned by the profile while its workload admission is closed."""
 
@@ -85,6 +92,8 @@ class Checkpoint:
     state: object
     mappings: tuple
     registry: dict | None
+    container_mappings: tuple
+    containers: tuple
     journal: Journal = field(default_factory=Journal)
     closures: tuple = ()
     construction_complete: bool = False
@@ -324,22 +333,37 @@ class TransactionLog:
     def checkpoint(self, changes: list[Change]):
         try:
             registry = jit.registry()
-            spaces = (sys.modules, *self._namespaces(changes))
+            namespaces = self._namespaces(changes)
+            spaces = (sys.modules, *namespaces)
             if registry is not None:
                 spaces = (*spaces, registry)
+            containers = ()
+            if any(change.structural for change in changes):
+                visible = (
+                    value
+                    for space in namespaces
+                    for key, value in space.items()
+                    if key != "__builtins__"
+                )
+                retained = (entry.before for installed in self.stack for entry in installed.undo)
+                containers = tuple(_mutable_containers(chain(visible, retained)))
             return Checkpoint(
                 changes,
                 self.stack,
                 self.state.snapshot(),
                 tuple((space, space.copy()) for space in spaces),
                 registry,
+                tuple((value, value.copy()) for value in containers if type(value) is dict),
+                tuple((value, _contents(value)) for value in containers if type(value) is not dict),
             )
         except Exception as exc:
             raise BoxError("in_doubt", "could not record request state before mutation") from exc
 
     def _closure_owners(self, checkpoint):
         return checkpoint.journal.owned_references(
-            chain.from_iterable(entry.undo for entry in self.stack), checkpoint.mappings
+            chain.from_iterable(entry.undo for entry in self.stack),
+            (*checkpoint.mappings, *checkpoint.container_mappings),
+            checkpoint.containers,
         )
 
     def _restore(self, checkpoint):
@@ -358,9 +382,13 @@ class TransactionLog:
         if (
             sys.modules is not checkpoint.mappings[0][0]
             or jit.registry() is not checkpoint.registry
-            or any(not same_mapping(space, before) for space, before in checkpoint.mappings)
+            or any(
+                not same_mapping(space, before)
+                for space, before in (*checkpoint.mappings, *checkpoint.container_mappings)
+            )
         ):
             raise BoxError("in_doubt", "untracked bindings survived reversal")
+        _verify_contents(checkpoint.containers)
         if self.state.snapshot() != checkpoint.state:
             raise BoxError("in_doubt", "request state reversal did not verify")
 
@@ -389,7 +417,7 @@ class TransactionLog:
         except BaseException as exc:
             raise BoxError("in_doubt", "could not verify group reversal") from exc
 
-    def _run_source(self, code, namespace, scratch, *, change, journal, containers):
+    def _run_source(self, code, namespace, scratch, *, change, journal):
         cold = change.imports - sys.modules.keys()
         modules = sys.modules.copy() if cold else {}
         packages = {
@@ -398,8 +426,6 @@ class TransactionLog:
             if isinstance(module, ModuleType)
             and "__path__" in (space := syntax.raw_namespace(module))
         }
-        # Native construction can change a container without rebinding its name.
-        mutable = [(value, _contents(value)) for value in containers]
         fresh = namespace.copy() if namespace is scratch else None
         registered = jit.registry()
         before = registered.copy() if registered is not None else None
@@ -421,11 +447,6 @@ class TransactionLog:
                     if space.get(leaf) is module:
                         journal.record_mapping(space, leaf, packages[parent].get(leaf, MISSING))
             jit.record_registrations(journal, registered, before, namespace, change.plan.additions)
-            if any(
-                tuple(map(id, _contents(value))) != tuple(map(id, items))
-                for value, items in mutable
-            ):
-                raise BoxError("in_doubt", "source construction changed a live container")
 
     @staticmethod
     def _activate(journal, module):
@@ -454,14 +475,6 @@ class TransactionLog:
             raise BoxError("deadline_exceeded", "command expired before mutation")
         try:
             if len(stack) > len(self.stack):
-                containers = tuple(
-                    _mutable_containers(
-                        value
-                        for _, before in checkpoint.mappings[1:]
-                        for key, value in before.items()
-                        if key != "__builtins__"
-                    )
-                )
                 for change in changes:
                     module = change.module
                     name = module.module.__name__
@@ -493,12 +506,7 @@ class TransactionLog:
                         change.plan,
                         change.source,
                         journal,
-                        partial(
-                            self._run_source,
-                            change=change,
-                            journal=journal,
-                            containers=containers,
-                        ),
+                        partial(self._run_source, change=change, journal=journal),
                     )
                     journal.attr(module, "source", change.source)
                 stack[-1].undo = journal.commit_slice(mark)
@@ -541,6 +549,8 @@ class TransactionLog:
                             )
                     if any(_has_alias(value, None, "") for value in exports):
                         raise BoxError("in_doubt", "created module exports escaped the transaction")
+            journal.verify_mappings(checkpoint.container_mappings)
+            _verify_contents(checkpoint.containers)
             reset_items = list(self.state.reset())
             if tuple(reset_items) != self.state.reset_items:
                 raise ValueError("actual reset items do not match the state profile")

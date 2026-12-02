@@ -1582,6 +1582,7 @@ def test_native_declarations_see_earlier_function_updates(setup):
     assert module.SNAPSHOT == cold["SNAPSHOT"] == 13
     assert module.snapshot() == cold["snapshot"]() == 13
     assert module.Model().measure() == module.METHOD_SNAPSHOT == cold["METHOD_SNAPSHOT"] == 15
+    assert module.Model.measure.__doc__ is cold["Model"].measure.__doc__ is None
 
     assert box.uninstall()["code"] == "ok"
     assert original() == 3 and original.__code__ is original_code
@@ -1633,7 +1634,13 @@ def test_stacked_uninstall_checks_declaration_callback_escape(setup, later, esca
     assert box.install(patch(box, module.__name__, baseline, name="baseline"))["code"] == "ok"
     candidate = baseline.replace("inner", "replacement") + "\nCALLBACK = factory(7)\n"
     assert box.install(patch(box, module.__name__, candidate, name="candidate"))["code"] == "ok"
-    retained = module.CALLBACK if escape else None
+
+    class Holder:
+        pass
+
+    retained = Holder()
+    if escape:
+        retained.callback = module.CALLBACK
     if later == "delete":
         updated = candidate.replace("CALLBACK = factory(7)\n", "")
     elif later == "rebind":
@@ -1645,8 +1652,8 @@ def test_stacked_uninstall_checks_declaration_callback_escape(setup, later, esca
     assert box.install(patch(box, module.__name__, updated, name="later"))["code"] == "ok"
 
     result = box.uninstall("candidate")
-    if retained is not None:
-        assert result["code"] == "in_doubt" and box.isolated
+    if escape:
+        assert retained.callback is not None and result["code"] == "in_doubt" and box.isolated
     else:
         assert result["code"] == "ok"
         assert "CALLBACK" not in vars(module) and "ALIAS" not in vars(module)
@@ -1665,3 +1672,27 @@ def test_failed_construction_requires_verified_profile_state_restore(setup):
     candidate = patch(box, module.__name__, BASE + "\nCANDIDATE = mutate()\n")
     assert box.install(candidate)["code"] == "in_doubt"
     assert state.requests == 37 and "CANDIDATE" not in vars(module) and box.isolated
+
+
+def test_uninstall_isolates_on_an_in_place_mutation_after_a_successful_install(setup):
+    module, _, _, box = setup
+    nested = []
+    container = module.PENDING
+    container.append({"nested": nested})
+
+    class Watched(type):
+        def __delattr__(cls, name):
+            if name == "added":
+                nested.append("untracked teardown effect")
+            super().__delattr__(name)
+
+    module.Watched = Watched
+    baseline = BASE + "\nclass Target(metaclass=Watched):\n    pass\n"
+    assert box.install(patch(box, module.__name__, baseline, name="baseline"))["code"] == "ok"
+    source = baseline + "\n    def added(self):\n        return 7\n"
+    assert box.install(patch(box, module.__name__, source, name="candidate"))["code"] == "ok"
+    assert module.Target().added() == 7 and nested == []
+
+    assert box.uninstall("candidate")["code"] == "in_doubt"
+    assert module.PENDING is container and nested == ["untracked teardown effect"]
+    assert box.isolated

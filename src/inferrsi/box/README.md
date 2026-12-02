@@ -63,7 +63,7 @@ An unverifiable reversal isolates the participant until verified respawn.
   their module allowlist or prefixes and source roots.
 
 The Lab declares reset items, admits trusted candidate sources, and owns
-quiescence. During native construction, Box checks existing containers
+quiescence. During native construction and journal reversal, Box checks existing containers
 reachable through built-in containers in managed namespaces. The profile's
 `RequestState` snapshots, restores, and resets the state it owns. A clean
 rollback describes verified journal bindings and enrolled request state.
@@ -71,7 +71,9 @@ The Lab admits candidates whose construction respects that scope, including
 their access to custom objects and external resources.
 
 Python witnesses count AST-inserted hits and keep the canonical `code_hash`. Native
-JIT witnesses report launches and compiled cache entries. Source receipts
+JIT witnesses report launches and compiled cache entries. The JIT rebuild runs
+after Python declarations have been bound so caller discovery sees new kernels.
+Device launches occur in the admitted workload. Source receipts
 include a deterministic `structure_hash`, and mutation receipts include
 `structure_hashes` by module. The native coordinator checks those hashes
 across worker ranks. Box controls registered Python bindings and the reset

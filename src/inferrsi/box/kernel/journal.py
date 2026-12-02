@@ -120,7 +120,7 @@ class Journal:
                 slot=entry.slot,
             )
 
-    def owned_references(self, retained, snapshots):
+    def owned_references(self, retained, snapshots, containers):
         entries = {id(entry): entry for entry in chain(retained, self._entries)}.values()
         counts = Counter(id(value) for entry in entries for value in (entry.before, entry.after))
         slots, cells = {}, {}
@@ -135,6 +135,7 @@ class Journal:
         counts.update(id(mapping.get(key, MISSING)) for (_, key), mapping in slots.items())
         counts.update(id(cell.cell_contents) for cell in cells.values())
         counts.update(id(value) for _, before in snapshots for value in before.values())
+        counts.update(id(value) for _, before in containers for value in before)
         return counts
 
     def verify_mappings(self, snapshots):
