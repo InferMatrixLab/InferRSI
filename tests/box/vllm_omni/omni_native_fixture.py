@@ -410,6 +410,11 @@ def serve(argv: list[str]) -> None:
             return
         if method == "POST" and path == "/v1/videos":
             # Unqualified async route: middleware must refuse this before it reaches the app.
+            # Write a sentinel file if reached so tests can directly verify zero dispatch.
+            sentinel = os.environ.get("OMNI_FIXTURE_ASYNC_SENTINEL")
+            if sentinel:
+                with open(sentinel, "a", encoding="utf-8") as fh:
+                    fh.write("dispatched\n")
             await asyncio.to_thread(call_stage, "async-should-not-run", 0, 1, 0.0)
             await send({"type": "http.response.start", "status": 202, "headers": []})
             await send({"type": "http.response.body", "body": b'{"id":"async-job"}'})

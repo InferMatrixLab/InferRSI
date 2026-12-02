@@ -186,9 +186,19 @@ class NativeOmniServeLab(OwnedLab):
         def accept(value: dict):
             self._raise_if_error(value)
             workers = value["workers"]
-            pids = (self._process.pid, value["pid"], *(worker["pid"] for worker in workers))
+            worker_pids = tuple(worker["pid"] for worker in workers)
+            # In single-stage inline diffusion mode, the host lives inside APIServer so
+            # value["pid"] may equal self._process.pid while every mp worker is still a
+            # distinct owned child process in the same process group.
+            all_pids = (self._process.pid, value["pid"], *worker_pids)
+            distinct_workers = (
+                len(set(worker_pids)) == len(worker_pids)
+                and self._process.pid not in worker_pids
+                and value["pid"] not in worker_pids
+            )
             if (
-                not self._verify_domain(pids, distinct=self.require_distinct_worker_pid)
+                not self._verify_domain(all_pids, distinct=False)
+                or (self.require_distinct_worker_pid and not distinct_workers)
                 or value.get("stage_id") != self.config.stage_id
                 or len(workers) != len(expected_ranks)
                 or not all(

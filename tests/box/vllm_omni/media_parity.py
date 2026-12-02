@@ -58,6 +58,9 @@ class ParityMetrics:
     """Measured decoded-media differences between two MP4 artifacts."""
 
     same_shape: bool
+    has_video: bool
+    has_audio: bool
+    all_values_finite: bool
     frame_count_delta: int
     video_max_abs_diff: int
     video_mean_abs_diff: float
@@ -74,6 +77,36 @@ class ParityMetrics:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _validate_media_payload(
+    media: DecodedMedia, *, require_video: bool = True, require_audio: bool = True
+) -> list[str]:
+    issues: list[str] = []
+    if require_video:
+        if not media.video_frames or media.width <= 0 or media.height <= 0:
+            issues.append("missing decoded video frames or invalid dimensions")
+        if len(media.video_timestamps_s) != len(media.video_frames):
+            issues.append("video timestamp count does not match frame count")
+        if not math.isfinite(media.video_duration_s) or media.video_duration_s <= 0.0:
+            issues.append("non-finite or non-positive video duration")
+        if any(not math.isfinite(ts) for ts in media.video_timestamps_s):
+            issues.append("non-finite video frame timestamp")
+    if require_audio:
+        if (
+            not media.audio_samples
+            or media.audio_sample_rate is None
+            or media.audio_sample_rate <= 0
+            or media.audio_channels <= 0
+        ):
+            issues.append("missing decoded audio track or samples")
+        if media.audio_duration_s is None or not math.isfinite(media.audio_duration_s):
+            issues.append("missing or non-finite audio duration")
+        elif media.audio_duration_s <= 0.0:
+            issues.append("non-positive audio duration")
+    if any(not math.isfinite(sample) for sample in media.audio_samples):
+        issues.append("non-finite audio sample (NaN/Inf)")
+    return issues
 
 
 @dataclass(frozen=True)
@@ -95,11 +128,37 @@ class ParityRule:
         return asdict(self)
 
 
-def compare_decoded_media(reference: DecodedMedia, candidate: DecodedMedia) -> ParityMetrics:
+def compare_decoded_media(
+    reference: DecodedMedia,
+    candidate: DecodedMedia,
+    *,
+    require_video: bool = True,
+    require_audio: bool = True,
+) -> ParityMetrics:
     """Compare decoded RGB24 video frames, float32 audio samples, and timestamps/durations."""
+    has_video = (
+        bool(reference.video_frames)
+        and bool(candidate.video_frames)
+        and reference.width > 0
+        and reference.height > 0
+        and candidate.width > 0
+        and candidate.height > 0
+    )
+    has_audio = (
+        bool(reference.audio_samples)
+        and bool(candidate.audio_samples)
+        and (reference.audio_sample_rate or 0) > 0
+        and (candidate.audio_sample_rate or 0) > 0
+        and reference.audio_channels > 0
+        and candidate.audio_channels > 0
+        and reference.audio_duration_s is not None
+        and candidate.audio_duration_s is not None
+    )
+
     frame_count_delta = abs(len(reference.video_frames) - len(candidate.video_frames))
     same_video_shape = (
-        frame_count_delta == 0
+        (has_video or not require_video)
+        and frame_count_delta == 0
         and reference.width == candidate.width
         and reference.height == candidate.height
         and all(
@@ -124,12 +183,19 @@ def compare_decoded_media(reference: DecodedMedia, candidate: DecodedMedia) -> P
                 total_px_diff += diff
         mean_px = total_px_diff / total_bytes if total_bytes else 0.0
         video_bit_exact = max_px == 0
-    elif same_video_shape:
+    elif same_video_shape and not require_video:
         max_px, mean_px, video_bit_exact = 0, 0.0, True
     else:
         max_px, mean_px, video_bit_exact = 255, 255.0, False
 
-    ts_match = len(reference.video_timestamps_s) == len(candidate.video_timestamps_s)
+    ts_finite = all(math.isfinite(x) for x in reference.video_timestamps_s) and all(
+        math.isfinite(x) for x in candidate.video_timestamps_s
+    )
+    ts_match = (
+        len(reference.video_timestamps_s) == len(candidate.video_timestamps_s)
+        and len(reference.video_timestamps_s) == len(reference.video_frames)
+        and ts_finite
+    )
     ts_diff = (
         max(
             (
@@ -143,36 +209,79 @@ def compare_decoded_media(reference: DecodedMedia, candidate: DecodedMedia) -> P
         if ts_match
         else math.inf
     )
-    video_dur_diff = abs(reference.video_duration_s - candidate.video_duration_s)
+    video_dur_finite = math.isfinite(reference.video_duration_s) and math.isfinite(
+        candidate.video_duration_s
+    )
+    video_dur_diff = (
+        abs(reference.video_duration_s - candidate.video_duration_s)
+        if video_dur_finite
+        else math.inf
+    )
 
     audio_count_delta = abs(len(reference.audio_samples) - len(candidate.audio_samples))
     sr_match = reference.audio_sample_rate == candidate.audio_sample_rate
     ch_match = reference.audio_channels == candidate.audio_channels
-    same_audio_shape = audio_count_delta == 0 and sr_match and ch_match
+    same_audio_shape = (
+        (has_audio or not require_audio) and audio_count_delta == 0 and sr_match and ch_match
+    )
+    audio_samples_finite = True
     if same_audio_shape and reference.audio_samples:
         max_a = 0.0
         sum_a = 0.0
         for a, b in zip(reference.audio_samples, candidate.audio_samples, strict=True):
+            if not (math.isfinite(a) and math.isfinite(b)):
+                audio_samples_finite = False
+                max_a = math.inf
+                sum_a = math.inf
+                break
             diff = abs(a - b)
             if diff > max_a:
                 max_a = diff
             sum_a += diff
-        mean_a = sum_a / len(reference.audio_samples)
-        audio_bit_exact = max_a == 0.0
-    elif same_audio_shape:
+        mean_a = (sum_a / len(reference.audio_samples)) if audio_samples_finite else math.inf
+        audio_bit_exact = audio_samples_finite and max_a == 0.0
+    elif same_audio_shape and not require_audio:
         max_a, mean_a, audio_bit_exact = 0.0, 0.0, True
     else:
+        audio_samples_finite = all(math.isfinite(x) for x in reference.audio_samples) and all(
+            math.isfinite(x) for x in candidate.audio_samples
+        )
         max_a, mean_a, audio_bit_exact = math.inf, math.inf, False
 
     if reference.audio_duration_s is None and candidate.audio_duration_s is None:
-        audio_dur_diff = 0.0
+        audio_dur_finite = not require_audio
+        audio_dur_diff = 0.0 if not require_audio else math.inf
     elif reference.audio_duration_s is not None and candidate.audio_duration_s is not None:
-        audio_dur_diff = abs(reference.audio_duration_s - candidate.audio_duration_s)
+        audio_dur_finite = math.isfinite(reference.audio_duration_s) and math.isfinite(
+            candidate.audio_duration_s
+        )
+        audio_dur_diff = (
+            abs(reference.audio_duration_s - candidate.audio_duration_s)
+            if audio_dur_finite
+            else math.inf
+        )
     else:
+        audio_dur_finite = False
         audio_dur_diff = math.inf
+
+    all_values_finite = (
+        ts_finite
+        and video_dur_finite
+        and audio_samples_finite
+        and audio_dur_finite
+        and math.isfinite(mean_px)
+        and math.isfinite(ts_diff)
+        and math.isfinite(video_dur_diff)
+        and math.isfinite(max_a)
+        and math.isfinite(mean_a)
+        and math.isfinite(audio_dur_diff)
+    )
 
     return ParityMetrics(
         same_shape=same_video_shape and same_audio_shape and ts_match,
+        has_video=has_video,
+        has_audio=has_audio,
+        all_values_finite=all_values_finite,
         frame_count_delta=frame_count_delta,
         video_max_abs_diff=max_px,
         video_mean_abs_diff=mean_px,
@@ -193,9 +302,12 @@ def derive_parity_rule(
     cold_runs: list[DecodedMedia] | tuple[DecodedMedia, ...],
     *,
     margin_factor: float = 1.5,
+    require_video: bool = True,
+    require_audio: bool = True,
 ) -> ParityRule:
     """Derive a frozen parity rule from >= 2 independent cold-baseline runs.
 
+    Rejects baselines with missing video/audio tracks or non-finite samples/durations.
     If all pairwise cold-to-cold comparisons are bit-exact on decoded video
     frames, decoded audio samples, and timestamps/durations, the derived rule is
     strict ``"exact"``. Otherwise, tolerances are derived directly from the
@@ -205,13 +317,26 @@ def derive_parity_rule(
         raise ValueError("deriving a parity rule requires at least two independent cold runs")
     if not math.isfinite(margin_factor) or margin_factor < 1.0:
         raise ValueError("margin_factor must be finite and >= 1.0")
+    for idx, media in enumerate(cold_runs):
+        issues = _validate_media_payload(
+            media, require_video=require_video, require_audio=require_audio
+        )
+        if issues:
+            raise ValueError(f"cold baseline #{idx + 1} invalid: {'; '.join(issues)}")
 
     pairs: list[ParityMetrics] = []
     for idx in range(len(cold_runs)):
         for other in range(idx + 1, len(cold_runs)):
-            metrics = compare_decoded_media(cold_runs[idx], cold_runs[other])
-            if not metrics.same_shape:
-                raise ValueError("independent cold baselines disagree on video/audio shape")
+            metrics = compare_decoded_media(
+                cold_runs[idx],
+                cold_runs[other],
+                require_video=require_video,
+                require_audio=require_audio,
+            )
+            if not metrics.same_shape or not metrics.all_values_finite:
+                raise ValueError(
+                    "independent cold baselines disagree on shape or contain non-finite values"
+                )
             pairs.append(metrics)
 
     max_v = max(p.video_max_abs_diff for p in pairs)
@@ -266,40 +391,70 @@ def derive_parity_rule(
     )
 
 
-def evaluate_parity(metrics: ParityMetrics, rule: ParityRule) -> tuple[bool, list[str]]:
+def evaluate_parity(
+    metrics: ParityMetrics,
+    rule: ParityRule,
+    *,
+    require_video: bool = True,
+    require_audio: bool = True,
+) -> tuple[bool, list[str]]:
     """Evaluate measured decoded-media metrics against a frozen ``ParityRule``."""
     reasons: list[str] = []
+    if require_video and not metrics.has_video:
+        reasons.append("missing decoded video frames")
+    if require_audio and not metrics.has_audio:
+        reasons.append("missing decoded audio track or samples")
+    if not metrics.all_values_finite:
+        reasons.append("non-finite video/audio sample or duration detected")
     if not metrics.same_shape:
         reasons.append("decoded video/audio shape or timestamp count mismatch")
     if metrics.video_max_abs_diff > rule.video_max_abs_diff:
         reasons.append(
             f"video_max_abs_diff {metrics.video_max_abs_diff} > {rule.video_max_abs_diff}"
         )
-    if metrics.video_mean_abs_diff > rule.video_mean_abs_diff:
+    if (
+        not math.isfinite(metrics.video_mean_abs_diff)
+        or metrics.video_mean_abs_diff > rule.video_mean_abs_diff
+    ):
         reasons.append(
             f"video_mean_abs_diff {metrics.video_mean_abs_diff:.6g} > "
             f"{rule.video_mean_abs_diff:.6g}"
         )
-    if metrics.video_duration_abs_diff_s > rule.video_duration_abs_diff_s:
+    if (
+        not math.isfinite(metrics.video_duration_abs_diff_s)
+        or metrics.video_duration_abs_diff_s > rule.video_duration_abs_diff_s
+    ):
         reasons.append(
             f"video_duration_abs_diff_s {metrics.video_duration_abs_diff_s:.6g} > "
             f"{rule.video_duration_abs_diff_s:.6g}"
         )
-    if metrics.video_timestamp_max_abs_diff_s > rule.video_timestamp_max_abs_diff_s:
+    if (
+        not math.isfinite(metrics.video_timestamp_max_abs_diff_s)
+        or metrics.video_timestamp_max_abs_diff_s > rule.video_timestamp_max_abs_diff_s
+    ):
         reasons.append(
             f"video_timestamp_max_abs_diff_s {metrics.video_timestamp_max_abs_diff_s:.6g} > "
             f"{rule.video_timestamp_max_abs_diff_s:.6g}"
         )
-    if metrics.audio_max_abs_diff > rule.audio_max_abs_diff:
+    if (
+        not math.isfinite(metrics.audio_max_abs_diff)
+        or metrics.audio_max_abs_diff > rule.audio_max_abs_diff
+    ):
         reasons.append(
             f"audio_max_abs_diff {metrics.audio_max_abs_diff:.6g} > {rule.audio_max_abs_diff:.6g}"
         )
-    if metrics.audio_mean_abs_diff > rule.audio_mean_abs_diff:
+    if (
+        not math.isfinite(metrics.audio_mean_abs_diff)
+        or metrics.audio_mean_abs_diff > rule.audio_mean_abs_diff
+    ):
         reasons.append(
             f"audio_mean_abs_diff {metrics.audio_mean_abs_diff:.6g} > "
             f"{rule.audio_mean_abs_diff:.6g}"
         )
-    if metrics.audio_duration_abs_diff_s > rule.audio_duration_abs_diff_s:
+    if (
+        not math.isfinite(metrics.audio_duration_abs_diff_s)
+        or metrics.audio_duration_abs_diff_s > rule.audio_duration_abs_diff_s
+    ):
         reasons.append(
             f"audio_duration_abs_diff_s {metrics.audio_duration_abs_diff_s:.6g} > "
             f"{rule.audio_duration_abs_diff_s:.6g}"

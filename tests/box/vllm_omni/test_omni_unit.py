@@ -183,3 +183,45 @@ def test_parity_rule_requires_at_least_two_cold_runs():
     cold1 = _media(bytes([10, 20, 30] * 4), (0.1,))
     with pytest.raises(ValueError, match="at least two"):
         derive_parity_rule([cold1])
+
+
+def test_parity_rejects_missing_audio_track_and_non_finite_samples():
+    silent = DecodedMedia(
+        video_frames=(bytes([10, 20, 30] * 4),),
+        width=2,
+        height=2,
+        video_timestamps_s=(0.0,),
+        video_duration_s=1.0,
+        audio_samples=(),
+        audio_sample_rate=None,
+        audio_channels=0,
+        audio_duration_s=None,
+    )
+    with pytest.raises(ValueError, match="missing decoded audio"):
+        derive_parity_rule([silent, silent])
+
+    valid_cold1 = _media(bytes([10, 20, 30] * 4), (0.5, -0.2, 0.3))
+    valid_cold2 = _media(bytes([10, 20, 30] * 4), (0.5, -0.2, 0.3))
+    rule = derive_parity_rule([valid_cold1, valid_cold2])
+
+    # Comparing missing-audio artifacts against an exact rule must fail.
+    silent_metrics = compare_decoded_media(silent, silent)
+    assert silent_metrics.has_audio is False
+    ok_silent, reasons_silent = evaluate_parity(silent_metrics, rule)
+    assert not ok_silent
+    assert any("missing decoded audio" in r for r in reasons_silent)
+
+    # Replacing a single finite audio sample with NaN or Inf must fail, never pass as bit-exact.
+    for bad_val in (float("nan"), float("inf"), float("-inf")):
+        bad_cand = _media(bytes([10, 20, 30] * 4), (bad_val, -0.2, 0.3))
+        metrics = compare_decoded_media(valid_cold1, bad_cand)
+        assert metrics.audio_bit_exact is False
+        assert metrics.all_values_finite is False
+        ok_bad, reasons_bad = evaluate_parity(metrics, rule)
+        assert not ok_bad
+        assert any("non-finite" in r for r in reasons_bad)
+
+    # Cold baselines containing NaN must also be rejected when deriving a rule.
+    nan_cold = _media(bytes([10, 20, 30] * 4), (float("nan"), -0.2, 0.3))
+    with pytest.raises(ValueError, match="non-finite audio sample"):
+        derive_parity_rule([valid_cold1, nan_cold])

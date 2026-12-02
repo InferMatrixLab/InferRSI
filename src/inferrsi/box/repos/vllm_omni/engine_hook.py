@@ -43,7 +43,10 @@ def _patch_diffusion_engine(module) -> None:
         socket_path = os.environ.get(SOCKET_ENV)
         launch = _load_launch_config() if socket_path else None
         if launch is not None:
-            engine_args = launch["config"].get("engine_args") or {}
+            from .config import VllmOmniConfig
+
+            cfg = VllmOmniConfig.from_dict(launch["config"])
+            engine_args = cfg.effective_engine_args()
             extension = engine_args.get("worker_extension_cls")
             if extension and getattr(od_config, "worker_extension_cls", None) is None:
                 od_config.worker_extension_cls = extension

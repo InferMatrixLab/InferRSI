@@ -286,7 +286,8 @@ def test_five_operations_witness_cold_parity_and_noop_rollback_attribution(tmp_p
 
 
 def test_inflight_video_sync_drains_and_concurrent_admission_returns_503(tmp_path: Path):
-    lab, box = _launch(tmp_path)
+    async_sentinel = tmp_path / "async_dispatched.txt"
+    lab, box = _launch(tmp_path, extra_env={"OMNI_FIXTURE_ASYNC_SENTINEL": str(async_sentinel)})
     try:
         src = box.source(MODULE)
         parent_source = src["details"]["source"]
@@ -296,15 +297,13 @@ def test_inflight_video_sync_drains_and_concurrent_admission_returns_503(tmp_pat
             "return xt + sigma_t * v + 1.0",
         )
 
-        # Unqualified async POST /v1/videos must be refused (404) before dispatching to the worker.
+        # Unqualified async POST /v1/videos must be refused (404) before reaching the ASGI app
+        # or starting any worker execution (sentinel file remains absent).
         st_async, _, _ = _post_public_route(
             lab, "/v1/videos", {"prompt": "async-refused", "seed": 1101, "num_inference_steps": 1}
         )
         assert st_async == 404
-        # Confirm the refused async submission did not run worker code via a zero-hit models check.
-        models_after_async = box.check("models", {"observe_targets": [TARGET]})
-        assert models_after_async["code"] == "ok"
-        assert models_after_async["details"]["witnesses"][TARGET]["calls"] == 0
+        assert not async_sentinel.exists()
 
         # Baseline output before switch.
         status_pre, raw_pre, _ = _post_public_video_sync(
