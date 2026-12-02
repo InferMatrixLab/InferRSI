@@ -68,7 +68,7 @@ def capture_return_texts(trace, lines, references, context_ids, *, exec_returns=
 def is_archived_collect(doc):
     observation = doc.get("retrieval") or {}
     return (observation.get("entrypoint") == "collect"
-            and observation.get("receipt_kind") == "delivered_context")
+            and observation.get("receipt_kind") in ("delivered_context", "empty_context"))
 
 
 def _collect_source_is_pinned(source):

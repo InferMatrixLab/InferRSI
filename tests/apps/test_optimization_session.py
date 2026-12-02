@@ -1198,6 +1198,42 @@ def test_round_cites_the_cuda_skill_read_and_rejects_the_search(session, capsys)
     assert completed["knowledge_refs"] == [citation]
 
 
+def test_round_rejects_new_empty_context_in_both_reference_forms(session, capsys):
+    archive = session.parent / "archive"
+    campaign_id = json.loads((session / "campaign.json").read_bytes())["campaign_id"]
+    assert main(["evidence", "init", "--directory", str(archive), "--id", campaign_id]) == 0
+    capsys.readouterr()
+    ref = "package:inferrsi.common.skills.inference_benchmark_design"
+    assert main(["collect", "--archive", str(archive), "--capture-id", "empty",
+                 "--id", ref, "--context-bytes", "1"]) == 0
+    empty = json.loads(capsys.readouterr().out)["reference"]
+    assert empty["kind"] == "empty_context"
+    receipt = session / empty["path"]
+    receipt.parent.mkdir(exist_ok=True)
+    capture = json.loads((archive / empty["path"]).read_bytes())
+    assert capture["context_bytes_used"] == 0 and capture["items"][0]["ref"] == ref
+
+    plan, state = optimization._load(session)
+    binding = optimization._knowledge_request(plan, state, action="read").binding
+    # Give the fixture the managed round's binding so admission reaches the citation gate.
+    capture["diagnosis_binding"] = binding
+    capture["request"]["ranking_policy"] = plan["ranking_policy"]
+    raw = (json.dumps(capture, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    receipt.write_bytes(raw)
+    state_file = session / "state.json"
+    state["contexts"].append({**empty, "sha256": hashlib.sha256(raw).hexdigest(),
+                              "diagnosis_id": binding["diagnosis_id"]})
+    before = json.dumps(state).encode("utf-8")
+    state_file.write_bytes(before)
+    args = round_arguments(session, 2)
+    for citation in (empty["path"], f"{empty['path']}#{ref}"):
+        with pytest.raises(SystemExit) as error:
+            main([*args, "--knowledge-ref", citation])
+        assert error.value.code == 2
+        assert "Cite a delivered context" in capsys.readouterr().err
+    assert state_file.read_bytes() == before and receipt.read_bytes() == raw
+
+
 def test_legacy_retrieval_is_linked_only_by_matching_submission_snapshots(session, capsys):
     from inferrsi.apps.views.dashboard import dashboard_snapshot
     from tests.fixtures.knowledge_retrieval import install_legacy_capture
