@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -1564,10 +1565,10 @@ def test_l1_timely_block_survives_late_lock_reacquire_and_distinguishes_late_or_
         }
         orig_advance = optimization._advance_l1_round
 
-        def interrupt_on_handoff(root, plan, state, pending, assess, *, handoff=None, cancel=None):
+        def interrupt_on_handoff(root, plan, state, pending, assess, *, handoff=None, **kw):
             if handoff is not None:
                 raise RuntimeError("interrupted after scan before settle")
-            return orig_advance(root, plan, state, pending, assess, handoff=handoff, cancel=cancel)
+            return orig_advance(root, plan, state, pending, assess, handoff=handoff, **kw)
 
         with monkeypatch.context() as hook:
             hook.setattr(optimization.time, "time", lambda: tmix + 9.95)
@@ -1604,3 +1605,119 @@ def test_l1_timely_block_survives_late_lock_reacquire_and_distinguishes_late_or_
         mix_audit = _static_round.read_private_audit(sess_mix, pending_mix["attempt_id"])
         assert mix_audit["basis"] == "l0_reject"
         assert mix_audit["scan_completed_at"] == pytest.approx(tmix + 9.95)
+
+    # 7a) Concurrent continuation at +10.01 (< outer +20.00) while scanner is paused after
+    #     producing a timely BLOCK (+9.95) but BEFORE persisting the L0 receipt: must NOT settle
+    #     timeout or dispatch L1/downstream; once scanner resumes, timely BLOCK rejects as FAIL.
+    sess_race, _, _, pending_race, tr = _prepare_waiting_session("concurrent-before-receipt")
+    race_now = [tr + 9.50]
+    before_persist = threading.Event()
+    allow_persist = threading.Event()
+    race_l1: list[str] = []
+    race_ds: list[str] = []
+    scanner_out: list[dict] = []
+    scanner_err: list[BaseException] = []
+    orig_persist_l0 = _static_round.persist_l0_handoff
+
+    def paused_persist_l0(root, pending, handoff):
+        if root == sess_race and not before_persist.is_set():
+            before_persist.set()
+            assert allow_persist.wait(timeout=10)
+        return orig_persist_l0(root, pending, handoff)
+
+    def race_scan(inputs, deadline, cancellation, *, options):
+        race_now[0] = tr + 10.01
+        return _block_handoff(pending_race, completed_at=tr + 9.95)
+
+    def run_scanner(view_arg):
+        try:
+            scanner_out.append(optimization._continue_l1_round(sess_race, view_arg))
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+            scanner_err.append(exc)
+
+    with monkeypatch.context() as hook:
+        hook.setattr(optimization.time, "time", lambda: race_now[0])
+        hook.setattr(_static_round, "scan_handoff", race_scan)
+        hook.setattr(_static_round, "persist_l0_handoff", paused_persist_l0)
+        hook.setattr(_l1_worker, "dispatch", lambda *a: race_l1.append("l1"))
+        hook.setattr(_round_worker, "dispatch", lambda *a: race_ds.append("ds"))
+        view_race = optimization.status(sess_race)
+        thread = threading.Thread(target=run_scanner, args=(view_race,))
+        thread.start()
+        try:
+            assert before_persist.wait(timeout=10)
+            # Receipt has NOT been written yet, and clock is past static deadline (+10.01 < +20.00).
+            assert not _static_round.private_l0_handoff_path(
+                sess_race, pending_race["attempt_id"]
+            ).exists()
+            concurrent_view = optimization._continue_l1_round(sess_race, view_race)
+            assert concurrent_view["pending"]["pre_check"]["verdict"] == "waiting"
+            assert not race_l1
+            assert not race_ds
+        finally:
+            allow_persist.set()
+            thread.join(timeout=10)
+
+    assert not thread.is_alive()
+    assert not scanner_err
+    assert not race_l1
+    assert not race_ds
+    assert len(scanner_out) == 1
+    assert scanner_out[0]["completed_rounds"] == 1
+    assert scanner_out[0]["latest_observation"]["pre_check"]["verdict"] == "FAIL"
+    assert scanner_out[0]["latest_observation"]["assessment"]["verdict"] == "FAIL"
+    assert scanner_out[0]["latest_observation"]["execution"] is None
+    race_audit = _static_round.read_private_audit(sess_race, pending_race["attempt_id"])
+    assert race_audit["basis"] == "l0_reject"
+    assert race_audit["scan_completed_at"] == pytest.approx(tr + 9.95)
+
+    # 7b) Outer deadline (+20.01 >= +20.00) is still honored even if a scanner holds SCAN_LOCK.
+    sess_outer, _, _, pending_outer, to = _prepare_waiting_session("concurrent-past-outer")
+    outer_now = [to + 9.50]
+    outer_before_persist = threading.Event()
+    outer_allow_persist = threading.Event()
+    outer_l1: list[str] = []
+    outer_ds: list[str] = []
+    outer_err: list[BaseException] = []
+
+    def paused_outer_persist(root, pending, handoff):
+        if root == sess_outer and not outer_before_persist.is_set():
+            outer_before_persist.set()
+            assert outer_allow_persist.wait(timeout=10)
+        return orig_persist_l0(root, pending, handoff)
+
+    def outer_scan(inputs, deadline, cancellation, *, options):
+        outer_now[0] = to + 20.01
+        return _block_handoff(pending_outer, completed_at=to + 9.95)
+
+    def run_outer_scanner(view_arg):
+        try:
+            optimization._continue_l1_round(sess_outer, view_arg)
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+            outer_err.append(exc)
+
+    with monkeypatch.context() as hook:
+        hook.setattr(optimization.time, "time", lambda: outer_now[0])
+        hook.setattr(_static_round, "scan_handoff", outer_scan)
+        hook.setattr(_static_round, "persist_l0_handoff", paused_outer_persist)
+        hook.setattr(_l1_worker, "dispatch", lambda *a: outer_l1.append("l1"))
+        hook.setattr(_round_worker, "dispatch", lambda *a: outer_ds.append("ds"))
+        view_outer = optimization.status(sess_outer)
+        outer_thread = threading.Thread(target=run_outer_scanner, args=(view_outer,))
+        outer_thread.start()
+        try:
+            assert outer_before_persist.wait(timeout=10)
+            ended_view = optimization._continue_l1_round(sess_outer, view_outer)
+            assert ended_view["completed_rounds"] == 0
+            assert ended_view["latest_observation"]["pre_check"]["verdict"] == "INCONCLUSIVE"
+            assert ended_view["latest_observation"]["execution"] is None
+            assert not outer_l1
+            assert not outer_ds
+        finally:
+            outer_allow_persist.set()
+            outer_thread.join(timeout=10)
+
+    assert not outer_thread.is_alive()
+    assert not outer_err
+    assert not outer_l1
+    assert not outer_ds

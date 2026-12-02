@@ -1354,7 +1354,9 @@ def _recover_l1_input_refusal(root, plan, state):
     return None
 
 
-def _advance_l1_round(root, plan, state, pending, assess, *, handoff=None, cancel=None):
+def _advance_l1_round(
+    root, plan, state, pending, assess, *, handoff=None, cancel=None, owns_scan_lock=False
+):
     if state.get("integrity_error"):
         return _reject_frozen_attempt(root, plan, state, state["integrity_error"])
     pc = pending[static_round.PRE_CHECK]
@@ -1394,6 +1396,18 @@ def _advance_l1_round(root, plan, state, pending, assess, *, handoff=None, cance
     if pc["phase"] == "l0_waiting":
         if handoff is None:
             handoff = static_round.read_l0_handoff(root, pending)
+        if (
+            handoff is None
+            and not owns_scan_lock
+            and cancelled_at is None
+            and pc["deadline"] <= now < outer_deadline
+        ):
+            # Coordinate with an in-flight scanner before timeout while outer budget holds.
+            try:
+                with file_lock(service_io.safe_path(directory, static_round.SCAN_LOCK)):
+                    handoff = static_round.read_l0_handoff(root, pending)
+            except BlockingIOError:
+                return status(root)
         admitted = None
         completed_at = None
         if handoff is not None:
@@ -1642,7 +1656,9 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
                     return status(root)
                 pc = pending[static_round.PRE_CHECK]
                 handoff = handoff if pc["phase"] == "l0_waiting" else None
-                result = _advance_l1_round(root, plan, state, pending, assess, handoff=handoff)
+                result = _advance_l1_round(
+                    root, plan, state, pending, assess, handoff=handoff, owns_scan_lock=True
+                )
                 if result is not None:
                     return result
                 pc = pending[static_round.PRE_CHECK]
