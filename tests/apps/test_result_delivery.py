@@ -1047,3 +1047,89 @@ def test_benchmark_confirmed_infrastructure_failure_keeps_separate_count(tmp_pat
     metrics = result["benchmark_metrics"]
     assert metrics["infrastructure_failures"] == 1 and metrics["unresolved_steps"] == 0
     assert metrics["assessed_steps"] == 0 and metrics["step_coverage"] == "complete"
+
+
+@pytest.mark.parametrize(
+    ("first_matches", "third_expected"),
+    [(False, None), (False, "real"), (True, "real")],
+)
+def test_conflicting_source_refs_keep_mismatch_and_record_gap(
+    tmp_path, first_matches, third_expected
+):
+    evidence = tmp_path / "evidence.txt"
+    evidence.write_bytes(b"real evidence bytes\n")
+    real_sha = sha256(evidence)
+    wrong_sha = "0" * 64
+    first_sha, second_sha = (real_sha, wrong_sha) if first_matches else (wrong_sha, real_sha)
+    third_ref = {"path": "evidence.txt"}
+    if third_expected == "real":
+        third_ref["sha256"] = real_sha
+    record = {
+        "kind": "external_optimization_record",
+        "schema_version": 1,
+        "candidate_id": "cand-1",
+        "state": "completed",
+        "metrics": [],
+        "source_refs": [
+            {"path": "evidence.txt", "sha256": first_sha},
+            {"path": "evidence.txt", "sha256": second_sha},
+            third_ref,
+        ],
+    }
+    source = tmp_path / "external.json"
+    atomic_write_json(source, record)
+    output = tmp_path / "bundle"
+    receipt = delivery.export_bundle(source, output, export_id="conflict-refs")
+    assert receipt["status"] == "published", receipt
+    index = json.loads((output / "artifacts.json").read_text(encoding="utf-8"))
+    entry = next(a for a in index["artifacts"] if a["location"] == "evidence.txt")
+    assert entry["integrity"] == "mismatch"
+    assert entry["sha256"] == first_sha
+    result = delivery.read_bundle(output)
+    assert any(
+        g["code"] == "EVIDENCE_UNVERIFIED" and g["affects"] == "source:evidence.txt"
+        for g in result["gaps"]
+    )
+
+
+def test_snapshot_corrupt_object_mismatch_survives_subsequent_file_read(tmp_path):
+    (tmp_path / "corrupt.json").write_text("{bad json", encoding="utf-8")
+    snapshot = Snapshot(tmp_path, "2026-01-01T00:00:00+00:00")
+    value, ref = snapshot.object("corrupt.json", "assessment")
+    assert value is None
+    assert snapshot.entries[ref]["integrity"] == "mismatch"
+    assert snapshot.file("corrupt.json", "evidence") == ref
+    assert snapshot.entries[ref]["integrity"] == "mismatch"
+    assert snapshot.verified([ref]) is False
+
+
+@pytest.mark.parametrize("order", [("file", "object"), ("object", "file")])
+def test_snapshot_oversized_mixed_document_reads_stay_stable_and_detect_mutation(
+    tmp_path, monkeypatch, order
+):
+    from inferrsi.apps.delivery import snapshot as snapshot_module
+
+    monkeypatch.setattr(snapshot_module, "MAX_DOCUMENT_BYTES", 64)
+    big = tmp_path / "big.json"
+    big.write_bytes(b" " * 65)
+    snap = Snapshot(tmp_path, "2026-01-01T00:00:00+00:00")
+    refs = []
+    for step in order:
+        if step == "file":
+            refs.append(snap.file("big.json", "artifact", document=False))
+        else:
+            value, ref = snap.object("big.json", "document")
+            assert value is None
+            refs.append(ref)
+    assert refs[0] == refs[1]
+    entry = snap.entries[refs[0]]
+    assert entry["availability"] == "unreadable"
+    assert entry["observed_sha256"] == sha256(big)
+    assert "big.json" not in snap.documents
+    assert snap.stable() is True
+
+    # In-place same-size modification is still detected.
+    big.write_bytes(b"x" + b" " * 64)
+    assert snap.stable() is False
+    with pytest.raises(snapshot_module.SnapshotChanged):
+        snap.object("big.json", "document")

@@ -66,22 +66,29 @@ class Snapshot:
 
     def file(self, name, role, expected=None, *, document=False):
         path = self.path(name)
-        if document:
-            self.document_names.add(name)
+        is_document = document or name in self.document_names
         identity = "source:" + name
         previous = self.entries.get(identity)
-        expected = expected or (previous or {}).get("sha256")
+        previous_sha = (previous or {}).get("sha256")
+        previous_observed = (previous or {}).get("observed_sha256")
+        previous_availability = (previous or {}).get("availability")
+        previous_size = (previous or {}).get("size_bytes")
+        conflict = bool(previous and expected and previous_sha and previous_sha != expected)
+        sticky_mismatch = bool(previous and previous["integrity"] == "mismatch")
+        expected_sha = previous_sha if conflict else (expected or previous_sha)
         raw = None
         observed = None
         size = None
         try:
-            mode = path.stat().st_mode
-            if not stat.S_ISREG(mode):
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode):
                 raise ValueError("Delivery source must be a regular file")
-            size = path.stat().st_size
+            size = info.st_size
             availability = "available"
-            if document and size > MAX_DOCUMENT_BYTES:
+            if size > MAX_DOCUMENT_BYTES and is_document:
                 availability = "unreadable"
+                if not document or previous_observed is not None:
+                    observed = sha256(path)
             elif document:
                 raw = path.read_bytes()
                 size = len(raw)
@@ -90,8 +97,16 @@ class Snapshot:
                 observed = sha256(path)
         except FileNotFoundError:
             availability = "missing"
+            size = None
         except PermissionError:
             availability = "restricted"
+            size = None
+        if sticky_mismatch or conflict:
+            integrity = "mismatch"
+        elif observed:
+            integrity = "mismatch" if expected_sha and observed != expected_sha else "verified"
+        else:
+            integrity = "not_checked"
         entry = {
             "id": identity,
             "role": role,
@@ -99,13 +114,11 @@ class Snapshot:
             "location_kind": "source",
             "media_type": mimetypes.guess_type(name)[0] or "application/octet-stream",
             "size_bytes": size,
-            "sha256": expected or observed,
+            "sha256": expected_sha or observed,
             "observed_sha256": observed,
-            "source_revision": expected or observed,
+            "source_revision": expected_sha or observed,
             "availability": availability,
-            "integrity": ("mismatch" if expected and observed != expected else "verified")
-            if observed
-            else "not_checked",
+            "integrity": integrity,
             "checked_at": self.observed_at,
             "access": (
                 "Document exceeds the 8 MiB read limit; bytes were not read"
@@ -113,11 +126,25 @@ class Snapshot:
                 else "Requires the original input directory; no remote fetch was performed"
             ),
         }
-        if previous and previous["observed_sha256"] != observed:
-            raise SnapshotChanged("Source changed during snapshot")
-        if previous and expected and previous["sha256"] != expected:
-            # Different frozen references to the same path are a conflict, not last-write-wins.
-            entry["integrity"] = "mismatch"
+        if previous:
+            upgraded_unreadable = (
+                previous_availability == "unreadable"
+                and previous_observed is None
+                and availability == "unreadable"
+                and observed is not None
+                and previous_size == size
+            )
+            if not upgraded_unreadable and (
+                previous_observed != observed
+                or previous_size != size
+                or (
+                    previous_availability != availability
+                    and not (previous_availability == "available" and availability == "unreadable")
+                )
+            ):
+                raise SnapshotChanged("Source changed during snapshot")
+        if document:
+            self.document_names.add(name)
         self.entries[identity] = entry
         self.observations[name] = (availability, observed, size)
         if raw is not None:
@@ -181,8 +208,14 @@ class Snapshot:
     def stable(self):
         """Detect uncoordinated writes, including candidate member-set changes."""
         probe = Snapshot(self.root, self.observed_at)
-        for name in self.observations:
-            probe.file(name, "snapshot_check", document=name in self.document_names)
+        for name, (_, observed, _) in self.observations.items():
+            if name in self.document_names:
+                probe.document_names.add(name)
+            probe.file(
+                name,
+                "snapshot_check",
+                document=name in self.document_names and observed is None,
+            )
         if probe.observations != self.observations:
             return False
         for name, expected in self.trees.items():
