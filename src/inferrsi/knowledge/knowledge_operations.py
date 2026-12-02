@@ -6,7 +6,7 @@ import posixpath
 import re
 import shutil
 import sqlite3
-from collections.abc import Container
+from collections.abc import Container, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from importlib.resources import files
@@ -88,6 +88,28 @@ def resolve_resource_key(value: str, body: str, members: Container[str]) -> str:
     raise ValueError(f"Unknown resource: {value}")
 
 
+def _case_resource_name(resource: object) -> str:
+    if not isinstance(resource, str):
+        raise ValueError("Case resource must be a relative POSIX path")
+    if resource == "case.json":
+        raise ValueError("Case resource collides with its case.json record")
+    return safe_path(resource)
+
+
+def case_required_resources(record: dict) -> list[str]:
+    """Return the ordered resource keys shared by checkout and sealed Cases."""
+    for field in ("references", "dependencies"):
+        if field in record:
+            raise ValueError(f"Case {field} are not supported; declare required_resources")
+    declared = record.get("required_resources", [])
+    if not isinstance(declared, list) or any(not isinstance(name, str) for name in declared):
+        raise ValueError("Case required_resources must be a string list")
+    if len(set(declared)) != len(declared):
+        raise ValueError("Case required_resources must not repeat a path")
+    body = _case_resource_name(record["content"])
+    return [body, "case.json", *(_case_resource_name(name) for name in declared if name != body)]
+
+
 def case_resource_path(root: Path, record_path: Path, resource: object) -> Path:
     """Resolve a resource a case record names, refusing anything outside `root`.
 
@@ -95,12 +117,7 @@ def case_resource_path(root: Path, record_path: Path, resource: object) -> Path:
     ranking through it too, so a body that one would refuse is never treated as
     readable by the other.
     """
-    if not isinstance(resource, str):
-        raise ValueError("Case resource must be a relative POSIX path")
-    safe_path(resource)
-    if resource == "case.json":
-        raise ValueError("Case resource collides with its case.json record")
-    path = record_path.parent / resource
+    path = record_path.parent / _case_resource_name(resource)
     if path.is_symlink() or not path.resolve().is_relative_to(root):
         raise ValueError(f"Case resource escapes the skills root: {resource}")
     return path
@@ -372,6 +389,23 @@ def _tree(
     return result
 
 
+def _checkout_skill_resources(
+    root: Path, directory: Path, references: Iterable[str],
+) -> tuple[dict[str, bytes], dict[str, str]]:
+    """Read the complete Skill directory and pin each declared reference by its library path."""
+    from .skill_catalog import _reference_path
+
+    content = _tree(directory, directory.relative_to(root).as_posix(), root=root)
+    dependencies = {}
+    for reference in references:
+        path = _reference_path(root, directory, reference)
+        key = path.relative_to(root).as_posix()
+        raw = path.read_bytes()
+        content[key] = raw
+        dependencies[key] = "sha256:" + _hash(raw)
+    return content, dependencies
+
+
 def _service_scope(record):
     editions = record.get("skill_documents", {})
     primary = editions.get("original") or "record.json"
@@ -617,19 +651,20 @@ def _read_local_hit(source, hit, resource):
 
 
 class KnowledgeReader:
-    def __init__(self, *, skill_root: Path | None = None, store=None):
+    def __init__(self, *, skill_root: Path | None = None, store=None, include_package: bool = True):
         self.skill_root = skill_root.resolve() if skill_root is not None else None
         if store is not None and store.skill_root != self.skill_root:
             raise ValueError("Store must reserve identities from the same checkout")
         self.store = store
-        self._records: dict[str, dict] | None = None
+        self._include_package = include_package
+        self._records: dict[str, dict] | None = None if include_package else {}
         self._opened_records: dict[str, dict | None] = {}
         self._library: tuple[dict[str, bytes], str] | None = None
 
     def find(
         self, query: str, *, kinds=("case", "skill", "record"), backend=None, repo=None,
         tier=None, scenario=None, revisions=None,
-        retained_source=None,
+        retained_source=None, include_package: bool = True,
         limit=5, explain=False, ranking_policy=DEFAULT_RANKING_POLICY, searchspace_index=None,
         **options,
     ) -> dict:
@@ -638,7 +673,10 @@ class KnowledgeReader:
 
         if not kinds or set(kinds) - {"case", "skill", "record"}:
             raise ValueError("--kinds takes a subset of case,skill,record")
+        include_package = self._include_package and include_package
         if retained_source is not None:
+            if not include_package:
+                raise ValueError("A retained service source requires the installed package catalog")
             return _find_service(
                 query, retained_source, kinds=kinds, backend=backend, repo=repo, tier=tier,
                 scenario=scenario, limit=limit, explain=explain, policy=ranking_policy,
@@ -646,6 +684,7 @@ class KnowledgeReader:
         corpus = load_corpus(
             self.skill_root, kinds=kinds, backend=backend, repo=repo, tier=tier, scenario=scenario,
             searchspace_index=searchspace_index, store=self.store, revisions=revisions,
+            include_package=include_package,
         )
         return find(query, corpus, limit=limit, explain=explain, backend=backend,
                     ranking_policy=ranking_policy, **options)
@@ -660,7 +699,7 @@ class KnowledgeReader:
 
             source = (KnowledgeReader(skill_root=installed_skill_root())
                       if "--installed-library" in hit["material_read_args"]
-                      and self.skill_root is None else self)
+                      and self._include_package and self.skill_root is None else self)
             view, context = _read_local_hit(source, hit, resource)
         delivered, = context["resources"]
         read_page(
@@ -700,9 +739,10 @@ class KnowledgeReader:
 
     def owners(self) -> dict[str, list[str]]:
         """Map each public ID to every authority that owns it."""
-        result: dict[str, list[str]] = {}
-        for identity in self.records():
-            result.setdefault(identity, []).append("package")
+        return self._owners(self.records())
+
+    def _owners(self, package_ids: Iterable[str]) -> dict[str, list[str]]:
+        result = {identity: ["package"] for identity in package_ids}
         for identity in self._checkout_identities():
             result.setdefault(identity, []).append("checkout")
         if self.store is not None:
@@ -834,18 +874,10 @@ class KnowledgeReader:
             record = json.loads(original.decode("utf-8"))
             if record.get("id") != identity or record.get("kind") != "case":
                 raise ValueError(f"Case identity changed during read: {identity}")
-            for field in ("references", "dependencies"):
-                if field in record:
-                    raise ValueError(f"Case {field} are not supported; declare required_resources")
-            declared = record.get("required_resources", [])
-            if not isinstance(declared, list) or any(not isinstance(p, str) for p in declared):
-                raise ValueError("Case required_resources must be a string list")
-            if len(set(declared)) != len(declared):
-                raise ValueError("Case required_resources must not repeat a path")
-            relative = record["content"]
-            required = [relative, "case.json", *(p for p in declared if p != relative)]
+            required = case_required_resources(record)
+            relative = required[0]
             content = {"case.json": original}
-            for resource in [relative, *required[2:]]:
+            for resource in (relative, *required[2:]):
                 resource_path = case_resource_path(self.skill_root, path, resource)
                 if not resource_path.is_file():
                     raise ValueError(f"Missing case resource: {resource}")
@@ -912,24 +944,19 @@ class KnowledgeReader:
         )
 
     def _skill(self, identity: str) -> Bundle:
-        from .skill_catalog import _effective, _reference_path, skill_directory
+        from .skill_catalog import _effective, skill_directory
 
         root = self.skill_root
         directory = skill_directory(root, identity)
         metadata = _effective(directory)
-        prefix = directory.relative_to(root).as_posix()
-        content = _tree(directory, prefix, root=root)
-        dependencies = {}
-        for reference in metadata.get("references", []):
-            path = _reference_path(root, directory, reference)
-            key = path.relative_to(root).as_posix()
-            content[key] = path.read_bytes()
-            dependencies[key] = "sha256:" + _hash(content[key])
+        content, dependencies = _checkout_skill_resources(
+            root, directory, metadata.get("references", []),
+        )
         return Bundle(
             {
                 "id": identity,
                 "kind": "skill",
-                "entrypoint": f"{prefix}/SKILL.md",
+                "entrypoint": (directory / "SKILL.md").relative_to(root).as_posix(),
                 "title": metadata["description"],
                 "origin": metadata.get("origin", ["unknown"]),
                 "sources": _sources(metadata.get("sources", []))
@@ -996,6 +1023,7 @@ class KnowledgeReader:
         ranking_policy: RankingPolicy = DEFAULT_RANKING_POLICY,
         context_bytes: int | None = None,
         decision_cards: dict[str, str | None] | None = None,
+        include_package: bool = True,
         _found_bodies: dict[str, str] | None = None,
     ) -> dict:
         if type(limit) is not int or limit < 1:
@@ -1042,7 +1070,8 @@ class KnowledgeReader:
                     raise ValueError(f"Decision card requires an exact revision for {ref}")
                 if finding is not None and (not isinstance(finding, str) or not finding.strip()):
                     raise ValueError("A finding must be a nonempty selector")
-        owners = self.owners()
+        include_package = self._include_package and include_package
+        owners = self.owners() if include_package else self._owners(())
         requested = ids if ids is not None else sorted(
             f"{authority}:{identity}" for identity, values in owners.items() for authority in values
         )
@@ -1279,7 +1308,8 @@ class KnowledgeReader:
                 "backend": backend, "scenario": scenario, "limit": limit,
                 "max_bytes": max_bytes, "context_bytes": context_bytes,
                 **({"decision_cards": dict(decision_cards)} if decision_cards else {}),
-                "sources": ["package"] + (["checkout"] if self.skill_root else [])
+                "sources": (["package"] if include_package else [])
+                           + (["checkout"] if self.skill_root else [])
                            + (["store"] if self.store is not None else []),
             }, selection={
                 "method": selection.get("method"),

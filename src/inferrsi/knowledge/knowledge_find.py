@@ -751,8 +751,9 @@ def load_corpus(
     scenario: str | None = None, store: KnowledgeStore | None = None,
     revisions: Mapping[str, str] | None = None,
     unavailable_store_revisions: list[str] | None = None,
+    include_package: bool = True,
 ) -> Corpus:
-    """Apply the caller's source and workload scope before computing ranking weights."""
+    """Rank within the requested sources, optionally using only an explicit checkout and store."""
     from .catalog import SCENARIO_ALIASES, knowledge_records
     from .knowledge_operations import UnavailableRevision, _store_document
 
@@ -764,7 +765,15 @@ def load_corpus(
             raise ValueError("SearchSpace coordinate and Find corpus require the same Skill root")
         skill_root = searchspace_index.skill_root
     catalog_scope = any(value is not None for value in (repo, tier, scenario))
-    custom = skill_root is not None and Path(skill_root).resolve() != installed_skill_root()
+    local_kinds = kinds
+    if not include_package:
+        if catalog_scope:
+            raise ValueError("Package catalog filters (--repo-type, --tier, --scenario) "
+                             "require the installed package catalog")
+        local_kinds = tuple(kind for kind in kinds if kind != "record") if skill_root else ()
+    custom = include_package and skill_root is not None and (
+        Path(skill_root).resolve() != installed_skill_root()
+    )
     supplement = custom and not catalog_scope and searchspace_index is None and (
         "skill" in kinds and "record" in kinds
     )
@@ -772,13 +781,13 @@ def load_corpus(
         raise ValueError("Package catalog filters (--repo-type, --tier, --scenario) cannot "
                          "select a custom --skill-root or --store")
     records = ({r["id"]: r for r in knowledge_records()}
-               if catalog_scope or supplement or store else {})
+               if include_package and (catalog_scope or supplement or store) else {})
     documents = load_documents(
-        None if catalog_scope else skill_root, kinds=kinds, _searchspace_index=searchspace_index,
-        records=records.values() if records else None,
+        None if catalog_scope else skill_root, kinds=local_kinds,
+        _searchspace_index=searchspace_index, records=records.values() if records else None,
     )
-    sources = ["package"] if "record" in kinds else []
-    if "case" in kinds or "skill" in kinds:
+    sources = ["package"] if "record" in local_kinds else []
+    if "case" in local_kinds or "skill" in local_kinds:
         sources.append("checkout")
     if supplement:
         # A custom owner wins over its installed mirror. The package still supplies
@@ -790,7 +799,7 @@ def load_corpus(
             doc.package_record = installed_skill_projection(doc, records)
             if doc.package_record is not None:
                 documents.append(doc)
-    if catalog_scope or (store and skill_root is None):
+    if catalog_scope or (include_package and store and skill_root is None):
         sources = ["package"]
         scenario = SCENARIO_ALIASES.get(scenario, scenario)
         eligible = []

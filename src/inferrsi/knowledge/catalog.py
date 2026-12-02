@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Iterable
 from importlib.resources import files
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -334,6 +335,7 @@ def without_file_fingerprints(value):
 
 def _scoped_records(
     *,
+    records: Iterable[dict[str, Any]] | None = None,
     repo: str | None = None,
     tier: str | None = None,
     backend: str | None = None,
@@ -344,7 +346,8 @@ def _scoped_records(
     scenario = SCENARIO_ALIASES.get(scenario, scenario)
     eligible = []
     excluded = {"tier": 0, "repo": 0, "backend": 0, "scenario": 0}
-    for record in knowledge_records():
+    source = knowledge_records() if records is None else records
+    for record in source:
         if tier and record.get("tier", "contribution") != tier:
             excluded["tier"] += 1
             continue
@@ -390,6 +393,7 @@ def _catalog_corpus(
 
 def list_knowledge(
     *,
+    records: Iterable[dict[str, Any]] | None = None,
     repo: str | None = None,
     tier: str | None = None,
     backend: str | None = None,
@@ -400,8 +404,10 @@ def list_knowledge(
     """List package records in stable ID order after applying inventory filters."""
     if limit < 1:
         raise ValueError("limit must be positive")
-    records, excluded = _scoped_records(repo=repo, tier=tier, backend=backend, scenario=scenario)
-    items = sorted(records, key=lambda record: record["id"])[:limit]
+    eligible, excluded = _scoped_records(
+        records=records, repo=repo, tier=tier, backend=backend, scenario=scenario,
+    )
+    items = sorted(eligible, key=lambda record: record["id"])[:limit]
     if not explain:
         return items
     observed = []
@@ -417,9 +423,9 @@ def list_knowledge(
         selection={"method": None, "scope": "package-records", "ranking_applied": False,
                    "state": "not_requested", "tie_break": None},
         items=observed,
-        counts={"considered": len(records) + sum(excluded.values()),
-                "matched": len(records), "returned": len(items),
-                "excluded": {**excluded, "query": 0, "item_limit": len(records) - len(items)}},
+        counts={"considered": len(eligible) + sum(excluded.values()),
+                "matched": len(eligible), "returned": len(items),
+                "excluded": {**excluded, "query": 0, "item_limit": len(eligible) - len(items)}},
         assembly="not_requested",
     )
     return {"items": items, "retrieval": retrieval}
@@ -437,15 +443,20 @@ def search_knowledge(query: str = "", *, ranking_policy: RankingPolicy = DEFAULT
     return result
 
 
-def lookup_record(record_id: str, *, file_fingerprints: bool = True) -> dict | None:
+def lookup_record(
+    record_id: str, *, file_fingerprints: bool = True, package_root=None,
+) -> dict | None:
     """Validate a single package owner without parsing unrelated records or skill sidecars."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", record_id):
         return None
-    root = files("inferrsi").joinpath("knowledge", "data", "skill_library")
-    item = root.joinpath("records", record_id + ".json")
+    if package_root is None:
+        package_root = files("inferrsi").joinpath("knowledge", "data", "skill_library")
+    item = package_root.joinpath("records", record_id + ".json")
     record = _authored_record(item) if item.is_file() else None
     if re.fullmatch(r"inferrsi\.[a-z0-9]+\.skills\.[a-z0-9_]+", record_id):
-        for view in skill_views(root, record_id=record_id, file_fingerprints=file_fingerprints):
+        for view in skill_views(
+            package_root, record_id=record_id, file_fingerprints=file_fingerprints,
+        ):
             if record is not None:
                 raise ValueError(f"Duplicate knowledge ID: {record_id}")
             _validate_record(view, "inferrsi", (view["backend"], "skills", view["title"] + ".json"))
