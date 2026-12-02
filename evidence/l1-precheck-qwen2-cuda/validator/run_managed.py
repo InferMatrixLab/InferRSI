@@ -4,9 +4,11 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
+from inferrsi.harness.evaluator import _l1_gate
 from inferrsi.harness.executor import assess_packaged_task
 from inferrsi.harness.manager import (
     DiagnoseSession,
@@ -14,7 +16,41 @@ from inferrsi.harness.manager import (
     StartProjectSession,
     run_session,
 )
+from inferrsi.harness.records.artifact_primitives import sha256
 from inferrsi.knowledge.ranking_policy import managed_ranking_policy
+
+MANAGED_SOURCES = (
+    "executor/local_process.py",
+    "manager/_l1_device.py",
+    "manager/_l1_manifest.py",
+    "manager/_l1_worker.py",
+    "manager/_requests.py",
+    "manager/_round_worker.py",
+    "manager/_session.py",
+    "manager/_state.py",
+    "manager/_static_round.py",
+)
+
+
+def managed_source_hashes():
+    root = Path(_l1_gate.__file__).resolve().parent.parent
+    hashes = dict(_l1_gate.probe_source_hashes())
+    for name in MANAGED_SOURCES:
+        hashes[name] = sha256(root / name)
+    return hashes
+
+
+def checkout_identity():
+    repo_root = Path(__file__).resolve().parents[3]
+    head = subprocess.check_output(
+        ["git", "-C", str(repo_root), "rev-parse", "HEAD"], text=True
+    ).strip()
+    dirty = bool(
+        subprocess.check_output(
+            ["git", "-C", str(repo_root), "status", "--porcelain"], text=True
+        ).strip()
+    )
+    return head, dirty
 
 
 def run(request):
@@ -85,11 +121,16 @@ def main(assets, work, case):
     directory = session / record["path"]
     device = session / ".private" / f"l1-device-{record['attempt_id']}" / "result.json"
     receipt = json.loads((directory / "l1-finished.json").read_bytes())
+    head, dirty = checkout_identity()
     output = {
         "path": "managed_python",
         "case": case,
         "probe": probe,
         "candidate_pre_check": "l1",
+        "git_head": head,
+        "working_tree_dirty": dirty,
+        "l1_rules_version": _l1_gate.rules_version(),
+        "source_sha256": managed_source_hashes(),
         "public_report": json.loads((directory / "pre_check_report.json").read_bytes()),
         "completed_rounds": result["completed_rounds"],
         "downstream_accepted": (directory / "runtime-accepted.json").exists(),
