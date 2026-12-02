@@ -380,11 +380,11 @@ See the [assembly rules](../knowledge-operations.md#ranked-discovery-and-budgete
 
 When bounded Collect assembles zero bytes, the CLI and verified archive view
 show the number of returned items and the empty delivery. The JSON response
-starts with `context_delivery`. The retry hint gives the qualified ref,
-revision and required bytes of the evaluated item that needs the fewest
-additional bytes. Retry that item alone with its source flags and the
-reported `--context-bytes` value. Empty archives carry an `empty_context`
-reference.
+starts with `context_delivery`. If an evaluated item exceeded the budget, the
+retry hint gives the qualified ref and revision of the item with the smallest
+required byte budget. Retry that item alone with its source flags and set
+`--context-bytes` to the reported `required_bytes`. Empty archives carry an
+`empty_context` reference.
 
 #### Collect a pinned body and its L1 decision card
 
