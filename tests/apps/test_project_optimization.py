@@ -579,6 +579,22 @@ def test_retaining_candidate_does_not_read_an_entire_member(tmp_path, monkeypatc
     assert copied.read_bytes() == b"checkpoint"
 
 
+def test_retention_rejects_a_source_changed_after_copy(tmp_path, monkeypatch):
+    from inferrsi.harness.executor import candidates
+
+    source = tmp_path / "engine"
+    source.write_bytes(b"old")
+    copyfile = candidates.shutil.copyfile
+
+    def copy_then_modify(src, dst):
+        copyfile(src, dst)
+        src.write_bytes(b"new")
+
+    monkeypatch.setattr(candidates.shutil, "copyfile", copy_then_modify)
+    with pytest.raises(ValueError, match="Candidate changed"):
+        candidates.retain(source, tmp_path / "snapshot")
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable mode")
 def test_snapshot_preserves_executable_helper_and_binds_its_mode(tmp_path):
     from inferrsi.harness.executor.candidates import identity, retain
