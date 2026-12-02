@@ -693,6 +693,8 @@ class KnowledgeReader:
                  retained_source=None) -> tuple[dict, dict]:
         """Read one selected body or linked resource and report the exact returned page."""
         if retained_source is not None:
+            if not self._include_package:
+                raise ValueError("A retained service source requires the installed package catalog")
             view, context = _read_service_hit(retained_source, hit, resource)
         else:
             from .knowledge_find import installed_skill_root

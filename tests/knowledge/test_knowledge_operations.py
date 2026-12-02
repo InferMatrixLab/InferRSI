@@ -18,6 +18,22 @@ from inferrsi.knowledge.knowledge_operations import (
 ROOT = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/data/skill_library"
 
 
+def test_retained_service_read_obeys_package_scope(tmp_path):
+    default = KnowledgeReader()
+    destination = tmp_path / "service"
+    result = default.find("cgroupv2", limit=1, retained_source=destination)
+    hit, = result["items"]
+    material = destination / hit["id"]
+    view, _ = default.read_hit(hit, retained_source=material)
+    assert view["content"]
+
+    checkout_only = KnowledgeReader(include_package=False)
+    with pytest.raises(ValueError, match="requires the installed package catalog"):
+        checkout_only.find("cgroupv2", retained_source=tmp_path / "disabled")
+    with pytest.raises(ValueError, match="requires the installed package catalog"):
+        checkout_only.read_hit(hit, retained_source=material)
+
+
 def test_service_attachments_belong_to_the_source_record_or_a_declared_edition():
     from inferrsi.knowledge.catalog import lookup_record
 
