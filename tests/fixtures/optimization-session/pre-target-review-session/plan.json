@@ -81,10 +81,10 @@
   },
   "frozen_files": {
     "TASK.md": "eb01b4571c83725b3ba1f95136630ff7f8af91fbbc63e7378635bb942eed50ad",
-    "protocol/quality.py": "b4f751913329793ee27c9791ee81b11cf67fe218d3622bafadd24ecf07fd0785",
     "protocol/measure.py": "f1c5aacad58266be98ce0b8082318c97e14de21bef9297e750037eaf663407f6",
+    "protocol/quality.py": "b4f751913329793ee27c9791ee81b11cf67fe218d3622bafadd24ecf07fd0785",
     "baseline/model.py": "9e81d414a7e1075d755be5a538ad32605ff3ad043e20b4be9b8ce9835a135dc3"
   },
   "diagnosis_required": true,
-  "baseline_sha256": "bd39e5c9e1a35a1b48f09bf38054b3b4ed18dbf206f87c42405d8c9c38d5736a"
+  "baseline_sha256": "634172efca4a7bc0f33a445746d5813a613bbbfe35fb123907b1f90792f633df"
 }

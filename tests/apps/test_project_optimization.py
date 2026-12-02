@@ -959,6 +959,8 @@ def test_pre_review_project_from_old_wheel_is_read_only(tmp_path, capsys):
 
     source = Path(__file__).parents[1] / "fixtures/optimization-session/pre-target-review-session"
     root = copytree(source, tmp_path / source.name)
+    # Git only tracks the executable bit. Restore the read-only mode pinned by the old wheel.
+    (root / "frozen/baseline/model.py").chmod(0o444)
     before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
     plan, state, summary = read_session_records(root)
     assert "target_review" not in plan
