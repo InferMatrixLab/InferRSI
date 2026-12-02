@@ -193,15 +193,16 @@
     },
     "files": {
       "LICENSE": "663e51edcd9a3a8f858018ce6924ad2895a24c269c26c39ad75325bcd0f7e5bc",
-      "SKILL.md": "dd9539c5189582df0ffac7cf24461e377298507566cec44ca3bb9dec1def4b8d",
+      "SKILL.md": "b04be48d0e4621f6cb11236dfd4ebd19eb69b31cccd2d1f98a1f6b9f5c090c2c",
       "references/THIRD_PARTY_NOTICES.md": "a0d77db7d2aca0eda811ab3c386cc32b3143f2c2609a042cf4642954f0f6fb09",
-      "references/minimax-h3-apple.md": "9e11b867fd7e3dede66e73de7410558bcb6b5015a0a218bed376b4b24bebad76",
+      "references/minimax-h3-apple.md": "0f880d76cdc8baff7b9b54d3ba9bb21a07d0411aa478b9e76241ad9163713481",
+      "references/minimax-h3-profile.json": "f399fe156568dc83571cd880c045eddf1c6df2d23b1c4455c96efe6576f5627c",
       "references/minimax-h3-weight-inventory.json": "fbaacaeec340d3ce893556ee864405a0746af4d13530a38cb3d5aa9d60929271",
       "references/phase-residency.md": "2836a550eb2be7f5a862f51ec7b135ebd9715bf3c4faa84a7ecbc9d9c11f5d8d",
       "references/precision-and-streaming.md": "7e166c89193f4c7aed852ec95346a2de2b5008dac002e2e1862be1b3e57f6093",
       "references/source-identity.json": "730f8dd23648a3f8f47b9726cc613d893a79d1817d515eec609a9b06d8a9ff90",
       "references/source-notes.md": "7304bf9369efc157dc7aa40686dd828cc14db45c49442e908b3d3cc4b329eb86",
-      "references/validation.md": "0754873a758e048480938314894e25b504ae0c269549312e7f8e6020d83fe294"
+      "references/validation.md": "c0190b63689f6c71fb439d9ea6a0205e356dcdec1fb47b5b32d9cdb13b4b2430"
     }
   },
   "audit-llama-runtime-state": {
@@ -414,6 +415,16 @@
       "references/sources.md": "53436e0de4e6dda2d29426591bf61f8526378cdc6f9ec7967b88b1bcd4c61e6f"
     }
   },
+  "diagnose-inference-bottleneck": {
+    "header": {
+      "name": "diagnose-inference-bottleneck",
+      "description": "Attribute an inference latency, throughput or batch RTF limit to a measured dependency. Use when a profile shows a hotspot but its impact on the target metric is uncertain, or a candidate improves a local signal without moving the objective."
+    },
+    "files": {
+      "SKILL.md": "2c873dd4e1ce583005b78a87e57605e04a79a58905869b6d88c3e4947c32e7b6",
+      "references/trace-evidence.md": "8135413a96ddbb35a3bb01bd42f71aeb7ba5bcdaeda419e54778dcba1b4c335e"
+    }
+  },
   "diagnose-vllm-admission-pressure": {
     "header": {
       "name": "diagnose-vllm-admission-pressure",
@@ -597,11 +608,13 @@
       "description": "How to structure and use a casebook of past optimization decisions as a decision-support tool. Extracts the casebook pattern from TensorRT-LLM's perf-optimization-casebook skill. Use when building a record of optimization experiments or when deciding which optimization to try next based on prior art.\n"
     },
     "files": {
-      "SKILL.md": "cec75f3a721dd13e6913b597d5373833a14c39d9048951a30c4864dd2c49aac8",
+      "SKILL.md": "2f6061305991384727d6d0d4519ad9b230e19c49bb784e0bdc2ae5306d66e27d",
       "cases/admission-drain-occupancy.json": "4f8544292b2cc3391f4d4d75994cb81fdd295eff99e55b7e60374c6c122de09e",
       "cases/admission-drain-occupancy.md": "e88bbac5d253a8e7e3a3d5e21047f23f2970c11ac23887d4303ab94fca52dd27",
       "cases/drama3-rejected-directions.json": "a2dc5db8aba62081c5743b12f854e74ae500c53bd57e2486260d0b5ae478638a",
       "cases/drama3-rejected-directions.md": "6f143bc363a3290fc008c08e57cb075f1776d1c8cca8a6a59297d5b1fbbf61bf",
+      "cases/epd-cold-provisioning.json": "68e471335193e2027779e1377ee22e3384f6c3c66034f0a7b7631e1b67d2e245",
+      "cases/epd-cold-provisioning.md": "1663d15d0af3c3829c2746601bc51d0f886339f026037962b1b8e2da025fa1c6",
       "cases/qwen-ascend-rejected-directions.json": "b2c1808919ae525efb82148a24b465459799422fefc6d420891d7dbeb36cd31a",
       "cases/qwen-ascend-rejected-directions.md": "be396983812262515899a3e2ba4f01b23ff92e1b836881882c7580372b8ae552",
       "cases/qwen-b300-rejected-directions.json": "90e3cdca085e2d122e648aae527bd6a61de6d4fddb66c393ca25ac4541cd9122",
@@ -957,10 +970,11 @@
       "references/papers-20261015/references/inferencebench.md": "21f47111197a0b7f8d6384ea918d139dc8318a62ca3313ce060048271f50b639",
       "references/papers-20261015/references/prior-coverage.md": "35d47ac078591221fcb666219bcd824f9400fc17aafecdc0499d8336f7178238",
       "references/papers-20261015/references/vidur.md": "d38602af5219f5feeb49e6cd6bf53d66098c77fad141dae676f1d8a6743cf25d",
-      "references/roofline-contract.md": "419ec4bcaec45ac579a133bce083d4f48779f26e664d7a86f720fa65f343b1d1",
+      "references/roofline-contract.md": "e3ca119fe895aa1f0911855cc7f03ebc1099be0d366f0ee75cd399d3a9da0ceb",
       "references/roofline-example.json": "597cd3205df043cff3ae9d15924c77934e8d8eb300c00c4840f6bb2921f90faf",
+      "references/sm90-sm100-operator-sol.json": "eb71f9c350899124a17d7be26c96d1300371bc95fdc57b3bb79a48809644a497",
       "references/xllm-pd-handoff.md": "66226190ab90cab2057cdd867714725a084396fa9ccaa87efab8b14ca021bd2a",
-      "scripts/roofline.py": "524de48a6764401695fe1444f1fa3d38f363069b0cd2fba4715a86ca4b28a5d4"
+      "scripts/roofline.py": "bf64167a3d004cbd4d79e4fa9ea9b853f80e7d9b44628793a07fdeeeeade8923"
     }
   },
   "plan-activation-residency": {
@@ -1168,7 +1182,8 @@
       "description": "Use for Day-0 onboarding of a new checkpoint or architecture to a named inference engine. Produce a reproducible target run, stage parity evidence and a regression fixture."
     },
     "files": {
-      "SKILL.md": "ca187de2205b3aa86b4ca5123fb0107a8235aa84f9d942d3771a8a665df1a0a3"
+      "SKILL.md": "eb8b6428edca7d5be281f82c86c5ed184e73c2610b8b8f95f138895b97b9f022",
+      "intake.json": "c36c31867d0c62bceeb120591450bfd8e9dda158da44aea427479498b05e7731"
     }
   },
   "task-debug": {
@@ -1204,7 +1219,8 @@
       "description": "Use when a correct inference baseline misses a latency, throughput, memory or cost target. Compare compatible changes under the user's workload and quality gate."
     },
     "files": {
-      "SKILL.md": "bf5a137504566b6ee4eeaee18400d52aae99a1db3c8247dea7247d653103df0b"
+      "SKILL.md": "73a3df020feb505d93c93bcf6c4f75137647c70d3158c18d232846ec72346b2b",
+      "intake.json": "4f5c00ceb11d48fcdf576efb8eb94c2da11123d0bac25f69b28d38e729349210"
     }
   },
   "task-version-alignment": {

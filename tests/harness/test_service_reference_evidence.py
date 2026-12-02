@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from inferrsi.harness import optimization
+from inferrsi.harness.manager import _state as optimization
 from tests.fixtures.service_reuse import begin, call, rejected, settings, submit
 from tests.fixtures.service_reuse import campaign as campaign
 
@@ -15,7 +15,7 @@ def assert_round_blocked(campaign):
     assert (
         rejected(
             [
-                "campaign",
+                "session",
                 "round",
                 "--session",
                 str(root),
@@ -93,7 +93,7 @@ def test_first_candidate_after_refresh_requires_new_parent_measurement(campaign)
     refresh = call(
         campaign, "refresh-references", "--reason", "New workload", "--conditions", changed
     )
-    assert refresh["best"] is None
+    assert refresh["best"] == refresh["comparison_parent"]
     parent = refresh["latest_observation"]["execution"]["references"][1]
     path = campaign["root"] / parent["path"]
     (path.parent / "execution/measure-001/result.json").unlink()
@@ -115,6 +115,7 @@ def test_changed_external_baseline_quality_reference_blocks_final(campaign):
         "run_id": "external-run",
         "dataset": "synthetic",
         "scorer": "exact-v1",
+        "unit": "points",
         "samples": 2,
         "quality": 1,
     }

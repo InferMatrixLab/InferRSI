@@ -22,6 +22,11 @@ from inferrsi.harness.records.optimization_log import LogError, parse_optimizati
 from inferrsi.knowledge._skill_selection import FIND_RELEVANCE
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 
+COLLECT_REFS = (
+    "package:inferrsi.common.skills.assess_serving_preemption",
+    "package:inferrsi.common.skills.kv_tier_management",
+)
+
 
 class FakeReader:
     """Mimics KnowledgeReader.collect's context envelope."""
@@ -75,7 +80,7 @@ def campaign(tmp_path):
     _, digest = capture_context(tmp_path, context_id="r1", reader=FakeReader([
         context("package:graphs", "Capture repeated decode launches.\n"),
         context("package:kv", "Tune the KV block size.\n")]),
-        relevance="decode launch", context_bytes=4096)
+        ids=["package:graphs", "package:kv"], relevance="decode launch", context_bytes=4096)
     make_run(tmp_path, "run-a", 4.0)
     make_run(tmp_path, "run-b", 3.0, quality="failed")
     record_candidate(tmp_path, candidate_id="a", run_id="run-a", round_number=1, title="A")
@@ -151,7 +156,8 @@ def test_capture_keeps_exact_context_and_detects_tampering(tmp_path):
 def test_capture_matches_real_collect_output(tmp_path):
     create_campaign(tmp_path, "camp")
     reader = KnowledgeReader()
-    options = {"relevance": "kv cache block size", "context_bytes": 40000, "limit": 2}
+    options = {"ids": ["package:inferrsi.common.skills.cgroup_resource_controls"],
+               "relevance": "cpu quota", "context_bytes": 40000, "limit": 2}
     direct = reader.collect(**options, relevance_method=FIND_RELEVANCE)
     path, _ = capture_context(tmp_path, context_id="real", reader=reader, **options)
     document, state = verify_capture(path.read_bytes())
@@ -159,8 +165,8 @@ def test_capture_matches_real_collect_output(tmp_path):
     assert state == "verified"
     assert document["contexts"], "the installed library should supply a context"
     assert document["request"]["sources"] == direct["retrieval"]["request"]["sources"]
-    assert document["request"]["sources"] == ["package", "checkout"]
-    assert document["retrieval"]["calls"] == ["campaign capture-context", "collect", "find"]
+    assert document["request"]["sources"] == ["package"]
+    assert document["retrieval"]["calls"] == ["campaign capture-context", "collect"]
     assert document["selection"] == direct["selection"]
     assert [(item["ref"], item["revision"]) for item in document["items"]] == [
         (item["ref"], item["revision"]) for item in direct["items"]
@@ -173,14 +179,15 @@ def test_capture_installed_case_at_exact_revision(tmp_path, capsys):
     assert main(["read", ref, "--installed-library", "--material", "--omit-resources"]) == 0
     live = json.loads(capsys.readouterr().out)
     revision = live["revision"]
-    args = ["campaign", "capture-context", "--directory", str(tmp_path),
-            "--installed-library", "--id-ref", ref]
+    args = ["collect", "--archive", str(tmp_path),
+            "--installed-library", "--id", ref]
 
     def capture(context_id, pin):
-        assert main([*args, "--id", context_id, "--revision", f"{ref}={pin}"]) == 0
+        assert main([*args, "--capture-id", context_id, "--revision", f"{ref}={pin}"]) == 0
         output = json.loads(capsys.readouterr().out)
-        document, state = verify_capture((tmp_path / output["context"]).read_bytes())
+        document, state = verify_capture((tmp_path / output["reference"]["path"]).read_bytes())
         assert state == "verified"
+        assert document == output["context"]
         assert document["request"]["sources"] == ["package", "checkout"]
         assert document["request"]["revisions"] == {ref: pin}
         return document
@@ -200,8 +207,7 @@ def test_capture_installed_case_at_exact_revision(tmp_path, capsys):
 def test_capture_packaged_skills_does_not_repeat_bundle_manifest(tmp_path):
     create_campaign(tmp_path, "camp", noise=1.5)
     reader = KnowledgeReader()
-    options = {"relevance": "performance kernel optimization", "limit": 40,
-               "context_bytes": 65536, "kind": "knowledge"}
+    options = {"limit": 40, "context_bytes": 65536, "kind": "knowledge"}
     expected = reader.collect(**options)
     path, _ = capture_context(tmp_path, context_id="many-skills", reader=reader, **options)
     document, state = verify_capture(path.read_bytes())
@@ -529,21 +535,84 @@ def test_cli_capture_log_and_dashboard_escape_untrusted_text(tmp_path, capsys):
     document["iterations"][0]["rationale"] = "</script><script>alert(1)</script>"
     source = tmp_path / "input.json"
     source.write_text(json.dumps(document), encoding="utf-8")
-    assert main(["campaign", "log", "--directory", str(tmp_path), "--file", str(source)]) == 0
+    assert main(["evidence", "log", "--directory", str(tmp_path), "--file", str(source)]) == 0
     assert json.loads(capsys.readouterr().out)["log"] == "optimization-log-v1.json"
     html = write_dashboard(tmp_path).read_text(encoding="utf-8")
     assert "<script>alert(1)" not in html
     assert '"assembled_text"' in html
 
 
-def test_cli_capture_context_reports_relative_path(tmp_path, capsys):
+def test_cli_collect_archive_reports_relative_path(tmp_path, capsys):
     create_campaign(tmp_path, "camp")
-    assert main(["campaign", "capture-context", "--directory", str(tmp_path), "--id", "r1",
-                 "--relevance", "kv cache block size", "--context-bytes", "40000",
-                 "--limit", "2"]) == 0
+    assert main(["collect", "--archive", str(tmp_path), "--capture-id", "r1",
+                 "--id", "package:vllm_omni.common.diffusion.step_state_and_output_validation",
+                 "--context-bytes", "40000"]) == 0
     output = json.loads(capsys.readouterr().out)
-    assert output["context"] == "knowledge/r1.json"
+    assert output["reference"]["path"] == "knowledge/r1.json"
     assert str(tmp_path) not in json.dumps(output)
+
+
+def test_bounded_collect_reports_empty_assembly_and_a_usable_retry(tmp_path, capsys):
+    options = [option for ref in COLLECT_REFS for option in ("--id", ref)]
+    command = ["collect", *options, "--context-bytes", "1"]
+    assert main([*command, "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert next(iter(result)) == "context_delivery"
+    assert result["contexts"] == [] and not result["no_match"]
+    returned = {item["ref"]: item["revision"] for item in result["items"]}
+    smallest, largest = sorted(result["context_omissions"], key=lambda item: item["required_bytes"])
+    ref, budget = smallest["ref"], smallest["required_bytes"]
+    assert result["context_delivery"] == {
+        "state": "empty_context", "items_returned": 2, "contexts_delivered": 0, "context_bytes": 0,
+        "retry": {"ref": ref, "revision": returned[ref], "required_bytes": budget},
+    }
+    assert main(command) == 0
+    first, second, *_ = capsys.readouterr().out.splitlines()
+    assert first == "Context assembly: 2 items returned, 0 contexts delivered, 0 UTF-8 bytes."
+    assert second == f"Retry {ref} @ {returned[ref]} with --context-bytes {budget}."
+
+    assert main(["collect", "--id", largest["ref"], "--id", ref, "--limit", "1",
+                 "--context-bytes", "1", "--json"]) == 0
+    limited = json.loads(capsys.readouterr().out)
+    assert limited["omissions"] == [{"id": ref, "reason": "output_limit"}]
+    assert limited["context_delivery"]["retry"]["ref"] == largest["ref"]
+
+    assert main(["collect", "--id", ref, "--revision", f"{ref}={returned[ref]}",
+                 "--context-bytes", str(budget), "--json"]) == 0
+    retry = json.loads(capsys.readouterr().out)
+    assert "context_delivery" not in retry
+    assert len(retry["contexts"]) == 1 and retry["context_bytes"] == budget
+
+    create_campaign(tmp_path, "camp")
+    archive = ["--archive", str(tmp_path), "--capture-id"]
+    assert main([*command, *archive, "empty"]) == 0
+    captured = json.loads(capsys.readouterr().out)
+    assert next(iter(captured)) == "context_delivery"
+    assert captured["context_delivery"] == result["context_delivery"]
+    assert captured["reference"]["kind"] == "empty_context"
+    raw = (tmp_path / captured["reference"]["path"]).read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == captured["reference"]["sha256"]
+    assert json.loads(raw) == captured["context"]
+
+    assert main(["collect", "--id", largest["ref"], "--id", ref,
+                 "--context-bytes", str(budget), *archive, "partial"]) == 0
+    partial = json.loads(capsys.readouterr().out)
+    assert "context_delivery" not in partial
+    assert partial["reference"]["kind"] == "delivered_context"
+    items = partial["context"]["contexts"]
+    assert [item["ref"] for item in items] == [ref]
+
+
+def test_collect_distinguishes_no_match_from_an_unrequested_context(capsys):
+    command = ["collect", "--id", "package:no.such.item", "--json"]
+    assert main([*command, "--context-bytes", "1"]) == 0
+    bounded = json.loads(capsys.readouterr().out)
+    assert bounded["context_delivery"] == {
+        "state": "no_match", "items_returned": 0, "contexts_delivered": 0, "context_bytes": 0,
+    }
+    assert main(command) == 0
+    unbounded = json.loads(capsys.readouterr().out)
+    assert "context_delivery" not in unbounded and unbounded["no_match"]
 
 
 def test_single_run_story_is_not_applicable(tmp_path):
@@ -727,8 +796,9 @@ def test_search_import_keeps_omitted_use_claim_without_counting_it(tmp_path):
     from inferrsi.apps.views.search_attribution import import_search
 
     create_campaign(tmp_path, "camp")
-    capture, digest = capture_context(tmp_path, context_id="r1", reader=KnowledgeReader(),
-                                      relevance="casebook Qwen B300 RoPE", limit=1, context_bytes=1)
+    from tests.fixtures.knowledge_retrieval import install_legacy_capture
+
+    capture, digest = install_legacy_capture(tmp_path, "omitted", "r1")
     context = json.loads(capture.read_bytes())
     ref = context["items"][0]["ref"]
     assert context["contexts"] == []

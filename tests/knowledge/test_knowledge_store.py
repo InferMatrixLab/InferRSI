@@ -1,5 +1,7 @@
 import hashlib
+import json
 import os
+import py_compile
 import sqlite3
 import subprocess
 import sys
@@ -11,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import inferrsi
+from inferrsi.knowledge.knowledge_find import find, load_corpus
 from inferrsi.knowledge.knowledge_operations import (
     Bundle,
     IdentityError,
@@ -18,6 +21,7 @@ from inferrsi.knowledge.knowledge_operations import (
     RevisionConflict,
 )
 from inferrsi.knowledge.knowledge_store import KnowledgeStore
+from inferrsi.knowledge.skill_catalog import is_bytecode_cache
 
 REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "src/inferrsi/knowledge/data/skill_library"
@@ -70,7 +74,9 @@ def test_duplicate_stale_update_and_immutable_resources(tmp_path):
     assert item["ref"] == f"store:{LOCAL}"
 
 
-def test_store_find_searches_the_delivered_revision(tmp_path):
+def test_store_find_searches_the_delivered_revision(tmp_path, capsys):
+    from inferrsi.apps.cli import main
+
     store = KnowledgeStore(tmp_path, skill_root=None)
     ref = "store:local-budget-notes"
     metadata = {
@@ -88,46 +94,41 @@ def test_store_find_searches_the_delivered_revision(tmp_path):
     successor = Bundle(metadata, {"note.md": b"alpinecapacitymarker"}, {})
     old_revision = store.create(original)
     new_revision = store.update(successor, expected=old_revision, reason="amend", evidence=[])
-    options = {"kind": "knowledge", "material": True}
-
-    assert store.collect("borealcapacitymarker", **options)["no_match"]
-    current = store.collect("alpinecapacitymarker", **options)
-    item, = current["items"]
-    assert (item["ref"], item["revision"], item["content"]) == (
-        ref, new_revision, "alpinecapacitymarker",
-    )
-    assert current["retrieval"]["calls"] == ["collect", "find"]
-
-    retained = store.collect(
-        relevance="borealcapacitymarker", revisions={ref: old_revision}, **options,
-    )
-    item, = retained["items"]
-    assert (item["ref"], item["revision"], item["content"]) == (
-        ref, old_revision, "borealcapacitymarker",
-    )
-    assert not retained["omissions"]
-    assert store.collect("alpinecapacitymarker", revisions={ref: old_revision}, **options)[
-        "no_match"
-    ]
+    current = load_corpus(store=store, kinds=("record",))
+    archived = load_corpus(store=store, kinds=("record",), revisions={ref: old_revision})
+    assert find("borealcapacitymarker", current)["no_match"]
+    assert find("alpinecapacitymarker", archived)["no_match"]
+    for corpus, query, revision in ((current, "alpinecapacitymarker", new_revision),
+                                    (archived, "borealcapacitymarker", old_revision)):
+        item, = find(query, corpus, pin_material=True)["items"]
+        assert (item["material_ref"], item["revision"]) == (ref, revision)
+        assert store.reader().read(ref, revision=revision).view(material=True)["content"] == query
+    for query, expected in (("alpinecapacitymarker", new_revision),
+                            ("borealcapacitymarker", old_revision)):
+        flags = [] if expected == new_revision else ["--revision", f"{ref}={expected}"]
+        argv = ["find", query, "--store", str(tmp_path), "--no-external",
+                "--json", *flags]
+        assert main(argv) == 0
+        hit, = json.loads(capsys.readouterr().out)["items"]
+        assert main(hit["read_args"]) == 0
+        opened = json.loads(capsys.readouterr().out)
+        assert (opened["ref"], opened["revision"], opened["content"]) == (ref, expected, query)
 
 
 def test_package_only_store_find_respects_its_reserved_sources(tmp_path):
     query = "cache per-step masks ran out of device memory"
-    options = {"kind": "case", "limit": 1}
-    ordinary = KnowledgeReader().collect(query, **options)
+    ordinary = find(query, load_corpus(kinds=("case",)), limit=1)
     assert ordinary["items"][0]["authority"] == "checkout"
-
     store = KnowledgeStore(tmp_path, skill_root=None)
-    result = store.collect(query, **options)
-    assert result["no_match"]
-    assert result["retrieval"]["request"]["sources"] == ["package", "store"]
-    assert result["retrieval"]["counts"]["considered"] == 0
-
-    reader = store.reader()
-    result = reader.collect("cgroupv2", kind="skill", limit=1)
+    result = find(query, load_corpus(kinds=("case",), store=store), limit=1, pin_material=True)
+    assert result["no_match"] and result["corpus_size"] == 0
+    assert result["sources"] == ["package", "store"]
+    result = find("cgroupv2", load_corpus(kinds=("skill",), store=store),
+                  limit=1, pin_material=True)
     item, = result["items"]
-    assert item["ref"] == "package:inferrsi.common.skills.cgroup_resource_controls"
-    assert reader.read(item["ref"], revision=item["revision"]).revision == item["revision"]
+    assert item["material_ref"] == "package:inferrsi.common.skills.cgroup_resource_controls"
+    opened = store.reader().read(item["material_ref"], revision=item["revision"])
+    assert opened.revision == item["revision"]
 
 
 def test_store_cannot_shadow_read_only_identities(tmp_path):
@@ -319,7 +320,7 @@ EXPORT_CHECK = """
 import sys
 from pathlib import Path
 
-from inferrsi.knowledge.knowledge_operations import Bundle
+from inferrsi.knowledge.knowledge_operations import Bundle, IdentityError
 from inferrsi.knowledge.knowledge_store import KnowledgeStore
 
 export = Path(sys.argv[1])
@@ -345,7 +346,18 @@ metadata = {
     "attribution": [],
     "required_resources": ["export-candidate/SKILL.md"],
 }
-store.create(Bundle(metadata, {"export-candidate/SKILL.md": b"Body"}, {}))
+content = {"export-candidate/SKILL.md": b"Body"}
+store.create(Bundle(metadata, content, {}))
+held = "ascend-operator-profiling"
+root = export / "src/inferrsi/knowledge/data/skill_library"
+assert not (root / "systems/platforms/ascend" / held / "SKILL.md").exists()
+reserved = "inferrsi.ascend.skills.ascend_operator_profiling"
+try:
+    store.create(Bundle({**metadata, "id": reserved}, content, {}))
+except IdentityError as exc:
+    assert exc.code == "collision" and "read-only package" in str(exc), exc
+else:
+    raise AssertionError("the exported package lost ownership of a registered Skill")
 assert store.identities() == ["export-candidate"]
 assert not any(path.suffix == ".sqlite3" for path in (export / "evidence").iterdir())
 """
@@ -398,21 +410,39 @@ def test_real_shared_resource_bundle_keeps_old_dependency_bytes(tmp_path):
         )
 
 
-def _digest(paths):
+def _digest(paths, *, base=REPO):
     digest = hashlib.sha256()
     for root in paths:
         files = sorted(p for p in root.rglob("*") if p.is_file()) if root.is_dir() else [root]
         for path in files:
-            digest.update(path.relative_to(REPO).as_posix().encode())
+            # Parallel tests import evidence validators and can generate bytecode here.
+            if is_bytecode_cache(path):
+                continue
+            digest.update(path.relative_to(base).as_posix().encode())
             digest.update(path.read_bytes())
     return digest.hexdigest()
+
+
+def test_source_digest_ignores_import_bytecode(tmp_path):
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    validator = evidence / "validator.py"
+    validator.write_text("value = 1\n", encoding="utf-8")
+    before = _digest([evidence], base=tmp_path)
+
+    cache = evidence / "__pycache__" / f"validator.{sys.implementation.cache_tag}.pyc"
+    py_compile.compile(str(validator), cfile=str(cache), doraise=True)
+    assert _digest([evidence], base=tmp_path) == before
+
+    validator.write_text("value = 2\n", encoding="utf-8")
+    assert _digest([evidence], base=tmp_path) != before
 
 
 def test_operations_leave_sources_evidence_and_matrices_unchanged(tmp_path):
     watched = [
         ROOT,
         REPO / "src" / "inferrsi" / "knowledge" / "data",
-        REPO / "src" / "inferrsi" / "harness" / "data",
+        REPO / "src" / "inferrsi" / "resources" / "repo_packs",
         REPO / "evidence",
         REPO / "docs" / "reference-matrix.md",
         REPO / "docs" / "searchspace-matrix.md",
@@ -422,7 +452,7 @@ def test_operations_leave_sources_evidence_and_matrices_unchanged(tmp_path):
     revision = store.create(adaptation())
     store.update(changed(adaptation(), b"amend"), expected=revision, reason="r", evidence=[])
     store.collect(limit=500, material=True)
-    store.reader().collect("calibration", material=True)
+    find("calibration", load_corpus(store=store, skill_root=store.skill_root), limit=1)
     store.read(LOCAL, revision=revision)
     assert _digest(watched) == before
     assert sorted(p.name for p in tmp_path.iterdir()) == ["knowledge.sqlite3"]

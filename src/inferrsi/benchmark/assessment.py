@@ -274,9 +274,8 @@ def _binding(prepared, evidence):
                  "Declared candidate identity differs.", "IdentityMismatch")
         for item in record["bound_inputs"]:
             if (isinstance(item, dict) and item.get("role") == record["candidate"]["input_role"]
-                    and item.get("attempt_id") == record["attempt_id"]
-                    and item.get("expected_sha256") is not None):
-                _require(item["expected_sha256"] == prepared["expected_candidate"]["sha256"],
+                    and item.get("attempt_id") == record["attempt_id"]):
+                _require(item.get("expected_sha256") == prepared["expected_candidate"]["sha256"],
                          "Declared candidate expectation differs.", "IdentityMismatch")
     return record
 
@@ -293,6 +292,18 @@ def _captured_candidate(prepared, record, reader):
     item = matches[0]
     ref, digest = item.get("retained_ref"), item.get("actual_sha256")
     if not isinstance(ref, dict) or digest != ref.get("sha256") or item.get("captured_at") is None:
+        return None
+    expected = prepared["expected_candidate"]
+    if expected is not None and digest != expected["sha256"]:
+        return None
+    if item.get("expected_sha256") is not None and digest != item["expected_sha256"]:
+        return None
+    expected_status = (
+        "matched"
+        if expected is not None or item.get("expected_sha256") is not None
+        else "not_performed"
+    )
+    if item.get("identity_status") != expected_status:
         return None
     try:
         _timestamp(item["captured_at"])
@@ -408,11 +419,13 @@ def _proof(data, required, record, actual):
 
 def _observations(required, prepared, record, actual, reader):
     proofs, refs, problems = [], [], []
+    key = required["check_id"]
     for check in record["checks"]:
-        if not isinstance(check, dict) or check.get("check_id") != required["check_id"]:
+        if not isinstance(check, dict) or check.get("check_id") != key:
             continue
+        check_status = check.get("status")
         if (not _trusted(check, required, prepared, record)
-                or check.get("status") not in {"passed", "failed"}
+                or check_status not in ("passed", "failed")
                 or not isinstance(check.get("evidence_refs"), list)
                 or not check["evidence_refs"]):
             problems.append("untrusted_or_incomplete_check")
@@ -425,13 +438,15 @@ def _observations(required, prepared, record, actual, reader):
             try:
                 proof = _proof(data, required, record, actual)
                 if "status" in proof:
-                    _require(proof["status"] == check["status"])
+                    _require(proof["status"] == check_status)
+                elif key == "samples" or proof["confirmed"]:
+                    # Positive measurement evidence requires a successful check.
+                    _require(check_status == "passed")
             except (CanonicalError, AssessmentError, KeyError, TypeError):
                 problems.append("invalid_evidence")
                 continue
             proofs.append(proof)
             refs.append(ref)
-    key = required["check_id"]
     signatures = {canonical_encode(proof if key == "samples" else proof.get(
         "status", proof.get("confirmed"))) for proof in proofs}
     return proofs, refs, problems, len(signatures) > 1

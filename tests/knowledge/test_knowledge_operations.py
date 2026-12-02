@@ -5,15 +5,82 @@ from pathlib import Path
 
 import pytest
 
+from inferrsi.knowledge.knowledge_find import installed_skill_root
 from inferrsi.knowledge.knowledge_operations import (
     Bundle,
     IdentityError,
     KnowledgeReader,
     RevisionConflict,
+    resolve_resource_key,
     safe_path,
+    service_body,
 )
 
 ROOT = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/data/skill_library"
+
+
+@pytest.mark.parametrize(("reader_options", "find_options", "expected_ref"), [
+    ({"include_package": False}, {}, "checkout:cgroup-resource-controls"),
+    ({}, {"include_package": False}, "checkout:cgroup-resource-controls"),
+    ({}, {}, "package:inferrsi.common.skills.cgroup_resource_controls"),
+], ids=("reader-scope", "call-scope", "default-scope"))
+def test_installed_skill_find_pin_reopens(reader_options, find_options, expected_ref):
+    reader = KnowledgeReader(skill_root=installed_skill_root(), **reader_options)
+    hit, = reader.find("cgroupv2", kinds=("skill",), limit=1, pin_material=True,
+                       **find_options)["items"]
+    view, context = reader.read_hit(hit)
+    assert hit["material_ref"] == view["ref"] == context["ref"] == expected_ref
+    assert hit["revision"] == view["revision"] == context["revision"]
+    assert hit["body_resource"] == view["content_resource"]
+    assert "cpu.max" in view["content"]
+
+
+def test_checkout_only_find_does_not_fall_back_to_package_without_yaml(monkeypatch):
+    from inferrsi.knowledge.knowledge_find import find, load_corpus
+
+    corpus = load_corpus(installed_skill_root(), kinds=("skill",), include_package=False)
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    hit, = find("cgroupv2", corpus, limit=1)["items"]
+    assert "read_args" not in hit
+    assert "[skills]" in hit["unreadable"]
+
+
+def test_retained_service_read_obeys_package_scope(tmp_path):
+    default = KnowledgeReader()
+    destination = tmp_path / "service"
+    result = default.find("cgroupv2", limit=1, retained_source=destination)
+    hit, = result["items"]
+    material = destination / hit["id"]
+    view, _ = default.read_hit(hit, retained_source=material)
+    assert view["content"]
+
+    checkout_only = KnowledgeReader(include_package=False)
+    with pytest.raises(ValueError, match="requires the installed package catalog"):
+        checkout_only.find("cgroupv2", retained_source=tmp_path / "disabled")
+    with pytest.raises(ValueError, match="requires the installed package catalog"):
+        checkout_only.read_hit(hit, retained_source=material)
+
+
+def test_service_attachments_belong_to_the_source_record_or_a_declared_edition():
+    from inferrsi.knowledge.catalog import lookup_record
+
+    record = lookup_record("vllm.common.llm.bounded_serving_measurement", file_fingerprints=False)
+    primary, metadata, _ = service_body(record)
+    assert primary == "record.json" and json.loads(metadata)["id"] == record["id"]
+    edition = record["skill_documents"]["en"]
+    assert service_body(record, edition)[:2] == (
+        edition, (ROOT / edition.removeprefix("data/skill_library/")).read_bytes(),
+    )
+    skill = lookup_record("inferrsi.common.skills.inference_benchmark_design",
+                          file_fingerprints=False)
+    link = next(name for name in skill["skill_metadata"]["references"] if name.startswith("../"))
+    path, raw, _ = service_body(skill, link + "#section")
+    assert raw == (ROOT / path.removeprefix("data/skill_library/")).read_bytes()
+    with pytest.raises(ValueError, match="Unknown resource"):
+        service_body(skill, "data/skill_library/systems/frameworks/mlx/"
+                            "lazy-evaluation-stream-lifetimes/SKILL.md")
+    with pytest.raises(ValueError, match="Unsafe bundle path"):
+        service_body(skill, "")
 
 
 def test_normalized_sources_and_original_catalog_identity():
@@ -48,6 +115,32 @@ def test_resource_only_change_invalidates_old_snapshot_revision(tmp_path):
     assert reader.read("selected").revision != original.revision
     with pytest.raises(RevisionConflict):
         reader.resource("selected", "selected/notes.md", revision=original.revision)
+
+
+def test_default_checkout_reads_preserve_pre_catalog_revision(tmp_path):
+    owner = tmp_path / "demo"
+    owner.mkdir()
+    core = b"---\nname: demo\ndescription: Test demo\n---\nProcedure"
+    (owner / "SKILL.md").write_bytes(core)
+    (owner / "notes.md").write_bytes(b"Owner reference")
+    (owner / "metadata.json").write_text(json.dumps({
+        "backend": "ascend", "references": ["notes.md"],
+        "provenance_readsets": ["../evidence.txt"],
+        "sources": [{"type": "unknown", "third_party_notices": "../NOTICE"}],
+    }), encoding="utf-8")
+    for name in ("LICENSE", "NOTICE", "evidence.txt"):
+        (tmp_path / name).write_bytes(b"External source")
+    # Produced by the pre-catalog reader on these exact fixture bytes. This pin
+    # covers both the resource manifest and normalized metadata/dependencies.
+    revision = "sha256:ae8e211aff1bbf0e98080f6a804fb3e43e78e67f8852c2f2a329a4433cf61982"
+    ref = "checkout:demo"
+    reader = KnowledgeReader(skill_root=tmp_path)
+    bundle = reader.read(ref, revision=revision)
+    assert set(bundle.content) == {"demo/SKILL.md", "demo/metadata.json", "demo/notes.md"}
+    assert reader.resource(ref, "demo/SKILL.md", revision=revision) == core
+    result = reader.collect(ids=[ref], revisions={ref: revision})
+    assert not result["omissions"]
+    assert result["items"][0]["revision"] == revision
 
 
 def test_collect_limits_omissions_and_shared_resource_revision():
@@ -153,7 +246,9 @@ def test_incidental_files_and_hashes_do_not_affect_reads(tmp_path):
     (directory / "__pycache__" / "x.pyc").write_bytes(b"\0")
     reader = KnowledgeReader(skill_root=tmp_path)
     assert reader.read("selected").revision == before
-    assert reader.collect("sha256", kind="skill")["no_match"]
+    from inferrsi.knowledge.knowledge_find import find, load_corpus
+
+    assert find("sha256", load_corpus(tmp_path, kinds=("skill",)))["no_match"]
 
 
 def test_qualified_identity_rules(tmp_path):
@@ -259,6 +354,20 @@ def test_malformed_checkout_discovery_fails_explicitly(tmp_path):
 def test_unsafe_resource_paths_fail(path):
     with pytest.raises(ValueError, match="Unsafe"):
         safe_path(path)
+
+
+def test_body_links_respect_exact_keys_and_the_bundle_boundary():
+    body = "guide/SKILL.md"
+    members = {body, "guide/note.md", "note.md", "cases/case.md"}
+    assert resolve_resource_key("note.md", body, members) == "note.md"
+    assert resolve_resource_key("./note.md", body, members) == "guide/note.md"
+    assert resolve_resource_key("note.md#setup", body, members) == "guide/note.md"
+    assert resolve_resource_key("guide/note.md#setup", body, members) == "guide/note.md"
+    assert resolve_resource_key("../cases/case.md#setup", body, members) == "cases/case.md"
+    with pytest.raises(ValueError, match="Unsafe bundle path"):
+        resolve_resource_key("../../note.md", body, members)
+    with pytest.raises(ValueError, match="Unknown resource"):
+        resolve_resource_key("missing.md", body, members)
 
 
 def _skill(root: Path, name: str = "sk", **frontmatter) -> Path:

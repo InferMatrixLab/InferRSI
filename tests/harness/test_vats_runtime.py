@@ -8,21 +8,21 @@ from dataclasses import asdict, replace
 import pytest
 
 from inferrsi.apps.workflows.search_roles import Snapshot
-from inferrsi.harness import search_tree as tree
-from inferrsi.harness.artifact_primitives import digest
-from inferrsi.harness.gvo import examples, train_group
-from inferrsi.harness.run_store import RunStore
-from inferrsi.harness.search_adapter import ArtifactAdapter, CommandEvaluator, Edit
-from inferrsi.harness.search_campaign import (
+from inferrsi.harness.manager.search import search_tree as tree
+from inferrsi.harness.manager.search.gvo import examples, train_group
+from inferrsi.harness.manager.search.search_adapter import ArtifactAdapter, CommandEvaluator, Edit
+from inferrsi.harness.manager.search.search_campaign import (
     FinalAcceptance,
     collect_group,
     finalize,
     import_qualified_root,
     qualify_root,
 )
-from inferrsi.harness.search_records import decode
-from inferrsi.harness.vats import Search, Settings
-from inferrsi.harness.work_control import WorkControl
+from inferrsi.harness.manager.search.search_records import decode
+from inferrsi.harness.manager.search.vats import Search, Settings
+from inferrsi.harness.manager.search.work_control import WorkControl
+from inferrsi.harness.records import RunStore
+from inferrsi.harness.records.artifact_primitives import digest
 from tests.fixtures.speculative_search import contract
 
 
@@ -54,7 +54,8 @@ pathlib.Path(sys.argv[3]).write_text(json.dumps(out))
             Edit("break", "candidate.txt", "1", "-1"),
             Edit("repair", "candidate.txt", "-1", "4"),
         ),
-        {"quality": 3000, "objective": 3000},
+        # Include interpreter startup and cleanup on shared CI runners.
+        {"quality": 6000, "objective": 6000},
         evaluator,
         domain="cpu-tests",
     )
@@ -754,7 +755,8 @@ def test_qualification_recovers_expired_claim_without_adapter_access(runtime, mo
     with pytest.raises(ValueError, match="awaits launch"):
         qualify(reopened)
     monkeypatch.setattr(
-        "inferrsi.harness.work_control.time.time", lambda: interrupted["deadline"] + 0.01
+        "inferrsi.harness.manager.search.work_control.time.time",
+        lambda: interrupted["deadline"] + 0.01,
     )
     if stage == "root":
         with pytest.raises(ValueError, match="did not start"):
@@ -856,7 +858,7 @@ def test_expired_launch_recovers_unstarted_block_and_resumes(
                 doc["deadline"] if expire_campaign else doc["operations"][operation]["deadline"]
             )
             monkeypatch.setattr(
-                "inferrsi.harness.work_control.time.time", lambda: deadline + 0.001
+                "inferrsi.harness.manager.search.work_control.time.time", lambda: deadline + 0.001
             )
             if crash_before_launch:
                 raise RuntimeError("interrupted before launch")
@@ -991,7 +993,9 @@ def test_unknown_launch_is_not_treated_as_conclusively_unstarted(runtime, monkey
     with pytest.raises(RuntimeError, match="lost after launch intent"):
         search.run()
     before = control.read("campaign")
-    monkeypatch.setattr("inferrsi.harness.work_control.time.time", lambda: before["deadline"] + 1)
+    monkeypatch.setattr(
+        "inferrsi.harness.manager.search.work_control.time.time", lambda: before["deadline"] + 1
+    )
     with pytest.raises(ValueError, match="Unknown execution"):
         search.recover()
     assert control.read("campaign") == before
@@ -1035,7 +1039,7 @@ def test_legacy_search_can_be_exported_but_cannot_resume_without_initial_evidenc
 
 @pytest.mark.parametrize("change", ["receipt", "execution", "epoch"])
 def test_initial_evidence_digest_ignores_only_receiving_ids(runtime, change):
-    from inferrsi.harness.search_campaign import import_qualified_root
+    from inferrsi.harness.manager.search.search_campaign import import_qualified_root
 
     control, adapter, snapshot, settings, root = runtime
     first = Search(control, "campaign", root.contract.search_id, snapshot, settings, adapter)
@@ -1097,8 +1101,8 @@ def test_persisted_search_has_only_real_check_results(runtime):
 
 
 def test_paid_continuations_are_metered_matched_and_excluded_from_actors(runtime):
-    from inferrsi.harness.search_continuations import continue_from, paired_targets
-    from inferrsi.harness.vats import Action
+    from inferrsi.harness.manager.search.search_continuations import continue_from, paired_targets
+    from inferrsi.harness.manager.search.vats import Action
 
     control, adapter, snapshot, settings, root = runtime
     records = collect_group(
@@ -1138,9 +1142,9 @@ def test_paid_continuations_are_metered_matched_and_excluded_from_actors(runtime
 
 
 def test_late_continuation_preserves_the_consumed_step_budget(runtime):
-    from inferrsi.harness.gvo import suffix_examples
-    from inferrsi.harness.search_continuations import continue_from
-    from inferrsi.harness.vats import Action
+    from inferrsi.harness.manager.search.gvo import suffix_examples
+    from inferrsi.harness.manager.search.search_continuations import continue_from
+    from inferrsi.harness.manager.search.vats import Action
 
     control, adapter, snapshot, settings, root = runtime
     settings = replace(settings, max_steps=2)
@@ -1163,8 +1167,8 @@ def test_late_continuation_preserves_the_consumed_step_budget(runtime):
 
 
 def test_forced_accept_recovers_after_copy_without_dispatch(runtime, monkeypatch):
-    from inferrsi.harness.search_continuations import continue_from
-    from inferrsi.harness.vats import Action
+    from inferrsi.harness.manager.search.search_continuations import continue_from
+    from inferrsi.harness.manager.search.vats import Action
 
     control, adapter, snapshot, settings, root = runtime
     source = Search(control, "campaign", "search", snapshot, settings, adapter)
@@ -1257,10 +1261,11 @@ def test_training_rejects_unretained_search_labels(runtime):
 
 @pytest.mark.parametrize("mode", ["reset", "carry"])
 def test_outer_loop_resume_reuses_trained_checkpoints_and_frozen_roots(runtime, mode):
-    from inferrsi.harness.search_campaign import learn
+    from inferrsi.harness.manager.search.search_campaign import learn
 
     control, adapter, snapshot, settings, root = runtime
-    settings = replace(settings, search_ms=10000, max_steps=3)
+    # Leave room for both real checks and the draft that precedes them.
+    settings = replace(settings, search_ms=sum(adapter.checks.values()) + 4000, max_steps=3)
     args = dict(rounds=2, group_size=2, training_cap_ms=5000, learning_rate=0.01, seed=8, mode=mode)
     trained = learn(control, "campaign", adapter, root, snapshot, settings, **args)
     before = control.read("campaign")
@@ -1269,3 +1274,127 @@ def test_outer_loop_resume_reuses_trained_checkpoints_and_frozen_roots(runtime, 
     assert control.read("campaign") == before
     with pytest.raises(ValueError, match="starting conditions"):
         learn(control, "campaign", adapter, root, snapshot, settings, **(args | {"seed": 9}))
+
+
+def test_unbundled_menu_enforces_attempts_candidate_validity_and_plan_cap():
+    from inferrsi.contracts.claim import Verdict
+    from inferrsi.harness.manager.search.vats import Action, menu
+    from inferrsi.harness.manager.search.verification_plans import Job
+
+    digest_hex = "a" * 64
+    ctx = tree.Context("task", "target", "env", "proto", "eval", "cfg", "qref")
+    prod = tree.Producer(digest_hex, digest_hex, digest_hex, digest_hex)
+
+    def root_receipts(search_id, root):
+        a1 = tree.Attempt(
+            "r-c1", "ek1", "res1", "l1", search_id, root.candidate_id, root.artifact_digest,
+            "c1", ctx,
+        )
+        a2 = tree.Attempt(
+            "r-c2", "ek2", "res2", "l2", search_id, root.candidate_id, root.artifact_digest,
+            "c2", ctx,
+        )
+        return (
+            tree.Receipt(a1, Verdict.PASS, digest_hex, None),
+            tree.Receipt(a2, Verdict.PASS, digest_hex, 1.0),
+        )
+
+    snap = Snapshot(drafter=(0.0,), policy=(0.0,) * 8, scorer=(0.0,), origin="test")
+    base_kw = dict(
+        search_ms=100, preparation_ms=1, draft_ms=1, max_steps=4, max_parents=1,
+        draft_depth=1, max_targets=2, max_jobs=8, max_plans=4,
+    )
+    bundled = Settings(**base_kw, bundled=True)
+    unbundled = Settings(**base_kw, bundled=False)
+
+    exhausted_contract = tree.Contract(
+        "s1", ctx, digest_hex, ("c1", "c2"), "c2", "maximize", 4, 3, 3
+    )
+    root1 = tree.Candidate("root", digest_hex, None, prod)
+    s_exhausted = tree.initialize(exhausted_contract, root1, root_receipts("s1", root1))
+    s_exhausted = tree.add_candidate(
+        s_exhausted, tree.Candidate("cand1", "b" * 64, "root", prod),
+        expected_revision=s_exhausted.revision,
+    )
+    att1 = tree.Attempt("a1", "eka1", "resa1", "la1", "s1", "cand1", "b" * 64, "c1", ctx)
+    s_exhausted = tree.register_attempt(s_exhausted, att1, expected_revision=s_exhausted.revision)
+    s_exhausted = tree.record_receipt(
+        s_exhausted, tree.Receipt(att1, Verdict.PASS, digest_hex, None),
+        expected_revision=s_exhausted.revision,
+    )
+    j1 = (Job("cand1:c2", 10, "cand1", "c2"),)
+    assert [a for a in menu(s_exhausted, j1, 100, unbundled, snap) if a.kind == "verify"] == []
+
+    dep = tree.Dependency("dep-a", 1)
+    inv_contract = tree.Contract("s2", ctx, digest_hex, ("c1", "c2"), "c2", "maximize", 5, 3, 10)
+    root2 = tree.Candidate("root", digest_hex, None, prod)
+    s_inv = tree.initialize(inv_contract, root2, root_receipts("s2", root2), dependencies=(dep,))
+    s_inv = tree.add_candidate(
+        s_inv, tree.Candidate("failed_cand", "b" * 64, "root", prod),
+        expected_revision=s_inv.revision,
+    )
+    s_inv = tree.add_candidate(
+        s_inv, tree.Candidate("stale_cand", "c" * 64, "root", prod, dependencies=(dep,)),
+        expected_revision=s_inv.revision,
+    )
+    s_inv = tree.add_candidate(
+        s_inv, tree.Candidate("valid_cand", "d" * 64, "root", prod),
+        expected_revision=s_inv.revision,
+    )
+    att2 = tree.Attempt("a2", "eka2", "resa2", "la2", "s2", "failed_cand", "b" * 64, "c1", ctx)
+    s_inv = tree.register_attempt(s_inv, att2, expected_revision=s_inv.revision)
+    s_inv = tree.record_receipt(
+        s_inv, tree.Receipt(att2, Verdict.FAIL, digest_hex, None),
+        expected_revision=s_inv.revision,
+    )
+    s_inv = tree.invalidate(s_inv, "dep-a", expected_revision=s_inv.revision)
+    j2 = (
+        Job("failed_cand:c2", 10, "failed_cand", "c2"),
+        Job("stale_cand:c1", 10, "stale_cand", "c1"),
+        Job("stale_cand:c2", 10, "stale_cand", "c2"),
+        Job("valid_cand:c1", 10, "valid_cand", "c1"),
+    )
+    assert [a.jobs for a in menu(s_inv, j2, 100, unbundled, snap) if a.kind == "verify"] == [
+        ("valid_cand:c1",),
+    ]
+
+    cap_contract = tree.Contract("s3", ctx, digest_hex, ("c1", "c2"), "c2", "maximize", 4, 3, 10)
+    root3 = tree.Candidate("root", digest_hex, None, prod)
+    s_cap = tree.initialize(cap_contract, root3, root_receipts("s3", root3))
+    s_cap = tree.add_candidate(
+        s_cap, tree.Candidate("cand1", "b" * 64, "root", prod),
+        expected_revision=s_cap.revision,
+    )
+    s_cap = tree.add_candidate(
+        s_cap, tree.Candidate("cand2", "c" * 64, "root", prod),
+        expected_revision=s_cap.revision,
+    )
+    j3 = (
+        Job("cand2:c2", 30, "cand2", "c2"),
+        Job("cand1:c2", 20, "cand1", "c2"),
+        Job("cand2:c1", 10, "cand2", "c1"),
+        Job("cand1:c1", 10, "cand1", "c1"),
+    )
+    assert len(menu(s_cap, j3, 100, bundled, snap)) == 4
+    unbundled_actions = menu(s_cap, j3, 100, unbundled, snap)
+    assert len(unbundled_actions) == 4
+    assert unbundled_actions[0] == Action("accept")
+    assert [a.jobs for a in unbundled_actions if a.kind == "verify"] == [
+        ("cand1:c1",),
+        ("cand2:c1",),
+        ("cand1:c2",),
+    ]
+    assert menu(s_cap, j3, 100, replace(unbundled, max_plans=1), snap) == (Action("accept"),)
+
+
+def test_forced_accept_run_records_forced_accept_stop_reason(runtime):
+    from inferrsi.harness.manager.search.vats import Action
+
+    _, _, _, _, root = runtime
+    search = start_search_for_final(runtime, name="forced-accept", forced=True)
+    record = search.run(forced_action=Action("accept").key)
+    assert record["status"] == "complete"
+    assert record["stop_reason"] == "forced_accept"
+    assert record["selected"] == root.root_id
+    assert len(record["trace"]) == 1
+    assert record["trace"][0]["forced"] is True

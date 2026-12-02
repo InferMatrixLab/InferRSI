@@ -1,6 +1,9 @@
 # Optimization session fixtures
 
-Each `*-session/` directory is a session that `main` started and interrupted with its own installed
+The [Harness #766 migration baseline](rfc-766-freeze/README.md) records the installed-wheel
+recovery cases, the two-process execution API, and the pre-migration package inventory.
+
+Each session in the following table is a session that `main` started and interrupted with its own installed
 runtime, just before a change to the runtime identity, with no edits. Its coordinator stopped after
 the candidate's child finished, so each session holds a completed execution receipt for a round
 that is not settled:
@@ -15,6 +18,7 @@ that is not settled:
 | --- | --- | --- | --- |
 | `pre-infra-removal-session/` | `main` `6bdc86ee` | #498 slice 5 removed `infra/` | `infra/artifacts.py` |
 | `pre-trials-rename-session/` | `75b9872`, `main` `7a7ab84` plus a docs-only commit | #558 renamed `harness/scenarios` to `harness/trials` | `harness/scenarios/external.py` |
+| `pre-recovery-closure-session/` | `main` `fbddabaa` | #595 derives the optimization-session runtime import closure | `harness/serving/server.py` |
 
 The current runtime refuses every one of them for `status` and `recover` before any operation runs
 and leaves every file unchanged. `tests/apps/test_optimization_session.py` checks this against the
@@ -41,7 +45,7 @@ To redo it for a later runtime change: build and install the old and the new whe
 environments, start the session with the old one (the synthetic task of
 `tests/apps/test_optimization_session.py`, `--rounds 3 --max-minutes 5 --evaluation-timeout-seconds 15
 --python python`, run from a neutral directory so no host path enters the plan), stop its coordinator
-after the child completes, remove the empty `.session.lock`, and keep everything else. Add the new
+after the child completes, omit `.session.lock`, and keep everything else. Add the new
 directory and its removed identity file to both tests.
 
 To resume such a session, use the runtime that started it: the same commit, installed.
@@ -51,3 +55,12 @@ To resume such a session, use the runtime that started it: the same commit, inst
 
 `pre-serving-runtime-identity.json` holds the runtime identity of `main` at `25df477`, from before
 #498 slice 2. It is used by a test that swaps it into a freshly started session.
+
+## Project campaign before target review
+
+`pre-target-review-session/` was created by `campaign start` using the installed wheel
+built from `4dc3676e`. The inputs are a synthetic one-file project and two CPU scripts.
+The same wheel ran `campaign status` successfully. The plan, state, manifest and frozen
+files are the original outputs. The new runtime can inspect them with
+`read_session_records` and `inspect_session_status`. The unified `session status` CLI reports
+`read_only` and `restore_frozen_runtime`. The runtime refuses `session recover` on this plan. To continue the campaign, install the original wheel.

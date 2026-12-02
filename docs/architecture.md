@@ -11,27 +11,30 @@ and `apps/workflows/benchmark_operations.py` provide application assembly and la
 Each task retains its own protocol and task-specific code.
 
 The [current-Agent optimization session](benchmarks/optimization-benchmarks.md) assembles
-the first complete handoff for the Qwen task. `harness/optimization.py` controls
+the first complete handoff for the Qwen task. `harness/manager/_state.py` controls
 budget, attempts, feedback records, selection and independent final execution.
-`harness/task_protocol.py` freezes a supplied resource directory and loads its
-task-owned assessment protocol. `harness/optimization_session.py` assembles
-execution and assessment; the CLI resolves task resources and injects knowledge
-access and the capture callback from `apps/workflows/campaign.py`.
+Harness Executor freezes a supplied resource directory with `prepare_task_protocol`
+and starts its task-owned protocol in an isolated child with `run_task_protocol`.
+The CLI resolves task resources and supplies the task assessor, knowledge access and
+capture callback to `harness/manager/_session.py`.
 The external Agent chooses and edits candidates between round submissions.
-The same controller serves ordinary projects through `campaign start/round/final`
-and packaged tasks through `benchmarks session`. The
+The same controller serves ordinary projects and packaged tasks through
+`session start project` and `session start benchmark`. The
 [shared workflow and sequence diagram](guides/optimization-workflow-unification.md)
 describe multi-file candidates, explicit acceptance inputs, stop rules and
-dashboard projections from one control record. `harness/project.py` freezes
-caller-provided checks and assesses their retained outputs. Ordinary optimization
+dashboard projections from one control record. Harness Executor freezes caller-provided
+project checks and runs the steps in order. Evaluator inspects each retained step before
+execution continues and uses the same rule for the final AB/BA verdict. For packaged
+tasks, Evaluator invokes the task assessor supplied by Apps. Ordinary optimization
 does not import Benchmark. Benchmark supplies task definitions and specialized
 rules, while Harness manages their execution and the complete optimization lifecycle.
 Neither infers quality criteria from a natural-language goal.
 Ordinary projects default to the current Agent conversation.
 The optional [service-reuse protocol](guides/service-reuse-campaigns.md) adds project
-assessment and foreground service ownership within this same controller. Its
-protocol and result rules live in `harness.project_service`, with process
-lifetime managed by `local_process`.
+assessment and foreground service ownership within this same controller.
+Executor freezes the inputs, owns the foreground service and records stage receipts.
+Evaluator checks the receipts and decides the next stage or formal verdict. Candidate
+checkpoints retain that verdict before profiling and service cleanup.
 The [experimental speculative search](guides/speculative-search.md) composes immutable
 candidate trees, bounded completion menus, synchronous VATS and CPU GVO roles.
 Its work controller uses shared RunStore transactions and the existing local
@@ -44,7 +47,7 @@ tool and retain the native identity and returned artifacts. The child owns the
 complete start/knowledge/round/final lifecycle; the parent observes and collects. This path records the handoff; it
 does not implement a background Agent CLI driver or a native-host deadline.
 
-The application injects `harness.trials.external.execute_trial` into the
+The application injects `harness.executor.trials.external.execute_trial` into the
 [two-rank MoE entry](benchmarks/moe-forward-benchmark.md). The standalone image benchmark
 and [TTS service protocol](benchmarks/tts-benchmark.md) expose their documented execution
 boundaries. Apps and Harness callers assemble these operations into optimization
@@ -122,10 +125,11 @@ defaults to `INCONCLUSIVE` under the frozen rules.
 ### A7 — Legacy compatibility and frozen evidence
 
 [D013](contracts/current-design.md#d013--legacy-entry-point-compatibility)
-preserves its legacy CLI entry points, arguments, `Path` behavior, output bytes
-and [old `run` exit codes](guides/module-layout.md#old-run-exit-codes), while
-[historical evidence](#compatibility-and-historical-evidence) retains its
-original bytes and a new campaign with a changed implementation requires
+preserves the `run` entry point, arguments, `Path` behavior, output bytes
+and [exit codes](guides/module-layout.md#old-run-exit-codes). The release that
+ships the [replacement commands](contracts/current-design.md#rfc-762-campaign-retirement)
+retires `campaign` execution. [Historical evidence](#compatibility-and-historical-evidence)
+retains its original bytes. A new run with a changed implementation requires
 fresh frozen references.
 
 **Checked by** `tests/apps/test_legacy_run_v0_frozen.py` for the legacy `run` exit codes
@@ -198,7 +202,7 @@ interfaces; existing CLI commands remain supported.
 | Module | Owns | Does not own |
 | --- | --- | --- |
 | Knowledge | The skill library and knowledge records, search, cited knowledge/context export and the collected-context projection | Execution, task grading or campaign composition |
-| Harness | Command execution and process domains, AB/BA order, deadlines, source checks, optimization sessions, retained records and evidence | Task grading and verdicts, report presentation, device-specific conditions, request schemas or kernel dispatch |
+| Harness | Command execution and process domains, AB/BA order, deadlines, source checks, optimization sessions, retained records, offline profile decoding and evidence | Task grading and verdicts, report presentation, device-specific conditions, request schemas or kernel dispatch |
 | Benchmark | Task discovery and packages, graders, metric validation, assessments and the old-run gates | Process execution, knowledge search or presentation |
 | Apps | CLI and the assembly of the three cores, host bindings (source identity, device discovery/qualification, environment facts), artifact digests and JSON writes, provider integrations including the Anthropic adapters, views and reports | Model constants, task rules or performance verdicts |
 | `contracts/`, `resources/` | The immutable RunSpec, JSON, claim and evidence-path helpers, and the neutral repository-pack reader | Business DTOs or core initialization; neither package is a fourth core |
@@ -284,8 +288,8 @@ the [import gate](guides/module-layout.md#import-gate) for migration and depende
 
 | Add | Main extension locations | Required qualification |
 | --- | --- | --- |
-| Model or scenario | `harness/serving`, `benchmark/metrics.py`, `benchmark/validators`; trials run through the model-independent `harness/trials/external.py` | Frozen request and metric contract; model-specific quality coverage |
-| Repository | `apps/host/targets`, a composed scenario, `harness/data/repo_packs` | Stable source identity; command/result contract; environment isolation |
+| Model or scenario | `harness/executor/serving`, `benchmark/metrics.py`, `benchmark/validators`; trials run through the model-independent `harness/executor/trials/external.py` | Frozen request and metric contract; model-specific quality coverage |
+| Repository | `apps/host/targets`, a composed scenario, `resources/repo_packs` | Stable source identity; command/result contract; environment isolation |
 | Hardware | `apps/host/platforms` | Device selection, process exclusivity and independent backend/model evidence; a backend is registered in `apps/host/platforms/__init__.py` and its probe command is defined in the implementing module under `apps/host/platforms/`, not in package data |
 
 The acceptance rule is: **a new model or hardware adapter must reuse the common
@@ -298,7 +302,7 @@ synthetic contract fixtures, not accelerator measurements.
 
 `apps.legacy.run.run_experiment(spec, environment, *, execute, snapshot)` composes
 the old run and accepts small callable adapters. It passes them, the Benchmark v0
-gates and the report to `harness.runner.run_experiment`, whose four ports
+gates and the report to `harness.manager.run_experiment`, whose four ports
 (`execute`, `snapshot`, `assess`, `report`) have no defaults. An omitted
 `execute` or `snapshot` is read from `apps.legacy.run` when the run starts
 (`execute_trial` and `repository_identity`), which is the two-argument call
@@ -332,7 +336,7 @@ float; `benchmark.legacy_run_v0.trial_metric` then applies the one finite, posit
 metric contract (`benchmark.metrics.validate_metric`) to whatever the reader
 returns, so a reader that yields `0.0`, a `bool` or a non-finite value records a
 metric error rather than entering the evaluation. The Harness executor
-`harness.trials.external.execute_trial` holds no metric rule: a caller that
+`harness.executor.trials.external.execute_trial` holds no metric rule: a caller that
 passes a metric key also passes `metric=`, its validation function.
 
 Run state is written by the termination path, never assumed. `status.json`
@@ -361,6 +365,44 @@ selected by the shared validator. RGB and alpha are checked separately, and a
 campaign can additionally require exact pixels. Image dependencies are lazy;
 the default control package continues to require only the standard library.
 
+Diffusion video uses `inferrsi.benchmark.validators.video` instead of a pixel
+gate. A legal change of parallel layout can move the sampler onto another
+trajectory, where reference PSNR scores a sharp clip below a blurred one
+([#364](https://github.com/InferMatrixLab/InferRSI/issues/364)). The video
+validator compares each candidate with a dense reference that matches it on the
+campaign's `matched_controls`, such as precision, parallel layout and inputs.
+It judges decoded luma: sharpness ratio, temporal ratio and luma delta, each
+against two-sided per-sample bounds and two-sided bounds on the median over the
+complete sample set. The campaign's `VideoQualityGate` supplies every bound;
+the validator selects none, and PSNR is reported only as a diagnostic. The gate
+and each clip copy their bounds and controls when they are constructed, so later
+edits to the caller's dictionaries or lists cannot change a verdict, and the
+report records the bounds that were applied. Control values must be strings,
+booleans, null or finite numbers, so the report stays valid strict JSON; any
+other value rejects the plan before decoding. A matched control counts as
+verified only when both sides carry a non-null value of the same JSON type and
+equal value, so `true` does not match `1` and `1` does not match `1.0`.
+
+Media integrity is checked before quality. The validator judges coded frames:
+it decodes with `-noautorotate`, so the contract's width and height are the coded
+size that `ffprobe` reports. A candidate whose decoded size, frame rate or frame
+count breaks the frozen `MediaContract`, or whose stream carries a display matrix
+(a rotation or flip applied at playback), fails. Missing,
+undecodable or hash-mismatched media, a reference outside the contract,
+mismatched controls and a flat or motionless reference are `INCONCLUSIVE`.
+An observed violation fails the set even when another sample is inconclusive.
+The report's `passed` field is `true`, `false` or `null`, and its `dataset`
+field repeats the frozen sample-set identity that the caller passes in. A
+project quality command writes the report as its result and sets `quality_key`
+to `passed`, so `INCONCLUSIVE` reaches the Harness missing-evidence branch
+rather than a candidate rejection. An intake-approved campaign freezes the same
+identity as its quality benchmark. If it also bounds the quality result, it uses
+metric `passed`, comparator `equal`, limit `1` and unit `boolean`.
+Decoding needs `ffprobe` and `ffmpeg` on `PATH`, and measurement needs NumPy
+from `inferrsi[image]`. The report states its metric definitions and scope:
+audio, semantics, prompt adherence and defects confined to a few frames are
+not judged.
+
 ### Add a platform or repository
 
 Register a device probe in `apps.host.platforms.PLATFORM_PROBES`; supply the selected
@@ -380,12 +422,12 @@ change the AB/BA algorithm, process cleanup or evaluator.
 
 ## Compatibility and historical evidence
 
-The supervised server helpers (`harness.serving.server.launch_server` / `stop_server`)
+The supervised server helpers `launch_server` and `stop_server` in `inferrsi.harness.executor`
 require Linux with a readable `/proc` process table. They reject other platforms
 before launch; missing or inaccessible process enumeration raises an error rather
 than reporting successful cleanup. Workers must remain in their owned process
 group. Windows Job Object support in the general command executor
-(`harness.local_process`) does not extend to these server helpers. These constraints do not restrict read-only knowledge
+(`harness.executor.local_process`) does not extend to these server helpers. These constraints do not restrict read-only knowledge
 operations or the control CLI to Linux.
 
 - Existing CLI flags, external JSON metrics, run artifacts, cancellation

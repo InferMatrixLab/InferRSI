@@ -1,7 +1,7 @@
 """The neutral repository-pack facade (#451 C2).
 
 ``inferrsi.resources.repository_packs`` replaces root ``_repo_pack_data.py``. It holds
-the one ``REPO_TYPES`` tuple and the ``pack.json`` reader, imports no ``inferrsi``
+the one ``REPO_TYPES`` tuple and the descriptor reader, imports no ``inferrsi``
 module, and sits under an import-free initializer. The retired root path has no alias.
 """
 
@@ -25,13 +25,13 @@ import pytest
 import inferrsi.resources as resources
 from inferrsi.apps.cli import arguments
 from inferrsi.apps.host import inspection
-from inferrsi.knowledge import catalog as knowledge_catalog
+from inferrsi.knowledge.atomic import source_catalog
 from inferrsi.resources import repository_packs
 from tests.contracts.test_contracts_package import IO_CONTROL, IO_PROBE
 
 SRC = Path(__file__).resolve().parents[2] / "src"
 ROOT = SRC / "inferrsi"
-PACKS = ROOT / "harness" / "data" / "repo_packs"
+PACKS = ROOT / "resources" / "repo_packs"
 SEVEN = ("vllm", "vllm_omni", "afd_plugin", "vllm_rlt", "strata", "sglang", "sglang_omni")
 RETIRED = "inferrsi._repo_pack_data"
 FACADE_CLOSURE = {"inferrsi", "inferrsi.resources", "inferrsi.resources.repository_packs"}
@@ -110,7 +110,7 @@ def _without_version(names) -> set[str]:
 def test_one_repo_types_object_reaches_every_consumer() -> None:
     canonical = repository_packs.REPO_TYPES
     assert canonical == SEVEN and type(canonical) is tuple and len(canonical) == 7
-    assert knowledge_catalog.REPO_TYPES is canonical
+    assert source_catalog.REPO_TYPES is canonical
     # #412 R1: root catalog is retired, so the parser binds the tuple from the facade
     # itself. It is the same object, read directly and never copied.
     assert arguments.REPO_TYPES is canonical
@@ -120,14 +120,20 @@ def test_one_repo_types_object_reaches_every_consumer() -> None:
     assert importlib.util.find_spec("inferrsi.arguments") is None
     assert not (ROOT / "arguments.py").exists()
     source = (ROOT / "apps" / "cli" / "arguments.py").read_text(encoding="utf-8")
-    assert source.splitlines().count(
-        "from ...knowledge.catalog import BACKENDS, KNOWLEDGE_REPOS, KNOWLEDGE_SCOPES, REPO_TYPES"
-    ) == 1
+    catalog_imports = [
+        node for node in ast.parse(source).body
+        if isinstance(node, ast.ImportFrom) and node.level == 3
+        and node.module == "knowledge.atomic.source_catalog"
+    ]
+    assert len(catalog_imports) == 1
+    assert {alias.name for alias in catalog_imports[0].names} >= {
+        "BACKENDS", "KNOWLEDGE_REPOS", "KNOWLEDGE_SCOPES", "REPO_TYPES",
+    }
     assert "repository_packs" not in source
     assert "repository_pack(" not in source and not hasattr(arguments, "repository_pack")
     assert inspection.repository_pack is repository_packs.repository_pack
-    assert not hasattr(knowledge_catalog, "repository_pack")
-    assert knowledge_catalog.KNOWLEDGE_SCOPES["contribution"] == (
+    assert not hasattr(source_catalog, "repository_pack")
+    assert source_catalog.KNOWLEDGE_SCOPES["contribution"] == (
         *canonical, "vllm_ascend", "inferrsi"
     )
     # The active argument surface offers that same object as its choices.
@@ -154,8 +160,8 @@ def test_only_the_facade_defines_the_tuple_and_the_reader() -> None:
 
 @pytest.mark.parametrize("repo_type", SEVEN)
 def test_each_pack_parses_to_its_packaged_bytes(repo_type: str) -> None:
-    data = (PACKS / repo_type / "pack.json").read_bytes()
-    anchored = files("inferrsi").joinpath("harness", "data", "repo_packs", repo_type, "pack.json")
+    data = (PACKS / f"{repo_type}.json").read_bytes()
+    anchored = files("inferrsi").joinpath("resources", "repo_packs", f"{repo_type}.json")
     assert hashlib.sha256(anchored.read_bytes()).hexdigest() == hashlib.sha256(data).hexdigest()
     pack = repository_packs.repository_pack(repo_type)
     assert pack == json.loads(data.decode("utf-8"))
@@ -166,11 +172,11 @@ def test_each_pack_parses_to_its_packaged_bytes(repo_type: str) -> None:
     assert inspection.repository_pack(repo_type) == pack
 
 
-def test_the_seven_packs_are_the_whole_harness_resource_root() -> None:
+def test_registered_packs_are_the_whole_descriptor_directory() -> None:
     found = sorted(
         path.relative_to(PACKS).as_posix() for path in PACKS.rglob("*") if path.is_file()
     )
-    assert found == sorted(f"{name}/pack.json" for name in SEVEN)
+    assert found == sorted(f"{name}.json" for name in SEVEN)
 
 
 @pytest.mark.parametrize(
@@ -195,7 +201,7 @@ def test_facade_and_parent_load_under_a_hook_that_blocks_every_other_inferrsi_im
     assert _without_version(result["loaded"]) == FACADE_CLOSURE
     assert tuple(result["types"]) == SEVEN
     for name in SEVEN:
-        expected = json.loads((PACKS / name / "pack.json").read_bytes().decode("utf-8"))
+        expected = json.loads((PACKS / f"{name}.json").read_bytes().decode("utf-8"))
         assert result["packs"][name] == expected, name
     # Positive control: the hook is live and refuses every core, Harness included.
     assert result["refused"] == {name: f"blocked inferrsi import: {name}" for name in CORES}
@@ -220,7 +226,7 @@ def test_module_bodies_do_no_io_on_import() -> None:
 def test_a_read_opens_only_the_requested_pack_and_loads_no_module(repo_type: str) -> None:
     result = _fresh(READ, repo_type)
     package = os.path.normcase(str(ROOT))
-    expected = os.path.normcase(str(PACKS / repo_type / "pack.json"))
+    expected = os.path.normcase(str(PACKS / f"{repo_type}.json"))
     # Inside the package tree the read is one open of the requested file: no listing,
     # no second pack, no write.
     inside = [

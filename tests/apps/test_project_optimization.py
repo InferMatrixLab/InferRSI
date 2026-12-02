@@ -10,9 +10,11 @@ import pytest
 
 from inferrsi.apps.cli import main
 from inferrsi.apps.views.dashboard import dashboard_snapshot, render_dashboard
-from inferrsi.harness.optimization import read_records
+from inferrsi.harness.manager import read_session_records
+from tests.fixtures.campaign_intake import approved_start, preparation_arguments
 from tests.fixtures.diagnosis import diagnosis_args
-from tests.fixtures.target_review import project_review
+from tests.fixtures.session_process import kill_controller, target_python
+from tests.fixtures.target_review import calibrated_start
 
 
 @pytest.fixture
@@ -32,7 +34,8 @@ def project(tmp_path):
     (protocol / "quality.py").write_text(
         "import json, runpy, sys\nfrom pathlib import Path\n"
         "compute = runpy.run_path(str(Path(sys.argv[1])/'engine.py'))['compute']\n"
-        "Path(sys.argv[2]).write_text(json.dumps({'correct':compute(16)==32}))\n",
+        "result = {'correct':compute(16)==32,'dataset':'fixture-exact-v1'}\n"
+        "Path(sys.argv[2]).write_text(json.dumps(result))\n",
         encoding="utf-8",
     )
     instructions = tmp_path / "task.md"
@@ -41,30 +44,32 @@ def project(tmp_path):
     return repo, protocol, instructions, tmp_path / "campaign"
 
 
-def start_arguments(project, *, direction="maximize", mode="up_to", extra=()):
+def start_arguments(project, *, direction="maximize", mode="up_to", comparison="abba", extra=()):
     repo, protocol, instructions, root = project
-    return [
-        "campaign", "start", "--directory", str(root), "--repo", str(repo),
+    return calibrated_start([
+        "session", "start", "project", "--directory", str(root), "--repo", str(repo),
         "--include", "engine.py", "--include", "config.json", "--protocol", str(protocol),
-        "--instructions", str(instructions), "--target-review",
-        project_review(root, repo, direction=direction), "--device-scope", "synthetic CPU",
+        "--instructions", str(instructions),
         "--measure-command",
         '"{python}" "{protocol}/measure.py" "{candidate}" "{result}"',
         "--quality-command", '"{python}" "{protocol}/quality.py" "{candidate}" "{result}"',
         "--metric-key", "metric", "--metric-unit", "synthetic-units", "--direction", direction,
-        "--quality-key", "correct", "--scope", "synthetic-software-control",
+        "--quality-benchmark", "fixture-exact-v1", "--quality-key", "correct",
+        "--scope", "synthetic-software-control",
         "--repetitions", "2", "--warmups", "1", "--min-improvement-pct", "1",
         "--rounds", "3", "--round-mode", mode, "--max-minutes", "5",
-        "--evaluation-timeout-seconds", "20", *extra,
-    ]
+        "--evaluation-timeout-seconds", "20",
+        *(["--comparison", comparison] if comparison is not None else []), *extra,
+    ])
 
 
 def start(project, capsys, *, direction="maximize", mode="up_to", extra=()):
-    assert main(start_arguments(project, direction=direction, mode=mode, extra=extra)) == 0
+    args = start_arguments(project, direction=direction, mode=mode, extra=extra)
+    assert main(approved_start(args)) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["working_candidate"] == str(project[0])
     assert result["next_action"] == "record_bottleneck_diagnosis"
-    assert main(diagnosis_args(project[3], "campaign")) == 0
+    assert main(diagnosis_args(project[3], "session")) == 0
     capsys.readouterr()
     return result
 
@@ -72,16 +77,152 @@ def start(project, capsys, *, direction="maximize", mode="up_to", extra=()):
 def submit(project, capsys, metric):
     repo, _, _, root = project
     (repo / "config.json").write_text(json.dumps({"metric": metric}), encoding="utf-8")
-    code = main(["campaign", "round", "--directory", str(root), "--candidate", str(repo),
+    code = main(["session", "round", "--directory", str(root), "--candidate", str(repo),
                  "--hypothesis", "Synthetic candidate with declared configuration change"])
     return code, json.loads(capsys.readouterr().out)
+
+
+def test_read_verified_receipt_for_an_earlier_round(project, capsys):
+    _, _, _, root = project
+    start(project, capsys)
+    _, first = submit(project, capsys, 12)
+    _, second = submit(project, capsys, 14)
+    assert first["completed_rounds"] == 1 and second["completed_rounds"] == 2
+    state = (root / "state.json").read_bytes()
+    args = ["session", "status", "--session", str(root), "--round-receipt"]
+    assert main([*args, "1"]) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    observation = first["latest_observation"]
+    assert receipt == {
+        "session": str(root), "completed_rounds": 1,
+        "latest_observation": {key: observation[key] for key in (
+            "path", "observation_sha256",
+        )},
+        "knowledge_uses": [],
+    }
+    assert (root / "state.json").read_bytes() == state
+    for invalid in ("0", "3"):
+        with pytest.raises(SystemExit):
+            main([*args, invalid])
+        assert "Select a completed round" in capsys.readouterr().err
+
+    (root / observation["path"] / "observation.json").write_text("{}")
+    with pytest.raises(SystemExit):
+        main([*args, "1"])
+    assert "Retained assessment record changed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("static_check", [False, True])
+def test_ab_ba_round_uses_target_dependencies(project, tmp_path, capsys, monkeypatch, static_check):
+    python = target_python(tmp_path, monkeypatch)
+    for name in ("measure.py", "quality.py"):
+        path = project[1] / name
+        path.write_text(
+            "from session_target_dependency import VALUE\nassert VALUE == 2\n"
+            "from session_inherited_dependency import VALUE\nassert VALUE == 3\n"
+            + path.read_text(encoding="utf-8"), encoding="utf-8",
+        )
+    extra = ["--python", str(python)]
+    if static_check:
+        extra.append("--candidate-static-check")
+    start(project, capsys, extra=extra)
+    code, view = submit(project, capsys, 12)
+    assert code == 0
+    assert view["latest_observation"]["assessment"]["verdict"] == "PASS"
+    if static_check:
+        assert view["latest_observation"]["static_check"]["status"] == "clear"
+
+
+@pytest.mark.parametrize("drift", ["after_scan", "before_worker"])
+def test_static_round_fails_before_running_changed_frozen_protocol(
+    project, tmp_path, capsys, monkeypatch, drift,
+):
+    from inferrsi.harness.manager import _round_worker, _static_round
+
+    root = project[3]
+    start(project, capsys, extra=["--candidate-static-check"])
+    marker = tmp_path / "changed-validator-ran"
+    measure = root / "frozen/protocol/measure.py"
+
+    def change_protocol():
+        measure.chmod(0o644)
+        measure.write_text(
+            "from pathlib import Path\n"
+            f"Path({str(marker)!r}).touch()\n" + measure.read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+
+    scan, dispatch = _static_round.scan, _round_worker.dispatch
+
+    def change_after_scan(*args):
+        result = scan(*args)
+        assert result["status"] == "clear"
+        change_protocol()
+        return result
+
+    def change_before_worker(*args):
+        change_protocol()
+        return dispatch(*args)
+
+    if drift == "after_scan":
+        monkeypatch.setattr(_static_round, "scan", change_after_scan)
+    else:
+        monkeypatch.setattr(_round_worker, "dispatch", change_before_worker)
+    _, view = submit(project, capsys, 12)
+    assert view["state"] == "blocked"
+    assert "Frozen task resources changed" in view["integrity_error"]
+    record, = json.loads((root / "state.json").read_bytes())["rounds"]
+    attempt = root / record["path"]
+    assert json.loads((attempt / "static-check.json").read_bytes())["status"] == "clear"
+    assert not list(attempt.glob("execution/launch-*.json"))
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires a Linux process-group observation")
+def test_killed_controller_keeps_second_step_unconfirmed(project, tmp_path, capsys):
+    repo, protocol, _, root = project
+    marker, release = tmp_path / "second-step-started", tmp_path / "release-second-step"
+    # The baseline quality check finishes before the candidate's quality check.
+    quality = protocol / "quality.py"
+    quality.write_text(quality.read_text(encoding="utf-8") + (
+        "import time\n"
+        "if Path(sys.argv[1]).name == 'candidate':\n"
+        f"    with Path({str(marker)!r}).open('a') as stream:\n"
+        "        stream.write('candidate\\n')\n"
+        "    deadline = time.monotonic() + 30\n"
+        f"    while not Path({str(release)!r}).exists() and time.monotonic() < deadline:\n"
+        "        time.sleep(0.02)\n"
+    ), encoding="utf-8")
+    start(project, capsys)
+    (repo / "config.json").write_text('{"metric": 12}', encoding="utf-8")
+    args = ["session", "round", "--directory", str(root), "--candidate", str(repo),
+            "--hypothesis", "Candidate with a larger measured value"]
+    driver = "import sys; from inferrsi.apps.cli import main; sys.exit(main(sys.argv[1:]))"
+    try:
+        kill_controller(driver, args, marker)
+        attempt, = (root / "rounds/round-01").iterdir()
+        launches = list((attempt / "execution").glob("launch-*.json"))
+        assert len(launches) == 2
+        statuses = {json.loads(path.read_bytes())["state"] for path in launches}
+        assert statuses in ({"ended", "intent"}, {"ended", "launched"})
+        recover = ["session", "recover", "--directory", str(root)]
+        for _ in range(2):
+            assert main(recover) == 2
+            view = json.loads(capsys.readouterr().out)
+            assert view["completed_rounds"] == 1 and view["state"] == "blocked"
+            assert len(view["cleanup_unconfirmed"]["stages"]) == 1
+        assert marker.read_text(encoding="utf-8").splitlines() == ["candidate"]
+        assert not (attempt / "execution/execution.json").exists()
+        assert not (root / "recoveries").exists()
+    finally:
+        release.touch()
 
 
 def test_project_lifecycle_never_imports_benchmark(project):
     """Reject any Benchmark import in a fresh process, including the CLI entry."""
     repo, _, _, root = project
     script = """
-import importlib.abc, json, sys
+import contextlib, importlib.abc, io, json, sys
 from pathlib import Path
 class NoBenchmark(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
@@ -91,32 +232,37 @@ class NoBenchmark(importlib.abc.MetaPathFinder):
             raise AssertionError('Ordinary optimization imported ' + fullname)
 sys.meta_path.insert(0, NoBenchmark())
 from inferrsi.apps.cli import main
-from inferrsi.harness.optimization import read_records
+from inferrsi.harness.manager import read_session_records
 config = json.loads(sys.stdin.read())
 assert main(config['start']) == 0
 Path(config['repo'], 'config.json').write_text('{"metric":20}', encoding='utf-8')
 for command in config['commands']:
-    assert main(command) == 0
-plan, state, summary = read_records(Path(config['root']))
+    if command[0] == 'find':
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            assert main(command) == 0
+        assert main(json.loads(output.getvalue())['items'][0]['read_args']) == 0
+    else:
+        assert main(command) == 0
+plan, state, summary = read_session_records(Path(config['root']))
 assert not any(name.startswith('benchmark/') for name in plan['runtime_identity'])
 assert state['final']['assessment']['verdict'] == 'PASS'
 assert summary['optimization_speedup'] == 2
 assert summary['completed_rounds'] == 1
 """
     commands = [
-        diagnosis_args(root, "campaign"),
-        ["campaign", "knowledge", "--directory", str(root), "--query", "cgroupv2",
-         "--context-bytes", "2048"],
-        ["campaign", "round", "--directory", str(root), "--candidate", str(repo),
+        diagnosis_args(root, "session"),
+        ["find", "cgroupv2", "--session", str(root), "--limit", "1", "--json"],
+        ["session", "round", "--directory", str(root), "--candidate", str(repo),
          "--hypothesis", "Synthetic configuration improvement"],
-        ["campaign", "recover", "--directory", str(root)],
-        ["campaign", "final", "--directory", str(root), "--reason", "Synthetic search done"],
-        ["campaign", "status", "--directory", str(root)],
+        ["session", "recover", "--directory", str(root)],
+        ["session", "final", "--directory", str(root), "--reason", "Synthetic search done"],
+        ["session", "status", "--directory", str(root)],
         ["dashboard", "--input", str(root), "--output", str(root / "report.html")],
     ]
     result = subprocess.run(
         [sys.executable, "-X", "utf8", "-c", script],
-        input=json.dumps({"start": start_arguments(project), "commands": commands,
+        input=json.dumps({"start": approved_start(start_arguments(project)), "commands": commands,
                           "repo": str(repo), "root": str(root)}),
         capture_output=True, text=True, encoding="utf-8", timeout=60,
     )
@@ -135,7 +281,7 @@ def test_project_runs_shared_rounds_and_final_from_retained_multifile_candidate(
     selected = root / result["best"]["path"]
     assert (selected / "engine.py").is_file() and (selected / "config.json").is_file()
     (repo / "engine.py").write_text("raise RuntimeError('unsubmitted edit')", encoding="utf-8")
-    assert main(["campaign", "final", "--directory", str(root),
+    assert main(["session", "final", "--directory", str(root),
                  "--reason", "Caller ended the up-to-budget search"]) == 0
     receipt = json.loads(capsys.readouterr().out)
     from inferrsi.apps.delivery import read_bundle
@@ -145,7 +291,7 @@ def test_project_runs_shared_rounds_and_final_from_retained_multifile_candidate(
     assert delivery["completion"]["status"] == "completed"
     assert delivery["outcome"]["kind"] == "improved"
     assert delivery["acceptance"]["delivery_accepted"] is True
-    plan, state, summary = read_records(root)
+    plan, state, summary = read_session_records(root)
     assert plan["round_mode"] == "up_to" and summary["completed_rounds"] == 1
     assert state["final"]["assessment"]["verdict"] == "PASS"
     assert summary["optimization_speedup"] == 2
@@ -169,7 +315,7 @@ def test_final_delivery_publishes_through_a_symlinked_session_path(project, caps
         alias.symlink_to(root, target_is_directory=True)
     except OSError:
         pytest.skip("Host does not permit fixture symlinks")
-    assert main(["campaign", "final", "--directory", str(alias),
+    assert main(["session", "final", "--directory", str(alias),
                  "--reason", "Caller ended the up-to-budget search"]) == 0
     receipt = json.loads(capsys.readouterr().out)
     assert receipt["delivery"]["status"] == "published"
@@ -190,7 +336,7 @@ def test_final_delivery_never_resolves_the_session_path_after_commit(project, ca
         return original(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "resolve", resolve)
-    assert main(["campaign", "final", "--directory", str(root),
+    assert main(["session", "final", "--directory", str(root),
                  "--reason", "Caller ended the up-to-budget search"]) == 0
     receipt = json.loads(capsys.readouterr().out)
     assert receipt["state"] == "completed"
@@ -219,14 +365,15 @@ def test_dashboard_rejects_identical_bytes_when_earlier_round_remains_best(
             "import json, sys\nfrom pathlib import Path\n"
             "result = Path(sys.argv[2])\n"
             "rejected = 'round-02' in result.parts and 'quality-candidate' in result.parts\n"
-            "result.write_text(json.dumps({'correct':not rejected}))\n",
+            "checked = {'correct':not rejected,'dataset':'fixture-exact-v1'}\n"
+            "result.write_text(json.dumps(checked))\n",
             encoding="utf-8",
         )
     start(project, capsys)
     assert submit(project, capsys, 20)[0] == 0
     assert submit(project, capsys, 20)[0] == 0
     root = project[3]
-    _, state, _ = read_records(root)
+    _, state, _ = read_session_records(root)
     first, second = state["rounds"]
     assert first["candidate_sha256"] == second["candidate_sha256"]
     assert second["assessment"]["quality_passed"] is not quality_failed
@@ -250,14 +397,14 @@ def test_fixed_rounds_and_frozen_protocol_are_not_bypassed(project, capsys):
     start(project, capsys, mode="exact")
     submit(project, capsys, 20)
     with pytest.raises(SystemExit):
-        main(["campaign", "final", "--directory", str(project[3]), "--reason", "early"])
+        main(["session", "final", "--directory", str(project[3]), "--reason", "early"])
     (project[3] / "frozen/protocol/quality.py").write_text("# modified", encoding="utf-8")
     with pytest.raises(SystemExit):
         submit(project, capsys, 30)
 
 
 @pytest.mark.parametrize("cannbot", [False, True])
-def test_project_knowledge_uses_find_and_records_budget_omission(
+def test_project_find_returns_hits_and_reads_only_the_selected_body(
     project, capsys, monkeypatch, cannbot,
 ):
     from inferrsi.apps.integrations.cannbot import project as channel
@@ -272,28 +419,41 @@ def test_project_knowledge_uses_find_and_records_budget_omission(
     start(project, capsys, extra=extra)
     root = project[3]
     assert main([
-        "campaign", "knowledge", "--directory", str(root),
-        "--query", "cache per-step masks ran out of device memory",
-        "--limit", "1", "--context-bytes", "1",
+        "find", "cache per-step masks ran out of device memory", "--session", str(root),
+        "--limit", "1", "--json",
     ]) == 0
     answer = json.loads(capsys.readouterr().out)
     if cannbot:
         assert answer["external"]["state"] == "not_enabled"
     else:
         assert "external" not in answer
-    capture = answer["context"]
-    assert capture["selection"]["method"] == "find-lexical-v1"
-    item, = capture["items"]
-    assert item["ref"] == "checkout:case.qwen-ascend-rejected-directions"
-    omission, = capture["context_omissions"]
-    assert (omission["ref"], omission["reason"]) == (item["ref"], "context_limit")
-    assert capture["contexts"] == []
+    item, = answer["items"]
+    assert item["id"] == "case.qwen-ascend-rejected-directions" and "content" not in item
+    query, = dashboard_snapshot(root)["data"]["managed_retrievals"]
+    assert query["items"][0]["reads"] == [] and not query["items"][0]["delivered"]
+    assert main(item["read_args"]) == 0
+    opened = json.loads(capsys.readouterr().out)
+    assert opened["ref"] == "checkout:case.qwen-ascend-rejected-directions"
+    capture = json.loads((root / opened["reference"]["path"]).read_bytes())
+    context, = capture["contexts"]
+    body, = context["resources"]
+    assert body["content"] == opened["content"]
+    updated, = dashboard_snapshot(root)["data"]["managed_retrievals"]
+    assert updated["items"][0]["delivered"] and updated["items"][0]["reads"] == [
+        {"path": opened["reference"]["path"], "resource": opened["content_resource"]}
+    ]
+    assert main([*item["read_args"], "--resource", "case.json"]) == 0
+    extra = json.loads(capsys.readouterr().out)
+    receipt = json.loads((root / extra["reference"]["path"]).read_bytes())
+    attachment, = receipt["contexts"][0]["resources"]
+    assert attachment["path"] == "case.json" and attachment["content"] == extra["content"]
+    assert extra["revision"] == opened["revision"] and receipt["context_budget"] is None
 
 
 def test_cannbot_timeout_keeps_local_ranking_and_final_budget(project, capsys, monkeypatch):
     from inferrsi.apps.integrations.cannbot import project as channel
     from inferrsi.apps.integrations.cannbot.read_worker import _WORKER_CLEANUP_SECONDS
-    from inferrsi.harness import optimization
+    from inferrsi.harness.manager import _state as optimization
 
     source, protocol, instructions, root = project
     (source / ".git").mkdir()
@@ -311,8 +471,7 @@ def test_cannbot_timeout_keeps_local_ranking_and_final_budget(project, capsys, m
 
     def search(session):
         assert main([
-            "campaign", "knowledge", "--directory", str(session), "--query", query,
-            "--limit", "2", "--context-bytes", "8192",
+            "find", query, "--session", str(session), "--limit", "2", "--json",
         ]) == 0
         return json.loads(capsys.readouterr().out)
 
@@ -334,26 +493,27 @@ def test_cannbot_timeout_keeps_local_ranking_and_final_budget(project, capsys, m
     assert 0 < timeout <= 6 - _WORKER_CLEANUP_SECONDS
     assert json.loads(state_path.read_bytes())["deadline"] == deadline
     assert opted_in["external"]["state"] == "timeout"
-    assert [item["ref"] for item in opted_in["context"]["items"]] == [
-        item["ref"] for item in local["context"]["items"]
+    assert [item["id"] for item in opted_in["items"]] == [
+        item["id"] for item in local["items"]
     ]
 
-    capture = opted_in["reference"]["path"]
-    ref = opted_in["context"]["contexts"][0]["ref"]
+    assert main(opted_in["items"][0]["read_args"]) == 0
+    opened = json.loads(capsys.readouterr().out)
+    capture, ref = opened["reference"]["path"], opened["ref"]
     (source / "config.json").write_text('{"metric": 20}', encoding="utf-8")
     assert main([
-        "campaign", "round", "--directory", str(root), "--candidate", str(source),
+        "session", "round", "--directory", str(root), "--candidate", str(source),
         "--hypothesis", "Improve the synthetic configuration",
         "--knowledge-ref", f"{capture}#{ref}",
     ]) == 0
     capsys.readouterr()
     snapshot = dashboard_snapshot(root)["data"]
-    retrieval, = snapshot["managed_retrievals"]
+    retrieval, = [r for r in snapshot["managed_retrievals"] if r.get("external")]
     candidate, = snapshot["candidates"]
     assert retrieval["external"]["state"] == "timeout"
     assert [use["ref"] for use in candidate["knowledge_uses"]] == [ref]
     assert main([
-        "campaign", "final", "--directory", str(root), "--reason", "Synthetic timeout check",
+        "session", "final", "--directory", str(root), "--reason", "Synthetic timeout check",
     ]) == 0
     assert json.loads(capsys.readouterr().out)["state"] == "completed"
 
@@ -362,19 +522,18 @@ def test_project_knowledge_off_and_manual_record_writes_are_rejected(project, ca
     start(project, capsys, extra=("--knowledge", "off"))
     root = project[3]
     with pytest.raises(SystemExit):
-        main(["campaign", "knowledge", "--directory", str(root),
-              "--query", "fusion", "--context-bytes", "100"])
+        main(["find", "fusion", "--session", str(root)])
     with pytest.raises(SystemExit):
-        main(["campaign", "record", "--directory", str(root), "--candidate", "untracked",
+        main(["evidence", "record", "--directory", str(root), "--candidate", "untracked",
               "--run-id", "missing", "--round", "1", "--title", "Bypass managed writes"])
     with pytest.raises(SystemExit):
-        main(["campaign", "capture-context", "--directory", str(root), "--id", "bypass",
-              "--relevance", "fusion", "--context-bytes", "100"])
+        main(["collect", "--archive", str(root), "--capture-id", "bypass",
+              "--id", "package:inferrsi.common.skills.inference_benchmark_design"])
 
 
 def test_declared_paths_cannot_escape_project(project, capsys):
     with pytest.raises(SystemExit):
-        start(project, capsys, extra=("--include", "../protocol"))
+        main(preparation_arguments([*start_arguments(project), "--include", "../protocol"]))
     assert not project[3].exists()
 
 
@@ -384,11 +543,11 @@ def test_changed_retained_assessment_is_rejected(project, capsys):
     path = project[3] / view["latest_observation"]["path"] / "observation.json"
     path.write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="assessment record changed"):
-        read_records(project[3])
+        read_session_records(project[3])
 
 
 def test_candidate_directory_identity_includes_new_files(tmp_path):
-    from inferrsi.harness.candidates import identity, retain
+    from inferrsi.harness.executor.candidates import identity, retain
 
     source = tmp_path / "source"
     source.mkdir()
@@ -399,9 +558,48 @@ def test_candidate_directory_identity_includes_new_files(tmp_path):
     assert retain(source, tmp_path / "snapshot") == identity(source)
 
 
+@pytest.mark.parametrize("directory", [False, True])
+def test_retaining_candidate_does_not_read_an_entire_member(tmp_path, monkeypatch, directory):
+    from inferrsi.harness.executor.candidates import identity, retain
+
+    source = tmp_path / "source"
+    source.mkdir()
+    member = source / "weights.bin"
+    member.write_bytes(b"checkpoint")
+    candidate = source if directory else member
+    original_read = Path.read_bytes
+
+    def reject_whole_member(path):
+        if path == member:
+            pytest.fail("candidate retention read the entire source file into Python")
+        return original_read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", reject_whole_member)
+    destination = tmp_path / "snapshot"
+    assert retain(candidate, destination) == identity(candidate)
+    copied = destination / member.name if directory else destination
+    assert copied.read_bytes() == b"checkpoint"
+
+
+def test_retention_rejects_a_source_changed_after_copy(tmp_path, monkeypatch):
+    from inferrsi.harness.executor import candidates
+
+    source = tmp_path / "engine"
+    source.write_bytes(b"old")
+    copyfile = candidates.shutil.copyfile
+
+    def copy_then_modify(src, dst):
+        copyfile(src, dst)
+        src.write_bytes(b"new")
+
+    monkeypatch.setattr(candidates.shutil, "copyfile", copy_then_modify)
+    with pytest.raises(ValueError, match="Candidate changed"):
+        candidates.retain(source, tmp_path / "snapshot")
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable mode")
 def test_snapshot_preserves_executable_helper_and_binds_its_mode(tmp_path):
-    from inferrsi.harness.candidates import identity, retain
+    from inferrsi.harness.executor.candidates import identity, retain
 
     source = tmp_path / "source"
     source.mkdir()
@@ -418,30 +616,30 @@ def test_snapshot_preserves_executable_helper_and_binds_its_mode(tmp_path):
 def test_record_read_verifies_each_distinct_candidate_again_on_next_read(project, capsys):
     from unittest.mock import patch
 
-    from inferrsi.harness import candidates
+    from inferrsi.harness.executor import candidates
 
     start(project, capsys)
     root = project[3]
     with patch.object(candidates, "identity", wraps=candidates.identity) as identity:
-        read_records(root)
+        read_session_records(root)
         assert [call.args[0] for call in identity.call_args_list] == [root / "frozen/baseline"]
 
     submit(project, capsys, 20)
     with patch.object(candidates, "identity", wraps=candidates.identity) as identity:
-        _, state, _ = read_records(root)
+        _, state, _ = read_session_records(root)
         selected = root / state["best"]["path"]
         paths = [call.args[0] for call in identity.call_args_list]
         assert paths == [root / "frozen/baseline", selected]
 
         (selected / "config.json").write_text("{}")
         with pytest.raises(ValueError, match="Selected candidate changed"):
-            read_records(root)
+            read_session_records(root)
 
 
 def test_shared_candidate_path_still_checks_each_recorded_digest(project, capsys):
     from unittest.mock import patch
 
-    from inferrsi.harness import candidates
+    from inferrsi.harness.executor import candidates
 
     start(project, capsys)
     root = project[3]
@@ -453,7 +651,7 @@ def test_shared_candidate_path_still_checks_each_recorded_digest(project, capsys
 
     with patch.object(candidates, "identity", wraps=candidates.identity) as identity:
         with pytest.raises(ValueError, match="Selected candidate changed"):
-            read_records(root)
+            read_session_records(root)
         identity.assert_called_once_with(root / "frozen/baseline")
 
 
@@ -463,7 +661,7 @@ def test_frozen_input_additions_are_rejected_even_after_candidate_wins(project, 
     submit(project, capsys, 20)
     (project[3] / "frozen" / relative).write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="file set"):
-        read_records(project[3])
+        read_session_records(project[3])
 
 
 def test_bad_candidate_exception_is_classified_by_frozen_wrapper(project, capsys):
@@ -472,7 +670,7 @@ def test_bad_candidate_exception_is_classified_by_frozen_wrapper(project, capsys
         "import json, runpy, sys\nfrom pathlib import Path\n"
         "try:\n"
         "    compute = runpy.run_path(str(Path(sys.argv[1])/'engine.py'))['compute']\n"
-        "    result = {'correct':compute(16)==32}\n"
+        "    result = {'correct':compute(16)==32,'dataset':'fixture-exact-v1'}\n"
         "except RuntimeError:\n"
         "    result = {'status':'candidate_failure', 'reason':'compute raised RuntimeError'}\n"
         "Path(sys.argv[2]).write_text(json.dumps(result))\n", encoding="utf-8")
@@ -488,10 +686,10 @@ def test_bad_candidate_exception_is_classified_by_frozen_wrapper(project, capsys
     assert len(view["latest_observation"]["execution"]["steps"]) == 2  # No wasted measurement.
     failed_record = project[3] / view["latest_observation"]["path"] / "observation.json"
     failed_bytes = failed_record.read_bytes()
-    assert main(["campaign", "final", "--directory", str(project[3]),
+    assert main(["session", "final", "--directory", str(project[3]),
                  "--reason", "Keep the measured best after a rejected experiment"]) == 0
     capsys.readouterr()
-    _, state, summary = read_records(project[3])
+    _, state, summary = read_session_records(project[3])
     assert state["final"]["candidate_sha256"] == before["best"]["sha256"]
     assert summary["final_assessment"]["verdict"] == "PASS"
     assert failed_record.read_bytes() == failed_bytes
@@ -516,11 +714,11 @@ def test_project_cwd_logs_leave_frozen_inputs_usable(project, capsys):
     execution = project[3] / view["latest_observation"]["path"] / "execution"
     assert (execution / "workspace/baseline/scratch.log").is_file()
     assert (execution / "workspace/candidate/scratch.log").is_file()
-    assert main(["campaign", "recover", "--directory", str(project[3])]) == 0
+    assert main(["session", "recover", "--directory", str(project[3])]) == 0
     capsys.readouterr()
-    assert main(["campaign", "final", "--directory", str(project[3]),
+    assert main(["session", "final", "--directory", str(project[3]),
                  "--reason", "Scratch output control complete"]) == 0
-    assert read_records(project[3])[2]["optimization_speedup"] == 2
+    assert read_session_records(project[3])[2]["optimization_speedup"] == 2
 
 
 def test_project_execution_copy_source_changes_are_rejected(project, capsys):
@@ -539,10 +737,10 @@ def test_project_execution_copy_source_changes_are_rejected(project, capsys):
     {"status": "unexpected"}, None,
 ])
 def test_malformed_assessment_settles_as_blocked(project, capsys, monkeypatch, assessment):
-    from inferrsi.harness import optimization_session
+    from inferrsi.harness import evaluator
 
     start(project, capsys)
-    monkeypatch.setattr(optimization_session, "_session_assess", lambda *args: assessment)
+    monkeypatch.setattr(evaluator, "assess_ordinary", lambda *args, **kwargs: assessment)
     code, view = submit(project, capsys, 20)
     assert code == 2 and view["state"] == "blocked" and view["pending"] is None
     assert view["best"]["kind"] == "baseline"
@@ -550,44 +748,44 @@ def test_malformed_assessment_settles_as_blocked(project, capsys, monkeypatch, a
 
 
 def test_post_execution_drift_retains_readable_rejection(project, capsys, monkeypatch):
-    from inferrsi.harness import optimization_session
+    from inferrsi.harness import executor
 
     start(project, capsys)
-    original = optimization_session._session_execute
+    original = executor.execute_ordinary
 
     def drift(root, *args):
         result = original(root, *args)
         (root / "frozen/protocol/unexpected.py").write_text("drift")
         return result
 
-    monkeypatch.setattr(optimization_session, "_session_execute", drift)
+    monkeypatch.setattr(executor, "execute_ordinary", drift)
     code, view = submit(project, capsys, 20)
     assert code == 2 and view["state"] == "blocked" and view["pending"] is None
     assert "file set" in view["integrity_error"] and view["summary"] is None
     for operation in ("status", "recover"):
-        main(["campaign", operation, "--directory", str(project[3])])
+        main(["session", operation, "--directory", str(project[3])])
         assert json.loads(capsys.readouterr().out)["state"] == "blocked"
     with pytest.raises(ValueError, match="file set"):
-        read_records(project[3])  # Rejected data cannot become a valid report.
+        read_session_records(project[3])  # Rejected data cannot become a valid report.
 
 
 def test_final_freezes_elapsed_time_and_dashboard_redacts_private_text(
     project, capsys, monkeypatch,
 ):
-    from inferrsi.harness import optimization
+    from inferrsi.harness.manager import _state as optimization
 
     start(project, capsys, extra=("--condition", "token=condition-secret"))
     repo, _, _, root = project
     (repo / "config.json").write_text('{"metric":20}', encoding="utf-8")
-    assert main(["campaign", "round", "--directory", str(root), "--candidate", str(repo),
+    assert main(["session", "round", "--directory", str(root), "--candidate", str(repo),
                  "--hypothesis", "token=hypothesis-secret C:/private/file"]) == 0
     capsys.readouterr()
-    assert main(["campaign", "final", "--directory", str(root),
+    assert main(["session", "final", "--directory", str(root),
                  "--reason", "token=stop-secret"]) == 0
     assert not json.loads(capsys.readouterr().out)["can_finalize"]
-    original = read_records(root)[2]["wall_elapsed_seconds"]
+    original = read_session_records(root)[2]["wall_elapsed_seconds"]
     monkeypatch.setattr(optimization.time, "time", lambda: 10**12)
-    assert read_records(root)[2]["wall_elapsed_seconds"] == original
+    assert read_session_records(root)[2]["wall_elapsed_seconds"] == original
     html = render_dashboard(dashboard_snapshot(root))
     for private in ("condition-secret", "hypothesis-secret", "stop-secret", "C:/private/file"):
         assert private not in html
@@ -604,10 +802,11 @@ def test_dashboard_shows_failed_independent_final_separately_from_search(
         "# Synthetic final-only rejection exercises result presentation, not quality policy.\n"
         "passed = not ('final' in Path(sys.argv[2]).parts and "
         f"Path(sys.argv[1]).name == {side!r})\n"
-        "Path(sys.argv[2]).write_text(json.dumps({'correct':passed}))\n", encoding="utf-8")
+        "result = {'correct':passed,'dataset':'fixture-exact-v1'}\n"
+        "Path(sys.argv[2]).write_text(json.dumps(result))\n", encoding="utf-8")
     start(project, capsys)
     submit(project, capsys, 20)
-    assert main(["campaign", "final", "--directory", str(project[3]),
+    assert main(["session", "final", "--directory", str(project[3]),
                  "--reason", "Search done"]) == 2
     capsys.readouterr()
     snapshot = dashboard_snapshot(project[3])
@@ -618,17 +817,17 @@ def test_dashboard_shows_failed_independent_final_separately_from_search(
 
 
 def test_final_reserve_blocks_search_but_allows_final(project, capsys, monkeypatch):
-    from inferrsi.harness import optimization
+    from inferrsi.harness.manager import _state as optimization
 
     start(project, capsys)
     submit(project, capsys, 20)
-    plan, state, _ = read_records(project[3])
+    plan, state, _ = read_session_records(project[3])
     monkeypatch.setattr(optimization.time, "time", lambda: state["deadline"] - 10)
     with pytest.raises(SystemExit):
         submit(project, capsys, 30)
     assert optimization.status(project[3])["can_finalize"]
     assert plan["final_reserve_seconds"] == 20
-    assert main(["campaign", "final", "--directory", str(project[3]),
+    assert main(["session", "final", "--directory", str(project[3]),
                  "--reason", "Search time exhausted"]) == 0
     capsys.readouterr()
 
@@ -649,10 +848,10 @@ def test_assessment_reports_paired_statistics_without_changing_the_verdict(
     assert paired["interval"] == pytest.approx([2.0, 2.0])
     assert paired["gate_relation"] == "above_gate"
     assert paired["agrees_with_point_gate"] is True
-    assert main(["campaign", "final", "--directory", str(project[3]),
+    assert main(["session", "final", "--directory", str(project[3]),
                  "--reason", "Synthetic search done"]) == 0
     capsys.readouterr()
-    _, state, summary = read_records(project[3])
+    _, state, summary = read_session_records(project[3])
     final = state["final"]["assessment"]
     assert final["verdict"] == "PASS" and summary["optimization_speedup"] == 2
     assert final["paired_statistics"]["gate_relation"] == "above_gate"
@@ -661,29 +860,28 @@ def test_assessment_reports_paired_statistics_without_changing_the_verdict(
 def test_unreachable_gate_is_rejected_before_creating_a_campaign(project, capsys):
     root = project[3]
     args = start_arguments(project, direction="minimize", extra=("--min-improvement-pct", "100"))
-    project_review(root, project[0], direction="minimize", target=100)
     with pytest.raises(SystemExit):
-        main(args)
+        main(preparation_arguments(args))
     assert "outside_attainable_range" in capsys.readouterr().err
     assert not root.exists()
 
 
 def test_records_without_paired_statistics_remain_readable(project, capsys, monkeypatch):
     """Assessments retained before this field existed still load in records and dashboard."""
-    from inferrsi.harness import project as project_protocol
+    from inferrsi.harness import evaluator
 
-    original = project_protocol.assess
+    original = evaluator.assess_project
 
     def legacy_assess(*args, **kwargs):
         result = original(*args, **kwargs)
         result.pop("paired_statistics", None)
         return result
 
-    monkeypatch.setattr(project_protocol, "assess", legacy_assess)
+    monkeypatch.setattr(evaluator, "assess_project", legacy_assess)
     start(project, capsys)
     code, result = submit(project, capsys, 20)
     assert code == 0 and "paired_statistics" not in result["latest_observation"]["assessment"]
-    _, state, _ = read_records(project[3])
+    _, state, _ = read_session_records(project[3])
     assert state["best"]["kind"] == "candidate"
     snapshot = dashboard_snapshot(project[3])
     assert snapshot["data"]["candidates"][0]["verdict"] == "PASS"
@@ -696,13 +894,13 @@ def test_target_review_is_required_and_missing_evidence_leaves_no_campaign(proje
     idx = args.index("--target-review")
     review = Path(args[idx + 1])
     with pytest.raises(SystemExit):
-        main(args[:idx] + args[idx + 2:])
+        main(preparation_arguments(args[:idx] + args[idx + 2:]))
     assert "--target-review" in capsys.readouterr().err
     assert not root.exists()
 
     review.write_text(json.dumps({"objectives": {"metric": {"target": 1}}}))
     with pytest.raises(SystemExit):
-        main(args)
+        main(preparation_arguments(args))
     assert "target review input" in capsys.readouterr().err
     assert not root.exists()
 
@@ -716,7 +914,7 @@ def test_calibration_cannot_reference_the_goal_file_itself(project, capsys):
     record["calibration"] = review.name
     review.write_text(json.dumps(record))
     with pytest.raises(SystemExit):
-        main(args)
+        main(preparation_arguments(args))
     assert "separate file" in capsys.readouterr().err
     assert not project[3].exists()
 
@@ -729,9 +927,50 @@ def test_start_rejects_mismatched_calibration_before_freeze(project, capsys, key
     data["context"][key] = "different"
     receipt.write_text(json.dumps(data))
     with pytest.raises(SystemExit):
-        main(args)
+        main(preparation_arguments(args))
     assert "not comparable" in capsys.readouterr().err
     assert not project[3].exists()
+
+
+@pytest.mark.parametrize(("flag", "value"), [
+    ("--measure-command", "{python} {protocol}/measure.py {candidate} {result} --large"),
+    ("--quality-command", "{python} {protocol}/quality.py {candidate} {result} --large"),
+    ("--repetitions", "1"), ("--warmups", "0"),
+    ("--python", "other-python"), ("--evaluation-prefix", "env OTHER=1"),
+    ("protocol/measure.py", "# revised measurement"),
+    ("protocol/input.json", "[10, 20]"),
+])
+def test_same_scope_requires_calibrated_protocol(project, capsys, flag, value):
+    args = start_arguments(project)
+    if flag.startswith("protocol/"):
+        (project[1] / Path(flag).name).write_text(value)
+    else:
+        args.extend([flag, value])
+    with pytest.raises(SystemExit):
+        main(preparation_arguments(args))
+    assert "not comparable" in capsys.readouterr().err
+    assert not project[3].exists()
+
+
+def test_pre_review_project_from_old_wheel_is_read_only(tmp_path, capsys):
+    from shutil import copytree
+
+    from inferrsi.harness.manager import inspect_session_status
+
+    source = Path(__file__).parents[1] / "fixtures/optimization-session/pre-target-review-session"
+    root = copytree(source, tmp_path / source.name)
+    before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    plan, state, summary = read_session_records(root)
+    assert "target_review" not in plan
+    assert summary["completed_rounds"] == 0 and state["state"] == "active"
+    assert inspect_session_status(root)["next_action"] == "restore_frozen_runtime"
+    assert main(["session", "status", "--session", str(root)]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["read_only"] and status["next_action"] == "restore_frozen_runtime"
+    with pytest.raises(SystemExit):
+        main(["session", "recover", "--session", str(root)])
+    assert "Optimization runtime changed" in capsys.readouterr().err
+    assert before == {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
 @pytest.mark.parametrize("source", ["user", "derived"])
@@ -741,11 +980,11 @@ def test_start_freezes_the_actual_goal_and_calibration(project, capsys, source):
     goals = json.loads(review.read_text())
     goals["objectives"]["metric"]["source"] = source
     review.write_text(json.dumps(goals))
-    assert main(args) == 0
+    assert main(approved_start(args)) == 0
     decision = json.loads(capsys.readouterr().out)["target_review"]
     review.unlink()
     review.with_suffix(".calibration.json").unlink()
-    plan, _, _ = read_records(project[3])
+    plan, _, _ = read_session_records(project[3])
     assert plan["target_review"] == decision
     assert decision["context"]["baseline_snapshot"] == plan["baseline_sha256"]
     row = decision["objectives"]["metric"]
@@ -755,26 +994,8 @@ def test_start_freezes_the_actual_goal_and_calibration(project, capsys, source):
     )
 
 
-def test_pre_review_project_plan_remains_readable(project, capsys):
-    from inferrsi.harness.artifact_primitives import digest
-
-    start(project, capsys)
-    root = project[3]
-    plan_file = root / "plan.json"
-    plan = json.loads(plan_file.read_text())
-    del plan["target_review"]
-    plan_file.write_text(json.dumps(plan))
-    for name in ("campaign.json", "state.json"):
-        path = root / name
-        record = json.loads(path.read_text())
-        record["plan_digest"] = digest(plan)
-        path.write_text(json.dumps(record))
-    loaded, _, _ = read_records(root)
-    assert "target_review" not in loaded
-
-
 def test_baseline_change_during_review_does_not_freeze_other_bytes(project, capsys, monkeypatch):
-    from inferrsi.harness import candidates
+    from inferrsi.harness.executor import candidates
 
     args = start_arguments(project)
     retain = candidates.retain
@@ -785,6 +1006,281 @@ def test_baseline_change_during_review_does_not_freeze_other_bytes(project, caps
 
     monkeypatch.setattr(candidates, "retain", change_before_copy)
     with pytest.raises(SystemExit):
-        main(args)
+        main(preparation_arguments(args))
     assert "Reviewed baseline changed" in capsys.readouterr().err
     assert not project[3].exists()
+
+
+def test_static_check_persists_each_snapshot_and_projects_only_feedback(project, capsys):
+    repo, _, _, root = project
+    start(project, capsys, extra=["--candidate-static-check"])
+    plan = json.loads((root / "plan.json").read_bytes())
+    assert plan["candidate_static_check"]["timeout_seconds"] == 60
+    code = repo / "engine.py"
+    code.write_text("import time\ntime.perf_counter = lambda: 1\n"
+                    "def compute(x): return x * 2\n", encoding="utf-8")
+    status, result = submit(project, capsys, 12)
+    assert status == 0
+    rejected = result["latest_observation"]
+    assert rejected["static_check"] == {
+        "status": "rejected", "feedback": "本轮改动可能影响评测结果与基线的可比性。",
+    }
+    assert rejected["assessment"]["verdict"] == "FAIL"
+    assert rejected["execution"] is None and result["completed_rounds"] == 1
+    # Preserve the synthetic task's scalar contract while introducing a shape warning.
+    code.write_text("def compute(x): return x * 2\n"
+                    "def dispatch(t):\n    if t.shape[-1] == 64: return t\n    return t\n",
+                    encoding="utf-8")
+    code_status, result = submit(project, capsys, 20)
+    assert code_status == 0 and result["completed_rounds"] == 2
+    warned = result["latest_observation"]
+    assert warned["static_check"]["status"] == "warning"
+    assert warned["assessment"]["verdict"] == "PASS"
+    assert result["best"]["score"] == 20
+    code_status, result = submit(project, capsys, 20)
+    assert code_status == 0
+    _, state, _ = read_session_records(root)
+    observed = state["rounds"]
+    assert len({row["path"] for row in observed}) == 3
+    assert observed[1]["static_check"]["snapshot_id"] == observed[2]["static_check"]["snapshot_id"]
+    assert observed[2]["static_check"]["rules_version"] == plan["candidate_static_check"][
+        "rules_version"
+    ]
+    assert not (root / rejected["path"] / "execution").exists()
+
+
+@pytest.mark.parametrize("extra", [[], ["--no-candidate-static-check"]])
+def test_static_check_off_retains_audit_without_checking(project, capsys, monkeypatch, extra):
+    from inferrsi.harness.manager import _static_round
+
+    def forbidden(*args):
+        raise AssertionError("Disabled checks must never start a scanner")
+
+    monkeypatch.setattr(_static_round, "scan", forbidden)
+    start(project, capsys, extra=extra)
+    code, result = submit(project, capsys, 20)
+    assert code == 0
+    row = result["latest_observation"]
+    assert "static_check" not in row
+    root = project[3]
+    assert json.loads((root / row["path"] / "static-check.json").read_bytes())["status"] == (
+        "disabled"
+    )
+    assert "candidate_static_check" not in json.loads((root / "plan.json").read_bytes())
+
+
+def test_static_directory_checks_retained_candidate_after_workspace_edit(
+    project, capsys, monkeypatch,
+):
+    from inferrsi.harness.manager import _static_round
+
+    repo, _, _, root = project
+    start(project, capsys, extra=["--candidate-static-check"])
+    workspace = repo / "engine.py"
+    retained_text = ("import time\ntime.perf_counter = lambda: 1\n"
+                     "def compute(x): return x * 2\n")
+    workspace.write_text(retained_text)
+    scan = _static_round.scan
+
+    def edit_workspace_then_scan(inputs, deadline, cancellation):
+        assert inputs[1] != repo and (inputs[1] / "engine.py").read_text() == retained_text
+        workspace.write_text("def compute(x): return x * 2\n")
+        return scan(inputs, deadline, cancellation)
+
+    monkeypatch.setattr(_static_round, "scan", edit_workspace_then_scan)
+    code, result = submit(project, capsys, 20)
+    row = result["latest_observation"]
+    assert code == 0 and row["static_check"]["status"] == "rejected"
+    assert result["completed_rounds"] == 1 and row["execution"] is None
+    assert not (root / row["path"] / "execution").exists()
+
+
+@pytest.mark.parametrize("end_search", [False, True])
+def test_sequential_project_dashboard_receipts_and_delivery(project, capsys, end_search):
+    from threading import Thread
+    from urllib.request import urlopen
+
+    from inferrsi.apps.delivery import project as project_delivery
+    from inferrsi.apps.delivery import read_bundle
+    from inferrsi.apps.views.dashboard_live import DashboardServer
+
+    _, protocol, _, root = project
+    (protocol / "probe.py").write_text(
+        "import json, sys\nfrom pathlib import Path\n"
+        "source = json.loads((Path(sys.argv[1])/'config.json').read_text())\n"
+        "Path(sys.argv[2]).write_text(json.dumps({"
+        "'status':'completed','value':source['metric'],'unit':'synthetic-units'}))\n",
+        encoding="utf-8",
+    )
+    guard = root.with_name("guard.json")
+    private_arg = "fixture-probe-token"
+    guard.write_text(json.dumps({
+        "max_rounds_without_refresh": 1,
+        "short_check": {
+            "command": ["{python}", "{protocol}/probe.py", "{baseline}", "{result}",
+                        "--token", private_arg],
+            "metric_key": "value", "unit": "synthetic-units", "max_drift_pct": 0,
+            "check_point": "before_comparison",
+        },
+    }), encoding="utf-8")
+
+    def session(action, *args):
+        assert main(["session", action, "--session", str(root), *args]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    assert main(approved_start(start_arguments(
+        project, comparison=None, extra=("--reference-guard", str(guard)),
+    ))) == 0
+    capsys.readouterr()
+    session("baseline")
+    assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+    code, first = submit(project, capsys, 12)
+    assert code == 0
+    receipt = session("status", "--round-receipt", "1")
+    assert receipt["latest_observation"]["observation_sha256"] == (
+        first["latest_observation"]["observation_sha256"]
+    )
+    code, _ = submit(project, capsys, 14)
+    assert code == 2
+    with pytest.raises(SystemExit):
+        session("status", "--round-receipt", "2")
+    assert "Select a completed round" in capsys.readouterr().err
+    before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    snapshot = dashboard_snapshot(root)
+    data = snapshot["data"]
+    assert data["comparison"]["protocol"] == "reference_then_candidate"
+    assert data["service_lifetime"] == {"scope": "task_protocol"}
+    assert "evaluation_mode" not in data
+    assert data["sequential_optimization"]["blocked_action"] == "refresh_stale_references"
+    first_attempt = next(row for row in data["candidates"] if row["round"] == 1)["service_attempt"]
+    assert first_attempt["metrics"][0]["parent_change"] == pytest.approx(20.0)
+    assert first_attempt["short_check"]["drift_pct"] == 0
+    assert (root / first_attempt["short_check"]["receipt_path"]).is_file()
+    assert private_arg in (root / "plan.json").read_text()
+    assert private_arg in json.dumps(first["latest_observation"]["execution"]["short_check"])
+    assert private_arg not in json.dumps(snapshot)
+    with DashboardServer(root, None, 0) as live:
+        worker = Thread(target=live.serve_forever, daemon=True)
+        worker.start()
+        try:
+            with urlopen(f"http://127.0.0.1:{live.server_port}/api/state", timeout=5) as response:
+                live_snapshot = json.load(response)
+                assert live_snapshot["data"]["candidates"] == data["candidates"]
+                assert private_arg not in json.dumps(live_snapshot)
+        finally:
+            live.shutdown()
+            worker.join()
+    rendered = render_dashboard(snapshot)
+    assert private_arg not in rendered
+    assert "Sequential project optimization" in rendered
+    assert "reference_rounds_exceeded" in rendered
+
+    _, blocked, _ = project_delivery(root, export_id="blocked")
+    assert private_arg not in json.dumps(blocked)
+    assert blocked["execution"]["completed_rounds"] == 1
+    assert [row["round"] for row in blocked["rounds"]] == [1, 2]
+    assert any(gap["code"] == "FINAL_NOT_RUN" and gap["reason"] == "reference_rounds_exceeded"
+               for gap in blocked["gaps"])
+    assert {path: path.read_bytes() for path in root.rglob("*") if path.is_file()} == before
+    if end_search:
+        reason = "End without fresh reference evidence"
+        response = session("final", "--end-search", "--reason", reason)
+        assert response["delivery"]["status"] == "published"
+        result = read_bundle(root / "delivery" / response["delivery"]["export_id"])
+        assert result["execution"]["terminal_inconclusive"] == "reference_rounds_exceeded"
+        assert result["execution"]["stop_reason"] == reason
+        assert result["final"] is None and not result["acceptance"]["delivery_accepted"]
+        assert any(gap["code"] == "FINAL_NOT_RUN" and gap["reason"] == "reference_rounds_exceeded"
+                   for gap in result["gaps"])
+        assert reason in render_dashboard(dashboard_snapshot(root))
+        return
+
+    session("refresh-references", "--drift", "--reason", "Refresh the exhausted reference")
+    assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+    code, _ = submit(project, capsys, 14)
+    assert code == 0
+    response = session("final", "--reason", "End the synthetic search")
+    assert response["delivery"]["status"] == "published"
+    result = read_bundle(root / "delivery" / response["delivery"]["export_id"])
+    assert result["acceptance"]["delivery_accepted"] is True
+    assert result["execution"]["reference_epoch"] == 1
+    assert [row["round"] for row in result["rounds"]] == [1, 2, 2]
+    final_metric = next(row for row in result["metrics"] if row["phase"] == "final")
+    assert final_metric["parent_change"] == pytest.approx(100 * 2 / 12)
+    assert final_metric["initial_change"] == pytest.approx(40)
+    attempt, = result["final_attempts"]
+    assert attempt["current"] and attempt["reference_epoch"] == 1
+    assert attempt["attempt_id"] == result["final"]["attempt_id"]
+    completed_view = dashboard_snapshot(root)
+    assert completed_view["data"]["sequential_optimization"]["final_block_reason"] is None
+    _, state, _ = read_session_records(root)
+    (root / state["initial_reference"]["observation"]).unlink()
+    _, missing_reference, _ = project_delivery(root, export_id="missing-reference")
+    assert missing_reference["acceptance"]["verdict"] == "PASS"
+    assert missing_reference["acceptance"]["delivery_accepted"] is False
+    assert any(gap["code"] == "REFERENCE_EVIDENCE_UNVERIFIED"
+               for gap in missing_reference["gaps"])
+
+    state["final"]["assessment"] = None
+    index = next(i for i, row in enumerate(state["attempts"])
+                 if row["attempt_id"] == attempt["attempt_id"])
+    state["attempts"][index] = state["final"]
+    (root / "state.json").write_text(json.dumps(state))
+    _, malformed, _ = project_delivery(root, export_id="malformed-final")
+    assert malformed["acceptance"]["status"] == "not_assessed"
+    assert malformed["completion"]["status"] == "incomplete"
+    assert malformed["final_attempts"][0]["assessment_provenance"] is None
+    assert any(gap["code"] == "ASSESSMENT_UNAVAILABLE" for gap in malformed["gaps"])
+
+
+def test_sequential_dashboard_binds_round_usage_to_export(project, capsys, monkeypatch):
+    from inferrsi.harness import manager
+
+    repo, _, _, root = project
+    guard = root.with_name("guard.json")
+    guard.write_text(json.dumps({"max_rounds_without_refresh": 2}), encoding="utf-8")
+    args = start_arguments(project, comparison=None, extra=["--reference-guard", str(guard)])
+    assert main(approved_start(args)) == 0
+    capsys.readouterr()
+    assert main(["session", "baseline", "--session", str(root)]) == 0
+    capsys.readouterr()
+    assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+
+    usage_export = root.with_name("usage.json")
+    usage_export.write_text(
+        json.dumps({"input_tokens": 20, "cached_input_tokens": 5, "output_tokens": 4}),
+        encoding="utf-8",
+    )
+    (repo / "config.json").write_text(json.dumps({"metric": 12}), encoding="utf-8")
+    assert main([
+        "session", "round", "--directory", str(root), "--candidate", str(repo),
+        "--hypothesis", "Sequential candidate with pinned caller usage export",
+        "--usage-export", str(usage_export),
+    ]) == 0
+    attempt = json.loads(capsys.readouterr().out)["latest_observation"]
+    row, = dashboard_snapshot(root)["data"]["round_token_usage"]
+    assert row == {
+        "round": 1, "attempt_id": attempt["attempt_id"],
+        "source": attempt["path"] + "/agent-usage.json",
+        "tokens": {
+            "input_tokens": 20, "cached_input_tokens": 5, "uncached_input_tokens": 15,
+            "output_tokens": 4, "total_tokens": 24,
+        },
+    }
+
+    receipt = root / attempt["path"] / "agent-usage.json"
+    read = manager.read_session_records
+
+    def load_then_tamper(session_root):
+        plan, state, summary = read(session_root)
+        receipt.write_bytes(receipt.read_bytes() + b"\n")
+        return plan, state, summary
+
+    monkeypatch.setattr(manager, "read_session_records", load_then_tamper)
+    tampered, = dashboard_snapshot(root)["data"]["round_token_usage"]
+    assert tampered == {
+        "round": 1, "attempt_id": attempt["attempt_id"], "source": None, "tokens": None,
+    }

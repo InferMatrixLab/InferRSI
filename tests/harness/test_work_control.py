@@ -1,14 +1,25 @@
-import time
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 
-from inferrsi.harness.run_store import RunStore
-from inferrsi.harness.work_control import WorkControl
+from inferrsi.harness.manager.search import work_control as work_control_module
+from inferrsi.harness.manager.search.work_control import WorkControl
+from inferrsi.harness.records import RunStore
+
+FIXED_NOW = 1_700_000_000.0
 
 
 @pytest.fixture
-def control(tmp_path):
+def clock(monkeypatch):
+    now = [FIXED_NOW]
+    monkeypatch.setattr(work_control_module, "time", SimpleNamespace(time=lambda: now[0]))
+    return now
+
+
+@pytest.fixture
+def control(tmp_path, clock):
     result = WorkControl(RunStore(tmp_path / "store", "controls"))
     result.create(
         "campaign",
@@ -16,7 +27,7 @@ def control(tmp_path):
         {"incumbent": "root"},
         cap_ms=1000,
         final_reserve_ms=100,
-        deadline=time.time() + 60,
+        deadline=clock[0] + 60,
     )
     return result
 
@@ -26,9 +37,9 @@ def claim(control, op="work", **changes):
     return control.claim("campaign", control.read("campaign")["revision"], op, **(args | changes))
 
 
-def test_atomic_resource_and_budget_reservation_across_controllers(control):
+def test_atomic_resource_and_budget_reservation_across_controllers(control, clock):
     other = WorkControl(control.store)
-    other.create("other", {}, {}, cap_ms=1000, final_reserve_ms=100, deadline=time.time() + 60)
+    other.create("other", {}, {}, cap_ms=1000, final_reserve_ms=100, deadline=clock[0] + 60)
     with ThreadPoolExecutor(2) as pool:
 
         def reserve(name):
@@ -58,7 +69,9 @@ def test_unknown_cleanup_or_usage_retains_reservation_and_never_relaunches(contr
     assert reopened.read("campaign")["operations"]["work"]["status"] == "unknown"
 
 
-def test_known_overrun_with_unknown_cleanup_blocks_other_domains_and_reconciles_once(control):
+def test_known_overrun_with_unknown_cleanup_blocks_other_domains_and_reconciles_once(
+    control, clock
+):
     claim(control)
     control.launch("campaign", "work")
     control.settle(
@@ -71,7 +84,7 @@ def test_known_overrun_with_unknown_cleanup_blocks_other_domains_and_reconciles_
     assert reopened.available(result) == -50
     with pytest.raises(ValueError, match="blocked"):
         claim(reopened, "other-domain", cap_ms=700, domains=("other-device",))
-    reopened.create("other", {}, {}, cap_ms=1000, final_reserve_ms=100, deadline=time.time() + 60)
+    reopened.create("other", {}, {}, cap_ms=1000, final_reserve_ms=100, deadline=clock[0] + 60)
     with pytest.raises(ValueError, match="leased"):
         reopened.claim(
             "other", 0, "work", category="verify", cap_ms=200, domains=("device",), binding={}
@@ -143,13 +156,26 @@ def test_blocked_reconciliation_requires_settlement_and_preserves_accounting(con
     }
 
 
-def test_expired_claim_cannot_start_and_does_not_charge_unstarted_work(control, monkeypatch):
-    claim(control)
-    monkeypatch.setattr("inferrsi.harness.work_control.time.time", lambda: 1e12)
+@pytest.mark.parametrize(
+    ("claim_offset_s", "advance_s", "expected_deadline"),
+    [
+        pytest.param(0.0, 0.2, FIXED_NOW + 0.2, id="operation-cap"),
+        pytest.param(59.95, 0.05, FIXED_NOW + 60.0, id="campaign-cutoff"),
+    ],
+)
+def test_expired_claim_cannot_start_and_does_not_charge_unstarted_work(
+    control, clock, claim_offset_s, advance_s, expected_deadline
+):
+    clock[0] += claim_offset_s
+    claimed = claim(control)
+    assert claimed["deadline"] == FIXED_NOW + 60.0
+    assert claimed["operations"]["work"]["deadline"] == expected_deadline
+    clock[0] += advance_s
     with pytest.raises(ValueError, match="expired"):
         control.launch("campaign", "work")
     result = control.read("campaign")
     assert result["operations"]["work"]["status"] == "settled"
+    assert result["operations"]["work"]["receipt"] == {"not_started": "deadline"}
     assert result["spent_ms"] == 0
 
 
@@ -195,10 +221,10 @@ def test_cas_and_failed_transition_roll_back_accounting(control):
     assert control.read("campaign")["spent_ms"] == 0
 
 
-def test_holdout_is_once_across_campaigns_even_after_interruption(control):
+def test_holdout_is_once_across_campaigns_even_after_interruption(control, clock):
     before = control.read("campaign")
     control.claim_final("campaign", before["revision"], "heldout-data-v1", {"candidate": "c"})
-    control.create("second", {}, {}, cap_ms=1000, final_reserve_ms=100, deadline=time.time() + 60)
+    control.create("second", {}, {}, cap_ms=1000, final_reserve_ms=100, deadline=clock[0] + 60)
     with pytest.raises(ValueError, match="consumed"):
         control.claim_final("second", 0, "heldout-data-v1", {"candidate": "other"})
     with pytest.raises(ValueError, match="frozen"):
@@ -228,8 +254,8 @@ def test_final_commit_rechecks_unreserved_operations_and_outstanding_usage(contr
     assert control.read("campaign") == settled
 
 
-def test_final_owner_uses_the_stored_campaign_identity(control):
-    control.create("1", {}, {}, cap_ms=500, final_reserve_ms=100, deadline=time.time() + 60)
+def test_final_owner_uses_the_stored_campaign_identity(control, clock):
+    control.create("1", {}, {}, cap_ms=500, final_reserve_ms=100, deadline=clock[0] + 60)
     with control.final_owner("1") as stored:
         assert stored == "1"
         with pytest.raises(BlockingIOError), control.final_owner(1):
@@ -282,7 +308,117 @@ def test_over_budget_final_is_accounted_but_never_promoted(control):
 
 
 def test_read_only_control_does_not_create_or_change_tables(control):
-    from inferrsi.harness.run_store import RunStoreReader
+    from inferrsi.harness.records import RunStoreReader
 
     reader = WorkControl(RunStoreReader(control.store.root, control.store.namespace))
-    assert reader.read("campaign") == control.read("campaign")
+    before = control.read("campaign")
+    assert reader.read("campaign") == before
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        reader.update("campaign", before["revision"], lambda _: {"incumbent": "denied"})
+    assert control.read("campaign") == before
+
+
+def _track_campaign_updates(control):
+    with control.store.work_control_connection(write=True) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS campaign_update_audit (n INTEGER)")
+        db.execute(
+            "CREATE TRIGGER IF NOT EXISTS track_campaign_updates AFTER UPDATE ON work_campaigns "
+            "BEGIN INSERT INTO campaign_update_audit VALUES (1); END"
+        )
+
+    def count():
+        with control.store.work_control_connection() as db:
+            return db.execute("SELECT COUNT(*) FROM campaign_update_audit").fetchone()[0]
+
+    return count
+
+
+def test_idempotent_settle_replay_preserves_revision_and_returns_campaign(control):
+    claim(control)
+    control.launch("campaign", "work")
+    first = control.settle(
+        "campaign", "work", {"proof": "bound"}, actual_ms=50, cleanup_verified=True
+    )
+    updates = _track_campaign_updates(control)
+    replay = control.settle(
+        "campaign",
+        "work",
+        {"proof": "bound"},
+        actual_ms=50,
+        cleanup_verified=True,
+        transition=lambda _: pytest.fail("idempotent settle replay must not rerun transition"),
+    )
+    assert replay == first
+    assert control.read("campaign") == first
+    assert updates() == 0
+    claimed = control.claim_final(
+        "campaign", first["revision"], "heldout-replay", {"candidate": "c"}
+    )
+    assert claimed["revision"] == first["revision"] + 1
+
+
+def test_idempotent_finish_final_replay_preserves_revision_and_returns_campaign(control):
+    before = control.read("campaign")
+    control.claim_final("campaign", before["revision"], "heldout-final-replay", {"candidate": "c"})
+    first = control.finish_final(
+        "campaign",
+        {"candidate": "c"},
+        {"verdict": "PASS"},
+        transition=lambda state: state | {"incumbent": "c"},
+    )
+    updates = _track_campaign_updates(control)
+    replay = control.finish_final(
+        "campaign",
+        {"candidate": "c"},
+        {"verdict": "PASS"},
+        transition=lambda _: pytest.fail("idempotent finish_final replay must not rerun"),
+    )
+    assert replay == first
+    assert control.read("campaign") == first
+    assert updates() == 0
+
+
+def test_recover_unstarted_skips_update_when_raced_before_write_transaction(control, monkeypatch):
+    claim(control, "overrun", domains=("first-device",))
+    control.launch("campaign", "overrun")
+    claim(control, "reserved")
+    control.settle("campaign", "overrun", {}, actual_ms=201, cleanup_verified=False)
+    before = control.read("campaign")
+    other = WorkControl(control.store)
+    updates = _track_campaign_updates(control)
+    real_read = control.read
+    raced = False
+
+    def read_with_concurrent_release(name):
+        nonlocal raced
+        doc = real_read(name)
+        if not raced:
+            raced = True
+            other.recover_unstarted(name)
+        return doc
+
+    monkeypatch.setattr(control, "read", read_with_concurrent_release)
+    result = control.recover_unstarted("campaign")
+    assert raced
+    assert updates() == 1
+    assert result == real_read("campaign")
+    assert result["revision"] == before["revision"] + 1
+    assert result["operations"]["reserved"]["receipt"] == {"not_started": "blocked"}
+
+
+def test_identity_update_skips_sql_update_and_preserves_revision_for_next_cas(control):
+    before = control.read("campaign")
+    assert before["revision"] == 0
+    updates = _track_campaign_updates(control)
+    unchanged = control.update("campaign", before["revision"], lambda state: dict(state))
+    assert unchanged == before
+    assert unchanged["revision"] == 0
+    assert control.read("campaign") == before
+    assert updates() == 0
+    with pytest.raises(ValueError, match="Stale"):
+        control.update("campaign", before["revision"] + 1, lambda state: dict(state))
+    assert updates() == 0
+    mutated = control.update("campaign", before["revision"], lambda state: state | {"x": 1})
+    assert mutated["revision"] == 1
+    assert mutated["state"] == before["state"] | {"x": 1}
+    assert updates() == 1

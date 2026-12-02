@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from tools import build_dsh_plugin
+from tools.build_antigravity_plugin import build_plugin as build_antigravity_plugin
 from tools.build_codex_plugin import build_plugin as build_codex_plugin
 from tools.build_workswarm_plugin import build_plugin as build_workswarm_plugin
 from tools.plugin_bundle import PROJECT, _io_path
@@ -25,9 +26,19 @@ TEMPLATES = {
     "codex": "plugins/inferrsi/plugin.json",
     "workswarm": "plugins/workswarm/inferrsi/manifest.json",
     "dsh": "plugins/inferrsi-dsh/package.json",
+    "antigravity": "plugins/inferrsi-antigravity/plugin.json",
 }
-METADATA_FILES = {"codex": "plugin.json", "workswarm": "manifest.json", "dsh": "package.json"}
-RELEASE_BUILDERS = {"codex": build_codex_plugin, "workswarm": build_workswarm_plugin}
+METADATA_FILES = {
+    "codex": "plugin.json",
+    "workswarm": "manifest.json",
+    "dsh": "package.json",
+    "antigravity": "plugin.json",
+}
+RELEASE_BUILDERS = {
+    "codex": build_codex_plugin,
+    "workswarm": build_workswarm_plugin,
+    "antigravity": build_antigravity_plugin,
+}
 
 
 def make_checkout(root, generated_version):
@@ -42,6 +53,7 @@ def make_checkout(root, generated_version):
         "docs/guides/plugins/codex-plugin.md",
         "docs/guides/plugins/workswarm-plugin.md",
         "docs/guides/plugins/dsh-plugin.md",
+        "docs/guides/plugins/antigravity-plugin.md",
     ):
         target = project / relative
         target.parent.mkdir(parents=True, exist_ok=True)

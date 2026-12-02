@@ -129,6 +129,58 @@ def test_checkout_skill_pin_tracks_backend_weight(tmp_path, query, before, after
             assert fresh[0]["decision_card"] == pin
 
 
+@pytest.mark.parametrize("declaration", ["header", "embedded", "sidecar"])
+def test_find_pin_follows_effective_checkout_backend(tmp_path, declaration):
+    skill = tmp_path / "queue-drain"
+    skill.mkdir()
+    body = skill / "SKILL.md"
+    declared_in = body
+    header = "---\nname: queue-drain\ndescription: marigold scheduling\n"
+    if declaration == "header":
+        header += "backend: rocm\n"
+    elif declaration == "embedded":
+        header += 'metadata:\n  inferrsi: |\n    {"backend":"rocm"}\n'
+    else:
+        declared_in = skill / "metadata.json"
+        declared_in.write_text('{"backend":"rocm"}', encoding="utf-8")
+    body.write_text(header + "---\nDrain the queue.\n", encoding="utf-8")
+
+    def snapshot():
+        return load_corpus(tmp_path, kinds=("skill",))
+
+    def decision(corpus):
+        hit, = find("cuda marigold", corpus, decision_cards=True)["items"]
+        return hit["decision_card"]
+
+    index = tmp_path / "skill-index.json"
+
+    def register(backend):
+        entry = {"path": skill.name, "backend": backend}
+        index.write_text(json.dumps({"schema_version": 1, "skills": {skill.name: entry}}),
+                         encoding="utf-8")
+
+    flat = snapshot()
+    pin = decision(flat)
+    assert pin["revision"]
+    register("ascend")  # Both rocm and ascend carry the same weight for a CUDA query.
+    indexed = snapshot()
+    assert decision(flat) == decision(indexed) == pin
+    index.unlink()
+    assert decision(indexed) == pin
+
+    register("cuda")
+    assert decision(flat)["status"] == "unavailable"
+    matching = snapshot()
+    assert decision(matching) == pin
+    index.unlink()
+    assert decision(matching)["status"] == "unavailable"
+
+    # Even an equal-weight declaration cannot replace the bytes that were ranked.
+    declared_in.write_bytes(declared_in.read_bytes().replace(b"rocm", b"ascend"))
+    assert decision(flat)["reason"] == "Source changed after ranking; repeat Find"
+    assert decision(snapshot())["revision"] != pin["revision"]
+
+
 @pytest.mark.parametrize("failure", ["registration", "preview"])
 def test_find_reports_safe_decision_source_failure(tmp_path, monkeypatch, failure):
     from inferrsi.knowledge import knowledge_find, skill_catalog
@@ -280,8 +332,16 @@ def test_real_case_finding_links_follow_visible_order_and_reopen_original(capsys
         assert card["declared"]["empirical_validation"] == "not_run"
         source = cli(capsys, read["source_read_args"])
         assert source["revision"] == link["revision"]
+        source_parts = [source["content"]]
+        page = source
+        while continuation := page.get("next_read_args"):
+            page = cli(capsys, continuation)
+            assert page["revision"] == link["revision"]
+            assert page["content_resource"] == source["content_resource"]
+            source_parts.append(page["content"])
         assert cli(capsys, read["next_read_args"])["revision"] == link["revision"]
-        assert card["declared"]["finding"] == json.loads(source["content"])["findings"][position]
+        source_findings = json.loads("".join(source_parts))["findings"]
+        assert card["declared"]["finding"] == source_findings[position]
         compact = compact_read(capsys, link, read)["card"]
         assert compact["finding_context"]["scope"] == card["declared"]["finding"]["scope"]
         assert compact["declared"]["origin"] == card["declared"]["origin"]
@@ -336,7 +396,14 @@ def test_author_id_reordering_and_missing_checkout_revision(tmp_path, capsys):
     path.write_text(json.dumps(record))
     stale = find("trace loss", corpus, decision_cards=True)
     assert stale["items"][0].pop("decision_card")["status"] == "unavailable"
-    assert stale == original == find("trace loss", corpus)
+    assert stale == find("trace loss", corpus)
+    stale_hit, = stale["items"]
+    original_hit, = original["items"]
+    assert (stale_hit["score"], stale_hit["findings"]) == (
+        original_hit["score"], original_hit["findings"],
+    )
+    assert "read_args" in original_hit and "read_args" not in stale_hit
+    assert stale_hit["unreadable"] == "Source changed after ranking; repeat Find"
     record["findings"][1]["id"] = "trace-loss"
     record["findings"].reverse()
     path.write_text(json.dumps(record))
@@ -405,6 +472,14 @@ def test_store_record_reopens_retained_metadata_and_body(tmp_path, capsys, entry
     args = ["read", "store:pilot", "--store", str(tmp_path), "--layer", "L1", "--revision"]
     read = cli(capsys, [*args, old])
     assert read["status"] == "partial" and read["source_resource"] is None
+    hit, = cli(capsys, ["find", "pilot", "--store", str(tmp_path), "--kinds", "record",
+                        "--revision", f"store:pilot={old}", "--decision-cards", "--json",
+                        "--limit", "1"])["items"]
+    card = hit["decision_card"]
+    assert (card["ref"], card["revision"], card["card_bytes"]) == (
+        "store:pilot", old, read["card_bytes"],
+    )
+    assert cli(capsys, card["read_args"]) == read
     assert cli(capsys, read["source_read_args"])["revision"] == old
     assert cli(capsys, read["next_read_args"])["content"] == "first note"
     compact = cli(capsys, [*args, old, "--compact"])

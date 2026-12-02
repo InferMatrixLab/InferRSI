@@ -10,11 +10,11 @@ import pytest
 
 from inferrsi.apps.cli import main
 from inferrsi.apps.storage import artifacts
-from inferrsi.harness import artifact_primitives
-from inferrsi.harness.records import evidence, knowledge_capture
-from inferrsi.knowledge import knowledge_operations
+from inferrsi.harness.records import artifact_primitives, evidence, knowledge_capture
+from inferrsi.knowledge import knowledge_find, knowledge_operations
+from tests.fixtures.campaign_intake import approved_start, preparation_arguments
 from tests.fixtures.diagnosis import diagnosis_args
-from tests.fixtures.target_review import calibration, write_review
+from tests.fixtures.target_review import service_review
 
 
 @pytest.fixture(autouse=True)
@@ -27,7 +27,8 @@ def no_fingerprints(monkeypatch):
 
     # Keep imported functions intact; only their defining modules see the guard.
     for module in (
-        artifact_primitives, artifacts, evidence, knowledge_capture, knowledge_operations,
+        artifact_primitives, artifacts, evidence, knowledge_capture,
+        knowledge_find, knowledge_operations,
     ):
         monkeypatch.setattr(module, "hashlib", SimpleNamespace(sha256=forbidden))
     yield
@@ -122,6 +123,7 @@ def settings():
             "mode": "absolute",
             "dataset": "synthetic",
             "scorer": "exact-v1",
+            "unit": "points",
             "samples": 2,
             "key": "quality",
             "direction": "maximize",
@@ -129,34 +131,6 @@ def settings():
         },
         "stagnation": {"rounds": 2, "action": "advisory"},
     }
-
-
-def service_review(root, conditions, revision, config):
-    objectives = [obj for obj in config["objectives"] if obj["gain"]]
-    measurements = {
-        obj["id"]: {
-            **calibration(obj["unit"], obj["direction"]),
-            "metric": obj["key"], "baseline_samples": [100, 100], "attainable_value": 90,
-            "aggregate": obj["aggregate"], "scenario": obj["scenario"],
-            "threshold_type": obj["threshold_type"],
-        }
-        for obj in objectives
-    }
-    context = {
-        "conditions": conditions, "baseline_revision": revision, "scenarios": config["scenarios"],
-    }
-    return write_review(
-        root.with_suffix(".review.json"), context, measurements,
-        {obj["id"]: obj["gain_threshold"] for obj in objectives},
-    )
-
-
-def calibrate_start(campaign):
-    revision = subprocess.check_output(
-        ["git", "-C", campaign["repo"], "rev-parse", "HEAD"], text=True
-    ).strip()
-    config = json.loads(campaign["config"].read_text())
-    return service_review(campaign["root"], config["conditions"], revision, config)
 
 
 @pytest.fixture
@@ -173,10 +147,9 @@ def campaign(tmp_path, capsys):
     instructions.write_text("Synthetic service control; no model claims.")
     configuration = tmp_path / "evaluation.json"
     configuration.write_text(json.dumps(settings()))
-    campaign = {"repo": repo, "root": root, "config": configuration, "capsys": capsys}
-    campaign["start"] = [
-        "campaign",
-        "start",
+    args = [
+        "session",
+        "start", "project",
         "--session",
         str(root),
         "--repo",
@@ -191,8 +164,6 @@ def campaign(tmp_path, capsys):
         "service_reuse",
         "--evaluation-config",
         str(configuration),
-        "--target-review",
-        calibrate_start(campaign),
         "--rounds",
         "8",
         "--max-minutes",
@@ -202,29 +173,44 @@ def campaign(tmp_path, capsys):
         "--final-reserve-seconds",
         "30",
     ]
-    return campaign
+    return {"repo": repo, "root": root, "start": args, "config": configuration, "capsys": capsys}
 
 
 def call(campaign, action, *extra, expected=0):
-    if action == "refresh-references" and not {"--retry-of", "--target-review"}.intersection(extra):
-        conditions = json.loads(Path(extra[extra.index("--conditions") + 1]).read_text())
+    if (action == "refresh-references" and "--retry-of" not in extra
+            and "--target-review" not in extra and "--drift" not in extra):
         root = campaign["root"]
         plan = json.loads((root / "plan.json").read_text())
-        review = service_review(
-            root, conditions, plan["baseline_revision"], plan["evaluation_settings"]
-        )
+        state = json.loads((root / "state.json").read_text())
+        config = plan["evaluation_settings"]
+        if "--conditions" in extra:
+            if protocol := state.get("stage_protocol"):
+                config = json.loads((root / protocol).read_text())
+            conditions = json.loads(Path(extra[extra.index("--conditions") + 1]).read_text())
+        else:
+            if "--next-stage" in extra:
+                targets = state.get("stage_transitions", [])[state.get("stage_index", 0):]
+                if targets:
+                    config = targets[0]["settings"]
+            elif "--stage-config" in extra:
+                descriptor = json.loads(Path(extra[extra.index("--stage-config") + 1]).read_text())
+                stage = root / "frozen/protocol" / descriptor["evaluation_config"]
+                if stage.is_file():
+                    config = json.loads(stage.read_text())
+            conditions = config["conditions"]
+        review = service_review(root, conditions, plan["baseline_revision"], config)
         extra = (*extra, "--target-review", review)
     args = (
-        campaign["start"]
+        approved_start(campaign["start"])
         if action == "start"
-        else ["campaign", action, "--session", str(campaign["root"]), *map(str, extra)]
+        else ["session", action, "--session", str(campaign["root"]), *map(str, extra)]
     )
     assert main(args) == expected
     return json.loads(campaign["capsys"].readouterr().out)
 
 
 def diagnose(campaign):
-    assert main(diagnosis_args(campaign["root"], "campaign")) == 0
+    assert main(diagnosis_args(campaign["root"], "session")) == 0
     campaign["capsys"].readouterr()
 
 
@@ -248,5 +234,7 @@ def submit(campaign, *, expected=0, retry=None, **changes):
 
 def rejected(arguments):
     with pytest.raises(SystemExit) as raised:
+        if arguments[:3] == ["session", "start", "project"]:
+            arguments = preparation_arguments(arguments)
         main(arguments)
     return raised.value.code

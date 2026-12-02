@@ -1,0 +1,670 @@
+"""Drive Box through the owning managed session and its ordinary evaluator."""
+
+import os
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from inferrsi.apps.workflows.session import run
+from inferrsi.box.protocol import SCHEMA_VERSION, Identity, decode, encode
+from inferrsi.box.serving import ServingAdmission
+from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
+from inferrsi.harness.executor.serving import _attempt, box_search
+from inferrsi.harness.executor.serving.box_search import (
+    BoxSearchProfile,
+    conditions_digest,
+    protocol_digest,
+)
+from inferrsi.harness.manager import (
+    BaselineSession,
+    DiagnoseSession,
+    EvaluateSessionRound,
+    FinalizeSession,
+    RecoverSession,
+    RefreshSessionReferences,
+    ScreenServiceCandidates,
+    SessionStatus,
+    StartProjectSession,
+)
+from inferrsi.harness.records import service_io
+from inferrsi.harness.records.atomic_json import atomic_write_json
+from tests.fixtures.diagnosis import diagnosis_evidence
+from tests.fixtures.service_reuse import settings
+
+pytestmark = pytest.mark.skipif(
+    os.name != "posix" or not hasattr(socket, "AF_UNIX"), reason="private Unix socket fixture",
+)
+
+
+def git(repo, *argv):
+    return subprocess.check_output(
+        ["git", "-C", str(repo), "-c", "user.name=Fixture",
+         "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", *argv],
+        text=True,
+    ).strip()
+
+
+def commit(repo, source):
+    (repo / "engine.py").write_text("def predict(value):\n    return " + source + "\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "Synthetic service version")
+    return git(repo, "rev-parse", "HEAD")
+
+
+def operation(request, **options):
+    return run(request, project=None, **options)
+
+
+def campaign(
+    tmp_path, fault=None, *, static_check=False, pre_check=None, staged=False, launcher=None,
+    guard=None,
+):
+    repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
+    repo.mkdir()
+    protocol.mkdir()
+    git(repo, "init", "-q")
+    baseline = commit(repo, "value + 1, 100")
+    candidates = []
+    for name, source in (("equivalent", "1 + value, 80"), ("distinct", "value + 9, 70")):
+        candidate = tmp_path / name
+        git(repo, "worktree", "add", "--quiet", "--detach", str(candidate), baseline)
+        candidates.append((candidate, commit(candidate, source)))
+    prefix = [str(launcher)] if launcher is not None else []
+    configuration = settings()
+    configuration["commands"].pop("profile")
+    if guard is not None:
+        configuration["reference_guard"] = guard
+    configuration["conditions"]["effective_config"] = {"fault": fault}
+    configuration["sampling"]["stage_timeout_seconds"] = (
+        1.5 if fault in ("timeout", "undrained_stream", "undrained_restore") else 10.0
+    )
+    configuration["scenarios"] = [
+        {"id": "a", "workload": "synthetic", "requests": 2, "required_successes": 2}
+    ]
+    configuration["objectives"] = [{**configuration["objectives"][0], "id": "latency"}]
+    configuration["ranking"] = ["latency"]
+    cpu_protocol = Path(__file__).resolve().parents[1] / "fixtures/box_serving_protocol.py"
+    shutil.copyfile(cpu_protocol, protocol / "protocol.py")
+    def enroll(config, config_path=None):
+        profile = BoxSearchProfile(
+            id="cpu-fixture", qualification="synthetic-cpu-conformance",
+            device="cpu-fixture-device",
+            conditions_digest=conditions_digest(config["conditions"]),
+            protocol_digest=protocol_digest(
+                protocol, config, python=sys.executable, prefix=prefix, configuration=config_path,
+            ),
+            module="engine", module_path="engine.py", targets=("predict",),
+            workload="predict", workload_input=1, reset_items=("requests",),
+            warmup_requests=1, participant="cpu-fixture-process",
+        )
+        config["box_search_profile"] = profile.registration
+        return profile
+
+    if staged:
+        formal = {**configuration, "protocol_id": "formal"}
+        formal_config = protocol / "formal.json"
+        atomic_write_json(formal_config, formal)
+        formal_profile = enroll(formal, formal_config)
+        atomic_write_json(formal_config, formal)
+        configuration["staged_evaluation"] = {
+            "initial_stage_id": "quick", "formal_stage_id": "formal",
+            "transitions": [{
+                "stage_id": "formal", "after_completed_rounds": 1,
+                "evaluation_config": "formal.json", "switch_timeout_seconds": 30,
+                "first_round_timeout_seconds": 15,
+            }],
+        }
+    profile = enroll(configuration)
+    configuration_path = tmp_path / "evaluation.json"
+    atomic_write_json(configuration_path, configuration)
+    instructions = tmp_path / "TASK.md"
+    instructions.write_text("Synthetic service integration fixture.\n")
+    operation(StartProjectSession(
+        session=root, repo=repo, include=["engine.py"], protocol=protocol,
+        instructions=instructions, evaluation_config=configuration_path,
+        evaluation_mode="service_reuse" if guard is None else None,
+        condition="CPU fixture", rounds=2, max_minutes=4,
+        evaluation_timeout_seconds=15, final_reserve_seconds=30, python=sys.executable,
+        candidate_static_check=static_check, candidate_pre_check=pre_check,
+        evaluation_prefix=shlex.join(prefix),
+    ))
+    operation(BaselineSession(session=root))
+    operation(DiagnoseSession(
+        session=root, bottleneck="Synthetic operation", evidence=diagnosis_evidence(root)
+    ))
+    if staged:
+        commit(repo, "value + 1, 90")
+        operation(EvaluateSessionRound(session=root, candidate=repo, hypothesis="Stage parent"))
+        switched = operation(RefreshSessionReferences(
+            session=root, next_stage=True, reason="Advance frozen stage",
+        ))
+        assert switched["reference_epoch"] == 1
+        operation(DiagnoseSession(
+            session=root, bottleneck="Formal workload", evidence=diagnosis_evidence(root),
+        ))
+        profile = formal_profile
+    lease = DeviceLease(tmp_path / "leases")
+    return root, baseline, candidates, profile, lease
+
+
+def screen(root, candidates, profile, lease, *, cancel=None):
+    profiles = {profile.registration: profile} if profile else None
+    return operation(
+        ScreenServiceCandidates(session=root, candidates=tuple(path for path, _ in candidates)),
+        box_search_profiles=profiles, box_search_lease=lease, cancellation=cancel,
+    )
+
+
+def test_managed_box_search_uses_one_parent_and_keeps_round_and_final_independent(tmp_path):
+    guard = {"max_rounds_without_refresh": 1}
+    root, baseline, candidates, profile, lease = campaign(tmp_path, guard=guard)
+    result = screen(root, candidates, profile, lease)
+    assert result["status"] == "completed", result
+    assert result["source"] == "box_hot_search"
+    assert result["cleanup_verified"] is True
+    assert result["comparison"] == {
+        "protocol": "reference_then_candidate", "reference_guard": guard,
+    }
+    assert result["service_lifetime"] == {"scope": "attempt"}
+    recorded = result["attempts"]
+    executions = [row["execution"] for row in recorded]
+    assert [row["revision"] for row in recorded] == [baseline, *[rev for _, rev in candidates]]
+    assert [row["measurements"]["values"]["latency"] for row in executions] == [100, 80, 70]
+    assert [row["quality_score"] for row in executions] == [1, 1, 0]
+    assert [row["assessment"]["verdict"] for row in executions] == ["PASS", "PASS", "FAIL"]
+    assert all(not row["assessment"]["eligible"] for row in executions)
+    assert len({row["binding"]["service_id"] for row in executions}) == 1
+    parent_workspace = str((root / recorded[0]["path"] / "workspace").resolve())
+    activations, request_ids, pids = set(), set(), set()
+    for row in executions:
+        box = row["box"]
+        assert box["parent_restored"] is True
+        assert box["source_after"]["details"]["patch_stack"] == []
+        activation = box["activation"]
+        assert activation["loaded_root"] == parent_workspace
+        assert activation["loaded_revision"] == baseline
+        assert activation["profile"] == profile.registration
+        assert activation["identity"]["instance_id"] == result["instance_id"]
+        assert activation["identity"]["lease_id"] == result["lease_id"]
+        activations.add(activation["identity"]["activation_id"])
+        for step in row["steps"]:
+            if step["id"] == "ready":
+                assert step["result"]["loaded_root"] == parent_workspace
+                assert step["result"]["loaded_revision"] == baseline
+                pids.add(step["result"]["owner_pid"])
+            if audit := step.get("box_request_audit"):
+                for request in audit["requests"]:
+                    ancestry = dict(request)
+                    assert ancestry.pop("stage_id") == audit["stage_id"]
+                    request_id = ancestry.pop("request_id")
+                    assert request_id not in request_ids
+                    request_ids.add(request_id)
+                    assert ancestry == activation
+    assert len(activations) == 3
+    assert len(pids) == 1
+    assert len(request_ids) == 3 * (1 + 2 * 2 + 2)
+    assert operation(SessionStatus(session=root))["rounds"] == []
+
+    chosen, revision = candidates[0]
+    operation(EvaluateSessionRound(session=root, candidate=chosen, hypothesis="CPU source body"))
+    with pytest.raises(ValueError, match="reference_rounds_exceeded"):
+        screen(root, candidates, profile, lease)
+    operation(FinalizeSession(session=root, reason="Independent confirmation"))
+    for kind in ("rounds/round-01", "final"):
+        attempted = list((root / kind).glob("attempt-*"))
+        assert len(attempted) == 1
+        execution = service_io.read(attempted[0] / "execution/execution.json")
+        assert execution["assessment"]["verdict"] == "PASS"
+        assert execution["cleanup_verified"] is True
+        assert execution["binding"]["service_id"] != result["service_id"]
+        ready = next(step["result"] for step in execution["steps"] if step["id"] == "ready")
+        assert ready["owner_pid"] not in pids
+        assert ready["loaded_revision"] == revision
+        assert ready["loaded_root"] == str(attempted[0] / "workspace")
+        assert "box" not in execution
+
+
+def test_unenrolled_profile_uses_independent_search(tmp_path):
+    root, _, candidates, _, lease = campaign(tmp_path)
+    evaluated = screen(root, candidates, None, lease)
+    assert evaluated["status"] == "completed", evaluated
+    assert evaluated["source"] == "independent_search"
+    assert evaluated["fallback_reason"] == "profile_or_frozen_policy_not_enrolled"
+    rows = [row["execution"] for row in evaluated["attempts"]]
+    assert len({row["binding"]["service_id"] for row in rows}) == 3
+    assert all(row["cleanup_verified"] and not row["assessment"]["eligible"] for row in rows)
+
+
+@pytest.mark.parametrize(("fault", "attempt_count", "failure"), [
+    ("wrong_activation", 1, "readiness did not bind"),
+    ("stale_sample", 3, "stale or incompatible Box request evidence"),
+    ("undrained_stream", 2, "warmup-001:"),
+    ("undrained_restore", 2, "uninstall did not settle"),
+    ("partial_rollback", 3, "code rolled_back"),
+    ("unknown_rollback", 2, "uninstall did not settle"),
+    ("timeout", 2, "install did not settle"),
+    ("lost_owner", 2, "install did not settle"),
+])
+def test_fault_isolated_before_next_candidate(tmp_path, fault, attempt_count, failure):
+    root, _, candidates, profile, lease = campaign(tmp_path, fault)
+    result = screen(root, candidates, profile, lease)
+    assert result["status"] == "inconclusive", result
+    assert result["source"] == "box_hot_search"
+    assert result["cleanup_verified"] is True
+    assert len(result["attempts"]) == attempt_count
+    failed = result["attempts"][-1]["execution"]
+    assert failure in failed["assessment"]["reason"]
+    assert failed["assessment"]["eligible"] is False
+    assert not failed["box"].get("parent_restored")
+    batch = (root / result["attempts"][0]["path"]).parent
+    assert service_io.read(batch / "service/owner.json")["domain_empty"] is True
+    with lease.acquire(profile.device):
+        assert not (root / "service-search-owner.json").exists()
+
+
+def test_incomplete_sample_retires_admission(tmp_path):
+    identity = Identity("instance", "lease", "fixture", 0, "parent")
+    admission = ServingAdmission(
+        SimpleNamespace(identity=identity), profile="fixture", loaded_root=tmp_path,
+        loaded_revision="parent", parent_hash="a" * 64,
+    )
+
+    def control(message):
+        return decode(admission.handle(encode({"schema_version": SCHEMA_VERSION, **message})))
+
+    with pytest.raises(BrokenPipeError), admission.request():
+        raise BrokenPipeError("ordinary request disconnected")
+    startup = control({"action": "startup"})["result"]
+    provenance = {key: value for key, value in startup.items() if key != "pid"}
+    deadline = time.monotonic() + 5
+
+    def begin(stage_id):
+        return control({"action": "begin", "stage": {
+            "stage_id": stage_id, "provenance": provenance, "limit": 1, "deadline": deadline,
+        }})
+
+    assert begin("first")["result"] == {"stage_id": "first"}
+    with admission.request("first"):
+        pass
+    finished = control({"action": "finish", "stage_id": "first", "deadline": deadline})
+    assert finished["error"] == "in_doubt"
+    assert "result" not in finished
+    assert control({"action": "startup"})["error"] == "in_doubt"
+    assert begin("second")["error"] == "stale_instance"
+
+
+def test_retry_cannot_hide_a_disconnected_sample(tmp_path):
+    root, _, candidates, profile, lease = campaign(tmp_path, "retry_disconnected_sample")
+    result = screen(root, candidates, profile, lease)
+    assert result["source"] == "box_hot_search"
+    assert result["status"] == "inconclusive", result
+    assert result["cleanup_verified"] is True
+    assert len(result["attempts"]) == 2
+
+    candidate = result["attempts"][1]
+    execution = candidate["execution"]
+    assert execution["failed_stage"] == "warmup-001"
+    assert "service rejected control: in_doubt" in execution["assessment"]["reason"]
+    assert execution["measurements"] is None
+    assert not execution["assessment"]["eligible"]
+    warmup = service_io.read(root / candidate["path"] / "execution/warmup-001/result.json")
+    assert warmup["status"] == "completed" and len(warmup["box_requests"]) == 1
+
+
+def test_cancellation_terminates_owned_service(tmp_path):
+    root, _, candidates, profile, lease = campaign(tmp_path, "cancelled")
+    cancel = threading.Event()
+
+    def request_cancel():
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not any((root / "search").glob("*/install-entered")):
+            if cancel.wait(0.01):
+                return
+        cancel.set()
+
+    thread = threading.Thread(target=request_cancel, daemon=True)
+    thread.start()
+    try:
+        result = screen(root, candidates, profile, lease, cancel=cancel)
+    finally:
+        cancel.set()
+        thread.join()
+    assert result["status"] == "inconclusive", result
+    assert result["cleanup_verified"] is True
+    assert len(result["attempts"]) == 2
+    assert "install did not settle" in result["attempts"][-1]["execution"]["assessment"]["reason"]
+    assert list((root / "search").glob("*/install-entered"))
+
+
+def test_unknown_cleanup_blocks_formal_attempt_and_device_reuse(tmp_path, monkeypatch):
+    root, _, candidates, profile, lease = campaign(tmp_path, "unknown_cleanup")
+    close = box_search.ManagedBoxSearch.close
+    inspected = []
+
+    def inspect_before_close(managed):
+        if not managed._sealed:
+            assert operation(SessionStatus(session=root))["box_search_cleanup_state"] == "running"
+            for path in managed.directory.glob("*/execution/execution.json"):
+                value = service_io.read(path)
+                assert value["cleanup_verified"] is None
+                assert value["assessment"]["reason"] == "search_batch_cleanup_pending"
+                assert value["assessment"]["eligible"] is False
+                if "checkpoint" in value:
+                    assert value["checkpoint"]["assessment"] == value["assessment"]
+                inspected.append(path)
+        return close(managed)
+
+    monkeypatch.setattr(box_search.ManagedBoxSearch, "close", inspect_before_close)
+    result = screen(root, candidates, profile, lease)
+    assert result["status"] == "inconclusive", result
+    assert result["cleanup_verified"] is False
+    assert len(inspected) == 3
+    for attempt in result["attempts"]:
+        retained = service_io.read(root / attempt["path"] / "execution/execution.json")
+        assert retained == attempt["execution"]
+        assert retained["assessment"]["verdict"] == "INCONCLUSIVE"
+        assert retained["cleanup_verified"] is False
+        assert retained["assessment"]["eligible"] is False
+    status = operation(SessionStatus(session=root))
+    assert status["box_search_cleanup_state"] == "unverified_terminal"
+    assert status["next_action"] == "retire_unverified_service_search"
+    assert status["box_search_owner_record"] == "service-search-owner.json"
+    owner = service_io.read(root / status["box_search_owner_record"])
+    assert owner["path"] == str(Path(result["attempts"][0]["path"]).parent)
+    with pytest.raises(ValueError, match="This campaign cannot resume"):
+        operation(RecoverSession(session=root))
+    with pytest.raises(LeaseError, match="device quarantined"):
+        lease.acquire(profile.device)
+    with pytest.raises(ValueError, match="cleanup requires reconciliation"):
+        path, _ = candidates[0]
+        operation(EvaluateSessionRound(session=root, candidate=path, hypothesis="CPU body"))
+
+
+def test_reactivation_of_same_revision_rejects_previous_request_receipts(tmp_path):
+    root, _, candidates, profile, lease = campaign(tmp_path, "stale_sample")
+    result = screen(root, [candidates[0], candidates[0]], profile, lease)
+    assert result["status"] == "inconclusive", result
+    assert result["cleanup_verified"] is True
+    first, second = (row["execution"] for row in result["attempts"][1:])
+    identity, reactivated = (row["box"]["activation"] for row in (first, second))
+    assert identity["revision"] == reactivated["revision"]
+    assert identity["artifact_id"] == reactivated["artifact_id"]
+    assert identity["identity"]["activation_id"] != reactivated["identity"]["activation_id"]
+    assert "stale or incompatible Box request evidence" in second["assessment"]["reason"]
+    assert second["measurements"] is None
+
+
+def test_candidate_matching_the_parent_revision_uses_independent_search(tmp_path):
+    root, baseline, candidates, profile, lease = campaign(tmp_path)
+    result = screen(root, [(tmp_path / "repo", baseline), candidates[0]], profile, lease)
+    assert result["status"] == "completed", result
+    assert result["source"] == "independent_search"
+    assert result["fallback_reason"] == "candidate_matches_parent_revision"
+    assert [row["revision"] for row in result["attempts"]] == [baseline, baseline, candidates[0][1]]
+
+
+def test_unrelated_candidate_delta_uses_independent_search(tmp_path):
+    root, _, candidates, profile, lease = campaign(tmp_path)
+    other_change, _ = candidates[1]
+    (other_change / "outside.py").write_text("# outside the enrolled module\n")
+    git(other_change, "add", "outside.py")
+    git(other_change, "commit", "-qm", "Additional path in candidate")
+    result = screen(root, candidates, profile, lease)
+    assert result["status"] == "completed", result
+    assert result["source"] == "independent_search"
+    assert result["fallback_reason"] == "candidate_delta_outside_enrolled_module"
+    ids = {row["execution"]["binding"]["service_id"] for row in result["attempts"]}
+    assert len(ids) == 3
+
+
+@pytest.mark.parametrize("static_check,pre_check", [(True, None), (False, "l1")])
+def test_opt_in_static_check_stays_on_the_independent_round_path(tmp_path, static_check, pre_check):
+    root, _, candidates, profile, lease = campaign(
+        tmp_path, static_check=static_check, pre_check=pre_check,
+    )
+    with pytest.raises(ValueError, match="session round for the frozen candidate static check"):
+        screen(root, candidates, profile, lease)
+    assert not (root / "search").exists()
+    assert not (root / "service-search-owner.json").exists()
+
+
+def test_frozen_reference_short_check_stays_on_the_independent_round_path(tmp_path):
+    guard = {"max_rounds_without_refresh": 2, "short_check": {
+        "command": ["{python}", "{protocol}/protocol.py", "short-check",
+                    "{candidate}", "{service_receipt}", "{result}"],
+        "metric_key": "seconds", "unit": "ms", "max_drift_pct": 1,
+        "check_point": "before_comparison",
+    }}
+    root, _, candidates, profile, lease = campaign(tmp_path, guard=guard)
+    with pytest.raises(ValueError, match="session round for the frozen reference short-check"):
+        screen(root, candidates, profile, lease)
+    assert not (root / "search").exists()
+    assert not (root / "service-search-owner.json").exists()
+
+    candidate, _ = candidates[0]
+    operation(EvaluateSessionRound(session=root, candidate=candidate, hypothesis="CPU source"))
+    (attempt,) = (root / "rounds/round-01").glob("attempt-*")
+    execution = service_io.read(attempt / "execution/execution.json")
+    assert execution["short_check"]["drift_pct"] == 0
+    assert execution["assessment"]["verdict"] == "PASS"
+
+
+def test_ordinary_ingress_is_excluded_during_sampled_windows(tmp_path):
+    root, _, candidates, profile, lease = campaign(tmp_path, "admission_windows")
+    result = screen(root, candidates, profile, lease)
+    assert result["status"] == "completed", result
+    batch = (root / result["attempts"][0]["path"]).parent
+    assert (batch / "unscoped-accepted").is_file()
+    assert (batch / "unscoped-rejected").is_file()
+
+
+@pytest.mark.parametrize("hot", [False, True])
+def test_staged_search_uses_the_active_reference_epoch(tmp_path, hot):
+    root, _, candidates, profile, lease = campaign(tmp_path, staged=True)
+    result = screen(root, candidates, profile if hot else None, lease)
+    assert result["status"] == "completed", result
+    assert result["source"] == ("box_hot_search" if hot else "independent_search")
+    assert result["cleanup_verified"] is True
+    for attempt in result["attempts"]:
+        execution = attempt["execution"]
+        binding = execution["binding"]
+        assert binding["reference_epoch"] == 1
+        assert binding["stage_id"] == binding["protocol_id"] == "formal"
+        assert binding["stage_protocol"] == "frozen/protocol/formal.json"
+        assert execution["assessment"]["eligible"] is False
+        assert service_io.read(root / attempt["path"] / "execution/execution.json") == execution
+    assert not (root / "service-search-owner.json").exists()
+    status = operation(SessionStatus(session=root))
+    assert status["reference_epoch"] == 1
+    assert len(status["rounds"]) == 1
+
+
+def test_prelaunch_exception_leaves_campaign_unblocked(tmp_path, monkeypatch):
+    root, _, candidates, _, lease = campaign(tmp_path)
+    write = _attempt.atomic_write_json
+
+    def fail_request(path, value):
+        if path.name == "request.json" and "search" in path.parts:
+            assert not (root / "service-search-owner.json").exists()
+            raise OSError("synthetic preparation failure")
+        write(path, value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_attempt, "atomic_write_json", fail_request)
+        result = screen(root, candidates, None, lease)
+    assert result["status"] == "inconclusive"
+    assert result["cleanup_verified"] is True
+    assert "synthetic preparation failure" in result["error"]
+    assert not (root / "service-search-owner.json").exists()
+    assert not list((root / "search").glob("**/service/owner.json"))
+    assert screen(root, candidates, None, lease)["status"] == "completed"
+
+
+def test_unstarted_box_construction_does_not_quarantine_device(tmp_path, monkeypatch):
+    root, _, candidates, profile, lease = campaign(tmp_path)
+
+    def fail_scratch(*args, **kwargs):
+        raise OSError("synthetic scratch failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(box_search, "TemporaryDirectory", fail_scratch)
+        result = screen(root, candidates, profile, lease)
+    assert result["status"] == "inconclusive"
+    assert result["cleanup_verified"] is True
+    assert "synthetic scratch failure" in result["error"]
+    with lease.acquire(profile.device):
+        assert not (root / "service-search-owner.json").exists()
+
+
+@pytest.mark.parametrize("hot", [False, True])
+def test_vanished_launcher_proves_no_service_and_allows_search_retry(tmp_path, hot):
+    launcher = tmp_path / "synthetic-service-launcher"
+    launcher.write_text('#!/bin/sh\nexec "$@"\n')
+    launcher.chmod(0o755)
+    root, _, candidates, profile, lease = campaign(tmp_path, launcher=launcher)
+    launcher.rename(launcher.with_suffix(".held"))
+
+    failed = screen(root, candidates, profile if hot else None, lease)
+    assert failed["status"] == "inconclusive"
+    assert failed["cleanup_verified"] is True
+    assert failed["source"] == ("box_hot_search" if hot else "independent_search")
+    assert len(failed["attempts"]) == 1
+    parent = failed["attempts"][0]
+    execution = parent["execution"]
+    assert execution["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert execution["assessment"]["eligible"] is False
+    assert execution["cleanup_verified"] is True
+    assert "FileNotFoundError" in execution["assessment"]["reason"]
+    precheck, service = execution["steps"][:2]
+    assert precheck["id"] == "precheck" and precheck["cleanup_verified"] is True
+    assert service["id"] == "service" and service["launch_status"] == "not_spawned"
+    owner_dir = root if hot else root / parent["path"]
+    proof = service_io.read(owner_dir / service["owner_path"])
+    assert proof["launch_status"] == "not_spawned"
+    assert proof["pid"] is proof["started_at"] is proof["process_group_id"] is None
+    assert proof["ended_at"] and proof["domain_empty"] is True
+    assert not (root / "service-search-owner.json").exists()
+    assert operation(SessionStatus(session=root))["state"] == "active"
+    with lease.acquire(profile.device):
+        pass
+
+    launcher.with_suffix(".held").rename(launcher)
+    retried = screen(root, candidates, profile if hot else None, lease)
+    assert retried["status"] == "completed", retried
+
+
+def test_attached_lab_start_retries_connection_refused_between_bind_and_listen(tmp_path):
+    """Startup polling tolerates bind()-before-listen() but fails fast on owner/protocol errors."""
+    sock_path = tmp_path / "box.sock"
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(sock_path))
+    identity = Identity("inst", "act", "participant", 0, "epoch")
+    provenance = {"profile": "p", "revision": "r1"}
+    expected_reply = {"pid": os.getpid(), **provenance}
+    refused = threading.Event()
+    accepted = threading.Event()
+    refused_count = 0
+
+    class _FakeOwner:
+        profile = SimpleNamespace(reset_items=("requests",))
+        socket = sock_path
+        end = time.monotonic() + 5.0
+        process = SimpleNamespace(pid=os.getpid())
+        loaded_revision = "r1"
+        parent_hash = "h1"
+        start_identity = identity
+        cancellation = None
+        owner_lost = False
+        forced_error = None
+        control_calls = 0
+
+        def require_owner(self):
+            if self.owner_lost:
+                raise box_search.BoxSearchError("managed Box process owner was lost")
+
+        def provenance(self, revision, artifact, ident):
+            return provenance
+
+        def control(self, message, deadline):
+            nonlocal refused_count
+            self.control_calls += 1
+            if self.forced_error is not None:
+                raise box_search.BoxSearchError("managed Box control channel failed") from (
+                    self.forced_error
+                )
+            try:
+                return box_search.ManagedBoxSearch.control(self, message, deadline)
+            except box_search.BoxSearchError as error:
+                if isinstance(error.__cause__, ConnectionRefusedError):
+                    refused_count += 1
+                    refused.set()
+                raise
+
+    def _listen_after_refusal():
+        if not refused.wait(timeout=2.0):
+            return
+        server.listen(1)
+        conn, _ = server.accept()
+        with conn:
+            conn.recv(4096)
+            frame = encode({"schema_version": SCHEMA_VERSION, "result": expected_reply}) + b"\n"
+            conn.sendall(frame)
+            accepted.set()
+
+    owner = _FakeOwner()
+    lab = box_search._AttachedLab(owner)
+    worker = threading.Thread(target=_listen_after_refusal, daemon=True)
+    worker.start()
+    try:
+        assert lab.start(time.monotonic() + 2.0) == identity
+        assert accepted.wait(timeout=1.0)
+        assert refused_count >= 1
+    finally:
+        worker.join(timeout=1.0)
+        server.close()
+
+    # A bound socket that never listens expires with the last ConnectionRefusedError cause.
+    hung_path = tmp_path / "hung.sock"
+    hung = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    hung.bind(str(hung_path))
+    owner.socket = hung_path
+    try:
+        with pytest.raises(
+            TimeoutError, match="startup deadline expired \\(socket refused connections\\)"
+        ) as exc:
+            lab.start(time.monotonic() + 0.05)
+        assert isinstance(exc.value.__cause__, ConnectionRefusedError)
+
+        # A socket that never appears reports a distinct startup timeout diagnostic.
+        owner.socket = tmp_path / "missing.sock"
+        with pytest.raises(
+            TimeoutError, match="startup deadline expired \\(socket never appeared\\)"
+        ) as missing_exc:
+            lab.start(time.monotonic() + 0.03)
+        assert missing_exc.value.__cause__ is None
+
+        # Non-ConnectionRefusedError control failures abort immediately without retrying.
+        owner.socket = hung_path
+        owner.control_calls = 0
+        owner.forced_error = BrokenPipeError("peer reset")
+        with pytest.raises(box_search.BoxSearchError, match="control channel failed"):
+            lab.start(time.monotonic() + 2.0)
+        assert owner.control_calls == 1
+
+        # Lost process owner aborts immediately on require_owner() without calling control().
+        owner.forced_error = None
+        owner.control_calls = 0
+        owner.owner_lost = True
+        with pytest.raises(box_search.BoxSearchError, match="owner was lost"):
+            lab.start(time.monotonic() + 2.0)
+        assert owner.control_calls == 0
+    finally:
+        hung.close()

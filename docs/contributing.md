@@ -25,8 +25,13 @@ details, inject credentials securely at runtime and review artifacts for leaks.
 
 `image` is optional for the control CLI and required to run PNG quality tests.
 Synthetic benchmark scripts belong in `tests/fixtures/`; historical validator
-snapshots in `tests/fixtures/legacy/` remain byte-for-byte frozen. Current runnable
-examples are the three Qwen scripts under `examples/`.
+snapshots in `tests/fixtures/legacy/` remain byte-for-byte frozen. Current model examples are the three Qwen scripts under `examples/`. The
+[CPU external-service walkthrough](../examples/external_service_cpu/README.md)
+is a runnable integration example, with its verifier under `tests/repository/`;
+it does not qualify a model or measure an accelerator.
+
+Run the [Codex Qwen-Image E2E case](e2e-qwen-image-codex.md) on a prepared
+Ascend A2 host to optimize the model and independently measure the delivered patch.
 
 Git treats recorded bundles under `evidence/` and `tests/fixtures/legacy/` as
 exact bytes (`-text`), so checkout and add do not normalize their line endings.
@@ -35,10 +40,10 @@ policy does not renormalize existing blobs or authorize edits to frozen files.
 Nightly checks cover Linux and Windows checkouts with `core.autocrlf` set to
 `false`, `true` and `input`.
 
-Use `harness/serving` for a new model's server and request protocol and
+Use `harness/executor/serving` for a new model's server and request protocol and
 `benchmark/metrics.py` with `benchmark/validators` for its metric and quality checks.
-`harness/trials/external.py` runs any external command as one trial and is the
-same for every model. Use `apps/host/targets` with `harness/data/repo_packs` for
+`harness/executor/trials/external.py` runs any external command as one trial and is the
+same for every model. Use `apps/host/targets` with `resources/repo_packs` for
 repositories, and
 `apps/host/platforms` for hardware. A backend is registered in
 `apps/host/platforms/__init__.py`; its probe command is defined in the
@@ -351,3 +356,69 @@ the four CI lanes retain their current roles.
 For feedback-coupled models, stochastic audio and streaming/graph experiments,
 use the [Omni experiment contract](../src/inferrsi/knowledge/data/skill_library/workflows/governance/rsi-evidence/references/omni-experiments.md) to select
 reference, preflight and executable per-trial qualification checks.
+
+## Recovering the Knowledge declaration check
+
+If `knowledge-model-policy` is missing from the current PR head and the
+[declaration workflow](../.github/workflows/knowledge-model-policy.yml) reports
+`startup_failure` before any job starts, check its annotation and Actions
+**Policy insights** for a blocked `pull_request_target` event. GitHub began
+blocking that event by default in affected public repositories on December 2,
+2026. See the [GitHub announcement](https://blog.github.com/changelog/2026-12-02-github-actions-will-block-pull-request-target-by-default-in-affected-public-repo/)
+and [incident #982](https://github.com/InferMatrixLab/InferRSI/issues/982).
+
+During an outage, a maintainer with workflow-dispatch access can run the existing
+reconciliation on `main`. It checks open PRs targeting `main`.
+
+```bash
+repo=InferMatrixLab/InferRSI
+gh workflow run knowledge-model-policy.yml --repo "$repo" --ref main
+```
+
+After the run finishes, read the required status on the current full PR head SHA.
+
+```bash
+pr=123 # Replace with the PR number.
+head=$(gh pr view "$pr" --repo "$repo" --json headRefOid --jq .headRefOid)
+gh api "repos/$repo/commits/$head/status" \
+  --jq '.statuses[] | select(.context == "knowledge-model-policy") | {state, description, target_url}'
+```
+
+A reconciliation run can return different verdicts for different PRs. Check
+the per-head verdict and its run link. A new PR head needs its own result. See
+the [Knowledge policy](knowledge-model-policy.md) for verdicts and capacity limits.
+
+To restore automatic triggering, a repository administrator reviews inherited
+policies under **Settings → Actions → Policies**. The declaration workflow
+reads PR metadata, runs code from trusted `main`, and writes the required
+commit status. InferRSI uses two active **Restrict events** policies.
+
+- **Knowledge declaration workflow events** (20934) matches only
+  `.github/workflows/knowledge-model-policy.yml` and allows
+  `pull_request_target`, `issue_comment`, `push`, and `workflow_dispatch`.
+- **Block pull_request_target outside Knowledge declarations** (20933) matches
+  every other workflow path. Its allowlist includes the other supported events
+  and omits `pull_request_target`.
+
+Apply and verify the pair together. During the rollout, applying only the
+allow policy also admitted the Skill PR evaluation workflow.
+See the [rollout record](https://github.com/InferMatrixLab/InferRSI/issues/982#issuecomment-7377769091)
+and [GitHub's workflow execution policy guide](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution).
+
+1. Open a docs-only fork draft PR or update its head. Let the automatic
+   declaration run finish, then edit the PR body without changing the head.
+   For both runs, record the run URL, full PR head SHA, status state and
+   description, and the status's `target_url`. Expect a fresh
+   `success / Not applicable` status pointing at each corresponding run.
+2. On the same head, record the Skill PR evaluation run URL. Expect
+   `startup_failure` with zero jobs and check **Policy insights** for the
+   event block on `.github/workflows/skill-eval-pr.yml`.
+3. Confirm that `protect-main` still requires `knowledge-model-policy` from
+   GitHub Actions.
+
+To roll back, restore the prior effective policy configuration. When removing
+the pair, disable the allow policy before removing the restriction on the
+other workflows. Keep the required status in `protect-main`. Existing commit
+statuses remain on the SHAs they were written to. If the rollback blocks
+automatic declaration runs, use the manual dispatch above for new heads until
+automatic triggering is restored.

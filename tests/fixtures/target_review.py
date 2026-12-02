@@ -1,8 +1,12 @@
 """Preparation inputs for project campaign tests with synthetic metric values."""
 
 import json
+import shlex
 
-from inferrsi.harness.candidates import identity
+from inferrsi.apps.cli.arguments import parser
+from inferrsi.harness.executor import service_revision
+from inferrsi.harness.executor.candidates import identity
+from inferrsi.harness.records.artifact_primitives import sha256
 
 
 def calibration(unit, direction):
@@ -29,15 +33,55 @@ def write_review(path, context, measurements, targets):
     return str(path)
 
 
-def project_review(root, repo, unit="synthetic-units", direction="maximize", target=1):
+def service_review(root, conditions, revision, config):
+    objectives = [obj for obj in config["objectives"] if obj["gain"]]
+    measurements = {
+        obj["id"]: {
+            **calibration(obj["unit"], obj["direction"]),
+            "metric": obj["key"], "baseline_samples": [100, 100], "attainable_value": 90,
+            "aggregate": obj["aggregate"], "scenario": obj["scenario"],
+            "threshold_type": obj["threshold_type"],
+        }
+        for obj in objectives
+    }
     context = {
-        "scope": "synthetic-software-control",
-        "device_scope": "synthetic CPU",
-        "baseline_snapshot": identity(repo, ["engine.py", "config.json"]),
+        "conditions": conditions, "baseline_revision": revision, "scenarios": config["scenarios"],
     }
     return write_review(
-        root.with_suffix(".review.json"),
-        context,
-        {"metric": calibration(unit, direction)},
-        {"metric": target},
+        root.with_suffix(".review.json"), context, measurements,
+        {obj["id"]: obj["gain_threshold"] for obj in objectives},
+    )
+
+
+def calibrated_start(arguments):
+    args = parser().parse_args(arguments)
+    if args.evaluation_config is not None:
+        config = json.loads(args.evaluation_config.read_text())
+        path = service_review(args.session, config["conditions"],
+                              service_revision(args.repo, args.include), config)
+        return [*arguments, "--target-review", path]
+    device = args.device_scope or "synthetic CPU"
+    path = one_shot_review(args, device)
+    return [*arguments, "--target-review", path, "--device-scope", device]
+
+
+def one_shot_review(args, device):
+    context = {
+        "scope": args.scope, "device_scope": device,
+        "baseline_snapshot": identity(args.repo, args.include),
+        "protocol_files": {p.relative_to(args.protocol).as_posix(): sha256(p)
+                           for p in args.protocol.rglob("*") if p.is_file()},
+        "comparison": args.comparison or ("abba" if args.evaluation_mode == "abba"
+                                          else "reference_then_candidate"),
+        "decision": args.decision, "measure_command": shlex.split(args.measure_command),
+        "quality_command": shlex.split(args.quality_command),
+        "quality_benchmark": args.quality_benchmark, "quality_key": args.quality_key,
+        "python": args.python, "evaluation_prefix": shlex.split(args.evaluation_prefix),
+        "repetitions": args.repetitions, "warmups": args.warmups,
+    }
+    return write_review(
+        args.session.with_suffix(".review.json"), context,
+        {args.metric_key: {**calibration(args.metric_unit, args.direction),
+                           "metric": args.metric_key}},
+        {args.metric_key: args.min_improvement_pct},
     )

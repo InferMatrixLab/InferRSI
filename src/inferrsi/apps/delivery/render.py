@@ -31,6 +31,9 @@ def _sections(result):
     selected = result["selected_candidate"]
     verdict = acceptance["verdict"] if acceptance["status"] == "assessed" else "Not assessed"
     metrics = result["metrics"] or []
+    execution = result["execution"]
+    sequential = (execution.get("comparison", {}).get("protocol") == "reference_then_candidate"
+                  and execution.get("service_lifetime", {}).get("scope") == "task_protocol")
     sections = [
         (
             "Result summary",
@@ -75,6 +78,7 @@ def _sections(result):
                 "Candidate",
                 "Speedup",
                 "Improvement %",
+                *(["Parent change %", "Initial change %"] if sequential else []),
                 "Sample counts",
                 "Repetitions",
                 "Comparison limits",
@@ -91,6 +95,7 @@ def _sections(result):
                     m["candidate"],
                     m["speedup"],
                     m["improvement_pct"],
+                    *([m.get("parent_change"), m.get("initial_change")] if sequential else []),
                     m["sample_counts"],
                     m["repetitions"],
                     m["comparability"]["reason"],
@@ -104,6 +109,7 @@ def _sections(result):
             "Optimization history",
             [
                 "Round",
+                *(["Epoch"] if sequential else []),
                 "Attempt",
                 "Hypothesis",
                 "Change",
@@ -117,6 +123,7 @@ def _sections(result):
             [
                 [
                     r.get("round"),
+                    *([r.get("reference_epoch")] if sequential else []),
                     r.get("attempt_id"),
                     r.get("hypothesis"),
                     r.get("change_summary"),
@@ -169,6 +176,24 @@ def _sections(result):
 
         sections.insert(0, ("Benchmark metrics", ["Metric", "Value", "Coverage / source"],
                             benchmark_metric_rows(result["benchmark_metrics"])))
+    final_attempts = result.get("final_attempts")
+    if final_attempts and (sequential or execution.get("evaluation_mode") == "service_reuse"):
+        staged = "stage_id" in execution
+        sections.insert(3, (
+            "Independent final attempts",
+            ["Attempt", "Candidate", *([] if sequential else ["Revision"]),
+             "Verdict", "Assessment", "Current result", *(["Epoch"] if sequential else []),
+             *(["Stage", "Epoch", "Protocol"] if staged else [])],
+            [
+                [row["attempt_id"], row["candidate_id"],
+                 *([] if sequential else [row["revision"]]), row["verdict"],
+                 row["assessment_provenance"], "Yes" if row["current"] else "",
+                 *([row["reference_epoch"]] if sequential else []),
+                 *([row["stage_id"], row["reference_epoch"], row["protocol_ref"]]
+                   if staged else [])]
+                for row in final_attempts
+            ],
+        ))
     return sections
 
 
@@ -190,7 +215,11 @@ def _curve(result):
         ("best_score", "#bd6e0a", "Best retained score"),
     ):
         previous = None
+        epoch = None
         for index, row in enumerate(rounds):
+            if row.get("reference_epoch") != epoch:
+                previous = None
+                epoch = row.get("reference_epoch")
             value = number(row.get(key))
             if value is None or value <= 0:
                 previous = None  # Missing/failed observations leave gaps, never zeros.
@@ -201,9 +230,10 @@ def _curve(result):
                     f'<path d="M{previous[0]:.2f} {previous[1]:.2f} L{x:.2f} {y:.2f}" '
                     f'fill="none" stroke="{color}"/>'
                 )
+            round_number = row["round"] if type(row["round"]) is int else index + 1
             nodes.append(
                 f'<circle cx="{x:.2f}" cy="{y:.2f}" r="4" fill="{color}">'
-                f"<title>{label}, round {index + 1}: {value}</title></circle>"
+                f"<title>{label}, round {round_number}: {value}</title></circle>"
             )
             previous = x, y
     nodes += [

@@ -4,9 +4,9 @@
     "matrix_path": "docs/searchspace-matrix.md",
     "catalog_path": "src/inferrsi/knowledge/data/skill_library/skill-index.json",
     "skill_root": "src/inferrsi/knowledge/data/skill_library",
-    "matrix_sha256": "8e47da7aa4824d160710dee6ec63e91011f399def948b25a6bf74abe1bc45db9",
-    "catalog_sha256": "d243e2ae44c7badc8e68788153de35fe6ac31de618b7499fef6339eadf396871",
-    "metadata_sha256": "f4399276c8389f33ad81a2a25ccd0ff4392a37635ae9c53943ece4995c84d246"
+    "matrix_sha256": "128c5e860aa7da09bc9712e83d07ff4ca22ff020da2b649e790841ad88c05371",
+    "catalog_sha256": "d166789c9cf2cc4941671e1c281ad8a924f951805c6ee7c6314e7d307a1f644c",
+    "metadata_sha256": "9b52233929f59faba05be4c62dc8123a8ea90842599b7cc3f547a9ff195cc242"
   },
   "skills": {
     "ascend-aclgraph-capture-replay": {"path": "systems/platforms/ascend/ascend-aclgraph-capture-replay/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
@@ -46,6 +46,7 @@
     "dcp-async-save-performance": {"path": "systems/frameworks/pytorch/dcp-async-save-performance/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["RAM/Host", "Configure"], ["RAM/Host", "Observe"], ["RAM/Host", "Optimize"], ["RAM/Host", "Profile"], ["RAM/Host", "Verify"], ["SSD", "Configure"], ["SSD", "Observe"], ["SSD", "Optimize"], ["SSD", "Profile"], ["SSD", "Verify"]]},
     "dense-performance-evidence": {"path": "playbooks/measurement/dense-performance-evidence/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Observe"], ["Accelerator", "Profile"], ["Accelerator", "Verify"], ["RAM/Host", "Verify"], ["Network", "Verify"]]},
     "diagnose-attention-bottlenecks": {"path": "systems/platforms/cuda/diagnose-attention-bottlenecks/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
+    "diagnose-inference-bottleneck": {"path": "playbooks/measurement/diagnose-inference-bottleneck/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Diagnose"], ["Accelerator", "Verify"]]},
     "diagnose-vllm-admission-pressure": {"path": "systems/engines/vllm/diagnose-vllm-admission-pressure/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Observe"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
     "diffusers-invocation-state": {"path": "systems/frameworks/diffusers/diffusers-invocation-state/SKILL.md", "state": "supplementary", "coordinates": []},
     "draft-acceptance-issue": {"path": "workflows/governance/draft-acceptance-issue/SKILL.md", "state": "not-applicable", "coordinates": [], "exclusion_reason": "SKILL.md §§ Steps and Output prepare an acceptance issue, RunSpec, frozen gates and evidence paths; device identifiers are campaign metadata rather than a hardware-resource mechanism."},

@@ -27,6 +27,7 @@ from inferrsi.knowledge.knowledge_find import (
     rank,
     tokens,
 )
+from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 
 PROJECT = Path(__file__).resolve().parents[2]
 ROOT = Path(files("inferrsi").joinpath("knowledge", "data", "skill_library"))
@@ -63,21 +64,21 @@ def test_find_loads_canonical_owners_without_compiled_catalog(monkeypatch):
 
     monkeypatch.setattr(catalog, "skill_views", unexpected_view)
     corpus = load_corpus(ROOT)
-    assert len(corpus.documents) == len({doc.identity for doc in corpus.documents}) == 136
+    assert len(corpus.documents) == len({doc.identity for doc in corpus.documents}) == 138
 
 
 def test_corpus_covers_all_three_kinds_without_double_counting(corpus):
     kinds = {}
     for document in corpus.documents:
         kinds[document.kind] = kinds.get(document.kind, 0) + 1
-    assert kinds["skill"] == 81
+    assert kinds["skill"] == 82
     # All task procedures resolve by exact ID, outside the evidence corpus and its IDF.
     navigation = {path.parent.name for path in (ROOT / "tasks").glob("*/SKILL.md")}
     assert len(navigation) == 8
     assert navigation.isdisjoint(document.identity for document in corpus.documents)
     day0 = find("day-0 model integration on Ascend", corpus, limit=3)
     assert day0["items"] and _ranked(day0, "inference-task-router") is None
-    assert kinds["case"] == 7
+    assert kinds["case"] == 8
     assert kinds["record"] == 48
     # Packaged-skill projections are excluded so one owner is not ranked twice.
     assert all(
@@ -91,6 +92,18 @@ def test_corpus_covers_all_three_kinds_without_double_counting(corpus):
 def test_cases_are_ranked_beside_skills(corpus):
     result = find("word error rate regressed only under concurrent service", corpus, limit=5)
     assert _ranked(result, "case.drama3-rejected-directions") == 1
+
+
+def test_epd_free_text_query_returns_an_openable_case(corpus, capsys):
+    identity = "case.epd-cold-provisioning"
+    expected = KnowledgeReader(skill_root=ROOT).read(f"checkout:{identity}")
+    result = find("EPD cold MMMU GPU allocation stage capacity", corpus, limit=5)
+    hit = next(item for item in result["items"] if item["id"] == identity)
+    assert main(hit["read_args"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["id"] == identity
+    assert payload["revision"] == expected.revision
+    assert "## Position-balanced cold follow-up" in payload["content"]
 
 
 def test_findings_keywords_reach_a_problem_phrased_query(corpus):
@@ -136,14 +149,14 @@ def test_catalog_ranks_find_documents_over_the_filtered_package_scope(corpus, qu
     _, _, scored = rank(query, Corpus(eligible))
     assert scored
 
-    result = search_knowledge(query, **filters, limit=5, explain=True)
-    assert result["items"] == [
-        by_find_ref[eligible[index].qualified] for _, _, index, _ in scored[:5]
+    result = find(query, Corpus(eligible), limit=5, explain=True)
+    assert [(item["id"], item["score"], item["matched"]) for item in result["items"]] == [
+        (eligible[index].identity, round(score, 2), detail)
+        for score, _, index, detail in scored[:5]
     ]
-    assert [(item["score"], item["components"]) for item in result["retrieval"]["items"]] == [
-        (round(score, 2), detail) for score, _, _, detail in scored[:5]
-    ]
-    assert result["retrieval"]["counts"]["matched"] == len(scored)
+    assert result["matched"] == len(scored)
+    with pytest.raises(ValueError, match="Use find"):
+        search_knowledge(query, **filters, limit=5)
 
 
 def test_repeated_query_terms_contribute_once(corpus):
@@ -283,7 +296,7 @@ def test_packaged_cases_declare_known_outcomes():
             assert finding["direction"].strip() and finding["reason"].strip()
             assert finding["keywords"]
             total += 1
-    assert total == 35
+    assert total == 37
 
 
 def test_result_carries_a_reference_the_caller_can_open(corpus):
@@ -340,6 +353,17 @@ def test_reference_survives_a_root_whose_path_has_spaces(tmp_path, capsys):
         assert shlex.split(item["ref"]) == item["open_argv"]
 
 
+@pytest.mark.parametrize(("args", "message"), [
+    (["question", "--backend", "cdua"], "backend"),
+    (["--model", ""], "unrecognized arguments: --model"),
+    (["question", "--repo-type", "inferrsi", "--skill-root", "custom"], "custom --skill-root"),
+])
+def test_invalid_find_scope_is_reported(args, message, capsys):
+    with pytest.raises(SystemExit) as error:
+        main(["find", *args, "--no-external"])
+    assert error.value.code == 2 and message in capsys.readouterr().err
+
+
 def test_finding_order_is_not_decided_by_corpus_common_terms(corpus):
     """"the" occurring three times in a one-line finding must not outrank the
     term the caller asked about."""
@@ -381,7 +405,8 @@ def test_default_search_needs_no_optional_dependency():
     call that needs it rather than at import time, where it made the default
     search fail outright on a base install.
     """
-    source = (PROJECT / "src/inferrsi/knowledge/skill_catalog.py").read_text(encoding="utf-8")
+    catalog_path = PROJECT / "src/inferrsi/knowledge/atomic/skill_catalog.py"
+    source = catalog_path.read_text(encoding="utf-8")
     assert "\nimport yaml" not in source, "module-level import reaches every caller"
     assert "def _yaml()" in source
 
@@ -447,6 +472,26 @@ def test_latin_aliases_match_whole_words_only():
     assert expand("vram usage")[1]["vram"] == ("device memory", "hbm")
     # CJK has no word boundaries, so substring matching stays correct there.
     assert expand("显存不足")[1]["显存"] == ("device memory", "hbm")
+
+
+def test_query_aliases_load_without_a_skill_library(tmp_path, monkeypatch):
+    config_path = ("data", "ranking", "query_aliases.json")
+    installed = tmp_path.joinpath(*config_path)
+    installed.parent.mkdir(parents=True)
+    installed.write_bytes(files("inferrsi.knowledge").joinpath(*config_path).read_bytes())
+
+    def installed_package(package):
+        assert package == "inferrsi.knowledge"
+        return tmp_path
+
+    monkeypatch.setattr("inferrsi.knowledge.knowledge_find.files", installed_package)
+    _aliases.cache_clear()
+    try:
+        assert expand("显存不足")[1] == {"显存": ("device memory", "hbm")}
+        assert expand("vram usage")[1] == {"vram": ("device memory", "hbm")}
+        assert expand("nvram corruption")[1] == {}
+    finally:
+        _aliases.cache_clear()
 
 
 def test_text_output_states_what_the_record_withholds(capsys):
@@ -674,7 +719,7 @@ def test_find_bounds_caveats_and_sizes_the_opened_content(tmp_path, capsys, limi
     assert f"{len(limitations) - len(shown)} more recorded limitation(s)" in out
 
 
-def test_find_size_hint_allows_a_later_unpinned_checkout_edit(tmp_path, capsys):
+def test_find_size_and_read_command_belong_to_the_selected_checkout_revision(tmp_path, capsys):
     _plant_custom_case(tmp_path, {
         "id": "case.demo", "kind": "case", "content": "demo.md",
         "state": "historical_observation", "attribution": "Local demo",
@@ -687,9 +732,13 @@ def test_find_size_hint_allows_a_later_unpinned_checkout_edit(tmp_path, capsys):
     path = tmp_path / "demo/cases/demo.md"
     assert hit["next_read_content_bytes"] == path.stat().st_size
     revised = "新修订的较长证据。\n".encode("utf-8")
-    path.write_bytes(revised)
     assert main(hit["read_args"]) == 0
-    assert json.loads(capsys.readouterr().out)["content"].encode("utf-8") == revised
+    original = json.loads(capsys.readouterr().out)
+    assert original["revision"] in hit["read_args"]
+    path.write_bytes(revised)
+    with pytest.raises(SystemExit) as error:
+        main(hit["read_args"])
+    assert error.value.code == 2 and "revision" in capsys.readouterr().err.lower()
     assert len(revised) > hit["next_read_content_bytes"]
 
 
@@ -847,8 +896,13 @@ def test_cli_reports_findings_and_path(capsys):
 
 
 def test_cli_json_mode_states_its_limits(capsys):
-    assert main(["find", "ascend device health", "--limit", "1", "--json"]) == 0
+    argv = ["find", "ascend device health", "--limit", "1", "--json", "--no-external"]
+    assert main(argv) == 0
     payload = json.loads(capsys.readouterr().out)
+    with pytest.raises(SystemExit) as error:
+        main([*argv, "--context-bytes", "0"])
+    assert error.value.code == 2
+    assert "unrecognized arguments: --context-bytes" in capsys.readouterr().err
     item, = payload["items"]
     assert item["id"] == "ascend-device-health"
     assert item["source_location"] == "installed"

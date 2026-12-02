@@ -1,6 +1,25 @@
 {
   "version": 1,
   "bundles": {
+    "records": {
+      "kind": "optimization-records",
+      "manifests": []
+    },
+    "deepseek-v41-flash-service-reuse-20261124": {
+      "kind": "archive",
+      "manifests": [
+        {
+          "path": "results/artifacts.json",
+          "schema": "archive-sha256",
+          "field": "archive",
+          "artifact": "results/issue-602-offline-evidence-public-v2.tar.gz"
+        }
+      ],
+      "external": [
+        "The versioned Release asset and its verification pins are recorded in results/artifacts.json.",
+        "Weights, input banks, raw GSM8K responses, traces and individual patches remain controlled."
+      ]
+    },
     "minicpm-vllm-seedtts": {
       "kind": "campaign",
       "manifests": [
@@ -40,6 +59,16 @@
         "Six representative full-resolution round-two PNGs are archived; the other 24 images in that numerical screen are not included.",
         "Source digests in historical source-manifest files identify external snapshots and are not verification of those unavailable source bytes.",
         "Final ABBA, full visual acceptance and cross-hardware reference quality remain incomplete; all latency targets remain unmet."
+      ]
+    },
+    "h3-ref2va-ascend-history-20261118": {
+      "kind": "campaign",
+      "manifests": [],
+      "external": [
+        "Historical record tracked in Issue #520; performance and quality remain INCONCLUSIVE.",
+        "The compact repository record contains a 448-row source-observation index, summary, environment description, and retained-index arithmetic verifier.",
+        "Complete archives previously named v1 and v2 are unavailable and are not deliverables or verification dependencies. Their reported identities remain non-authoritative lineage metadata only.",
+        "Raw logs, generated media, controlled originals, model/cache payloads, source snapshots, the complete VBench workspace, and deleted container state remain unavailable."
       ]
     },
     "h3-ref2va-910c-4logical-20261101-297": {
@@ -250,6 +279,14 @@
       ],
       "external": [
         "Original managed controller records, complete source snapshots, request results, server logs and media remain operator-local and are not published as a downloadable archive. Exact original replay is unverified; broad quality and performance acceptance is INCONCLUSIVE."
+      ]
+    },
+    "l1-precheck-qwen2-cuda": {
+      "kind": "campaign",
+      "manifests": [],
+      "external": [
+        "Qwen/Qwen2.5-1.5B-Instruct checkpoint weights (revision 989aa7980e4cf806f80c7fef2b1adb7bc71aa306) and generated layer_slice_2l.safetensors remain external and are regenerated locally via plan/prepare.py.",
+        "Ascend hardware execution, cross-layer fusion, native compilation failures, and production traffic screening rates remain outside this CUDA validation bundle."
       ]
     }
   }

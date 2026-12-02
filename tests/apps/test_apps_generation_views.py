@@ -9,8 +9,8 @@ import pytest
 from inferrsi.apps.api import read_attempt_view
 from inferrsi.apps.views.attempt_html import render_attempt
 from inferrsi.contracts.json_v1 import encode
-from inferrsi.harness.errors import PublicError
-from inferrsi.harness.generation import prepare_generation
+from inferrsi.harness.api import PublicError
+from inferrsi.harness.executor import prepare_generation
 from tests.apps.test_apps_generation_plan import generation as generation
 from tests.harness.test_harness_generation_seal import cpu_generation as cpu_generation
 
@@ -18,7 +18,7 @@ from tests.harness.test_harness_generation_seal import cpu_generation as cpu_gen
 @pytest.fixture
 def archived_record(cpu_generation, tmp_path):
     store, target, harness, _, inputs = cpu_generation
-    record = harness.execute(prepare_generation(store, target, **inputs))
+    record = harness(prepare_generation(store, target, **inputs))
     original = store.committed(record["attempt_id"])
     directory = tmp_path / "archived-controls"
     directory.mkdir()

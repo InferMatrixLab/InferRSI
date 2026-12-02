@@ -1,0 +1,90 @@
+{
+  "schema_version": 2,
+  "condition": "current-agent",
+  "round_limit": 1,
+  "max_seconds": 300.0,
+  "round_mode": "up_to",
+  "final_reserve_seconds": 20.0,
+  "knowledge_allowed": true,
+  "ranking_policy": {
+    "id": "default",
+    "version": 1,
+    "weights": {
+      "title": 5.0,
+      "summary": 4.0,
+      "tags": 4.0,
+      "findings": 4.0,
+      "applicability": 2.0,
+      "body": 1.0
+    },
+    "config_sha256": "33d7b4d5913a7b99a638e0bae1ebf78bc85d76d983219084c8268a324ba4ae35"
+  },
+  "evaluation_timeout_seconds": 20.0,
+  "evaluation_prefix": [],
+  "python": "python",
+  "runtime_identity": {
+    "harness/optimization_session.py": "8196ccc4a960a280b7297bca6793b3667fbdabc68f3fcbf2afb2978436ba20be",
+    "harness/optimization.py": "c0a328e3c262b30eaf18dc0ce9dc1da56abd6db8343034e203da7c8217e1a999",
+    "harness/local_process.py": "b862f4d67d71d087449ce16c0c97dbc9e39d849401b825d3ea5eaeb675e8b792",
+    "harness/serving/server.py": "2ca1984373423b190b13523fa76ce760e74cc851bbd29b0e532d8d7e92e62c8d",
+    "harness/trials/external.py": "700421015f9154b86e32f26e00f1c40647860c30f9ac03bb3c05c192121ecab0",
+    "harness/atomic_json.py": "a3ddf62eb4c7589a60944fd05c079d0518bd2e3397bc9d240d46543233b83c0d",
+    "harness/artifact_primitives.py": "f10fde1f28a7e97853cbb379ea058b9bcf0c4786a7d43ea5ec6983f8569c8c99",
+    "harness/usage.py": "bcb8a35f83e683c1e3343c2438214ad89f35eeb4dd940eccfd54b3489bb70855",
+    "harness/agent_sessions.py": "df5369abaa0d219c79710f496245324f7bddd67319cde896cea3284f68ae6fae",
+    "harness/task_protocol.py": "b4e96788447d45edc54434b78b5df749ed013d100aab8ab7d75656edecef7d8c",
+    "harness/protocol_child.py": "2cfd5848e711cedeef181981ec6fa2be453ee061f57c32f74954c82625528c95",
+    "harness/candidates.py": "49aad5645c65516093c7e14514f1bd7ec25d25ee082e6188f552ec415f86698a",
+    "harness/project.py": "568f1f3a389926eab37cc4d6fb7351f4ef76ecc0280af6b2f85868fb323b6276",
+    "harness/measurement.py": "6eee529a46b88e7f2598d0c663624993f96ee1ed30ca257265ed3e3792e07450",
+    "harness/records/knowledge_capture.py": "6a5501d9fdc6bbdc523dc98e59722eae297069a7ad6c024c9d3c7c8f38a42a22",
+    "apps/workflows/campaign.py": "b54ddd6080ddbb75d5e3cf29d4b697fe3be2aee30cf984f4001ddd2f2dfa1245",
+    "knowledge/context_projection.py": "ef89a0b2ecddbb0460573edc65a8b5ef704989e03d3d2fa615ca529ef0debe2a",
+    "knowledge/knowledge_find.py": "fa00af8fa1e39bb799a2c7d4c81a960137837fd16cf9317635c3f55996add27e",
+    "knowledge/ranking_policy.py": "425cf29ccb6584541fe1dfe56b20bbbfa3ec436a27da7fba97647b8a413c9506"
+  },
+  "task": "project:project",
+  "task_source": "project",
+  "candidate_kind": "directory",
+  "candidate_name": "candidate",
+  "candidate_includes": [
+    "model.py"
+  ],
+  "baseline_path": "frozen/baseline",
+  "working_candidate": "/tmp/inferrsi-target-review-fixture/project",
+  "selection": {
+    "direction": "maximize",
+    "initial_score": null,
+    "metric": "metric"
+  },
+  "evaluation_settings": {
+    "metric_key": "metric",
+    "metric_unit": "units",
+    "quality_key": "correct",
+    "scope": "synthetic",
+    "direction": "maximize",
+    "min_improvement_pct": 1.0,
+    "repetitions": 1,
+    "warmups": 0,
+    "decision": "point",
+    "require_explanation": false,
+    "measure_command": [
+      "{python}",
+      "{protocol}/measure.py",
+      "{result}"
+    ],
+    "quality_command": [
+      "{python}",
+      "{protocol}/quality.py",
+      "{result}"
+    ]
+  },
+  "frozen_files": {
+    "TASK.md": "eb01b4571c83725b3ba1f95136630ff7f8af91fbbc63e7378635bb942eed50ad",
+    "protocol/quality.py": "b4f751913329793ee27c9791ee81b11cf67fe218d3622bafadd24ecf07fd0785",
+    "protocol/measure.py": "f1c5aacad58266be98ce0b8082318c97e14de21bef9297e750037eaf663407f6",
+    "baseline/model.py": "9e81d414a7e1075d755be5a538ad32605ff3ad043e20b4be9b8ce9835a135dc3"
+  },
+  "diagnosis_required": true,
+  "baseline_sha256": "bd39e5c9e1a35a1b48f09bf38054b3b4ed18dbf206f87c42405d8c9c38d5736a"
+}

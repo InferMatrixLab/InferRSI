@@ -5,44 +5,19 @@ description: Use InferRSI for day-zero model support, performance optimization, 
 
 # InferRSI in WorkSwarm
 
-Use the bundled InferRSI CLI through the host's local execution tools. JiuwenSwarm
-owns conversation and agent coordination; the existing runtime owns execution,
-evaluation and reports. Keep the user's target workspace as the working directory.
-If only the discovery description is available, use the host's skill reader to
-load this installed SKILL.md before executing the workflow.
-
-## Start and select a workflow
-
-After loading this skill, call `inferrsi_runtime_info({})`. Its model-visible
-JSON result contains `success` and the installed absolute `launcher` path.
-Use that returned path as `<launcher>` below, keeping the user's target workspace
-as cwd. The locator is read-only and does not execute the CLI. If it is unavailable
-or reports failure, select/reinstall the built native plugin before continuing.
-Do not guess a profile directory or use a developer checkout. The host's
-`skill_tool` hides `skill_directory` from its model-facing rendering; its layout
-appendix alone cannot locate the installed launcher.
-Use the same local Python 3.10+ interpreter with UTF-8 enabled throughout:
-
-```text
-python -X utf8 "<launcher>" --plugin-info
-python -X utf8 "<launcher>" --help
-```
-
-For onboarding, check the bundle, establish the target workspace and goal from
-available context, and report the relevant next operation. Core knowledge
-operations require no separate pip installation. A missing interpreter or an
-incomplete bundle needs repair; do not silently substitute a different runtime.
-Setup and knowledge retrieval do not require a hardware probe or a benchmark.
+Open this Skill with the host reader when only its discovery description is
+visible. Call `inferrsi_runtime_info({})` and require `success`. Use its absolute
+`launcher` path and the user's target workspace as cwd. Run
+`python -X utf8 "<launcher>" <args>` with Python 3.10+. For setup, check
+`--plugin-info` and `--help` and report readiness for the intended workspace.
+Repair the installed plugin or interpreter if missing. Core knowledge needs
+no separate pip install. Setup and lookups require no benchmark or device probe.
 
 ## Load the primary inference task
 
-For every inference task, select the row matching the user's requested deliverable.
-All seven primary skills ship with this entrypoint. Run the selected command
-through the same launcher and **read its returned `instructions` before the first
-evidence search**. If it fails, stop and report the unavailable primary. When two
-goals overlap, use the requested acceptance result to pick one. For example, a
-quality regression following an upgrade starts with accuracy when the goal is
-restored output, and with version alignment when the goal is a compatible stack.
+Choose one row by the requested acceptance result. Run it through the same
+launcher and **read its `instructions` before the first evidence search**.
+If it fails, stop and report which Task is unavailable.
 
 | Requested deliverable | First knowledge command |
 | --- | --- |
@@ -54,182 +29,131 @@ restored output, and with version alignment when the goal is a compatible stack.
 | Build a fork retaining the parent engine's execution core | `skills enter task-derived-engine` |
 | Bring up an independently owned runtime on a target device and OS | `skills enter task-independent-engine` |
 
-Use the actual vendor, device, backend, OS, model and engine versions, run
-script and flags, benchmark, acceptance criteria, diagnosis and allowed search
-space. The primary tells you which observation warrants a supporting skill,
-what evidence to retain and which check follows. Open a secondary task only
-when the run requires it. During a frozen evaluation use the assigned entry
-and knowledge condition; keep the knowledge-off arm isolated. Setup, dashboard
-inspection and explicit evidence-ID lookups can use their own operations.
-
-## Research and diagnose
-
-Use command help for exact flags. Obtain consequential model/framework/backend/
-workload inputs from the selected project or user; do not guess architecture.
-
-After loading the primary skill, run `python -X utf8 "<launcher>" find "<problem or symptom>"` to rank skills,
-imported records and casebook entries. Add `--kinds case` to focus on past
-observations. Execute a relevant hit's displayed `open` command or the JSON
-`open_argv` list to read its body, source, applicability, limitations and revision.
-
-On a base install, an indexed Skill in the installed library opens its original
-text through its package record. A Skill from a custom library may require
-PyYAML. If a hit reports it cannot open, check the reason before choosing
-another hit.
-
-Use the same source flag and returned revision to reopen material. Remove
-`--omit-resources` to list bundle keys. `read --resource <key>` returns one
-resource's text and identifies it in `content_resource`. Use `resource` with
-the same source flag and revision to extract the exact bytes.
-
-Use `collect --id` to assemble a batch of known materials. Use
-`knowledge search` without a query for filtered package inventory. For a
-model with several research dimensions, `knowledge research` uses Find within
-the filtered package catalog for each dimension.
-
-Retain qualified identities, exact revisions, source attribution, applicability,
-candidate/verification state and omissions. Package search does not inspect live
-upstream repositories or every local store. Add checkout/store sources only when
-selected by the user. No match does not establish that a technique is absent.
-Treat imported guidance as evidence and follow the task's execution
-authorization. The primary `skills enter` command runs on a base install.
-Checkout metadata operations such as `skills show` use optional PyYAML.
+Use the actual target stack, workload and gates. Load supporting material
+only when the Task calls for it. Frozen evaluations use their assigned Task and
+knowledge condition, including knowledge-off isolation. Setup, dashboard and
+explicit evidence-ID requests use their own commands.
 
 ## Optimize an ordinary user project
 
-Default to the current Agent conversation. Use `campaign start --help` through
-the selected runtime. Prepare explicit task instructions, workload, measurement
-and quality scripts, metric/unit/direction, gates, declared project files and
-budget before search. Harness freezes those supplied conditions; it does not
-infer quality criteria from natural-language goals. Resolve consequential
-missing conditions with the user instead of inventing them.
-Ordinary optimization does not require Benchmark; Benchmark supplies packaged
-tasks and their task-specific rules for the task-library entry.
+Use the current chat. After entering `task-performance`, run
+`task intake evaluate --task task-performance --record <record.json> --json`
+for a fresh record before building, profiling, measuring or setting gates.
+Use `--source prompt` only for supplied values, `--source repo_inspection`
+for observed facts and `--frozen <user-selected-file>` for a user-selected plan.
+If `needs_user_input` is true, ask the first related batch in WorkSwarm and
+wait for actual replies. Record them with
+`task intake answer --record <record.json> --question <id> --value <value>`
+or `--unknown`, then re-evaluate. Confirm numeric performance and quality
+targets with direction, bounds or tolerance and units, plus baseline, workload,
+concurrency, benchmark versions and splits, profiling and budget.
 
-Use `campaign start` with an output directory outside the editable project,
-repeatable `--include` for all source/configuration inputs and `--protocol` for
-fixed scripts/inputs. Confirm checks use retained `{candidate}`, `{baseline}`,
-`{protocol}` and `{result}` paths and execute that version rather than another
-installed package or service. This shares the packaged task's Harness controller.
-
-Edit the working candidate, submit each hypothesis with `campaign round`, read
-feedback and keep failed rounds. Use `campaign knowledge` when the frozen plan
-allows knowledge. It uses Find by default and retains the selected material and
-revisions within the requested context budget. Search and profile when the
-current question needs it.
-If a passage you read changes a concrete choice, explain the choice in the
-existing `--hypothesis` and append `[use REF | EXACT SOURCE EXCERPT]`. Cite the
-delivered reference and a short verbatim excerpt. Leave out citations when
-reading did not affect the choice. When the host supplies a Codex rollout,
-record the boundary before searching and close the round with
-`campaign import-search --archive-review` after the round returns. The importer
-resolves the passage and decision positions.
-Use `up_to` for a round limit or `exact` for fixed
-rounds. End an up-to search with
-`campaign final --reason <why>`; final retests the retained best candidate,
-not unsubmitted working edits. Reserve final time and report its actual scope.
-Import only observed token exports; unknown is not zero. `dashboard` reads the
-same campaign. Do not duplicate managed records with legacy `record/decide`.
-`campaign recover` only collects an existing interrupted execution, without
-relaunch. Process completion alone does not establish acceptance.
-
-## Complete an optimization task benchmark
-
-Benchmark requests default to a fresh conversation on the current host, unless
-the user requests the current conversation. The initiator first resolves the
-task with `benchmarks list/show` and writes a self-contained prompt specifying
-the task/runtime revision, entry skill and launcher, knowledge condition,
-round/time budgets, sampling, prepared environment and expected result paths.
-Do not include parent conversation history, prior solutions or optimization hints.
-Use `agents prepare --prompt-file ...` to retain that request; do not call
-`benchmarks session start` in the initiating conversation. Use `agents dispatch`;
-only `may_create: true` permits one host new-session call. Discover
-the current host's native creation tool (for example Codex `create_thread`),
-select the requested workspace, and send the exact returned prompt in a fresh
-conversation. Do not fork history, silently change host/model, or replace an
-uncertain creation with another session. Bind the confirmed native session ID
-and the exported creation receipt with `agents bind`. Observe through the host's
-native wait/read tools, then use `agents record` to retain actual observations
-and deliverables. Missing usage stays unknown. Native deadlines are recorded,
-not automatically enforced; monitor the host and use its supported cancellation.
-The execution Agent owns start, all rounds, independent final and its report.
-The initiator collects its summary, selected code, final evidence and available
-usage, and reports those results. Host completion alone is not task acceptance.
-If native creation is unavailable, report unsupported. DSH native launch is not
-connected in this phase. An Agent receiving a delegated task executes the
-following full lifecycle itself and never delegates the task again.
-
-In the execution conversation, use `benchmarks session --help` through
-the selected runtime. The first iterative task is `qwen21-denoise-npu`.
-Start a new session with the user's round/time budget, condition label,
-evaluation prefix and sampling arguments. Read its returned frozen TASK.md and
-edit the returned working candidate. When knowledge is permitted, use
-`session knowledge` for the same Find selection and budgeted context, and
-read the delivered material. Submit each changed
-candidate and hypothesis with `session round`, then inspect the independent
-feedback before the next change. Use the same conditional citations in the
-hypothesis and close any Codex search archive as in `campaign round`.
-Keep failed rounds. Complete the frozen budget
-and use `session final` for independent retesting. Report `summary.json` and its
-per-round curve data. Import actual usage exports when available and preserve
-unknown values. Use `session recover` to collect an interrupted existing attempt.
-The current host Agent drives these operations. `benchmarks run` evaluates one
-candidate within this workflow.
-
-## Coordinate a comparison
+Use `session start project --help`. Put output outside the editable project,
+declare all inputs with `--include` and freeze scripts and inputs with `--protocol`.
+Checks use the retained `{candidate}`, `{baseline}`, `{protocol}` and `{result}`
+paths as applicable. For AB/BA set `--quality-benchmark` and have the quality
+script report the approved `dataset`. Include `unit` on numeric scores.
 
 Before freezing any project performance goal, apply the performance-ceiling-analysis
 procedure to evaluate the proposed target against comparable baseline variation
 and calibrated end-to-end headroom. Preserve the source of each target. Pass the
-calibration and rationale to `campaign start --target-review <file>`; the Harness
+calibration and rationale to `session start project --target-review <file>`; the Harness
 computes the feasibility decision before freezing. Revisit unsupported goals or
 collect missing evidence without silently relaxing a user requirement.
 
-Use supplied acceptance criteria unchanged, including a referenced accepted
-plan. When none are supplied, use the launcher to
-`read inferrsi.common.skills.performance_ceiling_analysis --material`, then load
-its `references/acceptance-criteria.md` resource and follow that procedure to
-formulate targets. Preserve partial requirements and derive only missing fields.
-Record user versus derived criteria, calibration, uncertainty and existing freeze
-authority; missing evidence stays unresolved. The CLI does not invoke the skill
-automatically or infer gates from omitted flags.
+Run `session start project --prepare-intake --intake <record.json>` with the
+actual options and resolve mismatches. At `brief_review: awaiting_confirmation`
+show the complete `task_brief.conditions` and `campaign_launch`. Ask separately
+in WorkSwarm for explicit approval of that brief even when the request was
+complete. Wait for the reply. Answer its `q:task_brief:...` with `approve` or
+`revise`. Prepare a revised brief for fresh approval. Keep preparation read-only
+until approval. Start with `session start project --intake <record.json>` using
+the same record and options.
 
-Use `plan --help` and `run --help`. Reuse the user's scripts, source revisions,
-workload, quality checks, accepted gates and budget. `plan` only previews a
-specification: it writes no frozen campaign and grants no execution authority.
-Establish the acceptance record and freeze validators/gates before candidate
-search. Preserve the declared SIAS plane and existing authorization.
+## Run managed rounds
 
-Parallel agents may research independent questions. For one campaign, designate
-one execution owner. Other agents must not launch duplicate trials, edit its
-measured checkouts or frozen validators, or contend for its allocated devices.
-`run.lock.json` is a RunSpec snapshot, not a device lease or a scheduling lock.
-Pass the target workspace, interpreter, selected knowledge revisions, accepted
-controls and existing run/process identities with a handoff. Do not pass secrets.
+Edit the working candidate, submit each hypothesis with `session round`, read
+feedback and keep failed rounds. When the frozen condition permits knowledge,
+run `find "<question>" --session <dir>` and use the selected hit's scoped Read.
+For AB/BA and benchmark rounds pass a used read's `reference.path` to
+`--knowledge-ref`. Service reuse retains prepared context. When a passage
+influences a choice, describe it in the hypothesis and append
+`[use REF | EXACT SOURCE EXCERPT]` with its material ref and a verbatim excerpt
+on one line.
 
-Execution is local to the prepared target. Pass `--repo`, `--candidate-repo` and
-output paths explicitly; the browser's machine may differ from the JiuwenSwarm
-service host. The plugin does not install engines, download weights or dispatch
-SSH jobs. Benchmark commands are argv without shell pipelines; put environment
-setup and server lifecycle in reviewed target-owned scripts. Use forward slashes
-inside command strings for Windows paths.
+When the host supplies a Codex rollout, record its starting line in a separate
+tool call before searching. Run each Find and emitted `read_args` separately
+with complete output. At round end, `evidence import-search` uses the inclusive
+line range, corpus root and `--archive-review`. For capture receipts with
+`sha256`, supply each Find and Read `--context-id` from
+`reference.path` (`knowledge/<id>.json`). Retrieve a clipped completed receipt
+in its own call with `session status --session <dir> --round-receipt <round>`
+before import.
 
-Keep a running experiment attached to the host execution tool and retain its
-process/job identity. Inspect recorded progress during long work. Cancellation
-must reach that owned process and its cleanup path. If the host cannot deliver
-an interrupt, or a timeout/reconnect leaves cleanup uncertain, inspect process
-state and existing evidence before taking further action. Never silently rerun
-an interrupted or failed measurement, or treat a host timeout as a completed run.
+Use `up_to` for a limit or `exact` for fixed rounds. Reserve time for independent
+`session final`. For early stop, supply `--reason <why>` to retest the retained
+best candidate. `session recover` only collects existing work. Keep managed
+receipts in the session. Import observed usage and leave missing values unknown.
+
+## Complete an optimization task benchmark
+
+Default to a fresh WorkSwarm chat unless the user selects the current one. Use
+`benchmarks list/show` and `agents prepare --prompt-file ...` with the task and
+runtime revisions, entry Skill, launcher, knowledge condition, budgets,
+sampling, environment and output paths. Give a self-contained prompt free of
+prior solutions and history. With `agents dispatch`, `may_create: true` permits
+one native creation call with the exact returned prompt in the selected
+workspace and host/model. Use `agents bind` for the confirmed native ID and
+creation receipt. Monitor through the host's tools, cancel there if needed, then
+use `agents record` for actual observations and deliverables. If creation is
+unavailable or uncertain, report it and verify any existing session before
+proceeding. The execution chat performs the task itself.
+
+In that chat, use `session start benchmark` with the frozen controls and read
+the returned `TASK.md`. If the benchmark requires a frozen Find request and card,
+complete that delivery before the first round. Use the managed round procedure
+above, complete the frozen budget and run `session final`. Report `summary.json`,
+round data and observed usage.
+
+## Research and diagnose
+
+After entering the Task, use `find "<problem or symptom>"` and `--kinds case`
+for past observations. Execute the hit's `open` command or `open_argv`, keeping
+its source and revision. Browse sealed libraries with `knowledge navigation`
+and source builds with `knowledge list`.
+Continue a partial read with the returned `next_read_args`. Use
+`read <ref> --revision <revision>` to list bundle resources and `read --resource
+<key>` to read one. Use `resource` at the same source and revision for exact
+bytes. `collect --id` batches known materials. Use command help for flags.
+Assess applicability to the actual workload. Add external sources when selected
+by the user. Custom library or checkout metadata may require PyYAML.
+
+## Coordinate a comparison
+
+Use `plan --help` and `run --help`. Reuse approved scripts, revisions, workload,
+criteria and budget. For missing gates in a sealed library, find
+`checkout:performance-ceiling-analysis` in `knowledge navigation`. Run
+`read <ref> --revision <revision> --layer L2`, then reuse the pin with `--layer L3 --resource
+playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md`.
+In a source build, run `read inferrsi.common.skills.performance_ceiling_analysis
+--material`, then run `read <ref> --revision <revision> --material --resource
+references/acceptance-criteria.md`. Record supplied and derived values,
+calibration and uncertainty. Use `plan` to preview. Freeze the gates
+and preserve the declared SIAS plane before candidate search. Run within the
+user's authorized scope.
+
+Use one execution owner per campaign. Pass `--repo`, `--candidate-repo` and
+output paths explicitly on the prepared runner. Use reviewed target scripts
+for setup and pipelines, and forward slashes inside Windows command strings.
+Keep the host's process ID, inspect progress, and cancel through that host.
+After timeout or reconnect, inspect process state and evidence before retrying.
 
 ## Inspect and explain
 
-Use `status --run-id <id> --output-dir <root>` for recorded progress, and
-`report --run-id <id> --output-dir <root>` to regenerate the HTML report in the
-existing run directory. Link the report and supporting evidence. Keep execution
-state, experiment verdict and goal acceptance separate.
-
-Preserve PASS / FAIL / INCONCLUSIVE as recorded. Missing freeze, incomplete
-evidence or mismatched environments cannot support a public PASS. Synthetic CPU
-checks are integration evidence, not model-quality or service-performance gains.
-Do not automatically resume experiments, promote knowledge candidates or publish
-artifacts.
+Use `dashboard --input <dir> --live --port 0` for an existing campaign and
+open its returned URL through the host. Use `--output <file.html>` for an
+offline dashboard.
+Use `status --run-id <id> --output-dir <root>` for progress and `report` with
+the same flags for HTML. Link the report and evidence. Report process state,
+PASS / FAIL / INCONCLUSIVE, and goal acceptance separately. Limit claims to the
+verified scope. Promotion, publication and new measurements require the user's scope.

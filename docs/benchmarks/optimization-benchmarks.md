@@ -16,7 +16,7 @@ submits candidates, reads independent feedback and completes the declared rounds
 The session controller retains each attempt, selects the best valid candidate
 and independently retests it before emitting the final optimization result.
 
-This path and ordinary `campaign start/round/final` now use the same Harness
+This path and ordinary `session start project/round/final` now use the same Harness
 controller and dashboard read model. See the
 [shared workflow and sequence diagram](../guides/optimization-workflow-unification.md).
 Ordinary projects default to the current conversation; a benchmark task defaults
@@ -44,7 +44,7 @@ allocator obtains one available NPU for each measurement. The current Agent
 continues its analysis and edits between measurements.
 
 ```bash
-inferrsi benchmarks session start qwen21-denoise-npu \
+inferrsi session start benchmark qwen21-denoise-npu \
   --session ./outputs/qwen-rsi \
   --rounds 8 --max-minutes 180 --evaluation-timeout-seconds 1200 \
   --condition current-agent-with-rsi \
@@ -66,26 +66,26 @@ default; `--final-reserve-seconds` changes that explicit reservation. Use
 Use profile data or existing measurements for the same workload and environment.
 Record the bottleneck and a UTF-8 summary of its measured evidence before
 the first candidate round. When the condition allows knowledge retrieval, use
-it after diagnosis for a specific implementation question. The session retains
-the exact delivered context with its hash.
+search after diagnosis for a specific implementation question. Run a selected
+hit's scoped read command to receive the body and its delivery reference.
 
 ```bash
-inferrsi benchmarks session diagnose --session ./outputs/qwen-rsi \
+inferrsi session diagnose --session ./outputs/qwen-rsi \
   --bottleneck '<measured-bottleneck>' --evidence ./measurement-summary.txt
-inferrsi benchmarks session knowledge --session ./outputs/qwen-rsi \
-  --query 'Ascend denoising conditioning reuse normalization fusion' \
-  --context-bytes 16384
+inferrsi find 'Ascend denoising conditioning reuse normalization fusion' --session ./outputs/qwen-rsi
+# Execute the returned read command for the chosen hit.
 ```
 
-Read the returned content. Make one justified candidate change. Knowledge
-selection method and the external Agent configuration are caller-controlled
-variables. A retained delivery establishes what was supplied. Model consumption
-and access to material outside this session require their own observation.
+The search records the hits. Each scoped read records the body it returns.
+Use the read receipt when material informs a candidate change. A benchmark
+comparison can require a named card in round one. Follow its supplied Find
+request and read that hit before submitting the first candidate. The plan
+sets the experiment allowance. The report checks the bytes the round received.
 
 ### Include CANNBot in the round
 
-Add `--cannbot-platform <platform>` at `benchmarks session start` or AB/BA
-`campaign start` to freeze the external source and an explicit Ascend platform.
+Add `--cannbot-platform <platform>` at `session start benchmark` or AB/BA
+`session start project` to freeze the external source and an explicit Ascend platform.
 Start a benchmark session from the Git project with the
 [CANNBot grant](../guides/knowledge/external-channels.md). An AB/BA campaign uses the Git project of
 its `--repo` target. The session records the checkout identity, including the
@@ -99,8 +99,8 @@ CANNBot and still delivers local knowledge. Start a new benchmark session from
 the approved Git project if your session has no binding. Use the original
 frozen InferRSI release to resume sessions created with an earlier runtime.
 
-`knowledge` queries both sources for the next round. It returns the local
-context and a separate `external` result, with its own ranking, channel state
+`find QUERY --session DIR` queries both sources for the next round. It returns
+local hits and a separate `external` result, with its own ranking, channel state
 and `reference.path`. A CANNBot timeout still returns the local result. The
 external request and worker cleanup use the remaining search budget before the
 final reserve. Use task keywords and keep private details out.
@@ -108,14 +108,14 @@ InferRSI applies its standard evidence redaction to the combined query before
 searching and retaining it. Use a locator from this round's external result:
 
 ```bash
-inferrsi benchmarks session knowledge-read --session <session-dir> \
+inferrsi read --session <session-dir> \
   --search-ref <external.reference.path> --locator <card-locator> --page 1
 ```
 
 The read verifies the revision and digest recorded by the search. Card text
 returns to the authorized CLI caller. The session retains only the source,
 locator, revision, digest, page and search reference. Read additional pages
-with `--page`. Use the equivalent `campaign knowledge-read` command for AB/BA.
+with `--page`. Use the same command for AB/BA projects.
 
 At candidate submission, repeat `--knowledge-ref` for each delivery you used.
 Pass the read's `reference.path` for an external card page, or
@@ -131,7 +131,7 @@ score. A search hit or read receipt alone does not record a citation.
 ## Submit a round and use its feedback
 
 ```bash
-inferrsi benchmarks session round --session ./outputs/qwen-rsi \
+inferrsi session round --session ./outputs/qwen-rsi \
   --candidate ./outputs/qwen-rsi/work/candidate.py \
   --hypothesis 'Reuse request-invariant conditioning across denoising steps'
 ```
@@ -185,7 +185,7 @@ their verdicts must not be rewritten with the new task protocol.
 ## Independently retest and report
 
 ```bash
-inferrsi benchmarks session final --session ./outputs/qwen-rsi
+inferrsi session final --session ./outputs/qwen-rsi
 ```
 
 The controller selects the best valid retained source and evaluates it in a
@@ -218,10 +218,18 @@ is retained separately from the per-round cumulative series. These are labelled
 caller exports. Monetary cost remains unknown.
 
 For an interrupted coordinator, run `session recover --session <directory>`.
-It collects the existing execution record and task output and settles the same
-attempt. Recovery performs no new candidate execution. If the execution record
-is unavailable, inspect the original process and resource cleanup before further
-action. Recovery also regenerates a summary from already settled state.
+Recovery uses the existing execution receipt and task output to settle the same
+attempt. An interrupted round without a complete result retains its candidate and
+launch evidence, uses one planned round, and records `INCONCLUSIVE`. If final
+evaluation is interrupted, inspect the retained attempt before explicitly running
+`final` again within the original deadline.
+
+When a launch has no cleanup receipt, Linux recovery can check its recorded process
+group from the same boot and PID namespace. A live or unconfirmed launch blocks
+further execution. After inspecting and cleaning up every unconfirmed process and
+resource, use `recover --confirm-domain-empty` to record that confirmation. Recovery
+refuses confirmation while it can observe a live group. A settled session can also
+regenerate its summary with `recover`.
 
 ## Ownership and future automatic Agent launch
 

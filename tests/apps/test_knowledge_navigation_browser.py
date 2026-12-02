@@ -5,14 +5,101 @@ import threading
 
 import pytest
 
+from inferrsi.apps.cli import main
 from inferrsi.apps.views.dashboard import dashboard_snapshot, render_dashboard
 from inferrsi.apps.views.dashboard_live import DashboardServer
 from inferrsi.apps.workflows.campaign import capture_context
-from tests.apps.test_optimization_story import FakeReader, context, log_document, write_log
+from tests.apps.test_optimization_story import (
+    COLLECT_REFS,
+    FakeReader,
+    context,
+    log_document,
+    write_log,
+)
 from tests.apps.test_optimization_story import campaign as make_campaign
 from tests.apps.test_retrieval_projection import FIXTURE
 
 playwright = pytest.importorskip("playwright.sync_api")
+
+
+@pytest.mark.parametrize("profile_first", [False, True])
+def test_empty_collect_summary_is_visible_in_knowledge_navigation(
+    browser, tmp_path, capsys, profile_first,
+):
+    make_campaign(tmp_path)
+    ids = [option for ref in COLLECT_REFS for option in ("--id", ref)]
+    assert main(["collect", *ids, "--context-bytes", "1",
+                 "--archive", str(tmp_path), "--capture-id", "bounded"]) == 0
+    capture = json.loads(capsys.readouterr().out)
+    document = log_document(capture["reference"]["sha256"])
+    document["knowledge"][0]["context_id"] = "bounded"
+    document["iterations"][0]["context_ids"] = ["bounded"]
+    write_log(tmp_path, document)
+    snapshot = dashboard_snapshot(tmp_path)
+    if profile_first:
+        snapshot["data"]["review_layout"] = "profile_first"
+    path = tmp_path / "dashboard.html"
+    path.write_text(render_dashboard(snapshot), encoding="utf-8")
+    page = browser.new_page()
+    try:
+        page.goto(path.as_uri() + "#knowledge-navigation")
+        if profile_first:
+            page.locator("#language").click()
+        root = page.locator("#knowledge-navigation")
+        root.get_by_role("button", name="bounded", exact=True).click()
+        capture_view = root.locator('[data-kt-key="navigation:bounded"]').locator("..")
+        playwright.expect(capture_view.get_by_text(
+            "2 items returned · 0 contexts delivered · 0 UTF-8 bytes", exact=True,
+        )).to_be_visible()
+        retry = capture["context_delivery"]["retry"]
+        playwright.expect(capture_view.get_by_text(
+            f"Retry one item with a {retry['required_bytes']}-byte budget"
+            f" · {retry['ref']} @ {retry['revision']}", exact=True,
+        )).to_be_visible()
+        if profile_first:
+            page.locator("#language").click()
+        else:
+            page.get_by_role("button", name="中文", exact=True).click()
+        playwright.expect(capture_view.get_by_text(
+            "返回 2 条 · 交付 0 组上下文 · 0 UTF-8 字节", exact=True,
+        )).to_be_visible()
+    finally:
+        page.close()
+
+
+def test_round_filter_shows_attempt_tokens_and_unknown_values(browser, tmp_path):
+    make_campaign(tmp_path)
+    snapshot = dashboard_snapshot(tmp_path)
+    snapshot["data"]["round_token_usage"] = [
+        {"round": 1, "attempt_id": "attempt-1", "source": "rounds/r1/agent-usage.json",
+         "tokens": {"input_tokens": 0, "cached_input_tokens": 0, "uncached_input_tokens": 0,
+                    "output_tokens": 0, "total_tokens": 0}},
+        {"round": 2, "attempt_id": "attempt-2", "source": None, "tokens": None},
+    ]
+    html = tmp_path / "dashboard.html"
+    html.write_text(render_dashboard(snapshot), encoding="utf-8")
+    page = browser.new_page()
+    try:
+        page.goto(html.as_uri())
+        page.get_by_role("link", name="Knowledge trace", exact=True).click()
+        usage = page.locator('[data-kt-key="round-usage"]')
+        # Let the native toggle record the open panel before the filter replaces it.
+        usage.evaluate("""details => details.addEventListener('toggle', () => {
+            details.dataset.toggleObserved = 'true';
+        }, {once: true})""")
+        usage.locator("summary").click()
+        playwright.expect(usage).to_have_attribute("data-toggle-observed", "true")
+        rows = usage.get_by_role("row")
+        playwright.expect(rows).to_have_count(3)
+        playwright.expect(rows.nth(1).get_by_role("cell", name="0", exact=True)).to_have_count(5)
+        playwright.expect(rows.nth(1)).to_contain_text("rounds/r1/agent-usage.json")
+        page.get_by_role("combobox", name="Knowledge round").select_option("2")
+        playwright.expect(rows).to_have_count(2)
+        playwright.expect(rows.nth(1)).to_contain_text("attempt-2")
+        unknown = rows.nth(1).get_by_role("cell", name="Unknown", exact=True)
+        playwright.expect(unknown).to_have_count(5)
+    finally:
+        page.close()
 
 
 @pytest.mark.parametrize("profile_first", [False, True])

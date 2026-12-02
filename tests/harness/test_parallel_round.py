@@ -6,31 +6,43 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
 
 from inferrsi.apps.workflows.parallel_round import close_round, serve_ticket
-from inferrsi.harness import parallel_round
-from inferrsi.harness.confinement import (
+from inferrsi.harness.executor.confinement import (
     ConfinementUnavailable,
     FixtureBackend,
     UnreapedCommand,
     UnshareBackend,
     namespaces_available,
 )
-from inferrsi.harness.device_lease import DeviceLease, LeaseError
-from inferrsi.harness.parallel_round import (
+from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
+from inferrsi.harness.manager import (
+    _parallel_round as parallel_round,
+)
+from inferrsi.harness.manager import (
+    parallel_ticket_status as ticket_status,
+)
+from inferrsi.harness.manager import (
+    prepare_parallel_round as prepare,
+)
+from inferrsi.harness.manager import (
+    submit_parallel_ticket as submit,
+)
+from inferrsi.harness.manager._parallel_round import (
     RoundPlanError,
     _read_nofollow,
     _ticket_metadata_path,
     _tree_digest,
     hold_devices,
+    hold_replica_groups,
     materialize,
-    prepare,
-    submit,
-    ticket_status,
+    replay_joint_close_evidence,
 )
 
 WHEN = datetime(2026, 10, 30, tzinfo=timezone.utc)
@@ -111,6 +123,13 @@ class TestPortableParallelRound:
             with pytest.raises(RoundPlanError, match="metric"):
                 prepare(_spec(metric=metric), incumbent, tmp_path / "round-metric")
 
+    def test_prepare_rejects_a_non_positive_minimum_pairs(self, tmp_path):
+        incumbent = tmp_path / "incumbent"
+        _tree(incumbent, "10")
+        for value in (0, -1, True, 1.5, "1"):
+            with pytest.raises(RoundPlanError, match="minimum_pairs"):
+                prepare(_spec(minimum_pairs=value), incumbent, tmp_path / "round-pairs")
+
     def test_prepare_rejects_bad_repeats_and_timeout(self, tmp_path):
         incumbent = tmp_path / "incumbent"
         base = {"name": "latency_ms", "better": "lower"}
@@ -163,7 +182,7 @@ class TestPortableParallelRound:
         worker = """
 import sys
 from pathlib import Path
-from inferrsi.harness.device_lease import DeviceLease, LeaseError
+from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
 
 try:
     with DeviceLease(Path(sys.argv[1])).acquire("cpu-0"):
@@ -246,6 +265,29 @@ except LeaseError as error:
         leases = DeviceLease(tmp_path / "leases")
         with acquire(leases, "cpu-0"), acquire(leases, "cpu-1"):
             pass
+
+    def test_hold_replica_groups_releases_earlier_groups_on_a_later_lock_error(
+        self, tmp_path, monkeypatch
+    ):
+        devices = ["cpu-0", "cpu-1", "cpu-2", "cpu-3"]
+        acquire = DeviceLease.acquire
+        failure = PermissionError("cannot open the fourth device lock")
+
+        def fail_on_fourth(leases, device):
+            if device == devices[3]:
+                raise failure
+            return acquire(leases, device)
+
+        monkeypatch.setattr(DeviceLease, "acquire", fail_on_fourth)
+        with pytest.raises(PermissionError) as raised:
+            hold_replica_groups(tmp_path, {"device_ids": devices}, 2)
+
+        assert raised.value is failure
+        monkeypatch.undo()
+        leases = DeviceLease(tmp_path / "leases")
+        held = [leases.acquire(device) for device in devices]
+        for lock in held:
+            lock.release()
 
     def test_leases_reject_invalid_path_segments(self, tmp_path):
         lease = DeviceLease(tmp_path)
@@ -507,6 +549,7 @@ def test_prepare_records_execution_defaults(tmp_path):
     assert plan["validation"] is None
     assert plan["device_model"] is None
     assert plan["command_timeout_seconds"] == 30
+    assert plan["minimum_pairs"] == 1
 
 
 @requires_posix_round_storage
@@ -1082,7 +1125,9 @@ def _git_tree(root: Path, knob: str) -> None:
     for argv in (
         ["init", "-q"],
         ["add", "-A"],
-        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "incumbent"],
+        # The round copies .git immediately, so do not spawn detached maintenance.
+        ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "maintenance.auto=false",
+         "commit", "-qm", "incumbent"],
     ):
         subprocess.run(["git", "-C", str(root), *argv], check=True)
 
@@ -1098,9 +1143,12 @@ def test_a_git_incumbent_with_validation_gets_a_verdict(tmp_path):
         round_dir = tmp_path / f"round-{threshold}"
         metric = {"name": "latency_ms", "better": "lower", "min_improvement_pct": threshold}
         prepare(_spec(metric=metric, validation=passing), incumbent, round_dir)
-        ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
-        measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
-        assert measured["status"] == "measured"
+        submission = submit(round_dir, "L1", incumbent, work, now=WHEN)
+        assert submission["submitted"], (threshold, submission.get("reason"))
+        measured = serve_ticket(
+            round_dir, submission["ticket"], incumbent, backend=FixtureBackend(), now=WHEN,
+        )
+        assert measured["status"] == "measured", (threshold, measured.get("reason"))
         assert measured["verdict"] == verdict, measured["reasons"]
         assert measured["improvement_pct"] == pytest.approx(20)
 
@@ -1210,10 +1258,28 @@ def _sum_tree(root: Path, a: str, b: str) -> None:
 
 
 def _sum_spec(**overrides):
-    return _spec(
-        build=[],
-        trial=[sys.executable, "bench.py", "{result}"],
-        validation=[sys.executable, "-c", "pass"],
+    base = {
+        "build": [],
+        "trial": [sys.executable, "bench.py", "{result}"],
+        "validation": [sys.executable, "-c", "pass"],
+    }
+    base.update(overrides)
+    return _spec(**base)
+
+
+def _one_lane(**overrides):
+    return _sum_spec(
+        lanes=[
+            {
+                "id": "L1",
+                "entry": "D-01",
+                "plane": "infra",
+                "globs": ["knobs/a.txt"],
+                "cap": 2,
+                "per_attempt_worst_case": 1,
+                "deadline_utc": "2099-01-01T00:00:00+00:00",
+            }
+        ],
         **overrides,
     )
 
@@ -1234,7 +1300,9 @@ def test_close_composes_pass_lanes_once_and_writes_a_successor(tmp_path):
         assert measured["verdict"] == "PASS"
     closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
     assert closed["status"] == "closed"
-    assert closed["composition"] == "joint-single-rerun"
+    assert closed["composition"] == "joint-replica-pairs"
+    assert closed["pairs"] >= 1
+    assert len(closed["replicas"]) >= 1
     assert closed["accepted"] is True
     assert closed["retained"] is False
     assert [item["lane_id"] for item in closed["composed"]] == ["L1", "L2"]
@@ -1430,6 +1498,7 @@ def test_joint_failure_of_lane_winners_writes_the_summary(tmp_path):
     note = json.loads((round_dir / "knowledge" / "joint-failure.json").read_text(encoding="utf-8"))
     assert note["kind"] == "inferrsi.parallel_round.joint_failure"
     assert note["verdict"] == "FAIL"
+    assert closed["reason"] == "replica assess FAIL"
     assert {item["ticket"] for item in note["tickets"]} == set(tickets)
     assert {item["lane_id"] for item in note["tickets"]} == {"L1", "L2"}
 
@@ -1936,8 +2005,194 @@ def test_promotion_refuses_a_file_changed_after_measurement(tmp_path, monkeypatc
     assert refused["reason"] == "promoted tree does not match the measured snapshot"
     assert not (round_dir / "successor").exists()
     assert not (round_dir / "close.json").exists()
+    evidence = round_dir / "runs" / "joint-close"
+    gate = json.loads((evidence / "gate.json").read_text(encoding="utf-8"))
+    assert gate["status"] == "refused"
+    assert gate["finalized"] is False
+    assert "promoted tree does not match" in gate["reason"]
+    replayed = replay_joint_close_evidence(evidence)
+    assert replayed["status"] == "refused"
+    assert replayed.get("verdict") != "promote"
     joint = round_dir / "candidates" / "joint-close" / "knobs" / "a.txt"
     assert joint.read_text(encoding="utf-8") == "changed-after-measure"
+
+
+@requires_posix_round_storage
+def test_replay_refuses_finalized_gate_without_close_receipt(tmp_path, monkeypatch):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(
+        _sum_spec(
+            build=[sys.executable, "-c", "open('build-stamp','w').write('ok')"],
+        ),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    real_write = parallel_round.write_json
+
+    def write_json(path, value):
+        if getattr(path, "name", None) == "close.json":
+            raise OSError("simulated close receipt failure")
+        return real_write(path, value)
+
+    monkeypatch.setattr(parallel_round, "write_json", write_json)
+    with pytest.raises(OSError, match="simulated close receipt failure"):
+        close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    monkeypatch.undo()
+    assert not (round_dir / "close.json").exists()
+    evidence = round_dir / "runs" / "joint-close"
+    # Evidence is published before close.json. A close-write failure may leave
+    # a finalized gate on disk; replay must still refuse without the receipt.
+    gate = json.loads((evidence / "gate.json").read_text(encoding="utf-8"))
+    assert gate["status"] == "closed"
+    assert gate["finalized"] is True
+    replayed = replay_joint_close_evidence(evidence)
+    assert replayed["status"] == "refused"
+    assert replayed["reason"] == "close receipt missing"
+    assert replayed.get("verdict") != "promote"
+    # Retry that retains without refreshing joint evidence must not replay promote.
+    real_run = parallel_round._run_confined
+
+    def boom_build(plan, stage, *args, **kwargs):
+        if stage == "build":
+            raise parallel_round.CommandFailed("build", 1)
+        return real_run(plan, stage, *args, **kwargs)
+
+    monkeypatch.setattr(parallel_round, "_run_confined", boom_build)
+    retained = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert retained["status"] == "closed"
+    assert retained["retained"] is True
+    assert retained.get("accepted") is not True
+    assert "evidence_digest" not in retained
+    stale = replay_joint_close_evidence(evidence)
+    assert stale["status"] == "refused"
+    assert stale["reason"] == "close receipt does not match evidence"
+    assert stale.get("verdict") != "promote"
+
+
+@requires_posix_round_storage
+def test_replay_refuses_when_accepted_close_gate_is_swapped(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(_sum_spec(), incumbent, round_dir)
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["accepted"] is True
+    assert closed.get("evidence_digest")
+    evidence = round_dir / "runs" / "joint-close"
+    assert replay_joint_close_evidence(evidence)["verdict"] == "promote"
+    gate_path = evidence / "gate.json"
+    gate = json.loads(gate_path.read_text(encoding="utf-8"))
+    gate["min_improvement_pct"] = 99
+    gate_path.write_text(
+        json.dumps(gate, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    swapped = replay_joint_close_evidence(evidence)
+    assert swapped["status"] == "refused"
+    assert swapped["reason"] == "close receipt does not match evidence"
+    assert swapped.get("verdict") != "promote"
+
+
+@requires_posix_round_storage
+def test_replay_refuses_partially_written_evidence_bundle(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(_sum_spec(), incumbent, round_dir)
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["accepted"] is True
+    evidence = round_dir / "runs" / "joint-close"
+    assert replay_joint_close_evidence(evidence)["verdict"] == "promote"
+    (evidence / "samples.json").unlink()
+    missing = replay_joint_close_evidence(evidence)
+    assert missing["status"] == "refused"
+    assert "joint evidence incomplete" in missing["reason"]
+    assert missing.get("verdict") != "promote"
+    # Interrupted JSON write of one component must also refuse, not raise.
+    (evidence / "samples.json").write_text('{"partial":', encoding="utf-8")
+    truncated = replay_joint_close_evidence(evidence)
+    assert truncated["status"] == "refused"
+    assert "joint evidence incomplete" in truncated["reason"]
+    assert truncated.get("verdict") != "promote"
+
+
+@requires_posix_round_storage
+def test_replay_reads_each_evidence_file_once(tmp_path, monkeypatch):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(_sum_spec(), incumbent, round_dir)
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["accepted"] is True
+    evidence = round_dir / "runs" / "joint-close"
+    names = ("replicas.json", "gate.json", "samples.json", "receipt-plan.json")
+    reads = {name: 0 for name in names}
+    real_read = Path.read_bytes
+
+    def counting(self, *args, **kwargs):
+        if self.parent == evidence and self.name in reads:
+            reads[self.name] += 1
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_bytes", counting)
+    assert replay_joint_close_evidence(evidence)["verdict"] == "promote"
+    assert reads == {name: 1 for name in names}
+    monkeypatch.undo()
+
+    def fail_samples(self, *args, **kwargs):
+        if self.name == "samples.json" and self.parent == evidence:
+            raise OSError("transient samples read")
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_samples)
+    refused = replay_joint_close_evidence(evidence)
+    assert refused["status"] == "refused"
+    assert "joint evidence incomplete" in refused["reason"]
+    assert "transient samples read" in refused["reason"]
+    assert refused.get("verdict") != "promote"
+
+
+@requires_posix_round_storage
+def test_replay_refuses_non_object_close_receipt(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(_sum_spec(), incumbent, round_dir)
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["accepted"] is True
+    evidence = round_dir / "runs" / "joint-close"
+    assert replay_joint_close_evidence(evidence)["verdict"] == "promote"
+    (round_dir / "close.json").write_text("null\n", encoding="utf-8")
+    refused = replay_joint_close_evidence(evidence)
+    assert refused["status"] == "refused"
+    assert refused["reason"] == "close receipt is not an object"
+    assert refused.get("verdict") != "promote"
 
 
 @requires_posix_round_storage
@@ -2015,3 +2270,767 @@ def test_changed_incumbent_bytes_are_refused(tmp_path):
     assert closed["status"] == "refused"
     assert closed["reason"] == "incumbent tree does not match the frozen digest"
     assert not (round_dir / "close.json").exists()
+
+
+DEVICE_BENCH = (
+    "import json, os, sys\n"
+    "from pathlib import Path\n"
+    "a = float(Path('knobs/a.txt').read_text())\n"
+    "b = float(Path('knobs/b.txt').read_text())\n"
+    "device = os.environ.get('CUDA_VISIBLE_DEVICES') or os.environ.get('INFER_DEVICE') or ''\n"
+    "body = {'metrics': {'latency_ms': a + b}, 'synthetic': True, 'device': device}\n"
+    "Path(sys.argv[1]).write_text(json.dumps(body))\n"
+)
+
+
+UNPAIRED_BENCH = (
+    "import json, os, sys\n"
+    "from pathlib import Path\n"
+    "a = float(Path('knobs/a.txt').read_text())\n"
+    "b = float(Path('knobs/b.txt').read_text())\n"
+    "path = Path(sys.argv[1])\n"
+    "value = a + b\n"
+    "if 'joint-close' in path.parts:\n"
+    "    device = (os.environ.get('CUDA_VISIBLE_DEVICES') or '').split(',')[0]\n"
+    "    side = path.parts[-3]\n"
+    "    if device == 'fast' and side == 'baseline':\n"
+    "        raise SystemExit('fast incumbent skipped')\n"
+    "    if device == 'slow' and side == 'candidate':\n"
+    "        raise SystemExit('slow candidate skipped')\n"
+    "    value = 10.0 if device == 'fast' else 100.0\n"
+    "body = {'metrics': {'latency_ms': value}, 'synthetic': True}\n"
+    "path.write_text(json.dumps(body))\n"
+)
+
+
+@requires_posix_round_storage
+def test_close_measures_every_free_replica_group(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    (incumbent / "bench.py").write_text(DEVICE_BENCH, encoding="utf-8")
+    round_dir = tmp_path / "round"
+    prepare(
+        _sum_spec(
+            device_ids=["0", "1", "2"],
+            minimum_pairs=3,
+            env={"CUDA_VISIBLE_DEVICES": "{device}"},
+        ),
+        incumbent,
+        round_dir,
+    )
+    for lane_id, knob, value in (("L1", "a.txt", "8"), ("L2", "b.txt", "8")):
+        work = tmp_path / f"work-{lane_id}"
+        _sum_tree(work, "10", "10")
+        (work / "bench.py").write_text(DEVICE_BENCH, encoding="utf-8")
+        (work / "knobs" / knob).write_text(value, encoding="utf-8")
+        ticket = submit(round_dir, lane_id, incumbent, work, now=WHEN)["ticket"]
+        measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+        assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["status"] == "closed"
+    assert closed["composition"] == "joint-replica-pairs"
+    assert closed["accepted"] is True
+    assert closed["pairs"] == 3
+    assert [item["id"] for item in closed["replicas"]] == ["g0", "g1", "g2"]
+    used = {device for item in closed["replicas"] for device in item["devices"]}
+    assert used == {"0", "1", "2"}
+    again = replay_joint_close_evidence(round_dir / "runs" / "joint-close")
+    assert again["verdict"] == "promote"
+    assert again["pairs"] == 3
+
+
+def _close_on_plan_devices(tmp_path, name, device_ids, held, minimum_pairs):
+    """Close one round whose plan lists only ``device_ids``. ``held`` stay leased."""
+    incumbent = tmp_path / f"incumbent-{name}"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / name
+    prepare(
+        _one_lane(device_ids=device_ids, minimum_pairs=minimum_pairs),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / f"work-{name}"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    leases = DeviceLease(round_dir / "leases")
+    holders = [leases.acquire(device) for device in held]
+    try:
+        closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    finally:
+        for holder in holders:
+            holder.release()
+    return round_dir, closed
+
+
+@requires_posix_round_storage
+def test_close_uses_only_leased_devices_from_the_round_plan(tmp_path):
+    """Another task's lease and a runner-idle id outside the plan stay unused."""
+    plan = ["held", "a", "b"]
+    _round, closed = _close_on_plan_devices(tmp_path, "both-free", plan, ["held"], 2)
+    used = {device for item in closed["replicas"] for device in item["devices"]}
+    assert used == {"a", "b"}
+    assert "runner-idle" not in used
+    assert closed["accepted"] is True
+    assert closed["pairs"] == 2
+    assert not (_round / "leases" / "runner-idle").exists()
+
+    short_round, short = _close_on_plan_devices(
+        tmp_path, "one-short", plan, ["held", "b"], 2
+    )
+    short_used = {device for item in short["replicas"] for device in item["devices"]}
+    assert short_used == {"a"}
+    assert short["accepted"] is False
+    assert short["retained"] is True
+    assert short["reason"] == "below minimum complete pairs"
+    assert short["successor"] is None
+    assert not (short_round / "leases" / "runner-idle").exists()
+
+
+PARTIAL_BENCH = (
+    "import json, os, sys\n"
+    "from pathlib import Path\n"
+    "device = (os.environ.get('CUDA_VISIBLE_DEVICES') or '').split(',')[0]\n"
+    "if device == '1':\n"
+    "    raise SystemExit('replica 1 down')\n"
+    "a = float(Path('knobs/a.txt').read_text())\n"
+    "b = float(Path('knobs/b.txt').read_text())\n"
+    "body = {'metrics': {'latency_ms': a + b}, 'synthetic': True}\n"
+    "Path(sys.argv[1]).write_text(json.dumps(body))\n"
+)
+
+
+@requires_posix_round_storage
+def test_close_retains_when_complete_pairs_fall_below_the_frozen_minimum(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    (incumbent / "bench.py").write_text(PARTIAL_BENCH, encoding="utf-8")
+    round_dir = tmp_path / "round"
+    prepare(
+        _sum_spec(
+            device_ids=["0", "1"],
+            minimum_pairs=2,
+            env={"CUDA_VISIBLE_DEVICES": "{device}"},
+        ),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    (work / "bench.py").write_text(PARTIAL_BENCH, encoding="utf-8")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    # Serve holds one device; pin the healthy one so the lane can PASS.
+    with DeviceLease(round_dir / "leases").acquire("1"):
+        measured = serve_ticket(
+            round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN
+        )
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["accepted"] is False
+    assert closed["retained"] is True
+    assert closed["pairs"] < 2
+    assert closed["reason"] == "below minimum complete pairs"
+    assert closed["successor"] is None
+
+
+@requires_posix_round_storage
+def test_close_does_not_promote_an_unpaired_pool(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    (incumbent / "bench.py").write_text(UNPAIRED_BENCH, encoding="utf-8")
+    round_dir = tmp_path / "round"
+    prepare(
+        _sum_spec(
+            device_ids=["fast", "slow"],
+            minimum_pairs=1,
+            env={"CUDA_VISIBLE_DEVICES": "{device}"},
+        ),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    (work / "bench.py").write_text(UNPAIRED_BENCH, encoding="utf-8")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed.get("status") == "closed"
+    assert closed["accepted"] is False
+    assert closed["retained"] is True
+    assert closed["pairs"] == 0
+    assert closed["successor"] is None
+
+
+@requires_posix_round_storage
+def test_close_runs_ready_replica_groups_at_the_same_time(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(
+        _sum_spec(device_ids=["0", "1"], minimum_pairs=2),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    starts = []
+    lock = threading.Lock()
+
+    class SlowFirstTrial(FixtureBackend):
+        def run(self, argv, cwd, writable, readable, deadline, **extras):
+            if "bench.py" in " ".join(argv):
+                with lock:
+                    starts.append(time.monotonic())
+                time.sleep(0.4)
+            return super().run(
+                argv, cwd, writable, readable, deadline, **extras
+            )
+
+    closed = close_round(round_dir, incumbent, backend=SlowFirstTrial(), now=WHEN)
+    assert closed["accepted"] is True
+    assert closed["pairs"] == 2
+    assert len(closed["replicas"]) == 2
+    assert all(not (round_dir / "leases" / f"{device}.lease").exists() for device in ("0", "1"))
+    assert len(starts) >= 2
+    assert abs(starts[0] - starts[1]) < 0.35
+
+
+@requires_posix_round_storage
+def test_one_replica_with_unreadable_evidence_does_not_abort_the_other(tmp_path, monkeypatch):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(
+        _sum_spec(device_ids=["0", "1"], minimum_pairs=1),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    real_read = Path.read_text
+
+    def patched(self, *args, **kwargs):
+        if self.name == "evaluation.json" and "g1" in self.parts:
+            raise OSError("missing evaluation")
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", patched)
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["accepted"] is True
+    assert closed["pairs"] == 1
+    by_id = {item["id"]: item for item in closed["replicas"]}
+    assert by_id["g1"]["ready"] is False
+    assert "unreadable" in by_id["g1"]["reason"]
+    assert all(not (round_dir / "leases" / f"{device}.lease").exists() for device in ("0", "1"))
+
+    prepare(
+        _sum_spec(device_ids=["0", "1"], minimum_pairs=2),
+        incumbent,
+        tmp_path / "round-short",
+    )
+    # Second round: same missing evidence, but minimum_pairs requires both.
+    round_dir = tmp_path / "round-short"
+    work2 = tmp_path / "work2"
+    _sum_tree(work2, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work2, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["accepted"] is False
+    assert closed["retained"] is True
+    assert closed["pairs"] < 2
+    assert all(
+        not (round_dir / "leases" / f"{device}.lease").exists() for device in ("0", "1")
+    )
+
+
+@requires_posix_round_storage
+def test_one_replica_assess_fail_blocks_promotion_from_another(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(
+        _one_lane(
+            device_ids=["0", "1"],
+            minimum_pairs=1,
+            env={"CUDA_VISIBLE_DEVICES": "{device}"},
+            validation=[
+                sys.executable,
+                "-c",
+                (
+                    "import os, sys; "
+                    "sys.exit(1 if os.environ.get('CUDA_VISIBLE_DEVICES') == '1' else 0)"
+                ),
+            ],
+        ),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    with DeviceLease(round_dir / "leases").acquire("1"):
+        measured = serve_ticket(
+            round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN
+        )
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["status"] == "closed"
+    assert closed["accepted"] is False
+    assert closed["retained"] is True
+    assert closed["reason"] == "replica assess FAIL"
+    assert closed["successor"] is None
+    by_id = {item["id"]: item for item in closed["replicas"]}
+    assert by_id["g1"]["assess"] == "FAIL" or by_id["g1"]["ready"] is False
+
+
+@requires_posix_round_storage
+def test_close_refuses_placeholder_rows_without_readable_trials(tmp_path, monkeypatch):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(_one_lane(device_ids=["0"], minimum_pairs=1), incumbent, round_dir)
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    real_read = Path.read_text
+
+    def patched(self, *args, **kwargs):
+        text = real_read(self, *args, **kwargs)
+        if self.name == "evaluation.json" and "joint-close" in self.parts:
+            for path in self.parent.rglob("execution.json"):
+                path.unlink(missing_ok=True)
+            body = json.loads(text)
+            body["verdict"] = "INCONCLUSIVE"
+            body["reasons"] = ["forced incomplete without trials"]
+            return json.dumps(body)
+        return text
+
+    monkeypatch.setattr(Path, "read_text", patched)
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed.get("status") == "refused"
+    assert closed.get("accepted") is not True
+    assert closed.get("successor") is None
+    assert not (round_dir / "close.json").exists()
+    evidence = round_dir / "runs" / "joint-close"
+    gate = json.loads((evidence / "gate.json").read_text(encoding="utf-8"))
+    assert gate["status"] == "refused"
+    assert gate["finalized"] is False
+    replayed = replay_joint_close_evidence(evidence)
+    assert replayed["status"] == "refused"
+    assert replayed.get("verdict") != "retain"
+    monkeypatch.undo()
+    again = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert again["status"] == "closed"
+    assert again["accepted"] is True
+
+
+@requires_posix_round_storage
+def test_close_retains_complete_pairs_when_assessor_does_not_pass(tmp_path, monkeypatch):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(_one_lane(device_ids=["0"], minimum_pairs=1), incumbent, round_dir)
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    real_read = Path.read_text
+
+    def patched(self, *args, **kwargs):
+        text = real_read(self, *args, **kwargs)
+        if self.name == "evaluation.json" and "joint-close" in self.parts:
+            body = json.loads(text)
+            body["verdict"] = "INCONCLUSIVE"
+            body["reasons"] = ["forced incomplete with numbers"]
+            return json.dumps(body)
+        return text
+
+    monkeypatch.setattr(Path, "read_text", patched)
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed.get("status") == "closed"
+    assert closed["accepted"] is False
+    assert closed["retained"] is True
+    assert closed["reason"] == "replica assess incomplete"
+    assert closed["successor"] is None
+    assert closed["pairs"] >= 1
+    gate = json.loads(
+        (round_dir / "runs" / "joint-close" / "gate.json").read_text(encoding="utf-8")
+    )
+    assert gate["promotable"] is False
+    replayed = replay_joint_close_evidence(round_dir / "runs" / "joint-close")
+    assert replayed["verdict"] == closed["verdict"] == "retain"
+    assert replayed["reason"] == closed["reason"] == "replica assess incomplete"
+
+
+@requires_posix_round_storage
+def test_fail_assess_still_blocks_when_trial_collection_errors(tmp_path, monkeypatch):
+    """FAIL must retain even if the failing replica's trial files then vanish."""
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(
+        _one_lane(
+            device_ids=["0", "1"],
+            minimum_pairs=1,
+            env={"CUDA_VISIBLE_DEVICES": "{device}"},
+            validation=[
+                sys.executable,
+                "-c",
+                (
+                    "import os, sys; "
+                    "sys.exit(1 if os.environ.get('CUDA_VISIBLE_DEVICES') == '1' else 0)"
+                ),
+            ],
+        ),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    with DeviceLease(round_dir / "leases").acquire("1"):
+        measured = serve_ticket(
+            round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN
+        )
+    assert measured["verdict"] == "PASS"
+    real_read = Path.read_text
+
+    def patched(self, *args, **kwargs):
+        text = real_read(self, *args, **kwargs)
+        if self.name == "evaluation.json" and "g1" in self.parts:
+            for path in self.parent.rglob("execution.json"):
+                path.unlink(missing_ok=True)
+            body = json.loads(text)
+            body["verdict"] = "FAIL"
+            body["reasons"] = ["forced FAIL before missing trials"]
+            return json.dumps(body)
+        return text
+
+    monkeypatch.setattr(Path, "read_text", patched)
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["status"] == "closed"
+    assert closed["accepted"] is False
+    assert closed["retained"] is True
+    assert closed["reason"] == "replica assess FAIL"
+    assert closed["successor"] is None
+    by_id = {item["id"]: item for item in closed["replicas"]}
+    assert by_id["g1"]["assess"] == "FAIL"
+
+
+@requires_posix_round_storage
+def test_close_refuses_pass_assess_without_readable_trials(tmp_path, monkeypatch):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(_one_lane(device_ids=["0"], minimum_pairs=1), incumbent, round_dir)
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    real_read = Path.read_text
+
+    def patched(self, *args, **kwargs):
+        text = real_read(self, *args, **kwargs)
+        if self.name == "evaluation.json" and "joint-close" in self.parts:
+            for path in self.parent.rglob("execution.json"):
+                path.unlink(missing_ok=True)
+            return text
+        return text
+
+    monkeypatch.setattr(Path, "read_text", patched)
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed.get("status") == "refused"
+    assert closed.get("accepted") is not True
+    assert closed.get("successor") is None
+    assert not (round_dir / "close.json").exists()
+    evidence = round_dir / "runs" / "joint-close"
+    gate = json.loads((evidence / "gate.json").read_text(encoding="utf-8"))
+    assert gate["status"] == "refused"
+    assert gate["finalized"] is False
+    replayed = replay_joint_close_evidence(evidence)
+    assert replayed["status"] == "refused"
+    assert "below minimum complete pairs" not in (replayed.get("reason") or "")
+    monkeypatch.undo()
+    again = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert again["status"] == "closed"
+    assert again["accepted"] is True
+
+
+ULP_JOINT_BENCH = (
+    "import json, os, sys\n"
+    "from pathlib import Path\n"
+    "path = Path(sys.argv[1])\n"
+    "value = float(Path('knobs/a.txt').read_text())\n"
+    "if 'joint-close' in path.parts:\n"
+    "    device = (os.environ.get('CUDA_VISIBLE_DEVICES') or '').split(',')[0]\n"
+    "    side = path.parts[-3]\n"
+    "    table = {\n"
+    "        ('0', 'baseline'): 1.0000000000000004,\n"
+    "        ('0', 'candidate'): 1.0000000000000002,\n"
+    "        ('1', 'baseline'): 1.0000000000000007,\n"
+    "        ('1', 'candidate'): 1.0000000000000004,\n"
+    "    }\n"
+    "    value = table[(device, side)]\n"
+    "body = {'metrics': {'latency_ms': value}, 'synthetic': True}\n"
+    "path.write_text(json.dumps(body))\n"
+)
+
+SUBNORMAL_JOINT_BENCH = (
+    "import json, os, sys\n"
+    "from pathlib import Path\n"
+    "path = Path(sys.argv[1])\n"
+    "value = float(Path('knobs/a.txt').read_text())\n"
+    "if 'joint-close' in path.parts:\n"
+    "    device = (os.environ.get('CUDA_VISIBLE_DEVICES') or '').split(',')[0]\n"
+    "    side = path.parts[-3]\n"
+    "    ulp = float.fromhex('0x1p-1074')\n"
+    "    table = {\n"
+    "        ('0', 'baseline'): 2 * ulp,\n"
+    "        ('0', 'candidate'): 1 * ulp,\n"
+    "        ('1', 'baseline'): 3 * ulp,\n"
+    "        ('1', 'candidate'): 2 * ulp,\n"
+    "    }\n"
+    "    value = table[(device, side)]\n"
+    "body = {'metrics': {'latency_ms': value}, 'synthetic': True}\n"
+    "path.write_text(json.dumps(body))\n"
+)
+
+
+HUGE_JOINT_BENCH = (
+    "import json, os, sys\n"
+    "from pathlib import Path\n"
+    "path = Path(sys.argv[1])\n"
+    "value = float(Path('knobs/a.txt').read_text())\n"
+    "if 'joint-close' in path.parts:\n"
+    "    side = path.parts[-3]\n"
+    "    value = 1.7e308 if side == 'baseline' else 1.6e308\n"
+    "body = {'metrics': {'latency_ms': value}, 'synthetic': True}\n"
+    "path.write_text(json.dumps(body))\n"
+)
+
+
+THRESHOLD_JOINT_BENCH = (
+    "import json, os, sys\n"
+    "from pathlib import Path\n"
+    "path = Path(sys.argv[1])\n"
+    "value = float(Path('knobs/a.txt').read_text())\n"
+    "if 'joint-close' in path.parts:\n"
+    "    device = (os.environ.get('CUDA_VISIBLE_DEVICES') or '').split(',')[0]\n"
+    "    side = path.parts[-3]\n"
+    "    rep = int(path.parts[-2].split('-')[1])\n"
+    "    table = {\n"
+    "        ('0', 'baseline', 1): 3, ('0', 'candidate', 1): 3,\n"
+    "        ('0', 'baseline', 2): 4, ('0', 'candidate', 2): 3,\n"
+    "        ('0', 'baseline', 3): 4, ('0', 'candidate', 3): 3,\n"
+    "        ('1', 'baseline', 1): 3, ('1', 'candidate', 1): 4,\n"
+    "        ('1', 'baseline', 2): 5, ('1', 'candidate', 2): 4,\n"
+    "        ('1', 'baseline', 3): 5, ('1', 'candidate', 3): 4,\n"
+    "    }\n"
+    "    value = table[(device, side, rep)]\n"
+    "body = {'metrics': {'latency_ms': value}, 'synthetic': True}\n"
+    "path.write_text(json.dumps(body))\n"
+)
+
+
+@requires_posix_round_storage
+def test_close_retains_when_joint_median_misses_frozen_threshold(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    (incumbent / "bench.py").write_text(THRESHOLD_JOINT_BENCH, encoding="utf-8")
+    round_dir = tmp_path / "round"
+    prepare(
+        _one_lane(
+            device_ids=["0", "1"],
+            minimum_pairs=6,
+            env={"CUDA_VISIBLE_DEVICES": "{device}"},
+            metric={
+                "name": "latency_ms",
+                "better": "lower",
+                "repeats": 3,
+                "min_improvement_pct": 20,
+            },
+        ),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "7", "10")
+    (work / "bench.py").write_text(THRESHOLD_JOINT_BENCH, encoding="utf-8")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["status"] == "closed"
+    assert closed["accepted"] is False
+    assert closed["retained"] is True
+    assert closed["reason"] == "below min_improvement_pct"
+    assert closed["incumbent"] == 4
+    assert closed["candidate"] == 3.5
+    replayed = replay_joint_close_evidence(round_dir / "runs" / "joint-close")
+    assert replayed["verdict"] == "retain"
+    assert replayed["reason"] == "below min_improvement_pct"
+
+
+@requires_posix_round_storage
+def test_fail_assess_evidence_replays_as_retain(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(
+        _one_lane(
+            device_ids=["0", "1"],
+            minimum_pairs=1,
+            env={"CUDA_VISIBLE_DEVICES": "{device}"},
+            validation=[
+                sys.executable,
+                "-c",
+                (
+                    "import os, sys; "
+                    "sys.exit(1 if os.environ.get('CUDA_VISIBLE_DEVICES') == '1' else 0)"
+                ),
+            ],
+        ),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    with DeviceLease(round_dir / "leases").acquire("1"):
+        measured = serve_ticket(
+            round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN
+        )
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["reason"] == "replica assess FAIL"
+    evidence = round_dir / "runs" / "joint-close"
+    assert (evidence / "replicas.json").exists()
+    assert (evidence / "gate.json").exists()
+    samples = json.loads((evidence / "samples.json").read_text(encoding="utf-8"))
+    # PASS-only samples may look promotable; the bound replica FAIL wins.
+    assert samples
+    replayed = replay_joint_close_evidence(evidence)
+    assert replayed["verdict"] == "retain"
+    assert replayed["reason"] == "replica assess FAIL"
+
+
+@requires_posix_round_storage
+def test_close_promotes_when_float_medians_would_round_equal(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    (incumbent / "bench.py").write_text(ULP_JOINT_BENCH, encoding="utf-8")
+    round_dir = tmp_path / "round"
+    prepare(
+        _one_lane(
+            device_ids=["0", "1"],
+            minimum_pairs=2,
+            env={"CUDA_VISIBLE_DEVICES": "{device}"},
+            metric={
+                "name": "latency_ms",
+                "better": "lower",
+                "min_improvement_pct": 1e-14,
+            },
+        ),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    (work / "bench.py").write_text(ULP_JOINT_BENCH, encoding="utf-8")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["status"] == "closed"
+    assert closed["accepted"] is True
+    assert closed["pairs"] == 2
+    incumbent_median = sum(
+        Fraction(value) for value in (1.0000000000000004, 1.0000000000000007)
+    ) / 2
+    candidate_median = sum(
+        Fraction(value) for value in (1.0000000000000002, 1.0000000000000004)
+    ) / 2
+    expected_gain = float((incumbent_median - candidate_median) / incumbent_median * 100)
+    assert closed["improvement_pct"] == expected_gain
+    body = json.loads((round_dir / "close.json").read_text(encoding="utf-8"))
+    assert body["improvement_pct"] == closed["improvement_pct"]
+    assert (round_dir / "close.json").exists()
+
+
+@requires_posix_round_storage
+def test_close_records_exact_gain_when_subnormal_medians_round_together(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    (incumbent / "bench.py").write_text(SUBNORMAL_JOINT_BENCH, encoding="utf-8")
+    round_dir = tmp_path / "round"
+    prepare(
+        _one_lane(
+            device_ids=["0", "1"],
+            minimum_pairs=2,
+            env={"CUDA_VISIBLE_DEVICES": "{device}"},
+            metric={
+                "name": "latency_ms",
+                "better": "lower",
+                "min_improvement_pct": 20,
+            },
+        ),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    (work / "bench.py").write_text(SUBNORMAL_JOINT_BENCH, encoding="utf-8")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["status"] == "closed"
+    assert closed["accepted"] is True
+    assert closed["improvement_pct"] == 40
+    body = json.loads((round_dir / "close.json").read_text(encoding="utf-8"))
+    assert body["improvement_pct"] == 40
+
+
+@requires_posix_round_storage
+def test_close_promotes_huge_finite_pairs_without_json_inf(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    (incumbent / "bench.py").write_text(HUGE_JOINT_BENCH, encoding="utf-8")
+    round_dir = tmp_path / "round"
+    prepare(
+        _one_lane(
+            device_ids=["0", "1"],
+            minimum_pairs=2,
+            env={"CUDA_VISIBLE_DEVICES": "{device}"},
+        ),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    (work / "bench.py").write_text(HUGE_JOINT_BENCH, encoding="utf-8")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["status"] == "closed"
+    assert closed["accepted"] is True
+    assert closed["pairs"] == 2
+    assert closed["incumbent"] == 1.7e308
+    assert closed["candidate"] == 1.6e308
+    body = json.loads((round_dir / "close.json").read_text(encoding="utf-8"))
+    assert body["incumbent"] == 1.7e308
+    assert body["candidate"] == 1.6e308

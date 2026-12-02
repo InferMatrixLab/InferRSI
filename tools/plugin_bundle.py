@@ -42,24 +42,52 @@ def _version(path: Path) -> str:
 
 
 def bundle_runtime(source: Path, runtime: Path, *, plugin_version: str,
-                   runtime_version: str) -> int:
+                   runtime_version: str, include_generation: bool = False) -> int:
     """Stage the canonical runtime and resource manifest for a host package."""
     # The K02 resource roots add a directory level to every canonical resource
     # name. Stage through an extended path so a caller's ordinary destination
     # still works when Windows long-path support is disabled.
+    source = _io_path(source)
     runtime = _io_path(runtime)
+    generation_root = source / "_atomic"
+    generation_prefix = "inferrsi/_atomic/"
+    expected_generation = {}
+    if include_generation and (generation_root.exists() or generation_root.is_symlink()):
+        directories = (generation_root, generation_root / "knowledge", generation_root / "skills")
+        for directory in directories:
+            if not directory.is_dir() or directory.is_symlink() or directory.resolve() != directory:
+                raise ValueError(f"Invalid sealed Knowledge directory: {directory}")
+        seal_name = "knowledge/generation.json"
+        seal = generation_root / seal_name
+        if not seal.is_file() or seal.is_symlink():
+            raise ValueError("Missing or linked Knowledge generation seal")
+        seal_bytes = seal.read_bytes()
+        expected_generation = {
+            generation_prefix + name: checksum
+            for name, checksum in json.loads(seal_bytes)["files"].items()
+        }
+        expected_generation[generation_prefix + seal_name] = hashlib.sha256(seal_bytes).hexdigest()
     hashes = {}
     for path in sorted(source.rglob("*")):
+        relative = path.relative_to(source)
+        atomic = relative.parts[0] == "_atomic"
+        if atomic:
+            if not expected_generation:
+                continue
+            if path.is_symlink() or path.resolve() != path:
+                raise ValueError(f"Linked sealed Knowledge input: {relative}")
         if not path.is_file():
             continue
-        relative = path.relative_to(source)
-        # K02 resource roots: the Knowledge corpus and the Harness repository
-        # pack descriptions. The accepted kinds match the package-data globs in
-        # pyproject.toml, so a wheel and a plugin carry the same resource set.
-        resource_root = relative.parts[:2] in (("knowledge", "data"), ("harness", "data"))
-        package_data = resource_root and (
+        # Match the package-data declarations used by the wheel.
+        package_data = relative.parts[:2] == ("knowledge", "data") and (
             path.suffix in (".md", ".json", ".txt")
             or path.name in ("LICENSE", "THIRD_PARTY_NOTICES", "upstream-NOTICE")
+        )
+        package_data = package_data or (
+            relative.parent.parts == ("resources", "repo_packs") and path.suffix == ".json"
+        )
+        package_data = package_data or (
+            bool(expected_generation) and relative.as_posix() == "_release_intake_generation.txt"
         )
         package_data = package_data or (
             relative.parts[:2] == ("benchmark", "tasks")
@@ -70,7 +98,7 @@ def bundle_runtime(source: Path, runtime: Path, *, plugin_version: str,
             relative.parent.parts == ("apps", "cli", "task-input", "v1")
             and path.suffix in (".json", ".yaml")
         )
-        if path.suffix != ".py" and not (package_data or template):
+        if path.suffix != ".py" and not (atomic or package_data or template):
             continue
         if path.is_symlink():
             raise ValueError(f"Package input must not be a symlink: {relative}")
@@ -79,6 +107,11 @@ def bundle_runtime(source: Path, runtime: Path, *, plugin_version: str,
         data = path.read_bytes()
         destination.write_bytes(data)
         hashes[(Path("inferrsi") / relative).as_posix()] = hashlib.sha256(data).hexdigest()
+    packaged_generation = {
+        name: digest for name, digest in hashes.items() if name.startswith(generation_prefix)
+    }
+    if packaged_generation != expected_generation:
+        raise ValueError("Plugin payload differs from the sealed Knowledge generation")
     identity = "\n".join(f"{name}\0{digest}" for name, digest in sorted(hashes.items()))
     _json(runtime / "manifest.json", {
         "schema_version": 1,
@@ -107,6 +140,8 @@ def build_bundle(
     output: Path, *, template_path: str, metadata_file: str, readme: str,
     project: Path = PROJECT, release_version: str | None = None, nested: bool = False,
     compact_runtime: bool = False, readme_replacement: tuple[bytes, bytes] | None = None,
+    shared_content_from: str | None = None,
+    shared_ignore_patterns: tuple[str, ...] = (),
 ) -> dict:
     """Create a fresh distribution; never replace user configuration or earlier builds."""
     output = output.resolve()
@@ -135,6 +170,13 @@ def build_bundle(
     with tempfile.TemporaryDirectory(prefix="irsi-", dir=_io_path(output.parent)) as staging:
         plugin = Path(staging) / "inferrsi"
         shutil.copytree(template, plugin, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        if shared_content_from is not None:
+            shared_root = _io_path(project / shared_content_from)
+            ignore = shutil.ignore_patterns("__pycache__", "*.pyc", *shared_ignore_patterns)
+            for subdir in ("assets", "skills"):
+                src_dir = shared_root / subdir
+                if src_dir.is_dir():
+                    shutil.copytree(src_dir, plugin / subdir, ignore=ignore, dirs_exist_ok=True)
         shutil.copyfile(project / "LICENSE", plugin / "LICENSE")
         readme_bytes = (project / readme).read_bytes()
         if readme_replacement is not None:
@@ -155,6 +197,7 @@ def build_bundle(
             _json(plugin / metadata_file, metadata)
         runtime_files = bundle_runtime(
             source, runtime, plugin_version=metadata["version"], runtime_version=runtime_version,
+            include_generation=True,
         )
         if compact_runtime:
             manifest = json.loads((runtime / "manifest.json").read_text(encoding="utf-8"))

@@ -4,6 +4,12 @@ The [original matrix](https://github.com/InferMatrixLab/InferRSI/blob/e0458654da
 records `opus/meta-skill-bootstrap` and `d96ff8d3` for the 2026-10-16 integration.
 Later entries carry their own source revisions.
 
+## EPD cold-serving configuration precedent
+
+| Resource layer | Lifecycle use | Owner | Qualification |
+| --- | --- | --- | --- |
+| Accelerator / Host | Diagnose / Configure / Verify stage instance counts using independent capacity estimates and matched serving windows | [EPD cold-provisioning case](../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/epd-cold-provisioning.md) | External author-reported four-H800 cold MMMU observation. Formal acceptance INCONCLUSIVE. Transfer and queue behavior remain deployment-specific. |
+
 Current skill links resolve to the complete categorized
 [skill library](../src/inferrsi/knowledge/data/skill_library/README.md). Hardware-specific
 procedures live under their hardware owner; this relocation does not change
@@ -37,6 +43,7 @@ The primary compute and HBM resource. Most current work lives here.
 | **Observe / Profile** | System-level GPU/NPU timeline, per-kernel stats, SOL%, AI Core utilization ratios, step-trace four-tuple | `ascend-performance-analysis`, `dense-performance-evidence` (L2) | CANN CSV pipeline, MindIE-SD profiling-analyze lessons | MindIE-SD @ 8481d39b; TRT-LLM nsys/ncu @ f33e0e5f | 🟢 |
 | **Observe / Profile** | Single-operator benchmark (msprof op, 8 CSV metrics, per-core occupancy) | `ascend-operator-profiling` | ops-profiling loop | awesome-ascend-skills @ 75ec89ce | 🟢 |
 | **Observe / Profile** | Trace-to-source attribution: representative-step selection, kernel→source-module ownership via code_ref, compact vs full detail views | `cann-attribution-overlap` | Selection reason + shapes + streams + code_ref retained per kernel owner | cann/oam-tools @ 8440935f (pack-mediated, wave 6) | 🟢 |
+| **Diagnose / Verify** | Attribute an exposed host-preparation or accelerator wait to a target event and verify the prediction | `diagnose-inference-bottleneck` | Replay a scoped interval query and check a one-factor control | Trace-quality checks, event dependencies and non-overlapping elapsed time | Source-derived candidate, engine efficacy unmeasured |
 | **Diagnose** | Bottleneck classification: compute-bound vs memory-bound vs AI-CPU fallback vs comm-exposed | `ascend-performance-analysis` (5-layer pipeline), `performance-ceiling-analysis` (L1–L3), `cann-attribution-overlap` (attribution-aware) | SOL% / mte2-ratio / mac-ratio heuristic | MindIE-SD; TRT-LLM roofline @ f33e0e5f; LLM-Viewer @ 1893e4b5 | 🟢 |
 | **Diagnose** | Roofline model, arithmetic intensity, hardware table entry for new accelerator | `performance-ceiling-analysis` (L1) | FLOPs formulas per layer type | LLM-Viewer `roofline_model.py`, `hardware_params.py` | 🟢 |
 | **Diagnose / Configure / Verify** | TorchAir configuration-to-capture path: backend selection, graph keys/recapture, persistent eager fallback, input staging and output lifetime | [ascend-graph-mode](../src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-graph-mode/SKILL.md) | Separate registered-backend documentation from `CompilerConfig`; same shape is not address stability, output retention or replay coverage; [source map](../src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-graph-mode/references/torchair-graph-path.md) | Official TorchAir @ e1118e8b0fc1b95190ab53b732c0872989550e20; historical awesome-ascend-skills import retained separately | Candidate source procedure; TorchNPU/CANN native graph, model and service validation not_run |

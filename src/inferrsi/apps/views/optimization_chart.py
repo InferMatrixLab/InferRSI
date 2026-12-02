@@ -6,9 +6,11 @@ from html import escape
 
 
 def render_service(summary):
-    final = summary["final_assessment"]
+    final = summary.get("stage_final", summary["final_assessment"])
+    sequential = summary.get("service_lifetime", {}).get("scope") == "task_protocol"
+    title = "Sequential project optimization" if sequential else "Service-reuse optimization"
     chunks = [
-        "<h1>Service-reuse optimization</h1>",
+        f"<header><h1>{title}</h1>",
         "<p>Independent final: " + escape(final["verdict"] if final else "Not recorded") + "</p>",
         "<p>Final prerequisite: " + escape(summary["final_block_reason"] or "satisfied") + "</p>",
         "<p>Reference epoch: "
@@ -17,8 +19,22 @@ def render_service(summary):
         + str(len(summary["accepted_attempt_ids"]))
         + "</p>",
     ]
+    if "stage_id" in summary:
+        chunks.append("<p>Evaluation stage: " + escape(summary["stage_id"])
+                      + " · Scope: " + escape(summary["stage_scope"])
+                      + " · Protocol: " + escape(summary["protocol_id"])
+                      + " · Pending stage: " + escape(summary["pending_stage"] or "none")
+                      + " · Remaining rounds: " + str(summary["remaining_rounds"])
+                      + " · Search seconds: " + str(int(summary["remaining_search_seconds"]))
+                      + "</p>")
+    current_final = summary.get("stage_final_attempt_id", summary.get("current_final_attempt_id"))
+    if current_final:
+        chunks.insert(2, "<p>Current final attempt: " + escape(current_final) + "</p>")
+    if blocked := summary.get("reference_block_reason"):
+        chunks.append("<p>Reference guard blocked comparison: " + escape(blocked) + "</p>")
+    chunks.append("</header>")
     for attempt in summary["attempts"]:
-        execution = attempt["execution"]
+        execution = attempt["execution"] or {}
         profiling = attempt.get("profiling")
         profile_summary = ""
         if profiling is not None:
@@ -34,14 +50,19 @@ def render_service(summary):
                 "<p>"
                 + escape(attempt["assessment"]["verdict"] + ": " + attempt["assessment"]["reason"])
                 + "</p>",
-                "<p>Retained revision: " + escape(attempt["revision"]) + "</p>",
+                ("<p>Retained revision: " + escape(attempt["revision"]) + "</p>"
+                 if attempt.get("revision") else ""),
                 profile_summary,
-                "<table><caption>Objective values in their declared units</caption>"
-                "<tr><th>Objective</th><th>Value</th><th>Unit</th>"
-                "<th>Parent change</th><th>Initial change</th></tr>",
+                '<div class="objective-scroll" role="region" aria-label="Objective values"'
+                ' tabindex="0"><table><caption>Objective values in their declared units</caption>'
+                '<thead><tr><th scope="col">Objective</th><th scope="col">Value</th>'
+                '<th scope="col">Unit</th><th scope="col">Parent change</th>'
+                '<th scope="col">Initial change</th></tr></thead><tbody>',
             ]
         )
-        metrics = (attempt["assessment"].get("performance") or {}).get("metrics", {})
+        performance = attempt["assessment"].get("performance") or {}
+        metrics = ({summary["selection"]["metric"]: performance} if sequential and performance
+                   else performance.get("metrics", {}))
         for name, metric in metrics.items():
             chunks.append(
                 "<tr>"
@@ -49,19 +70,32 @@ def render_service(summary):
                     "<td>" + escape(str(field)) + "</td>"
                     for field in (
                         name,
-                        metric["value"],
-                        metric["unit"],
-                        metric["parent_change"],
-                        metric["initial_change"],
+                        metric.get("value", "—"),
+                        metric.get("unit", "—"),
+                        metric.get("parent_change", "—"),
+                        metric.get("initial_change", "—"),
                     )
                 )
                 + "</tr>"
             )
-        chunks.append("</table><ul>")
+        chunks.append("</tbody></table></div>")
+        if short_check := execution.get("short_check"):
+            if path := short_check.get("receipt_path"):
+                chunks.append("<p>Short check: " + escape(path) + "</p>")
+        if attempt["kind"] == "final":
+            if "stage_id" in attempt:
+                chunks.append("<p>Stage: " + escape(attempt["stage_id"]) + " · Protocol: "
+                              + escape(attempt["stage_protocol"]) + " · Epoch: "
+                              + str(attempt["reference_epoch"]) + "</p>")
+            chunks.append(
+                "<p>Candidate " + escape(attempt["candidate_id"])
+                + " · Evidence " + escape(attempt["path"] + "/observation.json") + "</p>"
+            )
+        chunks.append("<ul>")
         for stage in execution.get("steps", []):
             chunks.append(
                 "<li>"
-                + escape(stage["id"] + ": " + stage["status"] + ": " + stage.get("reason", ""))
+                + escape(stage["id"] + ": " + stage["status"] + ": " + (stage.get("reason") or ""))
                 + "</li>"
             )
         chunks.append("</ul></section>")

@@ -4,8 +4,10 @@ import json
 
 import pytest
 
-from inferrsi.harness import project_service as service
-from tests.fixtures.service_reuse import begin, calibrate_start, call, submit
+from inferrsi.harness.analyzer import replay_profile
+from inferrsi.harness.executor import service_capture_diagnostic
+from inferrsi.harness.records import load_profile_receipt, service_io
+from tests.fixtures.service_reuse import begin, call, submit
 from tests.fixtures.service_reuse import campaign as campaign
 
 # A valid protocol receipt below the JSON size limit but too large to copy twice.
@@ -19,8 +21,8 @@ def assert_retained_error(root, command, expected_stage):
     assert "collector detail" in diagnostic["message"]
     assert len(diagnostic["message"]) <= 2049
     receipt = root / diagnostic["details_path"]
-    assert service.read(receipt)["error"] == ERROR_TEXT
-    execution = service.read(receipt.parents[1] / "execution.json")
+    assert service_io.read(receipt)["error"] == ERROR_TEXT
+    execution = service_io.read(receipt.parents[1] / "execution.json")
     assert execution["profiling_error"] == diagnostic
     assert len(json.dumps(execution)) < len(ERROR_TEXT)
     assert len(json.dumps(command)) < len(ERROR_TEXT)
@@ -29,7 +31,7 @@ def assert_retained_error(root, command, expected_stage):
 def test_coordinator_failure_without_a_stage_receipt_retains_full_exception(tmp_path):
     directory = tmp_path / "capture"
     directory.mkdir()
-    diagnostic = service.capture_diagnostic(tmp_path, directory, "startup", "failed", ERROR_TEXT)
+    diagnostic = service_capture_diagnostic(tmp_path, directory, "startup", "failed", ERROR_TEXT)
     assert len(diagnostic["message"]) == 1024
     assert (tmp_path / diagnostic["details_path"]).read_text() == ERROR_TEXT
 
@@ -40,7 +42,7 @@ def test_nonzero_exit_links_process_receipt_even_when_script_wrote_a_result(tmp_
     stage.mkdir(parents=True)
     (stage / "result.json").write_text('{"status":"completed"}')
     (stage / "execution.json").write_text('{"status":"failed","returncode":1}')
-    diagnostic = service.capture_diagnostic(
+    diagnostic = service_capture_diagnostic(
         tmp_path, directory, "profile", "failed", "profile: failed: exit 1", process_failed=True
     )
     assert (tmp_path / diagnostic["details_path"]) == stage / "execution.json"
@@ -70,13 +72,13 @@ def test_large_successful_profile_leaves_round_readable(campaign, backfill):
 
     assert profile["available"]
     receipt = root / profile["result"]
-    trace = service.read(receipt)
+    trace = service_io.read(receipt)
     assert trace["collector_metadata"] == "x" * payload_size
     for record in (
         receipt.parents[1] / "execution.json",
         root / attempt["path"] / "observation.json",
     ):
-        assert len(json.dumps(service.read(record))) < payload_size
+        assert len(json.dumps(service_io.read(record))) < payload_size
     status = call(campaign, "status")
     assert status["can_finalize"] and status["rounds"][0]["profiling"] == profile
     assert status["best"]["attempt_id"] == attempt["attempt_id"]
@@ -87,6 +89,85 @@ def test_large_successful_profile_leaves_round_readable(campaign, backfill):
     receipt.write_text(json.dumps(trace))
     after = call(campaign, "status")["rounds"][0]
     assert after["profiling"] == (attempt["profiling"] if backfill else {"available": False})
+
+
+@pytest.mark.parametrize("bad_digest", [False, True])
+@pytest.mark.parametrize("backfill", [False, True], ids=["inline", "backfill"])
+def test_service_profile_artifact_arrives_after_shutdown(campaign, bad_digest, backfill):
+    root = campaign["root"]
+    config_path = campaign["config"]
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["sampling"]["profile_timeout_seconds"] = 30
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    protocol = root.parent / "protocol" / "protocol.py"
+    source = protocol.read_text(encoding="utf-8")
+    response_line = "            encoded = json.dumps(body).encode()"
+    declaration = '''            is_backfill = "backfills" in attempt.parts
+            if stage == "profile" and is_backfill == BACKFILL:
+                body["profile_evidence"] = {
+                    "capture_id": "test-capture",
+                    "metric": "latency",
+                    "unit": "us",
+                    "decoder_version": "chrome-trace-json-v1",
+                    "raw_artifact": "execution/profile/raw.json",
+                }
+                self.server.profile_declaration = body["profile_evidence"]
+'''.replace("BACKFILL", repr(backfill))
+    close_line = "    server.server_close()"
+    artifact = '''
+    if hasattr(server, "profile_declaration"):
+        from hashlib import sha256
+
+        raw = (
+            b'{"traceEvents":[{"ph":"X","name":"kernel","pid":1,"tid":1,'
+            b'"ts":100,"dur":20,"cat":"gpu"}]}'
+        )
+        directory = attempt / "execution/profile"
+        (directory / "raw.json").write_bytes(raw)
+        ready = directory / "artifact-ready.json"
+        temporary = ready.with_suffix(".tmp")
+        write(temporary, {
+            "binding": request,
+            "profile_evidence": server.profile_declaration,
+            "artifact_ready_at": time.time(),
+            "raw_sha256": "0" * 64 if BAD_DIGEST else sha256(raw).hexdigest(),
+        })
+        temporary.replace(ready)
+'''.replace("BAD_DIGEST", repr(bad_digest))
+    assert source.count(response_line) == 1
+    assert source.count(close_line) == 1
+    source = source.replace(response_line, declaration + response_line)
+    protocol.write_text(source.replace(close_line, close_line + artifact), encoding="utf-8")
+
+    begin(campaign)
+    result = submit(campaign, a=90)
+    observation = result["latest_observation"]
+    assert observation["assessment"]["verdict"] == "PASS"
+    original_profile = observation["profiling"]
+    if backfill:
+        assert original_profile["available"]
+        result = call(campaign, "profile", "--round", 1, expected=2 if bad_digest else 0)
+    profile = result["profiling"] if backfill else original_profile
+    if bad_digest:
+        assert profile == (original_profile if backfill else {"available": False})
+        assert "does not match" in result["profiling_error"]["message"]
+        assert not list((root / "profile-evidence").glob("*.raw"))
+    else:
+        receipt = load_profile_receipt(root, "test-capture")
+        assert profile["available"]
+        assert profile["artifacts"] == [f"profile-evidence/{receipt.raw_sha256}.raw"]
+        result_path = root / profile["result"]
+        binding = service_io.read(result_path)["binding"]
+        assert receipt.attempt_id == binding["attempt_id"]
+        assert receipt.service_id == binding["service_id"]
+        assert receipt.revision == binding["revision"]
+        if backfill:
+            lineage = service_io.read(result_path.parents[2] / "target.json")
+            assert lineage["target_attempt_id"] == observation["attempt_id"] != receipt.attempt_id
+            assert lineage["target_binding"]["revision"] == receipt.revision
+        result_path.with_name("raw.json").unlink()
+        diagnostic = replay_profile(root, receipt)
+        assert (diagnostic["event_count"], diagnostic["duration_us"]) == (1, 20)
 
 
 def test_large_collector_error_retains_round_and_backfill(campaign):
@@ -108,12 +189,11 @@ def test_large_collector_error_retains_round_and_backfill(campaign):
 
 
 def test_large_effective_config_allows_inline_and_backfill_profiles(campaign):
-    config = service.read(campaign["config"])
+    config = service_io.read(campaign["config"])
     config["conditions"]["effective_config"].update(
         {f"engine.option_{i:04d}": i for i in range(1500)}
     )
     campaign["config"].write_text(json.dumps(config))
-    calibrate_start(campaign)
     begin(campaign)
     attempt = submit(campaign, a=90)["latest_observation"]
     inline = attempt["profiling"]
@@ -170,8 +250,8 @@ elif phase == "precheck":''',
 
 
 def test_settled_legacy_large_error_is_readable_through_next_round_and_final(campaign):
-    from inferrsi.harness import optimization
-    from inferrsi.harness.atomic_json import atomic_write_json
+    from inferrsi.harness.manager import _state as optimization
+    from inferrsi.harness.records.atomic_json import atomic_write_json
 
     begin(campaign)
     submit(campaign, a=90, profile_mode="failed")
@@ -181,7 +261,7 @@ def test_settled_legacy_large_error_is_readable_through_next_round_and_final(cam
     execution = old["execution"]
     error = execution["profiling_error"]
     receipt = root / error.pop("details_path")
-    atomic_write_json(receipt, {**service.read(receipt), "error": ERROR_TEXT})
+    atomic_write_json(receipt, {**service_io.read(receipt), "error": ERROR_TEXT})
 
     # Recreate the previous writer's settled state, including both copies of the full error.
     error["message"] = "profile: " + ERROR_TEXT
@@ -193,9 +273,9 @@ def test_settled_legacy_large_error_is_readable_through_next_round_and_final(cam
     atomic_write_json(observation, old)
     atomic_write_json(root / "state.json", state)
     original = observation.read_bytes()
-    assert len(original) > service.JSON_SIZE_LIMIT
+    assert len(original) > service_io.JSON_SIZE_LIMIT
     with pytest.raises(ValueError, match="oversized"):
-        service.read(observation)
+        service_io.read(observation)
 
     old_state = (root / "state.json").read_bytes()
     status = call(campaign, "status")
@@ -214,19 +294,19 @@ def test_settled_legacy_large_error_is_readable_through_next_round_and_final(cam
     assert (
         call(campaign, "final", "--reason", "Complete")["final"]["assessment"]["verdict"] == "PASS"
     )
-    assert len(json.dumps(optimization.read_records(root)[2])) < len(ERROR_TEXT)
+    assert len(json.dumps(optimization.read_session_records(root)[2])) < len(ERROR_TEXT)
     assert observation.read_bytes() == original
     assert json.loads((root / "state.json").read_text())["attempts"][1] == old
 
     with observation.open("ab") as stream:
         stream.write(b" ")
     with pytest.raises(ValueError, match="control record disagree"):
-        optimization.read_records(root)
+        optimization.read_session_records(root)
 
 
 def test_settled_legacy_large_profile_is_readable_through_next_round_and_final(campaign):
-    from inferrsi.harness import optimization
-    from inferrsi.harness.atomic_json import atomic_write_json
+    from inferrsi.harness.manager import _state as optimization
+    from inferrsi.harness.records.atomic_json import atomic_write_json
 
     begin(campaign)
     submit(campaign, a=90)
@@ -236,7 +316,7 @@ def test_settled_legacy_large_profile_is_readable_through_next_round_and_final(c
     execution = old["execution"]
     profile = execution["profile"]
     receipt = root / profile["result"]
-    trace = {**service.read(receipt), "collector_metadata": "x" * (2560 * 1024)}
+    trace = {**service_io.read(receipt), "collector_metadata": "x" * (2560 * 1024)}
     atomic_write_json(receipt, trace)
 
     # The old writer embedded the same receipt in the profile step and in every selected reference.
@@ -252,27 +332,27 @@ def test_settled_legacy_large_profile_is_readable_through_next_round_and_final(c
     atomic_write_json(directory / "execution/execution.json", execution)
     atomic_write_json(observation, old)
     atomic_write_json(root / "state.json", state)
-    assert observation.stat().st_size > service.JSON_SIZE_LIMIT
+    assert observation.stat().st_size > service_io.JSON_SIZE_LIMIT
     status = call(campaign, "status")
     assert status["can_finalize"] and status["rounds"][0]["profiling"] == old["profiling"]
     assert status["best"]["attempt_id"] == old["attempt_id"]
     assert status["best"]["profile"] == profile
 
     rejected = submit(campaign, a=70, b=120)["latest_observation"]
-    retained = service.read(root / rejected["path"] / "observation.json")
+    retained = service_io.read(root / rejected["path"] / "observation.json")
     assert retained["assessment"]["verdict"] == "FAIL"
     assert retained["best_after"]["attempt_id"] == old["attempt_id"]
     assert "profile" not in retained["best_after"]
     assert rejected["best_after"]["profile"] == {"result": old["profiling"]["result"]}
     accepted = submit(campaign, a=80)["latest_observation"]
-    selected = service.read(root / accepted["path"] / "observation.json")
+    selected = service_io.read(root / accepted["path"] / "observation.json")
     assert selected["assessment"]["verdict"] == "PASS"
     assert selected["parent"]["attempt_id"] == old["attempt_id"]
     assert "profile" not in selected["parent"]
     assert accepted["parent"]["profile"] == rejected["best_after"]["profile"]
     assert selected["best_after"]["attempt_id"] == accepted["attempt_id"]
     final = call(campaign, "final", "--reason", "Done")["final"]
-    completed = service.read(root / final["path"] / "observation.json")
+    completed = service_io.read(root / final["path"] / "observation.json")
     assert completed["assessment"]["verdict"] == "PASS"
     assert completed["revision"] == accepted["revision"]
     for record in (retained, selected, completed):
@@ -281,4 +361,4 @@ def test_settled_legacy_large_profile_is_readable_through_next_round_and_final(c
     old["selected"] = False
     atomic_write_json(observation, old)
     with pytest.raises(ValueError, match="control record disagree"):
-        optimization.read_records(root)
+        optimization.read_session_records(root)

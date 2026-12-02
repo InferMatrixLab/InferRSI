@@ -47,7 +47,7 @@ inferrsi benchmarks run moe-forward-npu \
 `--timeout-seconds` 都必须显式指定；两组配对为每实现每性能 case 16 个计时样本，
 四组为 32 个。超时包括入口准备和执行，之后最多有额外的有界进程清理等待。
 入口先冻结题目、候选和 grader 的副本及 SHA256，再通过现有
-由应用入口注入的 `harness.trials.external.execute_trial` 执行。
+由应用入口注入的 `harness.executor.trials.external.execute_trial` 执行。
 该执行器不含 metric 规则，入口在传 metric key 的同时传入自己的校验函数
 （`metric=read_metric`）。
 Python 调用 `evaluate` 时须显式传入 `execute_trial`。它额外清理本次唯一环境标记的
@@ -94,7 +94,7 @@ MoE 题包提供 `optimization.py`，可以使用与 Qwen 相同的 Harness 完�
 执行 Agent 在已经准备好的环境中启动：
 
 ```bash
-inferrsi benchmarks session start moe-forward-npu \
+inferrsi session start benchmark moe-forward-npu \
   --session ./outputs/moe-session \
   --rounds <rounds> --max-minutes <budget-minutes> \
   --evaluation-timeout-seconds 1500 --final-reserve-seconds 1500 \
@@ -110,16 +110,15 @@ inferrsi benchmarks session start moe-forward-npu \
 Agent 阅读返回的 `frozen/TASK.md`，修改 `work/candidate.py`；每次修改后提交假设：
 
 ```bash
-inferrsi benchmarks session round --session ./outputs/moe-session \
+inferrsi session round --session ./outputs/moe-session \
   --candidate ./outputs/moe-session/work/candidate.py \
   --hypothesis '<本轮优化策略与理由>'
 
 # 完成声明的轮次后，独立复测已留存的最佳源码
-inferrsi benchmarks session final --session ./outputs/moe-session
+inferrsi session final --session ./outputs/moe-session
 ```
 
-知识库开启时使用 `benchmarks session knowledge` 检索并留存实际交付内容；关闭时拒绝
-受管检索。外部来源和直接文件读取的隔离由对照实验的执行环境与 Agent 访问约定负责。
+知识库开启时，用 `find "<问题>" --session <目录>` 留存命中，执行选中命中返回的 `read` 后留存正文。关闭知识时，受管检索和读取均受冻结条件约束。外部来源和直接文件读取的隔离由对照实验的执行环境与 Agent 访问约定负责。
 Profiling 由 Agent 按瓶颈选择，不是每轮必经步骤。
 
 Harness 留存每轮源码、假设、实际评测、历史最佳选择和独立 final。迭代 assessor 核对

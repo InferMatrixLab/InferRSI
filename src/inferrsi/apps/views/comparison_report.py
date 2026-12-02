@@ -59,14 +59,15 @@ def _html_table(headers, rows):
                       + "</tr>" for row in rows) + "</tbody></table></div>")
 
 
-def _task_rows(assessment):
+def _task_rows(assessment, *, arms=("on", "off")):
+    treatment, reference = arms
     rows = []
     for task in assessment["tasks"]:
         for name, label in _METRICS.items():
             metric = task["metrics"][name]
             rows.append((task["task"], label, metric["selected"],
-                         _metric_value(name, metric["on_median"]),
-                         _metric_value(name, metric["off_median"]),
+                         _metric_value(name, metric[f"{treatment}_median"]),
+                         _metric_value(name, metric[f"{reference}_median"]),
                          _metric_value("speedup", metric["paired_factor"]), metric["pair_count"],
                          _LABELS[task["conclusion"]["kind"]]))
     return rows
@@ -283,8 +284,11 @@ def _documents(report, json_digest):
     repeats = report["repeats"]
     repeat_label = "repeat" if repeats == 1 else "repeats"
     scope = ", ".join(report["tasks"]) + f" · {repeats} {repeat_label} per task"
-    md = ["# Knowledge comparison", ""]
-    html = ["<h1>Knowledge comparison</h1>"]
+    is_indexer = report.get("focus") == "indexer"
+    arms = ("candidate", "baseline") if is_indexer else ("on", "off")
+    title = "Indexer ranking comparison" if is_indexer else "Knowledge comparison"
+    md = [f"# {title}", ""]
+    html = [f"<h1>{title}</h1>"]
 
     def heading(title, level=2):
         md.extend(["#" * level + " " + _md(title), ""])
@@ -316,8 +320,9 @@ def _documents(report, json_digest):
         table(("Task", "Arm", "Repeat", "Final speedup", "Step acceptance",
                "Token consumption", "Coverage / source"), basic)
         derived = []
-        labels = {"performance_benefit_ratio": "Performance benefit (on/off)",
-                  "token_consumption_ratio": "Token consumption (on/off)",
+        ratio_tag = "candidate/baseline" if is_indexer else "on/off"
+        labels = {"performance_benefit_ratio": f"Performance benefit ({ratio_tag})",
+                  "token_consumption_ratio": f"Token consumption ({ratio_tag})",
                   "acceptance_rate_delta_pp": "Acceptance difference (pp)"}
         for task in report["benchmark_metrics"]["tasks"]:
             for field, metric_label in labels.items():
@@ -330,9 +335,10 @@ def _documents(report, json_digest):
                                 "; ".join(metric["missing_reasons"])))
         table(("Task", "Comparison metric", "Value", "Observed only", "Valid pairs",
                "Missing reasons"), derived)
+        favored = "candidate" if is_indexer else "on"
         paragraph("Final speedup uses an independent final; acceptance counts actual best "
-                  "promotions. Token consumption below 1 favors on. Unknown costs remain unknown; "
-                  "these metrics do not change the frozen comparison verdict below.")
+                  f"promotions. Token consumption below 1 favors {favored}. Unknown costs remain "
+                  "unknown; these metrics do not change the frozen comparison verdict below.")
 
     md.extend(["**" + label + "**", "", _md(conclusion["text"]), "",
                _md(conclusion["limitation"]), "", _md(scope), ""])
@@ -342,10 +348,44 @@ def _documents(report, json_digest):
                  f"<p>{escape(scope)}</p>"])
 
     heading("Task comparisons")
-    table(("Task", "Metric", "Used in verdict", "On median", "Off median",
-           "Paired benefit factor", "Valid pairs", "Task conclusion"), _task_rows(assessment))
-    paragraph("A benefit factor above 1 favors knowledge on. Speedup uses on/off, while time "
-              "and tokens use off/on. Medians use eligible matched pairs.")
+    arm_headers = (
+        ("Candidate median", "Baseline median") if is_indexer else ("On median", "Off median")
+    )
+    table(("Task", "Metric", "Used in verdict", *arm_headers,
+           "Paired benefit factor", "Valid pairs", "Task conclusion"),
+          _task_rows(assessment, arms=arms))
+    if is_indexer:
+        paragraph("A benefit factor above 1 favors the candidate ranking policy. Speedup uses "
+                  "candidate/baseline, while time and tokens use baseline/candidate. "
+                  "Medians use eligible matched pairs.")
+        overhead = report.get("evolution_overhead")
+        if isinstance(overhead, dict):
+            budget = overhead.get("budget")
+            if not isinstance(budget, dict):
+                budget = {}
+            tokens_known = budget.get("usage_tokens_known") is True
+            in_tokens = budget.get("total_input_tokens")
+            out_tokens = budget.get("total_output_tokens")
+            search_tokens = (
+                in_tokens + out_tokens
+                if (
+                    tokens_known
+                    and type(in_tokens) is int and in_tokens >= 0
+                    and type(out_tokens) is int and out_tokens >= 0
+                )
+                else None
+            )
+            heading("Evolver search overhead (reported separately)", 3)
+            table(
+                ("Evolver mode", "Rounds attempted", "Calls submitted", "Spent units",
+                 "Reserved units", "Search tokens (known only)"),
+                [(overhead.get("evolver_mode"), overhead.get("rounds_attempted"),
+                  budget.get("evolver_calls_submitted"), budget.get("spent_units"),
+                  budget.get("reserved_units"), _metric_value("tokens", search_tokens))],
+            )
+    else:
+        paragraph("A benefit factor above 1 favors knowledge on. Speedup uses on/off, while time "
+                  "and tokens use off/on. Medians use eligible matched pairs.")
     table(("Completed trials", "Eligible trials", "Eligible pairs", "Running", "Pending",
            "Failed", "Blocked", "Missing"),
           [(f"{counts['statuses']['completed']} / {counts['planned_trials']}",
@@ -425,9 +465,21 @@ def _documents(report, json_digest):
         if isinstance(trial.get("evidence"), str):
             evidence.append(("Evidence reference", trial["evidence"]))
         table(("Evidence field", "Value"), evidence)
+        required = trial.get("knowledge_delivery") or {}
+        if required.get("requests"):
+            legacy = required.get("budget_source") != "experiment_plan"
+            request_column = ("Requested bytes",) if legacy else ()
+            table(("First-round search", "Frozen byte limit", *request_column,
+                   "Delivered UTF-8 bytes", "Required card body receipt"), [
+                (request["search_ref"], required["context_bytes"],
+                 *((request["requested_bytes"],) if legacy else ()),
+                 request["delivered_bytes"], (request["body_capture"] or {}).get("path")
+                 or ", ".join(ref["path"] for ref in request.get("body_captures", ())) or None)
+                for request in required["requests"]
+            ])
         deliveries = trial.get("knowledge_deliveries") or []
         if deliveries:
-            table(("Delivered knowledge",), [
+            table(("Knowledge receipts",), [
                 (entry.get("path") if isinstance(entry, dict) else entry,) for entry in deliveries
             ])
         html.append("</details></section>")
@@ -448,7 +500,7 @@ def _documents(report, json_digest):
                 '<meta name="viewport" content="width=device-width,initial-scale=1">'
                 '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
                 'style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">'
-                '<title>Knowledge comparison</title><style>'
+                f'<title>{escape(title)}</title><style>'
                 'body{font:15px/1.55 system-ui,sans-serif;max-width:1200px;margin:32px auto;'
                 'padding:0 20px;color:#172033;background:#fff}h1,h2,h3{line-height:1.2}'
                 'h2{margin-top:32px}.conclusion{font-size:22px;font-weight:650}.note{color:#526078}'
@@ -469,8 +521,9 @@ def write_comparison_report(report: dict, directory: Path) -> dict:
     documents identify the exact JSON digest; no source experiment is modified.
     """
     if (not isinstance(report, dict) or type(report.get("schema_version")) is not int
-            or report["schema_version"] != 1 or report.get("focus") != "knowledge"):
-        raise ValueError("Expected a version 1 knowledge comparison report")
+            or report["schema_version"] != 1
+            or report.get("focus") not in ("knowledge", "indexer")):
+        raise ValueError("Expected a version 1 knowledge or indexer comparison report")
     raw = (json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
            + "\n").encode("utf-8")
     markdown, html = _documents(report, hashlib.sha256(raw).hexdigest())

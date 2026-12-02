@@ -114,8 +114,9 @@ def _median_ratio(values):
     return math.exp((math.log(a) + math.log(b)) / 2) if a and b else 0.0
 
 
-def comparison(trials, tasks, repeats, policy):
+def comparison(trials, tasks, repeats, policy, *, arms=("on", "off")):
     """Each metric has its own required paired observations, independent of old verdicts."""
+    treatment, reference = arms
     rows = []
     supported = supported_policy(policy)
     for task in tasks:
@@ -125,7 +126,7 @@ def comparison(trials, tasks, repeats, policy):
             values, reasons = [], []
             for repeat in range(1, repeats + 1):
                 pair = {}
-                for side in ("on", "off"):
+                for side in arms:
                     matches = [t for t in trials if t["task"] == task
                                and t["repeat"] == repeat and t["condition"] == side]
                     if len(matches) != 1 or not matches[0].get("metrics_comparable"):
@@ -148,12 +149,12 @@ def comparison(trials, tasks, repeats, policy):
                             pair[side] = value
                 if len(pair) == 2:
                     if field == "acceptance_rate_delta_pp":
-                        value = 100 * (pair["on"] - pair["off"])
-                    elif pair["off"] == 0:
+                        value = 100 * (pair[treatment] - pair[reference])
+                    elif pair[reference] == 0:
                         reasons.append(f"repeat {repeat}: zero_reference_denominator")
                         continue
                     else:
-                        value = pair["on"] / pair["off"]
+                        value = pair[treatment] / pair[reference]
                     if (_number(value, zero=field != "performance_benefit_ratio")
                             or (field == "acceptance_rate_delta_pp" and math.isfinite(value))):
                         values.append(value)
@@ -171,5 +172,5 @@ def comparison(trials, tasks, repeats, policy):
              if values and all(v is not None for v in values) else None)
     return {"metrics_schema_version": (policy.get("metrics_schema_version")
                                         if isinstance(policy, dict) else None),
-            "treatment": "on", "reference": "off", "tasks": rows,
+            "treatment": treatment, "reference": reference, "tasks": rows,
             "performance_benefit_ratio": total}

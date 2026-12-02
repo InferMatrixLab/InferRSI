@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from inferrsi.knowledge.knowledge_operations import KnowledgeReader
+from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader
 from tests.repository.architecture_closed_loop import MemoryArchive, _canonical, _digest, run_loop
 from tests.repository.architecture_real_ports import (
     PACKAGE_READ,
@@ -30,6 +30,8 @@ BANNED_FAMILIES = (
     "inferrsi.cli",
     "inferrsi.arguments",
     "inferrsi.harness.runner",
+    "inferrsi.harness.manager._runner",
+    "inferrsi.harness.manager.run_experiment",
     "inferrsi.apps",
     "inferrsi.knowledge",
     "inferrsi.benchmark",
@@ -39,7 +41,7 @@ BANNED_FAMILIES = (
 # families. They are exempt by exact module name only. The package above a seam, a
 # module beside it and a module below it stay banned.
 EXACT_SEAMS = frozenset(
-    {"inferrsi.knowledge.knowledge_operations", "inferrsi.apps.legacy.evaluation"}
+    {"inferrsi.knowledge.atomic.knowledge_operations", "inferrsi.apps.legacy.evaluation"}
 )
 
 
@@ -374,8 +376,8 @@ class ClosedLoopTest(unittest.TestCase):
 
     def test_real_ports_stay_on_three_existing_seams(self) -> None:
         imported = _import_modules(PORTS)
-        self.assertIn("inferrsi.knowledge.knowledge_operations", imported)
-        self.assertIn("inferrsi.harness.trials.external", imported)
+        self.assertIn("inferrsi.knowledge.atomic.knowledge_operations", imported)
+        self.assertIn("inferrsi.harness.executor.trials.external", imported)
         self.assertIn("inferrsi.apps.legacy.evaluation", imported)
         # The six banned families are unchanged. Two of the three seams are canonical
         # Knowledge and Apps modules since #412 R1; the guard exempts those two exact
@@ -393,8 +395,8 @@ class ClosedLoopTest(unittest.TestCase):
         self.assertNotIn("search_knowledge", calls)
         self.assertNotIn("collect", calls)
         # #412 R1 deleted the root shell; these are the implementation's own imports.
-        knowledge = _import_modules(ROOT / "src/inferrsi/knowledge/knowledge_operations.py")
-        harness = _import_modules(ROOT / "src/inferrsi/harness/trials/external.py")
+        knowledge = _import_modules(ROOT / "src/inferrsi/knowledge/atomic/knowledge_operations.py")
+        harness = _import_modules(ROOT / "src/inferrsi/harness/executor/trials/external.py")
         self.assertFalse(any("harness" in name or "evaluation" in name for name in knowledge))
         self.assertFalse(any("knowledge" in name or "evaluation" in name for name in harness))
         text = LAYOUT.read_text(encoding="utf-8")
@@ -404,11 +406,11 @@ class ClosedLoopTest(unittest.TestCase):
     def test_seam_guard_exempts_only_the_two_exact_seams(self) -> None:
         # The guard that passes the real assembler above, on single import lines.
         allowed = (
-            "from inferrsi.knowledge.knowledge_operations import KnowledgeReader\n",
+            "from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader\n",
             "from inferrsi.apps.legacy.evaluation import evaluate\n",
-            "import inferrsi.knowledge.knowledge_operations\n",
+            "import inferrsi.knowledge.atomic.knowledge_operations\n",
             "import inferrsi.apps.legacy.evaluation as old_evaluate\n",
-            "from inferrsi.harness.trials.external import execute_trial\n",
+            "from inferrsi.harness.executor.trials.external import execute_trial\n",
             "from inferrsi.contracts import RunSpec\n",
             "import json\nfrom pathlib import Path\n",
         )
@@ -426,8 +428,8 @@ class ClosedLoopTest(unittest.TestCase):
              "inferrsi.knowledge.catalog"),
             ("from inferrsi.knowledge.knowledge_store import KnowledgeStore\n",
              "inferrsi.knowledge.knowledge_store"),
-            ("import inferrsi.knowledge.knowledge_operations_v2\n",
-             "inferrsi.knowledge.knowledge_operations_v2"),
+            ("import inferrsi.knowledge.atomic.knowledge_operations_v2\n",
+             "inferrsi.knowledge.atomic.knowledge_operations_v2"),
             # Another Apps or Knowledge module that is no seam of this assembler.
             ("from inferrsi.apps.host.prepared_environment import inspect_environment\n",
              "inferrsi.apps.host.prepared_environment"),
@@ -439,6 +441,9 @@ class ClosedLoopTest(unittest.TestCase):
             ("import inferrsi.apps\n", "inferrsi.apps"),
             ("import inferrsi.apps.legacy\n", "inferrsi.apps.legacy"),
             ("import inferrsi.knowledge\n", "inferrsi.knowledge"),
+            ("import inferrsi.knowledge.atomic\n", "inferrsi.knowledge.atomic"),
+            ("import inferrsi.knowledge.knowledge_operations\n",
+             "inferrsi.knowledge.knowledge_operations"),
             ("from inferrsi import apps\n", "inferrsi.apps"),
             ("from inferrsi import knowledge\n", "inferrsi.knowledge"),
             ("from inferrsi.apps import legacy\n", "inferrsi.apps.legacy"),
@@ -450,8 +455,8 @@ class ClosedLoopTest(unittest.TestCase):
              "inferrsi.apps.legacy.evaluation.rules"),
             ("from inferrsi.apps.legacy.evaluation.rules import VALUE\n",
              "inferrsi.apps.legacy.evaluation.rules"),
-            ("import inferrsi.knowledge.knowledge_operations.bundle\n",
-             "inferrsi.knowledge.knowledge_operations.bundle"),
+            ("import inferrsi.knowledge.atomic.knowledge_operations.bundle\n",
+             "inferrsi.knowledge.atomic.knowledge_operations.bundle"),
             # An alias, a nested import and a seam on the line before change nothing.
             ("import inferrsi.apps.legacy.run as evaluation\n", "inferrsi.apps.legacy.run"),
             ("def late():\n    from inferrsi.knowledge.catalog import search_knowledge\n",
@@ -483,6 +488,10 @@ class ClosedLoopTest(unittest.TestCase):
             ("import inferrsi.arguments as options\n", "inferrsi.arguments"),
             ("from inferrsi import arguments\n", "inferrsi.arguments"),
             ("from inferrsi.harness.runner import run_experiment\n", "inferrsi.harness.runner"),
+            ("from inferrsi.harness.manager import run_experiment\n",
+             "inferrsi.harness.manager.run_experiment"),
+            ("import inferrsi.harness.manager._runner as loop\n",
+             "inferrsi.harness.manager._runner"),
             ("import inferrsi.harness.runner as loop\n", "inferrsi.harness.runner"),
             ("from inferrsi.harness import runner\n", "inferrsi.harness.runner"),
             ("from inferrsi.benchmark.legacy_run_v0 import evaluate\n",
@@ -496,7 +505,7 @@ class ClosedLoopTest(unittest.TestCase):
             with self.subTest(refused=source):
                 self.assertIn(expected, _seam_violations(source))
         # Harness is not banned whole: only its runner is, and a lookalike is not it.
-        self.assertEqual(_seam_violations("from inferrsi.harness import atomic_json\n"), [])
+        self.assertEqual(_seam_violations("from inferrsi.harness.records import atomic_json\n"), [])
         self.assertEqual(_seam_violations("import inferrsi.harness.runner_notes\n"), [])
 
     def test_real_assembler_fails_the_same_guard_once_a_coupling_is_added(self) -> None:
@@ -513,8 +522,8 @@ class ClosedLoopTest(unittest.TestCase):
              "inferrsi.knowledge.catalog"),
             (text + "\nfrom inferrsi.cli import main\n", "inferrsi.cli"),
             (text + "\nfrom inferrsi.arguments import parser\n", "inferrsi.arguments"),
-            (text + "\nfrom inferrsi.harness.runner import run_experiment\n",
-             "inferrsi.harness.runner"),
+            (text + "\nfrom inferrsi.harness.manager import run_experiment\n",
+             "inferrsi.harness.manager.run_experiment"),
             (text + "\nfrom inferrsi.benchmark.legacy_run_v0 import evaluate\n",
              "inferrsi.benchmark.legacy_run_v0"),
         )

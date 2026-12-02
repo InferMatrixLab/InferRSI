@@ -4,7 +4,7 @@ import math
 import re
 
 from ....harness.records.evidence import relative_location
-from ....knowledge.channels import (
+from ....knowledge.atomic.channels import (
     CHANNEL_STATES,
     NOT_ENABLED,
     TIMEOUT,

@@ -4,16 +4,40 @@
 # Preserve recorded evidence and historical validator bytes across checkouts.
 /evidence/** -text
 /tests/fixtures/legacy/** -text
+/tests/fixtures/atomic-reader/** -text whitespace=-blank-at-eof
+# Migrated task paragraphs and YAML headers retain their original LF separators.
+/src/inferrsi/knowledge/atoms/task-*.md text eol=lf whitespace=-blank-at-eof
+/src/inferrsi/knowledge/compositions/*-header.yaml text eol=lf whitespace=-blank-at-eof
 # A session started by an older runtime keeps its exact bytes; its plan pins file hashes.
 /tests/fixtures/optimization-session/pre-infra-removal-session/** -text
 /tests/fixtures/optimization-session/pre-trials-rename-session/** -text
+/tests/fixtures/optimization-session/pre-recovery-closure-session/** -text whitespace=cr-at-eol
+/tests/fixtures/optimization-session/pre-target-review-session/** -text
 # Reusable guidance is editable text, not a frozen evidence bundle.
 /evidence/README.md text eol=lf
 /evidence/_template/** text eol=lf
 
+/src/inferrsi/knowledge/atoms/casebooks/* -text
+/src/inferrsi/knowledge/atoms/workflows/** -text
+# Two released Markdown guides use trailing spaces for hard line breaks.
+/src/inferrsi/knowledge/atoms/workflows/cite-check-downstream-pr.md whitespace=-blank-at-eol
+/src/inferrsi/knowledge/atoms/workflows/competitor-scan.md whitespace=-blank-at-eol
+
 # Retain this upstream license's original CRLF Git blob bytes.
 /src/inferrsi/knowledge/data/skill_library/systems/frameworks/torch-npu/torch-npu/references/licenses/op-plugin-LICENSE.txt -text
+/src/inferrsi/knowledge/atoms/frameworks/torch-npu/references-licenses-op-plugin-license.txt -text whitespace=cr-at-eol
+
+# Source-backed Record atoms pin byte ranges in the original release files.
+/src/inferrsi/knowledge/atoms/records/*.json -text
 
 # Generated third-party bundles, with source references and notices beside them.
 /plugins/inferrsi-dsh/vendor/ssh2.cjs linguist-generated=true linguist-vendored=true
 /plugins/inferrsi-dsh/vendor/yaml.cjs linguist-generated=true linguist-vendored=true
+
+# Keep held historical originals out of newly exported source archives.
+/src/inferrsi/knowledge/atoms/platforms/ascend-operator-profiling.md export-ignore
+/src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-operator-profiling/SKILL.md export-ignore
+/src/inferrsi/knowledge/atoms/platforms/ascend-operator-tuning.md export-ignore
+/src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-operator-tuning/SKILL.md export-ignore
+/src/inferrsi/knowledge/atoms/platforms/ascendc-tiling-design.md export-ignore
+/src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascendc-tiling-design/SKILL.md export-ignore

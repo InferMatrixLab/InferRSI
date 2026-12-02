@@ -47,7 +47,8 @@
       "tests/harness/test_harness_entry_verification.py",
       "tests/harness/test_harness_generation_lineage.py",
       "tests/apps/test_result_delivery.py",
-      "src/inferrsi/apps/legacy/records.py"
+      "src/inferrsi/apps/legacy/records.py",
+      "tools/optimization_records.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
@@ -228,7 +229,11 @@
       "src/inferrsi/apps/cli/__init__.py",
       "src/inferrsi/apps/views/capture_delivery.py",
       "src/inferrsi/apps/views/optimization_story.py",
-      "src/inferrsi/harness/optimization_session.py",
+      "src/inferrsi/apps/workflows/session_knowledge.py",
+      "tests/apps/test_codex_knowledge_search.py",
+      "tests/apps/test_codex_search_delivery.py",
+      "tests/benchmark/test_benchmark_compare.py",
+      "tests/knowledge/test_knowledge_cli.py",
       "tests/repository/check_installed.py",
       "tests/fixtures/dashboard_profile_review.py",
       "tests/fixtures/knowledge_retrieval.py",
@@ -257,6 +262,7 @@
       "docs/architecture.md",
       "docs/guides/module-layout.md",
       "src/inferrsi/apps/cli/__init__.py",
+      "src/inferrsi/apps/workflows/session.py",
       "tests/repository/_gate_policy_support.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
@@ -364,7 +370,8 @@
       "src/inferrsi/apps/cli/__init__.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
-      "tests/benchmark/test_benchmark_compare.py"
+      "tests/benchmark/test_benchmark_compare.py",
+      "tests/benchmark/test_benchmark_compare_indexer.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
@@ -380,6 +387,7 @@
       "src/inferrsi/apps/cli/__init__.py",
       "src/inferrsi/apps/integrations/cannbot/round_knowledge.py",
       "src/inferrsi/apps/integrations/external_channels.py",
+      "src/inferrsi/apps/workflows/session.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
       "tests/knowledge/test_knowledge_channels.py"
@@ -419,6 +427,7 @@
       "tests/apps/test_cannbot_boundaries.py",
       "tests/apps/test_mindie_runtime.py",
       "tests/apps/test_optimization_session.py",
+      "tests/apps/test_session_external_continuation.py",
       "tests/apps/test_project_optimization.py"
     ],
     "status": "retired",
@@ -473,6 +482,7 @@
       "src/inferrsi/apps/integrations/mindie/mcp.py",
       "src/inferrsi/apps/integrations/mindie/navigation.py",
       "src/inferrsi/apps/integrations/mindie/project.py",
+      "src/inferrsi/apps/views/codex_knowledge.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
       "tests/apps/test_mindie_context.py",
@@ -547,9 +557,20 @@
     "consumers": [
       "docs/guides/operations.md",
       "src/inferrsi/apps/cli/__init__.py",
+      "src/inferrsi/apps/workflows/campaign.py",
+      "src/inferrsi/apps/workflows/catalog_selection.py",
+      "src/inferrsi/apps/workflows/indexer_comparison.py",
+      "src/inferrsi/apps/workflows/indexer_evolution.py",
+      "src/inferrsi/apps/workflows/session_knowledge.py",
       "tests/apps/test_apps_context_provider.py",
       "tests/apps/test_apps_knowledge.py",
-      "tests/harness/test_harness_generation_seal.py"
+      "tests/apps/test_codex_knowledge_search.py",
+      "tests/apps/test_optimization_session.py",
+      "tests/harness/test_harness_generation_seal.py",
+      "tests/knowledge/test_atomic_casebooks.py",
+      "tests/knowledge/test_atomic_mlc_llm_directory.py",
+      "tests/knowledge/test_atomic_records.py",
+      "tools/evaluate_indexer.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
@@ -585,12 +606,16 @@
       "docs/guides/skill-evaluation/local-skill-evaluation.md",
       "examples/qwen21_turbo_b300.py",
       "examples/qwen21_turbo_quality.py",
+      "src/inferrsi/apps/cli/campaign_intake.py",
+      "src/inferrsi/apps/cli/task_intake.py",
       "src/inferrsi/apps/delivery/__init__.py",
       "src/inferrsi/apps/delivery/projection.py",
       "src/inferrsi/apps/delivery/snapshot.py",
-      "src/inferrsi/harness/artifact_primitives.py",
-      "src/inferrsi/harness/atomic_json.py",
-      "src/inferrsi/harness/input_binding.py",
+      "src/inferrsi/apps/workflows/indexer_evolution.py",
+      "src/inferrsi/apps/workflows/video_quality.py",
+      "src/inferrsi/harness/records/artifact_primitives.py",
+      "src/inferrsi/harness/records/atomic_json.py",
+      "src/inferrsi/harness/executor/_input_binding.py",
       "tests/apps/test_anthropic_agent.py",
       "tests/apps/test_goal_checkpoint.py",
       "tests/apps/test_inspection.py",

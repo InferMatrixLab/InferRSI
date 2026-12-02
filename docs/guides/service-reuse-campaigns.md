@@ -1,14 +1,20 @@
 # Service-reuse project campaigns
 
-Ordinary projects can explicitly choose `--evaluation-mode service_reuse`.
-AB/BA remains the default, and packaged `benchmarks session` tasks keep their
-existing protocol. Before search, supply the model, workload, quality task and
-numerical acceptance thresholds. To collect supplementary profiling evidence,
-include a profiler in the same protocol.
+Start a managed service project with `--evaluation-config`. It uses the default
+reference-then-candidate comparison and owns one service per attempt. It is
+independent of `--comparison abba`, which is available only with one-shot commands.
+Packaged `benchmarks session` tasks keep their existing protocol. Before search,
+supply the model, workload, quality task and numerical acceptance thresholds.
+Include a profiler in the protocol if you need supplementary profiling evidence.
 
-The existing `optimization_session` entry assembles the mode inside the shared
-`harness.optimization` controller. There is one campaign lock, plan and state;
-Apps projects those records without writing selection decisions.
+The CLI sends typed operations to `inferrsi.harness.manager.run_session`.
+Manager owns the campaign lock, frozen plan and session state. Apps reads these
+records to present progress and results.
+
+For a model-free, relocatable CPU walkthrough using an installed core wheel, see
+the [external-service example](../../examples/external_service_cpu/README.md). It
+checks actual configurations, measurement boundaries, precheck refusal and owned
+interruption/cleanup without adding another runner.
 
 ## Prepare the protocol
 
@@ -22,6 +28,11 @@ the campaign.
 Replacing a retained directory does not replace the executed version; an unavailable
 source commit makes execution INCONCLUSIVE. Older records without a source repository
 cannot establish that binding and must start a new campaign.
+With [candidate pre-checks](candidate-static-check.md) (`--candidate-pre-check=l0|l1`
+or legacy `--candidate-static-check`) enabled, a round can
+submit uncommitted files. For a candidate continuing to runtime, Harness seals
+the retained files into a private Git revision for execution, profiling and final.
+
 The protocol directory contains the caller's scripts and
 any declared inputs. Campaign output must be outside the project and protocol.
 
@@ -36,8 +47,9 @@ Supply a JSON file with these fields; every threshold and workload is explicit:
 | `scenarios` | Objects declaring unique string `id`, `workload`, positive integer `requests`, and positive integer `required_successes` no greater than requests |
 | `objectives` | Objects described below; at least one participates in gain assessment |
 | `ranking` | Unique objective IDs in priority order |
-| `quality` | `mode`, `dataset`, `scorer`, `key`, `direction`, positive integer `samples`, plus the corresponding quality gate |
+| `quality` | `mode`, `dataset`, `scorer`, `key`, `unit`, `direction`, positive integer `samples`, plus the corresponding quality gate |
 | `stagnation` | `{"disabled": true}`, or positive integer `rounds` and `action` equal to `advisory` or `pause` |
+| `reference_guard` | Positive `max_age_seconds`, positive integer `max_rounds_without_refresh`, or both. Optional `short_check`. Disabling requires Intake approval and a nonempty `reason` |
 | `screening` | Optional argv `command` and positive `estimated_gain`; the estimate never replaces a formal gate |
 
 An objective declares `id`, `scenario`, dotted JSON `key`, `unit`, finite inclusive
@@ -48,9 +60,27 @@ finite and nonnegative. Threshold types are `relative_percent`, `absolute`,
 and `percentage_point`; the last uses percent values and unit `%`. Use absolute
 thresholds for negative-valued domains.
 
+An objective may also set `final_min_improvement_pct` to a finite nonnegative
+percentage. For example, set it on each latency scenario when every workload
+must improve. If a gain or regression check fails before target evaluation,
+the final performance receipt records that failure and omits `final_targets`.
+Otherwise, each objective with a minimum must improve by at least that
+percentage over its final reference, in its declared direction. The receipt
+records each configured minimum and its outcome in `final_targets`.
+
+A primary Intake target, when configured, must also pass. Without a primary
+target, the per-objective minima are the only additional performance targets.
+Search rounds continue to use their existing gain and regression limits.
+
 For quality, `absolute` requires `threshold`. `baseline_comparison` requires
 nonnegative `tolerance` and compares with the compatible retained baseline score.
-By default the baseline service collects the reference after its performance.
+The approved `quality.unit` is the scale for the threshold and the additive
+tolerance. Each scored receipt, including an external baseline reference, reports
+its own `unit`. The harness converts `fraction` / `ratio` and `%` / `percent`
+to the approved scale before storing the score. Other units must match exactly.
+Unknown or incompatible units produce `INCONCLUSIVE`. A baseline tolerance in
+`%` specifies percentage points. By default the baseline service collects the
+reference after its performance.
 An optional `reference_path` points inside the retained protocol to a compatible
 existing baseline quality result. In addition to the quality-result fields,
 that result declares `revision`, `conditions`, `service_id`, and `run_id`.
@@ -62,6 +92,16 @@ reviewed project scripts. Available replacements are `{python}`, `{protocol}`,
 `{service_receipt}`, and, for finite client commands, `{result}`. Scripts also
 receive `INFERRSI_ATTEMPT_REQUEST`, identifying the retained request document.
 Use runtime secret injection; do not put credentials into these records.
+
+An optional `reference_guard.short_check` declares its argv `command`, dotted
+`metric_key`, `unit`, nonnegative `max_drift_pct` and
+`check_point: "before_comparison"`. Include `{protocol}` and `{result}` in its
+command. Supply `timeout_seconds` if it needs a different limit from
+`sampling.stage_timeout_seconds`. The probe writes a completed result with the
+declared finite metric, exact unit and attempt binding. It runs against the
+frozen A workspace, outside the candidate service. Baseline and refresh retain
+an anchor for later probes. Missing probe evidence or excessive drift blocks
+comparison before launching the candidate service.
 
 ## Service and result interfaces
 
@@ -85,7 +125,7 @@ Harness checks service liveness and binding between stages.
 Each measurement result contains `scenarios[scenario_id]` with `workload`, actual
 `requests`, `successes`, the declared metric fields, and `units[objective_id]`.
 Every repetition covers every required scenario. Warmup results are separate.
-Quality results contain `dataset`, `scorer`, `samples`, and the declared numeric
+Quality results contain `dataset`, `scorer`, `samples`, `unit`, and the declared numeric
 score field. An explicit `status: candidate_failure` from precheck/quality is a
 rejection; crashes, absent evidence and incompatible results are INCONCLUSIVE.
 
@@ -112,19 +152,22 @@ evaluation's INCONCLUSIVE verdict.
 
 ## Lifecycle
 
-Use `campaign start --help` for shared budget/input arguments. In service mode
+Use `session start project --help` for shared budget/input arguments. In service mode
 supply `--evaluation-config <protocol.json>` and omit the AB/BA single-metric,
 quality-command and sampling flags. Mixing both parameter sets is an error.
 
+Prepare the executable brief and confirm the final card using the [campaign hand-off](task-intake.md#campaign-hand-off).
+
 ```text
-inferrsi campaign start --evaluation-mode service_reuse --evaluation-config <protocol.json> --target-review <review.json> ...
-inferrsi campaign baseline --session <campaign>
-inferrsi campaign diagnose --session <campaign> --bottleneck <description> --evidence <summary.txt>
-inferrsi campaign knowledge --session <campaign> --query <cue> --context-bytes <bytes>
-inferrsi campaign round --session <campaign> --candidate <committed-project> --hypothesis <text>
-inferrsi campaign profile --session <campaign> --round <round-number>
-inferrsi campaign status --session <campaign>
-inferrsi campaign final --session <campaign> --reason <stop-reason>
+inferrsi session start project --intake <approved-record.json> --evaluation-config <protocol.json> --target-review <review.json> ...
+inferrsi session baseline --session <campaign>
+inferrsi session diagnose --session <campaign> --bottleneck <description> --evidence <summary.txt>
+inferrsi find "<question>" --session <campaign>
+# Run the scoped read command returned for the selected hit.
+inferrsi session round --session <campaign> --candidate <committed-project> --hypothesis <text>
+inferrsi session profile --session <campaign> --round <round-number>
+inferrsi session status --session <campaign>
+inferrsi session final --session <campaign> --reason <stop-reason>
 ```
 
 `start` prepares the campaign records. The baseline establishes reference
@@ -146,14 +189,55 @@ samples enter the aggregates.
 | Missing, invalid or interrupted | Skipped | INCONCLUSIVE | Skipped |
 | Passed | Missing, invalid or interrupted | INCONCLUSIVE | Skipped |
 
-Every constrained metric must satisfy both parent-relative and initial-baseline
-cumulative regression limits, and at least one designated metric must improve
-strictly and reach its formal gain threshold. Values are ranked lexicographically
+In the default single-protocol mode, every constrained metric must satisfy both
+parent-relative and initial-baseline cumulative regression limits. At least one
+designated metric must improve strictly and reach its formal gain threshold. Values are ranked lexicographically
 in their own units, with exact ties retaining the incumbent. A passing candidate
 can remain unselected; acceptance and selection are recorded separately.
 Relative zero-to-zero change is zero, never a gain; zero-to-nonzero relative
 change is undefined and INCONCLUSIVE. Declare absolute/percentage-point gates
 before search when zero-capable metrics need those transitions.
+
+## Managed candidate search
+
+Supply at least two committed checkouts in screening order. Candidate screening
+uses the campaign search budget and records diagnostics under `search/`.
+
+```text
+inferrsi session screen-candidates --session <campaign> --candidate <first-checkout> --candidate <second-checkout>
+```
+
+The default runs independent service attempts. A host can supply a registry
+of qualified Box search profiles and a shared host-local device lease to the
+typed session operation. The frozen evaluation settings identify the enrollment
+through `box_search_profile`. Admission matches the enrolled conditions,
+launcher and collectors, and the frozen sequential comparison and attempt
+lifetime. Candidates at the parent revision run independently. Each hot
+candidate must change only the enrolled module. [Box search profile](../../src/inferrsi/harness/executor/serving/box_search.py)
+
+Harness checks the frozen reference age and round limits before screening.
+Use `session round` when the campaign enables a candidate pre-check or an
+independent reference short-check. The formal round verifies that frozen check
+before launching the candidate service.
+
+On the Box path, the Executor owns one parent service and lease for the batch.
+Each candidate records its artifact, activation, and requests alongside the
+actual loaded parent root and revision. Clients receive `INFERRSI_BOX_STAGE`
+for sampled stages and return the live request lineage as `box_requests`.
+The Executor verifies the requests against the private frontend ledger before
+passing the stage data to the normal Evaluator. It then uninstalls the candidate,
+resets the registered state, and verifies that the parent bindings are restored.
+Retained attempt verdicts stay provisional until the batch verifies cleanup.
+A supervisor receipt showing that the launcher was rejected before starting
+a service allows retry after any client processes have been cleared.
+An unverified process domain or external cleanup leaves the campaign terminal.
+Use `service-search-owner.json` to locate the batch and its retained owner
+and cleanup receipts. Have the resource owner verify retirement and reconcile
+any device quarantine before starting another campaign.
+
+Search records carry `qualification: search_only`. Submit a selected checkout
+to `session round` for independent confirmation. `session final` starts a
+separate service from the selected frozen revision.
 
 ## Failure and recovery
 
@@ -164,8 +248,8 @@ when recorded. Round acceptance, ranking, progression and final eligibility
 follow the required evaluation evidence.
 
 ```text
-inferrsi campaign recover --session <campaign>
-inferrsi campaign round --session <campaign> --candidate <committed-project> \
+inferrsi session recover --session <campaign>
+inferrsi session round --session <campaign> --candidate <committed-project> \
   --hypothesis <text> --retry-of <attempt-id> --repair-reason <investigation>
 ```
 
@@ -176,6 +260,7 @@ retry of an inconclusive round starts a fresh evaluation in the same logical
 round. Use optional `--repair-protocol <directory>` on that retry to retain
 repaired execution scripts. Later rounds use the retained repair, while final
 uses its selected attempt's scripts, revision and effective configuration.
+The reference short check always uses the original frozen probe scripts.
 Changes to the numeric gates or quality declaration require a new protocol.
 
 Inline capture has its own `sampling.profile_timeout_seconds`, which defaults
@@ -193,6 +278,12 @@ explicit retry can take `--cleanup-receipt <inspection.json>`. The receipt names
 `attempt_id`, positive numeric `observed_at`, `reason`, `cleanup_complete: true`,
 and `services`, covering each recorded owner with `service_id`, `pid`, and
 `domain_empty: true`. Harness checks recorded POSIX groups are empty as well.
+For a pending candidate with static checks enabled, the runtime worker must
+have accepted the attempt and stopped before Harness accepts an inspection.
+Recovery checks that the inspection still covers the current owners.
+An interrupted short check also requires its own launch record or local
+observation to prove the process domain is empty. An inspection that covers
+only service owners cannot replace this proof.
 This is explicit investigation evidence; no automatic cleanup or measurement
 retry is inferred. `resume --reason <text>` records an advisory-pause or explicit
 abandonment decision; it does not make an incomplete attempt pass or satisfy an
@@ -211,17 +302,29 @@ supported, matching the service's any-gain rule. All runtime regression guards s
 
 If conditions change, supply a new review with
 `refresh-references --conditions <json> --target-review <review.json> --reason <text>`.
+Supply the target stage's review when switching with `--next-stage` or `--stage-config`.
 An explicit retry reuses the failed attempt's review.
+To refresh stale or drifted references under unchanged conditions, use
+`refresh-references --drift --reason <text>`. `resume` and `round --retry-of`
+cannot bypass stale references. Retry is available for an unavailable probe
+after cleanup is verified. If the refresh fails, retry that attempt with
+`--retry-of`. After a stagnation pause, record your analysis with `resume`
+before refreshing. If search cannot continue, use
+`final --end-search --reason <text>` to close without a new final measurement
+and retain any earlier final evidence. The close records a structured
+`terminal_inconclusive` code and preserves the caller's text in `stop_reason`.
 This requires room for a new candidate round; when the round budget is exhausted,
 the command rejects the refresh before changing conditions or starting a service.
 It measures the original baseline and comparison parent under the new conditions
 (one run when they are the same version), retains both old/new records, and does
-not collect another parent profile. This restores comparison references only.
+not collect another parent profile. The remeasured parent is also the new
+incumbent, not an empty selection. This restores comparison references only.
 The original baseline uses or collects compatible quality evidence as declared
 by the quality protocol. A distinct parent's refresh runs performance only; it
 does not consume the baseline quality cache or require another quality test.
-Final requires a new candidate to pass performance and quality under the current
-conditions. This also applies when returning to earlier conditions. Captures from
+Final requires a new candidate to pass performance and quality and strictly beat
+the incumbent in the current reference epoch. A tie leaves the incumbent in
+place. This also applies when returning to earlier conditions. Captures from
 earlier rounds remain associated with their original conditions.
 
 Final selects only from current-condition acceptances after a condition change.
@@ -235,9 +338,38 @@ required warmup and measurement receipts for the selection and its reference
 runs under the applicable conditions, then collects performance and quality on
 its own service.
 
+### Continue after an independent FAIL
+
+For an up-to-budget service-reuse campaign, add `--allow-final-continuation`
+when starting the campaign to allow one explicit continuation. After a completed
+independent FAIL with verified cleanup, `session status` reports
+`can_continue: true` when the retained references are valid and a search round
+and search time remain. If continuation is unavailable, read
+`continuation_block_reason`. Use the failed final's `attempt_id` and submit a
+committed candidate.
+
+```text
+inferrsi session round --session <campaign> --candidate <committed-project> \
+  --hypothesis <candidate-change> --continue-after-final <attempt-id> \
+  --continuation-reason <why-search-should-continue>
+inferrsi session final --session <campaign> --reason <why-search-stopped>
+```
+
+The first continued round records the prior final and continuation reason in
+the same locked admission that allocates the round. The original round cap,
+deadline and final reserve apply. If admission is interrupted, use
+`session recover` to settle the retained attempt under the usual cleanup
+rules. An explicit retry of an inconclusive round uses its existing round slot.
+
+Status and the summary list each final attempt with its candidate, verdict and
+observation path. The dashboard and result bundle identify the current final
+alongside the history. The latest conclusive final is current. A later
+INCONCLUSIVE or interrupted attempt leaves the preceding conclusive result
+available with its own observation and previously published bundle.
+
 ## Profiling a settled round
 
-Run `inferrsi campaign profile --session <campaign> --round <round-number>` to
+Run `inferrsi session profile --session <campaign> --round <round-number>` to
 capture the last settled PASS or FAIL attempt of that round. This also works
 after the evaluation deadline or a completed final. The retained revision,
 protocol, effective configuration and conditions must be reproducible, the
@@ -265,7 +397,7 @@ Large errors have a bounded summary.
 When available, `details_path` locates the full error or stage receipt relative
 to the campaign directory.
 
-The `rounds` list in `campaign status` shows the latest recorded attempt of every
+The `rounds` list in `session status` shows the latest recorded attempt of every
 round, including after finalization. The CLI and dashboard show `"profiling": {"available": false}` for a round
 without a usable capture. When available, `result` and `artifacts` contain
 campaign-relative paths. The latest usable backfill takes precedence over inline
@@ -277,27 +409,48 @@ For previously settled rounds with oversized embedded profiler
 output, the reader verifies the observation against the campaign control record.
 New snapshots of these attempts display the old capture's receipt path.
 Oversized collector errors display a short diagnostic.
-A different runtime can display these records. In an active
-campaign, `status` reports `can_finalize: false` and
-`final_block_reason: runtime_version_mismatch` until the operator uses the
-version shown in `recorded_runtime_version`.
+A different runtime can display these records in read-only mode. The status
+includes `can_finalize: false` and names the mismatch in
+`final_block_reason`. Restore the recorded version and build before resuming.
 
 ## Records, compatibility and validation
 
+The deprecated `--evaluation-mode service_reuse` still selects this protocol.
+When an old call omits the guard it keeps its old unguarded behavior and emits
+a warning to stderr. Use this flag to launch an already approved legacy Intake
+without rewriting it. To switch to the new default, add the guard to Intake and
+obtain fresh approval. New campaigns should use `--evaluation-config` without
+the deprecated flag.
+
+The separate intake receipt in `plan/` identifies the approved brief.
 Plan schema 3/state schema 2 are specific to service reuse. Missing mode means
-legacy AB/BA; old plans are not converted. Legacy sessions still require their recorded runtime for resume. This mode stores commit records,
-configuration values, ownership/run IDs and raw evidence without calculating,
-verifying or displaying file/content fingerprints. Runtime checks cover the
-recorded installed package version; this is not a source-byte integrity claim.
-Readonly retained inputs and value/identity checks do not provide cryptographic
-tamper detection. Old AB/BA and other APIs retain their default checks.
+legacy AB/BA. New service-reuse plans retain the package version and a digest
+of the installed session code. A same-version build with different session
+code opens the records read-only. For older service-reuse plans without that
+digest, recover in the verified original deployment. Use its retained install
+or an artifact matched against that deployment's recorded checksum. When
+neither is available, use read-only inspection.
+
+Frozen plans marked `stage_parent_only` are read-only in this runtime. To continue searching, start a new campaign with dual
+references. Existing observations remain readable as recorded; they do not
+become dual-reference evidence.
+
+The runtime digest covers installed session code. Service workloads, outputs
+and profiling evidence continue to use commit records, configuration values
+and ownership/run IDs without content fingerprints.
 
 `dashboard --input <campaign>` displays separate objective units, stage results,
 selection, repair history, reference epoch, reminders and final prerequisites.
 There is no summed multi-objective speedup. Service-mode knowledge capture retains
 source text and existing commit attribution without the old content-identity
-reader. It uses Find ranking over the package catalog and records core documents
-and unloaded references. Checkout and store sources require content identity
+reader. Find ranks the package catalog and retains the selected source files
+before publishing its receipt. Read and its page continuations use that source
+snapshot, so later package changes cannot replace the searched material.
+Only requested pages are delivered; retained attachments are not automatically
+sent to the Agent. Existing source commits remain attribution, without new
+fingerprint fields. A historical search without retained source files must be
+repeated to supply new reads; its saved deliveries remain readable.
+Checkout and store sources require content identity
 and are unavailable in this mode.
 Captured material proves preparation, not model consumption.
 
@@ -317,5 +470,121 @@ The synthetic CPU controls are `tests/harness/test_project_objectives.py`,
 The service tests use temporary loopback services and guard fingerprint helpers
 from before campaign creation. Run them where loopback sockets are available.
 They require only CPU resources. In a workspace forbidding fingerprints, run
-unchanged-default AB/BA and packaged-task regressions in a separately authorized
+explicit AB/BA and packaged-task regressions in a separately authorized
 environment. CPU controls cannot establish real-model quality or service gains.
+
+## Staged evaluation
+
+To run quick iterations followed by formal acceptance, add the following member
+to the complete initial `--evaluation-config`. The example numbers describe a
+synthetic five-round campaign. Omit the member for a single-protocol campaign.
+
+```json
+{
+  "staged_evaluation": {
+    "initial_stage_id": "quick",
+    "formal_stage_id": "formal",
+    "transitions": [{
+      "stage_id": "formal",
+      "after_completed_rounds": 3,
+      "evaluation_config": "formal.json",
+      "switch_timeout_seconds": 120,
+      "first_round_timeout_seconds": 60
+    }]
+  }
+}
+```
+
+Put `formal.json` and its scripts and datasets in the declared `--protocol`
+directory. Each target is a complete service configuration in the schema above.
+The controller retains that directory at start. Stage IDs must be unique.
+Trigger counts are positive integers, strictly increasing and below the round
+limit. The last target is the formal stage. Each settled candidate PASS or FAIL
+advances the count once. Repair attempts retain their original round number.
+
+| Example stage | Performance checks | Quality check |
+| --- | --- | --- |
+| quick | One concurrency, four requests, one TTFT objective | Eight examples, seven correct |
+| formal | Two concurrencies, 32 requests each, TTFT and TPOT | 100 examples, 95 correct |
+| extra | Retain formal checks, add a concurrency and a tail-latency regression bound | Same 100 examples and gate |
+
+At the boundary, inspect `session status` and run the switch before another
+round. If stagnation paused search, record the analysis with `resume` first.
+
+```sh
+inferrsi session refresh-references --session "$session" --next-stage --reason "Enter formal acceptance"
+```
+
+Admission reserves search time to remeasure the original baseline and the
+selected comparison parent and run one new logical round, in addition to the
+frozen final reserve. The stage deadlines also apply to explicit retries.
+Cleanup retains its independent timeout. All stages use committed Git sources,
+and clients can read the active frozen JSON from `INFERRSI_EVALUATION_CONFIG`.
+Both references collect live performance and quality under the new protocol.
+Identical source and conditions can share one run. A valid low score is still
+usable as a reference, but a missing or unverified reference blocks the switch.
+
+Candidate gains and step regression limits are relative to the comparison parent.
+Every objective declares a cumulative regression limit relative to the original
+baseline. Absolute quality uses the stage threshold; `baseline_comparison`
+uses the original baseline's verified score in the same stage. Selection advances
+only the comparison parent, not the original baseline.
+
+The switch commits the active protocol, epoch and both references only after
+their receipts and cleanup verify. Earlier stage results remain in history. After
+interruption, `recover` reconciles existing receipts. Inspect cleanup and supply
+`--cleanup-receipt` when needed. Use
+`--next-stage --retry-of <attempt-id> --repair-reason <reason> --reason <reason>`
+to retry the frozen switch. After verified cleanup, `resume --reason <reason>`
+can cancel the failed execution. The mandatory stage remains due. Record a new
+diagnosis and submit a candidate in the new epoch before requesting final.
+
+After a selected formal candidate passes, an optional third stage can extend
+the formal protocol before an independent final, or after a completed PASS.
+A completed FAIL requires the explicit failed-final continuation workflow to
+resume search. Include `extra.json` in the declared `--protocol` directory at
+`session start project`. At append time, `evaluation_config` resolves relative to the
+campaign's frozen copy of that directory. The descriptor itself can live elsewhere.
+
+```json
+{
+  "stage_id": "extra",
+  "evaluation_config": "extra.json",
+  "switch_timeout_seconds": 120,
+  "first_round_timeout_seconds": 60
+}
+```
+
+```sh
+inferrsi session refresh-references --session "$session" --stage-config append.json --reason "Add tail-latency guard"
+```
+
+The extra config uses the retained protocol scripts and inputs. Preserve the
+existing workloads, objectives, ranking order, sampling, quality and gates.
+Add at least one new scenario or guard objective. New guard objectives have
+`gain: false`. The controller checks time and the remaining candidate slot
+before freezing the extra target. After a candidate is selected in the last
+stage, `session final` first starts the original baseline commit under the final
+stage's performance protocol and records its measurements and cleanup. It then
+starts the selected candidate independently, rechecks the parent and cumulative
+gates and the stage quality gate, and uses the fresh baseline for the frozen relative final
+target. Both runs share the final deadline. Missing baseline evidence yields
+INCONCLUSIVE. Each final attempt retains its own baseline receipt. With an
+appended stage, a PASS establishes acceptance under the additional constraints. Independent generalization claims
+require separate held-out inputs.
+
+Status reports the active stage, due transition, budget and current-stage
+final separately from the retained final history. Each final records its own
+stage, protocol path and epoch. Without a new selected PASS, a final request
+records INCONCLUSIVE. While budget remains, search can continue. To explicitly
+close such a search, use `session final --end-search --reason <reason>`. The existing
+opt-in continuation after a completed failed final still uses the original
+round limit, deadline and final reserve.
+
+Changes to protocol scripts or scorer inputs require a new frozen campaign.
+A staged candidate with a completed performance measurement also runs its
+quality check when the performance gate rejects it. The CPU regression in
+`tests/apps/test_staged_evaluation.py` covers a selected parent distinct from the initial commit, a
+score below the formal threshold, missing quality evidence, pause and recovery,
+deadline refusal, appended constraints and interrupted final continuation
+against a real local HTTP service.

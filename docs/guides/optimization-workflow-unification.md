@@ -32,7 +32,7 @@ CLI `final` 返回后自动生成 `delivery/<export-id>/report.md`、离线 `rep
 
 ## 时序图
 
-以下是普通项目默认 AB/BA 模式的完整流程。CLI 接入既有入口，调用 Harness 的 `optimization_session.session_command()`。初始化、执行、判定和结算均在 Harness 内；CLI 注入 KnowledgeReader 和已有知识记录回调。知识记录回调在 `apps/workflows/campaign.py`，展示在 `apps/views`，记录由 `harness/records` 写入；Harness 仍负责优化状态与预算。
+下图以显式 `--comparison abba` 的配对模式为例。CLI 将参数转为会话请求，调用 `inferrsi.harness.manager.run_session`。Manager 负责初始化、预算和结算，Executor 执行，Evaluator 判定。CLI 注入 KnowledgeReader 和 `apps/workflows/campaign.py` 的知识捕获回调。`apps/views` 展示结果，`harness/records` 保存记录。
 
 先准备任务条件，再调用 start。start 内复制任务、脚本和基线并写入计划/状态，不执行测量。Agent 逐次调用 round，最后调用 final 独立重测已保存的最佳版本。
 
@@ -48,8 +48,8 @@ sequenceDiagram
     U->>A: 提出项目优化目标和约束
     A->>A: 先读 RSI 入口，准备任务说明、输入、质量/性能脚本、指标和门槛
     Note over A,H: 第一阶段：start 内保存任务与基线，初始化本次运行；此时不测量性能
-    A->>C: campaign start：提交文件、条件、源码范围、预算和停止规则
-    C->>H: session_command：提交解析后的启动参数
+    A->>C: session start project：提交文件、条件、源码范围、预算和停止规则
+    C->>H: run_session(StartProjectSession)
     H->>H: 检查新目录、项目范围及参数；project.prepare 保存 TASK.md、protocol 和文件哈希
     H->>H: candidates.retain：保存 frozen/baseline/ 和源码身份
     H->>H: initialize：建立计划、期限、空轮次和初始最佳候选
@@ -60,39 +60,38 @@ sequenceDiagram
     loop 每次命令独立进入相同的执行与判定链路
         alt 继续搜索：准备一轮候选
             A->>A: 分析反馈，按需 profiling，明确本轮问题
-            A->>C: campaign diagnose：记录瓶颈及其测量依据
+            A->>C: session diagnose：记录瓶颈及其测量依据
             opt 需要资料且知识开关允许
-                A->>C: campaign knowledge：提交查询、检索方式和上下文预算
-                C->>H: session_command：传入查询、KnowledgeReader 和记录回调
-                H->>H: 检查运行状态、预算和知识开关
-                H->>O: 调用注入的 capture_context，传入 reader 和查询
-                O->>K: reader.collect 检索
-                K-->>O: 返回资料正文、版本、来源和遗漏信息
-                O-->>H: 经 harness/records 保存 knowledge/context-….json，返回路径与哈希
-                H->>H: 更新 state.contexts 引用
-                H-->>C: 返回留存引用与正文
-                C-->>A: 返回可阅读的资料，供本轮分析使用
+                A->>C: find QUERY --session DIR
+                C->>H: 检查本轮状态、诊断和知识开关
+                H->>O: 在允许的资料范围内查询
+                O->>K: Find 排序
+                K-->>O: 返回命中与读取参数
+                O-->>A: 留存命中，返回本轮 read 命令
+                A->>C: 按命中返回的参数执行 read
+                C->>H: 核对查询、版本和本轮读取权限
+                H-->>A: 返回所选正文，留存读取凭据
             end
             A->>A: 提出假设，修改声明范围内代码，形成候选
-            A->>C: campaign round：提交候选路径、假设和可用用量
+            A->>C: session round：提交候选路径、假设和可用用量
         else 搜索结束：独立复测
-            A->>C: campaign final：提交停止原因和可用用量
+            A->>C: session final：提交停止原因和可用用量
             Note over A,H: final 使用留存的最佳版本；工作区未提交修改不参与
         end
-        C->>H: session_command：提交 round/final 参数
-        H->>H: evaluate_round：使用内部 execute / assess 适配函数
+        C->>H: run_session(EvaluateSessionRound 或 FinalizeSession)
+        H->>H: evaluate_round：绑定 Executor 执行和 Evaluator 判定
         H->>H: 核验文件、状态和预算，选择提交候选或留存最佳版本
         H->>H: 保存到 rounds/… 或 final/…；state.pending 记录本次待完成尝试
-        H->>H: _session_execute → _project_execute → project.steps
+        H->>H: executor.execute_ordinary → evaluator.project_steps
         Note over H: 根据固定配置生成基线/候选的质量、预热、交替测量命令
         loop 按固定步骤采集；拒绝或异常时停止本次采集
             H->>H: execute_trial → execute_command：运行质量/计时脚本，保存 result.json 和日志
             H->>H: 留存状态、退出码、耗时；核对源码身份并记录 source_checks
-            H->>H: project.inspect_step：检查结果格式、质量字段和性能值，决定继续或拒绝
+            H->>H: evaluator.inspect_project_step：检查结果格式、质量字段和性能值，决定继续或拒绝
         end
         H->>H: 保存 execution.json；各步结果、日志和执行事实已落盘
         H->>H: _settle：再次核验固定条件和候选身份
-        H->>H: _session_assess → project.assess：读取固定配置与留存结果，不重新测量
+        H->>H: evaluator.assess_ordinary → assess_project：读取固定配置与留存结果，不重新测量
         H->>H: 核对完整性与质量，重算中位数/提升比例，比较门槛
         Note over H: 产生 assessment：判定、指标、质量标记、证据引用和拒绝原因
         H->>H: 写 observation.json；round 更新最佳候选，final 记录独立复测结论
@@ -104,7 +103,7 @@ sequenceDiagram
     Note over A,H: 第三阶段：读取实际完成的记录，展示并交付
     A->>C: dashboard：读取实验目录
     C->>O: Dashboard 读取实验目录
-    O->>H: read_records：核验并读取同一套计划、轮次和 final
+    O->>H: read_session_records，核验并读取同一套计划、轮次和 final
     H-->>O: 返回验证后的记录与摘要
     O-->>C: 页面/离线 HTML，含优化曲线、已观测用量与 final 结果
     C-->>A: 返回展示产物；缺失数据保持未知
@@ -128,7 +127,7 @@ sequenceDiagram
     N->>E: 交付任务与配置
     N-->>A: 原生会话 ID 和回执
     A->>H: agents bind：保存原生会话关联
-    E->>E: 读取 RSI 入口与题目，自行执行 benchmarks session start
+    E->>E: 读取 RSI 入口与题目，自行执行 session start benchmark
     Note over E,H: 从初始化到检索、候选、round、final 和报告，完整复用上图；任务规则来自题包
     A->>N: 观察同一新会话，获取返回结果和实际可用用量
     N-->>A: summary、候选、final 证据及宿主回执
@@ -144,15 +143,15 @@ Harness 没有常驻 Agent 驱动。Agent 逐次调用这些操作，代码在�
 
 | 场景 | 入口 | 候选与停止规则 |
 | --- | --- | --- |
-| 普通项目优化 | `campaign start/diagnose/knowledge/round/status/final/recover` | 声明多个文件或目录；默认 `up_to` 轮次上限，final 必须说明结束原因；也支持 `exact` |
-| 题库优化 | `benchmarks session start/diagnose/knowledge/round/status/final/recover` | 题包定义候选和评测；当前 Qwen 是单个 Python 文件、固定轮数 |
+| 普通项目优化 | `session start project/diagnose/round/status/final/recover`，`find QUERY --session DIR` | 声明多个文件或目录；默认 `up_to` 轮次上限，final 必须说明结束原因；也支持 `exact` |
+| 题库优化 | `session start benchmark/diagnose/round/status/final/recover`，`find QUERY --session DIR` | 题包定义候选和评测；当前 Qwen 是单个 Python 文件、固定轮数 |
 | 题库默认新会话 | `agents prepare/dispatch/bind/record` + 宿主工具 | 先派发任务；新会话创建 campaign 并执行到 final，父会话回收结果 |
 | 一次测量 | 原有 `run` 或 `benchmarks run` | 保留独立使用方式；不会自动生成多轮候选 |
-| 旧式手动 campaign | 原有 `campaign init/record/decide` | 兼容已有记录；不允许写进新控制器管理的 campaign 形成第二套状态 |
+| 手工证据 | `evidence init/record/decide` | 管理手工证据目录。受管会话的轮次和判定由 `session` 保存。 |
 
-两个优化入口都调用 `harness.optimization_session.session_command`，使用同一个 `harness.optimization` 控制器。AB/BA 与题包使用 `evaluate_round`；显式 service_reuse 使用该控制器内的 `service_command` 和模式分支，共用锁及单一控制记录。执行与评测适配也在 Harness 内；普通项目整个生命周期不导入 Benchmark。
+两个优化入口和直接调用的 Python 程序都向 `inferrsi.harness.manager.run_session` 提交同一组请求。Manager 在会话锁内登记轮次、预算和待恢复操作。AB/BA 与题包按普通会话指纹验收，service_reuse 按冻结的包版本和服务清理凭据恢复。普通项目从准备到判定均可独立于 Benchmark 运行。
 
-题库 `start` 由 CLI 经 `benchmark.registry` 定位资源目录，再交给 `harness.task_protocol.prepare` 固化；后续从冻结目录加载题包自己的 `optimization.py`，无需再次查询注册表。专用协议检查仍属于题包。两类 `assess` 都只读留存结果，不重新测量。KnowledgeReader 与 `apps/workflows/campaign.py` 的记录回调由 CLI 注入，Harness 不直接导入 Benchmark 或目标 Knowledge 模块，也不经记录模块间接引入知识实现。
+题库 `start` 由 CLI 经 `benchmark.registry` 定位资源目录，再交给 `harness.executor.prepare_task_protocol` 固化；后续从冻结目录加载题包自己的 `optimization.py`，无需再次查询注册表。专用协议检查仍属于题包。两类 `assess` 都只读留存结果，不重新测量。KnowledgeReader 与 `apps/workflows/campaign.py` 的记录回调由 CLI 注入，Harness 不直接导入 Benchmark 或目标 Knowledge 模块，也不经记录模块间接引入知识实现。
 
 本次交付可以分成三块：**Benchmark 的优化题目、Harness 的优化管理与验收、Harness 与宿主协作的新会话派发和回收**。第三块不改变第二块的生命周期；新会话仍自行 start 到 final。
 
@@ -162,23 +161,58 @@ Harness 没有常驻 Agent 驱动。Agent 逐次调用这些操作，代码在�
 
 ## 普通项目怎么接入
 
-普通项目默认使用下面的 AB/BA 流程。需要复用服务时，可显式选择
-[service_reuse 模式](service-reuse-campaigns.md)，按该协议准备初始 baseline、
-多场景指标、同服务质量与 profile 脚本，以及恢复和 final 所需条件。
+### Default sequential evaluation
 
-无需先登记成题库任务。Agent 准备一个协议目录，包含测量、质量脚本以及要固定的输入/配置，再调用 `campaign start --help` 按实际项目填写参数。
+New project sessions measure A once per reference epoch, then measure B, C and
+later candidates in submission order. Run `baseline` before `diagnose`. Each
+round checks the retained parent and initial A. Only a passing, strictly better
+candidate becomes the next parent. Final is a new evaluation of the retained
+winner against its recorded acceptance parent and A.
+
+Use one-shot commands for `service_lifetime.scope = "task_protocol"` or
+`--evaluation-config` for an [attempt-scoped managed service](service-reuse-campaigns.md).
+For one-shot commands, supply an approved `--reference-guard <json>`. Choose a
+maximum reference age, completed round limit, or both. An optional short check
+measures the frozen baseline, not the candidate. Use the
+[Intake procedure](task-intake.md#campaign-hand-off) to approve the policy.
+`--cumulative-regression-limit` sets the allowed percentage regression
+against A for one-shot campaigns. Its default is zero.
+
+Use `refresh-references --drift --reason <text>` to remeasure A and the parent
+after a stale or drifted reference, then record a new diagnosis. A refresh keeps
+the remeasured parent as incumbent. Final requires a new candidate to beat it
+in the current epoch. Use `--retry-of <attempt-id>` to repeat a failed refresh
+or retry a candidate whose short check was unavailable. An unqualified round
+keeps its slot on explicit retry or when reused after a reference refresh.
+After `resume` abandons an unresolved candidate, a new submission takes the
+next logical slot. Use `final --end-search --reason <text>` to close an
+unresolved search without overwriting prior final evidence. The close records a
+structured `terminal_inconclusive` code and the caller's `stop_reason`.
+
+| Previous selector | New selector |
+| --- | --- |
+| `--evaluation-mode abba` | `--comparison abba` for paired one-shot samples |
+| `--evaluation-mode service_reuse` | `--evaluation-config <json>` with an approved `reference_guard` |
+
+Do not combine old and new selectors. Deprecated options warn on stderr.
+
+无需先登记成题库任务。Agent 准备一个协议目录，包含测量、质量脚本以及要固定的输入/配置，再调用 `session start project --help` 按实际项目填写参数。
 
 下面是命令结构；尖括号是需要落实的项目条件，不是可直接执行的默认值。命令以 argv 执行，不经 shell；Windows 命令参数中的路径建议用正斜杠。
 
+启动前，按[任务确认流程](task-intake.md#campaign-hand-off)准备实际启动参数，复述任务书并等待用户确认。
+
 ```bash
-inferrsi campaign start --directory <campaign-dir-outside-project> \
+inferrsi session start project --intake <approved-record.json> --directory <campaign-dir-outside-project> \
   --repo <editable-project> --include <source-dir> --include <config-file> \
   --protocol <acceptance-dir> --instructions <task.md> --target-review <review.json> \
+  --device-scope <device-model-and-topology> \
+  --reference-guard <approved-guard.json> \
   --measure-command '"{python}" "{protocol}/measure.py" --project "{candidate}" --result "{result}"' \
   --quality-command '"{python}" "{protocol}/quality.py" --project "{candidate}" --reference "{baseline}" --result "{result}"' \
   --metric-key <json.field> --metric-unit <unit> --direction <maximize-or-minimize> \
-  --device-scope <device-model-and-topology> \
-  --quality-key <json.boolean-field> --scope <actual-validation-scope> \
+  --quality-benchmark <dataset-version-and-split> --quality-key <json.boolean-field> \
+  --scope <actual-validation-scope> \
   --min-improvement-pct <agreed-gate> --warmups <count> --repetitions <count> \
   --rounds <limit> --round-mode up_to --max-minutes <total-budget> \
   --evaluation-timeout-seconds <per-evaluation-budget> --knowledge on
@@ -199,13 +233,19 @@ inferrsi campaign start --directory <campaign-dir-outside-project> \
 }
 ```
 
-`calibration.json` 由基线测量和可达性分析产生。路径相对于 `review.json`。以下示例的 `baseline_snapshot` 需要替换为测量时实际源码的标识。可用 `inferrsi.harness.candidates.identity(Path(repo), includes)` 获取，`includes` 与 `--include` 相同。`scope` 与 `device_scope` 分别对应 `--scope` 和 `--device-scope`。
+`calibration.json` 由基线测量和可达性分析产生。路径相对于 `review.json`。以下示例的 `baseline_snapshot` 需要替换为测量时实际源码的标识。可用 `inferrsi.harness.executor.candidates.identity(Path(repo), includes)` 获取，`includes` 与 `--include` 相同。`scope` 与 `device_scope` 分别对应 `--scope` 和 `--device-scope`。
 
 ```json
 {
   "context": {
     "baseline_snapshot": "<measured-source-identity>",
-    "scope": "single-image latency after warmup", "device_scope": "two synthetic accelerators"
+    "scope": "single-image latency after warmup", "device_scope": "two synthetic accelerators",
+    "protocol_files": {"measure.py": "<sha256>", "quality.py": "<sha256>"},
+    "comparison": "abba", "decision": "point",
+    "measure_command": ["{python}", "{protocol}/measure.py", "{candidate}", "{result}"],
+    "quality_command": ["{python}", "{protocol}/quality.py", "{candidate}", "{result}"],
+    "quality_benchmark": "synthetic-v1/test", "quality_key": "correct",
+    "python": "python", "evaluation_prefix": [], "repetitions": 12, "warmups": 1
   },
   "objectives": {
     "latency": {
@@ -218,6 +258,10 @@ inferrsi campaign start --directory <campaign-dir-outside-project> \
 }
 ```
 
+一次性命令模式（AB/BA 或顺序比较）的校准记录应列出协议目录下每个文件的相对路径和 SHA-256，包括脚本读取的配置及数据。命令按拆分后的 argv 记录，保留占位符。记录测量时实际用的解释器（默认值是启动 CLI 的 Python 路径）、执行前缀、比较与判定模式、质量数据集、质量字段和采样次数。上述任一项改变，都要用新协议的校准记录。
+
+历史 AB/BA 与注册题库的冻结计划仍沿用创建时的评估约定。查看旧记录可调用 `inferrsi.harness.manager.read_session_records(path)` 或 `inspect_session_status(path)`。统一入口 `session status` 会以只读方式显示旧记录，并提示 `restore_frozen_runtime`。执行 `session recover` 或继续实验前会核对运行时身份。请用创建计划时的 wheel 恢复操作。新运行时不会为旧记录补算目标评估。
+
 校准方法可选 `workload_measurement`（相同负载下的已知可达结果）或 `calibrated_projection`（用同负载实测校准的保守推算）。给出记录位置和假设。已达到的收益可以支持目标；更高的目标只说明当前证据不足以支持它。程序校验声明、来源匹配及算术，校准材料本身的真实性由实验记录和评审核实。
 
 样本和可达值使用指标原单位。评估器根据指标方向，将基线最大值与最小值之差换算为观测波动，将基线中位数到可达值的变化换算为可达收益，两者与目标使用同一种改变量单位。观测波动用于准备实验，不提供置信区间。
@@ -226,15 +270,16 @@ inferrsi campaign start --directory <campaign-dir-outside-project> \
 
 `{candidate}` 在基线步骤指向留存基线，在候选步骤指向本轮快照；`{baseline}` 始终是基线。`{protocol}` 指向冻结协议，`{result}` 是本步骤输出文件。脚本需从这些路径读取项目和条件；已有 editable 安装、绝对导入或外部服务不会被自动改成候选版本。Agent 必须验证脚本确实测到指定版本。
 
-项目适配器先检查基线和候选质量，再做 warmup 和交替顺序的基线/候选测量；每轮和 final 使用相同协议。每步骤启动新进程，因此跨进程 warmup 只能预热可持久缓存；设备/进程内 warmup 必须在测量脚本内完成并说明。性能取声明指标的中位数，当前没有通用服务生命周期管理器或统计显著性判定。
+默认顺序模式每次尝试只运行一个版本的质量检查、warmup 和正式测量。需要同期配对时，将示例中的 `--reference-guard` 替换为 `--comparison abba`，适配器会交替运行基线和候选。两种一次性命令路径均在每步启动新进程，因此跨进程 warmup 只能预热可持久缓存。设备/进程内 warmup 必须由测量脚本完成并说明。性能取声明指标的中位数。
 
-assessment 另附 `paired_statistics`：同一次重复内的第 k 个基线与第 k 个候选样本按顺序配对，计算逐对加速比的中位数及其 95% 精确次序统计量区间（即符号检验反演），并给出区间与冻结门槛的关系（`above_gate`、`straddles_gate`、`below_gate`；门槛没有有限加速比时为 `gate_unreachable`；对数不足时为 `insufficient_pairs`；样本或派生值无效为 `unavailable`）。`agrees_with_point_gate` 标出中位数点估计的判定与配对区间是否一致。默认只报告，不改变 verdict、eligible 或选优，记录 `report_only: true`，`statistical_significance` 仍为 `not_established`；只有 `--decision paired` 用它判定，此时记录 `report_only: false`。
+AB/BA assessment 另附 `paired_statistics`：同一次重复内的第 k 个基线与第 k 个候选样本按顺序配对，计算逐对加速比的中位数及其 95% 精确次序统计量区间（即符号检验反演），并给出区间与冻结门槛的关系（`above_gate`、`straddles_gate`、`below_gate`；门槛没有有限加速比时为 `gate_unreachable`；对数不足时为 `insufficient_pairs`；样本或派生值无效为 `unavailable`）。`agrees_with_point_gate` 标出中位数点估计的判定与配对区间是否一致。默认只报告，不改变 verdict、eligible 或选优，记录 `report_only: true`，`statistical_significance` 仍为 `not_established`；只有 `--decision paired` 用它判定，此时记录 `report_only: false`。
 
 区间取逐对加速比排序后的第 j 小与第 j 大，j 是使 P(Bin(n, 1/2) ≤ j−1) ≤ 2.5% 的最大秩，并记录 `order_statistic_rank` 和实际置信度 `achieved_confidence`。当各对独立、来自连续分布时，下界高于真实中位数的概率不超过 2.5%，与重复次数无关；因此真实中位加速比恰好等于门槛时（门槛为 0% 即 A/A），`above_gate` 的概率不超过 2.5%。5 对时最极端的一对也有 1/32 ≈ 3.1% 的单侧误差，所以至少需要 6 对才给区间。区间假设各次重复独立，不能消除同一对内共同的设备争用，也不构成环境资格。合成对照可用 `python tools/measurement_simulation.py` 复算，`--gate-pct 0` 给出门槛处的 A/A 比例与精确上界 `exact_one_sided_bound`。
 
 结果协议：
 
 - 测量脚本正常结束并写 JSON，提供指定字段的有限正数。
+- 对于有评分的结果，质量脚本在顶层 `dataset` 字段自行报告数据集、版本和切分标识。Harness 将它与已批准的 `--quality-benchmark` 核对；缺少标识或标识不一致时，该评分结果为 `INCONCLUSIVE`。
 - 质量脚本正常结束并写 JSON，提供指定字段的严格布尔值。`false` 拒绝候选；基线拒绝说明协议/基线前提不成立。
 - 脚本可捕获已知候选错误，正常结束并写 `{"status":"candidate_failure","reason":"..."}`。候选失败保留为 FAIL 并消耗一轮，后续可修改。不要把设备故障捕获成候选错误。
 - 非零退出、超时、缺少或无法解析的输出不猜测为正确性失败，而是 INCONCLUSIVE，阻止继续把缺失证据当成有效比较。
@@ -242,21 +287,30 @@ assessment 另附 `paired_statistics`：同一次重复内的第 k 个基线与�
 准备后，Agent 在当前会话循环：
 
 ```bash
-inferrsi campaign diagnose --directory <campaign-dir> --bottleneck '<observed-bottleneck>' --evidence <measurement-summary.txt>
-inferrsi campaign knowledge --directory <campaign-dir> --query '<current-question>' --context-bytes <budget>
-inferrsi campaign round --directory <campaign-dir> --candidate <editable-project> --hypothesis '<what-and-why>'
-inferrsi campaign status --directory <campaign-dir>
-inferrsi campaign final --directory <campaign-dir> --reason '<why-search-ended>'
+inferrsi session baseline --directory <campaign-dir>
+inferrsi session diagnose --directory <campaign-dir> --bottleneck '<observed-bottleneck>' --evidence <measurement-summary.txt>
+inferrsi find '<current-question>' --session <campaign-dir>
+# 运行所选命中返回的 read 命令，取得正文和读取凭据。
+inferrsi session round --directory <campaign-dir> --candidate <editable-project> --hypothesis '<what-and-why>'
+inferrsi session status --directory <campaign-dir>
+inferrsi session final --directory <campaign-dir> --reason '<why-search-ended>'
 inferrsi dashboard --input <campaign-dir> --output <report.html>
 ```
 
-两个受管 `knowledge` 入口都用 Find 为当前问题排序，再按预算装配选中的正文和需要的资料，留存引用、版本和省略原因。显式传入旧 `--relevance-method` 可以复用对应的排序。知识检索和 profiling 按当前问题需要进行。冻结条件为 `--knowledge off` 时，受管 `knowledge` 操作拒绝执行。
+普通项目和题库都用 `find` 查询。本轮先记录返回的命中，执行命中的 `read` 后记录实际返回的正文、版本和凭据；引用凭据的候选另行说明采用了什么。需要附件时再按资源路径读取。冻结为 `--knowledge off` 的对照组禁止轮内检索和读取。
 
 Harness 将证据优先的顺序默认写入新会话计划，适用于知识开启和关闭。Agent 先用同条件的
 profile 或测量确定瓶颈，提交包含 workload 和观测值的 UTF-8 摘要，再按需检索和
 提交候选。Harness 保留摘要，并把检索和候选轮次关联到诊断记录。已有记录可以
-继续使用，瓶颈变化时重新运行 `diagnose`。service-reuse 的 reference epoch 改变后
+继续使用，瓶颈变化时重新运行 `diagnose`。顺序评测的 reference epoch 改变后
 需要记录新诊断。已有会话按其冻结计划继续。
+
+每次主动查询都有独立的请求 ID。相同交付再次返回时只登记一次。Manager 在会话锁内
+核对诊断 ID 和条件轮次，同一条件下重新诊断也会使先前派发的回执失效。
+普通会话保留捕获文件的摘要，service-reuse 保留标明已准备交付的记录。
+Python 调用者从 `inferrsi.harness.analyzer` 导入 `diagnosis_draft`，从
+`inferrsi.harness.indexer` 导入 `resolve_frozen_ranking`。此前后者位于
+`inferrsi.harness.optimization`。[组件接口与会话时序](../../src/inferrsi/harness/README.md#managed-session-interfaces)
 
 ### 用 profile 解释改进（可选）
 
@@ -281,9 +335,9 @@ assessment 的 `profile_evidence` 按重复配对比较每个区域和计数，`
 
 每条核对记录 `outcome`：预期变化的项为 `confirmed`（方向一致）、`not_shown`（未检出变化）或 `contradicted`（方向相反）；声明 `unchanged` 的项只能是 `not_contradicted`（未检出变化）或 `contradicted`（检出变化），永远不会被"确认不变"。`explanation.status` 取值：`explained`（每条预期变化都 `confirmed`，且没有任何一条 `contradicted`）、`unsupported`（有预期变化 `not_shown`）、`contradicted`（任一条 `contradicted`）、`unverifiable`（缺少对应区域或计数、比值无定义、原始与归一化方向冲突、对数不足以支撑校正后的置信度，或证据的 `family_size` 小于声明条数）、`not_declared`（本轮未声明）。机制声明在执行前绑定：判定使用执行前保存的声明，并核对其摘要与 attempt 目录中的 `mechanism.json`；副本被改动时按完整性错误阻断 campaign。执行后被中断、经 `recover` 结算的轮次无法证明执行前绑定的是哪份声明，因此按未声明处理（记录 `mechanism_unverified_after_recovery`），在 `--require-explanation` 下不会被采纳。final 沿用被选中轮次绑定的机制重新核对。
 
-两个开关在 `campaign start` 时冻结，默认都不改变原有判定：
+两个开关在 `session start project` 时冻结，默认都不改变原有判定：
 
-- `--require-explanation`：只有 `explained` 的候选可以被采纳。与配对性能判定同一原则区分证据：只有 `contradicted`（数据与预期相反）记为 FAIL；`unsupported`（预期变化未检出，区间仍可能包含预期的变化）、`unverifiable`、`not_declared` 都是证据不足，记为 INCONCLUSIVE，`reason` 为 `explanation_<status>`。两类候选都不被采纳，也都不阻塞后续轮次。打开此开关时，`campaign start` 要求至少 6 次重复（否则任何预期都拿不到区间，没有候选能被采纳）；`campaign round --mechanism-file` 在执行前拒绝所需对数超过冻结重复次数的声明（例如 4 条预期需要 8 对），不会因此消耗一轮预算。不打开此开关时，机制声明只做报告，不受这两条限制。
+- `--require-explanation`：只有 `explained` 的候选可以被采纳。与配对性能判定同一原则区分证据：只有 `contradicted`（数据与预期相反）记为 FAIL；`unsupported`（预期变化未检出，区间仍可能包含预期的变化）、`unverifiable`、`not_declared` 都是证据不足，记为 INCONCLUSIVE，`reason` 为 `explanation_<status>`。两类候选都不被采纳，也都不阻塞后续轮次。打开此开关时，`session start project` 要求至少 6 次重复（否则任何预期都拿不到区间，没有候选能被采纳）；`session round --mechanism-file` 在执行前拒绝所需对数超过冻结重复次数的声明（例如 4 条预期需要 8 对），不会因此消耗一轮预算。不打开此开关时，机制声明只做报告，不受这两条限制。
 - `--decision paired`：用 `paired_statistics` 判定，要求至少 6 次重复。区间整体高于门槛为 PASS（`paired_interval_above_gate`）；区间整体低于门槛为 FAIL（`performance_gate_not_met`），即有证据表明门槛没达到；区间跨过门槛为 INCONCLUSIVE，`reason` 为 `within_noise`——这只说明没能证明过门槛，不是门槛未达到的证据，所以不记 FAIL；候选不被采纳，搜索继续；统计不可用时为 INCONCLUSIVE，不退回未配对的中位数规则。默认 `point` 保持中位数点估计规则。`paired` 只看区间，不再看点估计：点估计未过门槛、但配对区间整体高于门槛时判 PASS；反过来点估计过门槛、区间跨过门槛时判 INCONCLUSIVE（`within_noise`）。两者不一致时 `paired_statistics.agrees_with_point_gate` 为 `false`，供评审查看。
 
 `paired` 同时决定选优，判定和采纳用同一份证据。启动时冻结的 `selection` 为 `{"metric": "paired_median_speedup", "direction": "maximize", "initial_score": 1.0}`：每轮的 `score` 和 `speedup` 是本轮相对冻结基线的逐对加速比中位数，基线记为 1.0，`improvement_pct` 由该加速比换算（极端比值换算后不是有限值时为空）。判 PASS 且该加速比高于当前最佳的候选才被采纳，独立中位数不能否决配对 PASS；中位数点估计保留在 `point_estimate`（`improvement_pct`、`speedup`），原始中位数仍在 `metrics`。每轮都与冻结基线交替重测，所以不同轮次的配对加速比都相对同一基线、可以直接比较。统计不可用时该轮为 INCONCLUSIVE、不会被采纳，`score`、`speedup`、`improvement_pct` 与 `score_basis` 均为空，不用点估计顶替配对值，搜索继续；独立 final 遇到这种情况时 `optimization_speedup` 也为空。默认 `point` 的选优不变，仍比较候选中位数（`score_basis: candidate_median`）。
@@ -292,7 +346,7 @@ assessment 的 `profile_evidence` 按重复配对比较每个区域和计数，`
 
 两个开关同时打开时按固定顺序判定：先由 `--decision` 得到性能结论，`--require-explanation` 只作用于性能结论为 PASS 的轮次，把它降为 FAIL 或 INCONCLUSIVE，不会提升或改写非 PASS 的结论。因此性能结论已是 FAIL 或 INCONCLUSIVE（包括 `within_noise`）时，无论 `explanation.status` 是什么，最终 verdict 和 `reason` 都保持性能结论；`explanation` 仍完整写入报告。
 
-两个开关和 `--mechanism-file` 只适用于默认的 AB/BA 评估：`--evaluation-mode service_reuse` 不产生这些开关读取的 AB/BA 逐对样本和逐次测量的 `breakdown`/`counters`（它可选的 profiling 阶段，包括 `campaign profile` 补采，产生的是 profiler 回执和产物，不是这些开关的输入），因此该模式下 `campaign start` 拒绝这两个开关，`campaign round` 拒绝 `--mechanism-file`，不会悄悄忽略。
+两个开关和 `--mechanism-file` 只适用于显式 `--comparison abba`。顺序评测不产生 AB/BA 逐对样本，不接受这些参数。受管服务可选的 profiling 阶段和 `session profile` 补采保留 profiler 回执与产物，不能替代同期配对证据。
 
 提交未修改的候选可以作为 A/A 对照，`paired_statistics` 的区间即给出该环境的噪声范围；`--require-explanation` 下的 A/A 轮次在声明的变化项上应为 `not_shown`。
 
@@ -327,7 +381,7 @@ Apps workflows 目录迁移会改变运行时摘要的路径和控制器源码�
 <pre-move-python> -I -m inferrsi benchmarks session recover --session <session-directory>
 ```
 
-普通项目对应 `campaign status/recover --directory <campaign-directory>`。
+普通项目对应 `session status/recover --directory <campaign-directory>`。
 原环境的所有文件摘要与计划匹配后，Harness 才会接收已有 execution 记录；
 恢复不会再次执行已完成的候选。无法取得匹配的原始环境时保持拒绝，保留证据。
 需要在新版本继续实验，应另开新运行，明确新的版本和冻结输入。

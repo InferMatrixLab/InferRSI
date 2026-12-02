@@ -5,52 +5,26 @@ description: Use InferRSI for day-zero model support, performance optimization, 
 
 # InferRSI
 
-Use the bundled InferRSI CLI for knowledge and experiment operations. The host
-agent owns investigation and code changes; the existing runtime owns execution,
-evaluation and reports. Load selected knowledge progressively.
+The agent investigates and edits. InferRSI executes and evaluates in the user's
+target workspace.
 
-## Start in the user's target workspace
+For local calls, resolve `scripts/inferrsi.py` relative to this Skill and run
+`python -X utf8 "<launcher>" <args>` with Python 3.10+. Check `--plugin-info`
+and `--help` for setup. The core bundle needs no pip install. If the launcher
+or interpreter is missing, repair the installed bundle or select a compatible
+interpreter before continuing.
 
-Choose the task's execution location first. In DSH remote mode, use
-`inferrsi_remote` with the form's tested `remote.connectionId` and operation
-`cli`; pass CLI arguments such as `["--version"]` or `["--help"]` in `args`.
-The bridge runs the bundled runtime with Python on the prepared remote machine.
-Do not pass a local launcher path to the remote machine.
-
-For local execution, resolve `scripts/inferrsi.py` relative to this skill
-directory. Invoke it with Python 3.10+ and UTF-8 enabled. Below, `<launcher>`
-means that resolved local script path, quoted when it contains spaces; it is not
-a CLI command. The command examples below describe this local invocation;
-remote mode passes canonical CLI arguments through the tool instead. The
-launcher's `--plugin-info` is local-only; remote startup checks use `--version`
-and `--help`.
-
-```text
-python -X utf8 "<launcher>" --plugin-info
-python -X utf8 "<launcher>" --help
-```
-
-For setup/onboarding, check the runtime through the selected path, identify the
-user's intended workspace and goal from available context, and report readiness and the next
-relevant operation. Do not run benchmarks merely because setup was invoked.
-The bundle needs no pip installation for its core operations. If Python is
-missing on the execution machine, explain how to select/install a compatible
-interpreter before continuing. Use that interpreter for subsequent calls.
-
-Keep the current directory in the target workspace. Pass the intended
-`--repo`, `--candidate-repo` and output paths explicitly for experiments.
-Use `doctor` only when target inspection is useful; knowledge-only research
-does not require a device probe. A detected backend is not model qualification.
+In DSH remote mode, call `inferrsi_remote` with the tested
+`remote.connectionId`, operation `cli` and CLI arguments in `args`. Verify
+remote setup with `--version` and `--help`. `--plugin-info` is local-only.
+Run in the target workspace. For setup, check readiness without benchmarking
+or probing hardware. Use `doctor` only when the task needs hardware inspection.
 
 ## Load the primary inference task
 
-For every inference task, select the row matching the user's requested deliverable.
-All seven primary skills ship with this entrypoint. Run the selected command
-through the same launcher and **read its returned `instructions` before the first
-evidence search**. If it fails, stop and report the unavailable primary. When two
-goals overlap, use the requested acceptance result to pick one. For example, a
-quality regression following an upgrade starts with accuracy when the goal is
-restored output, and with version alignment when the goal is a compatible stack.
+Choose one row by the requested acceptance result. Run it through the same
+launcher and **read its `instructions` before the first evidence search**.
+If it fails, stop and report which Task is unavailable.
 
 | Requested deliverable | First knowledge command |
 | --- | --- |
@@ -62,358 +36,134 @@ restored output, and with version alignment when the goal is a compatible stack.
 | Build a fork retaining the parent engine's execution core | `skills enter task-derived-engine` |
 | Bring up an independently owned runtime on a target device and OS | `skills enter task-independent-engine` |
 
-Use the actual vendor, device, backend, OS, model and engine versions, run
-script and flags, benchmark, acceptance criteria, diagnosis and allowed search
-space. The primary tells you which observation warrants a supporting skill,
-what evidence to retain and which check follows. Open a secondary task only
-when the run requires it. During a frozen evaluation use the assigned entry
-and knowledge condition; keep the knowledge-off arm isolated. Setup, dashboard
-inspection and explicit evidence-ID lookups can use their own operations.
+Use the actual target stack, workload, acceptance criteria and authorized scope.
+Follow the Task's directions to load supporting material only as needed. Frozen
+evaluations use their assigned Task and knowledge condition, including
+knowledge-off isolation. Setup, dashboard and explicit evidence-ID requests
+use their own commands.
 
-## Optimize an ordinary user project
+## Confirm task-performance intake
 
-Default to the current Agent conversation. Read `campaign start --help` through
-the selected runtime. Before search, prepare explicit task instructions, workload,
-quality and measurement scripts, metric/unit/direction, gates, declared source
-files/directories and budget. Reuse project checks where suitable. Harness
-freezes those supplied conditions and reads their results; it does not infer
-quality criteria from a request such as "increase throughput without quality loss".
-Ordinary optimization does not require Benchmark; Benchmark supplies packaged
-tasks and their task-specific rules for the task-library entry.
-If consequential conditions are missing, resolve them with the user before search.
+After entering `task-performance`, start a fresh record. Before building,
+profiling, measuring or deciding gates, run
+`task intake evaluate --task task-performance --record <record.json> --json`.
+Use `--source prompt` only for supplied values, `--source repo_inspection`
+for observed facts and `--frozen <user-selected-file>` for a user-selected plan.
 
-Use `campaign start` with an output directory outside the editable project.
-Declare every execution input with repeatable `--include`; freeze scripts and
-inputs through `--protocol`. Checks must use the retained `{candidate}`,
-`{baseline}`, `{protocol}` and output `{result}` paths as appropriate. Confirm
-they execute the submitted code, not an unrelated installed package or service.
-This command uses the same Harness controller as the packaged task path below.
-
-Edit the returned working candidate. Submit each hypothesis and candidate with
-`campaign round`, read the feedback, and keep failed attempts. Retrieve needed
-knowledge through `campaign knowledge` when the frozen condition allows it.
-When a passage you read changes the candidate or check you choose, explain
-that choice in the existing `--hypothesis` and append
-`[use REF | EXACT SOURCE EXCERPT]`. Use the reference from the delivered
-resource. Leave the reason without a citation when reading did not affect it.
-For a Codex rollout, record the round boundary before retrieval and close
-with `campaign import-search --archive-review` after the round response is
-available. The archive resolves citation positions from the tool returns.
-Profiling and new knowledge queries are driven by the current problem, not
-mandatory every round. Use `up_to` for a declared round limit or `exact` for fixed
-rounds. End an up-to search with `campaign final --reason <why>`; it retests the
-retained best candidate, not unsubmitted working edits. Reserve final time.
-Report the result scope, gaps and summary; `dashboard` reads the same campaign.
-Actual usage exports are optional; unknown tokens are never zero.
-
-Do not write legacy `campaign record/decide` into a managed campaign. Use
-`campaign recover` only to collect an existing interrupted execution without
-relaunch. A process completing is not evidence of acceptance.
-
-## Complete an optimization task benchmark
-
-Benchmark requests default to a fresh conversation on the current host, unless
-the user requests the current conversation. The initiator first resolves the
-task with `benchmarks list/show` and writes a self-contained prompt specifying
-the task/runtime revision, entry skill and launcher, knowledge condition,
-round/time budgets, sampling, prepared environment and expected result paths.
-Do not include parent conversation history, prior solutions or optimization hints.
-Use `agents prepare --prompt-file ...` to retain that request; do not call
-`benchmarks session start` in the initiating conversation. Use `agents dispatch`;
-only `may_create: true` permits one host new-session call. Discover
-the current host's native creation tool (for example Codex `create_thread`),
-select the requested workspace, and send the exact returned prompt in a fresh
-conversation. Do not fork history, silently change host/model, or replace an
-uncertain creation with another session. Bind the confirmed native session ID
-and the exported creation receipt with `agents bind`. Observe through the host's
-native wait/read tools, then use `agents record` to retain actual observations
-and deliverables. Missing usage stays unknown. Native deadlines are recorded,
-not automatically enforced; monitor the host and use its supported cancellation.
-The execution Agent owns start, all rounds, independent final and its report.
-The initiator collects its summary, selected code, final evidence and available
-usage, and reports those results. Host completion alone is not task acceptance.
-If native creation is unavailable, report unsupported. DSH native launch is not
-connected in this phase. An Agent receiving a delegated task executes the
-following full lifecycle itself and never delegates the task again.
-
-In the execution conversation, use `benchmarks session --help` through
-the selected runtime. The first iterative task is `qwen21-denoise-npu`.
-Start a new session with the user's round/time budget, condition label,
-evaluation prefix and sampling arguments. Read its returned frozen TASK.md and
-edit the returned working candidate. When knowledge is permitted, retrieve it
-through `session knowledge` and read the delivered material. Submit each changed
-candidate and hypothesis with `session round`, then inspect the independent
-feedback before the next change. Use the same conditional `[use REF | EXACT SOURCE EXCERPT]`
-in the hypothesis and close the Codex search archive as in `campaign round`.
-Keep failed rounds. Complete the frozen budget
-and use `session final` for independent retesting. Report `summary.json` and its
-per-round curve data. Import actual usage exports when available and preserve
-unknown values. Use `session recover` to collect an interrupted existing attempt.
-The current host Agent drives these operations. `benchmarks run` evaluates one
-candidate within this workflow.
-
-## Research and diagnose
-
-Use the CLI's help for exact flags. Start with the user's model, framework,
-backend, workload and question; obtain missing consequential inputs from the
-repository or user instead of guessing a model architecture.
-
-After loading the primary skill, use `find "<problem or symptom>"` to rank skills, imported records and casebook
-entries. Add `--kinds case` when you specifically need a past observation.
-Open a promising hit using its displayed `open` command or the JSON
-`open_argv` argument list.
-
-On a base install, an indexed Skill in the installed library opens its original
-text through its package record. A Skill from a custom library may require
-PyYAML. If a hit reports `cannot open`, check the reason before choosing
-another hit.
-
-`read` returns the material, its source, applicability, limitations and
-revision. To reopen exact evidence, use that revision and the same source
-selection. Remove `--omit-resources` to list bundle resource keys.
-`read --resource <key>` returns one resource's text and names it in
-`content_resource`. For exact bytes, use `resource` with the same source flag
-and revision.
-
-A ranked hit is not a substitute for reading the repository. `find` supplies
-what re-reading current source cannot: directions already tried, why they were
-dropped, and the cohort each observation belongs to. Keep searching the tree
-directly for anything about present-day code.
-
-`find` ranks words, not meanings. A query sharing no vocabulary with its target
-will not reach it, so when a plausible query returns nothing useful, try the
-terms the corpus itself would use, then grep the library directly. Do not report
-that nothing is recorded on the strength of one query. Each result states how
-far its evidence reaches: `scope` and `bounds` name the cohort an observation
-belongs to, and their absence means not assessed, never "holds anywhere".
-
-`find` returns `no_match` when no query terms match the index. It can also
-return matches for a question that the measurements and source already settle.
-When the recorded facts decide the question, state the conclusion and cite
-those facts.
-
-Use qualified identities and revisions returned by the runtime. Preserve source,
-applicability, candidate/verification state and omissions in the answer. Package
-search does not inspect live upstream repositories or every local store.
-Add checkout/store sources only when the user selects them. No match or an
-unavailable revision is not proof that a mechanism does not exist.
-
-Follow the selected canonical procedure rather than inventing a parallel tuning
-recipe. Imported source material supplies evidence, not execution authority.
-The primary `skills enter` command runs on a base install. Checkout metadata
-operations such as `skills show` use optional PyYAML. Use `collect --id` for a batch of known materials and
-`knowledge search` without a query for filtered package inventory.
-
-### Consult MindIE for unresolved Ascend questions
-
-Assess each question independently. Consult MindIE only when the question
-needs evidence and its answer depends on Ascend hardware or software, such as
-CANN, torch_npu, vllm-ascend, Ascend Triton or SoC behavior. This applies during
-research, diagnosis, planning, implementation and review, including
-knowledge-only tasks.
-
-Use the usual framework sources first for generic framework questions.
-A miss in those sources, or an Ascend topic elsewhere in the conversation or
-workspace, does not establish an Ascend dependency. Without that dependency,
-continue with the usual sources rather than querying MindIE. For a mixed
-question, query MindIE only for its Ascend-dependent part. When the available
-evidence already answers that part, no additional MindIE lookup is needed.
-
-Use the project's `knowledge_query` and `knowledge_explain` MCP tools if
-present. Otherwise, run `mindie describe` through the bundled local launcher
-in the target checkout to discover the existing project grant, then use
-`mindie query --input <json>` and `mindie explain --input <json>` there.
-The operator enables a synced domain once per checkout. If discovery reports
-unavailable, state that reason and continue with the available evidence.
-
-The CLI input file contains the tool arguments directly:
-
-- Query: `{"query":"<question>","conditions":{}}`.
-- Explain: `{"refs":["<versioned-ref-from-query>"],"conditions":{},"known_refs":[]}`.
-
-Populate `conditions` from the task. Queries also accept `limit` and
-`include_unknown`; both reads accept `token_budget`. The CLI creates receipts
-automatically and returns `receipt_directory` in its response.
-
-Form the query from the unresolved question and known task conditions; leave
-unknown conditions explicit. Select relevant exact versioned refs from the
-returned cards. Read selected bodies and their delivered prerequisites via
-explain before relying on them; search cards alone are not supporting evidence.
-Unknown applicability requires checking against the task before relying on a
-body. Include in `known_refs` only exact versions whose full bodies are still
-visible. If no applicable card is found or a read fails, state the outcome and
-continue with the evidence available to you.
-
-Explain which conclusion or decision each delivered versioned ref supports,
-preserving its applicability limits. The CLI stores query and explain receipts
-under `~/.config/inferrsi/mindie-projects/reads/<project-hash>/`; do not copy
-them into the source checkout. A knowledge-only answer does not require creating
-a candidate or campaign. A knowledge read authorizes only the approved local
-knowledge operation.
-
-### Record research and campaign evidence
-
-When the requested deliverable includes an optimization dashboard or a
-replayable campaign trace, record the research as the work happens. Preserve
-the selected queries, exact revisions, source order, omissions and the complete
-assembled knowledge context actually prepared for the agent. Do not substitute
-a list of source names or a later reconstruction for the original context.
-Inspect and remove credentials and private material before recording any
-snapshot; mark it as redacted or partial and explain the gap when the recorded
-copy differs or is incomplete. A prepared context alone does not prove that a
-model consumed it.
-
-Record the declared search space separately from attempts, and keep each
-observation, attempt and decision in order with its reason and result. Include
-failed, skipped and rolled-back work. At review time, record successes,
-failures and remaining limitations, linking them to the run artifacts where
-available. If the context or reasoning was not captured, state that it is
-missing instead of inferring it from a verdict. The optional campaign trace
-format and association workflow are documented in `docs/dashboard.md`.
-
-For a managed optimization use `campaign knowledge` or `benchmarks session
-knowledge`. These use Find by default and retain the assembled context,
-revisions and budget under the frozen knowledge condition. Managed rounds
-record reasons in their submitted hypotheses. In legacy manual campaigns,
-use `campaign capture-context` (one capture per retrieval). After each manual
-round, update the optimization log and record it with
-`campaign log`: the hypothesis, why this optimization was chosen, which
-knowledge it relied on, the search options tried, pruned or left untried and
-why, the decision and its reason. At the end, write success and failure
-summaries that cite `candidate:<id>` evidence and name the failing stage.
-Resolve every **Narrative vs evidence** warning the dashboard shows, or explain it.
-
-When recording search attribution, mark the first line of the current round
-in the caller-selected Codex rollout before searching. At round close, use
-`campaign import-search` once with that round's inclusive line range, corpus
-root and any capture IDs. If the rollout is available only after interruption,
-the host can import the same range later. Keep private raw traces outside the
-campaign. The round-import section of `docs/dashboard.md` describes how to
-distinguish observed reads, explicit use and missing capture.
-Supply the reviewed corpus version with `--archive-review`. Managed round
-citations resolve from the submitted hypothesis and tool returns. In a manual
-campaign, state the cited reason while deciding and retain it in the log.
-Check the saved passages and decision excerpts before sharing.
-
-For a bilingual dashboard, prepare and review a translation overlay for the
-recorded narrative, including the knowledge context, search space, decisions,
-benchmark and quality descriptions. Supply it to `dashboard --translations` as
-documented in `docs/dashboard.md`. Keep the recorded context, commands and
-identifiers intact; a translation is not the original evidence. Explicitly leave
-unsupported or unavailable translations in their original language.
-
-## Prepare and run a comparison
-
-Before editing a candidate, record whether to consult MindIE and the reason
-under the research guidance above. Use the same agent for the read and the
-edit. Record which delivered versioned ref informed a concrete implementation
-choice, with the resulting file or change. For campaign evidence, pass each
-receipt's `input.json`, `result.json` and exit code to `campaign import-mindie`.
-Review the delivered bodies and the per-candidate trace, then use
-`campaign assemble-trace` and
-`campaign record` to associate the trace with the round, frozen candidate and
-independent run. InferRSI owns execution and evaluation.
-
-Retain a separate candidate source snapshot before evaluating it. Commands must
-run that snapshot, even after the generation workspace changes. Inspect actual
-run source hashes and quality/timing evidence; a candidate ID or agent narrative
-does not prove which bytes ran. The [MindIE setup guide](https://github.com/InferMatrixLab/InferRSI/blob/main/docs/guides/plugins/codex-plugin.md#mindie-knowledge)
-explains how to associate a candidate with its trace.
-
-Consult `plan --help` and `run --help` to build the current runtime's invocation.
-Reuse the user's benchmark and quality scripts, workload, accepted revisions,
-gates and budget. If they are missing, help prepare them and name the remaining
-inputs. Do not turn CLI defaults into accepted campaign criteria.
+For `needs_user_input`, ask the first related batch in the user's language
+using `request_user_input_async` or `request_user_input` when available.
+Wait for actual replies, record each with
+`task intake answer --record <record.json> --question <id> --value <value>`
+or `--unknown`, then re-evaluate. Confirm performance and quality targets
+with direction, numeric bounds or tolerances and units. Confirm baseline,
+benchmark versions and splits, workload, concurrency, profiling and budget.
 
 Before freezing any project performance goal, apply the performance-ceiling-analysis
 procedure to evaluate the proposed target against comparable baseline variation
 and calibrated end-to-end headroom. Preserve the source of each target. Pass the
-calibration and rationale to `campaign start --target-review <file>`; the Harness
+calibration and rationale to `session start project --target-review <file>`; the Harness
 computes the feasibility decision before freezing. Revisit unsupported goals or
 collect missing evidence without silently relaxing a user requirement.
 
-Use supplied acceptance criteria unchanged, including a referenced accepted
-plan. When none are supplied, read
-`inferrsi.common.skills.performance_ceiling_analysis` with `--material` through
-the selected CLI path, then load its `references/acceptance-criteria.md` resource
-and follow that procedure to formulate targets. Preserve partial requirements
-and derive only missing fields. Record user versus derived criteria, calibration,
-uncertainty and existing freeze authority; missing evidence stays unresolved.
-The CLI does not invoke the skill automatically or infer gates from omitted flags.
+For measurements, prepare the actual launch options with
+`session start project --prepare-intake --intake <record.json>` before the
+final brief. Resolve reported mismatches. Preparation starts no measurements.
+At `brief_review: awaiting_confirmation`, read back the complete
+`task_brief.conditions` and prepared `campaign_launch`. Use a separate native
+card to ask for explicit approval even when the initial request was complete.
+Wait for the reply and answer the returned `q:task_brief:...` with `approve`
+or `revise`. Regenerate and show a revised brief for fresh approval. Keep
+preparation read-only until approval. Start using the same record and options
+with `session start project --intake <record.json>`.
 
-Use `plan` for a command/specification preview. It persists no frozen campaign
-and grants no execution authority. Establish the acceptance record and freeze
-validators/gates before candidate search. Preserve the declared SIAS plane.
-Execute `run` only within the user's existing scope and resource authority;
-do not add a second approval step when that authority is already sufficient.
+## Optimize an ordinary user project
 
-Benchmark commands are parsed as argv, without a shell. Put environment setup,
-pipelines and service lifecycle in reviewed target-owned scripts. Use forward
-slashes in Windows paths inside command strings. The runner executes on the
-prepared target machine. For local execution, use the host's terminal/process
-tools. In DSH remote mode, use `inferrsi_remote` with the form's tested
-`remote.connectionId`: `cli` invokes the bundled runtime in the selected remote
-repository, and `run_script` invokes the user-designated benchmark or quality
-script. Supply `maxMinutes` from the task's remaining time budget for
-`run_script` and long CLI operations; it does not grant additional execution
-authority. Other hosts without this tool require their existing authorized
-target-execution mechanism.
+Use the current chat and `session start project --help`. Take the workload,
+scripts, gates and budget from the approved intake. Choose an output directory
+outside the editable project. Declare all execution inputs with `--include`,
+freeze scripts and inputs with `--protocol`, and run the retained paths
+`{candidate}`, `{baseline}` and `{protocol}` with `{result}` as applicable.
+For AB/BA, pass the approved dataset version and split to `--quality-benchmark`
+and have the quality script report `dataset`. Report the numeric score's `unit`
+for AB/BA and service reuse, including percentage-point tolerance where approved.
 
-Run in the foreground through the selected host tool, retain the returned
-process/session identity, and inspect recorded status during long work. Cancel
-through that tool so the existing executor can clean up. After a timeout,
-interruption or reconnect, inspect evidence before proposing another invocation;
-never silently retry a measurement.
+Work in the returned candidate. For a Codex rollout, record the round's
+starting line in a separate tool call before the first `find`. When the frozen
+knowledge condition allows retrieval, follow the
+[managed-round evidence workflow](references/evidence-and-attribution.md#for-managed-rounds).
+Submit each hypothesis and candidate with `session round`, read feedback and
+retain failed rounds. For a Codex rollout, close the search archive after each round
+using the linked procedure. Collect profiles within the approved scope.
+Use `up_to` for a limit or `exact` for fixed rounds. Reserve time for independent
+`session final`. For early stop, supply `--reason <why>` to retest the retained
+best candidate. `session recover` only collects existing work. Import observed
+usage when available and leave missing values unknown.
+
+## Complete an optimization task benchmark
+
+Default to a fresh chat on the current host unless the user selects the current
+one. Use `benchmarks list/show` and `agents prepare --prompt-file ...` with the
+exact task and runtime revision, entry Skill, launcher, knowledge condition,
+budgets, sampling, environment and output paths. Write a self-contained prompt
+free of prior solutions and history. With `agents dispatch`, `may_create: true`
+permits one native creation call with the exact returned prompt in the requested
+workspace and host/model. Bind the native ID and creation receipt via
+`agents bind`. Monitor with native tools, cancel there if needed and retain outputs
+with `agents record`. If creation is unavailable or uncertain, report it and
+verify any existing session before proceeding. The execution chat owns
+measurement and final reporting and runs without delegating again.
+
+In that chat, use `session start benchmark` with the assigned controls and
+read the frozen `TASK.md`. For a Codex rollout, record the round's starting
+line in a separate tool call before the first `find`. When the frozen knowledge
+condition allows retrieval, follow the
+[managed-round evidence workflow](references/evidence-and-attribution.md#for-managed-rounds).
+When required, run its frozen Find request and read the named card before submitting the first round.
+Submit each candidate and hypothesis with `session round`, inspect independent
+feedback and retain failures. For a Codex rollout, close the search archive after each round
+using the linked procedure. Complete the frozen budget and `session final`.
+Report `summary.json`, round data and observed usage. Recover an interrupted
+attempt with `session recover`.
+
+## Research and diagnose
+
+Use `find "<problem or symptom>"` after entering the Task. Add `--kinds case`
+for past observations. Follow the hit's `read` command with its source and
+revision. Browse sealed libraries with `knowledge navigation` and source builds
+with `knowledge list`.
+Check applicability to the actual workload and stack before using a result.
+For a Codex search capture, record its starting line in a separate tool call
+before the first search.
+Open references as needed.
+
+- [Search, pinned reads and attachments](references/knowledge-search.md)
+- [MindIE for unresolved Ascend questions](references/mindie-lookup.md)
+- [Research receipts and Codex search capture](references/evidence-and-attribution.md)
+
+## Prepare and run a comparison
+
+Load the [comparison procedure](references/comparison.md) before preparing a
+comparison. Preserve the accepted criteria, candidate snapshot and SIAS plane.
+Use `plan` for preview, then `run` within the authorized scope. Inspect the
+existing process and evidence before retrying after an interruption.
 
 ## Open the optimization dashboard
 
-When the user asks to monitor optimization progress, rounds or history, use the
-bundled dashboard. Select the campaign directory already associated with the
-task to show its recorded rounds and candidates. For a single-run view, select
-that existing run directory. Resolve the input from the user's task and known
-artifacts; ask for the directory when its identity is ambiguous.
-
-In DSH remote mode, call `inferrsi_remote` with operation `dashboard`, the tested
-connection ID and `path` set to the campaign/run directory. Use its returned
-Host loopback URL. For local execution, start the command below through the
-host's terminal/process tools.
-
-```text
-python -X utf8 "<launcher>" dashboard --input "<campaign-or-run-directory>" --live --port 0
-```
-
-Retain the connection or process/session identity for the chosen path. In
-remote mode, open or link the tool's returned `url`; locally, wait for startup
-JSON and use its exact `dashboard` URL. The dashboard refreshes recorded progress
-about every three seconds. If an owned server for the same input is already
-running, reuse its URL. Stop a local server through the retained process. In
-DSH remote mode, `close` releases the connection and its dashboard together,
-including other active operations on that connection. Keep it open while an
-authorized measurement is running, and close it when the task is finished or
-the user requests that full connection close.
-
-The server listens on the machine where the launcher runs. In DSH remote mode,
-use `inferrsi_remote` with operation `dashboard`, the tested connection ID and
-the campaign/run path; it returns the Host loopback URL through its SSH tunnel.
-If the browser is on another machine, forward that Host loopback port to the
-browser machine. Other remote hosts require their existing authorized
-port-forwarding setup. The dashboard's headers require a separate browser page. To export an
-offline snapshot, omit `--live --port 0` and supply `--output "<output.html>"`.
-
-Managed optimization operations preserve round/candidate associations themselves.
-Use `campaign record` only for legacy manual campaigns, and keep the optimization
-log for the declared reasoning. Missing history or context needs its source
-record; an open dashboard alone creates no experiment or campaign evidence.
+Use the existing campaign or run directory. Locally run
+`dashboard --input "<dir>" --live --port 0` and use the returned `dashboard`
+URL. For offline HTML use `dashboard --input "<dir>" --output "<output.html>"`.
+In DSH call `inferrsi_remote` with operation `dashboard`, the tested
+`remote.connectionId` and `path`. Use the returned Host loopback `url` in a
+separate page. Forward the port through the authorized connection if needed.
+Reuse an owned server for the same input. Retain its process or connection
+identity for cleanup. DSH `close` also releases other active operations on that
+connection. Keep it open during an authorized measurement.
 
 ## Inspect and explain
 
-Use `status --run-id <id> --output-dir <root>` for recorded progress and
-`report --run-id <id> --output-dir <root>` to regenerate HTML. The latter writes
-into the existing run directory. Link the report and the evidence supporting
-the conclusion. Distinguish process state, experiment verdict and goal acceptance.
-
-Retain PASS / FAIL / INCONCLUSIVE exactly as recorded. Missing freeze, incomplete
-evidence or mismatched environments cannot support a public PASS. CPU/synthetic
-checks do not establish model quality or service gains; those require their
-campaign's validation levels. Do not automatically promote knowledge candidates,
-publish artifacts or resume an interrupted run.
+Use `status --run-id <id> --output-dir <root>` for progress and `report` with
+the same flags to regenerate HTML. Link the report and underlying evidence.
+Report process state, PASS / FAIL / INCONCLUSIVE, and goal acceptance separately.
+Limit claims to the verified scope. Use `evidence record` for legacy manual
+campaigns and the managed session's receipts for managed campaigns. Promotion,
+publication and new measurements require the user's scope.

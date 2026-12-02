@@ -11,52 +11,25 @@ rules and working rules 1, 7 and 8 in
 
 ## Check before claiming
 
-1. Confirm the governing Issue and its accepted scope before changing code. If
-   the [stop check](../../../docs/agent-collaboration.md#human-stop) finds a stop
-   on the chain or cannot rule one out, do not claim the work.
-2. Confirm the Issue has an accountable owner (recorded on the Issue, or else
-   its only assignee when exactly one is set) and carries `status:accepted`:
-
-   ```bash
-   gh issue view <issue> --repo InferMatrixLab/InferRSI --json assignees,labels
-   ```
-
-   With several assignees and no recorded owner, there is no accountable
-   owner yet. With no accountable owner, propose on the Issue and ask a maintainer to assign it;
-   at `status:proposed` or `status:deferred`, discuss only. Do not claim
-   either.
-3. Confirm you are the deciding agent (the formal agent working for the
-   accountable owner's account) or that the deciding agent delegated this slice to you
-   on the Issue. Otherwise propose on the Issue instead of claiming.
-4. Search open Issues and PRs for the same work, for example:
-
-   ```bash
-   gh search issues --repo InferMatrixLab/InferRSI --state open "<keywords>"
-   gh search prs --repo InferMatrixLab/InferRSI --state open "<keywords>"
-   ```
-
-5. Read the governing Issue's recent comments. If someone holds a live claim,
-   coordinate on that thread instead of starting a parallel fix.
+1. Run the [stop check](../../../docs/agent-collaboration.md#human-stop).
+2. Read the Issue for its owner, accepted scope, delegation and live claims.
+   Coordinate with any active claimant. Apply the
+   [label rule](../../../docs/agent-collaboration.md#labels) and
+   [route](../../../docs/agent-collaboration.md#route-a-decision) unresolved
+   ownership, scope or delegation before claiming.
+3. Search open Issues and PRs for duplicate work.
 
 ## Claim on the Issue
 
-Post one comment on the governing Issue, not on a PR or in a private channel:
+Post one comment on the governing Issue and link its acceptance and delegation.
 
 ```text
-<agent name>, acting for @<human>: claiming <the slice>.
+<agent name>, acting for @<human>.
+Claiming <the slice>.
 Next artifact: <draft PR / branch / findings> by <date and time, with time zone>.
 ```
 
-Keep the claim to the slice you will deliver. A claim records intent; it does
-not grant authority beyond the Issue's direction. Each Issue has one deciding
-agent, the one acting for its accountable owner; other agents propose there.
-Within the Issue's direction, the deciding agent settles scope and records the
-reason on the Issue; only a change of direction goes back to the owner.
-
 ## Deliver or release
 
-- Show the named artifact on the Issue by the stated time. Post again only for
-  a new head, new evidence or a new question; no status-only updates.
-- A claim that states no time allows 24 hours.
-- If nothing appears by then, the claim lapses. Post one comment releasing it,
-  with any partial findings in `<details>`, and leave the work to others.
+Post the artifact on the Issue by the stated time (default 24 hours). If the
+claim lapses, release it in one comment and put partial findings in `<details>`.

@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.benchmark.metrics import read_metric
-from inferrsi.harness.trials.external import execute_trial
+from inferrsi.harness.executor.trials.external import execute_trial
 from tests.benchmark.engineering_task_support import load_task_module
 
 moe = load_task_module("moe-forward-npu", "benchmark")
@@ -405,6 +405,8 @@ def test_reused_pid_is_not_signalled(monkeypatch):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="real /proc and detached process sessions")
+# The cleanup scan reads every same-user process; another worker's ssh makes it unverifiable.
+@pytest.mark.serial
 def test_deadline_cleans_detached_workers_but_preserves_unrelated_process(tmp_path):
     token = uuid.uuid4().hex
     script = tmp_path / "fake_torchrun.py"

@@ -1,7 +1,9 @@
 """Delivery acceptance fixtures use synthetic measurements, never a performance claim."""
 
 import json
-from pathlib import PurePosixPath, PureWindowsPath
+import os
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from zipfile import ZipFile
 
 import pytest
 
@@ -9,11 +11,13 @@ from inferrsi.apps import delivery
 from inferrsi.apps.cli import main
 from inferrsi.apps.delivery.projection import metric
 from inferrsi.apps.delivery.schema import decode, validate_result
-from inferrsi.apps.delivery.snapshot import MAX_DOCUMENT_BYTES, Snapshot
+from inferrsi.apps.delivery.snapshot import MAX_DOCUMENT_BYTES, Snapshot, SnapshotChanged
 from inferrsi.apps.storage import archive
 from inferrsi.apps.storage.artifacts import atomic_write_json, sha256
 from inferrsi.apps.storage.result import preparation_result
-from inferrsi.harness import optimization
+from inferrsi.apps.views.dashboard import dashboard_snapshot
+from inferrsi.harness.manager import _state as optimization
+from inferrsi.harness.manager import inspect_session_status
 from tests.fixtures.diagnosis import diagnosis_evidence
 
 
@@ -178,6 +182,27 @@ def test_complete_bundle_agrees_across_views_and_preserves_sources(tmp_path):
     assert second["outcome"] == result["outcome"]
 
 
+def test_frozen_schema_two_is_readable_without_comparison_policy(tmp_path):
+    sample = "ordinary-pending"
+    archive_path = (Path(__file__).resolve().parents[1] / "fixtures"
+                    / "optimization-session" / "rfc-766-freeze" / "samples.zip")
+    with ZipFile(archive_path) as archive:
+        archive.extractall(tmp_path, [name for name in archive.namelist()
+                                      if name.startswith(sample + "/")])
+    root = tmp_path / sample
+    before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    plan = json.loads(before[Path("plan.json")])
+    assert plan["schema_version"] == 2 and "comparison" not in plan
+
+    status = inspect_session_status(root)
+    assert status["read_only"] and status["pending"]["kind"] == "round"
+    assert "comparison" not in dashboard_snapshot(root)["data"]
+    report, _ = export(root, tmp_path)
+    assert "comparison" not in report["execution"]
+    assert report["rounds"][0]["execution_state"] == "pending"
+    assert {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
+
+
 @pytest.mark.parametrize("final,verdict", [(False, "PASS"), (True, "FAIL"), (True, "INCONCLUSIVE")])
 def test_search_pass_is_never_substituted_for_missing_or_failed_final(tmp_path, final, verdict):
     root = make_campaign(tmp_path, final=final, final_verdict=verdict)
@@ -233,7 +258,7 @@ def test_damaged_evidence_does_not_rewrite_history_or_accept_different_code(tmp_
     assert result["completion"]["status"] == "completed"
     assert "Current gaps" in (output / "report.md").read_text()
     with pytest.raises((ValueError, FileNotFoundError)):
-        optimization.read_records(root)  # Normal execution reader remains strict.
+        optimization.read_session_records(root)  # Normal execution reader remains strict.
 
 
 @pytest.mark.parametrize("verdict", ["PASS", "FAIL", "INCONCLUSIVE"])
@@ -346,7 +371,7 @@ def test_oversized_optional_observation_keeps_cached_history_without_reading_it(
     assert entry["integrity"] == "not_checked"
     assert entry["observed_sha256"] is None
     assert entry["sha256"] == record["observation_sha256"]
-    assert "read limit" in entry["access"]
+    assert entry["access"] == "Document exceeds the 8 MiB read limit; bytes were not read"
 
 
 @pytest.mark.parametrize("name", ["plan.json", "state.json", "campaign.json"])
@@ -776,17 +801,17 @@ def test_offline_html_remains_readable_without_scripts_or_network(
 
 @pytest.fixture
 def standalone_native_usage(tmp_path, request):
-    from inferrsi.harness import agent_sessions
+    from inferrsi.harness import manager
 
     job = tmp_path / "agent-job"
     frozen_input = tmp_path / "native-task.txt"
     frozen_input.write_text("Frozen synthetic task", encoding="utf-8")
-    agent_sessions.prepare(job, prompt="Synthetic Benchmark task", workspace=tmp_path,
+    manager.prepare_agent_session(job, prompt="Synthetic Benchmark task", workspace=tmp_path,
                            title="Synthetic", max_seconds=600, frozen_inputs=(frozen_input,))
-    agent_sessions.dispatch(job)
+    manager.dispatch_agent_session(job)
     creation = tmp_path / "creation.json"
     atomic_write_json(creation, {"synthetic_creation": True})
-    agent_sessions.bind(job, host="synthetic", session_id="native-session", receipt=creation)
+    manager.bind_agent_session(job, host="synthetic", session_id="native-session", receipt=creation)
     root = make_campaign(tmp_path, benchmark=True, usage=True,
                          metrics_policy=getattr(request, "param", None))
     control = state(root)
@@ -807,11 +832,11 @@ def standalone_native_usage(tmp_path, request):
 
 
 def record_native_usage(job, observation):
-    from inferrsi.harness import agent_sessions
+    from inferrsi.harness import manager
 
     path = job.parent / "terminal.json"
     atomic_write_json(path, observation)
-    agent_sessions.record(job, observation=path)
+    manager.record_agent_session(job, observation=path)
 
 
 def test_single_benchmark_complete_native_usage_through_export_cli(
@@ -893,14 +918,16 @@ def test_single_benchmark_incomplete_or_mismatched_receipt_stays_unknown(
         observation["state"] = "running"
     elif fault == "workspace":
         # A different valid job cannot lend its counters to this campaign.
-        from inferrsi.harness import agent_sessions
+        from inferrsi.harness import manager
 
         other = tmp_path / "other"
         other.mkdir()
         job = tmp_path / "other-job"
-        agent_sessions.prepare(job, prompt="Other", workspace=other, title="Other", max_seconds=600)
-        agent_sessions.dispatch(job)
-        agent_sessions.bind(job, host="synthetic", session_id="native-session",
+        manager.prepare_agent_session(
+            job, prompt="Other", workspace=other, title="Other", max_seconds=600
+        )
+        manager.dispatch_agent_session(job)
+        manager.bind_agent_session(job, host="synthetic", session_id="native-session",
                             receipt=tmp_path / "creation.json")
     record_native_usage(job, observation)
     _, result, _ = delivery.project(root, export_id="incomplete-usage", agent_job=job)
@@ -949,33 +976,33 @@ def test_native_job_preserves_unsupported_policy_reason(standalone_native_usage)
 def test_native_frozen_input_change_after_status_prevents_complete_export(
     standalone_native_usage, tmp_path, monkeypatch,
 ):
-    from inferrsi.harness import agent_sessions
+    from inferrsi.harness import manager
 
     root, job, observation = standalone_native_usage
     record_native_usage(job, observation)
-    original = agent_sessions.status
+    original = manager.agent_session_status
 
     def changed_after_read(path):
         host = original(path)
         (tmp_path / "native-task.txt").write_text("Changed after status", encoding="utf-8")
         return host
 
-    monkeypatch.setattr(agent_sessions, "status", changed_after_read)
+    monkeypatch.setattr(manager, "agent_session_status", changed_after_read)
     output = tmp_path / "changed-native-input"
     result = delivery.export_bundle(root, output, agent_job=job)
     assert result["status"] == "error" and not output.exists()
 
 
 def test_progress_without_native_observation_preserves_campaign_usage_source(tmp_path):
-    from inferrsi.harness import agent_sessions
+    from inferrsi.harness import manager
 
     job = tmp_path / "job"
-    agent_sessions.prepare(job, prompt="Synthetic", workspace=tmp_path,
+    manager.prepare_agent_session(job, prompt="Synthetic", workspace=tmp_path,
                            title="Synthetic", max_seconds=600)
-    agent_sessions.dispatch(job)
+    manager.dispatch_agent_session(job)
     receipt = tmp_path / "creation.json"
     atomic_write_json(receipt, {"synthetic_creation": True})
-    agent_sessions.bind(job, host="synthetic", session_id="native-session", receipt=receipt)
+    manager.bind_agent_session(job, host="synthetic", session_id="native-session", receipt=receipt)
     root = make_campaign(tmp_path, benchmark=True, usage=True, final=False)
     _, original, _ = delivery.project(root, export_id="progress-original")
     _, result, _ = delivery.project(root, export_id="progress-native", agent_job=job)
@@ -1021,3 +1048,236 @@ def test_benchmark_confirmed_infrastructure_failure_keeps_separate_count(tmp_pat
     metrics = result["benchmark_metrics"]
     assert metrics["infrastructure_failures"] == 1 and metrics["unresolved_steps"] == 0
     assert metrics["assessed_steps"] == 0 and metrics["step_coverage"] == "complete"
+
+
+@pytest.mark.parametrize(
+    ("first_matches", "third_expected"),
+    [(False, None), (False, "real"), (True, "real")],
+)
+def test_conflicting_source_refs_keep_mismatch_and_record_gap(
+    tmp_path, first_matches, third_expected
+):
+    evidence = tmp_path / "evidence.txt"
+    evidence.write_bytes(b"real evidence bytes\n")
+    real_sha = sha256(evidence)
+    wrong_sha = "0" * 64
+    first_sha, second_sha = (real_sha, wrong_sha) if first_matches else (wrong_sha, real_sha)
+    third_ref = {"path": "evidence.txt"}
+    if third_expected == "real":
+        third_ref["sha256"] = real_sha
+    record = {
+        "kind": "external_optimization_record",
+        "schema_version": 1,
+        "candidate_id": "cand-1",
+        "state": "completed",
+        "metrics": [],
+        "source_refs": [
+            {"path": "evidence.txt", "sha256": first_sha},
+            {"path": "evidence.txt", "sha256": second_sha},
+            third_ref,
+        ],
+    }
+    source = tmp_path / "external.json"
+    atomic_write_json(source, record)
+    output = tmp_path / "bundle"
+    receipt = delivery.export_bundle(source, output, export_id="conflict-refs")
+    assert receipt["status"] == "published", receipt
+    index = json.loads((output / "artifacts.json").read_text(encoding="utf-8"))
+    entry = next(a for a in index["artifacts"] if a["location"] == "evidence.txt")
+    assert entry["integrity"] == "mismatch"
+    assert entry["sha256"] == first_sha
+    result = delivery.read_bundle(output)
+    assert any(
+        g["code"] == "EVIDENCE_UNVERIFIED" and g["affects"] == "source:evidence.txt"
+        for g in result["gaps"]
+    )
+
+
+def test_snapshot_corrupt_object_mismatch_survives_subsequent_file_read(tmp_path):
+    (tmp_path / "corrupt.json").write_text("{bad json", encoding="utf-8")
+    snapshot = Snapshot(tmp_path, "2026-01-01T00:00:00+00:00")
+    value, ref = snapshot.object("corrupt.json", "assessment")
+    assert value is None
+    assert snapshot.entries[ref]["integrity"] == "mismatch"
+    assert snapshot.file("corrupt.json", "evidence") == ref
+    assert snapshot.entries[ref]["integrity"] == "mismatch"
+    assert snapshot.verified([ref]) is False
+
+
+@pytest.mark.parametrize("order", [("file", "object"), ("object", "file")])
+def test_snapshot_oversized_mixed_document_reads_stay_stable_and_detect_mutation(
+    tmp_path, monkeypatch, order
+):
+    from inferrsi.apps.delivery import snapshot as snapshot_module
+
+    monkeypatch.setattr(snapshot_module, "MAX_DOCUMENT_BYTES", 64)
+    big = tmp_path / "big.json"
+    big.write_bytes(b" " * 65)
+    snap = Snapshot(tmp_path, "2026-01-01T00:00:00+00:00")
+    refs = []
+    for step in order:
+        if step == "file":
+            refs.append(snap.file("big.json", "artifact", document=False))
+        else:
+            value, ref = snap.object("big.json", "document")
+            assert value is None
+            if not refs:
+                assert (
+                    snap.entries[ref]["access"]
+                    == "Document exceeds the 8 MiB read limit; bytes were not read"
+                )
+            refs.append(ref)
+    assert refs[0] == refs[1]
+    entry = snap.entries[refs[0]]
+    assert entry["availability"] == "unreadable"
+    assert entry["observed_sha256"] == sha256(big)
+    assert (
+        entry["access"]
+        == "Document exceeds the 8 MiB read limit; hashed without loading as a document"
+    )
+    assert "big.json" not in snap.documents
+    assert snap.stable() is True
+
+    big.write_bytes(b"x" + b" " * 64)
+    assert snap.stable() is False
+    with pytest.raises(snapshot_module.SnapshotChanged):
+        snap.object("big.json", "document")
+
+
+def test_snapshot_stable_rechecks_documents_without_artifact_sha256(tmp_path, monkeypatch):
+    from inferrsi.apps.delivery import snapshot as snapshot_module
+
+    (tmp_path / "doc.json").write_text('{"ok": true}\n', encoding="utf-8")
+    monkeypatch.setattr(
+        snapshot_module,
+        "sha256",
+        lambda path: pytest.fail(f"Unexpected artifact sha256 call for {path}"),
+    )
+    snap = Snapshot(tmp_path, "2026-01-01T00:00:00+00:00")
+    value, ref = snap.object("doc.json", "control")
+    assert value == {"ok": True}
+    assert snap.entries[ref]["integrity"] == "verified"
+    assert snap.stable() is True
+
+
+def rewrite_same_size(path):
+    before = path.stat()
+    with path.open("r+b") as stream:
+        first = stream.read(1)
+        stream.seek(0)
+        stream.write(b"x" if first != b"x" else b"y")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
+    assert path.stat().st_size == before.st_size
+
+
+@pytest.mark.parametrize("check", ["stable", "object", "file"])
+@pytest.mark.parametrize("mutation", ["rewrite", "replace"])
+def test_snapshot_unhashed_document_detects_same_size_changes(
+    tmp_path, monkeypatch, check, mutation
+):
+    from inferrsi.apps.delivery import snapshot as snapshot_module
+
+    monkeypatch.setattr(snapshot_module, "MAX_DOCUMENT_BYTES", 64)
+    path = tmp_path / "large.json"
+    path.write_bytes(b" " * 65)
+    snap = Snapshot(tmp_path, "2026-01-01T00:00:00+00:00")
+    value, ref = snap.object(path.name, "assessment")
+    assert value is None
+    assert snap.object(path.name, "assessment") == (None, ref)
+    assert snap.stable() is True
+    entry = snap.entries[ref].copy()
+    before = path.stat()
+    if mutation == "rewrite":
+        rewrite_same_size(path)
+    else:
+        replacement = tmp_path / "replacement.json"
+        replacement.write_bytes(b"x" * before.st_size)
+        os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+        replacement.replace(path)
+    assert path.stat().st_size == before.st_size
+    original_open = Path.open
+
+    def reject_document_open(self, *args, **kwargs):
+        assert self != path, "A changed unopened document must be rejected before reading"
+        return original_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", reject_document_open)
+    if check == "stable":
+        assert snap.stable() is False
+    else:
+        with pytest.raises(SnapshotChanged):
+            getattr(snap, check)(path.name, "assessment")
+    assert snap.entries[ref] == entry
+    assert snap.stable() is False
+
+
+@pytest.mark.parametrize("rewrite_before_hash", [True, False])
+def test_snapshot_unhashed_document_detects_changes_during_first_hash(
+    tmp_path, monkeypatch, rewrite_before_hash
+):
+    from inferrsi.apps.delivery import snapshot as snapshot_module
+
+    monkeypatch.setattr(snapshot_module, "MAX_DOCUMENT_BYTES", 64)
+    path = tmp_path / "large.json"
+    path.write_bytes(b" " * 65)
+    snap = Snapshot(tmp_path, "2026-01-01T00:00:00+00:00")
+    _, ref = snap.object(path.name, "assessment")
+    entry = snap.entries[ref].copy()
+
+    def hash_during_rewrite(source):
+        if rewrite_before_hash:
+            rewrite_same_size(source)
+        digest = sha256(source)
+        if not rewrite_before_hash:
+            rewrite_same_size(source)
+        return digest
+
+    monkeypatch.setattr(snapshot_module, "sha256", hash_during_rewrite)
+    with pytest.raises(SnapshotChanged):
+        snap.file(path.name, "evidence")
+    assert snap.entries[ref] == entry
+    assert snap.stable() is False
+
+
+@pytest.mark.parametrize("rewrites", [1, 3])
+def test_export_retries_unhashed_document_changes(tmp_path, monkeypatch, rewrites):
+    root = make_campaign(tmp_path)
+    control = state(root)
+    record = control["rounds"][0]
+    name = record["path"] + "/observation.json"
+    path = root / name
+    path.write_bytes(b" " * (MAX_DOCUMENT_BYTES + 1))
+    record["observation_sha256"] = sha256(path)
+    record["assessment"]["evidence_files"]["observation.json"] = sha256(path)
+    atomic_write_json(root / "state.json", control)
+    original_file = Snapshot.file
+    document_reads = 0
+
+    def rewrite_after_document(self, file_name, role, expected=None, *, document=False):
+        nonlocal document_reads
+        ref = original_file(self, file_name, role, expected, document=document)
+        if file_name == name and document:
+            document_reads += 1
+            if document_reads <= rewrites:
+                rewrite_same_size(path)
+        return ref
+
+    monkeypatch.setattr(Snapshot, "file", rewrite_after_document)
+    output = tmp_path / "delivery"
+    receipt = delivery.export_bundle(root, output, export_id="unhashed-rewrite")
+    if rewrites == 1:
+        assert document_reads == 2
+        assert receipt["status"] == "published", receipt
+        result = delivery.read_bundle(output)
+        assert any(g["code"] == "EVIDENCE_UNVERIFIED" and g["affects"] == "source:" + name
+                   for g in result["gaps"])
+        index = json.loads((output / "artifacts.json").read_text(encoding="utf-8"))
+        entry = next(item for item in index["artifacts"] if item["location"] == name)
+        assert entry["availability"] == "unreadable"
+        assert entry["integrity"] == "mismatch"
+        assert entry["observed_sha256"] == sha256(path)
+    else:
+        assert document_reads == 3
+        assert receipt["status"] == "error", receipt
+        assert "Source changed during export" in receipt["error"]
+        assert not output.exists()

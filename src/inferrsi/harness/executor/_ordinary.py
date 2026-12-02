@@ -1,0 +1,240 @@
+"""Execute ordinary projects and packaged benchmarks within the frozen attempt budget."""
+
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+from ..records.artifact_primitives import sha256
+from . import _benchmark_child
+
+
+def validate_frozen_files(frozen, expected):
+    paths = list(frozen.rglob("*"))
+    if frozen.is_symlink() or any(path.is_symlink() for path in paths):
+        raise ValueError("Frozen task resources cannot contain symbolic links")
+    actual = {path.relative_to(frozen).as_posix(): sha256(path) for path in paths if path.is_file()}
+    if actual != expected:
+        raise ValueError("Frozen task resources changed (content or file set)")
+
+
+def benchmark_command(entry, arguments, *, python=None, prefix=(), launch_directory=None):
+    """Build argv for the installed child, including its optional launch-receipt directory."""
+    command = [*prefix, sys.executable if python is None else python,
+               str(Path(_benchmark_child.__file__).resolve())]
+    if launch_directory is not None:
+        command.extend(("--session-launch-directory", str(launch_directory)))
+    return [*command, str(entry), *arguments]
+
+
+def execute_ordinary(root, directory, plan, deadline):
+    from inferrsi.harness.executor import run_task_protocol
+    from inferrsi.harness.executor.trials.external import execute_trial
+
+    if plan["task_source"] == "project":
+        return _project_execute(root, directory, plan, deadline)
+    task = root / "frozen"
+    arguments = run_task_protocol(
+        task, plan["frozen_files"]["optimization.py"], "arguments",
+        launch_directory=directory, candidate=directory / "candidate.py",
+        output=directory / "measurement", settings=plan["evaluation_settings"],
+    )
+    execution = directory / "execution"
+    command = benchmark_command(task / "benchmark.py", arguments, python=plan["python"],
+                                prefix=plan["evaluation_prefix"], launch_directory=execution)
+    timeout = min(plan["evaluation_timeout_seconds"], max(0, deadline - time.time()))
+    environment = dict(os.environ)
+    environment["PYTHONDONTWRITEBYTECODE"] = "1"
+    return execute_trial(command, root, execution, time.monotonic() + timeout,
+                         None, environment=environment, launch_path=execution / "launch-task.json")
+
+
+def _project_execute(root, directory, plan, deadline):
+    from inferrsi.harness.evaluator import assess_project, inspect_project_step, project_steps
+    from inferrsi.harness.executor.candidates import identity, members, retain
+    from inferrsi.harness.records.atomic_json import atomic_write_json
+
+    output = directory / "execution"
+    output.mkdir()
+    # Programs commonly write logs/caches into cwd. Execute disposable copies,
+    # keeping the frozen baseline and submitted candidate immutable.
+    workspace = output / "workspace"
+    workspace.mkdir()
+    baseline, candidate = workspace / "baseline", workspace / "candidate"
+    retain(root / plan["baseline_path"], baseline)
+    retain(directory / plan["candidate_name"], candidate)
+    declared = {"baseline": list(members(baseline)), "candidate": list(members(candidate))}
+    expected = {"baseline": identity(baseline), "candidate": identity(candidate)}
+    record = {"status": "completed", "returncode": 0, "steps": [], "source_checks": []}
+    started = time.monotonic()
+    end = started + min(plan["evaluation_timeout_seconds"], max(0, deadline - time.time()))
+    for step in project_steps(plan["evaluation_settings"]):
+        if (step["phase"] == "quality" and step["side"] == "baseline"
+                and plan["evaluation_settings"].get("quality_order") == "after_performance"):
+            performance = assess_project(
+                directory, plan["evaluation_settings"], record, performance_only=True,
+                final_target=(plan.get("performance_target")
+                              if directory.parent == root / "final" else None),
+            )
+            if performance["verdict"] != "PASS":
+                record["quality_skipped"] = "performance_not_passed"
+                break
+        source = baseline if step["side"] == "baseline" else candidate
+        execution = _project_step(root, output, plan, end, step, source, baseline)
+        record["steps"].append({"id": step["id"], **execution})
+        actual = {"baseline": identity(baseline, declared["baseline"]),
+                  "candidate": identity(candidate, declared["candidate"])}
+        record["source_checks"].append({"step": step["id"], "expected": expected,
+                                        "actual": actual, "verified": actual == expected})
+        if actual != expected or execution["status"] != "completed":
+            record["status"] = "failed" if actual != expected else execution["status"]
+            record["returncode"] = execution["returncode"]
+            break
+        decision = inspect_project_step(directory, plan["evaluation_settings"], step, execution)
+        if decision["status"] != "completed":
+            break  # A frozen check explicitly rejected the candidate or the protocol failed.
+    record["elapsed_seconds"] = time.monotonic() - started
+    atomic_write_json(output / "execution.json", record)
+    return record
+
+
+def _project_step(root, output, plan, end, step, source, baseline, *, sequential=False):
+    from inferrsi.harness.executor.trials.external import execute_trial
+
+    values = {"candidate": str(source), "baseline": str(baseline),
+              "protocol": str(root / "frozen/protocol"), "python": plan["python"],
+              "session": str(root), "attempt_dir": str(output.parent),
+              "side": step.get("side", "baseline"),
+              "evaluation_phase": ("final" if output.parent.parent == root / "final"
+                                   else "search")}
+    if sequential:
+        values["attempt_dir"] = str(output.parent)
+    command = []
+    for arg in step["argv"]:
+        for key, value in values.items():
+            arg = arg.replace("{" + key + "}", value)
+        command.append(arg)
+    environment = dict(os.environ)
+    inherited = environment.get("PYTHONPATH")
+    environment["PYTHONPATH"] = (
+        os.pathsep.join((str(source), inherited)) if inherited else str(source)
+    )
+    environment["PYTHONDONTWRITEBYTECODE"] = "1"
+    return execute_trial((*plan["evaluation_prefix"], *command), source,
+                         output / step["id"], end, None, environment=environment,
+                         include_cleanup=sequential,
+                         launch_path=output / f"launch-{step['id']}.json")
+
+
+def inspect_short_reference_check(root, directory, check, short_check, *, anchor=None):
+    from inferrsi.harness.evaluator.reference_guard import evaluate_short_check_result
+    from inferrsi.harness.records.evidence import bounded_record_bytes
+
+    relative = "execution/short-check/result.json"
+    raw, _ = bounded_record_bytes(directory, relative, 1024 * 1024)
+    try:
+        result = json.loads(raw) if raw is not None else None
+    except (ValueError, RecursionError):
+        result = None
+    process = short_check["process"]
+    status = process["status"] if (
+        short_check["source_check"]["verified"] and process["cleanup_verified"] is True
+    ) else "failed"
+    reason, value, drift = evaluate_short_check_result(check, status, result, anchor=anchor)
+    return {**short_check, "reason": reason, "value": value, "current": value,
+            "unit": check["unit"], "metric_key": check["metric_key"], "anchor": anchor,
+            "drift_pct": drift, "max_drift_pct": check["max_drift_pct"],
+            "receipt_path": (directory / relative).relative_to(root).as_posix(),
+            "receipt_sha256": hashlib.sha256(raw).hexdigest() if raw is not None else None}
+
+
+def execute_short_reference_check(root, directory, plan, end, *, check, anchor=None):
+    from inferrsi.harness.executor.candidates import identity, members, retain
+
+    output = directory / "execution"
+    source = output / "workspace/short-check-baseline"
+    retain(root / plan["baseline_path"], source)
+    declared = list(members(source))
+    for path in (source, *source.rglob("*")):
+        path.chmod(path.stat().st_mode & ~0o222)
+    before = identity(source, declared)
+    if "timeout_seconds" in check:
+        end = min(end, time.monotonic() + check["timeout_seconds"])
+    step = {"id": "short-check", "argv": check["command"]}
+    try:
+        process = _project_step(root, output, plan, end, step, source, source, sequential=True)
+    finally:
+        # Restore write permission for cleanup of this disposable copy.
+        for path in (source, *source.rglob("*")):
+            if path.is_dir() and not path.is_symlink():
+                path.chmod(path.stat().st_mode | 0o200)
+    try:
+        actual = identity(source, declared)
+    except (OSError, ValueError):
+        actual = None
+    return inspect_short_reference_check(root, directory, check, {
+        "process": process, "measured_at": time.time(),
+        "source_check": {"expected": before, "actual": actual, "verified": actual == before},
+    }, anchor=anchor)
+
+
+def execute_project_single_side(root, directory, plan, deadline, pending):
+    from inferrsi.harness.evaluator.project import inspect_project_step, project_side_steps
+    from inferrsi.harness.executor.candidates import identity, members, retain
+    from inferrsi.harness.records.atomic_json import atomic_write_json
+
+    kind = pending["kind"]
+    output = directory / "execution"
+    workspace = output / "workspace"
+    workspace.mkdir(parents=True)
+    record = {"status": "completed", "returncode": 0, "steps": [], "source_checks": []}
+    started = time.monotonic()
+    end = started + min(plan["evaluation_timeout_seconds"], max(0, deadline - time.time()))
+    guard_reason = pending.get("reference_block_reason")
+    check = plan["comparison"]["reference_guard"].get("short_check")
+    if not guard_reason and check is not None and kind != "final":
+        observation = execute_short_reference_check(
+            root, directory, plan, end, check=check, anchor=pending.get("short_check_anchor"),
+        )
+        record["short_check"] = observation
+        guard_reason = observation["reason"]
+    if guard_reason:
+        record.update(status="skipped", reference_block_reason=guard_reason)
+    else:
+        settings = plan["evaluation_settings"]
+        baseline, candidate = workspace / "baseline", workspace / "candidate"
+        source = directory / plan["candidate_name"]
+        side = "baseline" if kind in ("baseline", "refresh") else "candidate"
+        retain(source if side == "baseline" else root / plan["baseline_path"], baseline)
+        steps = project_side_steps(settings, side)
+        sources = {"baseline": baseline}
+        if side == "candidate" or pending.get("parent_sha256") is not None:
+            retain(directory / "parent" if kind == "refresh" else source, candidate)
+            sources["candidate"] = candidate
+            if kind == "refresh":
+                steps.extend(project_side_steps(settings, "candidate", prefix="parent-"))
+        declared = {key: list(members(source)) for key, source in sources.items()}
+        expected = {key: identity(source) for key, source in sources.items()}
+        for step in steps:
+            step_start = time.time()
+            result = _project_step(root, output, plan, end, step, sources[step["side"]],
+                                   baseline, sequential=True)
+            record["steps"].append({"id": step["id"], "started_at": step_start,
+                                    "ended_at": time.time(), **result})
+            try:
+                actual = {key: identity(source, declared[key]) for key, source in sources.items()}
+            except (OSError, ValueError):
+                actual = {}
+            record["source_checks"].append({"step": step["id"], "expected": expected,
+                                            "actual": actual, "verified": actual == expected})
+            if (actual != expected or result["status"] != "completed"
+                    or result["cleanup_verified"] is not True):
+                record.update(status="failed", returncode=result["returncode"])
+                break
+            if inspect_project_step(directory, settings, step, result)["status"] != "completed":
+                break
+    record["elapsed_seconds"] = time.monotonic() - started
+    atomic_write_json(output / "execution.json", record)
+    return record

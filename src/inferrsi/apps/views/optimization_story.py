@@ -11,7 +11,10 @@ import hashlib
 import re
 from pathlib import Path
 
-from inferrsi.harness.records.knowledge_capture import MAX_CONTEXT_CAPTURE_BYTES
+from inferrsi.harness.records.knowledge_capture import (
+    MAX_CONTEXT_CAPTURE_BYTES,
+    empty_collect_summary,
+)
 from inferrsi.harness.records.optimization_log import read_latest_log
 
 from ..workflows.campaign import verify_capture
@@ -46,6 +49,12 @@ def _capture(root: Path, entry: dict, campaign_id: str) -> dict:
         return {**view, "state": state}
     if document.get("campaign_id") != campaign_id or document.get("context_id") != context_id:
         return {**view, "state": "identity_mismatch"}
+    observation = document.get("retrieval")
+    if (isinstance(observation, dict) and observation.get("entrypoint") == "collect"
+            and document.get("context_bytes_used") == 0):
+        view["context_delivery"] = empty_collect_summary(
+            document["items"], document["context_omissions"],
+        )
     contexts = [{"ref": context["ref"], "revision": context["revision"],
                  "resources": [{"path": resource["path"], "role": resource.get("role"),
                                 "sha256": resource["sha256"],

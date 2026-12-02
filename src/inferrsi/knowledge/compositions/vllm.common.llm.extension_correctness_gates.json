@@ -1,0 +1,196 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "vLLM extension boundaries and correctness gates",
+    "summary": "Scope scheduler, attention, quantization or connector changes to their owner and preserve sampling, cancellation, lifetime and distributed contracts.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-project/vllm source snapshot 2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5"
+      ],
+      "conditions": [
+        "Write the trigger, current/desired behavior, affected owners and allowed numerical differences.",
+        "Verify the requested behavior is not already available through the resolved configuration."
+      ]
+    },
+    "limitations": [
+      "Greedy equality alone does not validate stochastic speculative decoding.",
+      "Native inference tests depend on repository fixtures and compatible dependencies; bypassing conftest is not engine validation.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.extension_correctness_gates.json",
+        "sha256": "9434c947b8512332db9cece2d7ff5bf1578dc5797194e9c2991361e022d62aca"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/attention/selector.py#L105-L225",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/distributed/kv_transfer/kv_connector/v1/base.py#L371-L408",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/sample/rejection_sampler.py#L46-L71",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/attention/selector.py#L105-L225",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/distributed/kv_transfer/kv_connector/v1/base.py#L371-L408",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/sample/rejection_sampler.py#L46-L71",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "vllm.common.llm.extension_correctness_gates",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/vllm/sub-skills/extend-validate/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original",
+          "revision": "sha256:b226e9a3d3b4948ffe53c5e3a012238d68827f4961f77377d716b31b3893b960"
+        },
+        "identity": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.identity",
+          "revision": "sha256:b290f6f3a6a998e124381e5abd97ded19b778bbdf927978681e272b58dce7e99"
+        },
+        "status": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.status",
+          "revision": "sha256:de6cfb7a8af5119cedd9f37d5c83ec602f97d4f47155e5ce7c25db75820b0a17"
+        },
+        "summary": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.summary",
+          "revision": "sha256:366f64d61afdc52d443662d512de2190f42aed18846d75486b0e0078c6b8fe5d"
+        },
+        "translation": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.translation",
+          "revision": "sha256:0cba17a82d698c8d757d6ddef8e6b926317e1cb17ab4ab9018cab5ad953a7da0"
+        },
+        "identity-2": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.identity-2",
+          "revision": "sha256:8b1a4a5ce82d2c2e904d3dbcaadefb8d7a6e9f22261d631e62d834ecd44c3353"
+        },
+        "sources": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.sources",
+          "revision": "sha256:fa9996329f177e0f9c22ee2e2af03b8325fb3500405ebde9ab6f1166cf61cfef"
+        },
+        "skill-documents": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.skill-documents",
+          "revision": "sha256:3d9f784c7a97d142823d7a85ea9ddd35d92f6740cc9e554f8850cbc70d736cba"
+        },
+        "scope": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.scope",
+          "revision": "sha256:4d9838057fe62d442ced4b52bc752b9c44881eac06cedb99b838e561896ff1f8"
+        },
+        "actions": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.actions",
+          "revision": "sha256:40d6e35962ededf2766534df33d9f04555f48bf1f7bf55ea3e69f59991e619d2",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "validation": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.validation",
+          "revision": "sha256:24aff92d3ffd29ab35033746da2b6aa197ee3a2e48a803fe3718e77e10d93b21"
+        },
+        "limits": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.limits",
+          "revision": "sha256:459b6abaa9cc735b32d3f2bf773f60c69ec78727d816b2a8b78f6958a9392969"
+        },
+        "verification": {
+          "ref": "package:vllm.common.llm.extension_correctness_gates.original.verification",
+          "revision": "sha256:b1e7bf7c5dfeb222b5e67fa11d91b584a3705b51e3f72e9d58ea51d1cd6a6089"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.vllm.extension-guide.original",
+          "revision": "sha256:757ff4989f69ff5a3cdd1dd5c6898e94dbb6124edbc4197f7bccfb97ecc376b3"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary",
+            "identity-2",
+            "verification"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/vllm/sub-skills/extend-validate/SKILL.md": "attachment-1"
+  }
+}

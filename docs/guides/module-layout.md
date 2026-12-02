@@ -67,6 +67,21 @@ into runs by file path.
 
 ### Core and technical packages
 
+Import `ImageProtocol`, `post_json`, `launch_server` and `stop_server` from
+`inferrsi.harness.executor` for image requests, JSON transport and supervised servers.
+
+Service-reuse callers prepare the frozen plan and run an attempt through
+`prepare_service` and `execute_service_attempt` from the same package. The
+`inferrsi.harness.evaluator` package evaluates the retained measurement and quality
+receipts. The campaign controller uses those results to commit the round.
+
+Use `inferrsi.harness.executor.request_digest` for the execution request's
+semantic ID. Mount an existing store with `RunStore` or `RunStoreReader` from
+`inferrsi.harness.records`, using the original root and namespace. A read by
+the recorded version returns that version's original bytes. Catch `PublicError`
+from `inferrsi.harness.api` for both store and execution operations. For ordinary
+optimization sessions, status and recovery still require the frozen runtime.
+
 The four target modules are peers: `knowledge`, `harness`, `benchmark`, and
 `apps`. Knowledge, Harness, and Benchmark do not import one another. Apps is
 the only assembler. `src/inferrsi/contracts/__init__.py` re-exports only
@@ -78,7 +93,7 @@ business DTOs and performs no core or host initialization.
 path rules. It only builds paths and does no filesystem I/O. Creating the
 directories is `apps/storage/evidence_layout.py`, which reuses those rules, so `mkdir`
 stays out of the contracts package. `resources/repository_packs.py` is the
-neutral repository-pack facade: the one `REPO_TYPES` tuple and the `pack.json`
+neutral repository-pack facade: the one `REPO_TYPES` tuple and the descriptor
 reader. It imports no `inferrsi` module, and `resources/__init__.py` imports
 nothing. C2 (#451) moved these out of root
 `_repo_pack_data.py` and `evidence_paths.py` and deleted both root files, with
@@ -90,10 +105,11 @@ The build-generated `_version.py` is wheel metadata. New implementation belongs
 in an owning subpackage. See [retired root modules](#retired-root-modules) for
 the former paths and their replacements.
 
-There is no sibling `data/` resource tier. K02 moved the Knowledge corpus to
-`src/inferrsi/knowledge/data/` and the `repo_packs/*/pack.json` target
-descriptions to `src/inferrsi/harness/data/`. Dashboard view templates live in
-`apps/views/`.
+The Knowledge corpus lives in `src/inferrsi/knowledge/data/`. Target descriptors
+ship at `src/inferrsi/resources/repo_packs/<repo-type>.json`. An explicit
+`doctor --repo-type <type>` includes that descriptor as `repository_pack`.
+Plain `doctor` checks the checkout, Python and devices independently of these files.
+Dashboard view templates live in `apps/views/`.
 
 The move is physical only. Bundle resource keys, dependency keys and the pinned
 `source_files` paths in generated records keep their recorded spelling, so
@@ -172,8 +188,8 @@ registered consumers; this gate does not scan them.
 #412 R3 retired the five temporary resource-loader declarations and their
 `runtime resource loaders` blocker. Three of the five were removed:
 
-- `harness.task_protocol` no longer loads task code. Each protocol operation
-  (`validate_arguments`, `arguments`, `assess`) runs `harness/protocol_child.py`
+- Harness Executor supervises the frozen task protocol. Each operation
+  (`validate_arguments`, `arguments`, `assess`) runs `harness/executor/protocol_child.py`
   as `python -I -B` in its own process group or Windows Job under a deadline, and
   answers with one strict JSON envelope on a private copy of stdout. The child
   imports only the standard library and compiles the exact protocol bytes it has
@@ -245,8 +261,8 @@ the `temporary leaf importers` blocker that R1 left for root `arguments.py`. R2
 cleared `harness reaches model/infra` (12 hits): `agent_sessions`, `candidates`,
 `optimization`, `optimization_session`, `project` and `task_protocol` each reached
 `inferrsi.infra` and `inferrsi.infra.artifacts`. They now take `digest`, `sha256`
-and `file_lock` from `harness/artifact_primitives.py` and `atomic_write_json` from
-`harness/atomic_json.py`, whose function bodies equal those in `infra/artifacts.py`.
+and `file_lock` from `harness/records/artifact_primitives.py` and `atomic_write_json` from
+`harness/records/atomic_json.py`, whose function bodies equal those in `infra/artifacts.py`.
 `infra/artifacts.py` stayed for its other users until #498 removed `infra/`. No Harness module reaches
 `inferrsi.infra` or `inferrsi.model`. R3 cleared `runtime resource loaders: 5`.
 
@@ -297,10 +313,10 @@ The manifest keeps all nine records and root `catalog`'s two routes,
 unchanged, under the C2 entry of its `revision_history` as
 `retired_compatibility_pairs` and `retired_catalog_two_routes`.
 An import of the leaf from inside `inferrsi.knowledge`, for example from
-`inferrsi/knowledge/catalog.py`, is intra-closure and was never an exception.
+`inferrsi/knowledge/atomic/source_catalog.py`, is intra-closure and was never an exception.
 The leaf's own import rule and `REPO_TYPES` object identity govern it.
 `REPO_TYPES` is the same tuple object in the leaf,
-`inferrsi.knowledge.catalog` and the moved parser `inferrsi.apps.cli.arguments`.
+`inferrsi.knowledge.atomic.source_catalog` and the moved parser `inferrsi.apps.cli.arguments`.
 
 - **Shell shape.** No shell exists after R1. The rule is kept for a pair that
   review stages again, and `tests/repository/test_first_wave_isolation_policy.py` still
@@ -331,22 +347,27 @@ The leaf's own import rule and `REPO_TYPES` object identity govern it.
   names, with or without a file behind it. Since #498 the names `inferrsi.infra`
   and `inferrsi.model` are retired as a whole, so any import of either fails. Before
   that, `inferrsi.infra` reached no Knowledge, Harness, Benchmark, or Apps module.
-- **New H entries.** The registered entry modules are
-  `inferrsi.harness.api`, `inferrsi.harness.execution_service`,
-  `inferrsi.harness.input_binding`, `inferrsi.harness.local_process`,
-  `inferrsi.harness.run_store`, and `inferrsi.harness.errors`. Each entry's
-  closure is walked on the full graph. The gate does not infer other module
-  paths from labels. Any `inferrsi.harness.*` module that exists is still
-  checked against the closure rule above. The current mixed `harness` tree is
-  not automatically an isolated core.
+- **Harness entries.** The registered component packages are
+  `inferrsi.harness.manager`, `inferrsi.harness.executor` and
+  `inferrsi.harness.profiler`. Profiler depends on Records and the standard
+  library. Executor and Analyzer inject its decoder for retention and replay,
+  and Evaluator can project independent diagnostic captures. The gate also
+  tracks `inferrsi.harness.api`, `inferrsi.harness.executor._execution`,
+  `inferrsi.harness.executor._input_binding`, `inferrsi.harness.executor.local_process`,
+  `inferrsi.harness.records`, its `_run_store` backend and `inferrsi.contracts._harness_errors`. Each registered
+  entry must appear in the import graph and satisfy its dependency rules.
+  The closure rule above applies to every Harness module. The gate rejects
+  imports of the former root-level runner and ten search modules, and any
+  file that restores one of those paths. Import the four-port AB/BA loop with
+  `from inferrsi.harness.manager import run_experiment`.
 - **No residual.** The skill-evaluation split (#410) moved `export_bundle` to
   Apps and removed the registered `harness.skill_evaluation` → root
   `knowledge_operations` edge together with its exemption. Every harness
   module is walked on the full graph. A harness module that reaches an old
   root leaf fails, and so does each harness module that reaches the leaf
   through it. The report lists every remaining `harness` → Model or Infra
-  path in `harness_model_infra`; the split modules `harness.skill_evaluation`,
-  `harness.improvement`, `harness.artifact_sandbox` and `harness.atomic_json`
+  path in `harness_model_infra`; the split modules `harness.executor.skill_evaluation`,
+  `harness.manager.search.improvement`, `harness.executor.artifact_sandbox` and `harness.records.atomic_json`
   have none.
 
 The manifest records the base commit, each old leaf's file hash at that
@@ -384,6 +405,10 @@ import-free parent initializer. The K01 and K02 records above stay as
 provenance. The nine pairs remain, so the allowlist blocker remains. That
 manifest revision requires formal architecture review; the implementer does
 not self-approve it, and passing tests are not that review.
+
+The subsequent relocation into `resources/repo_packs/` is recorded in
+`technical_leaf.descriptor_relocation`. Its hashes link the historical C2 reader
+to the current reader. The registered types and descriptor bytes are preserved.
 
 R1 (#412) deleted the seven root shells in the change that moved their last
 consumers to `inferrsi.knowledge`, so the manifest's `compatibility_pairs` is
@@ -537,9 +562,10 @@ nothing and does not re-export `__version__`; `mcp.py` reads it with
 and a 2 MiB cap, opens SQLite read-only, imports only the standard library at
 the top level and takes `mindie_knowledge` inside `read()`. It is not described
 as standard-library-only overall. The grant file, its explicit opt-in, the
-recorded read receipts and the OBS layout are unchanged. The `inferrsi mindie`
-and `inferrsi campaign import-mindie` commands, the Codex configuration in
-[codex-plugin.md](plugins/codex-plugin.md) and the MCP server name are unchanged.
+recorded read receipts and the OBS layout are unchanged. Use `inferrsi mindie`
+for direct MindIE operations and `inferrsi evidence import-mindie` to import
+MindIE evidence. See [codex-plugin.md](plugins/codex-plugin.md) for the Codex
+configuration and MCP server name.
 
 The root now holds exactly the two files `__init__.py` and `__main__.py`. The
 build-generated `_version.py` is separate wheel metadata.
