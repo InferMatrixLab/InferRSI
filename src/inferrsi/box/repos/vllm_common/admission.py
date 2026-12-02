@@ -13,22 +13,57 @@ from .core_hook import SOCKET_ENV, remaining
 WINDOW_HEADER = b"x-inferrsi-box-window"
 ALWAYS_OPEN = {"/health", "/metrics"}
 EVAL_PATHS = {"/v1/completions", "/tokenize"}
-ADMIN_PATHS = {
-    "/abort_requests",
-    "/collective_rpc",
-    "/inference/v1/abort_requests",
-    "/release_kv_cache_memory",
-    "/pause",
-    "/reset_encoder_cache",
-    "/reset_mm_cache",
-    "/reset_prefix_cache",
-    "/resume",
-    "/scale_elastic_ep",
-    "/sleep",
-    "/v1/load_lora_adapter",
-    "/v1/unload_lora_adapter",
-    "/wake_up",
+# Add public routes explicitly when qualifying a new native serving profile.
+PUBLIC_READ = {"/load", "/ping", "/tokenizer_info", "/v1/models", "/version"}
+PUBLIC_POST = {
+    "/classify",
+    "/cohere/v2/chat",
+    "/cohere/v2/chat/render",
+    "/detokenize",
+    "/generative_scoring",
+    "/inference/v1/generate",
+    "/invocations",
+    "/ping",
+    "/pooling",
+    "/rerank",
+    "/score",
+    "/tokenize",
+    "/v1/audio/transcriptions",
+    "/v1/audio/translations",
+    "/v1/chat/completions",
+    "/v1/chat/completions/batch",
+    "/v1/chat/completions/derender",
+    "/v1/chat/completions/render",
+    "/v1/completions",
+    "/v1/completions/derender",
+    "/v1/completions/render",
+    "/v1/decisions",
+    "/v1/embeddings",
+    "/v1/messages",
+    "/v1/messages/count_tokens",
+    "/v1/messages/render",
+    "/v1/rerank",
+    "/v1/responses",
+    "/v1/responses/render",
+    "/v1/score",
+    "/v1/systemone",
+    "/v2/embed",
+    "/v2/rerank",
 }
+
+
+def _public_http_route(method, path):
+    if method in {"GET", "HEAD"} and path in PUBLIC_READ:
+        return True
+    if method == "POST" and path in PUBLIC_POST:
+        return True
+    # The Responses API also operates on a single response by ID.
+    parts = path.split("/")
+    if parts[:3] != ["", "v1", "responses"] or len(parts) < 4 or not parts[3]:
+        return False
+    return (method in {"GET", "HEAD"} and len(parts) == 4) or (
+        method == "POST" and parts[4:] == ["cancel"]
+    )
 
 
 class Admission:
@@ -108,8 +143,12 @@ class BoxAdmissionMiddleware:
             return
         headers = scope["headers"]
         tokens = [value for name, value in headers if name == WINDOW_HEADER]
-        allowed = path not in ADMIN_PATHS and (not tokens or path in EVAL_PATHS)
-        if allowed:
+        if scope_type == "websocket":
+            public = path == "/v1/realtime"
+        else:
+            public = _public_http_route(scope["method"], path)
+        private_check = scope_type == "http" and scope["method"] == "POST" and path in EVAL_PATHS
+        if public and (not tokens or private_check):
             with self.gate.admit(tokens) as admitted:
                 if admitted:
                     if tokens:
@@ -122,8 +161,8 @@ class BoxAdmissionMiddleware:
                     await self.app(scope, receive, send)
                     return
         if scope_type == "websocket":
-            await send({"type": "websocket.close", "code": 1013})
+            await send({"type": "websocket.close", "code": 1013 if public else 1008})
             return
-        status = 404 if path in ADMIN_PATHS else 503
+        status = 503 if public else 404
         await send({"type": "http.response.start", "status": status, "headers": []})
         await send({"type": "http.response.body", "body": b""})

@@ -7,6 +7,8 @@ import json
 import socket
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager, suppress
+from threading import Timer
 
 from ...protocol import (
     MAX_MESSAGE_BYTES,
@@ -242,8 +244,7 @@ class NativeVllmServeLab(OwnedLab):
                 "return_token_ids": True,
                 "n": 1,
             }
-        channel = http.client.HTTPConnection("127.0.0.1", self._port, timeout=remaining(deadline))
-        try:
+        with _http_connection(self._port, deadline) as channel:
             channel.request(
                 "POST",
                 path,
@@ -271,8 +272,32 @@ class NativeVllmServeLab(OwnedLab):
                 "token_ids": tokens,
                 "text": text,
             }
+
+
+@contextmanager
+def _http_connection(port, deadline):
+    with closing(
+        http.client.HTTPConnection("127.0.0.1", port, timeout=remaining(deadline))
+    ) as channel:
+        channel.connect()
+        transport = channel.sock
+
+        def interrupt():
+            with suppress(OSError):
+                transport.shutdown(socket.SHUT_RDWR)
+
+        # A buffered response read can perform multiple socket reads, each with its own timeout.
+        timer = Timer(remaining(deadline), interrupt)
+        timer.daemon = True
+        timer.start()
+        try:
+            yield channel
+            remaining(deadline)
+        except (OSError, http.client.HTTPException, ValueError):
+            remaining(deadline)
+            raise
         finally:
-            channel.close()
+            timer.cancel()
 
 
 def _completion_stream(response, deadline):

@@ -405,10 +405,21 @@ def serve(argv):
 
     Thread(target=dispatch, daemon=True).start()
 
+    def hold_request(prompt):
+        hold = Path(prompt)
+        hold.with_suffix(".waiting").touch()
+        deadline = monotonic() + 10
+        while not hold.with_suffix(".release").is_file() and monotonic() < deadline:
+            sleep(0.01)
+
     async def app(scope, receive, send):
         route = scope["path"]
-        if route in {"/health", "/metrics", "/collective_rpc"}:
+        if route in {"/health", "/metrics", "/v1/models"}:
             payload = b"healthy"
+        elif route not in {"/tokenize", "/v1/completions", "/v1/chat/completions"}:
+            Path("management-reached").touch()
+            middleware.gate.set_mode(b"closed")
+            payload = b"management changed the gate"
         else:
             request = json.loads((await receive())["body"])
             prompt = request["prompt"]
@@ -419,6 +430,8 @@ def serve(argv):
                 stream = request.get("stream")
                 requests[request_id] = result = queue.Queue()
                 try:
+                    if prompt.startswith("queue-"):
+                        hold_request(prompt)
                     if stream:
                         await send(
                             {
@@ -442,6 +455,11 @@ def serve(argv):
                         token, done = result.get(timeout=10)
                         tokens.append(token)
                         if stream:
+                            if prompt == "stall-after-first":
+                                if len(tokens) == 1:
+                                    sleep(0.9)
+                                else:
+                                    sleep(5)
                             frame = json.dumps(
                                 {
                                     "id": f"cmpl-{request_id}",
@@ -465,13 +483,7 @@ def serve(argv):
                             break
                     if stream:
                         if prompt.startswith("hold"):
-                            hold = Path(prompt)
-                            hold.with_suffix(".waiting").touch()
-                            deadline = monotonic() + 10
-                            while not hold.with_suffix(".release").is_file() and (
-                                monotonic() < deadline
-                            ):
-                                sleep(0.01)
+                            hold_request(prompt)
                         await send({"type": "http.response.body", "body": b"data: [DONE]\n\n"})
                         return
                     payload = json.dumps(
@@ -520,6 +532,7 @@ def serve(argv):
             asyncio.run(middleware(scope, receive, send))
 
         do_POST = do_GET
+        do_HEAD = do_GET
 
         def log_message(self, *_):
             pass

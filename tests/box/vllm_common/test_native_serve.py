@@ -185,14 +185,32 @@ def test_native_http_witness_and_strict_sse_drain(tmp_path, backend):
                 _wait(lambda: (tmp_path / f"{prompt}.waiting").is_file())
                 first = json.loads(response.readline()[5:])
                 assert first["choices"][0]["token_ids"] == [first_token]
-                mutation = pool.submit(method)
+                queued_prompt = f"queue-{prompt}"
+                queued = pool.submit(
+                    _request, lab, "/v1/completions", {"prompt": queued_prompt, "max_tokens": 2}
+                )
                 try:
+                    _wait(lambda: (tmp_path / f"{queued_prompt}.waiting").is_file())
+                    mutation = pool.submit(method)
                     _wait(lambda: _status(lab, "/tokenize", {"prompt": "plain"}) == 503)
                     assert _status(lab, "/health") == 200
+                    assert _status(lab, "/v1/completions", {"prompt": "new"}) == 503
+                    assert not queued.done()
                     assert not mutation.done()
                 finally:
                     (tmp_path / f"{prompt}.release").touch()
+                    (tmp_path / f"{queued_prompt}.release").touch()
+                assert response.readline() == b"\n"
+                second = json.loads(response.readline()[5:])
+                assert second["choices"][0]["token_ids"] == [first_token + 1]
                 assert response.read().endswith(b"data: [DONE]\n\n")
+                queued_channel, queued_response = queued.result()
+                with closing(queued_channel), queued_response:
+                    assert queued_response.status == 200
+                    assert json.load(queued_response)["choices"][0]["token_ids"] == [
+                        first_token,
+                        first_token + 1,
+                    ]
                 _assert_ok(mutation.result())
 
         while_streaming("hold-install", lambda: box.install(patch), 1)
@@ -235,6 +253,63 @@ def test_native_http_witness_and_strict_sse_drain(tmp_path, backend):
         assert lab.cleanup_proof["domain_empty"] is True
 
 
+def test_public_listener_only_forwards_inference_and_read_routes(tmp_path):
+    lab, box = _launch(tmp_path, "Cuda")
+    try:
+        assert _status(lab, "/v1/models") == 200
+        assert _status(lab, "/v1/chat/completions", {"prompt": "public"}) == 200
+        management_read = (
+            "/checkpoint/status",
+            "/get_world_size",
+            "/is_paused",
+            "/is_sleeping",
+            "/kv_event_sources",
+            "/server_info",
+            "/v1/fault_tolerance/status",
+            "/weight_info",
+        )
+        management_write = (
+            "/abort_requests",
+            "/checkpoint/prepare",
+            "/checkpoint/restore",
+            "/collective_rpc",
+            "/finish_weight_update",
+            "/inference/v1/abort_requests",
+            "/init_weight_transfer_engine",
+            "/is_scaling_elastic_ep",
+            "/pause",
+            "/release_kv_cache_memory",
+            "/reset_encoder_cache",
+            "/reset_mm_cache",
+            "/reset_prefix_cache",
+            "/resume",
+            "/scale_elastic_ep",
+            "/set_metrics_level",
+            "/shutdown_weight_transfer_engine",
+            "/sleep",
+            "/start_draft_weight_update",
+            "/start_profile",
+            "/start_weight_update",
+            "/stop_profile",
+            "/update_weight_version",
+            "/update_weights",
+            "/v1/fault_tolerance/apply",
+            "/v1/load_lora_adapter",
+            "/v1/unload_lora_adapter",
+            "/wake_up",
+            "/weight_checker",
+            "/unregistered-admin",
+        )
+        for route in management_read:
+            assert _status(lab, route) == 404, route
+        for route in (*management_write, "/v1/models", "/health", "/metrics"):
+            assert _status(lab, route, {}) == 404, route
+        assert not (tmp_path / "management-reached").exists()
+        _visible(lab, [1, 2])
+    finally:
+        assert box.close() is True
+
+
 def test_private_check_excludes_public_inference(tmp_path):
     lab, box = _launch(tmp_path, "Cuda")
     try:
@@ -249,6 +324,23 @@ def test_private_check_excludes_public_inference(tmp_path):
                 (tmp_path / "hold-check.release").touch()
             assert _assert_ok(check.result())["witnesses"][TARGET]["calls"] == 16
         _visible(lab, [1, 2])
+    finally:
+        assert box.close() is True
+
+
+def test_stalled_sse_respects_operation_deadline(tmp_path, monkeypatch):
+    lab, box = _launch(tmp_path, "Cuda")
+    try:
+        monkeypatch.setattr(box, "_timeout", 2.0)
+        started = monotonic()
+        result = box.check(
+            "generate",
+            {"prompt": "stall-after-first", "stream": True, "sampling_params": {"max_tokens": 2}},
+        )
+        assert result["code"] == "in_doubt"
+        assert monotonic() - started < 2.65
+        assert box.isolated
+        assert _status(lab, "/tokenize", {"prompt": "closed"}) == 503
     finally:
         assert box.close() is True
 
@@ -291,18 +383,31 @@ def test_deadline_after_valid_commit_closes_http(tmp_path, monkeypatch):
     try:
         patch = _patch(box, "late-result")
         exchange = lab.exchange
+        started = box.identity
+        old_directory = lab._socket.parent
+        late = []
 
         def delayed_receipt(data, deadline, cancellation):
             result = exchange(data, deadline, cancellation)
+            late.append(result)
             sleep(max(0, deadline - monotonic()) + 0.01)
             return result
 
-        monkeypatch.setattr(lab, "exchange", delayed_receipt)
-        monkeypatch.setattr(box, "_timeout", 0.5)
-        assert box.install(patch)["code"] == "in_doubt"
+        with monkeypatch.context() as scoped:
+            scoped.setattr(lab, "exchange", delayed_receipt)
+            scoped.setattr(box, "_timeout", 0.5)
+            assert box.install(patch)["code"] == "in_doubt"
         assert box.isolated
+        assert json.loads(late[0])["code"] == "ok"
+        box.record_late_receipt(late[0])
+        assert box.diagnostics[-1]["reason"] == "late_receipt"
+        assert box.identity == started
         assert _status(lab, "/tokenize", {"prompt": "closed"}) == 503
         assert _status(lab, "/health") == 200
+        assert _assert_ok(box.reset("respawn"))["old_domain_empty"] is True
+        assert not old_directory.exists()
+        assert box.identity.instance_id != started.instance_id
+        _visible(lab, [1, 2])
     finally:
         assert box.close() is True
         assert lab.cleanup_proof["domain_empty"] is True
