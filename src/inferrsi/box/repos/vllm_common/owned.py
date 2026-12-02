@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
-from time import monotonic
+from time import monotonic, sleep
 from typing import Any
 from uuid import uuid4
 
@@ -52,6 +53,45 @@ class OwnedLab:
         self._process, self._owner = domain.__enter__()
         self._domain = domain
 
+    def _verify_domain(self, pids, *, distinct=True):
+        group = self._owner.get("process_group_id")
+        return (
+            group == self._process.pid
+            and (not distinct or len(set(pids)) == len(pids))
+            and all(type(pid) is int and pid > 0 and os.getpgid(pid) == group for pid in pids)
+            and self._socket.is_socket()
+        )
+
+    def _verify_worker(self, worker, expected, *, rank, device_prefix=None):
+        device = worker.get("device")
+        prefix = worker.get("device_prefix") if device_prefix is None else device_prefix
+        return (
+            Identity.parse(worker["identity"]) == expected
+            and worker.get("rank") == rank
+            and isinstance(device, str)
+            and isinstance(prefix, str)
+            and device.split(":", 1)[0] == prefix
+            and type(worker.get("device_sync_sequence")) is int
+            and worker["device_sync_sequence"] >= 1
+            and worker.get("prefix_cache_enabled") is self.config.prefix_caching_enabled
+        )
+
+    @staticmethod
+    def _raise_if_error(value: dict[str, Any]) -> None:
+        if "error" in value:
+            raise BoxError(value["error"]["code"], value["error"]["reason"])
+
+    def _wait_ready(self, ready: Path, deadline: float, accept, *, timeout_reason: str):
+        while monotonic() < deadline:
+            if ready.is_file():
+                result = accept(json.loads(ready.read_text(encoding="utf-8")))
+                if result is not None:
+                    return result
+            if self._process.poll() is not None:
+                break
+            sleep(0.02)
+        raise BoxError("in_doubt", timeout_reason)
+
     def _record_startup(self, value, worker, process_group):
         self.startup = {**value, "process_group_id": process_group}
         self.observed_versions = dict(worker.get("observed_versions") or {})
@@ -74,12 +114,7 @@ class OwnedLab:
             self._temporary = None
         return self.cleanup_proof is None or self.cleanup_proof["domain_empty"]
 
-    def exchange(
-        self,
-        data: bytes,
-        deadline: float,
-        cancellation: Event | None,
-    ) -> bytes:
+    def exchange(self, data: bytes, deadline: float, cancellation: Event | None) -> bytes:
         def remaining() -> float:
             if (cancellation is not None and cancellation.is_set()) or monotonic() >= deadline:
                 raise TimeoutError("Box control command expired")

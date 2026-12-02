@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -27,12 +27,11 @@ from ...protocol import (
     source_hash,
 )
 from .backend import DeviceBackend
-from .config import (
-    WORKLOADS,
-    VllmConfig,
-    parse_qualified_target,
-    parse_workload,
-)
+from .config import WORKLOADS, VllmConfig, parse_qualified_target, parse_workload
+
+
+def _command(data: Command | bytes) -> Command:
+    return data if isinstance(data, Command) else Command.parse(data)
 
 
 class _RequestState:
@@ -59,24 +58,15 @@ class _RequestState:
             raise BoxError("in_doubt", "empty request state could not be reverified")
 
 
+@dataclass(frozen=True)
 class _Observation:
-    def __init__(
-        self,
-        command: Command,
-        external_ids: tuple[str, ...],
-        window: WitnessWindow,
-        bindings: dict[str, dict],
-        observe_targets: tuple[str, ...],
-        registered: tuple[str, ...],
-        replay_buckets: dict[str, int] | None,
-    ):
-        self.command = command
-        self.external_ids = external_ids
-        self.window = window
-        self.bindings = bindings
-        self.observe_targets = observe_targets
-        self.registered = registered
-        self.replay_buckets = replay_buckets
+    command: Command
+    external_ids: tuple[str, ...]
+    window: WitnessWindow
+    bindings: dict[str, dict]
+    observe_targets: tuple[str, ...]
+    registered: tuple[str, ...]
+    replay_buckets: dict[str, int] | None
 
 
 class WorkerService:
@@ -96,15 +86,8 @@ class WorkerService:
         observed_versions: dict[str, str | None] | None = None,
         observed_paths: dict[str, str | None] | None = None,
     ):
-        self.worker = worker
-        self.backend = backend
-        self.config = config
-        self.native_http = native_http
-        self.role = role
-        self.graphs = graphs
-        self.capture_plan = ()
-        self.graph_checkpoint = None
-        self.discarded_graphs = None
+        self.worker, self.backend, self.config = worker, backend, config
+        self.native_http, self.role, self.graphs = native_http, role, graphs
         self.prefix_cache_enabled = bool(prefix_cache_enabled)
         self.sync_sequence = 0
         self.runner = worker.model_runner
@@ -115,12 +98,8 @@ class WorkerService:
         self.observation: _Observation | None = None
         self.output: Any = None
         self._window_result: tuple[float, dict[str, dict[str, object]]] | None = None
-        self.prepared: Command | None = None
-        self.plan = None
-        self.pending_reversal = None
-
+        self._clear_mutation_state()
         initial_modules = self._initial_modules() if role == "worker" else {}
-
         self.endpoint = Endpoint(
             identity,
             initial_modules,
@@ -130,68 +109,37 @@ class WorkerService:
             observe_check=self._observed,
         )
 
-    def _boot_fallback_module_names(self) -> list[str]:
-        names: list[str] = []
-        for entry in self.config.allowed_targets or ():
-            if ":" in entry:
-                mod_name = entry.partition(":")[0]
-                if mod_name and mod_name not in names:
-                    names.append(mod_name)
-        for mod_name in self.config.allowed_modules or ():
-            if mod_name not in names:
-                names.append(mod_name)
-        return names
-
-    def _try_resolve_boot_module(self, module_name: str) -> ManagedModule | None:
-        if not self.config.module_may_have_allowed_targets(module_name):
-            return None
-        module = sys.modules.get(module_name)
-        if module is None:
-            return None
-        source_root = self._source_root_for(module_name, module, record_observed=False)
-        targets = discover_targets(
-            source_root,
-            module,
-            allow_target=lambda target: self.config.is_target_allowed(module_name, target),
-        )
-        if not targets:
-            return None
-        self._source_root_for(module_name, module, record_observed=True)
-        return ManagedModule(source_root, module, targets, instrument=True)
+    def _boot_candidates(self) -> list[str]:
+        targets = self.config.allowed_targets or ()
+        raw = [
+            type(self.runner).__module__,
+            *(entry.partition(":")[0] for entry in targets if ":" in entry),
+            *(self.config.allowed_modules or ()),
+        ]
+        return list(dict.fromkeys(name for name in raw if name and name in sys.modules))
 
     def _initial_modules(self) -> dict[str, ManagedModule]:
         modules: dict[str, ManagedModule] = {}
-        for module_name in self.config.preload_modules:
-            if module_name not in modules:
-                modules[module_name] = self._resolve_module(module_name, instrument=True)
+        for name in self.config.preload_modules:
+            if name not in modules:
+                modules[name] = self._resolve_module(name, instrument=True)
         runner_module = type(self.runner).__module__
-        if (
-            runner_module not in modules
-            and runner_module in sys.modules
-            and self.config.is_module_allowed(runner_module)
-        ):
-            candidate = self._try_resolve_boot_module(runner_module)
+        for name in self._boot_candidates():
+            if name in modules or not (
+                self.config.is_module_allowed(name)
+                and self.config.module_may_have_allowed_targets(name)
+            ):
+                continue
+            candidate = self._resolve_module(name, instrument=True, strict=False)
             if candidate is not None:
-                modules[runner_module] = candidate
-        if not modules:
-            for module_name in self._boot_fallback_module_names():
-                if module_name in modules or module_name not in sys.modules:
-                    continue
-                if not self.config.is_module_allowed(module_name):
-                    continue
-                candidate = self._try_resolve_boot_module(module_name)
-                if candidate is not None:
-                    modules[module_name] = candidate
+                modules[name] = candidate
+                if name != runner_module:
                     break
+            if modules and name == runner_module:
+                break
         return modules
 
-    def _source_root_for(
-        self,
-        module_name: str,
-        module: Any,
-        *,
-        record_observed: bool = True,
-    ) -> Path:
+    def _source_root_for(self, module_name: str, module: Any, *, record_observed: bool = True):
         top_pkg = module_name.split(".", 1)[0]
         if self.config.source_roots is not None:
             configured = self.config.source_roots.get(module_name) or self.config.source_roots.get(
@@ -199,43 +147,33 @@ class WorkerService:
             )
             if configured is None:
                 raise BoxError(
-                    "binding_mismatch",
-                    f"no configured source root covers module {module_name!r}",
+                    "binding_mismatch", f"no configured source root covers module {module_name!r}"
                 )
             try:
                 root = Path(configured).resolve(strict=True)
             except OSError as exc:
                 raise BoxError(
-                    "binding_mismatch",
-                    f"configured source root for {module_name!r} does not exist",
+                    "binding_mismatch", f"configured source root for {module_name!r} does not exist"
                 ) from exc
-            if record_observed:
-                self.observed_paths[top_pkg] = str(root)
-            return root
-
-        top_module = sys.modules.get(top_pkg)
-        top_file = getattr(top_module, "__file__", None) if top_module is not None else None
-        mod_file = getattr(module, "__file__", None)
-        chosen = top_file or mod_file
-        if not isinstance(chosen, str) or not chosen:
-            raise BoxError("binding_mismatch", f"module {module_name!r} has no source file")
-        try:
-            root = Path(chosen).resolve(strict=True).parent
-        except OSError as exc:
-            raise BoxError(
-                "binding_mismatch",
-                f"source file for {module_name!r} cannot be resolved",
-            ) from exc
+        else:
+            chosen = getattr(sys.modules.get(top_pkg), "__file__", None) or getattr(
+                module, "__file__", None
+            )
+            if not isinstance(chosen, str) or not chosen:
+                raise BoxError("binding_mismatch", f"module {module_name!r} has no source file")
+            try:
+                root = Path(chosen).resolve(strict=True).parent
+            except OSError as exc:
+                raise BoxError(
+                    "binding_mismatch", f"source file for {module_name!r} cannot be resolved"
+                ) from exc
         if record_observed:
             self.observed_paths[top_pkg] = str(root)
         return root
 
     def _resolve_module(
-        self,
-        module_name: str,
-        *,
-        instrument: bool = False,
-    ) -> ManagedModule:
+        self, module_name: str, *, instrument: bool = False, strict: bool = True
+    ) -> ManagedModule | None:
         if not self.config.is_module_allowed(module_name):
             raise BoxError(
                 "restart_required",
@@ -243,28 +181,34 @@ class WorkerService:
             )
         module = sys.modules.get(module_name)
         if module is None:
+            if not strict:
+                return None
             raise BoxError(
-                "restart_required",
-                f"module {module_name!r} is not loaded in the worker",
+                "restart_required", f"module {module_name!r} is not loaded in the worker"
             )
-        source_root = self._source_root_for(module_name, module, record_observed=instrument)
+        source_root = self._source_root_for(
+            module_name, module, record_observed=instrument and strict
+        )
         targets = discover_targets(
             source_root,
             module,
             allow_target=lambda target: self.config.is_target_allowed(module_name, target),
         )
         if not targets:
+            if not strict:
+                return None
             raise BoxError(
                 "restart_required",
                 f"module {module_name!r} has no allowed patchable synchronous targets",
             )
+        if instrument and not strict:
+            self._source_root_for(module_name, module, record_observed=True)
         return ManagedModule(source_root, module, targets, instrument=instrument)
 
     def _validate_target_policy(self, command: Command) -> None:
         if command.operation != "install":
             return
-        _, edits = install_specs(command.payload)
-        for patch in edits:
+        for patch in install_specs(command.payload)[1]:
             if patch.role not in {self.role, "all"}:
                 continue
             if not self.config.is_module_allowed(patch.module):
@@ -278,6 +222,13 @@ class WorkerService:
                         "restart_required",
                         f"target '{patch.module}:{target}' is outside allowed_targets",
                     )
+
+    def _rejection(self, command: Command, exc: BoxError) -> dict[str, bytes]:
+        phase = "in_doubt" if exc.code == "in_doubt" else "rejected"
+        body = receipt(
+            command, self.endpoint.identity, exc.code, phase=phase, details={"reason": str(exc)}
+        )
+        return {"rejection": encode(body)}
 
     def verify_runtime(self) -> None:
         if self.graphs is None:
@@ -293,46 +244,46 @@ class WorkerService:
             self.backend.synchronize(self.worker)
             self.sync_sequence += 1
 
-    def _annotate_mutation_receipt(
-        self,
-        command: Command,
-        raw_reply: bytes,
-        cache_cleared: bool,
-    ) -> bytes:
-        parsed = decode(raw_reply)
-        if parsed["code"] in {"ok", "rolled_back"}:
-            details = parsed["details"]
-            details["prefix_cache_enabled"] = self.prefix_cache_enabled
-            details["prefix_cache_reset"] = bool(cache_cleared)
-            encoded = encode(parsed)
-            request = command.wire()
-            self.endpoint._journal[command.operation_id] = (request, encoded)
-            return encoded
-        return raw_reply
+    def _clear_mutation_state(self) -> None:
+        self.prepared: Command | None = None
+        self.plan = self.pending_reversal = self.graph_checkpoint = self.discarded_graphs = None
+        self._grouped_prepare = False
+        self.capture_plan = ()
 
-    def exchange(self, data: bytes, cache_cleared: bool) -> bytes:
-        command = Command.parse(data)
-        if self.observation is not None or command.operation == "check":
+    def source(self, data: Command | bytes) -> bytes:
+        command = _command(data)
+        if self.observation is not None or self.prepared is not None:
+            raise BoxError("in_doubt", "worker has overlapping work during source inspection")
+        if command.operation != "source":
             raise BoxError("in_doubt", "worker command bypassed the admitted check lifecycle")
         self.verify_runtime()
-        if command.operation in MUTATIONS:
-            if self.prepared != command or cache_cleared is not self.prefix_cache_enabled:
-                raise BoxError("in_doubt", "mutation did not prove preflight and cache policy")
-            self.prepared = None
-            self.state.drained = True
-        elif self.prepared is not None:
-            raise BoxError("in_doubt", "worker has a pending mutation")
-        try:
-            self._validate_target_policy(command)
-            raw = self.endpoint.handle(data)
-            if command.operation in MUTATIONS:
-                return self._annotate_mutation_receipt(command, raw, cache_cleared)
-            return raw
-        finally:
-            self.state.drained = False
+        raw_module = command.payload.get("module")
+        if isinstance(raw_module, str) and raw_module.startswith("core@"):
+            command = Command(
+                command.operation,
+                command.operation_id,
+                command.transaction_id,
+                command.deadline,
+                command.expected,
+                {"module": module_role(raw_module)[1]},
+            )
+        return self.endpoint.handle(command.wire())
 
-    def prepare(self, data: bytes, *, grouped: bool = False) -> dict[str, Any]:
+    def exchange(self, data: bytes, cache_cleared: bool) -> bytes:
+        """Thin world_size=1 adapter over the unified WorkerService lifecycle."""
         command = Command.parse(data)
+        if command.operation == "source":
+            return self.source(command)
+        if command.operation not in MUTATIONS:
+            raise BoxError("in_doubt", "worker command bypassed the admitted check lifecycle")
+        try:
+            return self.group_commit(command, cache_cleared)
+        finally:
+            if self.pending_reversal is not None and self.pending_reversal[0] == command:
+                self.group_finalize(command)
+
+    def prepare(self, data: Command | bytes, *, grouped: bool = False) -> dict[str, Any]:
+        command = _command(data)
         if self.prepared is not None or self.observation is not None:
             raise BoxError("in_doubt", "worker cannot prepare overlapping work")
         try:
@@ -344,22 +295,9 @@ class WorkerService:
             self.capture_plan = self._prepare_graphs(command, plan)
             self.synchronize()
         except BoxError as exc:
-            phase = "in_doubt" if exc.code == "in_doubt" else "rejected"
-            return {
-                "rejection": encode(
-                    receipt(
-                        command,
-                        self.endpoint.identity,
-                        exc.code,
-                        phase=phase,
-                        details={"reason": str(exc)},
-                    )
-                )
-            }
-        self.prepared = command
-        if grouped:
-            self.plan = plan
-        result = {"authorized": command.transaction_id}
+            return self._rejection(command, exc)
+        self.prepared, self.plan, self._grouped_prepare = command, plan, grouped
+        result: dict[str, Any] = {"authorized": command.transaction_id}
         if self.capture_plan:
             result["capture_plan"] = [repr(descriptor) for descriptor in self.capture_plan]
         return result
@@ -376,22 +314,17 @@ class WorkerService:
             raise BoxError("restart_required", "worker graph edits require rebuild=['recapture']")
         return self.graphs.plan(sizes)
 
-    def cancel_prepare(self, data: bytes) -> bool:
+    def cancel_prepare(self, data: Command | bytes) -> bool:
         """Clear an uncommitted preflight authorization after a pre-commit disconnect."""
-        command = Command.parse(data)
-        if self.prepared == command:
-            self.prepared = None
-            self.plan = None
-            self.capture_plan = ()
+        if self.prepared == _command(data):
+            self._clear_mutation_state()
             return True
         return False
 
     def arm(
-        self,
-        data: bytes,
-        external_ids: tuple[str, ...] | None = None,
+        self, data: Command | bytes, external_ids: tuple[str, ...] | None = None
     ) -> dict[str, Any]:
-        command = Command.parse(data)
+        command = _command(data)
         if (
             self.observation is not None
             or self.prepared is not None
@@ -399,58 +332,40 @@ class WorkerService:
         ):
             raise BoxError("in_doubt", "worker cannot arm an overlapping check")
         try:
-            if self.endpoint._isolated:
-                raise BoxError("in_doubt", "endpoint is isolated")
-            if command.expected != self.endpoint.identity:
-                raise BoxError("stale_instance", "check has the wrong activation")
-            if monotonic() >= command.deadline:
-                raise BoxError("deadline_exceeded", "check expired before dispatch")
+            self.endpoint._require_admission(command, monotonic())
             _, parsed = parse_workload(command, native_http=self.native_http)
             observe_targets = parsed["observe_targets"]
             if external_ids is not None:
                 observe_targets = tuple(
                     name for role, name in map(module_role, observe_targets) if role == self.role
                 )
-            pending_modules: dict[str, ManagedModule] = {}
+            pending: dict[str, ManagedModule] = {}
             for qualified in observe_targets:
-                module_name, target_name = parse_qualified_target(qualified)
-                managed = pending_modules.get(module_name)
+                mod_name, target_name = parse_qualified_target(qualified)
+                managed = pending.get(mod_name)
                 if managed is None:
-                    managed = self.endpoint.log.inspect_module(module_name)
-                    if module_name not in self.endpoint.log.modules:
-                        pending_modules[module_name] = managed
+                    managed = self.endpoint.log.inspect_module(mod_name)
+                    if mod_name not in self.endpoint.log.modules:
+                        pending[mod_name] = managed
                 if target_name not in managed.bindings:
                     raise BoxError(
-                        "invalid_request",
-                        f"target {qualified!r} is not a witnessable binding",
+                        "invalid_request", f"target {qualified!r} is not a witnessable binding"
                     )
-            if external_ids is None and not self.endpoint.log.modules and not pending_modules:
+            if external_ids is None and not self.endpoint.log.modules and not pending:
                 raise BoxError(
-                    "invalid_request",
-                    "no managed module is registered for witness observation",
+                    "invalid_request", "no managed module is registered for witness observation"
                 )
             self.verify_runtime()
-            for managed in pending_modules.values():
+            for managed in pending.values():
                 managed.verify()
         except BoxError as exc:
-            phase = "in_doubt" if exc.code == "in_doubt" else "rejected"
-            return {
-                "rejection": encode(
-                    receipt(
-                        command,
-                        self.endpoint.identity,
-                        exc.code,
-                        phase=phase,
-                        details={"reason": str(exc)},
-                    )
-                )
-            }
+            return self._rejection(command, exc)
         try:
-            for managed in pending_modules.values():
+            for managed in pending.values():
                 self.endpoint.log.register_module(managed)
                 self._source_root_for(managed.module.__name__, managed.module, record_observed=True)
         except BaseException as exc:
-            for managed in reversed(list(pending_modules.values())):
+            for managed in reversed(list(pending.values())):
                 self.endpoint.log.modules.pop(managed.module.__name__, None)
                 try:
                     managed.deactivate()
@@ -460,29 +375,25 @@ class WorkerService:
             if not isinstance(exc, Exception):
                 raise
             raise BoxError(
-                "in_doubt",
-                "first-time module registration failed while arming check",
+                "in_doubt", "first-time module registration failed while arming check"
             ) from exc
         targets = {
-            f"{module_name}:{target}": binding
-            for module_name, module in self.endpoint.log.modules.items()
+            f"{mod}:{target}": binding
+            for mod, module in self.endpoint.log.modules.items()
             for target, binding in module.bindings.items()
         }
         bindings = {key: binding.describe() for key, binding in targets.items()}
-        site_keys = tuple(
-            site for binding in targets.values() for site in binding.jit_witness_keys()
-        )
+        site_keys = tuple(s for binding in targets.values() for s in binding.jit_witness_keys())
         window = WitnessWindow((*bindings, *site_keys), track_graphs=self.graphs is not None)
-        prompts = parsed["prompts"]
         if external_ids is None:
-            external_ids = tuple(f"box-{uuid4().hex}" for _ in prompts)
+            external_ids = tuple(f"box-{uuid4().hex}" for _ in parsed["prompts"])
         self.observation = _Observation(
             command,
             external_ids,
             window,
             bindings,
             observe_targets,
-            tuple(pending_modules),
+            tuple(pending),
             self.graphs.guard.replay_buckets.copy() if self.graphs is not None else None,
         )
         return {
@@ -491,29 +402,29 @@ class WorkerService:
             "observed": bool(bindings),
         }
 
-    def cancel_arm(self, data):
-        command = Command.parse(data)
+    def cancel_arm(self, data: Command | bytes) -> bool:
+        command = _command(data)
         active = self.observation
         if active is not None:
             if active.command != command:
                 raise BoxError("in_doubt", "check cancellation refers to another request")
             for name in reversed(active.registered):
-                module = self.endpoint.log.modules[name]
+                module = self.endpoint.log.modules.pop(name)
                 module.deactivate()
                 module.verify()
-                del self.endpoint.log.modules[name]
             self.observation = None
         return True
 
-    def group_commit(self, data, cache_cleared):
-        command = Command.parse(data)
+    def group_commit(self, data: Command | bytes, cache_cleared: bool) -> bytes:
+        command = _command(data)
         if (
-            self.prepared != command
+            self.observation is not None
+            or self.prepared != command
             or self.plan is None
             or self.pending_reversal is not None
             or cache_cleared is not self.prefix_cache_enabled
         ):
-            raise BoxError("in_doubt", "group commit has no matching preflight")
+            raise BoxError("in_doubt", "mutation did not prove preflight and cache policy")
         self.state.drained = True
         try:
             self.verify_runtime()
@@ -522,18 +433,26 @@ class WorkerService:
                 self.graph_checkpoint = self.graphs.snapshot()
             restored_graphs = self._undo_graphs(command)
             self.prepared = None
-            reply = decode(self.endpoint.apply_prepared(command, self.plan))
-            if reply["code"] == "ok":
+            raw = self.endpoint.apply_prepared(command, self.plan)
+            reply = decode(raw)
+            if reply["code"] in {"ok", "rolled_back"}:
                 details = reply["details"]
-                if self.capture_plan:
-                    self._commit_graphs(command, details)
-                elif restored_graphs:
-                    details["graphs"] = self.graphs.describe()
-                native = self._jit_mutation_proof()
-                if native:
-                    details["triton"] = native
-            reply["details"]["abstain"] = not self.plan[0] and command.operation != "reset_state"
-            return self._annotate_mutation_receipt(command, encode(reply), cache_cleared)
+                if reply["code"] == "ok":
+                    if self.capture_plan:
+                        self._commit_graphs(command, details)
+                    elif restored_graphs:
+                        details["graphs"] = self.graphs.describe()
+                    native = self._jit_mutation_proof()
+                    if native:
+                        details["triton"] = native
+                if self._grouped_prepare:
+                    details["abstain"] = not self.plan[0] and command.operation != "reset_state"
+                details["prefix_cache_enabled"] = self.prefix_cache_enabled
+                details["prefix_cache_reset"] = bool(cache_cleared)
+                encoded = encode(reply)
+                self.endpoint._journal[command.operation_id] = (command.wire(), encoded)
+                return encoded
+            return raw
         finally:
             self.state.drained = False
 
@@ -571,8 +490,7 @@ class WorkerService:
             for target, compiled in change.codes.items()
             if compiled.native is not None
             for site in jit.witness_keys(
-                compiled.native.scope,
-                change.module.bindings[target].witness_key,
+                compiled.native.scope, change.module.bindings[target].witness_key
             )
         )
         before = capture_snapshot(site_keys, recorded=True)
@@ -587,8 +505,8 @@ class WorkerService:
     def _graph_states(stack):
         return tuple(entry.effects["graphs"] for entry in stack if "graphs" in entry.effects)
 
-    def group_rollback(self, data):
-        command = Command.parse(data)
+    def group_rollback(self, data: Command | bytes) -> bytes:
+        command = _command(data)
         self.state.drained = True
         try:
             if self.pending_reversal is not None and self.pending_reversal[0] == command:
@@ -608,41 +526,24 @@ class WorkerService:
             return self.endpoint.settle_reversal(command, details)
         finally:
             self.state.drained = False
-            self.group_finalize(data)
+            self.group_finalize(command)
 
-    def group_finalize(self, data):
-        command = Command.parse(data)
+    def group_finalize(self, data: Command | bytes) -> bool:
+        command = _command(data)
         if self.pending_reversal is not None and self.pending_reversal[0] != command:
             raise BoxError("in_doubt", "group settlement refers to another transaction")
         if self.graph_checkpoint is not None:
-            removed = self._graph_states(self.pending_reversal[1][2])
-            discarded = (self.graph_checkpoint, *removed)
+            discarded = (self.graph_checkpoint, *self._graph_states(self.pending_reversal[1][2]))
             if self.discarded_graphs is not None:
                 discarded += (self.discarded_graphs,)
             self.graphs.release(discarded, self._graph_states(self.endpoint.log.stack))
-        self.prepared = self.plan = self.pending_reversal = None
-        self.capture_plan = ()
-        self.graph_checkpoint = self.discarded_graphs = None
+        self._clear_mutation_state()
         return True
 
-    def group_source(self, data):
-        command = Command.parse(data)
-        _, name = module_role(command.payload["module"])
-        local = Command(
-            command.operation,
-            command.operation_id,
-            command.transaction_id,
-            command.deadline,
-            command.expected,
-            {"module": name},
-        )
-        return self.exchange(local.wire(), False)
-
-    def abort_arm(self, data: bytes, reason: str) -> bytes:
+    def abort_arm(self, data: Command | bytes, reason: str) -> bytes:
         """Disarm an active check after a recoverable single-request workload exception."""
-        command = Command.parse(data)
-        active = self.observation
-        if active is None or active.command != command:
+        command = _command(data)
+        if self.observation is None or self.observation.command != command:
             raise BoxError("in_doubt", "worker has no matching armed observation to abort")
         try:
             self.synchronize()
@@ -663,22 +564,23 @@ class WorkerService:
         self.endpoint._journal[command.operation_id] = (command.wire(), reply)
         return reply
 
-    def finish(self, data: bytes, output: Any) -> bytes:
+    def finish(self, data: Command | bytes, output: Any) -> bytes:
+        command = _command(data)
         active = self.observation
-        if active is None:
+        if active is None or active.command != command:
             raise BoxError("in_doubt", "worker has no corresponding observation")
         try:
-            if active.command != Command.parse(data):
-                raise BoxError("in_doubt", "request completion refers to a different operation")
             self.synchronize()
             self.verify_runtime()
             self._window_result = active.window.finish()
             self.output = output
-            return self.endpoint.handle(data)
+            return self.endpoint.handle(command.wire())
         finally:
-            self.observation = None
-            self.output = None
-            self._window_result = None
+            self.observation = self.output = self._window_result = None
+
+    def dispatch(self, action: str, data: Command | bytes, *args: Any) -> Any:
+        method = getattr(self, _GROUP_METHODS[action])
+        return method(data, *args, grouped=True) if action == "prepare" else method(data, *args)
 
     @staticmethod
     def _validate_single_output(item: Any, expected_external_id: str, workload_name: str) -> dict:
@@ -699,15 +601,13 @@ class WorkerService:
         return entry
 
     def _observed(self, command: Command, targets: dict) -> dict:
-        active = self.observation
-        window_result = self._window_result
+        active, window_result = self.observation, self._window_result
         if active is None or window_result is None:
             raise BoxError("in_doubt", "worker observation window missing")
         workload_name, parsed = parse_workload(command, native_http=self.native_http)
         try:
             if parsed["multi"]:
-                envelope = fields(self.output, {"outputs"})
-                raw_outputs = envelope["outputs"]
+                raw_outputs = fields(self.output, {"outputs"})["outputs"]
                 if not isinstance(raw_outputs, list) or len(raw_outputs) != len(
                     active.external_ids
                 ):
@@ -743,21 +643,15 @@ class WorkerService:
                 "device": str(self.worker.device),
                 "device_sync_sequence": self.sync_sequence,
             }
-            binding = targets[key]
-            if binding.jit_scope is not None:
+            if targets[key].jit_scope is not None:
                 witnesses[key].update(
-                    jit.compilation_proof(
-                        binding.jit_scope,
-                        key,
-                        raw_witnesses,
-                    )
+                    jit.compilation_proof(targets[key].jit_scope, key, raw_witnesses)
                 )
         details: dict[str, Any] = {
             "output": validated_output,
             "elapsed_seconds": elapsed,
             "source_hashes": {
-                module_name: source_hash(module.source)
-                for module_name, module in self.endpoint.log.modules.items()
+                mod: source_hash(module.source) for mod, module in self.endpoint.log.modules.items()
             },
             "witnesses": witnesses,
         }
@@ -863,7 +757,7 @@ _GROUP_METHODS = {
     "commit": "group_commit",
     "rollback": "group_rollback",
     "finalize": "group_finalize",
-    "source": "group_source",
+    "source": "source",
     "arm": "arm",
     "finish": "finish",
     "abort_arm": "abort_arm",
@@ -871,24 +765,21 @@ _GROUP_METHODS = {
 }
 
 
+def rpc_error_code(exc: BaseException) -> str:
+    if isinstance(exc, BoxError):
+        return exc.code
+    return "deadline_exceeded" if isinstance(exc, TimeoutError) else "worker_error"
+
+
 def group_frame(service, action, data, *args):
     """Always settle a vLLM worker response with its original transaction identity."""
     command = None
     try:
-        command = Command.parse(data)
-        method = getattr(service, _GROUP_METHODS[action])
-        result = method(data, *args, grouped=True) if action == "prepare" else method(data, *args)
+        command = _command(data)
+        result = service.dispatch(action, data, *args)
         error = None
     except BaseException as exc:
-        result = None
-        error = (
-            exc.code
-            if isinstance(exc, BoxError)
-            else "deadline_exceeded"
-            if isinstance(exc, TimeoutError)
-            else "worker_error"
-        )
-    identity = service.endpoint.identity
+        result, error = None, rpc_error_code(exc)
     return {
         "role": service.role,
         "rank": service.worker.rank,
@@ -898,7 +789,7 @@ def group_frame(service, action, data, *args):
         "operation_id": command.operation_id if command else None,
         "transaction_id": command.transaction_id if command else None,
         "requested": asdict(command.expected) if command else None,
-        "identity": asdict(identity),
+        "identity": asdict(service.endpoint.identity),
         "result": result,
         "error": error,
     }

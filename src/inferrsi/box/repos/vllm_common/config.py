@@ -24,31 +24,40 @@ def _read_version(distribution: str, reader: Callable[[str], str]) -> str | None
         return None
 
 
-def _normalize_optional_tuple(
+def _normalize_tuple(
     value: tuple[str, ...] | list[str] | None,
     *,
     field_name: str,
+    optional: bool = False,
+    allow_empty: bool = False,
 ) -> tuple[str, ...] | None:
-    if value is None:
+    if value is None and optional:
         return None
     if isinstance(value, (str, bytes)) or not isinstance(value, (tuple, list)):
-        raise ValueError(f"{field_name} must be a sequence of strings or None")
+        raise ValueError(f"{field_name} must be a sequence of strings")
     items = tuple(identifier(item) for item in value)
-    if not items:
+    if not items and not allow_empty:
         raise ValueError(f"{field_name} cannot be empty when explicitly configured")
     return items
 
 
-def _normalize_optional_mapping(
-    value: Mapping[str, str] | None,
+def _normalize_mapping(
+    value: Mapping[str, Any] | None,
     *,
     field_name: str,
-) -> dict[str, str] | None:
-    if value is None:
+    optional: bool = False,
+    stringify: bool = False,
+    ident_values: bool = False,
+) -> dict[str, Any] | None:
+    if value is None and optional:
         return None
     if not isinstance(value, Mapping):
-        raise ValueError(f"{field_name} must be a mapping or None")
-    return {identifier(k): identifier(v) for k, v in value.items()}
+        raise ValueError(f"{field_name} must be a mapping")
+    if ident_values:
+        return {identifier(k): identifier(v) for k, v in value.items()}
+    if stringify:
+        return {identifier(k): str(v) for k, v in value.items()}
+    return dict(value)
 
 
 @dataclass(frozen=True)
@@ -79,65 +88,47 @@ class VllmConfig:
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():
             raise ValueError("model must be a non-empty string")
-        if not isinstance(self.engine_args, Mapping):
-            raise ValueError("engine_args must be a mapping")
-        engine_args = dict(self.engine_args)
+        engine_args = _normalize_mapping(self.engine_args, field_name="engine_args")
+        assert engine_args is not None
         if "model" in engine_args and engine_args["model"] != self.model:
             raise ValueError("engine_args['model'] conflicts with config.model")
-        object.__setattr__(self, "engine_args", engine_args)
-        if not isinstance(self.default_sampling_params, Mapping):
-            raise ValueError("default_sampling_params must be a mapping")
-        object.__setattr__(self, "default_sampling_params", dict(self.default_sampling_params))
         if self.use_v2_model_runner is not None and type(self.use_v2_model_runner) is not bool:
             raise ValueError("use_v2_model_runner must be a bool or None")
-        if not isinstance(self.env, Mapping):
-            raise ValueError("env must be a mapping")
-        object.__setattr__(
-            self,
-            "env",
-            {identifier(k): str(v) for k, v in self.env.items()},
-        )
-        prefixes = _normalize_optional_tuple(self.module_prefixes, field_name="module_prefixes")
-        assert prefixes is not None
-        object.__setattr__(self, "module_prefixes", prefixes)
-        object.__setattr__(
-            self,
-            "allowed_modules",
-            _normalize_optional_tuple(self.allowed_modules, field_name="allowed_modules"),
-        )
-        object.__setattr__(
-            self,
-            "allowed_targets",
-            _normalize_optional_tuple(self.allowed_targets, field_name="allowed_targets"),
-        )
-        if isinstance(self.preload_modules, (str, bytes)) or not isinstance(
-            self.preload_modules, (tuple, list)
-        ):
-            raise ValueError("preload_modules must be a sequence of module names")
-        object.__setattr__(
-            self,
-            "preload_modules",
-            tuple(identifier(item) for item in self.preload_modules),
-        )
-        object.__setattr__(
-            self,
-            "source_roots",
-            _normalize_optional_mapping(self.source_roots, field_name="source_roots"),
-        )
-        object.__setattr__(
-            self,
-            "expected_versions",
-            _normalize_optional_mapping(self.expected_versions, field_name="expected_versions"),
-        )
-        if isinstance(self.observed_distributions, (str, bytes)) or not isinstance(
-            self.observed_distributions, (tuple, list)
-        ):
-            raise ValueError("observed_distributions must be a sequence of distribution names")
-        object.__setattr__(
-            self,
-            "observed_distributions",
-            tuple(identifier(item) for item in self.observed_distributions),
-        )
+        normalized = {
+            "engine_args": engine_args,
+            "default_sampling_params": _normalize_mapping(
+                self.default_sampling_params, field_name="default_sampling_params"
+            ),
+            "env": _normalize_mapping(self.env, field_name="env", stringify=True),
+            "module_prefixes": _normalize_tuple(
+                self.module_prefixes, field_name="module_prefixes"
+            ),
+            "allowed_modules": _normalize_tuple(
+                self.allowed_modules, field_name="allowed_modules", optional=True
+            ),
+            "allowed_targets": _normalize_tuple(
+                self.allowed_targets, field_name="allowed_targets", optional=True
+            ),
+            "preload_modules": _normalize_tuple(
+                self.preload_modules, field_name="preload_modules", allow_empty=True
+            ),
+            "source_roots": _normalize_mapping(
+                self.source_roots, field_name="source_roots", optional=True, ident_values=True
+            ),
+            "expected_versions": _normalize_mapping(
+                self.expected_versions,
+                field_name="expected_versions",
+                optional=True,
+                ident_values=True,
+            ),
+            "observed_distributions": _normalize_tuple(
+                self.observed_distributions,
+                field_name="observed_distributions",
+                allow_empty=True,
+            ),
+        }
+        for name, value in normalized.items():
+            object.__setattr__(self, name, value)
 
     def effective_engine_args(self) -> dict[str, Any]:
         """Merge caller overrides over single-device eager defaults."""
@@ -207,15 +198,13 @@ class VllmConfig:
             set(self.observed_distributions) | set((self.expected_versions or {}).keys())
         )
         observed = {dist: _read_version(dist, version_reader) for dist in distributions}
-        if self.expected_versions is not None:
-            for dist, expected in self.expected_versions.items():
-                actual = observed.get(dist)
-                if actual != expected:
-                    raise BoxError(
-                        "restart_required",
-                        f"distribution {dist!r} version {actual!r} "
-                        f"differs from expected {expected!r}",
-                    )
+        for dist, expected in (self.expected_versions or {}).items():
+            actual = observed.get(dist)
+            if actual != expected:
+                raise BoxError(
+                    "restart_required",
+                    f"distribution {dist!r} version {actual!r} differs from expected {expected!r}",
+                )
         return observed
 
     def check_source_roots(self, modules_map: Mapping[str, Any]) -> dict[str, str | None]:
@@ -225,40 +214,42 @@ class VllmConfig:
             | set(self.source_roots or {})
         )
         observed: dict[str, str | None] = {}
+        resolved_files: dict[str, Path | None] = {}
         for package in packages:
-            module = modules_map.get(package)
-            file_attr = getattr(module, "__file__", None) if module is not None else None
+            file_attr = getattr(modules_map.get(package), "__file__", None)
             if isinstance(file_attr, str) and file_attr:
                 try:
                     resolved = Path(file_attr).resolve(strict=True)
-                    root = resolved.parent if resolved.name == "__init__.py" else resolved
-                    observed[package] = str(root)
+                    resolved_files[package] = resolved
+                    observed[package] = str(
+                        resolved.parent if resolved.name == "__init__.py" else resolved
+                    )
+                    continue
                 except OSError:
-                    observed[package] = None
-            else:
-                observed[package] = None
-        if self.source_roots is not None:
-            for package, expected_root in self.source_roots.items():
-                module = modules_map.get(package)
-                file_attr = getattr(module, "__file__", None) if module is not None else None
-                if not isinstance(file_attr, str) or not file_attr:
-                    raise BoxError(
-                        "binding_mismatch",
-                        f"package {package!r} is not loaded from a file path",
-                    )
-                try:
-                    expected = Path(expected_root).resolve(strict=True)
+                    pass
+            resolved_files[package] = None
+            observed[package] = None
+        for package, expected_root in (self.source_roots or {}).items():
+            file_attr = getattr(modules_map.get(package), "__file__", None)
+            if not isinstance(file_attr, str) or not file_attr:
+                raise BoxError(
+                    "binding_mismatch", f"package {package!r} is not loaded from a file path"
+                )
+            actual = resolved_files.get(package)
+            try:
+                expected = Path(expected_root).resolve(strict=True)
+                if actual is None:
                     actual = Path(file_attr).resolve(strict=True)
-                except OSError as exc:
-                    raise BoxError(
-                        "binding_mismatch",
-                        f"configured source root for {package!r} could not be resolved",
-                    ) from exc
-                if not actual.is_relative_to(expected):
-                    raise BoxError(
-                        "binding_mismatch",
-                        f"package {package!r} loaded outside configured source root",
-                    )
+            except OSError as exc:
+                raise BoxError(
+                    "binding_mismatch",
+                    f"configured source root for {package!r} could not be resolved",
+                ) from exc
+            if not actual.is_relative_to(expected):
+                raise BoxError(
+                    "binding_mismatch",
+                    f"package {package!r} loaded outside configured source root",
+                )
         return observed
 
     def to_dict(self) -> dict[str, Any]:
@@ -289,6 +280,8 @@ class VllmConfig:
             raise BoxError("invalid_request", "config payload must be an object")
         try:
             default_sampling = data.get("default_sampling_params")
+            allowed_modules = data.get("allowed_modules")
+            allowed_targets = data.get("allowed_targets")
             return cls(
                 model=data["model"],
                 engine_args=data.get("engine_args") or {},
@@ -300,16 +293,8 @@ class VllmConfig:
                 use_v2_model_runner=data.get("use_v2_model_runner"),
                 env=data.get("env") or {},
                 module_prefixes=tuple(data.get("module_prefixes") or cls.module_prefixes),
-                allowed_modules=(
-                    tuple(data["allowed_modules"])
-                    if data.get("allowed_modules") is not None
-                    else None
-                ),
-                allowed_targets=(
-                    tuple(data["allowed_targets"])
-                    if data.get("allowed_targets") is not None
-                    else None
-                ),
+                allowed_modules=tuple(allowed_modules) if allowed_modules is not None else None,
+                allowed_targets=tuple(allowed_targets) if allowed_targets is not None else None,
                 preload_modules=tuple(data.get("preload_modules") or ()),
                 source_roots=data.get("source_roots"),
                 expected_versions=data.get("expected_versions"),
@@ -339,12 +324,10 @@ def parse_workload(command: Command, *, native_http: bool = False) -> tuple[str,
     parameters = payload["input"]
     if not isinstance(parameters, dict):
         raise BoxError("invalid_request", "workload input must be an object")
-    allowed_keys = (
-        {"prompt", "prompts", "sampling_params", "observe_targets"}
-        if name == "generate"
-        else {"prompt", "prompts", "observe_targets"}
+    allowed_keys = {"prompt", "prompts", "observe_targets"} | (
+        {"sampling_params"} if name == "generate" else set()
     )
-    http_options = {}
+    http_options: dict[str, Any] = {}
     if native_http:
         allowed_keys.update(("concurrent", "witness_policy"))
         policy = parameters.get("witness_policy", "any_rank")
@@ -360,23 +343,17 @@ def parse_workload(command: Command, *, native_http: bool = False) -> tuple[str,
             http_options[option] = value
     unexpected = set(parameters) - allowed_keys
     if unexpected:
-        raise BoxError(
-            "invalid_request",
-            f"unexpected workload input fields: {sorted(unexpected)}",
-        )
-    has_prompt = "prompt" in parameters
-    has_prompts = "prompts" in parameters
+        raise BoxError("invalid_request", f"unexpected workload input fields: {sorted(unexpected)}")
+    has_prompt, has_prompts = "prompt" in parameters, "prompts" in parameters
     if has_prompt == has_prompts:
         raise BoxError(
-            "invalid_request",
-            "workload input requires exactly one of prompt or prompts",
+            "invalid_request", "workload input requires exactly one of prompt or prompts"
         )
     if has_prompt:
         prompt = parameters["prompt"]
         if not isinstance(prompt, str) or not prompt:
             raise BoxError("invalid_request", "prompt must be a non-empty string")
-        prompts = [prompt]
-        multi = False
+        prompts, multi = [prompt], False
     else:
         raw_prompts = parameters["prompts"]
         if (
@@ -385,8 +362,7 @@ def parse_workload(command: Command, *, native_http: bool = False) -> tuple[str,
             or any(not isinstance(item, str) or not item for item in raw_prompts)
         ):
             raise BoxError("invalid_request", "prompts must be a non-empty list of strings")
-        prompts = list(raw_prompts)
-        multi = True
+        prompts, multi = list(raw_prompts), True
 
     sampling_params = parameters.get("sampling_params")
     if sampling_params is None:

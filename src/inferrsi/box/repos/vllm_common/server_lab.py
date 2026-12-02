@@ -4,18 +4,15 @@ from __future__ import annotations
 
 import http.client
 import json
-import os
 import socket
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from time import monotonic, sleep
 
 from ...protocol import (
     MAX_MESSAGE_BYTES,
     SCHEMA_VERSION,
     BoxError,
     Command,
-    Identity,
     decode,
     encode,
 )
@@ -74,13 +71,12 @@ class NativeVllmServeLab(OwnedLab):
     def _argv(self, launch_config, port):
         engine_args = self.config.effective_engine_args()
         extension = engine_args.pop("worker_extension_cls")
-        engine_args.pop("model")
-        engine_args.pop("distributed_executor_backend")
-        engine_args.pop("enable_prefix_caching")
+        for key in ("model", "distributed_executor_backend", "enable_prefix_caching"):
+            engine_args.pop(key)
         cache = (
             "--enable-prefix-caching"
             if self.config.prefix_caching_enabled
-            else ("--disable-prefix-caching")
+            else "--disable-prefix-caching"
         )
         argv = [
             sys.executable,
@@ -135,42 +131,32 @@ class NativeVllmServeLab(OwnedLab):
         self._port = port
         self.base_url = f"http://127.0.0.1:{port}"
         self._launch(self._argv(launch_config, port))
-        ready = launch_config.with_name("ready.json")
-        while monotonic() < deadline:
-            if ready.is_file():
-                value = json.loads(ready.read_text(encoding="utf-8"))
-                if "error" in value:
-                    error = value["error"]
-                    raise BoxError(error["code"], error["reason"])
-                workers = value["workers"]
-                group = self._owner["process_group_id"]
-                pids = (self._process.pid, value["pid"], *(worker["pid"] for worker in workers))
-                expected_ranks = list(
-                    range(self.config.effective_engine_args()["tensor_parallel_size"])
+        expected_ranks = list(range(self.config.effective_engine_args()["tensor_parallel_size"]))
+
+        def accept(value):
+            self._raise_if_error(value)
+            workers = value["workers"]
+            pids = (self._process.pid, value["pid"], *(worker["pid"] for worker in workers))
+            if (
+                not self._verify_domain(pids)
+                or len(workers) != len(expected_ranks)
+                or not all(
+                    self._verify_worker(worker, expected, rank=rank)
+                    for rank, worker in zip(expected_ranks, workers, strict=True)
                 )
-                if (
-                    len(set(pids)) != len(pids)
-                    or [worker["rank"] for worker in workers] != expected_ranks
-                    or any(type(pid) is not int or pid <= 0 for pid in pids)
-                    or group != self._process.pid
-                    or any(os.getpgid(pid) != group for pid in pids)
-                    or any(
-                        Identity.parse(worker["identity"]) != expected
-                        or worker["device"].split(":", 1)[0] != worker["device_prefix"]
-                        or worker["device_sync_sequence"] < 1
-                        or worker["prefix_cache_enabled"] is not self.config.prefix_caching_enabled
-                        for worker in workers
-                    )
-                    or not self._socket.is_socket()
-                ):
-                    raise BoxError("in_doubt", "native readiness did not prove the owned domain")
-                if self._healthy(deadline) and self._process.poll() is None:
-                    self._record_startup(value, workers[0], group)
-                    return expected
-            if self._process.poll() is not None:
-                break
-            sleep(0.02)
-        raise BoxError("in_doubt", "native frontend failed to prove readiness")
+            ):
+                raise BoxError("in_doubt", "native readiness did not prove the owned domain")
+            if self._healthy(deadline) and self._process.poll() is None:
+                self._record_startup(value, workers[0], self._owner["process_group_id"])
+                return expected
+            return None
+
+        return self._wait_ready(
+            launch_config.with_name("ready.json"),
+            deadline,
+            accept,
+            timeout_reason="native frontend failed to prove readiness",
+        )
 
     def _healthy(self, deadline):
         channel = http.client.HTTPConnection(

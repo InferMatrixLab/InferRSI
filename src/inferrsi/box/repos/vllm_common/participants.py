@@ -11,7 +11,7 @@ from ...patch import module_key, module_role
 from ...protocol import RESULT_CODES, BoxError, Identity, decode, encode, receipt
 from .config import VllmConfig
 from .core_hook import remaining
-from .worker_base import WorkerService, group_frame
+from .worker_base import WorkerService, rpc_error_code
 
 
 def _require(proof, reason):
@@ -77,13 +77,14 @@ class WorkerGroup:
         _require(set(indexed) == self.ranks, "worker RPC omitted one or more ranks")
         return dict(sorted(indexed.items()))
 
-    def call(self, action, command, *args):
+    def call(self, action, command, *args, valid_identities):
         replies = self.core.collective_rpc(
             "box_group_rpc",
             args=(action, command.wire(), *args),
             timeout=remaining(command.deadline),
         )
         remaining(command.deadline)
+        expected = asdict(command.expected)
         frames = self._index(replies)
         for rank, frame in frames.items():
             boot = self.boot[rank]
@@ -94,6 +95,18 @@ class WorkerGroup:
                 and os.getpgid(frame["pid"]) == self.process_group,
                 "worker RPC came from an unbound process",
             )
+            _require(
+                frame["phase"] == action
+                and frame["operation_id"] == command.operation_id
+                and frame["transaction_id"] == command.transaction_id
+                and frame["requested"] == expected
+                and frame["identity"] in valid_identities,
+                "worker RPC returned stale command or activation evidence",
+            )
+            if frame["error"] is not None and not (
+                action == "commit" and frame["error"] in {"worker_error", "rebuild_failed"}
+            ):
+                raise BoxError("in_doubt", "participant did not settle its RPC")
         return {f"workers/rank{rank}": frame for rank, frame in frames.items()}
 
 
@@ -131,51 +144,71 @@ class Participants:
             prefix_cache_enabled=config.prefix_caching_enabled,
         )
 
+    def _call_local(self, action, command, *args):
+        """Invoke the in-process core participant directly with a typed Command."""
+        error = None
+        try:
+            result = self.local.dispatch(action, command, *args)
+        except Exception as exc:
+            result, error = None, rpc_error_code(exc)
+            if not (action == "commit" and error in {"worker_error", "rebuild_failed"}):
+                raise BoxError("in_doubt", "participant did not settle its RPC") from exc
+        return {
+            "role": "core",
+            "rank": None,
+            "pid": os.getpid(),
+            "device": "cpu",
+            "phase": action,
+            "operation_id": command.operation_id,
+            "transaction_id": command.transaction_id,
+            "identity": asdict(self.local.endpoint.identity),
+            "result": result,
+            "error": error,
+            "local": True,
+        }
+
     def call(self, action, command, *args, role=None):
-        frames = self.workers.call(action, command, *args) if role != "core" else {}
-        if role != "worker":
-            frames["core"] = group_frame(self.local, action, command.wire(), *args)
-        remaining(command.deadline)
         expected = asdict(command.expected)
-        next_identity = asdict(_identity_next(command))
-        for frame in frames.values():
-            identities = (
-                (expected, next_identity)
-                if action == "commit"
-                else (next_identity,)
-                if action in {"rollback", "finalize"}
-                else (expected,)
-            )
-            _require(
-                frame["phase"] == action
-                and frame["operation_id"] == command.operation_id
-                and frame["transaction_id"] == command.transaction_id
-                and frame["requested"] == expected
-                and frame["identity"] in identities,
-                "worker RPC returned stale command or activation evidence",
-            )
-            if frame["error"] is not None and not (
-                action == "commit" and frame["error"] in {"worker_error", "rebuild_failed"}
-            ):
-                raise BoxError("in_doubt", "participant did not settle its RPC")
+        next_id = asdict(_identity_next(command))
+        valid = (
+            (expected, next_id)
+            if action == "commit"
+            else (next_id,)
+            if action in {"rollback", "finalize"}
+            else (expected,)
+        )
+        frames = (
+            self.workers.call(action, command, *args, valid_identities=valid)
+            if role != "core"
+            else {}
+        )
+        if role != "worker":
+            frames["core"] = self._call_local(action, command, *args)
+        remaining(command.deadline)
         return frames
 
     def _replies(self, command, frames, *, field=None):
+        expected = asdict(command.expected)
         replies = {}
         for label, frame in frames.items():
-            raw = frame["result"] if field is None else frame["result"][field]
-            reply = decode(raw)
-            _require(
-                reply["operation"] == command.operation
-                and reply["operation_id"] == command.operation_id
-                and reply["transaction_id"] == command.transaction_id
-                and reply["deadline"] == command.deadline
-                and reply["requested"] == asdict(command.expected)
-                and reply["identity"] == frame["identity"]
-                and reply["code"] in RESULT_CODES
-                and reply["phase"] != "in_doubt",
-                "participant returned an incompatible command receipt",
-            )
+            reply = decode(frame["result"] if field is None else frame["result"][field])
+            if frame.get("local"):
+                _require(
+                    reply["code"] != "in_doubt" and reply["phase"] != "in_doubt",
+                    "core participant entered in_doubt",
+                )
+            else:
+                _require(
+                    reply["operation"] == command.operation
+                    and reply["operation_id"] == command.operation_id
+                    and reply["transaction_id"] == command.transaction_id
+                    and reply["deadline"] == command.deadline
+                    and reply["requested"] == expected
+                    and reply["identity"] == frame["identity"]
+                    and reply["code"] in RESULT_CODES
+                    and reply["phase"] != "in_doubt",
+                    "participant returned an incompatible command receipt",
+                )
             replies[label] = reply
         return replies
 
@@ -217,7 +250,7 @@ class Participants:
                 all(reply["code"] != "ok" for reply in replies.values()),
                 "rank source availability is inconsistent",
             )
-            return self._rejection(command, frames)
+            return self._rejection(command, frames), command.expected
         value = next(iter(replies.values()))
         details = value["details"]
         attested = (
@@ -235,43 +268,33 @@ class Participants:
         )
         details["module"] = key
         details["participants"] = self._evidence(frames, replies)
-        return encode(value)
+        return encode(value), command.expected
 
     def mutate(self, command, cache_enabled, reset_cache, isolated):
         prepared = self.call("prepare", command)
-        rejected = {
-            label: frame
-            for label, frame in prepared.items()
-            if set(frame["result"]) == {"rejection"}
-        }
+        rejected = {k: v for k, v in prepared.items() if set(v["result"]) == {"rejection"}}
         for label, frame in prepared.items():
             if label not in rejected:
-                value = frame["result"]
                 _require(
-                    value.get("authorized") == command.transaction_id
-                    and set(value) <= {"authorized", "capture_plan"},
+                    frame["result"].get("authorized") == command.transaction_id
+                    and set(frame["result"]) <= {"authorized", "capture_plan"},
                     "participant did not authorize this transaction",
                 )
         if rejected:
             result = self._rejection(command, rejected, field="rejection")
             cancelled = self.call("cancel_prepare", command)
             _require(
-                all(
-                    frame["result"] is (label not in rejected) for label, frame in cancelled.items()
-                ),
+                all(frame["result"] is (k not in rejected) for k, frame in cancelled.items()),
                 "preflight cancellation was not verified by all participants",
             )
-            return result
+            return result, command.expected
 
-        worker_plans = [
-            frame["result"].get("capture_plan")
-            for frame in prepared.values()
-            if frame["role"] == "worker"
+        plans = [
+            f["result"].get("capture_plan")
+            for f in prepared.values()
+            if f["role"] == "worker"
         ]
-        _require(
-            all(plan == worker_plans[0] for plan in worker_plans),
-            "workers did not agree on the recapture plan",
-        )
+        _require(all(p == plans[0] for p in plans), "workers did not agree on the recapture plan")
         remaining(command.deadline)
         _require(not isolated(), "mutation control was isolated before commit")
         if cache_enabled:
@@ -279,87 +302,72 @@ class Participants:
 
         committed = self.call("commit", command, cache_enabled)
         replies = self._replies(
-            command, {label: frame for label, frame in committed.items() if frame["error"] is None}
+            command, {k: f for k, f in committed.items() if f["error"] is None}
         )
+        settled = _identity_next(command)
         if len(replies) == len(committed) and all(
-            reply["code"] == "ok" and reply["phase"] == "committed" for reply in replies.values()
+            r["code"] == "ok" and r["phase"] == "committed" for r in replies.values()
         ):
-            result = self._mutation_result(command, committed, replies, "ok")
+            result = encode(self._mutation_receipt(command, committed, replies, "ok", settled))
             finalized = self.call("finalize", command)
             _require(
                 all(frame["result"] is True for frame in finalized.values()),
                 "commit finalization did not reach every participant",
             )
-            return result
+            return result, settled
         _require(not cache_enabled, "commit failed after prefix cache reset")
         reversed_frames = self.call("rollback", command)
         reversed_replies = self._replies(command, reversed_frames)
         _require(
             all(
-                reply["code"] == "rolled_back"
-                and reply["phase"] == "rolled_back"
-                and reply["details"]["restored_request_state"] is True
-                for reply in reversed_replies.values()
+                r["code"] == "rolled_back"
+                and r["phase"] == "rolled_back"
+                and r["details"]["restored_request_state"] is True
+                for r in reversed_replies.values()
             ),
             "a participant did not verify rollback",
         )
-        value = decode(
-            self._mutation_result(command, reversed_frames, reversed_replies, "rolled_back")
+        doc = self._mutation_receipt(
+            command, reversed_frames, reversed_replies, "rolled_back", settled
         )
-        value["details"]["commit_errors"] = {
-            label: frame["error"]
-            for label, frame in committed.items()
-            if frame["error"] is not None
+        doc["details"]["commit_errors"] = {
+            k: f["error"] for k, f in committed.items() if f["error"] is not None
         }
-        return encode(value)
+        return encode(doc), settled
 
-    def _mutation_result(self, command, frames, replies, code):
-        canonical = None
-        groups = {}
-        bindings, hashes = {}, {}
+    def _mutation_receipt(self, command, frames, replies, code, settled):
+        canonical, groups, bindings, hashes = None, {}, {}, {}
         participants = self._evidence(frames, replies)
+        expected_identity = asdict(settled)
         for label, reply in replies.items():
-            frame = frames[label]
-            proof = reply["details"]
-            role = frame["role"]
-            expected_identity = asdict(_identity_next(command))
+            proof, role = reply["details"], frames[label]["role"]
             _require(reply["identity"] == expected_identity, "mutation did not advance activation")
-            alignment = (proof["patch_stack"], proof.get("reset_items"))
-            if canonical is None:
-                canonical = proof
+            canonical = canonical or proof
             _require(
-                alignment == (canonical["patch_stack"], canonical.get("reset_items")),
+                (proof["patch_stack"], proof.get("reset_items"))
+                == (canonical["patch_stack"], canonical.get("reset_items")),
                 "participant stack or reset items disagree",
             )
             graph = proof.get("graphs")
-            if graph is not None:
-                participants[label]["graphs"] = graph
-            if "triton" in proof:
-                participants[label]["triton"] = proof["triton"]
-            signature = (
+            for extra in ("graphs", "triton"):
+                if proof.get(extra) is not None:
+                    participants[label][extra] = proof[extra]
+            sig = (
                 proof["source_hashes"],
                 (graph["captured_sizes"], graph["eager_sizes"]) if graph else None,
                 {name: _fingerprints(items) for name, items in proof["bindings"].items()},
             )
             participants[label].update(
-                {
-                    "source_hashes": signature[0],
-                    "code_hashes": signature[2],
-                    "abstain": proof.get("abstain", False),
-                }
+                source_hashes=sig[0], code_hashes=sig[2], abstain=proof.get("abstain", False)
             )
             if role in groups:
-                _require(
-                    groups[role] == signature, "workers disagree on source or code fingerprint"
-                )
+                _require(groups[role] == sig, "workers disagree on source or code fingerprint")
             else:
-                groups[role] = signature
-                bindings.update(
-                    {module_key(role, name): item for name, item in proof["bindings"].items()}
-                )
-                hashes.update(
-                    {module_key(role, name): item for name, item in proof["source_hashes"].items()}
-                )
+                groups[role] = sig
+                for name, item in proof["bindings"].items():
+                    bindings[module_key(role, name)] = item
+                for name, item in proof["source_hashes"].items():
+                    hashes[module_key(role, name)] = item
         details = {
             **canonical,
             "bindings": bindings,
@@ -368,38 +376,31 @@ class Participants:
         }
         details.pop("abstain", None)
         phase = "committed" if code == "ok" else "rolled_back"
-        return encode(receipt(command, _identity_next(command), code, phase=phase, details=details))
+        return receipt(command, settled, code, phase=phase, details=details)
 
     def arm(self, command, external_ids):
         frames = self.call("arm", command, external_ids)
-        rejected = {
-            label: frame for label, frame in frames.items() if set(frame["result"]) == {"rejection"}
-        }
+        rejected = {k: f for k, f in frames.items() if set(f["result"]) == {"rejection"}}
         if rejected:
             result = self._rejection(command, rejected, field="rejection")
         else:
             _require(
-                all(
-                    frame["result"]["external_ids"] == list(external_ids)
-                    for frame in frames.values()
-                ),
+                all(f["result"]["external_ids"] == list(external_ids) for f in frames.values()),
                 "participant armed a different inference workload",
             )
-            if any(frame["result"]["observed"] for frame in frames.values()):
+            if any(f["result"]["observed"] for f in frames.values()):
                 return None
             result = encode(
                 receipt(
                     command,
                     command.expected,
                     "invalid_request",
-                    details={
-                        "reason": "no managed module is registered for witness observation",
-                    },
+                    details={"reason": "no managed module is registered for witness observation"},
                 )
             )
         disarmed = self.call("cancel_arm", command)
         _require(
-            all(frame["result"] is True for frame in disarmed.values()),
+            all(f["result"] is True for f in disarmed.values()),
             "check arming was not cancelled by all participants",
         )
         return result
@@ -409,24 +410,18 @@ class Participants:
         replies = self._replies(command, frames)
         _require(
             all(
-                reply["code"] == "ok"
-                and reply["phase"] == "observed"
-                and reply["details"]["output"] == output
-                for reply in replies.values()
+                r["code"] == "ok" and r["phase"] == "observed" and r["details"]["output"] == output
+                for r in replies.values()
             ),
             "participant did not observe the completed workload",
         )
         canonical = next(iter(replies.values()))["details"]
         participants = self._evidence(frames, replies)
-        roles = {"worker": [], "core": []}
-        hashes = {}
+        roles, hashes = {"worker": [], "core": []}, {}
         for label, reply in replies.items():
-            frame = frames[label]
-            details = reply["details"]
-            observations = details["witnesses"]
-            role = frame["role"]
-            rank = frame["rank"] if role == "worker" else "core"
-            roles[role].append((rank, observations))
+            frame, details = frames[label], reply["details"]
+            observations, role = details["witnesses"], frame["role"]
+            roles[role].append((frame["rank"] if role == "worker" else "core", observations))
             for name, digest in details["source_hashes"].items():
                 key = module_key(role, name)
                 _require(hashes.setdefault(key, digest) == digest, "witness source differs by rank")
@@ -447,8 +442,8 @@ class Participants:
             }
             triton = {
                 module_key(role, target): {
-                    kind: item[kind]
-                    for kind in ("triton_launches", "compiled_cache_entries", "launch_sites")
+                    k: item[k]
+                    for k in ("triton_launches", "compiled_cache_entries", "launch_sites")
                 }
                 for target, item in observations.items()
                 if "triton_launches" in item
@@ -460,12 +455,10 @@ class Participants:
             if any("replay_calls" in item for item in observations.values()):
                 participants[label]["graph_witnesses"] = {
                     module_key(role, target): {
-                        kind: item[kind]
-                        for kind in ("eager_calls", "replay_calls", "capture_calls")
+                        k: item[k] for k in ("eager_calls", "replay_calls", "capture_calls")
                     }
                     for target, item in observations.items()
                 }
-
         witnesses = {
             module_key(role, target): proof
             for role, observations in roles.items()
@@ -481,11 +474,14 @@ class Participants:
         observed = command.payload["input"].get("observe_targets")
         if observed:
             details["observed_targets"] = observed
-        return encode(receipt(command, command.expected, "ok", phase="observed", details=details))
+        return (
+            encode(receipt(command, command.expected, "ok", phase="observed", details=details)),
+            command.expected,
+        )
 
     def abort(self, command):
         frames = self.call("abort_arm", command, "native HTTP workload failed")
-        return self._rejection(command, frames)
+        return self._rejection(command, frames), command.expected
 
 
 def _fingerprints(bindings):
@@ -502,9 +498,8 @@ def _merge_witnesses(observations, policy):
     result = {}
     for target, witness in first.items():
         counts = [items[target]["calls"] for _, items in observations]
-        total = sum(counts)
-        minimum = min(counts)
-        result[target] = {
+        total, minimum = sum(counts), min(counts)
+        entry = {
             **witness,
             "calls": total,
             "hit": total > 0,
@@ -517,9 +512,10 @@ def _merge_witnesses(observations, policy):
         }
         if "replay_calls" in witness:
             for kind in ("eager_calls", "replay_calls", "capture_calls"):
-                result[target][kind] = sum(items[target][kind] for _, items in observations)
+                entry[kind] = sum(items[target][kind] for _, items in observations)
         if "triton_launches" in witness:
             for kind in ("triton_launches", "compiled_cache_entries"):
-                result[target][kind] = sum(items[target][kind] for _, items in observations)
-            result[target].pop("launch_sites", None)
+                entry[kind] = sum(items[target][kind] for _, items in observations)
+            entry.pop("launch_sites", None)
+        result[target] = entry
     return result

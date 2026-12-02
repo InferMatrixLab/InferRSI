@@ -6,7 +6,6 @@ import json
 import os
 import socket
 from contextlib import contextmanager, nullcontext
-from dataclasses import asdict
 from pathlib import Path
 from threading import Event, Thread
 from uuid import uuid4
@@ -114,35 +113,22 @@ class EngineCoreHost:
                 raise BoxError("in_doubt", "engine core is isolated")
             remaining(command.deadline)
             if command.expected != self.identity:
-                reply = self._error(command, "stale_instance", "activation changed")
+                reply, next_identity = (
+                    self._error(command, "stale_instance", "activation changed"),
+                    self.identity,
+                )
             elif command.operation == "check":
-                reply = self._check(command, channel, stream)
+                reply, next_identity = self._check(command, channel, stream)
             elif command.operation in MUTATIONS:
-                reply = self._mutate(command)
+                reply, next_identity = self._mutate(command)
             else:
-                reply = in_loop(
+                reply, next_identity = in_loop(
                     self.core,
                     lambda: self.participants.source(command),
                     deadline=command.deadline,
                 )
-            value = decode(reply)
-            identity = Identity.parse(value["identity"])
-            advances = value["code"] in {"ok", "rolled_back"} and command.operation in MUTATIONS
-            if (
-                value["code"] == "in_doubt"
-                or value["operation"] != command.operation
-                or value["deadline"] != command.deadline
-                or value["operation_id"] != command.operation_id
-                or value["transaction_id"] != command.transaction_id
-                or value["requested"] != asdict(command.expected)
-                or identity.generation != self.identity.generation + int(advances)
-                or (identity.activation_id != self.identity.activation_id) != advances
-                or (identity.instance_id, identity.lease_id, identity.participant)
-                != (self.identity.instance_id, self.identity.lease_id, self.identity.participant)
-            ):
-                raise BoxError("in_doubt", "worker did not prove the command outcome")
             channel.settimeout(remaining(command.deadline))
-            self.identity = identity
+            self.identity = next_identity
             if command.operation != "source":
                 self.gate.set_mode(b"open")
             channel.sendall(reply + b"\n")
@@ -151,8 +137,7 @@ class EngineCoreHost:
             self.gate.isolate()
             reason = str(exc) if isinstance(exc, BoxError) else "native control did not settle"
             try:
-                reply = self._error(command, "in_doubt", reason)
-                channel.sendall(reply + b"\n")
+                channel.sendall(self._error(command, "in_doubt", reason) + b"\n")
             except OSError:
                 pass
 
@@ -182,7 +167,7 @@ class EngineCoreHost:
         try:
             _, options = parse_workload(command, native_http=True)
         except BoxError as exc:
-            return self._error(command, exc.code, str(exc))
+            return self._error(command, exc.code, str(exc)), self.identity
 
         def at_idle(method, *args):
             return in_loop(
@@ -196,7 +181,7 @@ class EngineCoreHost:
             external_ids = tuple(f"box-{uuid4().hex}" for _ in options["prompts"])
             rejected = at_idle(self.participants.arm, external_ids)
             if rejected is not None:
-                return rejected
+                return rejected, self.identity
             window = uuid4().hex
             self.gate.set_mode(window.encode("ascii"))
         channel.settimeout(remaining(deadline))
