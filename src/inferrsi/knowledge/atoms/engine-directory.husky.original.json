@@ -51,13 +51,5 @@
     "guide.md": {
       "path": "engines/husky/directory-guide.md"
     }
-  },
-  "parts": {
-    "navigation": {
-      "layer": "L0",
-      "skill_section": "navigation",
-      "byte_range": [0, 332],
-      "sha256": "704811d8823e98a903aa68991962c5382edc6fc34d39500ddf8195564c502617"
-    }
   }
 }

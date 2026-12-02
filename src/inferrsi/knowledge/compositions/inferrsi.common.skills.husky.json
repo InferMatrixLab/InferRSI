@@ -36,8 +36,8 @@
       },
       "nodes": {
         "navigation": {
-          "ref": "package:engine-directory.husky.original.navigation",
-          "revision": "sha256:94aa4766c1d88c5222cbef7635f4b4d3700f07e28d81a10671432c01aeca9e4c"
+          "ref": "package:engine-directory.husky.navigation",
+          "revision": "sha256:bf8f921cc6bf63dfc74b9e56d1d9fa20d3bfc066b9cb15f21d4c2a7ce8c1c9c9"
         },
         "guide": {
           "ref": "package:engine-directory.husky.original",
