@@ -520,7 +520,8 @@ def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mappi
         directory = owned_path(source, family)
         if not directory.is_dir():
             raise ValueError(f"Missing authored {family} directory")
-        for stem, pin, bundle in _authored_inputs(directory, field, material, roots):
+        inputs = _authored_inputs(directory, field, material, roots)
+        for position, (stem, pin, bundle) in enumerate(inputs):
             if pin.ref in entries:
                 raise ValueError(f"Duplicate qualified reference: {pin.ref}")
             view = bundle.view()
@@ -529,7 +530,8 @@ def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mappi
                     or not permits_operations(declaration, _PUBLISH)):
                 raise PermissionError(f"Publication denied for {pin.ref}")
             applies(declaration["when"], {})
-            prefix = f"knowledge/{family}/{stem}"
+            # Composition resources retain their full logical names inside a short storage path.
+            prefix = f"knowledge/atoms/{stem}" if field == "atom" else f"knowledge/c/{position}"
             if prefix + ".json" in files:
                 raise ValueError(f"Duplicate generated manifest: {prefix}")
             files[prefix + ".json"] = _json(bundle.manifest())
