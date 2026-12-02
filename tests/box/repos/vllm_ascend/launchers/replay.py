@@ -155,7 +155,8 @@ def build_arm(suite, arm, cards, workspace, stage, model, spec):
         for source, destination in CANDIDATE_FILES[suite]:
             args += bind(hot / source, f"{ASCEND}/vllm_ascend/{destination}")
 
-    python_paths = ["/work/src", CONTAINER_REPOS, f"{CONTAINER_SCRIPTS}/fixtures/common"]
+    # The image uses an editable engine install, and the replay directory has the same name.
+    python_paths = ["/work/src", ASCEND, CONTAINER_REPOS, f"{CONTAINER_SCRIPTS}/fixtures/common"]
     env = {
         "ASCEND_RT_VISIBLE_DEVICES": ",".join(map(str, range(len(cards)))),
         "HF_HUB_OFFLINE": "1",
