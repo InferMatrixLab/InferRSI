@@ -9,6 +9,7 @@ from inferrsi.harness import manager
 from inferrsi.harness.evaluator.project import assess_project_sequential
 from inferrsi.harness.manager import _sequential_project as sequential
 from inferrsi.knowledge.ranking_policy import managed_ranking_policy
+from tests.fixtures.diagnosis import diagnosis_evidence, diagnosis_steps
 
 
 @pytest.fixture
@@ -87,6 +88,19 @@ def _short_check():
     return {"command": ["{python}", "{protocol}/evaluate.py", "short", "{baseline}", "{result}"],
             "metric_key": "metric", "unit": "ms", "max_drift_pct": 5,
             "check_point": "before_comparison"}
+
+
+def test_sequential_round_links_shared_diagnosis_trace(one_shot, tmp_path):
+    c = one_shot
+    c.start()
+    c.run(manager.BaselineSession)
+    steps = tmp_path / "steps.json"
+    steps.write_text(json.dumps(diagnosis_steps()), encoding="utf-8")
+    diagnosis = c.run(manager.DiagnoseSession, bottleneck="Host",
+                      evidence=diagnosis_evidence(c.root), step_results=steps)["diagnosis"]
+    c.submit("B", 12)
+    trace = json.loads((c.root / diagnosis["trace_path"]).read_bytes())
+    assert trace["diagnoses"][0]["rounds"] == [1]
 
 
 def test_python_entry_validates_policy_before_writes(one_shot):

@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from inferrsi import __version__
 
 from .. import analyzer, evaluator, indexer
-from ..analyzer.diagnosis_trace import diagnosis_trace
+from ..analyzer.diagnosis_trace import TRACE_PATH, read_step_results
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import reference_guard
 from ..executor import TaskProtocolError, candidates
@@ -25,6 +25,7 @@ from ..records.atomic_json import atomic_write_json, durable_write_json
 from ..records.evidence import bounded_record_bytes, sanitized_text
 from ..records.usage import normalize_usage, usage_totals
 from . import _attempt_recovery as attempt_recovery
+from . import _diagnosis_trace as diagnosis_trace
 from . import _l1_manifest
 from . import _l1_worker as l1_worker
 from . import _service_stages as stages
@@ -36,8 +37,11 @@ _PRECHECK_INTEGRITY_ERRORS = {
 }
 
 
+@contextmanager
 def _locked(root):
-    return file_lock(root / ".session.lock")
+    with file_lock(root / ".session.lock"):
+        diagnosis_trace.recover(root)
+        yield
 
 
 @contextmanager
@@ -468,21 +472,10 @@ def _retain_diagnosis(root, plan, state, bottleneck, evidence, step_results):
     draft = analyzer.diagnosis_draft(bottleneck, evidence)
     diagnosis = {"id": "diagnosis-" + uuid.uuid4().hex, **draft,
                  "reference_epoch": state.get("reference_epoch"), "recorded_at": time.time()}
-    path = None
     if step_results is not None:
-        trace = diagnosis_trace(step_results, diagnosis)
-        relative = f"diagnosis-traces/{diagnosis['id']}.trace.json"
-        path = service_io.safe_path(root, relative)
-        path.parent.mkdir(exist_ok=True)
-        durable_write_json(path, trace, exclusive=True)
-        diagnosis["trace_path"] = relative
+        diagnosis.update(trace_path=TRACE_PATH, step_results=read_step_results(step_results))
     state.setdefault("diagnoses", []).append(diagnosis)
-    try:
-        atomic_write_json(root / "state.json", state)
-    except OSError:
-        if path is not None:
-            path.unlink(missing_ok=True)
-        raise
+    diagnosis_trace.save_state(root, state, atomic_write_json)
     return {"diagnosis": diagnosis}
 
 
@@ -1928,7 +1921,7 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
         state["pending"] = pending
         if final:
             state["stop_reason"] = reason or "fixed_round_budget_completed"
-        durable_write_json(root / "state.json", state)
+        diagnosis_trace.save_state(root, state, durable_write_json)
         if static_round.has_check(pending):
             static_round.retain_record(root, pending)
             return status(root)
@@ -3721,11 +3714,10 @@ def service_command(root, request, *, ranking_policy_for=None):
         state["pending"] = pending
         static_round.begin(root, plan, pending, _service_deadline(state) - reserve,
                            snapshot_id=snapshot_id)
+        writer = durable_write_json if static_round.has_check(pending) else atomic_write_json
+        diagnosis_trace.save_state(root, state, writer)
         if static_round.has_check(pending):
-            durable_write_json(root / "state.json", state)
             static_round.retain_record(root, pending)
-        else:
-            atomic_write_json(root / "state.json", state)
         if transition or (continuation and "stage_id" in state):
             atomic_write_json(root / "summary.json", _service_summary(root, plan, state))
         if static_round.has_check(pending):

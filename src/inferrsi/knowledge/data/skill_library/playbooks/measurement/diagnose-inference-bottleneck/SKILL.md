@@ -197,10 +197,13 @@ step is pending or skipped. For example, a baseline diagnosis could record:
 ]
 ```
 
-The returned diagnosis includes a campaign-relative `trace_path`. Open that
-Chrome Trace JSON to read one instant event per step. Its timestamps mark when
-the diagnosis was recorded. Use the referenced profiler artifacts for measured
-intervals. A later diagnosis has its own trace, preserving the baseline results.
+Open the returned `trace_path`, `diagnosis.trace.json` at the campaign root.
+It holds all structured diagnoses in recording order. Each entry in
+`diagnoses` lists the rounds that used it. Submitting a round with an existing
+diagnosis updates its round list; recording a new diagnosis adds seven instant
+events to `traceEvents`. Each event identifies its diagnosis and its rounds.
+The timestamps mark when the diagnosis was recorded. Use the referenced
+profiler artifacts for measured intervals.
 
 The following prompts can help organize `summary.txt`.
 

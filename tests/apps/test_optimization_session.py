@@ -87,25 +87,42 @@ def test_seven_step_trace_tracks_the_diagnosis_and_preserves_prior_results(sessi
     diagnosis = json.loads(capsys.readouterr().out)["diagnosis"]
     assert diagnosis == json.loads(state.read_bytes())["diagnoses"][-1]
     path = session / diagnosis["trace_path"]
-    original = path.read_bytes()
-    trace = json.loads(original)
-    assert trace["diagnosis_id"] == diagnosis["id"]
-    assert trace["reference_epoch"] == diagnosis["reference_epoch"]
+    trace = json.loads(path.read_bytes())
+    assert path == session / "diagnosis.trace.json"
+    assert trace["schema_version"] == 2
+    first, = trace["diagnoses"]
+    assert first["diagnosis_id"] == diagnosis["id"]
+    assert first["reference_epoch"] == diagnosis["reference_epoch"]
+    assert first["rounds"] == []
     events = trace["traceEvents"]
     assert [e["name"] for e in events] == [step["step"] for step in steps]
     assert [e["args"] for e in events] == [
-        {"step": i, "status": s["status"], "result": s["result"]} for i, s in enumerate(steps, 1)
+        {"step": i, "status": s["status"], "result": s["result"],
+         "diagnosis_id": diagnosis["id"], "rounds": []} for i, s in enumerate(steps, 1)
     ]
     assert all(e["ph"] == "i" and "dur" not in e for e in events)
     assert {e["ts"] for e in events} == {round(diagnosis["recorded_at"] * 1_000_000)}
 
+    submit(session, 2, capsys)
+    submit(session, 3, capsys)
+    reused = json.loads(path.read_bytes())
+    assert reused["diagnoses"][0]["rounds"] == [1, 2]
+    assert len(reused["traceEvents"]) == 7
     steps[-1].update(status="recorded", result="TPOT unchanged in the control.")
     source.write_text(json.dumps(steps), encoding="utf-8")
     assert main(args) == 0
     next_path = session / json.loads(capsys.readouterr().out)["diagnosis"]["trace_path"]
-    assert next_path != path and path.read_bytes() == original
-    confirmation = json.loads(next_path.read_bytes())["traceEvents"][-1]["args"]
-    assert confirmation == {"step": 7, "status": "recorded", "result": steps[-1]["result"]}
+    submit(session, 4, capsys)
+    assert next_path == path
+    trace = json.loads(path.read_bytes())
+    assert [d["rounds"] for d in trace["diagnoses"]] == [[1, 2], [3]]
+    assert len(trace["traceEvents"]) == 14
+    assert trace["traceEvents"][:7] == reused["traceEvents"]
+    for event in trace["traceEvents"][7:]:
+        assert event["args"]["diagnosis_id"] == trace["diagnoses"][1]["diagnosis_id"]
+        assert event["args"]["rounds"] == [3]
+    assert trace["traceEvents"][-1]["args"]["result"] == steps[-1]["result"]
+    assert list(session.rglob("*.trace.json")) == [path]
 
 
 def submit(root, factor, capsys, usage=None):

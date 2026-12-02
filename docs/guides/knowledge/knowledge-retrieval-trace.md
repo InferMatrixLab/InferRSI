@@ -26,11 +26,17 @@ for the selected round, in both layouts and in offline/live views:
 
 When recording a seven-step diagnosis, pass `--step-results steps.json` to
 `session diagnose`. Its receipt and campaign state point to
-`diagnosis-traces/<diagnosis-id>.trace.json`. Open this file in a Chrome Trace
-viewer to inspect the reported result and status of each step. The events
-share the diagnosis submission time. The
+`diagnosis.trace.json` at the campaign root. Its `diagnoses` array lists each
+structured diagnosis with its ID and the round numbers that submitted a
+candidate using it. For example, if rounds 1 and 2 use the first diagnosis and
+round 3 uses a new one, the file has two entries with `rounds: [1, 2]` and
+`rounds: [3]`, and 14 step events in `traceEvents`. A new diagnosis starts
+with an empty round list. Each event carries the diagnosis ID, round numbers,
+step status and result; its timestamp records the diagnosis submission. The
 [bottleneck procedure](../../../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/SKILL.md#7-confirm-with-a-new-measurement)
 shows the input format. Summary-only diagnoses continue to use `--evidence`.
+When a campaign with older per-diagnosis trace files records its first new
+seven-step diagnosis, the shared trace includes those earlier seven-step results.
 
 For an older managed capture with no recorded retrieval round, the dashboard
 verifies the file's SHA-256 and matches its path, kind and digest against the

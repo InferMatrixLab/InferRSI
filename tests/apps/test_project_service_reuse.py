@@ -98,6 +98,19 @@ def events(campaign, attempt):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
+def test_service_round_links_shared_diagnosis_trace(campaign, tmp_path):
+    begin(campaign)
+    steps = tmp_path / "steps.json"
+    steps.write_text(json.dumps(diagnosis_steps()), encoding="utf-8")
+    summary = tmp_path / "summary.txt"
+    summary.write_text("Measured host time", encoding="utf-8")
+    diagnosis = call(campaign, "diagnose", "--bottleneck", "Host", "--evidence", summary,
+                     "--step-results", steps)["diagnosis"]
+    submit(campaign, version="candidate", a=80, b=80)
+    trace = json.loads((campaign["root"] / diagnosis["trace_path"]).read_bytes())
+    assert trace["diagnoses"][0]["rounds"] == [1]
+
+
 def guarded_start(campaign, *, max_age=300, max_rounds=7, legacy=False):
     args = campaign["start"]
     if not legacy:
