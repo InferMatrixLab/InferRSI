@@ -16,6 +16,7 @@ CODE = compile((OWNER / "scripts/roofline.py").read_text(encoding="utf-8"), "roo
 NAMESPACE = {}
 exec(CODE, NAMESPACE)
 analyze = NAMESPACE["analyze"]
+operator_sol_gap = NAMESPACE["operator_sol_gap"]
 
 
 @pytest.fixture
@@ -193,6 +194,7 @@ def test_owner_resources_are_readable_at_exact_checkout_revision(monkeypatch):
         "scripts/roofline.py",
         "references/roofline-contract.md",
         "references/roofline-example.json",
+        "references/sm90-sm100-operator-sol.json",
     ):
         resource = "playbooks/measurement/performance-ceiling-analysis/" + relative
         assert bundle.content[resource] == (OWNER / relative).read_bytes()
@@ -200,3 +202,159 @@ def test_owner_resources_are_readable_at_exact_checkout_revision(monkeypatch):
     assert reader.resource(reference, script, revision=bundle.revision) == (
         OWNER / "scripts/roofline.py"
     ).read_bytes()
+
+
+def test_sm90_and_sm100_operator_sol_examples_and_float4_support():
+    fixture = json.loads(
+        (OWNER / "references/sm90-sm100-operator-sol.json").read_text(encoding="utf-8")
+    )
+    cases = fixture["cases"]
+
+    sm90_fp8 = operator_sol_gap(
+        cases["sm90_h200_fp8_gemm_prefill"]["workload"],
+        cases["sm90_h200_fp8_gemm_prefill"]["hardware"],
+        cases["sm90_h200_fp8_gemm_prefill"]["observation"],
+    )
+    assert sm90_fp8["analysis_status"] == "COMPUTED"
+    assert sm90_fp8["evidence_basis"] == "rated"
+    assert sm90_fp8["observation_basis"] == "synthetic"
+    assert sm90_fp8["analytical_limiting_factor"] == "compute"
+    assert sm90_fp8["exceeds_conditional_floor"] is False
+    assert sm90_fp8["flags"] == []
+    assert 0.0 < sm90_fp8["sol_utilization_ratio"] < 1.0
+    assert sm90_fp8["removable_headroom_ratio"] == pytest.approx(
+        1.0 - sm90_fp8["sol_utilization_ratio"]
+    )
+
+    sm90_norm = operator_sol_gap(
+        cases["sm90_h200_fused_rmsnorm_fp8_quant"]["workload"],
+        cases["sm90_h200_fused_rmsnorm_fp8_quant"]["hardware"],
+        cases["sm90_h200_fused_rmsnorm_fp8_quant"]["observation"],
+    )
+    assert sm90_norm["analysis_status"] == "COMPUTED"
+    assert sm90_norm["analytical_limiting_factor"] == "memory"
+    assert sm90_norm["exceeds_conditional_floor"] is False
+
+    sm100_nvfp4 = operator_sol_gap(
+        cases["sm100_b200_nvfp4_decode_gemv"]["workload"],
+        cases["sm100_b200_nvfp4_decode_gemv"]["hardware"],
+        cases["sm100_b200_nvfp4_decode_gemv"]["observation"],
+    )
+    assert sm100_nvfp4["analysis_status"] == "COMPUTED"
+    assert sm100_nvfp4["analytical_limiting_factor"] == "memory"
+    assert sm100_nvfp4["ridge_flop_per_byte"] == pytest.approx(9e15 / 8e12)
+    assert sm100_nvfp4["exceeds_conditional_floor"] is False
+
+    sm100_fp8 = operator_sol_gap(
+        cases["sm100_b200_fp8_gemm_prefill"]["workload"],
+        cases["sm100_b200_fp8_gemm_prefill"]["hardware"],
+        cases["sm100_b200_fp8_gemm_prefill"]["observation"],
+    )
+    assert sm100_fp8["analysis_status"] == "COMPUTED"
+    assert sm100_fp8["analytical_limiting_factor"] == "compute"
+    assert sm100_fp8["ridge_flop_per_byte"] > sm90_fp8["ridge_flop_per_byte"]
+    assert sm100_fp8["conditional_runtime_floor_s"] < sm90_fp8["conditional_runtime_floor_s"]
+    json.dumps(sm100_nvfp4, allow_nan=False)
+
+
+def test_operator_sol_gap_flags_observation_below_conditional_floor(inputs):
+    workload, hardware = inputs
+    observation = {
+        "label": "faster-than-floor",
+        "runtime": {
+            "value": 5.0,
+            "unit": "s",
+            "source": {
+                "kind": "measured",
+                "locator": "fixture:ncu-run",
+                "revision": "v1",
+                "time_unknown_reason": "Synthetic contradiction fixture",
+            },
+        },
+    }
+    result = operator_sol_gap(workload, hardware, observation)
+    assert result["analysis_status"] == "COMPUTED"
+    assert result["conditional_runtime_floor_s"] == 10.0
+    assert result["observed_runtime_s"] == 5.0
+    assert result["sol_utilization_ratio"] == pytest.approx(2.0)
+    assert result["runtime_gap_s"] == pytest.approx(-5.0)
+    assert result["removable_headroom_ratio"] == 0.0
+    assert result["exceeds_conditional_floor"] is True
+    assert any("observed_runtime_below_conditional_floor" in flag for flag in result["flags"])
+
+
+def test_operator_sol_gap_evidence_boundaries_and_validation(inputs):
+    workload, hardware = inputs
+    bad_unit = {
+        "runtime": {
+            "value": 12.0,
+            "unit": "ms",
+            "source": {
+                "kind": "measured",
+                "locator": "fixture:run",
+                "revision": "v1",
+                "time_unknown_reason": "Synthetic fixture",
+            },
+        }
+    }
+    res_unit = operator_sol_gap(workload, hardware, bad_unit)
+    assert res_unit["analysis_status"] == "INSUFFICIENT_EVIDENCE"
+    assert res_unit["sol_utilization_ratio"] is None
+    assert any("observation.runtime.unit" in item for item in res_unit["unknowns"])
+
+    bad_kind = copy.deepcopy(bad_unit)
+    bad_kind["runtime"]["unit"] = "s"
+    bad_kind["runtime"]["source"]["kind"] = "rated"
+    res_kind = operator_sol_gap(workload, hardware, bad_kind)
+    assert res_kind["analysis_status"] == "INSUFFICIENT_EVIDENCE"
+    assert any("observation.runtime.source.kind" in item for item in res_kind["unknowns"])
+
+    bad_label = copy.deepcopy(bad_kind)
+    bad_label["runtime"]["source"]["kind"] = "measured"
+    bad_label["label"] = "   "
+    with pytest.raises(ValueError, match="observation.label"):
+        operator_sol_gap(workload, hardware, bad_label)
+
+    for bad_num in (0, -2.0, True, float("nan"), float("inf")):
+        bad_obs = copy.deepcopy(bad_kind)
+        bad_obs["runtime"]["source"]["kind"] = "measured"
+        bad_obs["runtime"]["value"] = bad_num
+        with pytest.raises(ValueError):
+            operator_sol_gap(workload, hardware, bad_obs)
+
+
+def test_operator_sol_gap_is_pure_and_does_not_mutate_inputs(inputs):
+    workload, hardware = inputs
+    observation = {
+        "label": "pure-check",
+        "runtime": {
+            "value": 20.0,
+            "unit": "s",
+            "source": {
+                "kind": "synthetic",
+                "locator": "fixture:pure",
+                "revision": "v1",
+                "time_unknown_reason": "Synthetic fixture",
+            },
+        },
+    }
+    before = copy.deepcopy((workload, hardware, observation))
+    original_import = builtins.__import__
+    imports = []
+
+    def import_math_only(name, *args, **kwargs):
+        imports.append(name)
+        assert name == "math", f"Unexpected dependency: {name}"
+        return original_import(name, *args, **kwargs)
+
+    def no_open(*args, **kwargs):
+        raise AssertionError("Pure helper attempted file I/O")
+
+    restricted = dict(vars(builtins), __import__=import_math_only, open=no_open)
+    namespace = {"__builtins__": restricted}
+    exec(CODE, namespace)
+    result = namespace["operator_sol_gap"](workload, hardware, observation)
+    assert result["analysis_status"] == "COMPUTED"
+    assert result["sol_utilization_ratio"] == pytest.approx(0.5)
+    assert (workload, hardware, observation) == before
+    assert imports == ["math"]
