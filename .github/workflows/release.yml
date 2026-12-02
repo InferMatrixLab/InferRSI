@@ -119,6 +119,9 @@ jobs:
     if: needs.plan.outputs.release == 'true' && needs.validate.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      generation: ${{ steps.stage.outputs.generation }}
+      distribution_artifact: ${{ steps.distributions.outputs.artifact-id }}
     env:
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
       RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
@@ -205,11 +208,55 @@ jobs:
         working-directory: ${{ runner.temp }}/release-dist
         run: sha256sum *.whl *.tar.gz *.zip > SHA256SUMS
       - uses: actions/upload-artifact@v4
+        id: distributions
         with:
           name: release-distributions
           path: ${{ runner.temp }}/release-dist/
           if-no-files-found: error
           retention-days: 7
+
+  windows-tasks:
+    needs: [plan, build]
+    if: >-
+      needs.plan.outputs.release == 'true' && needs.build.result == 'success' &&
+      needs.build.outputs.generation != ''
+    runs-on: windows-latest
+    timeout-minutes: 15
+    outputs:
+      wheel_sha256: ${{ steps.replay.outputs.wheel_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-distributions
+          path: ${{ runner.temp }}/release-dist
+      - name: Replay the seven installed Task entries and router cards
+        id: replay
+        env:
+          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+          RELEASE_GENERATION: ${{ needs.build.outputs.generation }}
+          RELEASE_ARTIFACT_ID: ${{ needs.build.outputs.distribution_artifact }}
+        shell: pwsh
+        run: |
+          python -I tools/check_release_windows_tasks.py `
+            --commit "$env:RELEASE_COMMIT" `
+            --generation "$env:RELEASE_GENERATION" `
+            --artifact-id "$env:RELEASE_ARTIFACT_ID" `
+            --distributions "$env:RUNNER_TEMP/release-dist" `
+            --output "$env:RUNNER_TEMP/windows-task-replay.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-task-replay
+          path: ${{ runner.temp }}/windows-task-replay.json
+          if-no-files-found: error
+          retention-days: 30
 
   notes:
     needs: [plan, build]
@@ -267,10 +314,12 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: [plan, build, notes]
+    needs: [plan, build, windows-tasks, notes]
     if: >-
       always() && !cancelled() &&
       needs.plan.outputs.release == 'true' && needs.build.result == 'success' &&
+      ((needs.build.outputs.generation != '' && needs.windows-tasks.result == 'success') ||
+       (needs.build.outputs.generation == '' && needs.windows-tasks.result == 'skipped')) &&
       (github.event_name == 'schedule' || !inputs.dry_run)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -317,7 +366,20 @@ jobs:
           path: notes
       - name: Verify downloaded checksums
         working-directory: dist
-        run: sha256sum --check SHA256SUMS
+        env:
+          RELEASE_GENERATION: ${{ needs.build.outputs.generation }}
+          WINDOWS_WHEEL_SHA256: ${{ needs.windows-tasks.outputs.wheel_sha256 }}
+        shell: bash
+        run: |
+          sha256sum --check SHA256SUMS
+          if [[ -n "$RELEASE_GENERATION" ]]; then
+            [[ "$RELEASE_GENERATION" =~ ^sha256:[0-9a-f]{64}$ ]]
+            wheels=(*.whl)
+            [[ "${#wheels[@]}" == 1 && "$WINDOWS_WHEEL_SHA256" =~ ^[0-9a-f]{64}$ ]]
+            printf '%s  %s\n' "$WINDOWS_WHEEL_SHA256" "${wheels[0]}" | sha256sum --check -
+          else
+            [[ -z "$WINDOWS_WHEEL_SHA256" ]]
+          fi
       - name: Recheck source ancestry and release state before writing
         shell: bash
         run: |
