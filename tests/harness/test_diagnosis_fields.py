@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from inferrsi.harness.analyzer import diagnosis_draft, measurement_fields
 
 _TEMPLATE = (
@@ -31,6 +33,38 @@ def test_measurement_fields_none_for_free_form():
     assert measurement_fields("just a prose note about a slow kernel") is None
     # A partial template is not treated as structured evidence.
     assert measurement_fields("Metric and scope: x\nEvidence: y") is None
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "\n".join(line.partition(":")[0] + ":" for line in _TEMPLATE.splitlines()),
+        _TEMPLATE.replace("trace.json", " \t "),
+        _TEMPLATE.replace(
+            "Evidence (artifact, IDs, clock, query, result and missing events)", "Evidence unrelated"
+        ),
+        _TEMPLATE.replace("(unit, endpoints, useful work, quality)", "(other hint)"),
+    ],
+    ids=["empty-template", "one-blank-value", "wrong-prefix", "undocumented-hint"],
+)
+def test_incomplete_evidence_keeps_only_the_raw_summary(tmp_path: Path, summary: str):
+    evidence = tmp_path / "summary.txt"
+    evidence.write_text(summary, encoding="utf-8")
+    assert diagnosis_draft("decode tail", evidence) == {
+        "bottleneck": "decode tail",
+        "measurement_summary": summary.strip(),
+    }
+
+
+def test_bare_labels_accept_explicit_pending():
+    summary = _TEMPLATE.replace(" (unit, endpoints, useful work, quality)", "").replace(
+        "Evidence (artifact, IDs, clock, query, result and missing events): trace.json",
+        "Evidence: pending",
+    )
+    fields = measurement_fields(summary)
+    assert fields is not None
+    assert fields["metric_and_scope"] == "decode TPOT ms, C8"
+    assert fields["evidence"] == fields["outcome"] == "pending"
 
 
 def test_diagnosis_draft_attaches_fields_only_when_structured(tmp_path: Path):

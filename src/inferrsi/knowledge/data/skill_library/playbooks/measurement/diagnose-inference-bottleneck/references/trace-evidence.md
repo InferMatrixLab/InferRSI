@@ -76,15 +76,23 @@ CREATE TEMP VIEW busy_span(lo, hi) AS VALUES (20, 45), (40, 55);
   timing resolution were stipulated for this fixture. The predicted 15 ms
   local and end-to-end reductions are present. This validates the example's
   reasoning for that request. Its measurements are synthetic.
-- **Real counterexample.** Under eight concurrent real-time duplex sessions,
-  incremental audio features reduced Stage 0 work-interval P95 from 358.65
-  to 301.15 ms. Batch wall time went from 662.58 to 665.70 s and output PCM
-  from 492.00 to 489.48 s. One replay per configuration showed no end-to-end
-  benefit. The local change leaves the proposed batch RTF attribution
-  unsupported in that round. In the retained snapshot 3,054 of 5,049 chunks
-  had a completion marker; first inspect whether the batch-tail dependencies
-  can be aligned, then separate waiting for input from ready-to-submit delay.
-  [Campaign evidence and timing boundaries](https://github.com/InferMatrixLab/InferRSI/issues/860#本次-profiling-如何判定瓶颈)
+- **Negative control (synthetic).** Use the same clock, work, quality and
+  10 ms gate as the positive control. In both runs the input arrives at 120 ms.
+  Buffer preparation finishes at 110 ms in the baseline and 95 ms in the
+  candidate. Compute completion as `max(input, buffer) + 20`: both finish at
+  140 ms. Input readiness hides all 15 ms saved in preparation, so this round
+  leaves the proposed wall-time attribution unsupported. If the candidate's
+  output timestamp is missing, the observed wall-time change is unknown.
+- **Reported C8 counterexample.** With eight concurrent real-time duplex
+  sessions, one replay per configuration gave a Stage 0 work-interval P95 of
+  358.65 ms on the baseline and 301.15 ms with incremental audio features.
+  Batch wall time went from 662.58 to 665.70 s and output PCM from 492.00
+  to 489.48 s. These runs showed no batch RTF gain. The single comparison
+  leaves run-to-run variation unknown. The public report gives aggregate
+  measurements only. To attribute time at the batch tail, align each session's
+  clock to batch time and check its completion events before estimating input
+  or submission waits. [Reported measurements](https://github.com/InferMatrixLab/InferRSI/issues/860#issuecomment-7270001670)
+  · [Session clock and completion semantics](https://github.com/vllm-project/vllm-omni/blob/c3207dbe6eb0661ace748393c407a5692f9ffd7f/vllm_omni/engine/duplex/session/perf_ledger.py#L10-L21)
 
 ## Sources and adaptation
 

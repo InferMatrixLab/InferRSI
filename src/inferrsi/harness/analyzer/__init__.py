@@ -9,13 +9,11 @@ from pathlib import Path
 
 __all__ = ["diagnosis_draft", "measurement_fields", "replay_profile"]
 
-# Canonical key and label prefix for each line of the skill's evidence template,
-# in the order the skill prints them. The label is matched as a prefix so the
-# parenthetical hints in the template do not have to be reproduced verbatim.
+# Labels follow the skill's evidence template. Its two hints are optional.
 _EVIDENCE_FIELDS = (
-    ("metric_and_scope", "Metric and scope"),
+    ("metric_and_scope", "Metric and scope (unit, endpoints, useful work, quality)"),
     ("limiting_dependency", "Observed limiting dependency and competing explanation"),
-    ("evidence", "Evidence"),
+    ("evidence", "Evidence (artifact, IDs, clock, query, result and missing events)"),
     ("upper_bound", "Conditional upper bound and assumptions"),
     ("control", "One change, predicted local signal, target outcome and falsifier"),
     ("outcome", "Observed local/target/output/quality, attribution status and next action"),
@@ -33,18 +31,19 @@ def __getattr__(name):
 def measurement_fields(summary: str) -> dict | None:
     """Return the skill's seven-step evidence fields, or ``None`` if incomplete.
 
-    Only a summary that carries every template line is treated as structured
-    evidence, so free-form diagnoses from other tasks are left untouched.
+    Every template label needs a nonempty value. An explicit "pending" is
+    valid for an observation the caller has yet to measure.
     """
     found: dict[str, str] = {}
     for line in summary.splitlines():
         head, sep, value = line.partition(":")
-        if not sep:
+        value = value.strip()
+        if not sep or not value:
             continue
         head = head.strip()
         for key, label in _EVIDENCE_FIELDS:
-            if key not in found and head.startswith(label):
-                found[key] = value.strip()
+            if head == label or head == label.partition(" (")[0]:
+                found.setdefault(key, value)
                 break
     if len(found) == len(_EVIDENCE_FIELDS):
         return found

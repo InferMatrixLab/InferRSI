@@ -185,9 +185,14 @@ One change, predicted local signal, target outcome and falsifier:
 Observed local/target/output/quality, attribution status and next action:
 ```
 
-At baseline mark unmeasured predictions as pending. In an active campaign use its
-permitted knowledge route, reuse the diagnosis while it applies and record a fresh
-diagnosis when the limiting dependency changes. Use
+Fill in all six fields to attach structured evidence. The two parenthetical
+hints are optional. At baseline, enter `pending` for an unmeasured outcome.
+This adds attribution evidence to the existing diagnosis-to-intervention loop
+before selecting a scheduling, caching or parallelism change. Free-form
+summaries and historical records remain valid. [Integration scope in RFC 131](https://github.com/InferMatrixLab/InferRSI/issues/131)
+
+In an active campaign, use its permitted knowledge route. Reuse the diagnosis
+while it applies and record a fresh diagnosis when the limiting dependency changes. Use
 [optimization-search-policy](../../planning/optimization-search-policy/SKILL.md)
 to rank eligible interventions by expected target benefit, cost and earlier
 results. Submit one candidate and hypothesis through `session round`. The
