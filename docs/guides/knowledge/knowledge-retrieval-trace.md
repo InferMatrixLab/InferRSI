@@ -26,10 +26,11 @@ for the selected round, in both layouts and in offline/live views:
 
 Pass `--step-results steps.json` to `session diagnose` to record the seven
 results in session state. Once a submitted round uses a structured diagnosis,
-open `diagnosis.trace.json` at the campaign root. Its outer `traceEvents` array
-holds one object per submitted optimization round in numeric order. Each object
-contains `round`, `diagnoses` with the bottleneck, and its own `traceEvents`
-array with the step results under `args.result`.
+open `diagnosis.trace.json` at the campaign root. This schema v4 collection
+stores one object per submitted round in its outer `traceEvents` array, in
+numeric order. Each object is a standalone schema v3 Chrome trace. Its
+`round` identifies the round, `diagnoses[].bottleneck` gives the hypothesis,
+and `traceEvents[].args.result` holds each step's finding.
 
 Two rounds using the same diagnosis each contain the full seven steps. Within
 one round, retries contribute seven events per distinct diagnosis. A round
@@ -47,8 +48,9 @@ For Perfetto, extract the complete object for the round you want. For example:
 jq '.traceEvents[] | select(.round == 28)' diagnosis.trace.json > round-028.trace.json
 ```
 
-Open the extracted file in Perfetto. Event names run from `R28 / objective`
-to `R28 / confirmation`. The campaign file is a collection of round traces.
+Open the extracted file in Perfetto. Events from `R28 / objective` through
+`R28 / confirmation` are instant events at the time the diagnosis was recorded.
+Use the referenced profiler artifacts for measured durations.
 The [bottleneck procedure](../../../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/SKILL.md#7-confirm-with-a-new-measurement)
 shows the input format.
 
