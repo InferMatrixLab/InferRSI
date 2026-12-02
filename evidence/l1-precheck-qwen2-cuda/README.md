@@ -1,6 +1,6 @@
 # Qwen2 single-device L1 gate
 
-On 2026-12-02 the managed Python API launched the CUDA worker on one scheduler-reserved NVIDIA L20X. A zeroed Qwen2 RMSNorm result produced a public `FAIL`, settled one round and prevented downstream acceptance. An equivalent Qwen2 decoder entry produced a public `PASS` and the downstream worker accepted the attempt. The downstream protocol deliberately exits without a measurement. Both L1 workers recorded verified cleanup. [Managed precision failure](results/managed-precision_failure.json) · [Managed layer control](results/managed-identity.json) · [Acceptance issue](https://github.com/InferMatrixLab/InferRSI/issues/883)
+On 2026-12-02 the managed Python API launched the CUDA worker on one scheduler-reserved NVIDIA L20X on clean commit `4a55e66fc458167ed10588b1dc3c20c28a303c62` (rebased onto `5410bc2f`, zero `src/` diff against PR head). A zeroed Qwen2 RMSNorm result produced a public `FAIL`, settled one round and prevented downstream acceptance. An equivalent Qwen2 decoder entry produced a public `PASS` and the downstream worker accepted the attempt. The downstream protocol deliberately exits without a measurement (`downstream_scope="unavailable_by_design"`). Both L1 workers recorded verified cleanup and embed `git_head`, `working_tree_dirty=false`, `l1_rules_version`, and all 19 SHA-256 digests across evaluator, executor, and managed worker/dispatch/cleanup modules. [Managed precision failure](results/managed-precision_failure.json) · [Managed layer control](results/managed-identity.json) · [Source fingerprints](plan/source-fingerprints.json) · [Acceptance issue](https://github.com/InferMatrixLab/InferRSI/issues/883)
 
 ## L20X retest of the revised cliff and attribution gates
 
@@ -41,7 +41,7 @@ on the representative shape `[1, 39, 1536]` in both trials.
 
 Each row ran the production device evaluator and verdict function in a fresh Python process under a separate, single-device scheduler reservation. A replays the checkpoint's input RMSNorm with an FP64 oracle. B replays decoder layers 0 and 14 at their respective real inputs with independently constructed FP32 layers. The candidate files wrap these production operations. `identity` adds parentheses to the return value. `matched_async` compares two equivalent event-returning entries. `async_event` compares an event-returning side stream against a synchronous baseline. [Per-shape measurements and decisions](results/cuda-trials.jsonl)
 
-The direct trials froze the working evaluator on base `2e273f43`; the managed trials froze the working controller after updating the base to `c797e1b6`. All five device evaluator and gate source hashes matched between the two runs. [Source fingerprints](plan/source-fingerprints.json)
+The initial direct trials froze the working evaluator on base `2e273f43`; the refreshed managed receipts (`results/managed-precision_failure.json`, `results/managed-identity.json`) and [Source fingerprints](plan/source-fingerprints.json) now bind to clean commit `4a55e66fc458167ed10588b1dc3c20c28a303c62` on base `5410bc2f`, matching all 19 current evaluator, executor, and managed worker/dispatch/cleanup source hashes byte-for-byte.
 
 | Entry | Case | Verdict | Reason | Queue and launch, s | Load, s | Probe, s |
 | --- | --- | --- | --- | ---: | ---: | ---: |
