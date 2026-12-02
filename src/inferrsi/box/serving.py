@@ -13,6 +13,7 @@ from time import monotonic
 from typing import Protocol
 from uuid import uuid4
 
+from .patch import install_specs
 from .protocol import (
     MAX_MESSAGE_BYTES,
     MUTATIONS,
@@ -98,8 +99,9 @@ class ServingAdmission:
             "loaded_root": str(loaded_root),
             "loaded_revision": loaded_revision,
         }
-        self._parent_hash = parent_hash
-        self._candidate = {"revision": loaded_revision, "artifact_id": "sha256:" + parent_hash}
+        self._baseline = {"revision": loaded_revision, "artifact_id": "sha256:" + parent_hash}
+        self._candidate = dict(self._baseline)
+        self._candidates: dict[str, dict[str, str]] = {}
         self._condition = Condition()
         self._blocked = False
         self._isolated = False
@@ -161,6 +163,18 @@ class ServingAdmission:
             self._isolated = self._blocked = True
             raise BoxError("in_doubt", "serving admission has been isolated")
 
+    @staticmethod
+    def _validate_install(payload: dict) -> None:
+        _, edits = install_specs(payload)
+        if "edits" in payload or len(edits) != 1 or edits[0].role != "worker":
+            raise BoxError("invalid_request", "serving install requires a single worker patch")
+        if edits[0].candidate_revision is None:
+            raise BoxError("invalid_request", "serving install requires candidate provenance")
+
+    def _fail_in_doubt(self, reason: str) -> None:
+        self._isolated = self._blocked = True
+        raise BoxError("in_doubt", reason)
+
     def _transaction(self, wire):
         command = Command.parse(wire)
         with self._condition:
@@ -168,15 +182,29 @@ class ServingAdmission:
                 raise BoxError("in_doubt", "cannot control an unverified serving activation")
             if command.expected != self.endpoint.identity:
                 raise BoxError("stale_instance", "Box control did not bind the live activation")
+            if command.operation == "install":
+                self._validate_install(command.payload)
             self._blocked = True
             # An engine check must witness only its own request, even on a busy frontend.
             self._wait(lambda: self._active, command.deadline)
-        result = decode(self.endpoint.handle(wire))
+        try:
+            result = decode(self.endpoint.handle(wire))
+        except BaseException:
+            with self._condition:
+                self._isolated = self._blocked = True
+            raise
         with self._condition:
-            identity = Identity.parse(result.get("identity"))
+            try:
+                identity = Identity.parse(result.get("identity"))
+            except BoxError as error:
+                self._isolated = self._blocked = True
+                raise BoxError("in_doubt", "Box reply did not carry a valid identity") from error
             if identity != self.endpoint.identity:
-                raise BoxError("in_doubt", "Box reply and worker identity disagree")
-            if result["phase"] in ("committed", "rolled_back"):
+                self._fail_in_doubt("Box reply and worker identity disagree")
+            phase, code, details = result.get("phase"), result.get("code"), result.get("details")
+            if not isinstance(details, dict):
+                self._fail_in_doubt("Box reply did not carry transaction details")
+            if phase in ("committed", "rolled_back"):
                 prior = command.expected
                 if (
                     command.operation not in MUTATIONS
@@ -186,25 +214,49 @@ class ServingAdmission:
                     or identity.generation != prior.generation + 1
                     or identity.activation_id == prior.activation_id
                 ):
-                    raise BoxError("in_doubt", "Box mutation did not prove the next activation")
-            elif result["code"] != "in_doubt" and identity != command.expected:
-                raise BoxError("in_doubt", "Box observation changed the worker activation")
-            details = result["details"]
-            if command.operation in MUTATIONS and result["code"] == "ok":
+                    self._fail_in_doubt("Box mutation did not prove the next activation")
+            elif code != "in_doubt" and identity != command.expected:
+                self._fail_in_doubt("Box observation changed the worker activation")
+            if command.operation in ("install", "uninstall") and code == "ok":
+                stack = details.get("patch_stack")
+                if not isinstance(stack, list) or not all(isinstance(item, str) for item in stack):
+                    self._fail_in_doubt("Box mutation did not prove its patch stack")
                 if command.operation == "install":
-                    revision = identifier(details["candidate_revision"])
-                    sha256 = details["source_hashes"][details["module"]]
-                    self._candidate = {"revision": revision, "artifact_id": "sha256:" + sha256}
-                elif command.operation == "uninstall" and not details["patch_stack"]:
-                    self._candidate = {
-                        "revision": self.loaded["loaded_revision"],
-                        "artifact_id": "sha256:" + self._parent_hash,
+                    try:
+                        patch_id = identifier(details.get("patch_id"))
+                        revision = identifier(details.get("candidate_revision"))
+                        module = details.get("module")
+                        sources = details.get("source_hashes")
+                        sha256 = sources[module] if isinstance(sources, dict) else None
+                    except (BoxError, KeyError, TypeError) as error:
+                        self._isolated = self._blocked = True
+                        raise BoxError(
+                            "in_doubt", "Box install did not prove candidate provenance"
+                        ) from error
+                    if not isinstance(sha256, str) or not stack or stack[-1] != patch_id:
+                        self._fail_in_doubt("Box install did not prove candidate provenance")
+                    candidate = {"revision": revision, "artifact_id": "sha256:" + sha256}
+                    self._candidates[patch_id] = candidate
+                    self._candidate = dict(candidate)
+                else:
+                    active = set(stack)
+                    self._candidates = {
+                        pid: cand for pid, cand in self._candidates.items() if pid in active
                     }
+                    if not stack:
+                        self._candidate = dict(self._baseline)
+                    else:
+                        top = stack[-1]
+                        if not isinstance(top, str) or top not in self._candidates:
+                            self._fail_in_doubt("Box uninstall left an unknown active patch")
+                        self._candidate = dict(self._candidates[top])
             if (
-                not self._isolated and result["code"] != "in_doubt"
+                not self._isolated and code != "in_doubt"
                 and monotonic() < command.deadline
             ):
                 self._blocked = False
+            else:
+                self._isolated = True
             return result
 
     def _begin(self, message):
