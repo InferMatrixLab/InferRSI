@@ -16,7 +16,7 @@ from dataclasses import replace
 from pathlib import Path
 from time import monotonic, sleep
 
-from ascend_eager_attestation import load_inputs, verify_mounted_inputs
+from ascend_eager_attestation import eager_config, load_inputs, verify_mounted_inputs
 
 from inferrsi.box.control import Box
 from inferrsi.box.patch import PatchSpec
@@ -137,37 +137,10 @@ def build_config(
     engine_overrides: dict | None = None,
     max_tokens: int | None = None,
 ) -> VllmAscendConfig:
-    base_engine_args = {
-        "dtype": "bfloat16",
-        "enforce_eager": True,
-        "tensor_parallel_size": 1,
-        "pipeline_parallel_size": 1,
-        "data_parallel_size": 1,
-        "enable_expert_parallel": False,
-        "distributed_executor_backend": "mp",
-        "max_model_len": 512,
-        "max_num_batched_tokens": 512,
-        "max_num_seqs": 2,
-        "gpu_memory_utilization": 0.2,
-        "enable_prefix_caching": True,
-        "enable_lora": False,
-        "seed": 1024,
-        "disable_log_stats": True,
-    }
-    if engine_overrides:
-        base_engine_args.update(engine_overrides)
-    tokens = args.max_tokens if max_tokens is None else max_tokens
-    return VllmAscendConfig(
-        model=args.model,
-        engine_args=base_engine_args,
-        default_sampling_params={
-            "temperature": 0.0,
-            "max_tokens": tokens,
-            "ignore_eos": True,
-        },
-        use_v2_model_runner=True,
-        source_roots={"vllm": args.vllm_root, "vllm_ascend": args.ascend_root},
-        expected_versions=dict(args.version),
+    return eager_config(
+        args.model, args.vllm_root, args.ascend_root, dict(args.version),
+        max_tokens=args.max_tokens if max_tokens is None else max_tokens,
+        engine_overrides=engine_overrides,
     )
 
 

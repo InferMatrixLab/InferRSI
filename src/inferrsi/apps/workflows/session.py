@@ -18,6 +18,7 @@ def run(
     request: SessionRequest, *, project: bool | None,
     round_receipt: int | None = None, cannbot_platform: str | None = None,
     complete_project=None,
+    box_search_profiles=None, box_search_lease=None, cancellation=None,
 ) -> dict:
     """Run a managed session request with its selected task and knowledge providers."""
     from ...harness.manager import SessionStatus, StartBenchmarkSession, StartProjectSession
@@ -59,4 +60,6 @@ def run(
         external_knowledge=settings, external_project=external_project,
         external_provider_for=_round_provider,
         report_metadata=report_metadata, complete_project=complete_project,
+        box_search_profiles=box_search_profiles, box_search_lease=box_search_lease,
+        cancellation=cancellation,
     )

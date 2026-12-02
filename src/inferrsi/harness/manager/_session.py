@@ -12,7 +12,12 @@ from collections.abc import Mapping
 from functools import partial
 from pathlib import Path
 
-from ._requests import SessionRequest, StartBenchmarkSession, StartProjectSession
+from ._requests import (
+    ScreenServiceCandidates,
+    SessionRequest,
+    StartBenchmarkSession,
+    StartProjectSession,
+)
 from ._static_round import CONFIG, LEVEL_KEY, configuration
 
 _PROJECT_OPTIONS = (
@@ -93,6 +98,7 @@ def run_session(
     external_knowledge=None, external_provider=None,
     external_project=None, external_provider_for=None, report_metadata=None,
     complete_project=None,
+    box_search_profiles=None, box_search_lease=None, cancellation=None,
 ) -> dict:
     """Run one typed session operation with dependencies supplied by the host."""
     from .. import evaluator, executor, indexer
@@ -302,6 +308,13 @@ def run_session(
     if state._uses_managed_service(plan) or state._uses_managed_service(manifest):
         if getattr(request, "confirm_domain_empty", False):
             raise ValueError("Service-reuse cleanup requires --cleanup-receipt")
+        if isinstance(request, ScreenServiceCandidates):
+            from ._service_search import screen_candidates
+
+            return screen_candidates(
+                root, request.candidates, ranking_policy_for=ranking_policy_for,
+                profiles=box_search_profiles, lease=box_search_lease, cancellation=cancellation,
+            )
         if request.action == "profile":
             try:
                 return state.service_command(
@@ -353,7 +366,8 @@ def run_session(
             page=request.page, external_provider_for=external_provider_for,
         )
     if (
-        request.action in ("baseline", "refresh-references", "resume", "profile")
+        isinstance(request, ScreenServiceCandidates)
+        or request.action in ("baseline", "refresh-references", "resume", "profile")
         or getattr(request, "end_search", False)
         or getattr(request, "retry_of", None)
         or getattr(request, "repair_reason", None)

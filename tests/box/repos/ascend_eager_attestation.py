@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import socket
 import subprocess
@@ -17,6 +18,54 @@ _REQUIRED_FILES = {"config.json", "model.safetensors", "tokenizer.json", "tokeni
 _SHARD_INDEX = "model.safetensors.index.json"
 _SHARDED_REQUIRED_FILES = (_REQUIRED_FILES - {"model.safetensors"}) | {_SHARD_INDEX}
 _IGNORED_SIDECARS = {"verified-source.json"}
+
+
+def eager_config(model, vllm_root, ascend_root, versions, *, max_tokens, engine_overrides=None):
+    from inferrsi.box.repos.vllm_ascend import VllmAscendConfig
+
+    base_engine_args = {
+        "dtype": "bfloat16",
+        "enforce_eager": True,
+        "tensor_parallel_size": 1,
+        "pipeline_parallel_size": 1,
+        "data_parallel_size": 1,
+        "enable_expert_parallel": False,
+        "distributed_executor_backend": "mp",
+        "max_model_len": 512,
+        "max_num_batched_tokens": 512,
+        "max_num_seqs": 2,
+        "gpu_memory_utilization": 0.2,
+        "enable_prefix_caching": True,
+        "enable_lora": False,
+        "seed": 1024,
+        "disable_log_stats": True,
+    }
+    if engine_overrides:
+        base_engine_args.update(engine_overrides)
+    return VllmAscendConfig(
+        model=model,
+        engine_args=base_engine_args,
+        default_sampling_params={
+            "temperature": 0.0,
+            "max_tokens": max_tokens,
+            "ignore_eos": True,
+        },
+        use_v2_model_runner=True,
+        source_roots={"vllm": str(vllm_root), "vllm_ascend": str(ascend_root)},
+        expected_versions=versions,
+    )
+
+def reject_model_redirect():
+    if os.environ.get("VLLM_MODEL_REDIRECT_PATH"):
+        raise ValueError("qualification has unsupported local model overrides")
+
+
+def verify_model_inputs(model, config):
+    require(
+        config.model == model and config.tokenizer == model
+        and config.hf_config_path in (None, model) and config.trust_remote_code is False,
+        "live engine input differs from the attested mount",
+    )
 
 
 def require(condition: bool, message: str) -> None:
