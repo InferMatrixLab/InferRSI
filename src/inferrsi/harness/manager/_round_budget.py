@@ -10,9 +10,12 @@ budget, and it does not confine the filesystem.
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+
+_FRACTIONAL_OFFSET = re.compile(r"\.(\d+)([+-]\d{2}:\d{2}(?::\d{2})?)$", re.ASCII)
 
 
 class BudgetError(ValueError):
@@ -167,21 +170,34 @@ def advance(
     raise BudgetError("No exact reservation for this plan/run")
 
 
-def _deadline(deadline_utc: str, now: datetime) -> datetime:
-    if type(deadline_utc) is not str or now.tzinfo is None:
-        raise BudgetError("deadline and now must be timezone-aware")
+def parse_deadline(deadline_utc: str) -> datetime:
+    """Parse an ISO-8601 timezone-aware deadline consistently across Python 3.10+."""
+    if type(deadline_utc) is not str:
+        raise BudgetError("deadline must be a timezone-aware timestamp")
+    normalized = deadline_utc[:-1] + "+00:00" if deadline_utc.endswith("Z") else deadline_utc
+    normalized = _FRACTIONAL_OFFSET.sub(
+        lambda match: "." + match.group(1)[:6].ljust(6, "0") + match.group(2),
+        normalized,
+        count=1,
+    )
     try:
-        deadline = datetime.fromisoformat(deadline_utc)
+        deadline = datetime.fromisoformat(normalized)
     except ValueError as exc:
         raise BudgetError("deadline must be a timezone-aware timestamp") from exc
-    if deadline.tzinfo is None:
+    if deadline.tzinfo is None or deadline.utcoffset() is None:
         raise BudgetError("deadline and now must be timezone-aware")
     return deadline
 
 
+def _deadline(deadline_utc: str, now: datetime) -> datetime:
+    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise BudgetError("deadline and now must be timezone-aware")
+    return parse_deadline(deadline_utc)
+
+
 def ensure_open(deadline_utc: str, now: datetime) -> None:
-    """Refuse a new attempt after the lane deadline. Reservation does not check time."""
-    if now > _deadline(deadline_utc, now):
+    """Refuse a new attempt at or after the lane deadline. Reservation does not check time."""
+    if now >= _deadline(deadline_utc, now):
         raise BudgetError("lane deadline passed")
 
 
