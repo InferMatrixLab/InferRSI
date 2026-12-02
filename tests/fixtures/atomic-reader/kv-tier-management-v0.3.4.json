@@ -1,0 +1,21 @@
+{
+  "source_commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+  "entrypoint": "systems/engines/lmcache/kv-tier-management/SKILL.md",
+  "revision": "sha256:660a1c66749011a10e5a20c34e0ccf162011544b0fb25c3fe9b5378f5ffa801c",
+  "resources": {
+    "systems/engines/lmcache/kv-tier-management/SKILL.md": "e6938f20791e374c016553e2ede729e65f56f8fd28b32894df6cb8248d708217"
+  },
+  "l2_resources": [],
+  "dependencies": {},
+  "metadata_sha256": "3b56246fee220e92163005b1eb754bab48abb8498fd88b49bb5009c3213ec003",
+  "missing_fields": [
+    "validation"
+  ],
+  "state": "candidate",
+  "empirical_validation": "not_run",
+  "card_bytes": 4931,
+  "card_sha256": "ba2d77deba659fb13fa5bd0c3eca030cefb226f5b49822eb0b21c464139ae7ae",
+  "original_bytes": 13402,
+  "relative_links": 0,
+  "authored_license": "Apache-2.0"
+}

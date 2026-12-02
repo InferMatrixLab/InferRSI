@@ -1,0 +1,271 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang-Omni extension ownership and lifecycle validation",
+    "summary": "Place model, request-builder, scheduler, runner and communication changes at their actual owners and test completion plus abort/streaming failures.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang-omni source snapshot 2cfb3b67becb437b70751defe37e63d3af4eedb0"
+      ],
+      "conditions": [
+        "Fix architecture, checkpoint, endpoint and input/output behavior before selecting a similar pipeline.",
+        "Choose the reference pipeline by scheduling and state requirements rather than modality alone."
+      ]
+    },
+    "limitations": [
+      "Mocked or CPU lifecycle tests do not validate the real model, accelerator or media quality.",
+      "A factory or registry import failure should be diagnosed at its consumer rather than hidden or silently ignored.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang_omni",
+    "backend": "common",
+    "scenario": "omni.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.omni.extension_lifecycle_validation.json",
+        "sha256": "561346497fe5e6032c22cd5df3930cd2f340aea6a3500e372307b912a688d0ac"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_model_integration.md",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/prepared_request_queue.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/tests/unit_test/scheduling/test_prepared_request_queue.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_model_integration.md",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/prepared_request_queue.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/tests/unit_test/scheduling/test_prepared_request_queue.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "sglang_omni.common.omni.extension_lifecycle_validation.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.omni.extension_lifecycle_validation.json",
+        "byte_range": [
+          0,
+          3485
+        ],
+        "sha256": "561346497fe5e6032c22cd5df3930cd2f340aea6a3500e372307b912a688d0ac"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "path": "records/sglang_omni.common.omni.extension_lifecycle_validation.json"
+    }
+  },
+  "parts": {
+    "identity": {
+      "title": "SGLang-Omni extension ownership and lifecycle validation — schema_version, id, title, repo, backend, component, scenario",
+      "summary": "Place model, request-builder, scheduler, runner and communication changes at their actual owners and test completion plus abort/streaming failures.",
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario"
+      ],
+      "byte_range": [
+        4,
+        255
+      ],
+      "sha256": "8da7dac138d96f8a0a2d47ec6dc6d1bb18c962eb4742c4c96753de5359d1cce1"
+    },
+    "status": {
+      "title": "SGLang-Omni extension ownership and lifecycle validation — status",
+      "summary": "Place model, request-builder, scheduler, runner and communication changes at their actual owners and test completion plus abort/streaming failures.",
+      "layer": "L1",
+      "pointers": [
+        "/status"
+      ],
+      "byte_range": [
+        259,
+        279
+      ],
+      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+    },
+    "summary": {
+      "title": "SGLang-Omni extension ownership and lifecycle validation — summary",
+      "summary": "Place model, request-builder, scheduler, runner and communication changes at their actual owners and test completion plus abort/streaming failures.",
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        283,
+        443
+      ],
+      "sha256": "d1be0d0fd10219d8afc3019ccf71468884a8d0318885975b1a65e8e13b0c9546"
+    },
+    "translation": {
+      "title": "SGLang-Omni extension ownership and lifecycle validation — translations",
+      "summary": "Place model, request-builder, scheduler, runner and communication changes at their actual owners and test completion plus abort/streaming failures.",
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        447,
+        699
+      ],
+      "sha256": "3f3c31ddda14225653e253b715b7a3b464455255088f2b88aa9d196abee802b4"
+    },
+    "identity-2": {
+      "title": "SGLang-Omni extension ownership and lifecycle validation — tags",
+      "summary": "Place model, request-builder, scheduler, runner and communication changes at their actual owners and test completion plus abort/streaming failures.",
+      "layer": "L0",
+      "pointers": [
+        "/tags"
+      ],
+      "byte_range": [
+        703,
+        830
+      ],
+      "sha256": "75c8732c959f74ef6d64f4d815a9d2eae14875bcef20ff4a0c43d2db98cd59a5"
+    },
+    "sources": {
+      "title": "SGLang-Omni extension ownership and lifecycle validation — sources",
+      "summary": "Place model, request-builder, scheduler, runner and communication changes at their actual owners and test completion plus abort/streaming failures.",
+      "layer": "L1",
+      "pointers": [
+        "/sources"
+      ],
+      "byte_range": [
+        834,
+        1714
+      ],
+      "sha256": "2b6e81ab9cc399b4552a72e5767c7e58c8476893cb77a2e1e8f992fed3be09e0"
+    },
+    "skill-documents": {
+      "title": "SGLang-Omni extension ownership and lifecycle validation — skill_documents",
+      "summary": "Place model, request-builder, scheduler, runner and communication changes at their actual owners and test completion plus abort/streaming failures.",
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        1718,
+        1843
+      ],
+      "sha256": "5e6cd93ae9d8be57bb8055a6b901651a6d8b1b0b5f51ea36ef9adfcecc06644b"
+    },
+    "scope": {
+      "title": "SGLang-Omni extension ownership and lifecycle validation — applicability",
+      "summary": "Place model, request-builder, scheduler, runner and communication changes at their actual owners and test completion plus abort/streaming failures.",
+      "layer": "L1",
+      "pointers": [
+        "/applicability"
+      ],
+      "byte_range": [
+        1847,
+        2243
+      ],
+      "sha256": "87ef7e69be3729521b527b18674b7bdd8767aa34066b92291c5f3982df1b8cd7"
+    },
+    "actions": {
+      "title": "SGLang-Omni extension ownership and lifecycle validation — recommendations",
+      "summary": "Place model, request-builder, scheduler, runner and communication changes at their actual owners and test completion plus abort/streaming failures.",
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2247,
+        2550
+      ],
+      "sha256": "3cd548b4b66aa8e8df8cf4e17d8c3471fcf01f2a0293069ef4870aa00e612abc"
+    },
+    "validation": {
+      "title": "SGLang-Omni extension ownership and lifecycle validation — validation_plan",
+      "summary": "Place model, request-builder, scheduler, runner and communication changes at their actual owners and test completion plus abort/streaming failures.",
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        2554,
+        2838
+      ],
+      "sha256": "f3f919a9bc7d32a2b0891ed5cb7c8a1889e0ace05299d11fbb4aeec92c23a33b"
+    },
+    "limits": {
+      "title": "SGLang-Omni extension ownership and lifecycle validation — limitations",
+      "summary": "Place model, request-builder, scheduler, runner and communication changes at their actual owners and test completion plus abort/streaming failures.",
+      "layer": "L1",
+      "pointers": [
+        "/limitations"
+      ],
+      "byte_range": [
+        2842,
+        3393
+      ],
+      "sha256": "9b8580d53134381861786490e866d0618e6c17e728a34988e2c2d9a55793a303"
+    },
+    "verification": {
+      "title": "SGLang-Omni extension ownership and lifecycle validation — verification",
+      "summary": "Place model, request-builder, scheduler, runner and communication changes at their actual owners and test completion plus abort/streaming failures.",
+      "layer": "L1",
+      "pointers": [
+        "/verification"
+      ],
+      "byte_range": [
+        3397,
+        3482
+      ],
+      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+    }
+  }
+}

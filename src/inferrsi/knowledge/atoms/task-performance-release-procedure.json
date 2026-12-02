@@ -1,0 +1,55 @@
+{
+  "metadata": {
+    "id": "task-performance-release-procedure",
+    "kind": "knowledge",
+    "entrypoint": "body.md",
+    "title": "Run the release performance procedure",
+    "state": "candidate",
+    "applicability": {
+      "scope": "Optimization of a specified metric under fixed workload, quality and resource constraints.",
+      "input_contract": "Actual hardware, model, engine, script and flags, benchmark, acceptance criteria, current diagnosis, permitted changes and budget.",
+      "produced_artifact": "Baseline and candidate measurements, quality checks, trade-offs and final replay.",
+      "refusal_point": "Record missing evidence or an exhausted search budget and identify the smallest discriminating test before declaring success."
+    },
+    "limitations": [],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "5410bc2f02bee158eed75e193efcca85dc85699b",
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
+        "sha256": "73a3df020feb505d93c93bcf6c4f75137647c70d3158c18d232846ec72346b2b"
+      }
+    ],
+    "attribution": "InferRSI contributors",
+    "empirical_validation": "not_run",
+    "atom": {
+      "layer": "L2",
+      "when": {
+        "task": [
+          "task-performance"
+        ]
+      },
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
+        "byte_range": [
+          4644,
+          6113
+        ],
+        "sha256": "9d751fcf9bddd51dd39f22d861bb2caf43d7867d3e6f6ade445251ac69120485"
+      }
+    }
+  },
+  "content": {
+    "body.md": {
+      "text": "## Run the procedure\n\n1. Replay the supplied benchmark unchanged. Pin requests, shape/batch mix, concurrency, warmup, timing boundary, repetitions, aggregation rule and quality oracle. Capture the baseline distribution and end-to-end output on the actual engine and device.\n2. Identify the stage dominating the target metric. If the user chose profiling, collect diagnostic traces separately from timed measurements. If they declined, use existing traces and benchmark evidence. Separate queueing, prefill, decode, transfer or modality generation where observable. Estimate how much changing that stage can move the end-to-end metric.\n3. Choose one change inside the allowed search space whose mechanism matches the measured bottleneck and the installed hardware/engine. Record the predicted profile signature. Compare the candidate against retained references using the same workload, quality evaluation and resource conditions. Alternate unchanged baseline and candidate trials only when the approved brief selects AB/BA. If the sequential guard marks a reference stale, refresh both the initial baseline and the incumbent before submitting another candidate.\n4. After each change, compare the target metric, uncertainty and quality gate. Restore the incumbent if quality fails or the benefit is indistinguishable. When the bottleneck moves, revisit the evidence within the approved profiling choice. Recheck the selected change end to end with the original script.\n\n"
+    }
+  }
+}

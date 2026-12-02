@@ -118,7 +118,7 @@ def test_write_token_is_confined_to_a_no_checkout_publisher():
 
 def test_optional_notes_failure_cannot_skip_an_otherwise_valid_publication():
     job = workflow()["jobs"]["publish"]
-    assert job["needs"] == ["plan", "build", "notes"]
+    assert job["needs"] == ["plan", "build", "windows-tasks", "notes"]
     assert "always() && !cancelled()" in job["if"]
     assert "needs.build.result == 'success'" in job["if"]
     assert "needs.notes.result" not in job["if"]
@@ -126,6 +126,27 @@ def test_optional_notes_failure_cannot_skip_an_otherwise_valid_publication():
                 if step.get("with", {}).get("name") == "release-notes"]
     assert len(optional) == 1
     assert optional[0]["continue-on-error"] is True
+
+
+def test_windows_replay_uses_the_same_distribution_and_gates_publication():
+    jobs = workflow()["jobs"]
+    windows = jobs["windows-tasks"]
+    assert windows["needs"] == ["plan", "build"]
+    assert windows["runs-on"] == "windows-latest"
+    generation = "needs.build.outputs.generation"
+    replay = "needs.windows-tasks.result"
+    assert f"{generation} != ''" in windows["if"]
+    publish = jobs["publish"]["if"]
+    assert f"({generation} != '' && {replay} == 'success')" in publish
+    assert f"({generation} == '' && {replay} == 'skipped')" in publish
+    assert "vars.INFERRSI_ATOMIC_RELEASE_APPROVAL == 'automatic'" in publish
+    assert f"format('{{0}}@{{1}}', needs.plan.outputs.commit, {generation})" in publish
+    actions = [("build", "upload"), ("windows-tasks", "download"), ("publish", "download")]
+    for job, action in actions:
+        step = next(step for step in jobs[job]["steps"]
+                    if step.get("with", {}).get("name") == "release-distributions")
+        assert step["uses"] == f"actions/{action}-artifact@v4"
+        assert "run-id" not in step["with"]
 
 
 @pytest.fixture
@@ -154,11 +175,11 @@ def publisher(tmp_path, request):
     dist = tmp_path / "dist"
     dist.mkdir()
     checksums = []
+    wheel_sha256 = hashlib.sha256(b"synthetic package").hexdigest()
     for name in ("inferrsi-1.2.3.whl", "inferrsi-1.2.3.tar.gz",
                  "inferrsi-codex-plugin-v1.2.3.zip", "inferrsi-workswarm-plugin-v1.2.3.zip"):
         (dist / name.replace("1.2.3", release_tag[1:])).write_bytes(b"synthetic package")
-        checksums.append(hashlib.sha256(b"synthetic package").hexdigest() + "  " +
-                         name.replace("1.2.3", release_tag[1:]))
+        checksums.append(wheel_sha256 + "  " + name.replace("1.2.3", release_tag[1:]))
     (dist / "SHA256SUMS").write_text("\n".join(checksums) + "\n", encoding="utf-8", newline="\n")
     blocks = []
     for step in workflow()["jobs"]["publish"]["steps"]:
@@ -188,6 +209,7 @@ def publisher(tmp_path, request):
                    RUNNER_TEMP=str(tmp_path),
                    GH_TOKEN="fake-no-access", GH_REPO="example/release", DEFAULT_BRANCH="main",
                    RELEASE_TAG=release_tag, RELEASE_COMMIT=COMMIT, PREVIOUS_TAG=previous_tag,
+                   RELEASE_GENERATION=f"sha256:{'3' * 64}",
                    NOTES_START_TAG=notes_start, REVIEWED_NOTES=str(reviewed).lower(),
                    PRERELEASE="true", WEEKLY=str(release_tag == "v0.3.0").lower())
         env.update(inputs)
@@ -195,6 +217,7 @@ def publisher(tmp_path, request):
             "failure" if state and state.get("failed_notes_download") else
             "success" if state and state.get("ai_summary") else "skipped"
         )
+        env["WINDOWS_WHEEL_SHA256"] = inputs.get("WINDOWS_WHEEL_SHA256", wheel_sha256)
         result = subprocess.run([bash, str(script)], cwd=tmp_path, env=env,
                                 capture_output=True, text=True, timeout=30)
         entries = [json.loads(line) for line in log_path.read_text().splitlines()] if (
@@ -215,6 +238,12 @@ def test_publisher_only_creates_a_tag_and_publishes_its_release(publisher):
         {"operation": "upload_plugin", "name": "inferrsi-workswarm-plugin-v1.2.3.zip"},
         {"operation": "publish_release"},
     ]
+
+
+def test_publisher_accepts_legacy_without_a_windows_wheel_receipt(publisher):
+    result, mutations = publisher(RELEASE_GENERATION="", WINDOWS_WHEEL_SHA256="")
+    assert result.returncode == 0, result.stderr
+    assert mutations[-1] == {"operation": "publish_release"}
 
 
 def test_ai_notes_are_text_and_keep_the_publication_mutation_boundary(publisher, tmp_path):
@@ -243,6 +272,8 @@ def test_unusable_notes_artifact_does_not_block_ordinary_publication(publisher, 
     {"RELEASE_TAG": "--help"}, {"RELEASE_TAG": "v1.2.3\nrefs/heads/main"},
     {"RELEASE_COMMIT": "main"}, {"RELEASE_COMMIT": "1" * 39},
     {"PREVIOUS_TAG": "refs/heads/main"}, {"PRERELEASE": "yes"},
+    {"WINDOWS_WHEEL_SHA256": ""}, {"WINDOWS_WHEEL_SHA256": "1" * 64},
+    {"RELEASE_GENERATION": "invalid"}, {"RELEASE_GENERATION": ""},
 ])
 def test_invalid_publication_inputs_cannot_write(publisher, inputs):
     result, mutations = publisher(**inputs)

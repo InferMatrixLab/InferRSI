@@ -1,0 +1,271 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "vLLM-Omni stage ownership and constrained execution search",
+    "summary": "Trace pipeline contracts, replica affinity and transfer lifetimes before changing placement, parallelism, batching or execution modes.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-project/vllm-omni source snapshot 52194f24fa42e14d1c5e096f4bea4dc7f95cffa1"
+      ],
+      "conditions": [
+        "Choose one concrete model pipeline and record input/output, state, schedule unit, device and termination per stage.",
+        "Separate immutable model topology from resolved deployment configuration."
+      ]
+    },
+    "limitations": [
+      "Lower resolution, fewer diffusion steps, quantization and approximate caches require their own quality budgets.",
+      "A schema field or accepted configuration is not proof of runtime support for every model/backend combination.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm_omni",
+    "backend": "common",
+    "scenario": "omni.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.omni.stage_ownership_and_search.json",
+        "sha256": "1d82d50dfdfa694e9a4207e4da2da935854e1fdd632a0fbe22c076cbaf7c9bcb"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/config/stage_config.py#L229-L399",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/engine/stage_pool.py#L465-L509",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/distributed/omni_connectors/connectors/base.py#L12-L103",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/config/stage_config.py#L229-L399",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/engine/stage_pool.py#L465-L509",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/distributed/omni_connectors/connectors/base.py#L12-L103",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "vllm_omni.common.omni.stage_ownership_and_search.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.omni.stage_ownership_and_search.json",
+        "byte_range": [
+          0,
+          3430
+        ],
+        "sha256": "1d82d50dfdfa694e9a4207e4da2da935854e1fdd632a0fbe22c076cbaf7c9bcb"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "path": "records/vllm_omni.common.omni.stage_ownership_and_search.json"
+    }
+  },
+  "parts": {
+    "identity": {
+      "title": "vLLM-Omni stage ownership and constrained execution search — schema_version, id, title, repo, backend, component, scenario",
+      "summary": "Trace pipeline contracts, replica affinity and transfer lifetimes before changing placement, parallelism, batching or execution modes.",
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario"
+      ],
+      "byte_range": [
+        4,
+        249
+      ],
+      "sha256": "d3dadcac930e0806bde427754e76ccbff05da2a0f98f7be44d384b2afcdf6160"
+    },
+    "status": {
+      "title": "vLLM-Omni stage ownership and constrained execution search — status",
+      "summary": "Trace pipeline contracts, replica affinity and transfer lifetimes before changing placement, parallelism, batching or execution modes.",
+      "layer": "L1",
+      "pointers": [
+        "/status"
+      ],
+      "byte_range": [
+        253,
+        273
+      ],
+      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+    },
+    "summary": {
+      "title": "vLLM-Omni stage ownership and constrained execution search — summary",
+      "summary": "Trace pipeline contracts, replica affinity and transfer lifetimes before changing placement, parallelism, batching or execution modes.",
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        277,
+        424
+      ],
+      "sha256": "c58add47b34579eabed141a581a4518cb648ba18fca1fd204892ba3b29b581f9"
+    },
+    "translation": {
+      "title": "vLLM-Omni stage ownership and constrained execution search — translations",
+      "summary": "Trace pipeline contracts, replica affinity and transfer lifetimes before changing placement, parallelism, batching or execution modes.",
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        428,
+        678
+      ],
+      "sha256": "5fbc233821d45a1419f432fe8937e3966384477d04f1b0db8cb79489e1c29f8b"
+    },
+    "identity-2": {
+      "title": "vLLM-Omni stage ownership and constrained execution search — tags",
+      "summary": "Trace pipeline contracts, replica affinity and transfer lifetimes before changing placement, parallelism, batching or execution modes.",
+      "layer": "L0",
+      "pointers": [
+        "/tags"
+      ],
+      "byte_range": [
+        682,
+        791
+      ],
+      "sha256": "797602a5976c19322356be73f32e67f997775837d14d4c657d34f926f37b5250"
+    },
+    "sources": {
+      "title": "vLLM-Omni stage ownership and constrained execution search — sources",
+      "summary": "Trace pipeline contracts, replica affinity and transfer lifetimes before changing placement, parallelism, batching or execution modes.",
+      "layer": "L1",
+      "pointers": [
+        "/sources"
+      ],
+      "byte_range": [
+        795,
+        1665
+      ],
+      "sha256": "69e153b1a6e4f6082b86d3047b6f2b243f41b457e31c0aba08f103b6f706a948"
+    },
+    "skill-documents": {
+      "title": "vLLM-Omni stage ownership and constrained execution search — skill_documents",
+      "summary": "Trace pipeline contracts, replica affinity and transfer lifetimes before changing placement, parallelism, batching or execution modes.",
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        1669,
+        1788
+      ],
+      "sha256": "4deeb03245c4aee063c274221b50f8c276680114512195806191c0eeaed9ad96"
+    },
+    "scope": {
+      "title": "vLLM-Omni stage ownership and constrained execution search — applicability",
+      "summary": "Trace pipeline contracts, replica affinity and transfer lifetimes before changing placement, parallelism, batching or execution modes.",
+      "layer": "L1",
+      "pointers": [
+        "/applicability"
+      ],
+      "byte_range": [
+        1792,
+        2180
+      ],
+      "sha256": "53aa42665ed25cb5dff4e21683ee69df2944a3ed52a8710986e24d9dad01d88f"
+    },
+    "actions": {
+      "title": "vLLM-Omni stage ownership and constrained execution search — recommendations",
+      "summary": "Trace pipeline contracts, replica affinity and transfer lifetimes before changing placement, parallelism, batching or execution modes.",
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2184,
+        2488
+      ],
+      "sha256": "3d240cd2f9aa2748e0760ba3ef73caaca1850a87a49b788f87e560195b9afec9"
+    },
+    "validation": {
+      "title": "vLLM-Omni stage ownership and constrained execution search — validation_plan",
+      "summary": "Trace pipeline contracts, replica affinity and transfer lifetimes before changing placement, parallelism, batching or execution modes.",
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        2492,
+        2766
+      ],
+      "sha256": "9c478274b985b124ebbbdf482554ddb23a424f96306225f2a247d65910475780"
+    },
+    "limits": {
+      "title": "vLLM-Omni stage ownership and constrained execution search — limitations",
+      "summary": "Trace pipeline contracts, replica affinity and transfer lifetimes before changing placement, parallelism, batching or execution modes.",
+      "layer": "L1",
+      "pointers": [
+        "/limitations"
+      ],
+      "byte_range": [
+        2770,
+        3338
+      ],
+      "sha256": "11cb9c9663b7395bc8454409e489d3a570479d2ca27f1d539a8f8b7ed9f3a057"
+    },
+    "verification": {
+      "title": "vLLM-Omni stage ownership and constrained execution search — verification",
+      "summary": "Trace pipeline contracts, replica affinity and transfer lifetimes before changing placement, parallelism, batching or execution modes.",
+      "layer": "L1",
+      "pointers": [
+        "/verification"
+      ],
+      "byte_range": [
+        3342,
+        3427
+      ],
+      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+    }
+  }
+}

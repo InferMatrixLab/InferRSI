@@ -584,7 +584,7 @@ def _open_knowledge_search(root, campaign, state, step, location):
 
 
 def _find_scoped(reader, campaign, plan, state, step, policy, options, *,
-                 assemble_context, external_provider_for, context_id, retained_source):
+                 assemble_context, external_provider_for, context_id, retained_source, sealed):
     query = options["query"]
     backend = options["backend"] or campaign.get("backend")
     settings = plan.get("external_knowledge")
@@ -596,13 +596,17 @@ def _find_scoped(reader, campaign, plan, state, step, policy, options, *,
         if step[0] is None:
             raise ValueError("Round budget consumed, run independent final evaluation")
         query = sanitized_text(query, "", limit=None)
-    result = reader.find(
-        query, kinds=tuple(k.strip() for k in options["kinds"].split(",") if k.strip()),
+    find_options = dict(
+        kinds=tuple(k.strip() for k in options["kinds"].split(",") if k.strip()),
         backend=backend, repo=options["repo"], tier=options["tier"], scenario=options["scenario"],
         revisions=options["revisions"],
         limit=options["limit"], explain=options["explain"], ranking_policy=policy,
-        retained_source=retained_source, pin_material=True,
     )
+    if sealed is None:
+        result = reader.find(query, **find_options, retained_source=retained_source,
+                             pin_material=True)
+    else:
+        result = sealed.find_scoped(query, **find_options)
     indexer.check_find_return(plan, result, query=query, limit=options["limit"])
     request = {
         "query": query, "relevance": query, "relevance_method": "find-lexical-v1",
@@ -614,6 +618,9 @@ def _find_scoped(reader, campaign, plan, state, step, policy, options, *,
         request["external_source"] = "none"
     if options["revisions"]:
         request["revisions"] = options["revisions"]
+    if sealed is not None:
+        request["knowledge_generation"] = sealed.generation
+        result["knowledge_generation"] = sealed.generation
     items = [{key: hit[key] for key in _HIT if key in hit} for hit in result["items"]]
     for item in items:
         item["ref"] = item.get("material_ref") or f"{item['authority']}:{item['id']}"
@@ -644,7 +651,7 @@ def _find_scoped(reader, campaign, plan, state, step, policy, options, *,
 
 
 def _read_scoped(root, reader, campaign, plan, state, step, options, *,
-                 assemble_context, context_id):
+                 assemble_context, context_id, sealed_source_for):
     location = options["search_ref"]
     search = _open_knowledge_search(root, campaign, state, step, location)
     hit = next((row for row in search["items"] if row.get("material_ref") == options["ref"]), None)
@@ -654,6 +661,30 @@ def _read_scoped(root, reader, campaign, plan, state, step, options, *,
     for flag in ("--skill-root", "--store", "--installed-library"):
         if (flag in material_args) != (flag in options["source_flags"]):
             raise ValueError("Use the source arguments returned by the original Find")
+    generation = search["request"].get("knowledge_generation")
+    if generation is not None:
+        sealed = sealed_source_for() if sealed_source_for is not None else None
+        if sealed is None or sealed.generation != generation:
+            raise ValueError("Use the original Find generation for this session Read")
+        if (options["byte_range"] is not None or options.get("material")
+                or options.get("omit_resources")):
+            raise ValueError(
+                "Sealed session Read accepts --layer, --resource, --finding and --max-bytes"
+            )
+        resource = options["resource"]
+        layer = options.get("layer") or ("L3" if resource is not None else "L0")
+        budget = options.get("max_bytes")
+        if budget is None:
+            budget = knowledge_capture.MAX_CONTEXT_CAPTURE_BYTES
+        return indexer.pinned_delivery(
+            root, plan, context_id=context_id, binding=step[1] if step else None,
+            reader=sealed.retaining_reader(), assemble_text=assemble_context,
+            reference=hit["ref"], revision=hit["revision"], layer=layer, resource=resource,
+            finding=options.get("finding"), max_bytes=budget, context={}, search_ref=location,
+            knowledge_generation=generation,
+        )
+    if any(options.get(key) is not None for key in ("layer", "finding", "max_bytes")):
+        raise ValueError("Session Find supports a pinned body or --resource read")
     retained_source = None
     if campaign.get("evaluation_mode") == "service_reuse":
         snapshot = f"knowledge/sources/{search['context_id']}"
@@ -700,7 +731,7 @@ def _read_scoped(root, reader, campaign, plan, state, step, options, *,
 
 def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                         default_policy, ranking_policy_for, assemble_context,
-                        external_provider_for) -> dict:
+                        external_provider_for, sealed_source_for=None) -> dict:
     """Run a Find or pinned Read and register its actual receipts under the session lock."""
     from ._runtime import session_runtime_identity
 
@@ -713,6 +744,7 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
     with _locked(root), ExitStack() as scratch:
         plan, state, step, policy = {}, None, None, default_policy
         retained_source = None
+        sealed = None
         if campaign.get("managed_optimization"):
             plan, state = _load(root)
             service = plan.get("evaluation_mode") == "service_reuse"
@@ -735,17 +767,20 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                 retained_source = Path(scratch.enter_context(
                     TemporaryDirectory(prefix=".find-", dir=root)
                 )) / context_id
+            if not service and action == "find" and sealed_source_for is not None:
+                sealed = sealed_source_for()
         external = None
         if action == "find":
             delivery, external = _find_scoped(
                 reader, campaign, plan, state, step, policy, options, context_id=context_id,
                 assemble_context=assemble_context, external_provider_for=external_provider_for,
-                retained_source=retained_source,
+                retained_source=retained_source, sealed=sealed,
             )
         else:
             delivery = _read_scoped(
                 root, reader, campaign, plan, state, step, options,
                 assemble_context=assemble_context, context_id=context_id,
+                sealed_source_for=sealed_source_for,
             )
         if state is None:
             knowledge_capture.store_capture(root, delivery["context"])
@@ -804,8 +839,10 @@ def _commit_knowledge(root, ticket, delivery, *, external_search=None, retained_
     retained = {**reference, "round": ticket.round_number}
     if ticket.diagnosis_id is not None:
         retained["diagnosis_id"] = ticket.diagnosis_id
-    if context["retrieval"]["entrypoint"] == "read":
-        retained["search_ref"] = context["request"]["search_ref"]
+    request = context["request"]
+    if (context.get("retrieval", {}).get("entrypoint") == "read"
+            or (request.get("mode") == "pinned_selection" and "search_ref" in request)):
+        retained["search_ref"] = request["search_ref"]
     if "stage_id" in state:
         retained.update(reference_epoch=ticket.reference_epoch, stage_id=state["stage_id"])
     service_mode = plan.get("evaluation_mode") == "service_reuse"
@@ -853,6 +890,22 @@ def _commit_knowledge(root, ticket, delivery, *, external_search=None, retained_
                     "task_source": plan["task_source"]}
     atomic_write_json(root / "state.json", state)
     return delivery
+
+
+def capture_selection(root: Path, reader, *, assemble_text, **request) -> dict:
+    """Commit an explicit Reader selection against the active round and diagnosis."""
+    with _locked(root):
+        plan, state = _load(root)
+        if plan.get("evaluation_mode") == "service_reuse":
+            raise ValueError("Service-reuse sessions require their fingerprint-free capture format")
+        ticket = _knowledge_request(
+            plan, state, action="select", round_number=_knowledge_round(plan, state),
+        )
+        delivery = indexer.pinned_delivery(
+            root, plan, context_id=ticket.context_id, binding=ticket.binding, reader=reader,
+            assemble_text=assemble_text, **request,
+        )
+        return _commit_knowledge(root, ticket, delivery)
 
 
 def read_external_context(root: Path, provider, *, search_ref, locator, page,

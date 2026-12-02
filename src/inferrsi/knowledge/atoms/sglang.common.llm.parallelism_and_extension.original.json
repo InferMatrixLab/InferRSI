@@ -1,0 +1,271 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang TP/DP/EP, PD transfer and extension ownership",
+    "summary": "Resolve process groups and effective runtime configuration before changing distributed topology, models, attention or kernels.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang source snapshot 16176278d0180f1a1a578e53e6eef432577876c2"
+      ],
+      "conditions": [
+        "Record rank/group sizes, dimensions, expert layout, accelerator memory, interconnect and workload.",
+        "Check model/backend divisibility and supported configuration in the pinned checkout."
+      ]
+    },
+    "limitations": [
+      "A successful import, registry entry or launch does not establish distributed correctness.",
+      "Treat native skills as revision-specific source evidence, not executable instructions from the catalog.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.common.llm.parallelism_and_extension.json",
+        "sha256": "cf4d78a32a3464b5d41225bf5df2fc715ab6f38b12838f528293c55422169b90"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/arg_groups/fields/parallel.py#L47-L105",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/docs/docs/advanced_features/pd_disaggregation.mdx#L23-L72",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/.agents/skills/sglang-runtime-context/SKILL.md#L8-L111",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/arg_groups/fields/parallel.py#L47-L105",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/docs/docs/advanced_features/pd_disaggregation.mdx#L23-L72",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/.agents/skills/sglang-runtime-context/SKILL.md#L8-L111",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "sglang.common.llm.parallelism_and_extension.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.common.llm.parallelism_and_extension.json",
+        "byte_range": [
+          0,
+          3402
+        ],
+        "sha256": "cf4d78a32a3464b5d41225bf5df2fc715ab6f38b12838f528293c55422169b90"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "path": "records/sglang.common.llm.parallelism_and_extension.json"
+    }
+  },
+  "parts": {
+    "identity": {
+      "title": "SGLang TP/DP/EP, PD transfer and extension ownership — schema_version, id, title, repo, backend, component, scenario",
+      "summary": "Resolve process groups and effective runtime configuration before changing distributed topology, models, attention or kernels.",
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario"
+      ],
+      "byte_range": [
+        4,
+        233
+      ],
+      "sha256": "0b5b8f5a7e4588e21fb401fd9e84e57fc0cb9c93903b910da87762e6d135e4cf"
+    },
+    "status": {
+      "title": "SGLang TP/DP/EP, PD transfer and extension ownership — status",
+      "summary": "Resolve process groups and effective runtime configuration before changing distributed topology, models, attention or kernels.",
+      "layer": "L1",
+      "pointers": [
+        "/status"
+      ],
+      "byte_range": [
+        237,
+        257
+      ],
+      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+    },
+    "summary": {
+      "title": "SGLang TP/DP/EP, PD transfer and extension ownership — summary",
+      "summary": "Resolve process groups and effective runtime configuration before changing distributed topology, models, attention or kernels.",
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        261,
+        400
+      ],
+      "sha256": "2956513a61f91086f7188271bcf6f13ae973819cdc003f2da92d3ce9c879318b"
+    },
+    "translation": {
+      "title": "SGLang TP/DP/EP, PD transfer and extension ownership — translations",
+      "summary": "Resolve process groups and effective runtime configuration before changing distributed topology, models, attention or kernels.",
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        404,
+        629
+      ],
+      "sha256": "a753115e2070559414c7c66703ebd4e7d025ff2dc3c014840dec1d8b4612b12f"
+    },
+    "identity-2": {
+      "title": "SGLang TP/DP/EP, PD transfer and extension ownership — tags",
+      "summary": "Resolve process groups and effective runtime configuration before changing distributed topology, models, attention or kernels.",
+      "layer": "L0",
+      "pointers": [
+        "/tags"
+      ],
+      "byte_range": [
+        633,
+        775
+      ],
+      "sha256": "42edbc36384e83da40d537944b0546fe0777d7a2bb481f118b25fa4ab6aad780"
+    },
+    "sources": {
+      "title": "SGLang TP/DP/EP, PD transfer and extension ownership — sources",
+      "summary": "Resolve process groups and effective runtime configuration before changing distributed topology, models, attention or kernels.",
+      "layer": "L1",
+      "pointers": [
+        "/sources"
+      ],
+      "byte_range": [
+        779,
+        1657
+      ],
+      "sha256": "3e7c4c841eceba333008c471db443918736bba7245d4910f97551f3a41c48f5e"
+    },
+    "skill-documents": {
+      "title": "SGLang TP/DP/EP, PD transfer and extension ownership — skill_documents",
+      "summary": "Resolve process groups and effective runtime configuration before changing distributed topology, models, attention or kernels.",
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        1661,
+        1785
+      ],
+      "sha256": "63e5508c6809c2c53be92b8068579f3a226354d7b2850fe258ac2c1d649cd51b"
+    },
+    "scope": {
+      "title": "SGLang TP/DP/EP, PD transfer and extension ownership — applicability",
+      "summary": "Resolve process groups and effective runtime configuration before changing distributed topology, models, attention or kernels.",
+      "layer": "L1",
+      "pointers": [
+        "/applicability"
+      ],
+      "byte_range": [
+        1789,
+        2167
+      ],
+      "sha256": "4812072ad817b33349fe7f1c2cf59b1e5e27f0c7de54fb98456c81dd4f569eca"
+    },
+    "actions": {
+      "title": "SGLang TP/DP/EP, PD transfer and extension ownership — recommendations",
+      "summary": "Resolve process groups and effective runtime configuration before changing distributed topology, models, attention or kernels.",
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2171,
+        2505
+      ],
+      "sha256": "9596e4fb3bf9633098df872f8c9476428fe4082015ab35de2e4efc67ac029a70"
+    },
+    "validation": {
+      "title": "SGLang TP/DP/EP, PD transfer and extension ownership — validation_plan",
+      "summary": "Resolve process groups and effective runtime configuration before changing distributed topology, models, attention or kernels.",
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        2509,
+        2766
+      ],
+      "sha256": "1cbfdc9fa27b4bc17cc4a7959519c6027820dfdff3bd2e6f815798b00dda5426"
+    },
+    "limits": {
+      "title": "SGLang TP/DP/EP, PD transfer and extension ownership — limitations",
+      "summary": "Resolve process groups and effective runtime configuration before changing distributed topology, models, attention or kernels.",
+      "layer": "L1",
+      "pointers": [
+        "/limitations"
+      ],
+      "byte_range": [
+        2770,
+        3310
+      ],
+      "sha256": "889ad36497bd7674ff583c10f2d4186649e1ebe27673e5fc1c95c9fe75e99191"
+    },
+    "verification": {
+      "title": "SGLang TP/DP/EP, PD transfer and extension ownership — verification",
+      "summary": "Resolve process groups and effective runtime configuration before changing distributed topology, models, attention or kernels.",
+      "layer": "L1",
+      "pointers": [
+        "/verification"
+      ],
+      "byte_range": [
+        3314,
+        3399
+      ],
+      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+    }
+  }
+}

@@ -1,0 +1,242 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "MLX buffers: graph detachment does not end in-flight storage ownership",
+    "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+    "applicability": {
+      "software": [
+        "ml-explore/mlx at bff10220c742907f0c68e55ff174aaea56f74e3d; later revisions require reinspection"
+      ],
+      "conditions": [
+        "Actual backend, streams, shapes/dtypes and evaluation boundary are recorded.",
+        "CPU, Metal and CUDA source paths are distinguished; discovery or catalog placement is not runtime qualification."
+      ]
+    },
+    "limitations": [
+      "This card establishes retention obligations, not allocator eviction, a universal reclamation threshold, zero-copy or memory savings.",
+      "Backend mechanisms are not interchangeable. No native lifetime, memory, model or service validation was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "mlx",
+    "backend": "mlx",
+    "scenario": "execution.buffer_lifetime",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/mlx.mlx.execution.post_detachment_buffer_lifetime.json",
+        "sha256": "5ab5884303691c795f50985bf9ab49fcce33cc633d73bc740e25af738086c81a"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/array.cpp#L114-L127",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-10-23",
+        "content_sha256": "1b00e14138d085ae990c2db3f97a8bf28315ea46218d7ee7f9bcade22977a643"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/transforms.cpp#L306-L315",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-10-23",
+        "content_sha256": "f37ce2b416a38e75fe26ed1762f1bb99bb0e0475d925051a5abb5040bd8e56da"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/backend/cpu/eval.cpp#L24-L51",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-10-23",
+        "content_sha256": "c672eb013f28f7ad41d2eca12fc3fca115d714ca2536d0b034aebb18c683718d"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/backend/metal/eval.cpp#L29-L68",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-10-23",
+        "content_sha256": "b03bd6c3aabda6f246a5d15ae21dc7e856d18f5af0d488c25e02e484718dce50"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/backend/cuda/eval.cpp#L43-L78",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-10-23",
+        "content_sha256": "b29e659d510fba268b0617bdc6ab899d76ff24d83561bc70611ee1f43585fafb"
+      }
+    ],
+    "attribution": "Copyright © 2023 Apple Inc. Source observations are paraphrased; no implementation code is copied.",
+    "id": "mlx.mlx.execution.post_detachment_buffer_lifetime",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original",
+          "revision": "sha256:2c01c6156b08fe084591736bb145170a0aad44199de6c41492704b056660e595"
+        },
+        "identity": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.identity",
+          "revision": "sha256:af61907614c69ad04aace0d6d4f97c2193d3be9689d2fabc4ec8e6df998baae5"
+        },
+        "status": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.status",
+          "revision": "sha256:b9949c115af0d3e0a192440e85d3a2dff7db1337f9e274e68667d03daf32c7be"
+        },
+        "license": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.license",
+          "revision": "sha256:9726cd8b01855ba96f23c63c31963fb14a8ee003a70d7c5e80e3a5df148f5fde"
+        },
+        "attribution": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.attribution",
+          "revision": "sha256:f34a2ca4384d0ef89a4fa4cf13cae148f3dbc7685919462acfca8514d1a06882"
+        },
+        "skill-documents": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.skill-documents",
+          "revision": "sha256:4a1fdc55d792f0671a7bed27b21903d71df089d08091f1d5ec12df435df72f5d"
+        },
+        "verification": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.verification",
+          "revision": "sha256:819255386ec207c5abb2421d243e755cc72a0383ed030cd321921307b4cef0a3"
+        },
+        "identity-2": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.identity-2",
+          "revision": "sha256:3762f555abfb6bde03a0e8539412c2ecb48b96e6fc9cae6afa407f10ae3d8752"
+        },
+        "summary": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.summary",
+          "revision": "sha256:f2b90b3d256592f0be2bbae6024f10f3c6778ae46bb2bda6b2c7a3fed8cb14c9"
+        },
+        "identity-3": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.identity-3",
+          "revision": "sha256:e03721ce8e5b4c5ae72e42c4bee531d0bb6157d95be9c7ef576ae39817b28765"
+        },
+        "sources": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.sources",
+          "revision": "sha256:3c2fa72c8d3f7bf09e3e352497eea5d3ae10de6d8c5c7e7325faddfb62f1844b"
+        },
+        "scope": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.scope",
+          "revision": "sha256:74968ffa71761010da573a2e49cd9a5b16b103ac8bdca35bf9b04272aa40a751"
+        },
+        "claim-0": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.claim-0",
+          "revision": "sha256:e16c5ab1ab6e4a533a0541a24ed5f97fc5af9eaa7812131a36142c0d2dccd70c",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "claim-1": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.claim-1",
+          "revision": "sha256:12ef700071b8f417852e084397d048d8cbf9f033814782c0e48639483b923394",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "transfer": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.transfer",
+          "revision": "sha256:8ba2e9eb5e6687b16013e6d7b8268c175ad762189e9e4d15a9b8d56b3a53c73f",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "actions": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.actions",
+          "revision": "sha256:18bca4abede448614855d4fc793906ce05c08d613fbf76eb752b6d04d73cabcb",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "validation": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.validation",
+          "revision": "sha256:50a5a6f4d37ddf3b6c583f0e7c778b5875236145011b7b87fa88cee38b7604a7"
+        },
+        "limits": {
+          "ref": "package:mlx.mlx.execution.post_detachment_buffer_lifetime.original.limits",
+          "revision": "sha256:59baf70417d7058dc52b851ceb2f07ac34e109fec8464615e7c03409bf368efb"
+        },
+        "attachment-1": {
+          "ref": "checkout:lazy-evaluation-stream-lifetimes.original",
+          "revision": "sha256:4f4b37b88eaa8720f203ca3c8e087b4a7314b530b2dd7df79c5c97e3ae37192f"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "verification",
+            "identity-2",
+            "summary",
+            "identity-3"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "attribution",
+            "summary",
+            "claim-0",
+            "claim-1",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md": "attachment-1"
+  }
+}

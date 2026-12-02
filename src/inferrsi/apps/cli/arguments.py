@@ -1080,10 +1080,14 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     read.add_argument("--search-ref", help="Search receipt returned by find --session")
     read.add_argument("--locator", help="External hit locator returned by find --session")
     read.add_argument("--page", type=int, help="External result page (default: 1)")
-    read.add_argument("--layer", choices=("L1",), help="Read a decision card at --revision")
+    read.add_argument(
+        "--layer",
+        choices=("L0", "L1", "L2", "L3"),
+        help="Read a layer at --revision. Legacy sources support L1.",
+    )
     read.add_argument("--compact", action="store_true", help="Read the compact L1 decision card")
-    read.add_argument("--finding", help="L1 Case selector returned by find --decision-cards")
-    read.add_argument("--max-bytes", type=int, help="Maximum canonical UTF-8 L1 card bytes")
+    read.add_argument("--finding", help="Select an L1 Case finding")
+    read.add_argument("--max-bytes", type=int, help="Body byte limit. Legacy: L1 only.")
     read.add_argument("--revision", help="Exact revision returned by collect or read")
     read.add_argument("--material", action="store_true")
     read.add_argument("--byte-range", nargs=2, type=int, metavar=("START", "LENGTH"),

@@ -561,7 +561,11 @@
       "tests/apps/test_apps_context_provider.py",
       "tests/apps/test_apps_knowledge.py",
       "tests/apps/test_codex_knowledge_search.py",
+      "tests/apps/test_optimization_session.py",
       "tests/harness/test_harness_generation_seal.py",
+      "tests/knowledge/test_atomic_casebooks.py",
+      "tests/knowledge/test_atomic_mlc_llm_directory.py",
+      "tests/knowledge/test_atomic_records.py",
       "tools/evaluate_indexer.py"
     ],
     "status": "retired",

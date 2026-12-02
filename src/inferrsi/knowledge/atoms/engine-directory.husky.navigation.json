@@ -1,0 +1,51 @@
+{
+  "authority": "package",
+  "metadata": {
+    "id": "engine-directory.husky.navigation",
+    "kind": "knowledge",
+    "entrypoint": "navigation.md",
+    "title": "Husky package navigation",
+    "applicability": {
+      "scope": "Navigate to the released Husky originals and their provenance."
+    },
+    "limitations": [
+      "Publisher source and licensing have not been verified."
+    ],
+    "state": "candidate",
+    "empirical_validation": "not_run",
+    "attribution": "InferMatrixLab/InferRSI contributors",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "d8cd76f10af6127f9dc42e3cb09a907a56e6bd06",
+        "path": "src/inferrsi/knowledge/atoms/engines/husky/navigation.md",
+        "sha256": "12d399242413edfa39d1d4614e4f0c6f7be4f29909309ea2540997ac800b40b4"
+      }
+    ],
+    "atom": {
+      "layer": "L0",
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/atoms/engines/husky/navigation.md",
+        "byte_range": [
+          0,
+          470
+        ],
+        "sha256": "12d399242413edfa39d1d4614e4f0c6f7be4f29909309ea2540997ac800b40b4"
+      }
+    }
+  },
+  "content": {
+    "navigation.md": {
+      "path": "engines/husky/navigation.md"
+    }
+  }
+}

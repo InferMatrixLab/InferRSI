@@ -1,0 +1,271 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang controlled tuning and model-quality gates",
+    "summary": "Filter invalid configurations before accelerator trials and rank only candidates that satisfy frozen quality, latency, error and memory constraints.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang source snapshot 16176278d0180f1a1a578e53e6eef432577876c2"
+      ],
+      "conditions": [
+        "Freeze workload distribution, trial budget, model/tokenizer, revision, topology and numerical tolerance.",
+        "Preserve arrival process, warmup, cache policy, output/EOS behavior and measurement duration."
+      ]
+    },
+    "limitations": [
+      "A single random-input throughput score or kernel parity test does not establish production performance.",
+      "Set tolerances from the reference and dtype before search; do not relax them to accept a candidate.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.common.llm.tuning_and_validation.json",
+        "sha256": "31f8cfbdc66bb0002e1622f8ec5e2a3a43239b6a59712667fdfd322bd4087eee"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/benchmark/serving.py#L1482-L1535",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/benchmark/serving.py#L2260-L2508",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/.agents/skills/kl-consistency-test/SKILL.md#L8-L88",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/benchmark/serving.py#L1482-L1535",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/benchmark/serving.py#L2260-L2508",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/.agents/skills/kl-consistency-test/SKILL.md#L8-L88",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "sglang.common.llm.tuning_and_validation.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.common.llm.tuning_and_validation.json",
+        "byte_range": [
+          0,
+          3388
+        ],
+        "sha256": "31f8cfbdc66bb0002e1622f8ec5e2a3a43239b6a59712667fdfd322bd4087eee"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "path": "records/sglang.common.llm.tuning_and_validation.json"
+    }
+  },
+  "parts": {
+    "identity": {
+      "title": "SGLang controlled tuning and model-quality gates — schema_version, id, title, repo, backend, component, scenario",
+      "summary": "Filter invalid configurations before accelerator trials and rank only candidates that satisfy frozen quality, latency, error and memory constraints.",
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario"
+      ],
+      "byte_range": [
+        4,
+        225
+      ],
+      "sha256": "efb886f5b4bc64ac1b837df288fc22b4161e8f8c794388c0550ecb63523cb27f"
+    },
+    "status": {
+      "title": "SGLang controlled tuning and model-quality gates — status",
+      "summary": "Filter invalid configurations before accelerator trials and rank only candidates that satisfy frozen quality, latency, error and memory constraints.",
+      "layer": "L1",
+      "pointers": [
+        "/status"
+      ],
+      "byte_range": [
+        229,
+        249
+      ],
+      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+    },
+    "summary": {
+      "title": "SGLang controlled tuning and model-quality gates — summary",
+      "summary": "Filter invalid configurations before accelerator trials and rank only candidates that satisfy frozen quality, latency, error and memory constraints.",
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        253,
+        414
+      ],
+      "sha256": "6b34f4c974ec1974f6391255b7c0ba440a23366db261f94938f19c14c3461897"
+    },
+    "translation": {
+      "title": "SGLang controlled tuning and model-quality gates — translations",
+      "summary": "Filter invalid configurations before accelerator trials and rank only candidates that satisfy frozen quality, latency, error and memory constraints.",
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        418,
+        653
+      ],
+      "sha256": "2b4914a33aefd4e7a933499eb032d8bb902499de17a752068c8148dca67963b3"
+    },
+    "identity-2": {
+      "title": "SGLang controlled tuning and model-quality gates — tags",
+      "summary": "Filter invalid configurations before accelerator trials and rank only candidates that satisfy frozen quality, latency, error and memory constraints.",
+      "layer": "L0",
+      "pointers": [
+        "/tags"
+      ],
+      "byte_range": [
+        657,
+        765
+      ],
+      "sha256": "078fd398d9e04f6bb89d31869340a6421a04b55748be26dce61cbff77fb73734"
+    },
+    "sources": {
+      "title": "SGLang controlled tuning and model-quality gates — sources",
+      "summary": "Filter invalid configurations before accelerator trials and rank only candidates that satisfy frozen quality, latency, error and memory constraints.",
+      "layer": "L1",
+      "pointers": [
+        "/sources"
+      ],
+      "byte_range": [
+        769,
+        1622
+      ],
+      "sha256": "f3f0cbe6ebb30f0447b90b6365cc62198b94a39764b278b987efa6f8aebde4b9"
+    },
+    "skill-documents": {
+      "title": "SGLang controlled tuning and model-quality gates — skill_documents",
+      "summary": "Filter invalid configurations before accelerator trials and rank only candidates that satisfy frozen quality, latency, error and memory constraints.",
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        1626,
+        1749
+      ],
+      "sha256": "7d7f822b1bb3aef54899a39e3785a5912e91d349f75010657a4ee785b5a87b60"
+    },
+    "scope": {
+      "title": "SGLang controlled tuning and model-quality gates — applicability",
+      "summary": "Filter invalid configurations before accelerator trials and rank only candidates that satisfy frozen quality, latency, error and memory constraints.",
+      "layer": "L1",
+      "pointers": [
+        "/applicability"
+      ],
+      "byte_range": [
+        1753,
+        2146
+      ],
+      "sha256": "dc5ce20618e8aac9b5cf8d57b2c2932a1f92b610c348e7888f99e1042b51972a"
+    },
+    "actions": {
+      "title": "SGLang controlled tuning and model-quality gates — recommendations",
+      "summary": "Filter invalid configurations before accelerator trials and rank only candidates that satisfy frozen quality, latency, error and memory constraints.",
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2150,
+        2447
+      ],
+      "sha256": "58e71ba0e583659ceb52543fd88d26eb8b8d9c55c5be9aef458c26b1c014b776"
+    },
+    "validation": {
+      "title": "SGLang controlled tuning and model-quality gates — validation_plan",
+      "summary": "Filter invalid configurations before accelerator trials and rank only candidates that satisfy frozen quality, latency, error and memory constraints.",
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        2451,
+        2742
+      ],
+      "sha256": "c88c1b520cf25b0b6aeff2d4dbc32c7837a045ccf474fc19aa0dd78efa6248b7"
+    },
+    "limits": {
+      "title": "SGLang controlled tuning and model-quality gates — limitations",
+      "summary": "Filter invalid configurations before accelerator trials and rank only candidates that satisfy frozen quality, latency, error and memory constraints.",
+      "layer": "L1",
+      "pointers": [
+        "/limitations"
+      ],
+      "byte_range": [
+        2746,
+        3296
+      ],
+      "sha256": "6cc49a7cfe503be71bf9cd6776c70ab862be7ce03d654d297d23c0908334296f"
+    },
+    "verification": {
+      "title": "SGLang controlled tuning and model-quality gates — verification",
+      "summary": "Filter invalid configurations before accelerator trials and rank only candidates that satisfy frozen quality, latency, error and memory constraints.",
+      "layer": "L1",
+      "pointers": [
+        "/verification"
+      ],
+      "byte_range": [
+        3300,
+        3385
+      ],
+      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+    }
+  }
+}

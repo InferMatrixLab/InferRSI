@@ -10,15 +10,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from inferrsi.harness import indexer
-from inferrsi.harness.records import campaign_records, knowledge_capture
+from inferrsi.harness import executor, indexer, manager
+from inferrsi.harness.records import atomic_capture, campaign_records, knowledge_capture
 from inferrsi.knowledge._skill_selection import validate_relevance_method
+from inferrsi.knowledge.atomic_reader import AtomicReader, PinnedSource
 from inferrsi.knowledge.catalog import BACKENDS
 from inferrsi.knowledge.context_projection import (
     PROVENANCE_FIELDS,
     assemble_context_text,
     context_item,
 )
+from inferrsi.knowledge.ranking_policy import managed_ranking_policy
 
 from .knowledge import capture_contexts, prepare_retrieval
 
@@ -30,6 +32,16 @@ def create_campaign(root: Path, campaign_id: str, *, target: float | None = None
     return campaign_records.create_campaign(
         root, campaign_id, target=target, noise=noise, synthetic=synthetic, backend=backend,
         profile_first=profile_first, backends=BACKENDS,
+    )
+
+
+def capture_selection(root: Path, source: PinnedSource, reference: str, *,
+                      permits, **request) -> dict:
+    """Supply the same Reader as an ordinary read to the managed campaign."""
+    return manager.run_session(
+        manager.SelectSessionKnowledge(session=root, reference=reference, **request),
+        knowledge_reader=AtomicReader(source, permits=permits), assemble_text=assemble_context_text,
+        ranking_policy_for=managed_ranking_policy, assess_packaged=executor.assess_packaged_task,
     )
 
 
@@ -145,6 +157,11 @@ def verify_capture(raw: bytes) -> tuple[dict | None, str]:
     document, state = knowledge_capture.verify_capture(raw)
     if document is None:
         return None, state
+    if document["request"].get("mode") == "pinned_selection":
+        try:
+            atomic_capture.verify_stored(document)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None, "atomic_receipt_mismatch"
     if assemble_context_text(document["contexts"]) != document["assembled_text"]:
         return None, "assembly_mismatch"
     return document, "verified"

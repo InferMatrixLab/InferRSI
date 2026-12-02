@@ -1,0 +1,271 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "vLLM extension boundaries and correctness gates",
+    "summary": "Scope scheduler, attention, quantization or connector changes to their owner and preserve sampling, cancellation, lifetime and distributed contracts.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-project/vllm source snapshot 2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5"
+      ],
+      "conditions": [
+        "Write the trigger, current/desired behavior, affected owners and allowed numerical differences.",
+        "Verify the requested behavior is not already available through the resolved configuration."
+      ]
+    },
+    "limitations": [
+      "Greedy equality alone does not validate stochastic speculative decoding.",
+      "Native inference tests depend on repository fixtures and compatible dependencies; bypassing conftest is not engine validation.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.extension_correctness_gates.json",
+        "sha256": "9434c947b8512332db9cece2d7ff5bf1578dc5797194e9c2991361e022d62aca"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/attention/selector.py#L105-L225",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/distributed/kv_transfer/kv_connector/v1/base.py#L371-L408",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/sample/rejection_sampler.py#L46-L71",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/attention/selector.py#L105-L225",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/distributed/kv_transfer/kv_connector/v1/base.py#L371-L408",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm/blob/2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5/vllm/v1/sample/rejection_sampler.py#L46-L71",
+        "type": "source",
+        "commit": "2521446ac8c92937b5a32b7dc2a84ef7fa8e99c5",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "vllm.common.llm.extension_correctness_gates.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.extension_correctness_gates.json",
+        "byte_range": [
+          0,
+          3346
+        ],
+        "sha256": "9434c947b8512332db9cece2d7ff5bf1578dc5797194e9c2991361e022d62aca"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "path": "records/vllm.common.llm.extension_correctness_gates.json"
+    }
+  },
+  "parts": {
+    "identity": {
+      "title": "vLLM extension boundaries and correctness gates — schema_version, id, title, repo, backend, component, scenario",
+      "summary": "Scope scheduler, attention, quantization or connector changes to their owner and preserve sampling, cancellation, lifetime and distributed contracts.",
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario"
+      ],
+      "byte_range": [
+        4,
+        226
+      ],
+      "sha256": "dbd1be8b8c79c5f99153c3c7e4392286cd9435d6758edc1b7fc291696a3151dc"
+    },
+    "status": {
+      "title": "vLLM extension boundaries and correctness gates — status",
+      "summary": "Scope scheduler, attention, quantization or connector changes to their owner and preserve sampling, cancellation, lifetime and distributed contracts.",
+      "layer": "L1",
+      "pointers": [
+        "/status"
+      ],
+      "byte_range": [
+        230,
+        250
+      ],
+      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+    },
+    "summary": {
+      "title": "vLLM extension boundaries and correctness gates — summary",
+      "summary": "Scope scheduler, attention, quantization or connector changes to their owner and preserve sampling, cancellation, lifetime and distributed contracts.",
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        254,
+        416
+      ],
+      "sha256": "3e91c706b92bb048dc1f9459fc2a71ad1985b2bbefad47b5ac6fdb14323ef071"
+    },
+    "translation": {
+      "title": "vLLM extension boundaries and correctness gates — translations",
+      "summary": "Scope scheduler, attention, quantization or connector changes to their owner and preserve sampling, cancellation, lifetime and distributed contracts.",
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        420,
+        659
+      ],
+      "sha256": "96803c5db9c3e128181cd9c9925036c365a09917f8cde27b246f07def74539e4"
+    },
+    "identity-2": {
+      "title": "vLLM extension boundaries and correctness gates — tags",
+      "summary": "Scope scheduler, attention, quantization or connector changes to their owner and preserve sampling, cancellation, lifetime and distributed contracts.",
+      "layer": "L0",
+      "pointers": [
+        "/tags"
+      ],
+      "byte_range": [
+        663,
+        790
+      ],
+      "sha256": "83e7f6910937ca8bbe029ed70263dee4094675d22ce2c5d036bb1594c0620e2b"
+    },
+    "sources": {
+      "title": "vLLM extension boundaries and correctness gates — sources",
+      "summary": "Scope scheduler, attention, quantization or connector changes to their owner and preserve sampling, cancellation, lifetime and distributed contracts.",
+      "layer": "L1",
+      "pointers": [
+        "/sources"
+      ],
+      "byte_range": [
+        794,
+        1646
+      ],
+      "sha256": "b700495d0e59cb34ab0e69052d3a3aa27323ec0b7215da6c886b5b12fcaf21c0"
+    },
+    "skill-documents": {
+      "title": "vLLM extension boundaries and correctness gates — skill_documents",
+      "summary": "Scope scheduler, attention, quantization or connector changes to their owner and preserve sampling, cancellation, lifetime and distributed contracts.",
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        1650,
+        1762
+      ],
+      "sha256": "8201eaed6823d5276643407d6f5698294a75e0d86586d201e5f3b8e2abe47ffd"
+    },
+    "scope": {
+      "title": "vLLM extension boundaries and correctness gates — applicability",
+      "summary": "Scope scheduler, attention, quantization or connector changes to their owner and preserve sampling, cancellation, lifetime and distributed contracts.",
+      "layer": "L1",
+      "pointers": [
+        "/applicability"
+      ],
+      "byte_range": [
+        1766,
+        2146
+      ],
+      "sha256": "ef4fbed6e4dc6fbc4a484a8a5ad06221989bafc6a62e7d6406d01ba6f6b14354"
+    },
+    "actions": {
+      "title": "vLLM extension boundaries and correctness gates — recommendations",
+      "summary": "Scope scheduler, attention, quantization or connector changes to their owner and preserve sampling, cancellation, lifetime and distributed contracts.",
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2150,
+        2425
+      ],
+      "sha256": "6794cc36041dc769dded2f04cd408054b4f31400ef2879bccec06aab240e4ff6"
+    },
+    "validation": {
+      "title": "vLLM extension boundaries and correctness gates — validation_plan",
+      "summary": "Scope scheduler, attention, quantization or connector changes to their owner and preserve sampling, cancellation, lifetime and distributed contracts.",
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        2429,
+        2704
+      ],
+      "sha256": "3f06de8f9b246e7d5ef15412dd80e91bb7ba68100b018c606698dde52aa03dd8"
+    },
+    "limits": {
+      "title": "vLLM extension boundaries and correctness gates — limitations",
+      "summary": "Scope scheduler, attention, quantization or connector changes to their owner and preserve sampling, cancellation, lifetime and distributed contracts.",
+      "layer": "L1",
+      "pointers": [
+        "/limitations"
+      ],
+      "byte_range": [
+        2708,
+        3254
+      ],
+      "sha256": "34c198620b3b80f7dbe4479b20a5ff7a2bc4587b3766089a634beb0158ed08ee"
+    },
+    "verification": {
+      "title": "vLLM extension boundaries and correctness gates — verification",
+      "summary": "Scope scheduler, attention, quantization or connector changes to their owner and preserve sampling, cancellation, lifetime and distributed contracts.",
+      "layer": "L1",
+      "pointers": [
+        "/verification"
+      ],
+      "byte_range": [
+        3258,
+        3343
+      ],
+      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+    }
+  }
+}
