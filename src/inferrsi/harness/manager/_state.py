@@ -266,8 +266,9 @@ def status(root: Path) -> dict:
 
 
 def inspect_session_status(root: Path) -> dict:
-    """Read retained status without acquiring a lock or resolving a pending attempt."""
+    """Read retained status and distinguish a live search from unverified retirement."""
     from ._runtime import session_runtime_identity
+    from ._service_search import cleanup_status
 
     plan, control = _control(root)
     if plan.get("schema_version") == 4:
@@ -280,6 +281,8 @@ def inspect_session_status(root: Path) -> dict:
     if plan.get("evaluation_mode") == "service_reuse":
         plan, state = _service_load(root, plan, control, read_only=True)
         result = _service_status_with_rounds(root, plan, state)
+        if cleanup := cleanup_status(root, result):
+            return cleanup
         if result["final_block_reason"] not in _SERVICE_RUNTIME_ERRORS:
             return result
         result["can_continue"] = False
@@ -3225,6 +3228,7 @@ def _service_reusable_round(state):
 def service_command(root, request, *, ranking_policy_for=None):
     """Service-mode operations inside the shared controller's lock and control record."""
     from .. import executor
+    from ._service_search import cleanup_error, cleanup_pending, cleanup_status
 
     action = request.action
     plan, control = _control(root)
@@ -3237,9 +3241,11 @@ def service_command(root, request, *, ranking_policy_for=None):
             result["read_only"] = True
         else:
             indexer.resolve_frozen_ranking(plan, ranking_policy_for, read_only=True)
-        return result
+        return cleanup_status(root, result) or result
     _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
+        if cleanup_pending(root):
+            raise cleanup_error()
         plan, state = _control(root)
         if error := state.get("integrity_error"):
             if action == "recover":
