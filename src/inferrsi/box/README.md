@@ -77,3 +77,5 @@ supervisor.
 
 For native vLLM serving with eager Ascend workers, see the
 [vLLM-Ascend adapter](repos/vllm_ascend/README.md#native-vllm-serving).
+For native `vllm serve --omni` Diffusion serving on Ascend NPU, see the
+[vLLM-Omni adapter](repos/vllm_omni/README.md).
