@@ -47,6 +47,8 @@ def _execution(plan, args, staged, *, legacy_service):
             fields[intake.EXECUTION_PROTOCOL] = lifetime
     if lifetime == "attempt":
         primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
+        stages = [settings, *(row["settings"] for row in plan.get("stage_transitions", []))]
+        profiles = any("profile" in stage["commands"] for stage in stages)
         quality = settings["quality"]
         comparator = "at_least" if quality["direction"] == "maximize" else "at_most"
         relative = quality["mode"] == "baseline_comparison"
@@ -59,6 +61,7 @@ def _execution(plan, args, staged, *, legacy_service):
                 "protocol.quality_metric": quality["key"],
                 "protocol.quality_unit": quality["unit"],
                 "protocol.quality_benchmark": quality["dataset"],
+                "protocol.profiling": "yes" if profiles else "no",
                 "protocol.quality_comparator": comparator,
                 "protocol.quality_limit": quality["tolerance" if relative else "threshold"],
                 "protocol.timing_boundary": settings["conditions"]["timing_scope"],

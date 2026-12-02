@@ -251,6 +251,19 @@
       "required_before": ["baseline_measurement"]
     },
     {
+      "path": "protocol.profiling",
+      "user_choice": true,
+      "maps_to": "campaign-protocol",
+      "batch": 3,
+      "type": "choice",
+      "question": "Should this performance campaign collect new profiling traces?",
+      "options": [
+        {"value": "yes", "hint": "collect diagnostic traces separately from the timed benchmark"},
+        {"value": "no", "hint": "use benchmark results and existing evidence without collecting new traces"}
+      ],
+      "required_before": ["baseline_measurement", "candidate_search"]
+    },
+    {
       "path": "protocol.comparison",
       "user_choice": true,
       "maps_to": "campaign-protocol",
