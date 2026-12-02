@@ -246,3 +246,18 @@ def test_ranking_space_step_membership_ignores_the_callers_decimal_context():
         assert RankingSpace({"body": (0, 1, 0.1)}).check(
             RankingPolicy("candidate", {"body": 0.3})
         ).weights["body"] == 0.3
+
+
+def test_managed_resolver_accepts_names_or_unregistered_candidate_configurations():
+    from inferrsi.knowledge.ranking_policy import managed_ranking_policy
+
+    assert managed_ranking_policy("applicability") is MANAGED_RANKING_POLICIES["applicability"]
+    candidate = RankingPolicy("trial", {"body": 0.5})
+    assert managed_ranking_policy(candidate.receipt()) == candidate
+    assert managed_ranking_policy(candidate.configuration()) == candidate
+    for name in MANAGED_RANKING_POLICIES:
+        with pytest.raises(ValueError, match="registered name"):
+            managed_ranking_policy({**candidate.configuration(), "id": name})
+    for unknown in ("unavailable", ["default"]):
+        with pytest.raises(ValueError, match="Unknown frozen ranking policy"):
+            managed_ranking_policy(unknown)
