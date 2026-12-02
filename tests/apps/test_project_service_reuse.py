@@ -107,7 +107,7 @@ def test_service_round_exports_its_diagnosis_trace(campaign, tmp_path):
     diagnosis = call(campaign, "diagnose", "--bottleneck", "Host", "--evidence", summary,
                      "--step-results", steps)["diagnosis"]
     submit(campaign, version="candidate", a=80, b=80)
-    trace = json.loads((campaign["root"] / "diagnosis-traces/round-001.trace.json").read_bytes())
+    trace, = json.loads((campaign["root"] / "diagnosis.trace.json").read_bytes())["traceEvents"]
     assert trace["round"] == 1 and trace["diagnoses"][0]["diagnosis_id"] == diagnosis["id"]
 
 

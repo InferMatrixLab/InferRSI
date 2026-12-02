@@ -58,35 +58,35 @@ def _legacy_steps(root, diagnosis):
     return _validate_steps(steps)
 
 
-def round_trace_path(number: int) -> str:
-    if type(number) is not int or number < 1:
-        raise ValueError("Expected a positive optimization round number")
-    return f"diagnosis-traces/round-{number:03d}.trace.json"
-
-
 def round_diagnoses(state: dict) -> dict:
     """Group distinct structured diagnoses by the round that actually used them."""
     structured = {d["id"]: d for d in state.get("diagnoses", ())
                   if "step_results" in d or d.get("trace_path")}
     if not structured:
         return {}
+    groups = {}
     rounds = defaultdict(set)
     attempts = state.get("attempts", state.get("rounds", ()))
     for record in chain(attempts, state.get("unrun_attempts", ()), (state.get("pending") or {},)):
-        if record.get("kind") == "round" and record.get("diagnosis_id") in structured:
+        if record.get("kind") == "round":
             number = record.get("round_number")
             if number is None:  # Packaged and AB/BA sessions identify rounds by candidate ID.
                 number = int(record["candidate_id"].removeprefix("candidate-"))
-            rounds[record["diagnosis_id"]].add(number)
+            if type(number) is not int or number < 1:
+                raise ValueError("Expected a positive optimization round number")
+            groups.setdefault(number, [])
+            if record.get("diagnosis_id") in structured:
+                rounds[record["diagnosis_id"]].add(number)
 
-    groups = defaultdict(list)
+    if not rounds:
+        return {}
     for identity, diagnosis in structured.items():
         for number in rounds[identity]:
             groups[number].append(diagnosis)
     return groups
 
 
-def round_trace(root: Path, number: int, diagnoses: list[dict]) -> dict:
+def _round_trace(root: Path, number: int, diagnoses: list[dict]) -> dict:
     summaries, events = [], []
     for pid, diagnosis in enumerate(diagnoses, start=1):
         steps = (diagnosis["step_results"] if "step_results" in diagnosis
@@ -106,3 +106,10 @@ def round_trace(root: Path, number: int, diagnoses: list[dict]) -> dict:
                          "status": step["status"], "result": step["result"]},
             })
     return {"schema_version": 3, "round": number, "diagnoses": summaries, "traceEvents": events}
+
+
+def campaign_trace(root: Path, groups: dict) -> dict:
+    """Each outer entry is a complete Chrome trace for one numeric round."""
+    return {"schema_version": 4, "traceEvents": [
+        _round_trace(root, number, groups[number]) for number in sorted(groups)
+    ]}

@@ -197,13 +197,14 @@ step is pending or skipped. For example, a baseline diagnosis could record:
 ]
 ```
 
-After submitting a round, open its file in the campaign’s `diagnosis-traces/`
-directory, for example `round-001.trace.json` for round 1. Inspect
-`diagnoses[].bottleneck` and each step’s result in `traceEvents[].args.result`.
-A diagnosis reused across rounds contributes all seven steps to each round’s
-file. A retry using a different diagnosis adds a separate seven-step group to
-that round’s file. A diagnosis awaiting submission retains its steps in
-`state.json`. Its `trace_paths` map lists the exported files by round number.
+After a round uses a structured diagnosis, open `diagnosis.trace.json` at the
+campaign root. The outer `traceEvents` array contains one object per submitted
+round in numeric order. Find the desired `round`, read `diagnoses[].bottleneck`,
+then inspect that object's `traceEvents[].args.result`. Each distinct diagnosis
+used by that round contributes seven steps, including a diagnosis reused from
+an earlier round. Rounds without seven-step results have an empty event array.
+For Perfetto, extract the round object, for example with
+`jq '.traceEvents[] | select(.round == 1)' diagnosis.trace.json > round-001.trace.json`.
 Timestamps mark when the diagnosis was recorded. Use the referenced profiler
 artifacts for measured intervals.
 

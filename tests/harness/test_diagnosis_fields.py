@@ -41,7 +41,7 @@ def test_invalid_step_results_are_rejected(tmp_path, invalid):
         read_step_results(path)
 
 
-def test_per_round_trace_imports_old_diagnoses_and_deduplicates_retries(tmp_path):
+def test_campaign_trace_groups_retry_diagnoses_without_duplicating_rounds(tmp_path):
     archived = tmp_path / "diagnosis-traces" / "diagnosis-old.trace.json"
     archived.parent.mkdir()
     older = {"id": "diagnosis-old", "recorded_at": 10, "reference_epoch": 0,
@@ -58,14 +58,16 @@ def test_per_round_trace_imports_old_diagnoses_and_deduplicates_retries(tmp_path
     retry = {**old_attempt, "diagnosis_id": current["id"]}
     state = {"diagnoses": [older, {"id": "summary-only"}, current], "rounds": [],
              "attempts": [old_attempt]}
-    output = tmp_path / "diagnosis-traces/round-001.trace.json"
+    output = tmp_path / "diagnosis.trace.json"
     publication.save_state(tmp_path, state, durable_write_json)
-    assert len(json.loads(output.read_bytes())["traceEvents"]) == 7
+    first, = json.loads(output.read_bytes())["traceEvents"]
+    assert len(first["traceEvents"]) == 7
     state["pending"] = retry
     publication.save_state(tmp_path, state, durable_write_json)
     state["attempts"].append(retry)
     publication.save_state(tmp_path, state, durable_write_json)
-    trace = json.loads(output.read_bytes())
+    trace, = json.loads(output.read_bytes())["traceEvents"]
+    assert trace["round"] == 1
     assert [d["diagnosis_id"] for d in trace["diagnoses"]] == [older["id"], current["id"]]
     assert [e["pid"] for e in trace["traceEvents"]] == [1] * 7 + [2] * 7
     assert all(e["args"]["round"] == 1 for e in trace["traceEvents"])
@@ -81,8 +83,8 @@ def test_interrupted_trace_publish_recovers_committed_state(tmp_path, monkeypatc
     state = {"rounds": [{"kind": "round", "round_number": 1, "diagnosis_id": "d1"}],
              "diagnoses": [diagnosis]}
     publication.save_state(tmp_path, state, durable_write_json)
-    directory = tmp_path / "diagnosis-traces"
-    original = (directory / "round-001.trace.json").read_bytes()
+    output = tmp_path / "diagnosis.trace.json"
+    original = output.read_bytes()
     state["pending"] = {"kind": "round", "round_number": 2, "diagnosis_id": "d1"}
     with monkeypatch.context() as m:
         def interrupted(path, value):
@@ -94,31 +96,57 @@ def test_interrupted_trace_publish_recovers_committed_state(tmp_path, monkeypatc
         m.setattr(publication, "durable_write_json", interrupted)
         with pytest.raises(OSError, match="interrupted"):
             publication.save_state(tmp_path, state, durable_write_json)
-    output = directory / "round-002.trace.json"
-    assert not output.exists()
+    assert output.read_bytes() == original
     publication.recover(tmp_path)
-    assert (directory / "round-001.trace.json").read_bytes() == original
-    assert output.is_file() == state_committed
-    if state_committed:
-        assert len(json.loads(output.read_bytes())["traceEvents"]) == 7
+    groups = json.loads(output.read_bytes())["traceEvents"]
+    assert [group["round"] for group in groups] == ([1, 2] if state_committed else [1])
+    assert groups[0] == json.loads(original)["traceEvents"][0]
+    assert all(len(group["traceEvents"]) == 7 for group in groups)
     assert not list(tmp_path.glob("*.pending"))
 
 
-def test_old_pending_export_backfills_only_committed_rounds(tmp_path):
+@pytest.mark.parametrize("recovery", [False, True])
+def test_older_exports_backfill_only_committed_rounds_in_numeric_order(tmp_path, recovery):
     diagnosis = {"id": "d1", "bottleneck": "host", "recorded_at": 10, "reference_epoch": None,
-                 "trace_path": "diagnosis.trace.json", "step_results": diagnosis_steps()}
-    state = {"rounds": [{"kind": "round", "round_number": 2, "diagnosis_id": "d1"}],
-             "diagnoses": [diagnosis]}
+                 "step_results": diagnosis_steps(), "trace_paths": {
+                     "2": "diagnosis-traces/round-002.trace.json",
+                     "10": "diagnosis-traces/round-010.trace.json",
+                 }}
+    state = {"rounds": [{"kind": "round", "round_number": n, "diagnosis_id": "d1"}
+                        for n in (10, 2)], "diagnoses": [diagnosis]}
     durable_write_json(tmp_path / "state.json", state)
-    durable_write_json(tmp_path / ".diagnosis.trace.pending", {
-        "schema_version": 2, "diagnoses": [{"diagnosis_id": "d1", "rounds": [2, 3]}],
-    })
-    publication.recover(tmp_path)
-    relative = "diagnosis-traces/round-002.trace.json"
-    assert list(tmp_path.rglob("*.trace.json")) == [tmp_path / relative]
+    if recovery:
+        durable_write_json(tmp_path / ".diagnosis.trace.pending", {
+            "schema_version": 2, "diagnoses": [{"diagnosis_id": "d1", "rounds": [2, 3, 10]}],
+        })
+        publication.recover(tmp_path)
+    else:
+        publication.save_state(tmp_path, state, durable_write_json)
+    path = tmp_path / "diagnosis.trace.json"
+    assert list(tmp_path.rglob("*.trace.json")) == [path]
+    assert [g["round"] for g in json.loads(path.read_bytes())["traceEvents"]] == [2, 10]
     committed = json.loads((tmp_path / "state.json").read_bytes())
-    assert committed["diagnoses"][0]["trace_paths"] == {"2": relative}
+    assert committed["diagnoses"][0]["trace_paths"] == {"2": path.name, "10": path.name}
     assert not list(tmp_path.glob("*.pending"))
+
+
+def test_campaign_includes_rounds_without_steps_before_and_after_a_structured_round(tmp_path):
+    state = {"rounds": [{"kind": "round", "candidate_id": "candidate-001"}],
+             "diagnoses": [{"id": "summary-only"}]}
+    path = tmp_path / "diagnosis.trace.json"
+    publication.save_state(tmp_path, state, durable_write_json)
+    assert not path.exists()
+    state["diagnoses"].append({"id": "d2", "bottleneck": "host", "recorded_at": 10,
+                               "reference_epoch": None, "step_results": diagnosis_steps()})
+    second = {"kind": "round", "candidate_id": "candidate-002", "diagnosis_id": "d2"}
+    state["pending"] = second
+    publication.save_state(tmp_path, state, durable_write_json)
+    state["rounds"].append(second)
+    state["pending"] = {"kind": "round", "candidate_id": "candidate-003",
+                        "diagnosis_id": "summary-only"}
+    publication.save_state(tmp_path, state, durable_write_json)
+    groups = json.loads(path.read_bytes())["traceEvents"]
+    assert [(g["round"], len(g["traceEvents"])) for g in groups] == [(1, 0), (2, 7), (3, 0)]
 
 
 def test_measurement_fields_parses_full_template():

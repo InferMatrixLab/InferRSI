@@ -24,24 +24,28 @@ for the selected round, in both layouts and in offline/live views:
 | Final selection | Caller-declared candidate/option choices, reasons, knowledge references and trace attempts. This is selection **to try**, not adoption after validation. |
 | Execution results | Every recorded candidate/run in the round, its verdict, quality, measured values and post-validation decision. Caller decisions remain separate from run records; disagreements are visible. Open the exact run for change and execution evidence. |
 
-When recording a seven-step diagnosis, pass `--step-results steps.json` to
-`session diagnose`. Submitting a round that uses the diagnosis writes one file
-in the campaign’s `diagnosis-traces/` directory. For round 28, open
-`diagnosis-traces/round-028.trace.json` directly in an editor or in Perfetto.
-The top-level `round` is 28. Read `diagnoses[].bottleneck` for the hypothesis
-and `traceEvents[].args.result` for each step’s observation or reason.
-Event names run from `R28 / objective` to `R28 / confirmation`.
+Pass `--step-results steps.json` to `session diagnose` to record the seven
+results in session state. Once a submitted round uses a structured diagnosis,
+open `diagnosis.trace.json` at the campaign root. Its outer `traceEvents` array
+holds one object per submitted optimization round in numeric order. Each object
+contains `round`, `diagnoses` with the bottleneck, and its own `traceEvents`
+array with the step results under `args.result`.
 
-Two rounds that use the same diagnosis each get the full seven steps. A retry
-under a new diagnosis adds its seven steps to the same round file, linked by
-`args.diagnosis_id`. Reusing the same diagnosis on a retry keeps one set.
-Before submission the results are retained in `state.json`. Once bound,
-the diagnosis’s `trace_paths` maps round numbers to campaign-relative paths.
-Summary-only diagnoses continue to use `--evidence`. Earlier structured
-diagnoses with recorded round links can also be exported on the next diagnosis
-or round submission. See the
-[bottleneck procedure](../../../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/SKILL.md#7-confirm-with-a-new-measurement)
-for the input format.
+Two rounds using the same diagnosis each contain the full seven steps. Within
+one round, retries contribute seven events per distinct diagnosis. A round
+without structured results has empty arrays. Campaigns using only summary
+evidence continue to record their diagnoses in `state.json`.
+
+For Perfetto, extract the complete object for the round you want. For example:
+
+```sh
+jq '.traceEvents[] | select(.round == 28)' diagnosis.trace.json > round-028.trace.json
+```
+
+Open the extracted file in Perfetto. Event names run from `R28 / objective`
+to `R28 / confirmation`. The campaign file is a collection of round traces.
+The [bottleneck procedure](../../../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/SKILL.md#7-confirm-with-a-new-measurement)
+shows the input format.
 
 For an older managed capture with no recorded retrieval round, the dashboard
 verifies the file's SHA-256 and matches its path, kind and digest against the

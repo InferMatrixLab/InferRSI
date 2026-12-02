@@ -99,7 +99,7 @@ def test_sequential_round_exports_its_diagnosis_trace(one_shot, tmp_path):
     diagnosis = c.run(manager.DiagnoseSession, bottleneck="Host",
                       evidence=diagnosis_evidence(c.root), step_results=steps)["diagnosis"]
     c.submit("B", 12)
-    trace = json.loads((c.root / "diagnosis-traces/round-001.trace.json").read_bytes())
+    trace, = json.loads((c.root / "diagnosis.trace.json").read_bytes())["traceEvents"]
     assert trace["round"] == 1 and trace["diagnoses"][0]["diagnosis_id"] == diagnosis["id"]
 
 

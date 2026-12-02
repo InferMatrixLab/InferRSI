@@ -76,7 +76,7 @@ def diagnose(root, capsys):
     capsys.readouterr()
 
 
-def test_each_round_has_a_self_contained_seven_step_trace(session, capsys):
+def test_campaign_trace_contains_one_complete_object_per_round(session, capsys):
     steps = diagnosis_steps()
     source = session.parent / "steps.json"
     args = [*diagnosis_args(session, "session"), "--step-results", str(source)]
@@ -90,8 +90,8 @@ def test_each_round_has_a_self_contained_seven_step_trace(session, capsys):
     assert not list(session.rglob("*.trace.json"))
 
     submit(session, 2, capsys)
-    path1 = session / "diagnosis-traces/round-001.trace.json"
-    original = path1.read_bytes()
+    path = session / "diagnosis.trace.json"
+    original, = json.loads(path.read_bytes())["traceEvents"]
     submit(session, 3, capsys)
     steps[-1].update(status="recorded", result="TPOT unchanged in the control.")
     source.write_text(json.dumps(steps), encoding="utf-8")
@@ -99,15 +99,16 @@ def test_each_round_has_a_self_contained_seven_step_trace(session, capsys):
     second = json.loads(capsys.readouterr().out)["diagnosis"]
     submit(session, 4, capsys)
 
-    assert path1.read_bytes() == original
-    paths = sorted(session.rglob("*.trace.json"))
-    assert [p.name for p in paths] == [f"round-{n:03d}.trace.json" for n in (1, 2, 3)]
+    assert list(session.rglob("*.trace.json")) == [path]
+    bundle = json.loads(path.read_bytes())
+    assert bundle["schema_version"] == 4
+    groups = bundle["traceEvents"]
+    assert [group["round"] for group in groups] == [1, 2, 3]
+    assert groups[0] == original
     _, d1, d2 = json.loads(state.read_bytes())["diagnoses"]
-    assert d1["trace_paths"] == {str(n): f"diagnosis-traces/round-{n:03d}.trace.json"
-                                 for n in (1, 2)}
-    assert d2["trace_paths"] == {"3": "diagnosis-traces/round-003.trace.json"}
-    for number, (path, diagnosis) in enumerate(zip(paths, (first, first, second)), start=1):
-        trace = json.loads(path.read_bytes())
+    assert d1["trace_paths"] == {"1": path.name, "2": path.name}
+    assert d2["trace_paths"] == {"3": path.name}
+    for number, (trace, diagnosis) in enumerate(zip(groups, (first, first, second)), start=1):
         assert trace["schema_version"] == 3 and trace["round"] == number
         summary, = trace["diagnoses"]
         assert summary == {"diagnosis_id": diagnosis["id"], "bottleneck": diagnosis["bottleneck"],
