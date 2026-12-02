@@ -41,7 +41,8 @@ def test_measurement_fields_none_for_free_form():
         "\n".join(line.partition(":")[0] + ":" for line in _TEMPLATE.splitlines()),
         _TEMPLATE.replace("trace.json", " \t "),
         _TEMPLATE.replace(
-            "Evidence (artifact, IDs, clock, query, result and missing events)", "Evidence unrelated"
+            "Evidence (artifact, IDs, clock, query, result and missing events)",
+            "Evidence unrelated",
         ),
         _TEMPLATE.replace("(unit, endpoints, useful work, quality)", "(other hint)"),
     ],

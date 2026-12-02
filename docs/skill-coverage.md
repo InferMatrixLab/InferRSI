@@ -4,7 +4,7 @@ Generated from the registry, SKILL.md frontmatter and the two maintained
 matrices. **Do not edit by hand**; regenerate after any registry, skill,
 matrix or frozen-plan change.
 
-- Input digest: `sha256:655da2c2d211f075946a1e5e1ab7cc9ba7ad2ac84f6c3f6d531a3bb5c0dc3ea1`
+- Input digest: `sha256:ba1d2ce27b91a5bd4017a3d541624f76f57dc452df7a0e34d4876e48aab6bdf5`
 - Regenerate: `python tools/build_skill_coverage.py`
 - Verify without writing: `python tools/build_skill_coverage.py --check`
 
