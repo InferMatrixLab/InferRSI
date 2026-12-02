@@ -78,9 +78,15 @@ def dispatch(root, pending, deadline):
     raise ValueError("Runtime worker exited before acknowledging the attempt")
 
 
+def _check_binding(pending):
+    from ._static_round import binding
+
+    return binding(pending)
+
+
 def _seal_service_candidate(directory, plan, pending, deadline):
     source = service_io.safe_path(directory, plan["candidate_name"])
-    snapshot_id = pending["static_check"]["snapshot_id"]
+    snapshot_id = _check_binding(pending)["snapshot_id"]
     repo = service_io.safe_path(directory, "source-git")
     with _git_worker.scratch(directory, _git_worker.SEAL_PREFIX) as scratch:
         staging = scratch / "inputs"
@@ -108,7 +114,7 @@ def bound_service_pending(directory, pending, receipt=None):
     if receipt is None:
         receipt = _record(directory, ACCEPTED, pending["attempt_id"])
     revision = receipt.get("revision") if receipt else None
-    if (not receipt or receipt.get("snapshot_id") != pending["static_check"]["snapshot_id"]
+    if (not receipt or receipt.get("snapshot_id") != _check_binding(pending)["snapshot_id"]
             or not isinstance(revision, str) or not _REVISION.fullmatch(revision)):
         raise ValueError("Runtime receipt does not bind the retained service candidate")
     return {**pending, "revision": revision,
@@ -117,12 +123,14 @@ def bound_service_pending(directory, pending, receipt=None):
 
 def _execute(root, directory, plan, state, pending, deadline):
     from ..executor import execute_ordinary, execute_service_attempt
+    from ..executor._ordinary import execute_project_single_side
 
     service = plan.get("evaluation_mode") == "service_reuse"
+    sequential = plan.get("schema_version") == 4
     receipt = directory / "execution/execution.json"
     try:
         if candidates.identity(directory / plan["candidate_name"]) != (
-            pending["static_check"]["snapshot_id"]
+            _check_binding(pending)["snapshot_id"]
         ):
             raise ValueError("Retained candidate changed before runtime evaluation")
         if candidates.identity(root / plan["baseline_path"]) != (
@@ -138,7 +146,25 @@ def _execute(root, directory, plan, state, pending, deadline):
         if time.time() >= deadline:
             return EXPIRED
         if service:
+            if pending["kind"] == "round":
+                from ..evaluator import reference_guard, service_assessment
+
+                guard = plan.get("comparison", {}).get("reference_guard")
+                reason = reference_guard.evaluate_reference_guard_precheck(
+                    guard, pending.get("reference_guard_before"), now=pending["started_at"],
+                )
+                if reason:
+                    result = {
+                        "status": "completed", "steps": [], "reference_guard_precheck": reason,
+                        "assessment": service_assessment("INCONCLUSIVE", reason),
+                        "cleanup_verified": True, "elapsed_seconds": 0,
+                    }
+                    receipt.parent.mkdir(exist_ok=True)
+                    durable_write_json(receipt, result)
+                    return SUCCEEDED
             result = execute_service_attempt(root, directory, plan, pending, deadline)
+        elif sequential:
+            result = execute_project_single_side(root, directory, plan, deadline, pending)
         else:
             result = execute_ordinary(root, directory, plan, deadline)
     except (Exception, SystemExit) as error:
@@ -151,6 +177,11 @@ def _execute(root, directory, plan, state, pending, deadline):
 
             result = {"assessment": service_assessment("INCONCLUSIVE", "runtime_worker_error"),
                       "cleanup_verified": None}
+        elif sequential:
+            durable_write_json(directory / "coordinator-error.json", {
+                "type": type(error).__name__, "error": str(error),
+            })
+            return SUCCEEDED
         else:
             result = {"status": "error", "returncode": None, "cleanup_verified": None,
                       "coordinator_error": str(error)}
@@ -173,7 +204,7 @@ def accept(root, directory, relative):
     attempt_id = pending["attempt_id"]
     if accepted(directory, attempt_id) or _record(directory, FINISHED, attempt_id):
         return
-    deadline = pending.get("evaluation_deadline", pending["static_check"]["search_deadline"])
+    deadline = pending.get("evaluation_deadline", _check_binding(pending)["search_deadline"])
     status = EXPIRED
     receipt = {"attempt_id": attempt_id}
     service = plan.get("evaluation_mode") == "service_reuse"
@@ -184,6 +215,8 @@ def accept(root, directory, relative):
             receipt.update(binding)
             pending = bound_service_pending(directory, pending, receipt)
     if time.time() < deadline and (not service or pending["revision"] is not None):
+        if service and "pre_check" in pending:
+            receipt["accepted_at"] = time.time()
         durable_write_json(directory / ACCEPTED, receipt, exclusive=True)
         status = _execute(root, directory, plan, state, pending, deadline)
     durable_write_json(directory / FINISHED, {"attempt_id": attempt_id, "status": status},

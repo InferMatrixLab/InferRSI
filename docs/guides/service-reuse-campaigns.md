@@ -23,7 +23,8 @@ the campaign.
 Replacing a retained directory does not replace the executed version; an unavailable
 source commit makes execution INCONCLUSIVE. Older records without a source repository
 cannot establish that binding and must start a new campaign.
-With [candidate static checks](candidate-static-check.md) enabled, a round can
+With [candidate pre-checks](candidate-static-check.md) (`--candidate-pre-check=l0|l1`
+or legacy `--candidate-static-check`) enabled, a round can
 submit uncommitted files. For a candidate continuing to runtime, Harness seals
 the retained files into a private Git revision for execution, profiling and final.
 

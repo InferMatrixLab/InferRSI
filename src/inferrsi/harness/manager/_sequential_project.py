@@ -20,6 +20,7 @@ from ..records.artifact_primitives import digest, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
 from ..records.service_io import safe_path
 from . import _attempt_recovery as attempt_recovery
+from . import _static_round as static_round
 
 
 def initialize(root: Path, plan: dict) -> dict:
@@ -119,8 +120,18 @@ def load(root, *, read_only=False, records=None):
             attempt_recovery.retained(root, attempt["recovery"], directory)
         if source := attempt["observations"]["usage_source"]:
             _verify_file(root, f"{directory}/agent-usage.json", source["sha256"])
-        for name, expected in attempt["assessment"]["evidence_files"].items():
+        for name, expected in attempt["assessment"].get("evidence_files", {}).items():
             _verify_file(root, f"{directory}/{name}", expected)
+    for attempt in state.get("unrun_attempts", ()):
+        directory = attempt["path"]
+        observation = _verify_file(
+            root, f"{directory}/observation.json", attempt["observation_sha256"],
+        )
+        if json.loads(observation.read_bytes()) != {
+            key: item for key, item in attempt.items() if key != "observation_sha256"
+        }:
+            raise ValueError("Unrun attempt differs from the retained observation")
+        _verify_snapshot(root, plan, attempt, identity)
     _verify_selection(plan, state)
     if gate := state.get("cleanup_unconfirmed"):
         _state._recovery_snapshot(root, gate)
@@ -187,7 +198,7 @@ def _status(root, plan, state):
     if gate:
         blocked = "confirm_interrupted_process_cleanup"
     elif state["pending"]:
-        blocked = "recover_existing_attempt_without_relaunch"
+        blocked = static_round.recovery_action(state["pending"])
     elif state["state"] == "blocked":
         if state["reference_block_reason"] in STALE_REFERENCES:
             blocked = "refresh_stale_references"
@@ -206,12 +217,13 @@ def _status(root, plan, state):
         "task_instructions": str(root / "frozen/TASK.md"),
         "working_candidate": plan["working_candidate"], "diagnosis": diagnosis,
         "no_candidate_selected": bool(state["best"] and state["best"]["kind"] == "baseline"),
-        "latest_observation": state["attempts"][-1] if state["attempts"] else None,
+        "latest_observation": static_round.latest(state, "attempts"),
         "summary": str(root / "summary.json") if state["attempts"]
-        or state.get("terminal_inconclusive") else None,
+        or state.get("unrun_attempts") or state.get("terminal_inconclusive") else None,
         "final_attempts": _final_attempts(state), "blocked_action": blocked,
+        "pending": static_round.public(state["pending"]),
         **{key: state[key] for key in (
-            "best", "pending", "final", "reference_epoch", "initial_reference",
+            "best", "final", "reference_epoch", "initial_reference",
             "comparison_parent", "reference_guard_state", "reference_block_reason",
             "accepted_attempt_ids", "requires_current_conditions_acceptance",
         )},
@@ -245,8 +257,8 @@ def status(root, *, records=None):
     from . import _state
 
     plan, state = _state._control(root) if records is None else records
-    if state.get("integrity_error"):
-        return _state._integrity_status(root, state)
+    if blocked := _state._integrity_status(root, state):
+        return blocked
     load(root, read_only=True, records=(plan, state))
     return _status(root, plan, state)
 
@@ -303,7 +315,7 @@ def summary(root, plan, state):
         "session_usage_export": final.get("observations") if final else None,
         "knowledge_deliveries": _knowledge_summary(
             state["contexts"], lambda ref: knowledge_capture.read_retained(root, ref)),
-        "attempts": state["attempts"],
+        "attempts": [static_round.public(item) for item in state["attempts"]],
         "curve": curve,
         **{key: result[key] for key in (
             "state", "comparison", "service_lifetime", "completed_rounds", "reference_epoch",
@@ -453,7 +465,7 @@ def _publish(root, plan, state):
     return _status(root, plan, state)
 
 
-def _settle(root, plan, state, execution, *, recovery=None):
+def _settle(root, plan, state, execution, *, recovery=None, static_rejection=None):
     pending = state["pending"]
     directory = root / pending["path"]
     try:
@@ -464,16 +476,22 @@ def _settle(root, plan, state, execution, *, recovery=None):
     except (OSError, ValueError, KeyError, TypeError) as error:
         state["integrity_error"] = str(error)
     try:
-        assessment = (_inconclusive("frozen_evidence_changed") if state.get("integrity_error")
-                      else _assessment(root, plan, pending, execution))
+        if state.get("integrity_error"):
+            assessment = _inconclusive("frozen_evidence_changed")
+        elif static_rejection is not None:
+            assessment = static_rejection
+        else:
+            assessment = _assessment(root, plan, pending, execution)
     except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
         assessment = _inconclusive("missing_or_invalid_result")
     verdict = assessment["verdict"]
-    record = {**pending, "assessment": assessment, "execution": execution,
-              "settled_at": time.time(),
-              "execution_sha256": sha256(directory / "execution/execution.json")
-              if execution is not None else None,
-              "elapsed_seconds": execution.get("elapsed_seconds") if execution else None}
+    record = static_round.sanitize_record({
+        **pending, "assessment": assessment, "execution": execution,
+        "settled_at": time.time(),
+        "execution_sha256": sha256(directory / "execution/execution.json")
+        if execution is not None else None,
+        "elapsed_seconds": execution.get("elapsed_seconds") if execution else None,
+    })
     if recovery is not None:
         record["recovery"] = recovery
     state["state"] = "blocked" if verdict == "INCONCLUSIVE" else "active"
@@ -546,15 +564,27 @@ def _read_execution(root, pending):
     return execution
 
 
-def _recover(root, plan, state, *, manual=False, execution=None):
+def _recover(
+    root, plan, state, *, manual=False, execution=None,
+    cancel_static_check=None, from_runtime=False,
+):
     from . import _state
 
+    if static_round.enabled(plan):
+        static_round.reap_abandoned(root)
     pending = state["pending"]
     gate = state.get("cleanup_unconfirmed")
+    if cancel_static_check is not None and not static_round.has_check(pending):
+        raise ValueError("No waiting static check to cancel")
     if manual and gate is None:
         raise ValueError("No interrupted cleanup is awaiting confirmation")
+    if gate is not None and gate.get("stage") == "l1_probe":
+        return _state._confirm_l1_cleanup(root, plan, state, pending, gate, manual=manual)
     if pending is None:
+        static_round.repair_reports(root, plan, state)
         return status(root, records=(plan, state))
+    if static_round.has_check(pending) and gate is None and execution is None and not from_runtime:
+        return _status(root, plan, state)
     attempt = pending["path"]
     persisted = _read_execution(root, pending)
     if execution is not None and persisted != execution:
@@ -724,8 +754,12 @@ def _attempt(root, plan, state, request, kind, *, deadline, previous):
                 pending["short_check_anchor"] = anchor["value"]
         if guard_reason is not None:
             pending["reference_block_reason"] = guard_reason
+    static_round.begin(root, plan, pending, deadline)
     state["pending"] = pending
     durable_write_json(root / "state.json", state)
+    if static_round.has_check(pending):
+        static_round.retain_record(root, pending)
+        return _status(root, plan, state)
     try:
         execution = execute_project_single_side(root, directory, plan, deadline, pending)
     except (Exception, SystemExit) as error:
@@ -733,7 +767,7 @@ def _attempt(root, plan, state, request, kind, *, deadline, previous):
             "type": type(error).__name__, "error": str(error),
         })
         execution = None
-    return _recover(root, plan, state, execution=execution)
+    return _recover(root, plan, state, execution=execution, from_runtime=True)
 
 
 def run_command(root, request, *, ranking_policy_for=None):
@@ -756,7 +790,10 @@ def run_command(root, request, *, ranking_policy_for=None):
         if action == "recover":
             if request.cleanup_receipt is not None:
                 raise ValueError("One-shot cleanup uses --confirm-domain-empty")
-            return _recover(root, plan, state, manual=request.confirm_domain_empty)
+            return _recover(
+                root, plan, state, manual=request.confirm_domain_empty,
+                cancel_static_check=getattr(request, "cancel_static_check", None),
+            )
         load(root, records=(plan, state))
         if state["pending"] or state.get("cleanup_unconfirmed"):
             raise ValueError("Recover pending execution and confirm cleanup before continuing")

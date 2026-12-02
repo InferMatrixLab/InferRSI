@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 
+from inferrsi.harness.manager import _static_round as static_round
 from inferrsi.harness.records.evidence import STAGES, relative_location, sanitized_text
 
 from .dashboard_data import (
@@ -65,7 +66,7 @@ def service_inputs(plan, state, captures):
                         "items": [{**{key: item.get(key) for key in ("ref", "title", "revision")},
                                    "delivered": item["ref"] in delivered}
                                   for item in items]})
-    pending = state.get("pending")
+    pending = static_round.public(state.get("pending"))
     return public_value({"service_objectives": objectives, "stage_objectives": by_stage,
                          "service_pending": pending,
                          "managed_diagnoses": diagnoses, "managed_retrievals": queries})
@@ -87,7 +88,7 @@ def sequential_inputs(root, plan, state, summary):
     attempts = [*attempts.values(), *([pending] if pending else [])]
     return public_value({
         "comparison": plan["comparison"], "service_lifetime": plan["service_lifetime"],
-        "sequential_optimization": summary, "service_pending": pending,
+        "sequential_optimization": summary, "service_pending": static_round.public(pending),
         "service_objectives": {settings["metric_key"]: {
             "unit": settings["metric_unit"], "direction": settings["direction"],
             "aggregate": "median", "workload": settings.get("scope"),

@@ -1,6 +1,7 @@
 """Pinned act-base behavior through InferRSI's snapshot bridge."""
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -102,12 +103,51 @@ def test_single_file_uses_same_logical_name(tmp_path):
     assert inspect(baseline, candidate)["status"] == "clear"
 
 
+def test_incomplete_l1_scanner_binds_waiting_to_its_attempt(tmp_path, monkeypatch, capsys):
+    options = {"mode": "l1", "attempt_id": "round-1", "workload_id": "work"}
+    version = static.rules_version()
+    deadline = time.time() + 10
+    argv = ["scan", "base", "candidate", "base-id", "snap-id", version, str(deadline),
+            str(tmp_path / "scan"), json.dumps(options)]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    monkeypatch.setattr(static._git_worker, "await_launch", lambda *args: True)
+
+    def incomplete(*args, **kwargs):
+        raise OSError("scan interruption")
+
+    monkeypatch.setattr(static, "inspect_snapshot", incomplete)
+    static.main()
+    handoff = json.loads(capsys.readouterr().out)
+    pending = {
+        "attempt_id": "round-1",
+        "pre_check": {"snapshot_id": "snap-id", "baseline_id": "base-id", "workload_id": "work",
+                      "deadline": deadline, "rules_version": version},
+    }
+    assert _static_round.admit_handoff(pending, handoff, now=deadline - 1)["action"] == "wait"
+    for untrusted in ({"status": "waiting"}, {**handoff, "attempt_id": "other"}):
+        verdict = _static_round.admit_handoff(pending, untrusted, now=deadline - 1)
+        assert verdict["verdict"] == "INCONCLUSIVE" and not verdict["allow_downstream"]
+
+
+def test_terminal_report_repair_rejects_unlisted_l1_feedback(tmp_path):
+    attempt = tmp_path / "attempt"
+    attempt.mkdir()
+    check = {"verdict": "FAIL", "feedback": static.RISK["scope"]}
+    state = {"attempts": [{"path": "attempt", "pre_check": check, "assessment": {}}]}
+    plan = {"candidate_name": "candidate.py", "candidate_pre_check": "l1"}
+    with pytest.raises(ValueError, match="unvalidated"):
+        _static_round.repair_reports(tmp_path, plan, state)
+    assert not (attempt / _static_round.REPORT).exists()
+
+
 def test_version_fingerprints_rules_and_feedback():
     path = Path(static.__file__)
     rules = path.with_name("_act_base")
     assert static.rules_version() == static.digest({
         **{p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in rules.glob("l0_*.py")},
         "feedback": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "diagnostics": hashlib.sha256(path.with_name("_diagnostics.py").read_bytes()).hexdigest(),
         "snapshot_bridge": hashlib.sha256(Path(_snapshot_git.__file__).read_bytes()).hexdigest(),
     })
 
