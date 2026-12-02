@@ -60,14 +60,14 @@ def retain(source: Path, destination: Path, includes: list[str] | None = None, *
     selected = members(source, includes)
     before = identity(source, includes) if fingerprint else None
     if source.is_file():
-        destination.write_bytes(source.read_bytes())
+        shutil.copyfile(source, destination)
         shutil.copymode(source, destination)
     else:
         destination.mkdir()
         for name, path in selected.items():
             target = destination / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(path.read_bytes())
+            shutil.copyfile(path, target)
             shutil.copymode(path, target)
     if not fingerprint:
         if set(members(source, includes)) != set(selected) or (
