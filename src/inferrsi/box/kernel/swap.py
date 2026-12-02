@@ -28,7 +28,7 @@ from weakref import ref
 from ..patch import PatchSpec, validate_source
 from ..protocol import MAX_SOURCE_BYTES, BoxError, source_hash
 from . import jit, syntax
-from .journal import MISSING
+from .journal import MISSING, Journal
 from .witness import HIT_HOOK, ensure_hook, record_hit
 
 _UNSUPPORTED_FLAGS = inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR
@@ -489,6 +489,10 @@ def _global_value(function: FunctionType, name: str):
     return function.__globals__.get(name, function.__builtins__.get(name, MISSING))
 
 
+def _global_bindings(function, code):
+    return {key: _global_value(function, key) for key in _globals(code)}
+
+
 def _uses_hook_name(node: ast.FunctionDef) -> bool:
     return any(
         isinstance(child, ast.Name) and child.id == HIT_HOOK
@@ -570,26 +574,24 @@ def _code_hash(code: CodeType) -> str:
     return hashlib.sha256(marshal.dumps(_code_value(code), _MARSHAL_VALUE_FORMAT)).hexdigest()
 
 
-def _resolve(owner: ModuleType | type | None, name: str):
-    value = owner
-    parts = name.split(".")
-    for index, part in enumerate(parts):
-        if not isinstance(value, (ModuleType, type)):
-            return None
-        value = syntax.raw_namespace(value).get(part)
-        if index == len(parts) - 1:
-            if isinstance(value, (staticmethod, classmethod)):
-                value = value.__func__
-            elif isinstance(value, property):
-                value = value.fget
+def _unwrapped_member(value):
+    if isinstance(value, (staticmethod, classmethod)):
+        return value.__func__
+    if isinstance(value, property):
+        return value.fget
     return value
 
 
+def _resolve(owner: ModuleType | type | None, name: str):
+    for part in name.split("."):
+        if not isinstance(owner, (ModuleType, type)):
+            return None
+        owner = syntax.raw_namespace(owner).get(part)
+    return _unwrapped_member(owner)
+
+
 def _function(value):
-    if isinstance(value, (staticmethod, classmethod)):
-        value = value.__func__
-    elif isinstance(value, property):
-        value = value.fget
+    value = _unwrapped_member(value)
     if isinstance(value, MethodType):
         return value.__func__
     if isinstance(value, FunctionType):
@@ -617,6 +619,28 @@ def _module_origin(module: ModuleType, source_root: Path) -> Path:
     return path
 
 
+def _source_binding(module, name, path, parsed):
+    value = _resolve(module, name)
+    function = _function(value)
+    if (
+        name.rsplit(".", 1)[-1] in _FORBIDDEN_METHOD_NAMES
+        or not isinstance(function, FunctionType)
+        or function.__globals__ is not vars(module)
+        or function.__code__.co_flags & _UNSUPPORTED_FLAGS
+    ):
+        syntax.reject("target is not a registered synchronous binding")
+    code = function.__code__
+    if Path(code.co_filename).resolve() != path:
+        raise BoxError("binding_mismatch", "target code was loaded outside the source file")
+    tree, compiled = parsed(code.co_filename)
+    ast_path = _node(tree, name)
+    if _code(compiled, ast_path) != code:
+        raise BoxError("binding_mismatch", "loaded code differs from source definition")
+    if _uses_hook_name(ast_path[-1]) or HIT_HOOK in _globals(code):
+        syntax.reject("target references reserved witness hook")
+    return value, function, ast_path
+
+
 def discover_targets(
     source_root: Path,
     module: ModuleType,
@@ -629,9 +653,8 @@ def discover_targets(
     if HIT_HOOK in vars(module):
         raise BoxError("binding_mismatch", "module shadows reserved witness hook")
     source = _read_source(path)
-    filename = str(path)
-    tree = _parse(source, filename)
-    compiled = _compile(tree, filename)
+    parsed = _source_parser(source)
+    tree, _ = parsed(str(path))
     candidates: list[str] = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef):
@@ -647,30 +670,25 @@ def discover_targets(
             continue
         if allow_target is not None and not allow_target(name):
             continue
-        function = _function(_resolve(module, name))
-        if (
-            not isinstance(function, FunctionType)
-            or function.__globals__ is not vars(module)
-            or function.__code__.co_flags & _UNSUPPORTED_FLAGS
-        ):
-            continue
-        code = function.__code__
         try:
-            if Path(code.co_filename).resolve() != path:
-                continue
-            ast_path = _node(tree, name)
-            expected_code = _code(compiled, ast_path)
+            _, function, _ = _source_binding(module, name, path, parsed)
         except (OSError, RuntimeError, BoxError):
             continue
-        if expected_code != code:
-            continue
-        if _uses_hook_name(ast_path[-1]) or HIT_HOOK in _globals(code):
-            continue
+        code = function.__code__
         if code in seen_codes:
             continue
         seen_codes.add(code)
         discovered[name] = ()
     return discovered
+
+
+def _source_parser(source):
+    @cache
+    def parsed(filename):
+        tree = _parse(source, filename)
+        return tree, _compile(tree, filename)
+
+    return parsed
 
 
 @dataclass(frozen=True)
@@ -682,7 +700,6 @@ class CompiledCode:
     native: jit.JitEdit | None = None
     stub: CodeType | None = None
     nested: tuple = ()
-    reversals: tuple = ()
 
 
 @dataclass
@@ -698,6 +715,7 @@ class SourcePlan:
     requested_imports: tuple = ()
     exports: set = field(default_factory=set)
     created_code: CodeType | None = None
+    reversals: list = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -790,11 +808,8 @@ def _import_bindings(nodes, package):
                 root = item.name.partition(".")[0]
                 yield item.asname or root, (item.name if item.asname else root, None)
         elif isinstance(node, ast.ImportFrom) and node.module != "__future__":
-            for module, names in syntax.import_sources(node, package):
-                yield from (
-                    (item.asname or member, (module, member))
-                    for item, member in zip(node.names, names, strict=True)
-                )
+            ((module, names),) = syntax.import_sources(node, package)
+            yield from zip(syntax.names(node), ((module, name) for name in names), strict=True)
 
 
 def inactive_typing(tree, namespace, package):
@@ -886,19 +901,24 @@ def _nested_pairs(old, new):
         yield from _nested_pairs(a, b)
 
 
+def _functions_with_code(code, namespace):
+    return [
+        value
+        for value in gc.get_referrers(code)
+        if isinstance(value, FunctionType)
+        and value.__code__ is code
+        and value.__globals__ is namespace
+    ]
+
+
 def _live_nested(pairs, namespace):
     for previous, candidate, compatible in pairs:
         if previous is None:
             continue
-        for function in gc.get_referrers(previous):
-            if (
-                isinstance(function, FunctionType)
-                and function.__globals__ is namespace
-                and function.__code__ is previous
-            ):
-                if not compatible:
-                    syntax.reject("a live nested function has an incompatible signature or closure")
-                yield ref(function), candidate
+        for function in _functions_with_code(previous, namespace):
+            if not compatible:
+                syntax.reject("a live nested function has an incompatible signature or closure")
+            yield ref(function), candidate
 
 
 @dataclass
@@ -915,25 +935,14 @@ class ClosureReversal:
     def restore(self, journal, ownership):
         if sys.getrefcount(self.code) <= self.baseline:
             return
-        for function in gc.get_referrers(self.code):
-            if (
-                isinstance(function, FunctionType)
-                and function.__code__ is self.code
-                and function.__globals__ is self.namespace
-                and ref(function) not in self.migrated
-            ):
-                if self.before is not None:
-                    journal.attr(function, "__code__", self.before)
-                else:
-                    owned = ownership()
-                    # The referrer list, loop variable and getrefcount argument are local.
-                    key = id(function)
-                    if sys.getrefcount(function) > owned.counts[key] + 3 or owned.escaped_container(
-                        key
-                    ):
-                        raise BoxError(
-                            "in_doubt", "a new nested function escaped without an old version"
-                        )
+        for function in _functions_with_code(self.code, self.namespace):
+            if ref(function) in self.migrated:
+                continue
+            if self.before is not None:
+                journal.attr(function, "__code__", self.before)
+            # Exclude the function list, loop variable and getrefcount argument.
+            elif ownership().escaped(id(function), sys.getrefcount(function) - 3):
+                raise BoxError("in_doubt", "an escaped nested function has no old code")
 
 
 def _namespace_retains(owner, identities, defining_slot=None):
@@ -952,17 +961,11 @@ def _namespace_retains(owner, identities, defining_slot=None):
     return False
 
 
-def _has_alias(value, owner, name, *, extra=()):
-    identities = {id(item) for item in (value, *extra)}
-    defining_slot = (owner, name)
-    return (
-        any(
-            _namespace_retains(module, identities, defining_slot)
-            for module in tuple(sys.modules.values())
-            if isinstance(module, ModuleType)
-        )
-        or isinstance(owner, type)
-        and _namespace_retains(owner, identities, defining_slot)
+def _has_alias(identities, *, defining_slot=None):
+    return any(
+        _namespace_retains(module, identities, defining_slot)
+        for module in tuple(sys.modules.values())
+        if isinstance(module, ModuleType)
     )
 
 
@@ -988,7 +991,7 @@ class _Binding:
             canonical,
             function.__code__,
             aliases,
-            {key: _global_value(function, key) for key in _globals(canonical)},
+            _global_bindings(function, canonical),
             uuid4().hex,
             f"{function.__globals__['__name__']}:{name}",
             value,
@@ -1040,46 +1043,20 @@ class ManagedModule:
         instrument: bool = True,
         allow_target=None,
     ):
-        self.module = module
-        self.allow_target = allow_target or (lambda _: True)
+        self._init_bindings(module, allow_target)
         self.ephemeral = False
-        self._declarations = {}
-        self._imports = {}
-        self._removed = set()
         self.source_root = source_root.resolve(strict=True)
-        self.path = self._origin()
+        self.path = _module_origin(module, self.source_root)
         if HIT_HOOK in vars(module):
             raise BoxError("binding_mismatch", "module shadows reserved witness hook")
         self.source = self.base_source = _read_source(self.path)
-        self.bindings: dict[str, _Binding] = {}
         by_filename: dict[str, list[str]] = {}
         seen_codes: list[CodeType] = []
-        canonical_trees: dict[str, tuple[ast.Module, CodeType]] = {}
+        parsed = _source_parser(self.source)
         for name, aliases in targets.items():
-            value = _resolve(module, name)
+            value, function, ast_path = _source_binding(module, name, self.path, parsed)
             kernel, _ = jit.unwrap(value)
-            function = _function(value)
-            if (
-                name.rsplit(".", 1)[-1] in _FORBIDDEN_METHOD_NAMES
-                or not isinstance(function, FunctionType)
-                or function.__globals__ is not vars(module)
-                or function.__code__.co_flags & _UNSUPPORTED_FLAGS
-            ):
-                raise BoxError("restart_required", "target is not a registered synchronous binding")
             code = function.__code__
-            if Path(code.co_filename).resolve() != self.path:
-                raise BoxError("binding_mismatch", "target code was loaded outside the source file")
-            cached = canonical_trees.get(code.co_filename)
-            if cached is None:
-                tree = _parse(self.source, code.co_filename)
-                cached = (tree, _compile(tree, code.co_filename))
-                canonical_trees[code.co_filename] = cached
-            tree, compiled = cached
-            ast_path = _node(tree, name)
-            if _code(compiled, ast_path) != code:
-                raise BoxError("binding_mismatch", "loaded code differs from source definition")
-            if _uses_hook_name(ast_path[-1]) or HIT_HOOK in _globals(code):
-                raise BoxError("restart_required", "target references reserved witness hook")
             if kernel is not None:
                 live_tree = _parse(kernel._src, code.co_filename)
                 expression = _node(live_tree, function.__name__)[-1]
@@ -1101,13 +1078,21 @@ class ManagedModule:
 
         # Compile in memory and attach to functions only on activation.
         for filename, names in by_filename.items():
-            tree, _ = canonical_trees[filename]
+            tree, _ = parsed(filename)
             paths = {name: _node(tree, name) for name in names}
             for name, code in _compile_witnesses(tree, filename, module.__name__, paths).items():
                 self.bindings[name].live_code = code
-        self._instrumented = False
         if instrument:
             self.activate()
+
+    def _init_bindings(self, module, allow_target):
+        self.module = module
+        self.allow_target = allow_target or (lambda _: True)
+        self.bindings: dict[str, _Binding] = {}
+        self._declarations = {}
+        self._imports = {}
+        self._removed = set()
+        self._instrumented = False
 
     @classmethod
     def inspect(
@@ -1124,17 +1109,12 @@ class ManagedModule:
     @classmethod
     def staged(cls, name, path, *, package=False, allow_target=None):
         managed = cls.__new__(cls)
-        managed.module = module = ModuleType(name)
-        managed.allow_target = allow_target or (lambda _: True)
+        module = ModuleType(name)
+        managed._init_bindings(module, allow_target)
         managed.ephemeral = True
         managed.path = path.resolve()
         managed.source_root = managed.path.parent
         managed.source = managed.base_source = ""
-        managed._declarations = {}
-        managed._imports = {}
-        managed._removed = set()
-        managed.bindings = {}
-        managed._instrumented = False
         managed._source_cache = None
         module.__file__ = str(managed.path)
         module.__spec__ = managed._virtual_spec = ModuleSpec(
@@ -1157,33 +1137,25 @@ class ManagedModule:
         if self._instrumented:
             return
         ensure_hook()
-        updated: list[_Binding] = []
+        journal = Journal()
         try:
             for binding in self.bindings.values():
                 if binding.kernel is None:
-                    binding.function.__code__ = binding.live_code
-                    updated.append(binding)
+                    journal.attr(binding.function, "__code__", binding.live_code)
         except BaseException:
-            for binding in reversed(updated):
-                try:
-                    binding.function.__code__ = binding.canonical_code
-                except BaseException:
-                    pass
+            journal.undo_to(0)
             raise
         self._instrumented = True
 
     def deactivate(self) -> None:
         """Restore uninstrumented canonical code onto all targets of an unregistered module."""
-        for binding in reversed(list(self.bindings.values())):
+        for binding in reversed(self.bindings.values()):
             if binding.kernel is None:
                 binding.function.__code__ = binding.canonical_code
             elif binding.jit_scope is not None:
                 jit.disarm(binding.jit_scope, binding.witness_key)
                 binding.jit_scope = None
         self._instrumented = False
-
-    def _origin(self) -> Path:
-        return _module_origin(self.module, self.source_root)
 
     def verify(self, *, quiescent: bool = False) -> None:
         if self.ephemeral:
@@ -1198,7 +1170,10 @@ class ManagedModule:
                 or linecache.cache.get(str(self.path)) is not self._source_cache
             ):
                 raise BoxError("binding_mismatch", "created module identity changed")
-        elif self._origin() != self.path or _read_source(self.path) != self.base_source:
+        elif (
+            _module_origin(self.module, self.source_root) != self.path
+            or _read_source(self.path) != self.base_source
+        ):
             raise BoxError("binding_mismatch", "managed source origin changed")
         if any(
             vars(self.module).get(name, MISSING) is not value
@@ -1443,7 +1418,9 @@ class ManagedModule:
                 identities = {id(item) for item in (binding.value, *extra)}
                 if (
                     binding.aliases
-                    or _has_alias(binding.value, owner, leaf, extra=extra)
+                    or _has_alias(identities, defining_slot=(owner, leaf))
+                    or isinstance(owner, type)
+                    and _namespace_retains(owner, identities, (owner, leaf))
                     or any(
                         module.retains_definition(identities, defining_slot=(owner, leaf))
                         for module in chain((self,), enrolled)
@@ -1529,7 +1506,7 @@ class ManagedModule:
                 )
                 nested = tuple(_live_nested(pairs, namespace))
                 migrated = frozenset(reference for reference, _ in nested)
-                reversals = tuple(
+                plan.reversals.extend(
                     ClosureReversal(b, a if compatible else None, namespace, migrated)
                     for a, b, compatible in pairs
                     if b is not None
@@ -1540,7 +1517,6 @@ class ManagedModule:
                     replacement,
                     stub=stub,
                     nested=nested,
-                    reversals=reversals,
                 )
         return plan
 
@@ -1573,12 +1549,9 @@ class ManagedModule:
         if "__classcell__" in body:
             body["__classcell__"].cell_contents = owner
         value = body[leaf]
-        if journal is None:
-            return value
-        if method:
-            journal.class_attr(owner, leaf, value)
-        else:
-            journal.mapping(namespace, leaf, value)
+        if journal is not None:
+            journal.member(owner, leaf, value)
+        return value
 
     def _enroll(self, name, compiled, journal):
         value = _resolve(self.module, name)
@@ -1595,22 +1568,16 @@ class ManagedModule:
             name, function, compiled.canonical, value, kernel, origin="added"
         )
         if kernel is not None:
-            scope = jit.discover_callers(value)
-            jit.record_change(
-                journal, kernel, scope, lambda: jit.enroll_new(scope, kernel, binding.witness_key)
+            binding.jit_scope = jit.record_change(
+                journal, binding, lambda scope: jit.enroll_new(scope, kernel, binding.witness_key)
             )
-            binding.jit_scope = scope
         journal.mapping(self.bindings, name, binding)
 
     def _apply_code(self, name, compiled, journal, run):
         binding = self.bindings[name]
         if compiled.native is not None:
-            scope = jit.discover_callers(binding.value)
-            jit.record_change(
-                journal,
-                binding.kernel,
-                scope,
-                lambda: compiled.native.apply(scope, binding.witness_key),
+            scope = jit.record_change(
+                journal, binding, lambda scope: compiled.native.apply(scope, binding.witness_key)
             )
             journal.attr(binding, "jit_scope", scope)
             journal.attr(binding, "kernel_text", binding.kernel._src)
@@ -1657,7 +1624,7 @@ class ManagedModule:
             if kind == "doc":
                 journal.mapping(namespace, "__doc__", code)
             elif kind == "class_doc":
-                journal.class_attr(_resolve(self.module, key[1]), "__doc__", code)
+                journal.member(_resolve(self.module, key[1]), "__doc__", code)
             elif kind in ("definition", "class"):
                 name = key[1]
                 if code is None:
@@ -1689,10 +1656,8 @@ class ManagedModule:
             binding = self.bindings[name]
             if binding.kernel is not None:
                 jit.retire(journal, binding)
-            if isinstance(owner, type):
-                journal.class_attr(owner, leaf, MISSING)
-            else:
-                journal.mapping(namespace, leaf, MISSING)
+            journal.member(owner, leaf, MISSING)
+            if not isinstance(owner, type):
                 declaration(leaf, MISSING)
             journal.mapping(self.bindings, name, MISSING)
         if plan.removals or plan.additions:
@@ -1700,11 +1665,5 @@ class ManagedModule:
                 self, "_removed", (self._removed | set(plan.removals)) - plan.additions.keys()
             )
         for binding in self.bindings.values():
-            journal.attr(
-                binding,
-                "globals",
-                {
-                    key: _global_value(binding.function, key)
-                    for key in _globals(binding.canonical_code)
-                },
-            )
+            dependencies = _global_bindings(binding.function, binding.canonical_code)
+            journal.attr(binding, "globals", dependencies)

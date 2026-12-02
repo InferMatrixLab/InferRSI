@@ -18,7 +18,7 @@ from uuid import uuid4, uuid5
 from ..patch import PatchSpec, install_summary
 from ..protocol import BoxError, source_hash
 from . import jit, syntax
-from .journal import MISSING, Journal, same_mapping
+from .journal import MISSING, Journal, walk_containers
 from .swap import (
     ManagedModule,
     SourcePlan,
@@ -28,32 +28,11 @@ from .swap import (
 )
 
 
-def _contents(value):
-    if type(value) is dict:
-        return tuple(chain.from_iterable(value.items()))
-    if type(value) is set:
-        return tuple(sorted(value, key=id))
-    return tuple(value)
-
-
-def _mutable_containers(roots):
-    pending, seen = list(roots), set()
-    while pending:
-        value = pending.pop()
-        kind = type(value)
-        if kind not in (dict, list, set, tuple, frozenset) or id(value) in seen:
-            continue
-        seen.add(id(value))
-        pending.extend(_contents(value))
-        if kind in (dict, list, set):
-            yield value
-
-
 def _verify_contents(snapshots):
-    if any(
-        tuple(map(id, _contents(value))) != tuple(map(id, before)) for value, before in snapshots
-    ):
-        raise BoxError("in_doubt", "native effects changed a live container")
+    for value, before in snapshots:
+        identities = tuple if type(value) is list else frozenset
+        if identities(map(id, value)) != identities(map(id, before)):
+            raise BoxError("in_doubt", "native effects changed a live container")
 
 
 class RequestState(Protocol):
@@ -277,22 +256,18 @@ class TransactionLog:
         return changes, stack, details
 
     def uninstall(self, patch_id: str | None) -> tuple[list[Change], list[Installed], dict]:
-        if patch_id is None:
-            if not self.stack:
-                raise BoxError("unknown_patch", "patch stack is empty")
-            keep = len(self.stack) - 1
-        else:
-            indices = [i for i, entry in enumerate(self.stack) if entry.patch_id == patch_id]
-            if not indices:
-                raise BoxError("unknown_patch", "patch is not installed")
-            keep = indices[0]
+        keep = next(
+            (i for i, entry in enumerate(self.stack) if entry.patch_id == patch_id),
+            len(self.stack) - 1 if patch_id is None else -1,
+        )
+        if keep < 0:
+            reason = "patch stack is empty" if patch_id is None else "patch is not installed"
+            raise BoxError("unknown_patch", reason)
         removed = list(reversed(self.stack[keep:]))
         return (
             [change for entry in removed for change in reversed(entry.changes)],
             self.stack[:keep],
-            {
-                "removed_patch_ids": [entry.patch_id for entry in removed],
-            },
+            {"removed_patch_ids": [entry.patch_id for entry in removed]},
         )
 
     def verify(
@@ -345,7 +320,11 @@ class TransactionLog:
                     if key != "__builtins__"
                 )
                 retained = (entry.before for installed in self.stack for entry in installed.undo)
-                containers = tuple(_mutable_containers(chain(visible, retained)))
+                containers = tuple(
+                    value
+                    for value, _ in walk_containers(chain(visible, retained))
+                    if type(value) in (dict, list, set)
+                )
             return Checkpoint(
                 changes,
                 self.stack,
@@ -353,12 +332,12 @@ class TransactionLog:
                 tuple((space, space.copy()) for space in spaces),
                 registry,
                 tuple((value, value.copy()) for value in containers if type(value) is dict),
-                tuple((value, _contents(value)) for value in containers if type(value) is not dict),
+                tuple((value, tuple(value)) for value in containers if type(value) is not dict),
             )
         except Exception as exc:
             raise BoxError("in_doubt", "could not record request state before mutation") from exc
 
-    def _closure_owners(self, checkpoint):
+    def _restore_closures(self, closures, checkpoint, journal):
         @cache
         def owners():
             return checkpoint.journal.owned_references(
@@ -367,26 +346,21 @@ class TransactionLog:
                 checkpoint.containers,
             )
 
-        return owners
+        for closure in closures:
+            closure.restore(journal, owners)
 
     def _restore(self, checkpoint):
         try:
-            if checkpoint.closures:
-                owners = self._closure_owners(checkpoint)
-                for closure in checkpoint.closures:
-                    closure.restore(Journal(), owners)
+            self._restore_closures(checkpoint.closures, checkpoint, Journal())
         finally:
             checkpoint.journal.undo_to(0)
         self.state.restore(checkpoint.state)
         self.stack = checkpoint.stack
         self.verify(quiescent=True)
+        checkpoint.journal.verify_mappings((*checkpoint.mappings, *checkpoint.container_mappings))
         if (
             sys.modules is not checkpoint.mappings[0][0]
             or jit.registry() is not checkpoint.registry
-            or any(
-                not same_mapping(space, before)
-                for space, before in (*checkpoint.mappings, *checkpoint.container_mappings)
-            )
         ):
             raise BoxError("in_doubt", "untracked bindings survived reversal")
         _verify_contents(checkpoint.containers)
@@ -428,7 +402,7 @@ class TransactionLog:
             and "__path__" in (space := syntax.raw_namespace(module))
         }
         fresh = namespace.copy() if namespace is scratch else None
-        registered = jit.registry()
+        registered = jit.registry() if change.plan.additions else None
         before = registered.copy() if registered is not None else None
         try:
             exec(code, namespace, scratch)
@@ -483,10 +457,7 @@ class TransactionLog:
                         self._activate(journal, module)
                         journal.mapping(self.modules, name, module)
                 stack[-1].closures = checkpoint.closures = tuple(
-                    closure
-                    for change in changes
-                    for compiled in (*change.plan.codes.values(), *change.plan.additions.values())
-                    for closure in compiled.reversals
+                    chain.from_iterable(change.plan.reversals for change in changes)
                 )
                 for closure in checkpoint.closures:
                     closure.arm()
@@ -513,37 +484,30 @@ class TransactionLog:
                 stack[-1].undo = journal.commit_slice(mark)
             elif len(stack) < len(self.stack):
                 for entry in reversed(self.stack[len(stack) :]):
-                    retired, exports = [], []
+                    retired, exports = set(), set()
                     for change in entry.changes:
                         module = change.module.module
-                        definitions = [
-                            _resolve(module, name)
+                        definitions = {
+                            id(_resolve(module, name))
                             for name in (*change.plan.additions, *change.plan.classes)
-                        ]
-                        retired.extend(definitions)
+                        }
+                        retired.update(definitions)
                         if change.creates:
-                            exports.extend((module, *definitions))
-                            exports.extend(
-                                value
+                            exports.update(definitions)
+                            exports.add(id(module))
+                            exports.update(
+                                id(value)
                                 for name, value in change.module._declarations.items()
                                 if name not in change.plan.imports
                                 and isinstance(value, (list, dict, set, frozenset))
                             )
-                    if entry.closures:
-                        owners = self._closure_owners(checkpoint)
-                        for closure in entry.closures:
-                            closure.restore(journal, owners)
+                    self._restore_closures(entry.closures, checkpoint, journal)
                     journal.revert(entry.undo)
-                    if retired:
-                        identities = {id(value) for value in retired}
-                        if any(
-                            module.retains_definition(identities)
-                            for module in self.modules.values()
-                        ):
-                            raise BoxError(
-                                "in_doubt", "retired definitions escaped the transaction"
-                            )
-                    if any(_has_alias(value, None, "") for value in exports):
+                    if retired and any(
+                        module.retains_definition(retired) for module in self.modules.values()
+                    ):
+                        raise BoxError("in_doubt", "retired definitions escaped the transaction")
+                    if exports and _has_alias(exports):
                         raise BoxError("in_doubt", "created module exports escaped the transaction")
             journal.verify_mappings(checkpoint.container_mappings)
             _verify_contents(checkpoint.containers)

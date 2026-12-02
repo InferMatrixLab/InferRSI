@@ -72,23 +72,24 @@ def _key(node, methods):
 
 def _declarations(body, methods):
     counts = Counter(_key(node, methods) for node in body)
-    names = {}
-    protected = []
-    order = []
+    names, anchors, protected, order = {}, {}, [], []
     for index, node in enumerate(body):
         key = ("doc",) if index == 0 and docstring(body) is not None else _key(node, methods)
         if key is None or counts[key] > 1:
-            order.append(("protected", len(protected)))
+            key = ("protected", len(protected))
             protected.append(shape(node))
         else:
-            order.append(key)
             names[key] = node
-    return names, protected, order
+            if key[0] in ("constant", "import"):
+                for name in key[1]:
+                    anchors.setdefault(name, []).append(len(protected))
+        order.append(key)
+    return names, protected, order, anchors
 
 
 def differences(before, after, *, methods=False):
-    previous, old_protected, old_order = _declarations(before, methods)
-    current, new_protected, new_order = _declarations(after, methods)
+    previous, old_protected, old_order, old_anchors = _declarations(before, methods)
+    current, new_protected, new_order, new_anchors = _declarations(after, methods)
     if old_protected != new_protected:
         reject("candidate changes a non-declarative statement or an existing class field")
     shared = previous.keys() & current.keys()
@@ -97,18 +98,6 @@ def differences(before, after, *, methods=False):
     ]:
         reject("candidate reorders existing declarations or top-level effects")
 
-    def anchors(order):
-        positions = {}
-        protected = 0
-        for key in order:
-            if key[0] == "protected":
-                protected += 1
-            elif key[0] in ("constant", "import"):
-                for name in key[1]:
-                    positions.setdefault(name, []).append(protected)
-        return positions
-
-    old_anchors, new_anchors = anchors(old_order), anchors(new_order)
     if any(
         old_anchors[name] != new_anchors[name] for name in old_anchors.keys() & new_anchors.keys()
     ):

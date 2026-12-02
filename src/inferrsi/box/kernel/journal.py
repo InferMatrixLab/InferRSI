@@ -20,10 +20,56 @@ def _put(mapping, name, value):
         mapping[name] = value
 
 
+def _get(mapping, name):
+    return mapping.get(name, MISSING)
+
+
+def _get_class(owner, name):
+    return _get(raw_namespace(owner), name)
+
+
+def _put_class(owner, name, value):
+    if value is MISSING:
+        delattr(owner, name)
+    else:
+        setattr(owner, name, value)
+
+
 def same_mapping(first, second):
     return first.keys() == second.keys() and all(
         first[key] is value for key, value in second.items()
     )
+
+
+def walk_containers(roots, *, defaults=None):
+    pending, seen = list(roots), set()
+    while pending:
+        value = pending.pop()
+        key = id(value)
+        if key in seen:
+            continue
+        seen.add(key)
+        kind = type(value)
+        if kind is FunctionType and defaults is not None:
+            pending.extend(defaults(value))
+        if kind in (dict, tuple, list, set, frozenset):
+            children = tuple(chain.from_iterable(value.items())) if kind is dict else value
+            yield value, children
+            pending.extend(children)
+
+
+@dataclass(frozen=True)
+class Slot:
+    owner: object
+    name: str
+    get: object
+    put: object
+
+    def read(self):
+        return self.get(self.owner, self.name)
+
+    def write(self, value):
+        self.put(self.owner, self.name, value)
 
 
 @dataclass(frozen=True)
@@ -33,11 +79,7 @@ class Entry:
     before: object
     after: object
     same: object = is_
-    slot: tuple | None = None
-
-    def verify(self):
-        if not self.same(self.read(), self.after):
-            raise BoxError("in_doubt", "journaled binding was changed outside Box")
+    slot: Slot | None = None
 
 
 class OwnedReferences:
@@ -47,33 +89,26 @@ class OwnedReferences:
         self.counts = counts
         self.containers = {}
         self.parents = defaultdict(set)
-        seen = set()
-        pending = list(roots)
-        while pending:
-            value = pending.pop()
+
+        def defaults(function):
+            for name in ("__defaults__", "__kwdefaults__"):
+                value = getattr(function, name)
+                if value is not None:
+                    if (id(function), name) not in slots:
+                        counts[id(value)] += 1
+                    yield value
+
+        for value, items in walk_containers(roots, defaults=defaults):
             key = id(value)
-            if key in seen:
-                continue
-            seen.add(key)
-            kind = type(value)
-            if kind is FunctionType:
-                for name in ("__defaults__", "__kwdefaults__"):
-                    defaults = getattr(value, name)
-                    if defaults is not None:
-                        if (key, name) not in slots:
-                            counts[id(defaults)] += 1
-                        pending.append(defaults)
-            if kind not in (dict, tuple, list, set, frozenset):
-                continue
             self.containers[key] = value
             counts[key] += 1  # This index itself retains the container.
-            items = chain.from_iterable(value.items()) if kind is dict else value
             for item in items:
                 counts[id(item)] += 1
                 self.parents[id(item)].add(key)
-                pending.append(item)
 
-    def escaped_container(self, key):
+    def escaped(self, key, direct_references):
+        if direct_references > self.counts[key]:
+            return True
         seen = set()
         pending = list(self.parents[key])
         while pending:
@@ -106,29 +141,17 @@ class Journal:
         finally:
             self._entries.append(Entry(read, write, before, read(), same, slot))
 
-    def set(self, read, write, value, *, slot=None):
-        self.change(read, write, lambda: write(value), slot=slot)
+    def set(self, slot, value):
+        self.change(slot.read, slot.write, lambda: slot.write(value), slot=slot)
         if self._entries[-1].after is not value:
             raise BoxError("in_doubt", "journaled write did not settle")
 
     def mapping(self, mapping, name, value):
-        self.set(
-            lambda: mapping.get(name, MISSING),
-            lambda item: _put(mapping, name, item),
-            value,
-            slot=(mapping, name),
-        )
+        self.set(Slot(mapping, name, _get, _put), value)
 
     def record_mapping(self, mapping, name, before):
-        self._entries.append(
-            Entry(
-                lambda: mapping.get(name, MISSING),
-                lambda item: _put(mapping, name, item),
-                before,
-                mapping.get(name, MISSING),
-                slot=(mapping, name),
-            )
-        )
+        slot = Slot(mapping, name, _get, _put)
+        self._entries.append(Entry(slot.read, slot.write, before, slot.read(), slot=slot))
 
     def track_mapping(self, mapping, before):
         for name in mapping.keys() | before.keys():
@@ -136,25 +159,18 @@ class Journal:
                 self.record_mapping(mapping, name, before.get(name, MISSING))
 
     def attr(self, obj, name, value):
-        self.set(
-            lambda: getattr(obj, name),
-            lambda item: setattr(obj, name, item),
-            value,
-            slot=(obj, name),
-        )
+        self.set(Slot(obj, name, getattr, setattr), value)
 
-    def class_attr(self, owner, name, value):
-        def write(item):
-            if item is MISSING:
-                delattr(owner, name)
-            else:
-                setattr(owner, name, item)
-
-        self.set(lambda: raw_namespace(owner).get(name, MISSING), write, value, slot=(owner, name))
+    def member(self, owner, name, value):
+        if isinstance(owner, type):
+            self.set(Slot(owner, name, _get_class, _put_class), value)
+        else:
+            self.mapping(vars(owner), name, value)
 
     @staticmethod
     def _undo(entry):
-        entry.verify()
+        if not entry.same(entry.read(), entry.after):
+            raise BoxError("in_doubt", "journaled binding was changed outside Box")
         entry.write(entry.before)
         if not entry.same(entry.read(), entry.before):
             raise BoxError("in_doubt", "journal did not restore the original binding")
@@ -177,20 +193,12 @@ class Journal:
     def owned_references(self, retained, snapshots, containers):
         entries = {id(entry): entry for entry in chain(retained, self._entries)}.values()
         roots = [value for entry in entries for value in (entry.before, entry.after)]
-        slots, cells, slot_refs = {}, {}, {}
-        for entry in entries:
-            if entry.slot is not None:
-                owner, key = entry.slot
-                slots[id(owner), key] = entry.read
-                slot_refs[id(entry.slot)] = entry.slot
-            for operation in (entry.read, entry.write):
-                for cell in getattr(operation, "__closure__", None) or ():
-                    cells[id(cell)] = cell
-        # Reverting an entry retains its original binding and shares its read/write cells.
+        slot_refs = {id(entry.slot): entry.slot for entry in entries if entry.slot is not None}
+        slots = {(id(slot.owner), slot.name): slot for slot in slot_refs.values()}
+        # Inverse writes share their slots with the original entries.
         counts = Counter(map(id, roots))
-        counts.update(id(read()) for read in slots.values())
-        counts.update(id(owner) for owner, _ in slot_refs.values())
-        counts.update(id(cell.cell_contents) for cell in cells.values())
+        counts.update(id(slot.read()) for slot in slots.values())
+        counts.update(id(slot.owner) for slot in slot_refs.values())
         for value, before in snapshots:
             counts[id(value)] += 1
             counts.update(id(item) for pair in before.items() for item in pair)
@@ -203,9 +211,9 @@ class Journal:
         """Project owned writes onto checkpoint bindings, including inverse writes."""
         expected = {id(space): before.copy() for space, before in snapshots}
         for entry in self._entries:
-            if entry.slot is not None:
-                space, key = entry.slot
-                if (values := expected.get(id(space))) is not None:
+            if slot := entry.slot:
+                if (values := expected.get(id(slot.owner))) is not None:
+                    key = slot.name
                     if values.get(key, MISSING) is not entry.before:
                         raise BoxError("in_doubt", "a binding changed before a journaled write")
                     _put(values, key, entry.after)

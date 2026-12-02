@@ -381,10 +381,15 @@ def same_source(first, second):
     )
 
 
-def record_change(journal, kernel, scope, apply):
+def record_change(journal, binding, apply):
+    scope = discover_callers(binding.value)
     journal.change(
-        lambda: JitSnapshot.take(kernel, scope), JitSnapshot.restore, apply, same=same_source
+        lambda: JitSnapshot.take(binding.kernel, scope),
+        JitSnapshot.restore,
+        lambda: apply(scope),
+        same=same_source,
     )
+    return scope
 
 
 def registry():
@@ -410,15 +415,13 @@ def record_registrations(journal, registered, before, namespace, additions):
 
 
 def retire(journal, binding):
-    scope = discover_callers(binding.value)
-
-    def detach():
+    def detach(scope):
         disarm(scope, binding.witness_key)
         _clear_caches(binding.kernel)
         for tuner in scope.tuners:
             tuner.cache = {}
 
-    record_change(journal, binding.kernel, scope, detach)
+    record_change(journal, binding, detach)
     registered = registry()
     if registered is not None and registered.get(binding.witness_key) is binding.kernel:
         journal.mapping(registered, binding.witness_key, MISSING)
