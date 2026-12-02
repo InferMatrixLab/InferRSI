@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repository": "https://github.com/InferMatrixLab/InferRSI",
-  "source_revision": "fbb6c33f4fb69f5c83f7bd1252bd4819afa1223a",
+  "source_revision": "8876790e38a48834cc65bc4acd57340e3e11593c",
   "registry": {
     "path": "src/inferrsi/knowledge/data/skill_library/skill-index.json",
     "sha256": "5bf959fd550e6d5966f65c88a9d2e0985438205fe8871fb9646190169c87282a"
