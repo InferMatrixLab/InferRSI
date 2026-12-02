@@ -22,7 +22,6 @@ from inferrsi.harness.manager import (
     EvaluateSessionRound,
     RecoverSession,
     StartBenchmarkSession,
-    StartProjectSession,
     _l1_worker,
     _round_worker,
     _static_round,
@@ -36,7 +35,7 @@ from tests.fixtures.campaign_intake import approved_start
 from tests.fixtures.diagnosis import diagnosis_args
 from tests.fixtures.service_reuse import begin, call, settings
 from tests.fixtures.service_reuse import campaign as campaign  # noqa: F401
-from tests.fixtures.target_review import one_shot_review
+from tests.fixtures.target_review import calibrated_request
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="Pre-check uses Git snapshots")
 
@@ -285,13 +284,6 @@ def test_level_selection_invalid_rejection_and_legacy_plan_compatibility(
         _static_round.require_version({
             "candidate_pre_check": "l1", "candidate_static_check": l1_settings,
         })
-
-
-def calibrated_request(**kwargs):
-    from dataclasses import replace
-
-    request = StartProjectSession(**kwargs, device_scope="synthetic CPU")
-    return replace(request, target_review=Path(one_shot_review(request, request.device_scope)))
 
 
 def test_l1_report_contract_l0_reject_short_circuit_and_syntax_diagnostic(

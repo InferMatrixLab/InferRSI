@@ -105,7 +105,9 @@ def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_
     approved = cli(*intake, "answer", *record_args, "--question",
                    prepared["task_brief"]["id"], "--value", "approve")
     assert approved["brief_review"] == "approved"
-    assert cli(*launch, "--warmups", "2", expected=2)["reason"] == "launch_changed"
+    drift = invoke(distribution, repo, *launch, "--warmups", "2")
+    assert drift.returncode == 2 and "not comparable" in drift.stderr
+    assert cli(*launch, "--final-reserve-seconds", "25", expected=2)["reason"] == "launch_changed"
     assert not campaign.exists()
     started = cli(*launch)
     assert started["intake"]["gate"] == "ready"

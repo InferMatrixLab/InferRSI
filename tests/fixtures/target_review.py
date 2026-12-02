@@ -2,10 +2,13 @@
 
 import json
 import shlex
+from dataclasses import replace
+from pathlib import Path
 
 from inferrsi.apps.cli.arguments import parser
 from inferrsi.harness.executor import service_revision
 from inferrsi.harness.executor.candidates import identity
+from inferrsi.harness.manager import StartProjectSession
 from inferrsi.harness.records.artifact_primitives import sha256
 
 
@@ -85,3 +88,8 @@ def one_shot_review(args, device):
                            "metric": args.metric_key}},
         {args.metric_key: args.min_improvement_pct},
     )
+
+
+def calibrated_request(**kwargs):
+    request = StartProjectSession(**kwargs, device_scope="synthetic CPU")
+    return replace(request, target_review=Path(one_shot_review(request, request.device_scope)))

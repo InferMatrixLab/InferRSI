@@ -1613,12 +1613,12 @@ assert observed["busy_status"] != "published" and observed["busy_published"] is 
 assert observed["released_status"] == "published", observed
 assert observed["released_kind"] == "progress", observed
 # Real sessions that main planned before a change to the runtime identity, each with
-# the identity file that change removed. The installed wheel must refuse
-# every one before status or recover dispatches and leave every file of it as it was.
+# an identity file that has since moved. Validate each historical CLI path and its records.
 PRE_CHANGE_SESSIONS = {
     "pre-infra-removal-session": "infra/artifacts.py",
     "pre-trials-rename-session": "harness/scenarios/external.py",
     "pre-recovery-closure-session": "harness/serving/server.py",
+    "pre-target-review-session": "harness/optimization_session.py",
 }
 sessions_root = Path(os.environ["INFERRSI_PRE_CHANGE_SESSIONS"])
 assert sorted(path.name for path in sessions_root.iterdir() if path.name.endswith("-session")) == (
@@ -1632,16 +1632,26 @@ for fixture, removed_file in PRE_CHANGE_SESSIONS.items():
             return {path.relative_to(pre_session).as_posix(): path.read_bytes()
                     for path in sorted(pre_session.rglob("*")) if path.is_file()}
 
+        project = fixture == "pre-target-review-session"
+        command = ["session"] if project else ["benchmarks", "session"]
+        if project:
+            # The frozen directory identity includes mode bits that Git does not preserve.
+            (pre_session / "frozen/baseline/model.py").chmod(0o444)
         pre_before = session_bytes()
         assert removed_file in json.loads(pre_before["plan.json"])["runtime_identity"], fixture
         for action in ("status", "recover"):
-            refused = subprocess.run(
-                [sys.executable, "-I", "-m", "inferrsi", "benchmarks", "session", action,
+            observed = subprocess.run(
+                [sys.executable, "-I", "-m", "inferrsi", *command, action,
                  "--session", str(pre_session)],
                 capture_output=True, text=True, check=False, cwd=pre_work,
             )
-            assert refused.returncode == 2, (fixture, action, refused.returncode, refused.stderr)
-            assert "Optimization runtime changed" in refused.stderr, (fixture, action)
+            if project and action == "status":
+                assert observed.returncode == 0, observed.stderr
+                status = json.loads(observed.stdout)
+                assert status["read_only"] and status["next_action"] == "restore_frozen_runtime"
+            else:
+                assert observed.returncode == 2, (fixture, action, observed.stderr)
+                assert "Optimization runtime changed" in observed.stderr, (fixture, action)
         assert session_bytes() == pre_before, fixture
 # The Messages worker runs under ``python -I`` and loads its adjacent trusted guard by file
 # location, not through the package, so the guard must ship next to the agent. This offline
