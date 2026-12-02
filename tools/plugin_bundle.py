@@ -87,6 +87,9 @@ def bundle_runtime(source: Path, runtime: Path, *, plugin_version: str,
             relative.parent.parts == ("resources", "repo_packs") and path.suffix == ".json"
         )
         package_data = package_data or (
+            bool(expected_generation) and relative.as_posix() == "_release_intake_generation.txt"
+        )
+        package_data = package_data or (
             relative.parts[:2] == ("benchmark", "tasks")
             and (path.suffix in (".json", ".md", ".jsonl") or path.name == "LICENSE")
         )

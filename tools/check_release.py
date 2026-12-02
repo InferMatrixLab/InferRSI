@@ -126,22 +126,32 @@ def check_sdist(path: Path) -> None:
                 raise ValueError("Source distribution includes repository-only material")
 
 
-def _sdist_generation(path: Path) -> dict[str, str]:
+def _reject_legacy_member(name: str, package: str) -> None:
+    relative = name.removeprefix(package).rstrip("/")
+    for root in ("knowledge/data/skill_library", "data/skill_library"):
+        if relative == root or relative.startswith(root + "/"):
+            raise ValueError(f"Atomic release contains legacy Knowledge: {name}")
+
+
+def _sdist_generation(path: Path, pin_file: str, *, stock_free: bool) -> dict[str, str]:
     files = {}
     prefix = "src/inferrsi/_atomic"
     package_root = None
     with tarfile.open(path) as archive:
         for member in archive:
             package, _, name = member.name.partition("/")
-            if name != prefix and not name.startswith(prefix + "/"):
+            if stock_free:
+                _reject_legacy_member(name, "src/inferrsi/")
+            is_pin = name == f"src/inferrsi/{pin_file}"
+            if not is_pin and name != prefix and not name.startswith(prefix + "/"):
                 continue
             if package_root is None:
                 package_root = package
             if package != package_root:
                 raise ValueError("Multiple Knowledge roots in source distribution")
-            if member.isdir():
+            if member.isdir() and not is_pin:
                 continue
-            name = name.removeprefix(prefix + "/")
+            name = name.removeprefix("src/inferrsi/")
             if not member.isfile() or name in files:
                 raise ValueError(f"Invalid Knowledge entry in source distribution: {member.name}")
             stream = archive.extractfile(member)
@@ -154,16 +164,22 @@ def _sdist_generation(path: Path) -> dict[str, str]:
     return files
 
 
-def _zip_generation(archive: zipfile.ZipFile, prefix: str) -> dict[str, str]:
+def _zip_generation(
+    archive: zipfile.ZipFile, package: str, pin_file: str, *, stock_free: bool,
+) -> dict[str, str]:
     files = {}
+    prefix = package + "_atomic/"
     for entry in archive.infolist():
-        if not entry.filename.startswith(prefix):
+        if stock_free:
+            _reject_legacy_member(entry.filename, package)
+        is_pin = entry.filename.rstrip("/") == package + pin_file
+        if not is_pin and not entry.filename.startswith(prefix):
             continue
         mode = stat.S_IFMT(entry.external_attr >> 16)
-        if entry.is_dir() and mode in (0, stat.S_IFDIR):
+        if entry.is_dir() and not is_pin and mode in (0, stat.S_IFDIR):
             continue
-        name = entry.filename.removeprefix(prefix)
-        if mode not in (0, stat.S_IFREG) or name in files:
+        name = entry.filename.removeprefix(package)
+        if entry.is_dir() or mode not in (0, stat.S_IFREG) or name in files:
             raise ValueError(f"Invalid ZIP Knowledge entry: {entry.filename}")
         files[name] = hashlib.sha256(archive.read(entry)).hexdigest()
     return files
@@ -171,40 +187,71 @@ def _zip_generation(archive: zipfile.ZipFile, prefix: str) -> dict[str, str]:
 
 def check_generation(
     source: Path, sdist: Path, wheel: Path, codex: Path, workswarm: Path,
+    *, expected_generation: str | None = None,
 ) -> str | None:
-    """Check that every release artifact contains exactly the sealed Knowledge files."""
+    """Check the sealed Knowledge files and the opted-in Intake pin in every artifact."""
+    from inferrsi.knowledge.atomic_generation import (
+        RELEASE_INTAKE_PIN,
+        SEAL,
+        InstalledGeneration,
+        filesystem_root,
+        owned_path,
+    )
+
     generation = None
     expected = {}
+    root = filesystem_root(source)
     if source.exists() or source.is_symlink():
-        from inferrsi.knowledge.atomic_generation import (
-            SEAL,
-            InstalledGeneration,
-            filesystem_root,
-            owned_path,
-        )
-
-        root = filesystem_root(source)
         if root.is_symlink() or root.resolve() != root:
             raise ValueError("Linked Knowledge generation root")
         generation = InstalledGeneration(root, allow_install_cache=False).generation
         seal = owned_path(root, SEAL).read_bytes()
-        expected = json.loads(seal)["files"]
-        expected[SEAL] = hashlib.sha256(seal).hexdigest()
+        expected = {f"_atomic/{name}": sha for name, sha in json.loads(seal)["files"].items()}
+        expected[f"_atomic/{SEAL}"] = hashlib.sha256(seal).hexdigest()
+    if expected_generation is not None and generation != expected_generation:
+        raise ValueError(
+            f"Release source is missing the planned Knowledge generation {expected_generation}"
+        )
 
-    prefix = "inferrsi/_atomic/"
+    stock_free = expected_generation is not None
+    pin = _check_intake_pin(root.parent, expected_generation)
+    if pin is not None:
+        expected[RELEASE_INTAKE_PIN] = hashlib.sha256(pin).hexdigest()
+    prefix = "inferrsi/"
     with zipfile.ZipFile(wheel) as archive:
-        wheel_files = _zip_generation(archive, prefix)
+        wheel_files = _zip_generation(archive, prefix, RELEASE_INTAKE_PIN, stock_free=stock_free)
     with zipfile.ZipFile(codex) as archive:
-        codex_files = _zip_generation(archive, f"inferrsi/runtime/{prefix}")
+        codex_files = _zip_generation(
+            archive, f"inferrsi/runtime/{prefix}", RELEASE_INTAKE_PIN, stock_free=stock_free,
+        )
     with zipfile.ZipFile(workswarm) as archive:
         with zipfile.ZipFile(io.BytesIO(archive.read("inferrsi/runtime/payload.zip"))) as runtime:
-            workswarm_files = _zip_generation(runtime, prefix)
-    artifacts = (("Source distribution", _sdist_generation(sdist)), ("Wheel", wheel_files),
-                 ("Codex ZIP", codex_files), ("WorkSwarm ZIP", workswarm_files))
+            workswarm_files = _zip_generation(
+                runtime, prefix, RELEASE_INTAKE_PIN, stock_free=stock_free,
+            )
+    sdist_files = _sdist_generation(sdist, RELEASE_INTAKE_PIN, stock_free=stock_free)
+    artifacts = (
+        ("Source distribution", sdist_files),
+        ("Wheel", wheel_files), ("Codex ZIP", codex_files), ("WorkSwarm ZIP", workswarm_files),
+    )
     for label, files in artifacts:
         if files != expected:
             raise ValueError(f"{label} differs from the sealed Knowledge generation")
     return generation
+
+
+def _check_intake_pin(package: Path, expected: str | None) -> bytes | None:
+    from inferrsi.knowledge.atomic_generation import RELEASE_INTAKE_PIN, owned_path
+
+    marker = owned_path(package, RELEASE_INTAKE_PIN)
+    if expected is None:
+        if marker.exists():
+            raise ValueError("Unexpected release Intake generation pin")
+        return None
+    pin = f"{expected}\n".encode("ascii")
+    if not marker.is_file() or marker.read_bytes() != pin:
+        raise ValueError("Release Intake pin differs from the planned Knowledge generation")
+    return pin
 
 
 def check_installed_generation(source: Path, expected: str | None) -> None:
@@ -214,6 +261,7 @@ def check_installed_generation(source: Path, expected: str | None) -> None:
     root = filesystem_root(source)
     if root.is_symlink() or root.resolve() != root:
         raise ValueError("Linked installed Knowledge generation root")
+    _check_intake_pin(root.parent, expected)
     if expected is None:
         if root.exists():
             raise ValueError("Unexpected Knowledge generation in installed wheel")
@@ -396,6 +444,7 @@ def main() -> None:
     plugin.add_argument("--tag", required=True)
     plugin.add_argument("--host", choices=("codex", "workswarm"), default="codex")
     generation = commands.add_parser("generation")
+    generation.add_argument("--expected-generation")
     for name in ("source", "sdist", "wheel", "codex", "workswarm"):
         generation.add_argument(f"--{name}", type=Path, required=True)
     args = parser.parse_args()
@@ -427,6 +476,7 @@ def main() -> None:
 
             identifier = check_generation(
                 args.source, args.sdist, args.wheel, args.codex, args.workswarm,
+                expected_generation=args.expected_generation,
             )
             check_installed_generation(Path(installed_package).parent / "_atomic", identifier)
             if identifier is None:

@@ -61,7 +61,7 @@ def _sealed_spec(task: str, atomic: AtomicKnowledgeCLI) -> dict:
 
 def load_spec(task: str) -> dict:
     try:
-        atomic = AtomicKnowledgeCLI.installed()
+        atomic = AtomicKnowledgeCLI.installed(for_intake=True)
     except (KeyError, OSError, ValueError) as exc:
         raise intake.IntakeError("unavailable_generation", str(exc)) from exc
     if atomic is not None:
