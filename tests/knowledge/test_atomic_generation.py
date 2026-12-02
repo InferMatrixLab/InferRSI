@@ -116,6 +116,50 @@ def test_selected_skill_registry_requires_its_exact_original(author_root, tmp_pa
     assert not (target / SEAL).exists()
 
 
+def test_store_reserves_the_installed_generation_and_explicit_checkout(
+    author_root, tmp_path, monkeypatch,
+):
+    from inferrsi.knowledge import knowledge_store
+    from inferrsi.knowledge.knowledge_operations import IdentityError
+
+    path = author_root / "compositions/analysis-example.json"
+    descriptor = json.loads(path.read_bytes())
+    write_json(path, {**descriptor, "authority": "checkout"})
+    package = tmp_path / "inferrsi"
+    generation = build_release(author_root, package / "_atomic", permits=allow)
+    marker = package / RELEASE_INTAKE_PIN
+    marker.write_bytes((generation + "\n").encode("ascii"))
+    monkeypatch.delenv(atomic_generation.GENERATION_SELECTOR, raising=False)
+    module = package / "knowledge/atomic_generation.py"
+    monkeypatch.setattr(atomic_generation, "__file__", str(module))
+    monkeypatch.setattr(knowledge_store, "files", lambda name: package)
+
+    skills = tmp_path / "checkout/skills"
+    (skills / "local-helper").mkdir(parents=True)
+    (skills / "local-helper/SKILL.md").write_text(
+        "---\nname: local-helper\ndescription: Local\n---\n", encoding="utf-8",
+    )
+    workspace = tmp_path / "store"
+    workspace.mkdir()
+    store = knowledge_store.KnowledgeStore(workspace, skill_root=skills)
+
+    def candidate(identity):
+        fields = metadata(identity, "knowledge", "body.md", {"type": "unknown"})
+        return Bundle(fields, {"body.md": b"Local result"}, {})
+
+    revision = store.create(candidate("local-result"))
+    assert store.read("local-result").revision == revision
+    for identity, owner in (("navigation", "package"), ("entry-analysis-example", "checkout"),
+                            ("local-helper", "checkout")):
+        with pytest.raises(IdentityError, match=f"read-only {owner}") as failure:
+            store.create(candidate(identity))
+        assert failure.value.code == "collision"
+    marker.write_bytes(b"incomplete\n")
+    with pytest.raises(ValueError, match="Invalid release Knowledge generation pin"):
+        knowledge_store.KnowledgeStore(workspace, skill_root=skills).create(candidate("another"))
+    assert store.identities() == ["local-result"]
+
+
 @pytest.mark.parametrize("release_default", [False, True], ids=["explicit", "release"])
 def test_public_cli_follows_pinned_routes_without_a_legacy_source(
     author_root, tmp_path, monkeypatch, capsys, release_default,
