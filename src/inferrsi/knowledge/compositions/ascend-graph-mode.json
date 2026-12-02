@@ -129,6 +129,7 @@
           "revision": "sha256:059db493b3fbcba7e3e83c40f4ebf2b5c6d8d8cfde221c272f055b704b94fe04"
         },
         "torchair-license": {
+          "role": "license-notice",
           "ref": "checkout:ascend-graph-mode.torchair-license",
           "revision": "sha256:5e58ee2ccedc809a7fde1d452db1c449cd59bf2b597f3392c7f0e9c9b065d122"
         },
@@ -160,7 +161,6 @@
             "procedure",
             "torchair-graph-path",
             "torchair-graph-readset",
-            "torchair-license",
             "legacy-source-notes",
             "aclgraph-guide"
           ]

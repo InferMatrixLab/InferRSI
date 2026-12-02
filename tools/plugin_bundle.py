@@ -140,6 +140,8 @@ def build_bundle(
     output: Path, *, template_path: str, metadata_file: str, readme: str,
     project: Path = PROJECT, release_version: str | None = None, nested: bool = False,
     compact_runtime: bool = False, readme_replacement: tuple[bytes, bytes] | None = None,
+    shared_content_from: str | None = None,
+    shared_ignore_patterns: tuple[str, ...] = (),
 ) -> dict:
     """Create a fresh distribution; never replace user configuration or earlier builds."""
     output = output.resolve()
@@ -168,6 +170,13 @@ def build_bundle(
     with tempfile.TemporaryDirectory(prefix="irsi-", dir=_io_path(output.parent)) as staging:
         plugin = Path(staging) / "inferrsi"
         shutil.copytree(template, plugin, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        if shared_content_from is not None:
+            shared_root = _io_path(project / shared_content_from)
+            ignore = shutil.ignore_patterns("__pycache__", "*.pyc", *shared_ignore_patterns)
+            for subdir in ("assets", "skills"):
+                src_dir = shared_root / subdir
+                if src_dir.is_dir():
+                    shutil.copytree(src_dir, plugin / subdir, ignore=ignore, dirs_exist_ok=True)
         shutil.copyfile(project / "LICENSE", plugin / "LICENSE")
         readme_bytes = (project / readme).read_bytes()
         if readme_replacement is not None:

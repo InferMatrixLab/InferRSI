@@ -152,7 +152,9 @@ def test_public_skill_cli_compact_l1_preserves_budget_and_receipt(
     name = "cite-check-downstream-pr"
     ref = f"checkout:{name}"
     expected = RELEASE["refs"][ref]
-    monkeypatch.setattr(AtomicKnowledgeCLI, "installed", classmethod(lambda cls: cls(installed)))
+    monkeypatch.setattr(
+        AtomicKnowledgeCLI, "installed", classmethod(lambda cls, **_options: cls(installed)),
+    )
 
     assert commands.main([
         "find", name, "--kinds", "skill", "--limit", "5",

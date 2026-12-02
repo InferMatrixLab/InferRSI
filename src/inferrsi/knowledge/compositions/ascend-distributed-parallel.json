@@ -161,6 +161,7 @@
           "revision": "sha256:bfc1385b8bd5aa29c5c738a7b8f736b10564ab559241b505eada30d858533497"
         },
         "hccl-license": {
+          "role": "license-notice",
           "ref": "checkout:ascend-distributed-parallel.hccl-license",
           "revision": "sha256:8f1fcafc4ec28352c9cb8d965ce39e8869b7bfa1aa8be8fe3b3d7d40034e2edd"
         },
@@ -192,8 +193,7 @@
             "procedure",
             "awesome-ascend-communication-tests",
             "hccl-allreduce",
-            "hccl-allreduce-readset",
-            "hccl-license"
+            "hccl-allreduce-readset"
           ]
         },
         "originals": {

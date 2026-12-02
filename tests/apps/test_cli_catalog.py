@@ -29,8 +29,8 @@ SOURCE_REPOSITORIES = {
 }
 
 
-def test_managed_knowledge_scenario_is_benchmark_only(capsys):
-    cli = parser()
+def test_historical_parser_preserves_benchmark_scenario_spelling(capsys):
+    cli = parser(historical=True)
     knowledge = ["knowledge", "--session", "run", "--query", "denoise", "--context-bytes", "65536"]
     scenario = ["--scenario", "diffusion.image_generation"]
     assert cli.parse_args(["benchmarks", "session", *knowledge, *scenario]).scenario == scenario[1]
@@ -91,7 +91,6 @@ class CatalogTests(unittest.TestCase):
             result = main(
                 [
                     "context",
-                    "MiniMax-H3",
                     "--repo-type",
                     "vllm_omni",
                     "--backend",
@@ -131,7 +130,6 @@ class CatalogTests(unittest.TestCase):
             result = main(
                 [
                     "context",
-                    "Qwen-Image-2.1",
                     "--repo-type",
                     "vllm_omni",
                     "--backend",
@@ -194,7 +192,7 @@ def test_knowledge_has_one_canonical_record_and_complete_navigation():
         path.stem for path in root.glob("*.json")
         if json.loads(path.read_bytes()).get("tier", "contribution") == "contribution"
     }
-    assert sum(r.get("index_type") == "packaged-skill" for r in records) == 89
+    assert sum(r.get("index_type") == "packaged-skill" for r in records) == 90
     for record in records:
         assert "/pull/" not in json.dumps(record)
         assert record["verification"]["evidence_level"] in ("guidance", "upstream_reported")

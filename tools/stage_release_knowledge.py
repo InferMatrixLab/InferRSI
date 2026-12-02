@@ -19,11 +19,13 @@ from inferrsi.knowledge.atomic_generation import (
     filesystem_root,
     owned_path,
 )
+from inferrsi.knowledge.atomic_legacy_package import LegacyPackage
 from inferrsi.knowledge.knowledge_operations import safe_path
 
 REPOSITORY = "https://github.com/InferMatrixLab/InferRSI"
 OPERATIONS = frozenset({"read", "retain", "redistribute"})
 LEGACY_ROOTS = ("knowledge/data/skill_library", "data/skill_library")
+LEGACY_PACKAGE_INPUTS = ".github/release-knowledge/legacy-package"
 
 
 def _git(checkout: Path, *args: str) -> bytes:
@@ -82,6 +84,21 @@ def _publication_grant(document: dict) -> tuple[str, frozenset[AtomPin]]:
     return identifier, pins
 
 
+def _legacy_publication(
+    staged: Path, grant: dict,
+) -> tuple[Path | None, frozenset[AtomPin]]:
+    if "legacy_index_sha256" not in grant:
+        return None, frozenset()
+
+    expected = grant["legacy_index_sha256"]
+    if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise ValueError("Release grant requires an exact legacy package index SHA-256")
+    directory = owned_path(staged, LEGACY_PACKAGE_INPUTS)
+    members = LegacyPackage.read_files(directory, index_sha256=expected)
+    package = LegacyPackage.from_files(members)
+    return directory, frozenset(caller.proof.pin for caller in package.callers)
+
+
 def stage_release(checkout: Path, commit: str, destination: Path) -> tuple[Path, str | None]:
     # Imported lazily so tool modules still import on the package's Python 3.10 floor.
     import tomllib
@@ -124,16 +141,23 @@ def stage_release(checkout: Path, commit: str, destination: Path) -> tuple[Path,
         target = package / "_atomic"
         if target.exists() or target.is_symlink():
             raise ValueError("Atomic release must start without a staged generation")
+        legacy_package, legacy_pins = _legacy_publication(staged, grant)
+        permitted_pins = pins | legacy_pins
         roots = _source_directories(checkout, commit, authored, root)
-        generation = build_generation(authored, target, source_roots=roots,
-                                      permits=lambda pin, op: pin in pins and op in OPERATIONS)
+        generation = build_generation(
+            authored, target, source_roots=roots, legacy_package=legacy_package,
+            permits=lambda pin, operation: pin in permitted_pins and operation in OPERATIONS,
+        )
         installation = InstalledGeneration(target, expected=expected, allow_install_cache=False)
         if {AtomPin(ref, entry["revision"]) for ref, entry in installation.catalog.items()} != pins:
             raise ValueError("Release grant differs from the staged Bundle pins")
-        for legacy in LEGACY_ROOTS:
-            path = owned_path(package, legacy)
+        if {record.pin for record in installation.legacy_packages.values()} != legacy_pins:
+            raise ValueError("Release grant differs from the staged legacy package pins")
+        for authoring_root in (*LEGACY_ROOTS, "knowledge/atoms", "knowledge/compositions"):
+            path = owned_path(package, authoring_root)
             if path.exists():
                 shutil.rmtree(path)
+        owned_path(package, "knowledge/skill-registry.json").unlink(missing_ok=True)
         with owned_path(package, RELEASE_INTAKE_PIN).open("xb") as marker:
             marker.write(f"{expected}\n".encode("ascii"))
         staged.rename(destination)

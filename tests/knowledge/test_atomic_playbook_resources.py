@@ -6,9 +6,12 @@ import shutil
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
+from inferrsi.apps.cli import main
+from inferrsi.knowledge import atomic_generation
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
+from tests.knowledge.test_atomic_dense_evidence import stage_atom
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import RELEASE, allow
 
@@ -125,3 +128,61 @@ def test_installed_reader_reopens_original_playbook_navigation_material(tmp_path
         "checkout:optimization-search-policy.adaptation-interfaces"][2]
     notes_body = resources["checkout:optimization-search-policy.source-notes"][2]
     assert b"No source PDF is redistributed." in notes_body
+
+
+def test_find_reopens_the_bottleneck_skill_and_trace_at_the_same_revision(
+    tmp_path, monkeypatch, capsys,
+):
+    name = "diagnose-inference-bottleneck"
+    ref = "checkout:" + name
+    commit = "cd79716d97699e4b769844f133c280f21c5cc88e"
+    directory = f"playbooks/measurement/{name}/"
+    expected = {
+        directory + "SKILL.md": "19fd01f8183b1ae10c2cc4bf1d863f12b805354331f4a3fb7fda67e3f02d16d2",
+        directory + "references/trace-evidence.md": (
+            "8135413a96ddbb35a3bb01bd42f71aeb7ba5bcdaeda419e54778dcba1b4c335e"
+        ),
+    }
+    author, snapshot = make_author_root(tmp_path), tmp_path / "upstream"
+    descriptor = ATOMS.parent / "compositions" / f"{name}.json"
+    shutil.copyfile(descriptor, author / "compositions" / descriptor.name)
+    spec = json.loads(descriptor.read_bytes())
+    nodes = spec["metadata"]["composition"]["nodes"]
+    assert {path: stage_atom(author, snapshot, path, nodes[node])
+            for path, node in spec["directory_resources"].items()} == expected
+    package = tmp_path / "package"
+    generation = build_generation(author, package / "_atomic", permits=allow,
+                                  source_roots={RELEASE: RELEASE_ROOT, commit: snapshot})
+    (package / atomic_generation.RELEASE_INTAKE_PIN).write_bytes((generation + "\n").encode())
+    monkeypatch.setattr(atomic_generation, "__file__",
+                        str(package / "knowledge/atomic_generation.py"))
+    monkeypatch.delenv(atomic_generation.GENERATION_SELECTOR, raising=False)
+
+    def cli(argv):
+        assert main(argv) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["knowledge_generation"] == generation
+        return result
+
+    found = cli(["find", name + " trace evidence", "--no-external", "--json"])
+    item = next(item for item in found["items"] if item["id"] == name)
+    args = item["read_args"]
+    assert args[:2] == ["read", ref]
+    assert cli(args)["status"] == "delivered"
+    revision = args[args.index("--revision") + 1]
+    for path, checksum in expected.items():
+        answer = cli(["read", ref, "--revision", revision, "--layer", "L3", "--resource", path])
+        assert (answer["status"], answer["revision"], answer["content_resource"]) == (
+            "delivered", revision, path,
+        )
+        body = answer["content"].encode()
+        (record,) = answer["receipt"]["delivered"]
+        assert hashlib.sha256(body).hexdigest() == record["source"]["sha256"] == checksum
+        assert record["source"]["commit"] == commit and record["source"]["path"] == LIBRARY + path
+        assert record["source_range_verification"] == "verified_at_build"
+        assert record["source_byte_range"] == [0, len(body)]
+
+    denied = cli(["read", ref, "--revision", "sha256:" + "0" * 64, "--layer", "L3",
+                  "--resource", directory + "references/trace-evidence.md"])
+    assert denied["status"] == "unavailable_revision" and denied["receipt"]["body_bytes"] == 0
+    assert "content" not in denied and "content_base64" not in denied

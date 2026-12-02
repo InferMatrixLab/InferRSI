@@ -22,7 +22,18 @@ def resolve_frozen_ranking(plan, ranking_policy_for, *, read_only=False):
         raise ValueError("Missing frozen ranking policy, use the original runtime to resume")
     if ranking_policy_for is None:
         raise ValueError("A resolver for the frozen ranking policy is required")
-    policy = ranking_policy_for(recorded["id"])
+    source = plan.get("ranking_policy_source")
+    if source is None:
+        policy = ranking_policy_for(recorded["id"])
+    elif source == "configuration":
+        try:
+            policy = ranking_policy_for(recorded)
+        except ValueError as error:
+            raise ValueError(
+                "Frozen ranking policy changed or is incomplete, use its original runtime"
+            ) from error
+    else:
+        raise ValueError("Unknown frozen ranking policy source, use the original runtime")
     effective = (policy.configuration() if plan.get("evaluation_mode") == "service_reuse"
                  else policy.receipt())
     require_ranking_policy(recorded, effective)
@@ -92,24 +103,9 @@ def _capture_delivery(context_id, context, kind):
     return {"reference": reference, "context": context}
 
 
-def service_delivery(plan, *, context_id, binding, reader, query, relevance_method, limit,
-                     context_bytes, ranking_policy):
-    """Validate a fingerprint-free service receipt from the injected reader."""
-    method = "find-lexical-v1" if relevance_method is None else relevance_method
-    context = reader.collect_service_context(
-        query, relevance_method=method, limit=limit, context_bytes=context_bytes,
-        ranking_policy=ranking_policy,
-    )
-    check_context_ranking(plan, context)
-    expected = {"relevance": query, "relevance_method": method, "limit": limit,
-                "context_bytes": context_bytes}
-    recorded = context.get("request") if isinstance(context, dict) else None
-    _check_dispatched_request(recorded, expected, "Service")
-    if "diagnosis_binding" in context and context["diagnosis_binding"] != binding:
-        raise ValueError("Knowledge capture differs from its dispatched request")
-    if context.get("prepared_not_consumed") is not True:
-        raise ValueError("Service knowledge delivery requires a prepared context")
-    if binding:
-        context = {**context, "diagnosis_binding": binding}
-    return {"reference": {"path": f"knowledge/{context_id}.json", "kind": "delivered_context",
-                          "prepared_not_consumed": True}, "context": context}
+def check_find_return(plan, result, *, query, limit):
+    """Check the reader's Find result before retaining a search receipt."""
+    if (not isinstance(result, dict) or result.get("query") != query
+            or not isinstance(result.get("items"), list) or len(result["items"]) > limit):
+        raise ValueError("Find receipt differs from its dispatched request")
+    check_context_ranking(plan, {"request": result})

@@ -6,6 +6,8 @@ from pathlib import Path
 
 from inferrsi.harness.evaluator import MIN_PAIRS
 from inferrsi.harness.records.artifact_primitives import sha256
+from inferrsi.harness.records.atomic_json import atomic_write_json
+from inferrsi.harness.records.service_io import finite_number
 
 PROJECT_DECISIONS = ("point", "paired")
 
@@ -45,9 +47,17 @@ def validate_project(settings: dict) -> None:
         # Fewer pairs give no interval for any expectation, so every round would be
         # unverifiable and no candidate could ever be adopted.
         raise ValueError(f"--require-explanation needs at least {MIN_PAIRS} repetitions")
+    if "cumulative_regression_limit" in settings:
+        limit = settings["cumulative_regression_limit"]
+        if not finite_number(limit) or limit < 0:
+            raise ValueError("Cumulative regression limit must be finite and nonnegative")
+        if settings.get("decision", "point") != "point" or settings.get("require_explanation"):
+            raise ValueError("Sequential evaluation does not accept paired or explanation gates")
 
 
-def prepare_project(destination: Path, protocol: Path, instructions: Path, settings: dict) -> dict:
+def prepare_project(
+    destination: Path, protocol: Path, instructions: Path, settings: dict, *, reference_guard=None,
+) -> dict:
     """Retain the caller's explicit acceptance inputs, without inventing criteria."""
     validate_project(settings)
     if not protocol.is_dir() or protocol.is_symlink() or not instructions.is_file():
@@ -61,6 +71,8 @@ def prepare_project(destination: Path, protocol: Path, instructions: Path, setti
     destination.mkdir(parents=True)
     shutil.copytree(protocol, destination / "protocol")
     (destination / "TASK.md").write_bytes(instructions.read_bytes())
+    if reference_guard is not None:
+        atomic_write_json(destination / "reference_guard.json", reference_guard)
     after = {p.relative_to(protocol).as_posix(): sha256(p)
              for p in protocol.rglob("*") if p.is_file()}
     copied = {p.relative_to(destination / "protocol").as_posix(): sha256(p)

@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from .atomic_composition import AtomPin, applies, select_routes
 from .atomic_generation import (
     FORMAT,
+    LEGACY_PACKAGE_PATH,
     PUBLIC_TASKS,
     SEAL,
     InstalledGeneration,
@@ -22,9 +23,10 @@ from .atomic_generation import (
 from .atomic_json import matches_span, member_spans
 from .atomic_reader import atom_material, permits_operations
 from .atomic_skill_directory import directory_dependencies, export_directory_skill, skill_spans
+from .catalog import BACKENDS, packaged_skill_id
 from .decision_cards import DecisionSource
 from .knowledge_operations import IDENTITY, Bundle, _json, case_required_resources, safe_path
-from .skill_catalog import _frontmatter_parts
+from .skill_catalog import _frontmatter_parts, _skill_name, _unique_fields
 
 _PUBLISH = {"read", "retain", "redistribute"}
 _RECORD_LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
@@ -33,6 +35,39 @@ _RECORD_LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
 def _complete_original(body: bytes, origin: dict) -> bool:
     return (origin["layer"] == "L3" and origin["source_byte_range"] == [0, len(body)]
             and origin["sha256"] == origin["source"].get("sha256"))
+
+
+def _register_skills(raw: bytes, entries: dict, compositions: dict, hosts: dict,
+                     files: dict) -> None:
+    registry = json.loads(raw, object_pairs_hook=_unique_fields)
+    if (not isinstance(registry, dict) or type(registry.get("schema_version")) is not int
+            or registry["schema_version"] != 1 or not isinstance(registry.get("skills"), dict)):
+        raise ValueError("Invalid registered Skill index")
+    owners = {pin.ref: bundle.metadata["composition"] for pin, bundle in compositions.items()}
+    for name, registration in registry["skills"].items():
+        _skill_name(name)
+        if (not isinstance(registration, dict) or not isinstance(registration.get("path"), str)
+                or not isinstance(registration.get("backend"), str)):
+            raise ValueError(f"Invalid Skill registration: {name}")
+        directory = safe_path(registration["path"])
+        backend = registration["backend"]
+        if PurePosixPath(directory).name != name or backend not in (*BACKENDS, "common"):
+            raise ValueError(f"Invalid Skill registration: {name}")
+        guide = f"{directory}/SKILL.md"
+        for ref in (f"checkout:{name}", f"package:{packaged_skill_id(name, backend)}"):
+            if guide in owners.get(ref, {}).get("resource_aliases", {}):
+                break
+        else:
+            # Task procedures can be assembled host exports without a whole-guide alias.
+            ref = hosts.get(name)
+            if ref is None:
+                continue
+        registered = {"name": name, "path": directory, "backend": backend}
+        if ref == hosts.get(name):
+            header, embedded = _frontmatter_parts(BytesIO(files[f"skills/{name}/SKILL.md"]))
+            if (embedded or header).get("discovery_role") == "task-entry":
+                registered["discovery_role"] = "task-entry"
+        entries[ref]["skill_registration"] = registered
 
 
 def _record_content(metadata: dict, node: str, material: dict) -> bytes:
@@ -473,9 +508,14 @@ def _authored_inputs(directory: Path, field: str, material: dict, roots=None):
             yield path.stem + "." + name, child_pin, child
 
 
-def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mapping[str, Path]):
+def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mapping[str, Path],
+             legacy_package: Path | None = None):
     files, entries, material, compositions = {}, {}, {}, {}
     skills = {}
+    registry = None
+    registry_descriptor = owned_path(source, "skill-registry.json")
+    registry_pin = (AtomPin(**json.loads(registry_descriptor.read_bytes()))
+                    if registry_descriptor.is_file() else None)
     for family, field in (("atoms", "atom"), ("compositions", "composition")):
         directory = owned_path(source, family)
         if not directory.is_dir():
@@ -503,6 +543,13 @@ def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mappi
                 material[pin] = atom_material(bundle, view)
                 entry["source_range_verified"] = _verify_source(*material[pin], roots)
                 entry["layer"] = declaration["layer"]
+                body, origin = material[pin]
+                if pin == registry_pin:
+                    if (origin["source_path"] != _RECORD_LIBRARY + "skill-index.json"
+                            or not _complete_original(body, origin)
+                            or not entry["source_range_verified"] or declaration["when"]):
+                        raise ValueError("Skill registry requires a public verified original")
+                    registry = body
             else:
                 compositions[pin] = bundle
             entries[pin.ref] = entry
@@ -533,6 +580,20 @@ def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mappi
     missing = PUBLIC_TASKS - skills.keys()
     if missing:
         raise ValueError(f"Missing public task compositions: {', '.join(sorted(missing))}")
+    if registry_pin is not None:
+        if registry is None:
+            raise ValueError("Missing pinned Skill registry original")
+        _register_skills(registry, entries, compositions, skills, files)
+    if legacy_package is not None:
+        from .atomic_legacy_package import LegacyPackage
+
+        members = LegacyPackage.read_files(legacy_package)
+        package = LegacyPackage.from_files(members)
+        for declaration in package.callers:
+            pin = declaration.proof.pin
+            if not all(permits(pin, operation) for operation in _PUBLISH):
+                raise PermissionError(f"Publication denied for {pin.ref}")
+        files.update({f"{LEGACY_PACKAGE_PATH}/{name}": body for name, body in members.items()})
     portable = {name.casefold() for name in files}
     parents = (p.as_posix().casefold() for name in files for p in PurePosixPath(name).parents)
     if len(portable) != len(files) or any(p in portable for p in parents):
@@ -545,7 +606,8 @@ def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mappi
 
 
 def build_generation(source: Path, target: Path, *, permits: Callable[[AtomPin, str], bool],
-                     source_roots: Mapping[str, Path] | None = None) -> str:
+                     source_roots: Mapping[str, Path] | None = None,
+                     legacy_package: Path | None = None) -> str:
     """Stage and verify a complete new generation; repeat installs must have identical bytes."""
     source = filesystem_root(source).resolve(strict=True)
     target = filesystem_root(target)
@@ -555,7 +617,7 @@ def build_generation(source: Path, target: Path, *, permits: Callable[[AtomPin, 
         raise ValueError("Separate the authored and installed generation roots")
     roots = {key: filesystem_root(path).resolve(strict=True)
              for key, path in (source_roots or {}).items()}
-    generation, files = _prepare(source, permits, roots)
+    generation, files = _prepare(source, permits, roots, legacy_package)
     if target.exists():
         return InstalledGeneration(
             target, expected=generation, allow_install_cache=False,

@@ -193,12 +193,15 @@ def test_backfill_publication_charges_only_proven_work(campaign, monkeypatch, cr
     target = submit(campaign, version="publish-clock", a=90)["latest_observation"]
     root = campaign["root"]
     before = service_io.read(root / "state.json")
+    # One wall-clock origin: the budget depends only on the synthetic offsets and credits,
+    # not on how long the host takes to run the commands.
+    origin = time.time()
     if crash is None:
-        before["deadline"] = time.time() + 40
+        before["deadline"] = origin + 40
         atomic_write_json(root / "state.json", before)
     offset = 0
     validations = []
-    clock = SimpleNamespace(time=lambda: time.time() + offset, monotonic=lambda: offset)
+    clock = SimpleNamespace(time=lambda: origin + offset, monotonic=lambda: offset)
     monkeypatch.setattr(service_backfill, "time", clock)
     monkeypatch.setattr(optimization, "time", clock)
     validate = service_backfill._validated
@@ -277,6 +280,11 @@ def test_backfill_publication_charges_only_proven_work(campaign, monkeypatch, cr
         abs=0.2,
     )
     assert status["remaining_seconds"] - status["remaining_search_seconds"] == pytest.approx(30)
+    # Inside the 30 s final reserve, the search budget is exhausted.
+    offset += status["remaining_seconds"] - 10
+    reserved = call(campaign, "status")
+    assert reserved["remaining_seconds"] == pytest.approx(10)
+    assert reserved["remaining_search_seconds"] == 0
 
 
 @pytest.mark.parametrize("phase", ["during_validation", "before_index", "after_index", "report"])

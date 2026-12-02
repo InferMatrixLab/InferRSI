@@ -1,0 +1,213 @@
+"""Private Box admin channel in the native vLLM EngineCore process."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+from contextlib import contextmanager, nullcontext
+from pathlib import Path
+from threading import Event, Thread
+from uuid import uuid4
+
+from ...protocol import (
+    MAX_MESSAGE_BYTES,
+    MUTATIONS,
+    SCHEMA_VERSION,
+    BoxError,
+    Command,
+    Identity,
+    decode,
+    encode,
+    fields,
+    receipt,
+)
+from .admission import Admission
+from .config import parse_workload
+from .core_hook import in_loop, remaining
+from .participants import Participants
+
+
+def read_frame(stream):
+    frame = stream.readline(MAX_MESSAGE_BYTES + 2)
+    if not frame.endswith(b"\n") or len(frame) > MAX_MESSAGE_BYTES + 1:
+        raise BoxError("malformed", "invalid Box control frame")
+    return frame[:-1]
+
+
+def write_ready(directory, **details):
+    temporary = directory / "ready.tmp"
+    temporary.write_text(json.dumps({"pid": os.getpid(), **details}), encoding="utf-8")
+    temporary.replace(directory / "ready.json")
+
+
+class EngineCoreHost:
+    """Serialize admin commands and run worker RPCs on the engine's own thread."""
+
+    def __init__(self, core, path):
+        self.core = core
+        self.socket = Path(path)
+        self.directory = self.socket.parent
+        self.gate = Admission(self.directory)
+        self.isolated = False
+
+    @contextmanager
+    def serve(self):
+        owner = self.directory.stat()
+        if owner.st_uid != os.getuid() or owner.st_mode & 0o077:
+            raise BoxError("restart_required", "Box control directory must be private")
+        raw = json.loads((self.directory / "launch.json").read_text(encoding="utf-8"))
+        self.identity = Identity.parse(raw["identity"])
+        self.drain = raw["drain"]
+        try:
+            self.participants = Participants(self.core, raw)
+            workers = list(self.participants.workers.boot.values())
+            self.prefix_cache = workers[0]["prefix_cache_enabled"]
+            self.gate.initialize()
+        except BoxError as exc:
+            write_ready(self.directory, error={"code": exc.code, "reason": str(exc)})
+            raise
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(str(self.socket))
+            self.socket.chmod(0o600)
+            listener.listen(1)
+            listener.settimeout(0.2)
+            stopped = Event()
+            server = Thread(target=self._serve, args=(listener, stopped), daemon=True)
+            server.start()
+            try:
+                write_ready(self.directory, worker=workers[0], workers=workers)
+                yield
+            finally:
+                stopped.set()
+                server.join(timeout=0.25)
+
+    def _serve(self, listener, stopped):
+        while not stopped.is_set():
+            try:
+                channel, _ = listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            with channel, channel.makefile("rb") as stream:
+                self._connection(channel, stream)
+
+    def _connection(self, channel, stream):
+        channel.settimeout(2.0)
+        try:
+            data = read_frame(stream)
+            command = Command.parse(data)
+        except BoxError as exc:
+            try:
+                error = encode({"schema_version": SCHEMA_VERSION, "code": exc.code})
+                channel.sendall(error + b"\n")
+            except OSError:
+                pass
+            return
+        except OSError:
+            return
+
+        try:
+            if self.isolated or self.gate.isolation.exists():
+                raise BoxError("in_doubt", "engine core is isolated")
+            remaining(command.deadline)
+            if command.expected != self.identity:
+                reply, next_identity = (
+                    self._error(command, "stale_instance", "activation changed"),
+                    self.identity,
+                )
+            elif command.operation == "check":
+                reply, next_identity = self._check(command, channel, stream)
+            elif command.operation in MUTATIONS:
+                reply, next_identity = self._mutate(command)
+            else:
+                reply, next_identity = in_loop(
+                    self.core,
+                    lambda: self.participants.source(command),
+                    deadline=command.deadline,
+                )
+            channel.settimeout(remaining(command.deadline))
+            self.identity = next_identity
+            if command.operation != "source":
+                self.gate.set_mode(b"open")
+            channel.sendall(reply + b"\n")
+        except Exception as exc:
+            self.isolated = True
+            self.gate.isolate()
+            reason = str(exc) if isinstance(exc, BoxError) else "native control did not settle"
+            try:
+                channel.sendall(self._error(command, "in_doubt", reason) + b"\n")
+            except OSError:
+                pass
+
+    def _error(self, command, code, reason):
+        phase = "in_doubt" if code == "in_doubt" else "rejected"
+        return encode(
+            receipt(command, self.identity, code, phase=phase, details={"reason": reason})
+        )
+
+    def _mutate(self, command):
+        drain = "quiesce" if command.operation == "reset_state" else self.drain
+
+        def change():
+            return self.participants.mutate(
+                command,
+                self.prefix_cache,
+                self.core.reset_prefix_cache,
+                self.gate.isolation.exists,
+            )
+
+        guard = self.gate.drain(command.deadline) if drain == "quiesce" else nullcontext()
+        with guard:
+            return in_loop(self.core, change, deadline=command.deadline, drain=drain)
+
+    def _check(self, command, channel, stream):
+        deadline = command.deadline
+        try:
+            _, options = parse_workload(command, native_http=True)
+        except BoxError as exc:
+            return self._error(command, exc.code, str(exc)), self.identity
+
+        def at_idle(method, *args):
+            return in_loop(
+                self.core,
+                lambda: method(command, *args),
+                deadline=deadline,
+                drain="quiesce",
+            )
+
+        with self.gate.drain(deadline):
+            external_ids = tuple(f"box-{uuid4().hex}" for _ in options["prompts"])
+            rejected = at_idle(self.participants.arm, external_ids)
+            if rejected is not None:
+                return rejected, self.identity
+            window = uuid4().hex
+            self.gate.set_mode(window.encode("ascii"))
+        channel.settimeout(remaining(deadline))
+        channel.sendall(
+            encode(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "transaction_id": command.transaction_id,
+                    "window": window,
+                    "external_ids": list(external_ids),
+                }
+            )
+            + b"\n"
+        )
+        result = fields(
+            decode(read_frame(stream)), {"schema_version", "transaction_id", "output", "failed"}
+        )
+        if result["transaction_id"] != command.transaction_id:
+            raise BoxError("in_doubt", "HTTP workload returned for a different check")
+        with self.gate.drain(deadline):
+            if result["failed"] is True and result["output"] is None:
+                return at_idle(self.participants.abort)
+            if result["failed"] is not False:
+                raise BoxError("in_doubt", "invalid HTTP workload completion")
+            return at_idle(
+                self.participants.finish,
+                result["output"],
+                options["witness_policy"],
+            )

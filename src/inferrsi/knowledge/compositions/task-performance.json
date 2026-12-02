@@ -16,16 +16,16 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "7626c58f8158986770f0515888572ebb550d1751",
+        "commit": "5410bc2f02bee158eed75e193efcca85dc85699b",
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
-        "sha256": "e7af9782977e0bcecab98b5244344aa480f6ad07e9c54354c6c9f6a333b9676d"
+        "sha256": "73a3df020feb505d93c93bcf6c4f75137647c70d3158c18d232846ec72346b2b"
       },
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "7626c58f8158986770f0515888572ebb550d1751",
+        "commit": "5410bc2f02bee158eed75e193efcca85dc85699b",
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/intake.json",
-        "sha256": "165b2dbb445d8b27ed8523f95e9ed73b167ebe6b0554f166f8d64dfc2cc9e2d9"
+        "sha256": "4f5c00ceb11d48fcdf576efb8eb94c2da11123d0bac25f69b28d38e729349210"
       }
     ],
     "applicability": {
@@ -55,8 +55,8 @@
           "revision": "sha256:de1ad1bfae3b28693dd2662ca096a3568036f440f85ed227b38c8ee82c132ba5"
         },
         "procedure": {
-          "ref": "package:task-performance-procedure",
-          "revision": "sha256:7b9c4ba29df1feb9d4579b334414ba5e4c07b01ec4506e347e9404c9e6b41bd7",
+          "ref": "package:task-performance-release-procedure",
+          "revision": "sha256:8cc8cef7cba408899733965fa28c62e9323c4e5fc65bd85cb9a4929990226af0",
           "requires": [
             "condition",
             "capture"
@@ -64,7 +64,7 @@
         },
         "support": {
           "ref": "package:task-performance-support",
-          "revision": "sha256:7b4953fb421fc66dd3f6e6a151ce10b37e61d3949497903845b866d482891e06"
+          "revision": "sha256:9f8c259f60aa16c12a5b4ad553cf05af24483f4f31bed5b4766d71cf5c84121f"
         },
         "acceptance": {
           "ref": "package:task-performance-acceptance",
@@ -80,11 +80,11 @@
         },
         "intake-prelude": {
           "ref": "package:task-performance-intake-prelude",
-          "revision": "sha256:fc86ca3ecef24e271cccdcf81e941ea8036bda8252feb15ec448a95bbdcb3755"
+          "revision": "sha256:45809b6a18b806146f51c900ab1fab19313c7a435b489a0112f1767f42009770"
         },
         "intake-spec": {
           "ref": "package:task-performance-intake-schema",
-          "revision": "sha256:b537691b7c055a0dfd97f749938ac7e47f5feb7674a130a3cf07780509d9aa6d"
+          "revision": "sha256:881b7d42f78396f8b1ece0ba77c936b08c8a997f0c7d0d7078fe75cce75506f8"
         }
       },
       "routes": {
@@ -142,7 +142,7 @@
       "skill": {
         "name": "task-performance",
         "description": "Use when a correct inference baseline misses a latency, throughput, memory or cost target. Compare compatible changes under the user's workload and quality gate.",
-        "frontmatter": "host-header.yaml",
+        "frontmatter": "release-host-header.yaml",
         "body": "navigation",
         "sections": [
           "intake-prelude",
@@ -159,6 +159,9 @@
   "content": {
     "host-header.yaml": {
       "path": "task-performance-header.yaml"
+    },
+    "release-host-header.yaml": {
+      "text": "---\nname: task-performance\ndescription: Use when a correct inference baseline misses a latency, throughput, memory or cost target. Compare compatible changes under the user's workload and quality gate.\nmetadata:\n  inferrsi: |\n    {\n      \"schema_version\": 1,\n      \"profile\": \"local-skill-v1\",\n      \"kind\": \"skill\",\n      \"discovery_role\": \"task-entry\",\n      \"status\": \"candidate\",\n      \"origin\": [\n        \"first-party\"\n      ],\n      \"consumption_mode\": \"packaged\",\n      \"tags\": [\n        \"inference-task\",\n        \"primary-task\",\n        \"performance\"\n      ],\n      \"empirical_validation\": \"not_run\",\n      \"searchspace_not_applicable\": \"The procedure selects supporting evidence and tests within the caller's declared search space.\",\n      \"applicability\": {\n        \"scope\": \"Optimization of a specified metric under fixed workload, quality and resource constraints.\",\n        \"input_contract\": \"Actual hardware, model, engine, script and flags, benchmark, acceptance criteria, current diagnosis, permitted changes and budget.\",\n        \"produced_artifact\": \"Baseline and candidate measurements, quality checks, trade-offs and final replay.\",\n        \"refusal_point\": \"Record missing evidence or an exhausted search budget and identify the smallest discriminating test before declaring success.\"\n      },\n      \"provenance_readsets\": []\n    }\n---\n\n"
     }
   },
   "host_original_resources": {

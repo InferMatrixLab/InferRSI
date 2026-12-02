@@ -1,6 +1,7 @@
 """Exercise the remaining Ascend platform checkouts against the v0.3.4 receipts."""
 
 import json
+import re
 import shutil
 from posixpath import dirname, join, normpath
 
@@ -8,6 +9,7 @@ import pytest
 
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration, filesystem_root
+from inferrsi.knowledge.atomic_reader import permits_operations
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
 from tests.knowledge.test_atomic_casebooks import (
@@ -26,6 +28,41 @@ GRAPH_MODE_RELEASE = json.loads((FIXTURES / "ascend-graph-mode-v0.3.4.json").rea
 assert GRAPH_MODE_RELEASE["source_commit"] == RELEASE["source_commit"]
 RELEASE["refs"].update(GRAPH_MODE_RELEASE["refs"])
 LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
+HELD_REFS = {
+    "checkout:ascend-operator-profiling",
+    "checkout:ascend-operator-tuning",
+    "checkout:ascendc-tiling-design",
+}
+PUBLISHABLE_REFS = sorted(RELEASE["refs"].keys() - HELD_REFS)
+L3_LICENSE_FILES = {
+    "checkout:ascend-distributed-parallel": {"hccl-LICENSE.md"},
+    "checkout:ascend-graph-mode": {"torchair-LICENSE.md"},
+}
+
+
+def add_checkout(author, pinned, ref):
+    old = RELEASE["refs"][ref]
+    slug = ref.removeprefix("checkout:")
+    name = f"{slug}.json"
+    descriptors = "withheld" if ref in HELD_REFS else ""
+    spec = ATOMS.parent / "compositions" / descriptors / name
+    shutil.copyfile(spec, author / "compositions" / name)
+    desc = json.loads(spec.read_bytes())
+    nodes = desc["metadata"]["composition"]["nodes"]
+    assert desc["directory_resources"].keys() == old["resources"].keys()
+    for path, node in desc["directory_resources"].items():
+        atom_name = nodes[node]["ref"].removeprefix("checkout:") + ".json"
+        descriptor = ATOMS / atom_name
+        if ref in HELD_REFS and atom_name == f"{slug}.original.json":
+            descriptor = ATOMS / "withheld" / atom_name
+        shutil.copyfile(descriptor, author / "atoms" / atom_name)
+        (resource,) = json.loads(descriptor.read_bytes())["content"].values()
+        raw = (ATOMS / resource["path"]).read_bytes()
+        assert digest(raw) == old["resources"][path]
+        for dest in (pinned / (LIBRARY + path), author / "atoms" / resource["path"]):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(raw)
+
 
 
 @pytest.fixture(scope="module")
@@ -34,23 +71,8 @@ def installed_skills(tmp_path_factory):
     author = make_author_root(root)
     pinned = filesystem_root(root / "release")
     shutil.copytree(RELEASE_ROOT, pinned)
-    for ref, old in RELEASE["refs"].items():
-        name = ref.removeprefix("checkout:") + ".json"
-        spec = ATOMS.parent / "compositions" / name
-        shutil.copyfile(spec, author / "compositions" / name)
-        desc = json.loads(spec.read_bytes())
-        nodes = desc["metadata"]["composition"]["nodes"]
-        assert desc["directory_resources"].keys() == old["resources"].keys()
-        for path, node in desc["directory_resources"].items():
-            atom_name = nodes[node]["ref"].removeprefix("checkout:") + ".json"
-            descriptor = ATOMS / atom_name
-            shutil.copyfile(descriptor, author / "atoms" / atom_name)
-            (resource,) = json.loads(descriptor.read_bytes())["content"].values()
-            raw = (ATOMS / resource["path"]).read_bytes()
-            assert digest(raw) == old["resources"][path]
-            for dest in (pinned / (LIBRARY + path), author / "atoms" / resource["path"]):
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(raw)
+    for ref in PUBLISHABLE_REFS:
+        add_checkout(author, pinned, ref)
     target = root / "installed"
     seal = build_generation(
         author, target, permits=allow, source_roots={RELEASE["source_commit"]: pinned},
@@ -58,7 +80,31 @@ def installed_skills(tmp_path_factory):
     return InstalledGeneration(target, expected=seal)
 
 
-@pytest.mark.parametrize("ref", sorted(RELEASE["refs"]))
+@pytest.mark.parametrize("ref", sorted(HELD_REFS))
+def test_original_with_unresolved_license_cannot_be_redistributed(tmp_path, ref):
+    author = make_author_root(tmp_path)
+    pinned = filesystem_root(tmp_path / "release")
+    add_checkout(author, pinned, ref)
+    name = ref.removeprefix("checkout:")
+    for family, filename, field in (
+        ("atoms", f"{name}.original.json", "atom"),
+        ("compositions", f"{name}.json", "composition"),
+    ):
+        assert not (ATOMS.parent / family / filename).exists()
+        metadata = json.loads((author / family / filename).read_bytes())["metadata"]
+        assert metadata[field]["license"] == "UNKNOWN"
+        assert permits_operations(metadata[field], {"read", "retain"})
+        assert not permits_operations(metadata[field], {"redistribute"})
+    target = tmp_path / "installed"
+    message = rf"Publication denied for {re.escape(ref)}\.original$"
+    with pytest.raises(PermissionError, match=message):
+        build_generation(
+            author, target, permits=allow, source_roots={RELEASE["source_commit"]: pinned},
+        )
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("ref", PUBLISHABLE_REFS)
 def test_released_checkout_layers_and_receipts(installed_skills, ref):
     installed = installed_skills
     old = RELEASE["refs"][ref]
@@ -115,11 +161,17 @@ def test_released_checkout_layers_and_receipts(installed_skills, ref):
     assert len(canonical(card)) == old["card_bytes"]
     assert layers["L2"][0] == decision
     assert b"".join(layers["L2"][:2]) == files[guide]
-    assert layers["L2"][2:] == tuple(files[path] for path in old["l2_resources"])
+    notices = L3_LICENSE_FILES.get(ref, set())
+    assert layers["L2"][2:] == tuple(files[path] for path in old["l2_resources"]
+                                     if path.rsplit("/", 1)[-1] not in notices)
+    for name in notices:
+        path = f"{dirname(guide)}/references/{name}"
+        explicit = select(installed, ref, "L3", len(files[path]), resource=path)
+        assert explicit.bodies == (files[path],)
     assert layers["L3"] == tuple(files[path] for path in bundle.metadata["required_resources"])
 
 
-@pytest.mark.parametrize("ref", sorted(RELEASE["refs"]))
+@pytest.mark.parametrize("ref", PUBLISHABLE_REFS)
 def test_relative_links_keep_caller_scope_and_source_credit(installed_skills, ref):
     installed = installed_skills
     old = RELEASE["refs"][ref]
@@ -137,6 +189,9 @@ def test_relative_links_keep_caller_scope_and_source_credit(installed_skills, re
                 assert resolved not in bundle.content
                 for target, target_old in RELEASE["refs"].items():
                     if resolved == target_old["entrypoint"]:
+                        if target in HELD_REFS:
+                            assert target not in installed.catalog
+                            continue
                         _, own = installed.read_resolved(
                             target, revision=installed.catalog[target]["revision"],
                         )

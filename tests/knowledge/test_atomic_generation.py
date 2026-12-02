@@ -15,6 +15,7 @@ import pytest
 
 from inferrsi.apps.cli import atomic_knowledge, task_intake
 from inferrsi.apps.cli.intake_contract import IntakeError
+from inferrsi.knowledge import atomic_generation
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import (
     PUBLIC_TASKS,
@@ -105,11 +106,21 @@ def file_bytes(root: Path):
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
+def test_selected_skill_registry_requires_its_exact_original(author_root, tmp_path):
+    write_json(author_root / "skill-registry.json", {
+        "ref": "package:skill-library.index", "revision": "sha256:" + "0" * 64,
+    })
+    target = tmp_path / "installed"
+    with pytest.raises(ValueError, match="Missing pinned Skill registry original"):
+        build_release(author_root, target, permits=allow)
+    assert not (target / SEAL).exists()
+
+
+@pytest.mark.parametrize("release_default", [False, True], ids=["explicit", "release"])
 def test_public_cli_follows_pinned_routes_without_a_legacy_source(
-    author_root, tmp_path, monkeypatch, capsys,
+    author_root, tmp_path, monkeypatch, capsys, release_default,
 ):
     from inferrsi.apps import cli as commands
-    from inferrsi.apps.cli import atomic_knowledge
 
     optional_text = "Evidence – checked.\n"
     optional = local_atom("optional-card", "L1", optional_text.encode("utf-8"))
@@ -125,15 +136,24 @@ def test_public_cli_follows_pinned_routes_without_a_legacy_source(
     composition_spec["routes"]["rules"]["optional"] = ["optional-card"]
     write_json(path, spec)
     generation = build_release(author_root, tmp_path / "_atomic", permits=allow)
-    monkeypatch.setattr(atomic_knowledge, "__file__", str(
-        tmp_path / "apps" / "cli" / "atomic_knowledge.py",
+    monkeypatch.setattr(atomic_generation, "__file__", str(
+        tmp_path / "knowledge" / "atomic_generation.py",
     ))
-    monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", generation)
+    selector = atomic_generation.GENERATION_SELECTOR
+    if release_default:
+        monkeypatch.delenv(selector, raising=False)
+        (tmp_path / RELEASE_INTAKE_PIN).write_bytes((generation + "\n").encode("ascii"))
+    else:
+        monkeypatch.setenv(selector, generation)
 
-    def unexpected_channels(**_kwargs):
-        pytest.fail("Pinned find initialized external channels")
+    channel_requests = []
 
-    monkeypatch.setattr(commands, "_channels", unexpected_channels)
+    def channels(**kwargs):
+        assert release_default, "Explicitly pinned Find initialized external channels"
+        channel_requests.append(kwargs)
+        return None
+
+    monkeypatch.setattr(commands, "_channels", channels)
 
     def cli(arguments):
         assert commands.main(arguments) == 0
@@ -219,9 +239,18 @@ def test_public_cli_follows_pinned_routes_without_a_legacy_source(
         [*follow, "--resource", "references/criteria.md"],
         "Pinned resources require --layer L3 or an unlayered read",
     )
-    reject([*find_args, "--external-source", "mindie-agent", "--backend", "ascend"],
-           "Pinned generation find only supports the installed catalog")
-    monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", "sha256:" + "0" * 64)
+    external_args = [*find_args, "--external-source", "mindie-agent", "--backend", "ascend"]
+    if release_default:
+        assert commands.main([*external_args, "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["knowledge_generation"] == generation
+        assert channel_requests[-1] == {"source": "mindie-agent", "standalone_find": True}
+        assert commands.main(["skills", "list", "--json"]) == 0
+        assert {entry["name"] for entry in json.loads(capsys.readouterr().out)} == (
+            PUBLIC_TASKS | {"analysis-example"}
+        )
+    else:
+        reject(external_args, "Pinned generation find only supports the installed catalog")
+    monkeypatch.setenv(selector, "sha256:" + "0" * 64)
     reject(follow, "Requested generation is unavailable")
 
 
@@ -390,8 +419,10 @@ def test_release_artifacts_include_every_file_from_the_sealed_generation(author_
 
 def test_intake_uses_packaged_release_pin_as_its_default(author_root, tmp_path, monkeypatch):
     package = tmp_path / "inferrsi"
-    monkeypatch.setattr(atomic_knowledge, "__file__", str(package / "apps/cli/atomic_knowledge.py"))
-    monkeypatch.delenv(atomic_knowledge.GENERATION_SELECTOR, raising=False)
+    monkeypatch.setattr(
+        atomic_generation, "__file__", str(package / "knowledge/atomic_generation.py"),
+    )
+    monkeypatch.delenv(atomic_generation.GENERATION_SELECTOR, raising=False)
     staged = package / "_atomic"
     generation = build_release(author_root, staged, permits=allow)
     marker = package / RELEASE_INTAKE_PIN
@@ -399,17 +430,18 @@ def test_intake_uses_packaged_release_pin_as_its_default(author_root, tmp_path, 
     # selection while the existing task schema source has its own tests.
     monkeypatch.setattr(task_intake, "_sealed_spec", lambda task, chosen: (task, chosen.generation))
     assert task_intake.load_spec("task-day-0")["task"] == "task-day-0"
+    assert atomic_knowledge.AtomicKnowledgeCLI.installed() is None
     marker.write_bytes((generation + "\n").encode("ascii"))
     assert task_intake.load_spec("task-day-0") == ("task-day-0", generation)
-    assert atomic_knowledge.AtomicKnowledgeCLI.installed() is None
-    monkeypatch.setenv(atomic_knowledge.GENERATION_SELECTOR, "sha256:" + "0" * 64)
+    assert atomic_knowledge.AtomicKnowledgeCLI.installed().generation == generation
+    monkeypatch.setenv(atomic_generation.GENERATION_SELECTOR, "sha256:" + "0" * 64)
     with pytest.raises(IntakeError, match="Requested generation is unavailable"):
         task_intake.load_spec("task-day-0")
     marker.write_bytes(b"invalid\n")
-    monkeypatch.setenv(atomic_knowledge.GENERATION_SELECTOR, generation)
+    monkeypatch.setenv(atomic_generation.GENERATION_SELECTOR, generation)
     assert task_intake.load_spec("task-day-0") == ("task-day-0", generation)
-    monkeypatch.delenv(atomic_knowledge.GENERATION_SELECTOR)
-    with pytest.raises(IntakeError, match="Invalid release Intake generation pin"):
+    monkeypatch.delenv(atomic_generation.GENERATION_SELECTOR)
+    with pytest.raises(IntakeError, match="Invalid release Knowledge generation pin"):
         task_intake.load_spec("task-day-0")
 
 

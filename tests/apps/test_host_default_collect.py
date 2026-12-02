@@ -6,11 +6,10 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps import cli
-from inferrsi.apps.cli import atomic_knowledge
-from inferrsi.knowledge import knowledge_find
+from inferrsi.knowledge import atomic_generation, knowledge_find
 from inferrsi.knowledge.atomic_generation import SEAL, digest
 from inferrsi.knowledge.atomic_reader import AtomicReader
-from inferrsi.knowledge.knowledge_operations import _json
+from inferrsi.knowledge.knowledge_operations import KnowledgeReader, _json
 from tests.knowledge.test_atomic_generation import build_release, file_bytes, make_author_root
 from tests.knowledge.test_atomic_reader import allow
 
@@ -24,7 +23,7 @@ def bundled(tmp_path, monkeypatch):
     generation = build_release(make_author_root(tmp_path), target, permits=allow)
     monkeypatch.delenv("INFERRSI_KNOWLEDGE_GENERATION", raising=False)
     monkeypatch.setattr(
-        atomic_knowledge, "__file__", str(tmp_path / "apps/cli/atomic_knowledge.py"),
+        atomic_generation, "__file__", str(tmp_path / "knowledge/atomic_generation.py"),
     )
 
     def legacy_reader(*_args, **_kwargs):
@@ -132,19 +131,43 @@ def test_host_find_and_returned_reads_share_the_bundled_generation(bundled, monk
 
 
 def test_host_find_keeps_an_explicit_checkout_source(bundled, tmp_path, monkeypatch, capsys):
+    from inferrsi.knowledge import catalog
+
     _, _, seal = bundled
     checkout = tmp_path / "checkout"
+    frontmatter = checkout / "analysis-example/SKILL.md"
+    frontmatter.parent.mkdir(parents=True)
+    frontmatter.write_text(
+        "---\nname: analysis-example\ndescription: Analysis example\n---\n\nAnalysis example.\n",
+        encoding="utf-8",
+    )
 
-    def load_selected(skill_root, *, kinds, searchspace_index):
-        assert skill_root == checkout
-        assert kinds == ("case", "skill", "record") and searchspace_index is None
-        return knowledge_find.Corpus(())
+    def unexpected_package(*_args, **_kwargs):
+        pytest.fail("An explicitly selected checkout needs no bundled legacy catalog")
 
-    monkeypatch.setattr(knowledge_find, "load_corpus", load_selected)
+    monkeypatch.setattr(cli, "_knowledge_reader",
+                        lambda args: KnowledgeReader(skill_root=args.skill_root))
+    monkeypatch.setattr(catalog, "knowledge_records", unexpected_package)
     assert cli.main([*DEFAULT_FIND, "--skill-root", str(checkout), "--no-external"],
                     bundled_seal=seal) == 0
     result = json.loads(capsys.readouterr().out)
-    assert "knowledge_generation" not in result and not result["items"]
+    assert "knowledge_generation" not in result
+    [item] = result["items"]
+    assert item["read_args"][:2] == ["read", "checkout:analysis-example"]
+
+
+def test_host_find_combines_its_bundled_catalog_with_selected_live_channels(
+    bundled, monkeypatch, capsys,
+):
+    _, generation, seal = bundled
+    channels = []
+    monkeypatch.setattr(cli, "_channels", lambda **options: channels.append(options))
+    args = [*DEFAULT_FIND, "--repo-type", "inferrsi", "--backend", "ascend",
+            "--external-source", "mindie-agent"]
+    for extra in ([], ["--no-external"]):
+        assert cli.main([*args, *extra], bundled_seal=seal) == 0
+        assert json.loads(capsys.readouterr().out)["knowledge_generation"] == generation
+    assert channels == [{"source": "mindie-agent", "standalone_find": True}]
 
 
 def test_inventory_limits_and_exact_revisions_use_the_installed_source(installed_selection, capsys):

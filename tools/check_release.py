@@ -126,11 +126,16 @@ def check_sdist(path: Path) -> None:
                 raise ValueError("Source distribution includes repository-only material")
 
 
-def _reject_legacy_member(name: str, package: str) -> None:
+def _reject_unsealed_knowledge_member(name: str, package: str) -> None:
+    if not name.startswith(package):
+        return
     relative = name.removeprefix(package).rstrip("/")
-    for root in ("knowledge/data/skill_library", "data/skill_library"):
+    for root in (
+        "knowledge/data/skill_library", "data/skill_library", "knowledge/atoms",
+        "knowledge/compositions", "knowledge/skill-registry.json",
+    ):
         if relative == root or relative.startswith(root + "/"):
-            raise ValueError(f"Atomic release contains legacy Knowledge: {name}")
+            raise ValueError(f"Atomic release contains unsealed Knowledge: {name}")
 
 
 def _sdist_generation(path: Path, pin_file: str, *, stock_free: bool) -> dict[str, str]:
@@ -141,7 +146,7 @@ def _sdist_generation(path: Path, pin_file: str, *, stock_free: bool) -> dict[st
         for member in archive:
             package, _, name = member.name.partition("/")
             if stock_free:
-                _reject_legacy_member(name, "src/inferrsi/")
+                _reject_unsealed_knowledge_member(name, "src/inferrsi/")
             is_pin = name == f"src/inferrsi/{pin_file}"
             if not is_pin and name != prefix and not name.startswith(prefix + "/"):
                 continue
@@ -171,7 +176,7 @@ def _zip_generation(
     prefix = package + "_atomic/"
     for entry in archive.infolist():
         if stock_free:
-            _reject_legacy_member(entry.filename, package)
+            _reject_unsealed_knowledge_member(entry.filename, package)
         is_pin = entry.filename.rstrip("/") == package + pin_file
         if not is_pin and not entry.filename.startswith(prefix):
             continue

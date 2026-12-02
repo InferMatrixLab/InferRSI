@@ -112,7 +112,14 @@ def test_released_checkout_layers_and_receipts(installed_skills, ref):
     assert len(canonical(card)) == old["card_bytes"]
     assert layers["L2"][0] == decision
     assert b"".join(layers["L2"][:2]) == files[guide]
-    assert layers["L2"][2:] == tuple(files[path] for path in old["l2_resources"])
+    notices = ({"vllm-ascend-LICENSE.md", "pytorch-LICENSE.md", "cpython-PSF-LICENSE.md"}
+               if ref == "checkout:host-memory-management" else set())
+    assert layers["L2"][2:] == tuple(files[path] for path in old["l2_resources"]
+                                     if path.rsplit("/", 1)[-1] not in notices)
+    for name in notices:
+        path = f"{guide.rsplit('/', 1)[0]}/references/{name}"
+        explicit = select(installed, ref, "L3", len(files[path]), resource=path)
+        assert explicit.bodies == (files[path],)
     assert layers["L3"] == tuple(files[path] for path in bundle.metadata["required_resources"])
 
 

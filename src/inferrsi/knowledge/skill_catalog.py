@@ -250,24 +250,23 @@ def _applicability(record: dict, name: str) -> None:
             raise ValueError(f"Skill applicability.{key} must be a string or string list: {name}")
 
 
-def _effective(directory: Path) -> dict:
-    # Read bytes line by line; parse only the frontmatter, never decode the body.
-    with _entry(directory, "SKILL.md").open("rb") as stream:
-        record, embedded = _frontmatter_parts(stream)
+def validated_skill_fields(
+    name: str, header: dict, embedded: dict | None, sidecar: dict | None,
+) -> dict:
+    """Combine the selected owner's frontmatter and structured metadata."""
     for key in ("name", "description"):
-        if not isinstance(record.get(key), str) or not record[key].strip():
-            raise ValueError(f"Skill requires {key}: {directory.name}")
-    if record["name"] != directory.name:
-        raise ValueError(f"Skill name disagrees with directory: {directory.name}")
-    metadata = _sidecar(directory)
-    if embedded is not None:
-        if metadata is not None:
-            raise ValueError(f"Skill declares metadata in two files: {directory.name}")
-        metadata = embedded
+        if not isinstance(header.get(key), str) or not header[key].strip():
+            raise ValueError(f"Skill requires {key}: {name}")
+    if header["name"] != name:
+        raise ValueError(f"Skill name disagrees with directory: {name}")
+    if embedded is not None and sidecar is not None:
+        raise ValueError(f"Skill declares metadata in two files: {name}")
+    metadata = embedded if embedded is not None else sidecar
+    record = dict(header)
     if metadata is not None:
         for key in record.keys() & metadata.keys():
             if record[key] != metadata[key]:
-                raise ValueError(f"Conflicting skill metadata field {key}: {directory.name}")
+                raise ValueError(f"Conflicting skill metadata field {key}: {name}")
         if metadata.get("profile") == "local-skill-v1":
             if any(key in metadata for key in ("name", "description")):
                 raise ValueError("Local skill name and description belong in SKILL.md")
@@ -276,24 +275,30 @@ def _effective(directory: Path) -> dict:
         # Structured JSON cannot express a container cycle.
         # Validating these fields leaves the bundle normalizer free to report
         # a cyclic legacy frontmatter value against the field that contains it.
-        _strings(metadata, "recommendations", directory.name)
-        _applicability(metadata, directory.name)
+        _strings(metadata, "recommendations", name)
+        _applicability(metadata, name)
         if "searchspace_not_applicable" in metadata:
             reason = metadata["searchspace_not_applicable"]
             if not isinstance(reason, str) or not reason.strip():
                 raise ValueError(
-                    f"Skill searchspace_not_applicable requires a reason: {directory.name}"
+                    f"Skill searchspace_not_applicable requires a reason: {name}"
                 )
         record.update(metadata)
-    _references(record, directory.name)
+    _references(record, name)
     if "status" in record and not isinstance(record["status"], str):
-        raise ValueError(f"Skill status must be a string: {directory.name}")
+        raise ValueError(f"Skill status must be a string: {name}")
     if "tags" in record and (
         not isinstance(record["tags"], list)
         or any(not isinstance(tag, str) for tag in record["tags"])
     ):
-        raise ValueError(f"Skill tags must be a string list: {directory.name}")
+        raise ValueError(f"Skill tags must be a string list: {name}")
     return record
+
+
+def _effective(directory: Path) -> dict:
+    with _entry(directory, "SKILL.md").open("rb") as stream:
+        header, embedded = _frontmatter_parts(stream)
+    return validated_skill_fields(directory.name, header, embedded, _sidecar(directory))
 
 
 def _metadata(directory: Path) -> dict:

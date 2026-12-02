@@ -11,8 +11,11 @@ import pytest
 from inferrsi.apps import cli
 from inferrsi.apps.cli import intake_contract as intake
 from inferrsi.apps.cli import task_intake
+from inferrsi.harness.records.artifact_primitives import file_lock
 from tests.apps.test_project_optimization import project, start_arguments  # noqa: F401
-from tests.fixtures.campaign_intake import approved_start
+from tests.apps.test_staged_evaluation import configure as configure_stages
+from tests.fixtures.campaign_intake import approved_start, write_start_record
+from tests.fixtures.service_reuse import campaign  # noqa: F401
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "intake"
 PERFORMANCE = FIXTURES / "performance"
@@ -68,9 +71,53 @@ def test_packaged_specs_validate_and_declare_their_targets():
         assert all(field["maps_to"] in intake.MAP_TARGETS for field in spec["fields"])
 
 
+def test_new_sequential_intake_requires_explicit_guard_and_execution_protocol():
+    spec = spec_for()
+    record = build(set(ALL_VALUES) - {intake.COMPARISON})
+    with pytest.raises(intake.IntakeError, match="reference_then_candidate, abba"):
+        intake.set_fields(record, spec, {intake.COMPARISON: "service_reuse"}, source="prompt")
+    record = intake.set_fields(record, spec, {intake.COMPARISON: "reference_then_candidate"},
+                               source="prompt")
+    record, view = ask(record, spec)
+    guard_card = card_id(record, intake.REFERENCE_GUARD)
+    assert view["task_brief"] is None
+    assert intake.EXECUTION_PROTOCOL in {q["field"] for q in view["questions"]}
+    with pytest.raises(intake.IntakeError, match="reason"):
+        intake.answer(record, spec, question_id=guard_card,
+                      value='{"disabled":true,"reason":" "}')
+    policy = {"disabled": True, "reason": "Isolated test environment"}
+    record = intake.answer(record, spec, question_id=guard_card, value=json.dumps(policy))
+    for lifetime in ("task_protocol", "attempt"):
+        configured = intake.set_fields(record, spec, {intake.EXECUTION_PROTOCOL: lifetime},
+                                       source="prompt")
+        view = intake.evaluate(configured, spec)
+        if lifetime == "attempt":
+            assert view["task_brief"] is None
+            assert intake.SERVICE_LIFECYCLE in {q["field"] for q in view["questions"]}
+        else:
+            assert view["task_brief"]["conditions"][intake.REFERENCE_GUARD] == policy
+            assert not view["complete"]
+
+
 def test_day0_fields_stay_out_of_task_input_v1():
     spec = spec_for("task-day-0")
     assert all(field["maps_to"] == "day0-spec" for field in spec["fields"])
+
+
+@pytest.mark.parametrize("choice", ["yes", "no"])
+def test_profiling_card_records_user_choice_in_final_brief(choice):
+    spec = spec_for()
+    field = "protocol.profiling"
+    record = build(set(ALL_VALUES) - {field})
+    record, view = ask(record, spec)
+    question, = view["questions"]
+    assert question["field"] == field
+    assert [option["value"] for option in question["options"]] == ["yes", "no"]
+    assert view["allowed_next"] == ["read_only_preparation"]
+    record = intake.answer(record, spec, question_id=question["id"], value=choice)
+    view = intake.evaluate(record, spec)
+    assert view["brief_review"] == "awaiting_confirmation"
+    assert view["task_brief"]["conditions"][field] == choice
 
 
 def approved_record():
@@ -372,18 +419,27 @@ def test_campaign_start_refuses_an_incomplete_record_before_writing(project, tmp
     assert not project[3].exists()
 
 
-def test_campaign_start_retains_the_record_it_gated(project, tmp_path, capsys):  # noqa: F811
+@pytest.mark.parametrize("legacy_crlf", [False, True], ids=["current", "legacy-windows"])
+def test_campaign_start_retains_the_record_it_gated(project, capsys, legacy_crlf):  # noqa: F811
     args = approved_start(start_arguments(project))
     record = Path(args[-1])
+    approved = record.read_bytes()
+    if legacy_crlf:
+        approved = approved.replace(b"\n", b"\r\n")
+        record.write_bytes(approved)
     assert cli.main(args) == 0
     result = json.loads(capsys.readouterr().out)
-    retained = project[3] / "intake.json"
+    retained = (project[3] / "intake.json").read_bytes()
     assert result["intake"]["gate"] == "ready"
-    assert result["intake"]["sha256"] == hashlib.sha256(retained.read_bytes()).hexdigest()
-    assert json.loads(retained.read_bytes()) == json.loads(record.read_bytes())
+    digest = hashlib.sha256(retained).hexdigest()
+    assert result["intake"]["sha256"] == digest
+    assert b"\r\n" not in retained
+    assert json.loads(retained) == json.loads(approved)
+    assert record.read_bytes() == approved
     plan = json.loads((project[3] / "plan.json").read_bytes())
+    assert plan["intake_receipt"] == f"plan/intake-{digest}.json"
     assert json.loads((project[3] / plan["intake_receipt"]).read_bytes()) == result["intake"]
-    assert cli.main(["campaign", "status", "--directory", str(project[3])]) == 0
+    assert cli.main(["session", "status", "--directory", str(project[3])]) == 0
 
 
 def test_campaign_start_without_a_record_is_blocked(project, capsys):  # noqa: F811
@@ -801,6 +857,243 @@ def test_preparation_invalidates_only_changed_brief(project, capsys):  # noqa: F
     assert not project[3].exists()
 
 
+@pytest.mark.parametrize("guard", [
+    {"max_rounds_without_refresh": 2}, {"disabled": True, "reason": "Isolated CPU fixture"},
+])
+def test_sequential_launch_uses_exact_guard_from_approved_brief(
+    project, tmp_path, capsys, guard,  # noqa: F811
+):
+    guard_path = tmp_path / "guard.json"
+    guard_path.write_text(json.dumps(guard))
+    start = start_arguments(project, comparison=None, extra=("--reference-guard", str(guard_path)))
+    record = write_start_record(start)
+    arguments = [*start, "--intake", str(record)]
+    assert cli.main([*arguments, "--prepare-intake"]) == 0
+    brief = json.loads(capsys.readouterr().out)["task_brief"]
+    assert brief["conditions"][intake.REFERENCE_GUARD] == guard
+    assert brief["campaign_launch"]["comparison"]["reference_guard"] == guard
+    assert cli.main(arguments) == 2
+    assert json.loads(capsys.readouterr().out)["brief_review"] == "awaiting_confirmation"
+    assert not project[3].exists()
+
+    assert cli.main(["task", "intake", "answer", "--record", str(record), "--question",
+                     brief["id"], "--value", "approve", "--json"]) == 0
+    capsys.readouterr()
+    different = ({"max_rounds_without_refresh": 3} if guard.get("disabled") else
+                 {"disabled": True, "reason": "Unapproved disable"})
+    guard_path.write_text(json.dumps(different))
+    assert cli.main(arguments) == 2
+    blocked = json.loads(capsys.readouterr().out)
+    assert blocked["reason"] == "launch_conflict"
+    assert [item["field"] for item in blocked["conflicts"]] == [intake.REFERENCE_GUARD]
+    assert not project[3].exists()
+
+    guard_path.write_text(json.dumps(guard))
+    assert cli.main(arguments) == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "needs_baseline"
+    plan = json.loads((project[3] / "plan.json").read_text())
+    assert plan["schema_version"] == 4 and plan["comparison"]["reference_guard"] == guard
+
+
+@pytest.mark.parametrize("collector", ["initial", "formal", "absent"])
+def test_managed_profiling_must_match_the_answer(campaign, capsys, collector):  # noqa: F811
+    if collector == "formal":
+        configure_stages(campaign)
+    config = json.loads(campaign["config"].read_text())
+    if collector != "initial":
+        profile = config["commands"].pop("profile")
+        campaign["config"].write_text(json.dumps(config))
+        if collector == "formal":
+            formal = campaign["config"].parent / "protocol/formal.json"
+            stage = json.loads(formal.read_text())
+            stage["commands"]["profile"] = profile
+            formal.write_text(json.dumps(stage))
+    answer = "yes" if collector == "absent" else "no"
+    record = write_start_record(campaign["start"], overrides={"protocol.profiling": answer})
+    assert cli.main([*campaign["start"], "--intake", str(record), "--prepare-intake"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["conflicts"] == [{
+        "field": "protocol.profiling", "approved": answer,
+        "actual": "no" if collector == "absent" else "yes",
+    }]
+    assert not campaign["root"].exists()
+
+
+@pytest.mark.parametrize("legacy_flag", [False, True])
+def test_managed_intake_binds_service_lifecycle_and_guard(campaign, capsys, legacy_flag):  # noqa: F811
+    arguments = list(campaign["start"])
+    if not legacy_flag:
+        option = arguments.index("--evaluation-mode")
+        del arguments[option:option + 2]
+    config = json.loads(campaign["config"].read_text())
+    guard = {"max_rounds_without_refresh": 3}
+    config["reference_guard"] = guard
+    campaign["config"].write_text(json.dumps(config))
+    launch = approved_start(arguments)
+    gate, _ = task_intake.campaign_gate(Path(launch[-1]))
+    conditions = gate["task_brief"]["conditions"]
+    assert conditions[intake.COMPARISON] == "reference_then_candidate"
+    assert conditions[intake.EXECUTION_PROTOCOL] == "attempt"
+    assert conditions[intake.REFERENCE_GUARD] == guard
+    assert conditions[intake.SERVICE_LIFECYCLE] == "fixture owned process"
+    invalid = {**config, "reference_guard": {"max_rounds_without_refresh": 0}}
+    campaign["config"].write_text(json.dumps(invalid))
+    with pytest.raises(SystemExit) as error:
+        cli.main(launch)
+    assert error.value.code == 2
+    assert "must be a positive integer" in capsys.readouterr().err
+    assert not campaign["root"].exists()
+    campaign["config"].write_text(json.dumps(config))
+    assert cli.main(launch) == 0
+    result = capsys.readouterr()
+    assert json.loads(result.out)["state"] == "needs_baseline"
+    assert ("--evaluation-mode service_reuse is deprecated" in result.err) is legacy_flag
+    plan = json.loads((campaign["root"] / "plan.json").read_text())
+    assert plan["comparison"]["reference_guard"] == guard
+
+
+def test_old_service_intake_only_launches_with_explicit_legacy_flag(campaign, capsys):  # noqa: F811
+    approved = approved_start(campaign["start"])
+    record = Path(approved[-1])
+    saved = record.read_bytes()
+    default = list(approved)
+    option = default.index("--evaluation-mode")
+    del default[option:option + 2]
+    capsys.readouterr()
+    for arguments in (default, [*default, "--comparison", "reference_then_candidate"]):
+        assert cli.main(arguments) == 2
+        result = json.loads(capsys.readouterr().out)
+        assert result["reason"] == "launch_conflict"
+        assert intake.REFERENCE_GUARD in result["message"]
+        assert not campaign["root"].exists() and record.read_bytes() == saved
+    assert cli.main(approved) == 0
+    result = capsys.readouterr()
+    assert json.loads(result.out)["state"] == "needs_baseline"
+    assert "--evaluation-mode service_reuse is deprecated" in result.err
+    plan = json.loads((campaign["root"] / "plan.json").read_text())
+    assert plan["comparison"] == {"protocol": "reference_then_candidate"}
+    assert record.read_bytes() == saved
+
+
+def test_legacy_intake_can_be_migrated_and_reapproved(campaign, capsys):  # noqa: F811
+    arguments = approved_start(campaign["start"])
+    record = Path(arguments[-1])
+    old = task_intake.read_record(record)
+    old_id = old["brief_decision"]["question"]
+    option = arguments.index("--evaluation-mode")
+    del arguments[option:option + 2]
+    config = json.loads(campaign["config"].read_text())
+    guard = {"max_rounds_without_refresh": 3}
+    config["reference_guard"] = guard
+    campaign["config"].write_text(json.dumps(config))
+
+    assert cli.main(["task", "intake", "evaluate", "--record", str(record), "--json",
+                     "--set", f"{intake.REFERENCE_GUARD}={json.dumps(guard)}",
+                     "--set", f"{intake.COMPARISON}=reference_then_candidate",
+                     "--set", f"{intake.EXECUTION_PROTOCOL}=attempt"]) == 0
+    view = json.loads(capsys.readouterr().out)
+    assert view["brief_review"] == "awaiting_confirmation"
+    assert view["task_brief"]["id"] != old_id
+    migrated = task_intake.read_record(record)
+    assert migrated["record_id"] == old["record_id"]
+    assert migrated["revision"] > old["revision"]
+    assert "brief_decision" not in migrated and "campaign_launch" not in migrated
+    assert cli.main(arguments) == 2
+    capsys.readouterr()
+    assert not campaign["root"].exists()
+
+    assert cli.main([*arguments, "--prepare-intake"]) == 0
+    brief = json.loads(capsys.readouterr().out)["task_brief"]
+    assert brief["campaign_launch"]["comparison"]["reference_guard"] == guard
+    assert cli.main(["task", "intake", "answer", "--record", str(record), "--json",
+                     "--question", brief["id"], "--value", "approve"]) == 0
+    capsys.readouterr()
+    assert cli.main(arguments) == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "needs_baseline"
+
+
+def test_legacy_intake_launch_validates_options_then_acquires_record_lock(campaign, capsys):  # noqa: F811
+    arguments = approved_start(campaign["start"])
+    record = Path(arguments[-1])
+    option = arguments.index("--evaluation-mode")
+    del arguments[option:option + 2]
+    capsys.readouterr()
+
+    with file_lock(record.with_name(record.name + ".lock")):
+        record.write_text("{")
+        with pytest.raises(SystemExit) as error:
+            cli.main([*arguments, "--decision", "paired"])
+        assert error.value.code == 2
+        assert "apply to AB/BA" in capsys.readouterr().err
+        assert cli.main(arguments) == 2
+        assert json.loads(capsys.readouterr().out)["reason"] == "record_busy"
+    assert not campaign["root"].exists()
+
+
+def test_legacy_abba_alias_preserves_approved_intake_and_stdout(project, capsys):  # noqa: F811
+    approved = approved_start(start_arguments(project))
+    approved[approved.index("--comparison")] = "--evaluation-mode"
+    assert cli.main(approved) == 0
+    result = capsys.readouterr()
+    assert json.loads(result.out)["comparison"]["protocol"] == "abba"
+    assert "--evaluation-mode abba is deprecated" in result.err
+
+
+@pytest.mark.parametrize("options", [("--evaluation-mode", "abba", "--comparison", "abba"), ()])
+def test_project_admission_rejects_before_lock_or_campaign_write(
+    project, tmp_path, capsys, options,  # noqa: F811
+):
+    record = tmp_path / "unreviewed.json"
+    record.write_text(json.dumps(approved_record()))
+    before = set(tmp_path.rglob("*"))
+    arguments = start_arguments(project, comparison=None, extra=(*options, "--intake", str(record)))
+    with pytest.raises(SystemExit) as error:
+        cli.main(arguments)
+    assert error.value.code == 2
+    expected = "Cannot combine" if options else "reference_guard"
+    assert expected in capsys.readouterr().err
+    assert set(tmp_path.rglob("*")) == before
+
+
+def test_new_managed_launch_without_guard_does_not_create_a_lock(campaign, capsys):  # noqa: F811
+    arguments = list(campaign["start"])
+    option = arguments.index("--evaluation-mode")
+    del arguments[option:option + 2]
+    record = write_start_record(arguments)
+    with pytest.raises(SystemExit) as error:
+        cli.main([*arguments, "--intake", str(record)])
+    assert error.value.code == 2
+    assert "requires a config reference_guard" in capsys.readouterr().err
+    assert not record.with_name(record.name + ".lock").exists()
+    assert not campaign["root"].exists()
+
+
+@pytest.mark.parametrize("kind", ["missing", "invalid", "symlink"])
+def test_one_shot_rejects_unreadable_guard_before_lock_or_campaign(
+    project, tmp_path, capsys, kind,  # noqa: F811
+):
+    guard = tmp_path / "guard.json"
+    if kind == "invalid":
+        guard.write_text("{")
+    elif kind == "symlink":
+        target = tmp_path / "guard-target.json"
+        target.write_text(json.dumps({"max_rounds_without_refresh": 3}))
+        try:
+            guard.symlink_to(target)
+        except OSError:
+            pytest.skip("Creating symlinks is not supported")
+    record = tmp_path / "unreviewed.json"
+    task_intake.write_record(record, approved_record())
+    arguments = start_arguments(project, comparison=None,
+                                extra=("--reference-guard", str(guard), "--intake", str(record)))
+    with pytest.raises(SystemExit) as error:
+        cli.main(arguments)
+    assert error.value.code == 2
+    assert "Invalid reference_guard file" in capsys.readouterr().err
+    assert not record.with_name(record.name + ".lock").exists()
+    assert not project[3].exists()
+
+
 def test_planning_only_and_changed_protocol_are_refused(project, capsys):  # noqa: F811
     args = start_arguments(project)
     path = project[3].with_suffix(".intake.json")
@@ -824,11 +1117,11 @@ def test_independent_final_checks_approved_target(project, capsys, kind, goal): 
         "protocol.target_kind": kind, "protocol.target_value": goal})
     assert cli.main(args) == 0
     capsys.readouterr()
-    assert cli.main(diagnosis_args(project[3], "campaign")) == 0
+    assert cli.main(diagnosis_args(project[3], "session")) == 0
     capsys.readouterr()
     code, view = submit(project, capsys, 20)
     assert code == 0 and view["best"]["score"] == 20
-    cli.main(["campaign", "final", "--directory", str(project[3]), "--reason", "retest"])
+    cli.main(["session", "final", "--directory", str(project[3]), "--reason", "retest"])
     capsys.readouterr()
     final = json.loads((project[3] / "state.json").read_bytes())["final"]["assessment"]
     assert (final["verdict"], final["reason"]) == ("FAIL", "final_performance_target_not_met")
@@ -848,7 +1141,7 @@ def test_boolean_quality_success_does_not_override_numeric_limit(project, capsys
         "protocol.quality_comparator": "at_most", "protocol.quality_unit": "tokens"})
     assert cli.main(args) == 0
     capsys.readouterr()
-    assert cli.main(diagnosis_args(project[3], "campaign")) == 0
+    assert cli.main(diagnosis_args(project[3], "session")) == 0
     capsys.readouterr()
     _, view = submit(project, capsys, 20)
     assert view["best"]["kind"] == "baseline"
@@ -874,7 +1167,7 @@ def test_abba_quality_rejects_foreign_or_missing_corpus(project, capsys, reporte
     capsys.readouterr()
     plan = json.loads((project[3] / "plan.json").read_bytes())
     assert plan["evaluation_settings"]["quality_benchmark"] == "fixture-exact-v1"
-    assert cli.main(diagnosis_args(project[3], "campaign")) == 0
+    assert cli.main(diagnosis_args(project[3], "session")) == 0
     capsys.readouterr()
     code, result = submit(project, capsys, 20)
     assessment = result["latest_observation"]["assessment"]
@@ -908,13 +1201,13 @@ def test_abba_scores_in_the_approved_quality_unit(project, capsys, score, unit, 
     approved = gate["task_brief"]["campaign_launch"]["evaluation_settings"]["quality_bound"]
     assert approved == frozen["quality_bound"]
     assert approved == {"metric": "errors", "limit": 1, "comparator": "at_most", "unit": "%"}
-    assert cli.main(diagnosis_args(project[3], "campaign")) == 0
+    assert cli.main(diagnosis_args(project[3], "session")) == 0
     capsys.readouterr()
     _, result = submit(project, capsys, 20)
     assessment = result["latest_observation"]["assessment"]
     assert assessment["verdict"] == verdict
     if verdict == "PASS":
-        assert cli.main(["campaign", "final", "--directory", str(project[3]),
+        assert cli.main(["session", "final", "--directory", str(project[3]),
                          "--reason", "independent retest"]) == 0
         capsys.readouterr()
         final = json.loads((project[3] / "state.json").read_bytes())["final"]["assessment"]

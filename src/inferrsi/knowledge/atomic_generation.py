@@ -6,6 +6,7 @@ import hashlib
 import json
 import marshal
 import os
+import re
 import subprocess
 import sys
 from importlib.util import MAGIC_NUMBER, source_hash
@@ -19,9 +20,11 @@ PUBLIC_TASKS = frozenset({
     "task-day-0", "task-performance", "task-debug", "task-accuracy", "task-version-alignment",
     "task-derived-engine", "task-independent-engine",
 })
+GENERATION_SELECTOR = "INFERRSI_KNOWLEDGE_GENERATION"
 SEAL = "knowledge/generation.json"
 RELEASE_INTAKE_PIN = "_release_intake_generation.txt"
 FORMAT = 2
+LEGACY_PACKAGE_PATH = "knowledge/legacy-package"
 
 
 def digest(data: bytes) -> str:
@@ -208,6 +211,7 @@ class InstalledGeneration:
 
     def __init__(
         self, root: Path, *, expected: str | None = None, allow_install_cache: bool = True,
+        allow_legacy: bool = True,
     ):
         root = filesystem_root(root).resolve(strict=True)
         seal = json.loads(owned_path(root, SEAL).read_bytes())
@@ -223,6 +227,7 @@ class InstalledGeneration:
             raise ValueError("Installed Knowledge and skills differ from the sealed generation")
         _verify_install_caches(caches, cache_sources, files)
         self.generation = generation
+        self.skill_root = owned_path(root, "skills")
         self._catalog = seal["entries"]
         self._skills = seal["skills"]
         self._bundles = {}
@@ -252,6 +257,60 @@ class InstalledGeneration:
         if exports != self._skills or PUBLIC_TASKS - exports.keys():
             raise ValueError("Installed skill catalog differs from the public composition exports")
         self._release_pinned = expected is not None
+        self.legacy_packages = {}
+        legacy_prefix = LEGACY_PACKAGE_PATH + "/"
+        legacy_files = {path.removeprefix(legacy_prefix): body for path, body in files.items()
+                        if path.startswith(legacy_prefix)}
+        if legacy_files:
+            from .atomic_legacy_package import LegacyPackage
+
+            package = LegacyPackage.from_files(legacy_files)
+            for declaration in package.callers:
+                pin = declaration.proof.pin
+                if self._catalog.get(pin.ref, {}).get("revision") == pin.revision:
+                    raise ValueError("Legacy package revision conflicts with the current catalog")
+            if self._release_pinned:
+                bound_legacy = package.bind(self)
+                if allow_legacy:
+                    self.legacy_packages = bound_legacy
+
+    @staticmethod
+    def _release_pin(package: Path) -> str | None:
+        marker = owned_path(filesystem_root(package), RELEASE_INTAKE_PIN)
+        try:
+            data = marker.read_bytes()
+        except FileNotFoundError:
+            return None
+        if not re.fullmatch(rb"sha256:[0-9a-f]{64}\n", data):
+            raise ValueError("Invalid release Knowledge generation pin")
+        return data[:-1].decode("ascii")
+
+    @classmethod
+    def from_package(cls, *, release_default: bool = False) -> InstalledGeneration | None:
+        """Open the staged release default or an explicitly selected generation."""
+        expected = os.environ.get(GENERATION_SELECTOR)
+        package = Path(__file__).resolve().parents[1]
+        if expected is None and release_default:
+            expected = cls._release_pin(package)
+        if expected is None:
+            return None
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected):
+            raise ValueError(f"{GENERATION_SELECTOR} requires a full SHA-256 generation")
+        return cls(package / "_atomic", expected=expected)
+
+    @classmethod
+    def from_bundled_package(cls, seal_sha256: str) -> InstalledGeneration:
+        """Bind a hosted read to the seal bytes recorded in that plugin manifest."""
+        package = Path(__file__).resolve().parents[1]
+        root = filesystem_root(package / "_atomic")
+        try:
+            seal = (root / SEAL).read_bytes()
+            if digest(seal) != seal_sha256:
+                raise ValueError("Knowledge seal checksum differs from the plugin manifest")
+            expected = json.loads(seal)["generation"]
+            return cls(root, expected=expected, allow_legacy=cls._release_pin(package) == expected)
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"Cannot open bundled Knowledge generation: {exc}") from exc
 
     @property
     def release_pinned(self) -> bool:

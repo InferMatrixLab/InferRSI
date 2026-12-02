@@ -35,6 +35,14 @@ def _verify_directory_routes(declaration, bindings, guide, source, material, dep
     nodes = declaration["nodes"]
     file_pins = {path: AtomPin(nodes[name]["ref"], nodes[name]["revision"])
                  for path, name in bindings.items()}
+    notices = {name for name, node in nodes.items() if node.get("role") == "license-notice"}
+    license_files = {
+        bindings[path] for path in dependencies
+        if re.fullmatch(r"(?:.+[-_])?licen[cs]e(?:\.(?:md|txt))?", PurePosixPath(path).name, re.I)
+    }
+    if not notices.issubset(license_files):
+        raise ValueError("An L3-only license notice must bind a declared license file")
+    procedure_files = [file_pins[path] for path in dependencies if bindings[path] not in notices]
     for layer, names in (("L0", ["navigation"]), ("L1", ["decision"]),
                          ("L2", ["decision", "procedure"]), ("L3", [])):
         selected = select_routes(declaration, layer=layer, context={}, case=None, finding=None)
@@ -44,7 +52,7 @@ def _verify_directory_routes(declaration, bindings, guide, source, material, dep
                 raise ValueError("Skill L3 must deliver the complete original directory")
             continue
         if layer == "L2":
-            if pins[len(names):] != [file_pins[path] for path in dependencies]:
+            if pins[len(names):] != procedure_files:
                 raise ValueError("Skill L2 must deliver its declared original references")
             pins = pins[:len(names)]
         actual = []

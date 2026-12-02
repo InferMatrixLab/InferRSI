@@ -1,0 +1,75 @@
+# InferRSI plugin for Antigravity (Developer Preview)
+
+Use InferRSI from an Antigravity conversation in your target repository:
+research a bottleneck, prepare a controlled comparison, or inspect an existing
+run or campaign.
+
+## Build and install
+
+From the InferRSI source checkout, build the standalone Antigravity plugin
+bundle:
+
+```bash
+python tools/build_antigravity_plugin.py
+```
+
+The local deliverable is `dist/antigravity-plugin.zip`, and its inspectable
+package directory is `dist/antigravity-plugin/`. Both contain one `inferrsi/`
+plugin root:
+
+```text
+inferrsi/
+  plugin.json
+  assets/infermatrix-icon.png
+  skills/inferrsi/SKILL.md
+  skills/inferrsi/scripts/inferrsi.py
+  skills/inferrsi-grilling/SKILL.md
+  skills/inferrsi-grilling/references/grilling.md
+  skills/inferrsi-grilling/references/brief-template.md
+  skills/inferrsi-grilling/references/grilling-LICENSE
+  runtime/manifest.json
+  runtime/inferrsi/
+  LICENSE
+  README.md
+```
+
+The bundle includes the canonical InferRSI runtime and knowledge corpus, so no
+separate `pip install` is required for core knowledge and harness operations.
+Requires Python 3.10 or newer on the execution host.
+
+### Install into Antigravity
+
+Using the Antigravity CLI (`agy`):
+
+```bash
+agy plugin validate --strict dist/antigravity-plugin
+agy plugin install dist/antigravity-plugin
+agy plugin enable inferrsi
+```
+
+Or copy the built `dist/antigravity-plugin` directory to
+`~/.gemini/config/plugins/inferrsi/` and open a new conversation in your target
+workspace. Antigravity loads the plugin automatically on the next turn.
+
+## Verify the runtime
+
+From a conversation in your target repository, ask Antigravity to check the
+InferRSI plugin or run:
+
+> Use InferRSI to research an inference bottleneck in this repository.
+
+You can also verify the bundled launcher directly:
+
+```bash
+python -X utf8 ~/.gemini/config/plugins/inferrsi/skills/inferrsi/scripts/inferrsi.py --plugin-info
+```
+
+## Notes and scope
+
+- **Primary tasks and grilling**: Both `inferrsi` and the opt-in
+  `inferrsi-grilling` interview skill are bundled.
+- **Dashboard**: Run `dashboard --input <dir> --live --port 0` locally through
+  the bundled launcher and open the printed loopback URL in your browser.
+- **Transcript attribution**: Automatic Codex rollout attribution
+  (`codex_search`) is specific to Codex traces and is not enabled for
+  Antigravity transcripts in this slice.

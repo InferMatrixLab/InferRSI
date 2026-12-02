@@ -8,10 +8,12 @@ from pathlib import PurePosixPath
 
 import pytest
 
+from inferrsi.apps.cli.atomic_knowledge import AtomicKnowledgeCLI
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from inferrsi.knowledge.knowledge_operations import Bundle
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -40,6 +42,27 @@ def installed(tmp_path_factory):
     author = make_author_root(root)
     release = root / "release"
     shutil.copytree(RELEASE_ROOT, release)
+    selector = ATOMS / "skill-library.v0-3-4.index.json"
+    registry = json.loads(selector.read_bytes())
+    filename, resource = next(iter(registry["content"].items()))
+    raw = (ATOMS / resource["path"]).read_bytes()
+    shutil.copy2(selector, author / "atoms" / selector.name)
+    registry_payload = author / "atoms" / resource["path"]
+    registry_payload.parent.mkdir(parents=True, exist_ok=True)
+    registry_payload.write_bytes(raw)
+    (release / LIBRARY / "skill-index.json").write_bytes(raw)
+    index = Bundle(registry["metadata"], {filename: raw}, {})
+    (author / "skill-registry.json").write_bytes(canonical({
+        "ref": "package:" + index.metadata["id"], "revision": index.revision,
+    }))
+    task = author / "compositions/task-accuracy.json"
+    spec = json.loads(task.read_bytes())
+    spec["metadata"]["composition"]["skill"]["frontmatter"] = "host.yaml"
+    spec["content"] = {"host.yaml": {"text": (
+        "---\nname: task-accuracy\ndescription: Inspect the fixture.\n"
+        "discovery_role: task-entry\n---\n"
+    )}}
+    task.write_bytes(canonical(spec))
     for ref in (VIDEO, WEIGHTS):
         composition = ATOMS.parent / "compositions" / (ref.removeprefix("checkout:") + ".json")
         shutil.copyfile(composition, author / "compositions" / composition.name)
@@ -61,6 +84,43 @@ def installed(tmp_path_factory):
         author, target, permits=allow, source_roots={RELEASE_COMMIT: release}
     )
     return InstalledGeneration(target, expected=generation)
+
+
+def test_registered_find_and_skills_share_verified_guides(installed, monkeypatch):
+    cli = AtomicKnowledgeCLI(installed)
+    task = "task-accuracy"
+    task_registration = cli.catalog[cli.skills.owners[task]]["skill_registration"]
+    assert task_registration["discovery_role"] == "task-entry"
+    names = {row["name"] for row in cli.skills.records()}
+    name = WEIGHTS.removeprefix("checkout:")
+    assert {name, task} <= names
+    assert "analysis-example" not in names
+    assert cli.skills.show(task)["instructions"]
+    shown = cli.skills.show(name)
+    assert "references/llama-loading-readset.md" in shown["resources"]
+    guide = RELEASE[WEIGHTS]["entrypoint"]
+    _, owner = installed.read_resolved(WEIGHTS, revision=installed.catalog[WEIGHTS]["revision"])
+    assert shown["instructions"].strip() in owner.content[guide].decode("utf-8")
+    path = "references/llama-loading-readset.md"
+    resource = cli.skills.resource(name, path, reference=False)
+    assert resource.read_bytes() == owner.content[guide.removesuffix("SKILL.md") + path]
+    with pytest.raises(ValueError, match="Undeclared"):
+        cli.skills.resource(name, path, reference=True)
+    for scope, refs in [
+        ({"repo": "inferrsi", "tier": "contribution", "scenario": "unrelated"}, {WEIGHTS, VIDEO}),
+        ({"repo": "pytorch"}, set()), ({"tier": "peer"}, set()),
+    ]:
+        assert {doc.qualified for doc in cli.corpus(("skill",), **scope).documents} == refs
+    with pytest.raises(ValueError):
+        cli.skills.resource(name, "../other.md", reference=False)
+    denied = owner.metadata["composition"]["resource_aliases"][guide]
+    node = owner.metadata["composition"]["nodes"][denied]
+    monkeypatch.setattr(cli.reader, "permits", lambda pin, op: pin.ref != node["ref"])
+    assert name not in {row["name"] for row in cli.skills.records()}
+    with pytest.raises(ValueError, match="unavailable"):
+        cli.skills.show(name)
+    allowed = cli.corpus(("skill",), repo="inferrsi").documents
+    assert WEIGHTS not in {doc.qualified for doc in allowed}
 
 
 @pytest.mark.parametrize("ref", [VIDEO, WEIGHTS])

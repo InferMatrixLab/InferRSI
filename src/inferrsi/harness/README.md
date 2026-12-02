@@ -6,10 +6,11 @@ measurement and assessment rules.
 
 ## Entry points
 
-- [the public API](api/__init__.py) exposes `Harness.allocate`, `execute`, and `read` for local
-  CPU commands. The [Executor supervisor](executor/local_process.py) owns the process domain.
-- [Records](records/__init__.py) provides `RunStore` and `RunStoreReader` for
-  namespaced records and content-addressed artifacts. Pass `record_version`
+- [Executor](executor/__init__.py) exposes `execute_attempt(store, target, spec)` for
+  single-attempt execution. The [Executor supervisor](executor/local_process.py) owns the process domain.
+- [Records](records/__init__.py) exposes `allocate_attempt(...)` and provides
+  `RunStore` and `RunStoreReader` for namespaced records and content-addressed artifacts.
+  Use `RunStoreReader.read(attempt_id, record_version)` to replace the former `Harness.read`. Pass `record_version`
   to read a fixed record and use `open(ref)` to read retained artifact bytes.
   The [service observation reader](records/service_observations.py) reconstructs settled
   rounds, including older embedded profiles. Service readers and writers share the
@@ -26,7 +27,7 @@ measurement and assessment rules.
 - [Skill trials](executor/skill_evaluation.py) execute commands and retain their results.
   The [artifact sandbox](executor/artifact_sandbox.py) captures
   and replays submitted artifacts.
-- [Manager](manager/__init__.py) exposes the common AB/BA loop as
+- [Manager](manager/__init__.py) exposes the common session loop as
   `from inferrsi.harness.manager import run_experiment`. Apps supplies the
   `execute`, `snapshot`, `assess` and `report` ports. Manager records the
   returned assessment. [External trials](executor/trials/external.py) run and retain
@@ -56,8 +57,9 @@ measurement and assessment rules.
 
 ## Managed optimization loop
 
-`campaign` and `benchmarks session` construct the same requests a Python host passes to
+Both `session start` modes construct the same requests a Python host passes to
 [`manager.run_session`](manager/__init__.py).
+Scoped `find` and `read` call `manager.knowledge_operation` with the Knowledge reader.
 The agent chooses a hypothesis and edits a candidate between rounds.
 
 - **Manager** owns the session ledger, round and time budgets, pending work, recovery and final
@@ -66,10 +68,10 @@ The agent chooses a hypothesis and edits a candidate between rounds.
   [Manager](manager/__init__.py) records the diagnosis ID, time and condition epoch. The performance-ceiling
   analysis skill lives in Knowledge.
 - **Indexer** [checks managed deliveries](indexer/__init__.py) against the frozen ranking.
-  Apps injects the ordinary in-memory capture callback or the service context reader.
-  Knowledge [ranks matches](../knowledge/knowledge_find.py)
-  and assembles context within the requested byte budget. The capture records delivered material,
-  revisions and omissions. A new session can use `--ranking-policy applicability` to raise the
+  Apps supplies the Knowledge reader. Knowledge [ranks matches](../knowledge/knowledge_find.py)
+  and reads the pinned resource selected from a Find result. The session retains a search
+  receipt and a separate receipt for each read. A new session can use
+  `--ranking-policy applicability` to raise the
   applicability weight from 2 to 3. The default keeps the original six weights.
 - **Executor** owns the retained candidate, task runner and [service lifecycle](executor/serving/_attempt.py),
   including measurement collection, process ownership and cleanup.
@@ -77,7 +79,7 @@ The agent chooses a hypothesis and edits a candidate between rounds.
   `assess_ordinary` dispatches packaged tasks to the frozen task assessor supplied by Apps.
   For AB/BA projects, `assess_project` rereads retained evidence with the same
   `inspect_project_step` rule used during execution. Service screening is
-  diagnostic. [Service evaluation](evaluator/_service.py) reads formal samples and quality evidence.
+  diagnostic. [Service evaluation](evaluator/service.py) reads formal samples and quality evidence.
   Its decision tells Executor which stages to skip, whether to collect or reuse a quality receipt,
   and when the candidate has a formal verdict that can be checkpointed before cleanup.
 
@@ -85,6 +87,17 @@ New plans freeze the ranking ID, scoring version and all effective weights. Ordi
 plans and delivery receipts include a configuration digest. Service plans, manifests
 and deliveries retain the values directly. Use the original runtime to continue a
 historical plan without these fields or a session whose installed rule has changed.
+The [rule-slot contract](../../../docs/guides/rule-slots.md) describes how each
+component's rule is identified, frozen, resumed and replayed, and which components
+have a replaceable rule today.
+
+To try an unregistered candidate rule, start a new session with
+`--ranking-policy-file <rule.json>` instead of `--ranking-policy`. The file holds the
+`id`, `version` and all six `weights`, optionally with `config_sha256`; its ID cannot
+reuse a registered name. The plan records `ranking_policy_source: configuration`.
+Resume, Find and Read rebuild the rule from the frozen configuration, checking its
+digest where recorded, rather than looking it up in the installed registry. Every
+search and read receipt carries that configuration.
 
 To reproduce a ranking experiment, pin the scoring runtime revision and the complete
 eligible corpus alongside the query, filters and policy. Document frequency and median
@@ -98,6 +111,24 @@ the score in a fresh search.
 This diagram describes the component boundaries accepted for the [Harness migration](https://github.com/InferMatrixLab/InferRSI/issues/702).
 The loop runs synchronously. Manager alone commits session state. Executor owns live processes
 and leases. Evaluator reads frozen criteria, references and stage receipts.
+
+New project sessions default to `comparison.protocol = "reference_then_candidate"`. The
+initial baseline A is measured once per reference epoch. Each round measures only its
+candidate against the retained parent and A. Only a passing, strictly better candidate
+becomes the next parent. Final runs a new independent evaluation of the retained selection.
+
+`service_lifetime.scope` is independent of comparison order. One-shot commands use
+`task_protocol` and frozen source fingerprints. A project started with
+`--evaluation-config` uses `attempt` and reconstructs the managed service from Git,
+with verified cleanup before switching revisions. Packaged benchmark tasks retain their
+frozen protocol. Select `--comparison abba` explicitly for paired project samples.
+
+New sequential plans freeze an explicit `reference_guard`. It can bound reference age,
+completed rounds and a short baseline probe. A stale or drifted reference blocks candidate
+execution until `refresh-references --drift` or an explicit close. Refresh remeasures the
+initial baseline and current parent, keeps the remeasured parent as incumbent and requires
+a new selection in the current epoch before final. Status reads the frozen policy and
+retained evidence without writing. Older sessions continue under their frozen plans.
 
 ```mermaid
 sequenceDiagram
@@ -115,8 +146,8 @@ sequenceDiagram
     end
     opt Request a managed knowledge delivery
         M->>I: Request ID, diagnosis ID, condition epoch and frozen ranking
-        I->>K: Read via the injected capture callback or service reader
-        K-->>I: Prepared content, observed request and ranking
+        I->>K: Find or read through the injected Knowledge reader
+        K-->>I: Ranked hits or pinned resource bytes
         I-->>M: Checked request, content and receipt
         M->>M: Check ID, diagnosis and epoch under lock, retain context and register once
     end
@@ -188,6 +219,28 @@ checkpoint and before cleanup. A quality failure skips profiling. If that captur
 interrupted, recovery uses the checkpoint and retained capture progress. The separate
 profile backfill operation uses its own live service, capture allowance and cleanup
 receipt. Evaluator consumes the recorded results. Executor owns each live capture.
+
+Records can retain a completed capture using `retain_profile(root, source, receipt)`.
+`ProfileReceipt` binds the capture, attempt, service, revision, metric, unit, capture
+window, artifact-ready time, raw SHA-256 and decoder version. The capture ID binds to
+one receipt. A recapture uses a new ID and can point to an earlier receipt with
+`supersedes_capture_id`, and binds `original_attempt_id` to the original attempt in
+that lineage. The revision, metric and unit must agree with the prior receipt.
+Analyzer can run `replay_profile(root, receipt)` on the
+retained bytes after the service and original files are gone. It verifies the binding
+and digest before decoding. Missing, altered or unsupported evidence fails the replay.
+
+A service collector can describe immutable raw evidence in the `profile_evidence`
+object of its validated `execution/profile/result.json`. The object carries
+`capture_id`, `metric`, `unit`, `decoder_version`, and the attempt-relative
+`raw_artifact` path. The capture interval must fall within the live profile step.
+The collector publishes `execution/profile/artifact-ready.json` after it finalizes
+the raw bytes. It includes the same `binding` and `profile_evidence`, the
+`artifact_ready_at` Unix timestamp, and `raw_sha256`. Executor checks that the
+timestamp is within the capture allowance, verifies the receipt after cleanup,
+and asks Records to retain the
+bytes by digest. A delayed or invalid collection is a profile diagnostic. A
+formal result that already reached its checkpoint remains available.
 
 ## Evaluate retained runs
 

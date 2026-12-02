@@ -1,7 +1,8 @@
 """Delivery acceptance fixtures use synthetic measurements, never a performance claim."""
 
 import json
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from zipfile import ZipFile
 
 import pytest
 
@@ -13,7 +14,9 @@ from inferrsi.apps.delivery.snapshot import MAX_DOCUMENT_BYTES, Snapshot
 from inferrsi.apps.storage import archive
 from inferrsi.apps.storage.artifacts import atomic_write_json, sha256
 from inferrsi.apps.storage.result import preparation_result
+from inferrsi.apps.views.dashboard import dashboard_snapshot
 from inferrsi.harness.manager import _state as optimization
+from inferrsi.harness.manager import inspect_session_status
 from tests.fixtures.diagnosis import diagnosis_evidence
 
 
@@ -176,6 +179,27 @@ def test_complete_bundle_agrees_across_views_and_preserves_sources(tmp_path):
     second, _ = export(root, tmp_path, "second")
     assert second["metrics"] == result["metrics"]
     assert second["outcome"] == result["outcome"]
+
+
+def test_frozen_schema_two_is_readable_without_comparison_policy(tmp_path):
+    sample = "ordinary-pending"
+    archive_path = (Path(__file__).resolve().parents[1] / "fixtures"
+                    / "optimization-session" / "rfc-766-freeze" / "samples.zip")
+    with ZipFile(archive_path) as archive:
+        archive.extractall(tmp_path, [name for name in archive.namelist()
+                                      if name.startswith(sample + "/")])
+    root = tmp_path / sample
+    before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    plan = json.loads(before[Path("plan.json")])
+    assert plan["schema_version"] == 2 and "comparison" not in plan
+
+    status = inspect_session_status(root)
+    assert status["read_only"] and status["pending"]["kind"] == "round"
+    assert "comparison" not in dashboard_snapshot(root)["data"]
+    report, _ = export(root, tmp_path)
+    assert "comparison" not in report["execution"]
+    assert report["rounds"][0]["execution_state"] == "pending"
+    assert {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
 
 
 @pytest.mark.parametrize("final,verdict", [(False, "PASS"), (True, "FAIL"), (True, "INCONCLUSIVE")])

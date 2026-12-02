@@ -1,85 +1,203 @@
-"""Public find and read against an explicitly pinned installed generation."""
+"""Public Knowledge delivery against a pinned installed generation."""
 
 from __future__ import annotations
 
 import base64
 import json
 import os
-import re
 import sys
 from argparse import Namespace
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 from ...knowledge.atomic_composition import select_routes
-from ...knowledge.atomic_generation import (
-    RELEASE_INTAKE_PIN,
-    SEAL,
-    InstalledGeneration,
-    digest,
-    filesystem_root,
-    owned_path,
-)
-from ...knowledge.atomic_reader import AtomicReader, GroupDelivery
+from ...knowledge.atomic_generation import GENERATION_SELECTOR, InstalledGeneration
+from ...knowledge.atomic_legacy_package import RECORD, InstalledLegacyPackage
+from ...knowledge.atomic_reader import AtomicReader, GroupDelivery, _refused, _selected
 from ...knowledge.catalog import _skill_search_source
 from ...knowledge.decision_cards import DecisionSource
-from ...knowledge.knowledge_find import Corpus, Document, _flatten, _skill_description, launcher
-from ...knowledge.knowledge_operations import Bundle
+from ...knowledge.knowledge_find import (
+    Corpus,
+    Document,
+    _flatten,
+    _skill_description,
+    find,
+    launcher,
+)
+from ...knowledge.knowledge_operations import Bundle, IdentityError, KnowledgeReader, _json
+from ...knowledge.retrieval import observation
 from .atomic_findings import InstalledFindings
 from .atomic_records import InstalledRecords
+from .atomic_skills import InstalledSkills
 
 _SKILL_LIBRARY_SOURCE = "src/inferrsi/knowledge/data/skill_library/"
-GENERATION_SELECTOR = "INFERRSI_KNOWLEDGE_GENERATION"
 
 
 class AtomicKnowledgeCLI:
-    def __init__(self, installed: InstalledGeneration) -> None:
+    def __init__(self, installed: InstalledGeneration, *, installed_library: bool = False) -> None:
         self.generation = installed.generation
         self.catalog = installed.compositions
         self.source = installed
+        self._installed_library = installed_library
         self._navigation_bytes: dict[str, int] = {}
         self._record_navigation_bytes: dict[str, int] = {}
         # The public CLI supplies no caller grants. Reader still checks every
         # composition, route and atom with an empty applicability context.
         self.reader = AtomicReader(installed, permits=lambda _pin, operation: operation == "read")
         self.records = InstalledRecords(installed, self.reader)
+        self.skills = InstalledSkills(installed, self.reader)
         self.findings = InstalledFindings(installed, self.reader)
 
     @classmethod
-    def installed(cls, *, for_intake: bool = False) -> AtomicKnowledgeCLI | None:
-        expected = os.environ.get(GENERATION_SELECTOR)
-        package = Path(__file__).resolve().parents[2]
-        if expected is None and for_intake:
-            marker = owned_path(filesystem_root(package), RELEASE_INTAKE_PIN)
-            try:
-                data = marker.read_bytes()
-            except FileNotFoundError:
-                return None
-            if not re.fullmatch(rb"sha256:[0-9a-f]{64}\n", data):
-                raise ValueError("Invalid release Intake generation pin")
-            expected = data[:-1].decode("ascii")
-        if expected is None:
+    def installed(cls, *, release_default: bool = True) -> AtomicKnowledgeCLI | None:
+        generation = InstalledGeneration.from_package(release_default=release_default)
+        if generation is None:
             return None
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected):
-            raise ValueError(f"{GENERATION_SELECTOR} requires a full SHA-256 generation")
-        return cls(InstalledGeneration(package / "_atomic", expected=expected))
+        return cls(generation, installed_library=True)
 
     @classmethod
-    def bundled(cls, seal_sha256: str) -> AtomicKnowledgeCLI:
-        """Bind a hosted read to the seal bytes recorded in that plugin manifest."""
-        root = filesystem_root(Path(__file__).resolve().parents[2] / "_atomic")
-        try:
-            seal = (root / SEAL).read_bytes()
-            if digest(seal) != seal_sha256:
-                raise ValueError("Knowledge seal checksum differs from the plugin manifest")
-            expected = json.loads(seal)["generation"]
-            return cls(InstalledGeneration(root, expected=expected))
-        except (OSError, KeyError, TypeError, ValueError) as exc:
-            raise ValueError(f"Cannot open bundled Knowledge generation: {exc}") from exc
+    def for_request(
+        cls, bundled_seal: str | None, *, release_default: bool = True,
+    ) -> AtomicKnowledgeCLI | None:
+        if bundled_seal is None:
+            return cls.installed(release_default=release_default)
+        return cls(InstalledGeneration.from_bundled_package(bundled_seal), installed_library=True)
 
-    def corpus(self, kinds: tuple[str, ...]) -> Corpus:
+    def collect_inventory(self, args: Namespace, revisions: dict) -> dict:
+        if any((
+            args.repo_type, args.tier, args.backend, args.scenario, args.material, args.relevance,
+            args.relevance_method, args.context_bytes is not None, args.decision_card,
+            args.skill_root is not None, args.store is not None,
+        )):
+            raise ValueError(
+                "Installed generation Collect supports inventory with --id, --revision, --kind, "
+                "--limit and --max-bytes. Use the returned pinned read for L0 content."
+            )
+        if args.limit < 1 or (args.max_bytes is not None and args.max_bytes < 1):
+            raise ValueError("limit and max_bytes require positive integers")
+
+        owners: dict[str, list[str]] = {}
+        for ref in sorted(self.catalog):
+            authority, _, identity = ref.partition(":")
+            owners.setdefault(identity, []).append(authority)
+        collisions = sorted(identity for identity, owned in owners.items() if len(owned) > 1)
+        requested = args.ids if args.ids is not None else sorted(self.catalog)
+        if len(set(requested)) != len(requested):
+            raise ValueError("Duplicate requested identity")
+
+        # The resolver uses only the supplied owners and never opens the legacy library.
+        resolve = KnowledgeReader().resolve
+        refs: dict[str, str] = {}
+        omitted = []
+        for name in requested:
+            try:
+                ref = resolve(name, owners)
+            except IdentityError as exc:
+                omitted.append({"id": name, "reason": exc.code, "detail": str(exc)})
+                continue
+            if ref in refs:
+                omitted.append({"id": name, "reason": "duplicate_identity"})
+                continue
+            refs[ref] = name
+        pinned: dict[str, str] = {}
+        for name, revision in revisions.items():
+            try:
+                ref = resolve(name, owners)
+            except IdentityError:
+                ref = None
+            if ref not in refs:
+                raise ValueError(f"Revision requested for an unselected identity: {name}")
+            if pinned.setdefault(ref, revision) != revision:
+                raise ValueError(f"Conflicting revisions for the same identity: {name}")
+
+        items = []
+        exclusions = {"filters": 0, "reader": 0, "item_limit": 0, "material_bytes": 0}
+        used = matched = 0
+        for ref, name in refs.items():
+            entry = self.catalog[ref]
+            if args.kind is not None and entry["kind"] != args.kind:
+                exclusions["filters"] += 1
+                if args.ids is not None:
+                    omitted.append({"id": name, "reason": "filters"})
+                continue
+            revision = pinned.get(ref, entry["revision"])
+            delivery = self.reader.read_selection(
+                ref, revision=revision, layer="L0", max_bytes=sys.maxsize, context={},
+            )
+            receipt = delivery.receipt
+            if receipt["status"] != "delivered":
+                exclusions["reader"] += 1
+                if args.ids is not None:
+                    omitted.append({"id": name, "reason": receipt["status"]})
+                continue
+            matched += 1
+            if len(items) >= args.limit:
+                exclusions["item_limit"] += 1
+                omitted.append({"id": name, "reason": "output_limit"})
+                continue
+            _, bundle = self.source.read_resolved(ref, revision=revision)
+            item = {
+                field: bundle.metadata[field]
+                for field in (
+                    "id", "kind", "state", "title", "summary", "applicability", "limitations",
+                )
+                if field in bundle.metadata
+            }
+            item.update(
+                authority=ref.partition(":")[0], ref=ref, revision=revision,
+                knowledge_generation=self.generation, receipt=receipt,
+                read_args=list(_read_args(ref, revision, "L0")),
+            )
+            size = len(_json(item))
+            if args.max_bytes is not None and used + size > args.max_bytes:
+                exclusions["material_bytes"] += 1
+                omitted.append({"id": name, "reason": "output_limit"})
+                continue
+            used += size
+            items.append(item)
+
+        return {
+            "knowledge_generation": self.generation,
+            "items": items, "omissions": omitted, "no_match": not items,
+            "collisions": collisions, "material_bytes": used,
+            "limitations": [
+                "Items follow explicit ID order or inventory identity order.",
+                "max_bytes bounds item payloads, not omission/control metadata.",
+                "Read references must be resolved with their returned exact revision.",
+            ],
+            "retrieval": observation(
+                entrypoint="collect", request={
+                    "query": "", "ids": args.ids, "revisions": revisions, "kind": args.kind,
+                    "limit": args.limit, "max_bytes": args.max_bytes, "sources": ["installed"],
+                    "knowledge_generation": self.generation,
+                }, selection={
+                    "method": None, "scope": "installed-generation", "ranking_applied": False,
+                    "state": "explicit_ids" if args.ids is not None else "not_requested",
+                    "tie_break": None,
+                }, items=[{"ref": item["ref"], "revision": item["revision"], "rank": rank}
+                          for rank, item in enumerate(items, 1)], counts={
+                    "considered": len(requested), "matched": matched, "returned": len(items),
+                    "excluded": exclusions,
+                }, assembly="not_requested",
+            ),
+        }
+
+    def corpus(
+        self, kinds: tuple[str, ...], *, backend: str | None = None, repo: str | None = None,
+        tier: str | None = None, scenario: str | None = None,
+    ) -> Corpus:
         documents = []
+        catalog_scope = any(value is not None for value in (repo, tier, scenario))
         for reference, entry in self.catalog.items():
+            registration = entry.get("skill_registration")
             kind = {"case": "case", "skill": "skill", "knowledge": "record"}.get(entry["kind"])
+            if registration:
+                kind = "skill"
+                if (registration.get("discovery_role") == "task-entry"
+                        or repo not in (None, "inferrsi") or tier not in (None, "contribution")
+                        or backend and registration["backend"] not in (backend, "common")):
+                    continue
+            elif catalog_scope and not self.records.supports(reference):
+                continue
             if kind not in kinds:
                 continue
             revision = entry["revision"]
@@ -89,7 +207,9 @@ class AtomicKnowledgeCLI:
             if delivery.receipt["status"] != "delivered":
                 continue
             if kind == "record" and self.records.supports(reference):
-                record = self.records.document(reference, revision)
+                record = self.records.document(
+                    reference, revision, repo=repo, tier=tier, scenario=scenario,
+                )
                 if record is not None:
                     document, material_bytes = record
                     documents.append(document)
@@ -113,16 +233,51 @@ class AtomicKnowledgeCLI:
                 "summary": summary,
                 "body": body,
             }
-            if kind == "skill" and reference.startswith("checkout:") and entrypoint:
+            if registration:
+                identity = registration["name"]
+                entrypoint = registration["path"] + "/SKILL.md"
+                fields = self._skill_ranking_fields(reference, revision, entrypoint)
+                if fields is None:
+                    continue
+                if catalog_scope or not reference.startswith("checkout:"):
+                    title, summary = identity, fields["summary"]
+            elif kind == "skill" and reference.startswith("checkout:") and entrypoint:
                 fields = self._skill_ranking_fields(reference, revision, entrypoint) or fields
             documents.append(Document(
                 identity=identity, qualified=reference, kind=kind, state=view["state"],
                 path=entrypoint, title=title, summary=summary, fields=fields,
                 applicability=view.get("applicability"),
                 limitations=tuple(view.get("limitations", ())),
+                backend=registration["backend"] if registration else None,
                 source_location="installed", locally_verified=True,
             ))
-        return Corpus(documents)
+        if backend is not None:
+            documents = [row for row in documents if row.backend in (None, "", "common", backend)]
+        return Corpus(documents, sources=("installed",))
+
+    def find_scoped(self, query, *, kinds, backend, repo, tier, scenario, revisions,
+                    limit, explain, ranking_policy):
+        if not kinds or set(kinds) - {"case", "skill", "record"}:
+            raise ValueError("--kinds takes a subset of case,skill,record")
+        if any((repo, tier, scenario, revisions)):
+            raise ValueError("Sealed session Find accepts --kinds, --backend and --limit")
+
+        def render(document, score, query_tokens, _decision_cards):
+            ref = document.qualified
+            revision = self.catalog[ref]["revision"]
+            return {
+                **document.view(score=score, query_tokens=query_tokens),
+                "material_ref": ref, "revision": revision,
+                "material_read_args": ["read", ref, "--revision", revision],
+            }
+
+        return find(query, self.corpus(kinds, backend=backend), limit=limit, explain=explain,
+                    pin_material=True, ranking_policy=ranking_policy, render=render)
+
+    def retaining_reader(self) -> AtomicReader:
+        # Manager calls this only after checking the exact Find hit and current session.
+        # The Reader still requires the authored grants for each selected atom and route.
+        return AtomicReader(self.source, permits=lambda _pin, action: action in {"read", "retain"})
 
     def _skill_ranking_fields(
         self, ref: str, revision: str, entrypoint: str,
@@ -148,10 +303,12 @@ class AtomicKnowledgeCLI:
                 except ValueError:
                     metadata = None
         metadata = metadata if isinstance(metadata, dict) else {}
+        if metadata.get("discovery_role") == "task-entry":
+            return None
         tags = metadata.get("tags")
         tags = tags if isinstance(tags, list) else []
         return {
-            "title": ref.removeprefix("checkout:").replace("-", " "),
+            "title": guide_path.parent.name.replace("-", " "),
             "summary": _skill_description(body),
             "tags": " ".join(tag for tag in tags if isinstance(tag, str)),
             "findings": "",
@@ -160,21 +317,7 @@ class AtomicKnowledgeCLI:
         }
 
     def _ranking_original(self, ref: str, revision: str, path: str) -> bytes | None:
-        # The sealed alias and Reader enforce the same authority as an explicit public read.
-        delivery = self.reader.read_selection(
-            ref, revision=revision, layer="L3", resource=path, max_bytes=sys.maxsize, context={},
-        )
-        if delivery.receipt["status"] != "delivered" or len(delivery.bodies) != 1:
-            return None
-        (body,) = delivery.bodies
-        (source,) = delivery.receipt["delivered"]
-        if (
-            source["source_path"] == _SKILL_LIBRARY_SOURCE + path
-            and source["source_byte_range"] == [0, len(body)]
-            and source["source_range_verification"] == "verified_at_build"
-        ):
-            return body
-        return None
+        return self.skills.original(ref, revision, path)
 
     def find_view(
         self, document: Document, score: float, query_tokens: list[str], decision_cards: bool,
@@ -255,6 +398,9 @@ class AtomicKnowledgeCLI:
             raise ValueError("A pinned installed generation is the only local read source")
         if not args.revision:
             raise ValueError("Pinned generation reads require --revision from find")
+        legacy = self.source.legacy_packages.get(args.id)
+        if legacy is not None and args.revision != self.catalog.get(args.id, {}).get("revision"):
+            return self._read_legacy_package(args, legacy)
         if args.id not in self.catalog:
             raise ValueError("Read requires a public composition reference from find")
         if args.layer in (None, "L1") and self.records.supports(args.id):
@@ -304,6 +450,96 @@ class AtomicKnowledgeCLI:
             "bodies": [_encode_body(body) for body in delivery.bodies],
         }
 
+    def _read_legacy_package(self, args: Namespace, package: InstalledLegacyPackage) -> dict:
+        budget = sys.maxsize if args.max_bytes is None else args.max_bytes
+        if budget < 0 or args.finding is not None:
+            raise ValueError("Unsupported legacy package selection")
+        layer, resource = args.layer, args.resource
+        legacy_material = layer is None and args.material and args.omit_resources
+        if legacy_material:
+            resource = resource if resource is not None else RECORD
+        if layer is None and resource is not None:
+            layer = "L3"
+        if (layer not in {"L1", "L2", "L3"} or (args.material and not legacy_material)
+                or (layer in {"L1", "L2"} and (resource is not None or args.omit_resources))
+                or (args.compact and layer != "L1")
+                or (layer == "L3" and args.omit_resources and resource is None)):
+            raise ValueError("Expected legacy package L1, L2, L3 or an explicit resource")
+
+        selection = {"ref": args.id, "revision": args.revision, "layer": layer}
+        if resource is not None:
+            selection["resource"] = resource
+        if args.compact:
+            selection["view"] = "compact"
+        identity = {"knowledge_generation": self.generation, "ref": args.id,
+                    "revision": args.revision}
+        if (not self._installed_library or not args.installed_library
+                or args.revision != package.pin.revision
+                or os.environ.get(GENERATION_SELECTOR, self.generation) != self.generation):
+            return _legacy_refusal(identity, selection, "unavailable_revision")
+
+        if layer == "L3":
+            delivery = package.projection.read_selection(
+                args.id, revision=args.revision, layer=layer, resource=resource,
+                max_bytes=budget, context={},
+            )
+            result = {**identity, "status": delivery.receipt["status"], "receipt": delivery.receipt}
+            if resource is None:
+                result["bodies"] = [_encode_body(body) for body in delivery.bodies]
+            elif delivery.bodies:
+                (body,) = delivery.bodies
+                encoded = _encode_body(body)
+                result["content_resource"] = resource
+                result["content" if "text" in encoded else "content_base64"] = next(
+                    iter(encoded.values())
+                )
+                if args.layer is None and args.omit_resources and "text" in encoded:
+                    try:
+                        metadata = package.derivation.material_metadata(package.pin, resource)
+                    except (OSError, ValueError):
+                        return _legacy_refusal(identity, selection, "unavailable_revision")
+                    result = {**metadata, **result}
+            return result
+
+        document = package.document
+        if layer == "L2":
+            if (layer, document.alias) not in package.allowed:
+                return _legacy_refusal(identity, selection, "permission_denied")
+            access = package.projection.read_selection(
+                args.id, revision=args.revision, layer="L3", resource=document.alias,
+                max_bytes=sys.maxsize, context={},
+            )
+            if not access.bodies:
+                return _legacy_refusal(identity, selection, access.receipt["status"])
+
+        card = package.projection.read_selection(
+            args.id, revision=args.revision, layer="L1", max_bytes=sys.maxsize, context={},
+            compact=args.compact,
+        )
+        if not card.bodies:
+            return _legacy_refusal(identity, selection, card.receipt["status"])
+        fields = json.loads(card.bodies[0])
+        size = fields["card_bytes"]
+        if layer == "L2":
+            fields = {"locator": {"resource": document.alias, "bytes": document.size,
+                                  "sha256": document.sha256},
+                      "next_read_args": ["read", args.id, "--revision", args.revision,
+                                         "--installed-library", "--omit-resources",
+                                         "--resource", document.alias],
+                      "status": "delivered"}
+            encoded_fields = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+            size = len(encoded_fields.encode("utf-8"))
+        if budget < size:
+            refusal = _legacy_refusal(identity, selection, "over_budget", required_bytes=size)
+            if args.compact:
+                missing = fields.pop("card")["missing_fields"]
+                return {**fields, **refusal, "max_bytes": budget, "missing_fields": missing}
+            return refusal
+        receipt = {"selection": selection, "status": "delivered", "body_bytes": size,
+                   "delivered": [{"ref": args.id, "revision": args.revision, "bytes": size}],
+                   "frozen_l1_source": card.receipt["delivered"][0]}
+        return {**fields, **identity, "receipt": receipt}
+
     def _read_resource(self, args: Namespace, *, max_bytes: int) -> dict:
         # An explicit resource takes precedence over the legacy material view.
         unlayered_skill = (
@@ -352,6 +588,12 @@ class AtomicKnowledgeCLI:
             result["content_resource"] = args.resource
             result["receipt"] = _selected_resource_receipt(delivery.receipt)
         return result
+
+
+def _legacy_refusal(identity: dict, selection: dict, status: str,
+                    *, required_bytes: int | None = None) -> dict:
+    receipt = _selected(_refused(status, required_bytes=required_bytes), selection).receipt
+    return {**identity, "status": status, "receipt": receipt}
 
 
 def _selected_resource_receipt(receipt: dict) -> dict:

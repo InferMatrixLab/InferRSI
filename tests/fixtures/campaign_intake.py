@@ -20,17 +20,30 @@ def write_start_record(arguments, *, overrides=None):
     fixture = Path(__file__).parent / "intake/performance/complete.json"
     data = json.loads(fixture.read_text())
     values = {**data["fields"]["values"], **data["acceptance"]["values"]}
+    cfg = (json.loads(args.evaluation_config.read_text(encoding="utf-8"))
+           if args.evaluation_config is not None else None)
+    guard = (cfg.get("reference_guard") if cfg is not None else
+             json.loads(args.reference_guard.read_text(encoding="utf-8"))
+             if args.reference_guard is not None else None)
+    legacy_service = args.evaluation_mode == "service_reuse" and guard is None
+    comparison = args.comparison or (
+        "service_reuse" if legacy_service else
+        "abba" if args.evaluation_mode == "abba" else "reference_then_candidate"
+    )
     values.update(
         {
             "optimization.repository": str(args.repo.resolve()),
             "environment.rounds": args.rounds,
             "environment.max_minutes": args.max_minutes,
-            "protocol.comparison": args.evaluation_mode,
+            intake.COMPARISON: comparison,
             "protocol.target_kind": "absolute",
         }
     )
-    if args.evaluation_mode == "service_reuse":
-        cfg = json.loads(args.evaluation_config.read_text(encoding="utf-8"))
+    if comparison == "reference_then_candidate":
+        values[intake.EXECUTION_PROTOCOL] = "attempt" if cfg is not None else "task_protocol"
+        if guard is not None:
+            values[intake.REFERENCE_GUARD] = guard
+    if cfg is not None:
         validate_service_settings(cfg)
         obj = next(o for o in cfg["objectives"] if o["id"] == cfg["ranking"][0])
         q = cfg["quality"]
@@ -52,6 +65,7 @@ def write_start_record(arguments, *, overrides=None):
                 "protocol.quality_comparator": cmp,
                 "protocol.quality_limit": q["tolerance" if relative else "threshold"],
                 "protocol.service_lifecycle": "fixture owned process",
+                "protocol.profiling": "yes" if "profile" in cfg["commands"] else "no",
                 "optimization.workload": cfg["conditions"]["workload"],
                 "optimization.model": cfg["conditions"]["model"],
                 "protocol.timing_boundary": cfg["conditions"]["timing_scope"],
@@ -85,6 +99,11 @@ def write_start_record(arguments, *, overrides=None):
     values.update(overrides or {})
     spec = task_intake.load_spec("task-performance")
     record = intake.new_record("task-performance", record_id="fixture-user")
+    if legacy_service:
+        # Seed the field as stored by the old intake spec, before the new choices applied.
+        record["fields"][intake.COMPARISON] = {
+            "value": "service_reuse", "source": "prompt", "status": "confirmed",
+        }
     record = intake.set_fields(record, spec, values, source="prompt")
     accepted = {key: value for key, value in values.items() if key.startswith("acceptance.")}
     record = intake.set_fields(record, spec, accepted, source="issue")

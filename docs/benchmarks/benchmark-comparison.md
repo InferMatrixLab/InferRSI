@@ -98,7 +98,7 @@ The CLI neither starts a hidden Agent CLI nor invents a conversation identity.
 New comparisons freeze the same diagnosis requirement for both arms. Before
 search, each session profiles the frozen baseline or uses measurements from the
 same workload and environment. It records the measured bottleneck with
-`benchmarks session diagnose --session <campaign> --bottleneck '<observed-bottleneck>'
+`session diagnose --session <campaign> --bottleneck '<observed-bottleneck>'
 --evidence <measurement-summary.txt>`. The UTF-8 input should contain the
 measured values and scope. Knowledge retrieval is optional when enabled and
 follows the diagnosis. The comparison JSON includes diagnosis IDs for each round.
@@ -132,7 +132,7 @@ Native observation JSON uses the existing `agents record` format, plus:
 These remain caller-exported observations, not authenticated host attestations.
 Retain their underlying receipts. Include actual `usage_scope: session_total`
 and `usage` counters when available; cached input is a subset of input. Final
-host usage is never added to campaign round subtotals. Missing usage stays null.
+host usage is never added to session round subtotals. Missing usage stays null.
 Do not replace missing final counters with an earlier partial observation.
 
 When the host reports when the native session started and ended, add that
@@ -176,13 +176,18 @@ Report generation verifies the campaign again to detect changes after collection
 
 Tasks can require delivery of a package knowledge card in the on arm. The
 task manifest's `knowledge_delivery` declares a `query`, `scenario`, and
-package `ref`. Preparing the comparison freezes those fields along with the
-card revision, body hash, and context byte budget. The on dispatch prompt
-provides the corresponding `session knowledge` command. Collection checks for
-the actual assembled text and card body at that budget in the verified inputs
-to the first search round. Collection retains the evidence for a missing body,
-late capture, or budget mismatch and excludes the affected pair. The delivery
-requirement applies to plans that declare it.
+package `ref`. Its optional `context_bytes` sets the experiment allowance
+(default 65,536 bytes). Preparation freezes those fields, the card revision,
+and its body hash. The on dispatch prompt supplies the query and scenario to
+`find` in the trial session. Follow the required
+card's returned `read` command before submitting the first candidate. The report
+verifies the revision and body against that round's retained inputs. It sums the
+UTF-8 resource bytes delivered through each matching search, including repeated
+reads and attachments. An over-budget read stays visible as delivered. The pair
+is excluded if the card was missing, arrived late, or the actual delivery
+exceeded the plan’s allowance. A later retry cannot qualify it. Historical
+plans and receipts retain their original requested-budget checks.
+Plans without a required card keep their original comparison rules.
 
 Each round can supply `--strategy <description>` and repeated
 `--knowledge-ref <delivered-context-path>` in addition to `--hypothesis`.

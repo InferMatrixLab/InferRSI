@@ -11,8 +11,14 @@ import pytest
 
 from inferrsi.apps.cli.atomic_knowledge import AtomicKnowledgeCLI
 from inferrsi.apps.workflows.knowledge import read_selection
+from inferrsi.knowledge import atomic_generation
 from inferrsi.knowledge.atomic_build import build_generation
-from inferrsi.knowledge.atomic_generation import InstalledGeneration
+from inferrsi.knowledge.atomic_generation import (
+    GENERATION_SELECTOR,
+    SEAL,
+    InstalledGeneration,
+    digest,
+)
 from inferrsi.knowledge.atomic_json import matches_span, member_spans
 from inferrsi.knowledge.decision_cards import DecisionSource
 from inferrsi.knowledge.knowledge_operations import Bundle
@@ -115,6 +121,72 @@ def installed_records(tmp_path_factory, originals):
     return InstalledGeneration(target, expected=generation)
 
 
+def test_installed_record_catalog_and_context_use_the_sealed_records(
+    installed_records, originals, monkeypatch, capsys,
+):
+    from inferrsi.apps import cli as commands
+
+    cli = AtomicKnowledgeCLI(installed_records)
+    monkeypatch.setattr(AtomicKnowledgeCLI, "installed", lambda **_options: cli)
+    ref = "package:cache_dit.common.diffusion.residual_cache_calibration"
+    record_id = ref.removeprefix("package:")
+    expected = json.loads(originals[ref])
+
+    assert commands.main(["knowledge", "show", record_id]) == 0
+    assert json.loads(capsys.readouterr().out) == expected
+
+    filters = ["--repo-type", "cache_dit", "--backend", "cuda"]
+    assert commands.main(["knowledge", "list", *filters, "--limit", "1", "--explain"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert listed["items"] == [expected]
+    assert listed["retrieval"]["items"][0]["ref"] == ref
+
+    assert commands.main(["context", "--id", ref]) == 0
+    exact_context = capsys.readouterr().out
+    assert expected["title"] in exact_context
+    assert expected["sources"][0]["url"] in exact_context
+    assert commands.main(["context", *filters, "--limit", "1"]) == 0
+    assert capsys.readouterr().out == exact_context
+
+    with pytest.raises(SystemExit, match="2"):
+        commands.main(["knowledge", "show", f"{record_id}.original"])
+    assert "Unknown knowledge ID" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("hosted", [True, False], ids=["hosted", "explicit-generation"])
+def test_find_filters_installed_records_by_backend(
+    tmp_path, originals, monkeypatch, capsys, hosted,
+):
+    from inferrsi.apps import cli as commands
+
+    cuda = "package:pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes"
+    common = "package:cache_dit.common.diffusion.residual_cache_calibration"
+    ascend = "package:qwen3_tts_engine.ascend.audio.codec_constants_and_state"
+    refs = (cuda, common, ascend)
+    author, release = record_sources(tmp_path, originals, refs)
+    target = tmp_path / "_atomic"
+    generation = build_generation(author, target, permits=allow, source_roots={RELEASE: release})
+    monkeypatch.setattr(
+        atomic_generation, "__file__", str(tmp_path / "knowledge/atomic_generation.py"),
+    )
+    if hosted:
+        monkeypatch.delenv(GENERATION_SELECTOR, raising=False)
+    else:
+        monkeypatch.setenv(GENERATION_SELECTOR, generation)
+    seal = digest((target / SEAL).read_bytes()) if hosted else None
+
+    query = " ".join(ref.removeprefix("package:") for ref in refs)
+    args = ["find", query, "--kinds", "record", "--no-external", "--json"]
+    assert commands.main(args, bundled_seal=seal) == 0
+    unrestricted = json.loads(capsys.readouterr().out)
+    assert {item["read_args"][1] for item in unrestricted["items"]} == set(refs)
+
+    assert commands.main([*args, "--backend", "cuda"], bundled_seal=seal) == 0
+    filtered = json.loads(capsys.readouterr().out)
+    assert filtered["knowledge_generation"] == generation
+    assert {item["read_args"][1] for item in filtered["items"]} == {cuda, common}
+
+
 @pytest.mark.parametrize(("expected_status", "missing_fields"), [
     ("complete", []),
     ("partial", ["validation"]),
@@ -125,7 +197,7 @@ def test_public_find_opens_an_installed_record_card(
     from inferrsi.apps import cli as commands
 
     cli = AtomicKnowledgeCLI(installed_records)
-    monkeypatch.setattr(AtomicKnowledgeCLI, "installed", lambda: cli)
+    monkeypatch.setattr(AtomicKnowledgeCLI, "installed", lambda **_options: cli)
     ref = "package:cache_dit.common.diffusion.residual_cache_calibration"
     revision = installed_records.compositions[ref]["revision"]
     if missing_fields:

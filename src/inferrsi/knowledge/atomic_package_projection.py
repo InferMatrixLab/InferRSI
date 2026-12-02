@@ -7,6 +7,7 @@ import json
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from itertools import groupby
 from sys import maxsize
 
@@ -52,6 +53,7 @@ class FrozenPackageCaller:
     record_receipt: FrozenPackageMaterial
     l1_receipt: FrozenPackageMaterial
     document: PackageOriginal | None = None
+    l1_compact_receipt: FrozenPackageMaterial | None = None
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,54 @@ class PackageCaller:
             raise ValueError("legacy L1 receipt belongs to another caller")
 
 
+@dataclass(frozen=True)
+class DerivedPackageCaller:
+    """Delay deriving output until a read passes its permission checks."""
+
+    proof: FrozenPackageCaller
+    derive: Callable[[FrozenPackageCaller, str, bool], bytes]
+
+    @property
+    def pin(self) -> AtomPin:
+        return self.proof.pin
+
+    @property
+    def record_receipt(self) -> FrozenPackageMaterial:
+        return self.proof.record_receipt
+
+    @property
+    def l1_receipt(self) -> FrozenPackageMaterial:
+        return self.proof.l1_receipt
+
+    @property
+    def document(self) -> str | None:
+        return self.proof.document.alias if self.proof.document else None
+
+    @cached_property
+    def record(self) -> bytes:
+        body = self.derive(self.proof, "L3", False)
+        self.record_receipt.verify(body)
+        return body
+
+    @cached_property
+    def l1(self) -> bytes:
+        body = self.derive(self.proof, "L1", False)
+        self.l1_receipt.verify(body)
+        return body
+
+    @cached_property
+    def l1_compact(self) -> bytes:
+        receipt = self.proof.l1_compact_receipt
+        if receipt is None:
+            raise ValueError("Missing frozen compact L1 receipt")
+        body = self.derive(self.proof, "L1", True)
+        receipt.verify(body)
+        return body
+
+
+_Caller = PackageCaller | DerivedPackageCaller
+
+
 class PackageProjection:
     """Read frozen package material through explicitly authorized caller bindings.
 
@@ -97,7 +147,7 @@ class PackageProjection:
         generation: InstalledGeneration,
         originals: Iterable[PackageOriginal],
         pins: Mapping[str, AtomPin],
-        callers: Iterable[PackageCaller],
+        callers: Iterable[_Caller],
         *,
         frozen_callers: Iterable[FrozenPackageCaller],
         permits: Callable[[AtomPin, str, str | None, str], bool],
@@ -128,7 +178,7 @@ class PackageProjection:
             if proof.pin.ref in pinned_callers:
                 raise ValueError("duplicate frozen legacy package caller")
             pinned_callers[proof.pin.ref] = proof
-        self._callers: dict[str, PackageCaller] = {}
+        self._callers: dict[str, _Caller] = {}
         for caller in callers:
             if caller.pin.ref in self._callers:
                 raise ValueError("duplicate legacy package caller")
@@ -138,6 +188,8 @@ class PackageProjection:
             if (
                 caller.record_receipt != proof.record_receipt
                 or caller.l1_receipt != proof.l1_receipt
+                or (isinstance(caller, DerivedPackageCaller)
+                    and caller.proof.l1_compact_receipt != proof.l1_compact_receipt)
             ):
                 raise ValueError("legacy caller material does not match the frozen inventory")
             if caller.document is not None and caller.document not in self._known_aliases:
@@ -159,6 +211,7 @@ class PackageProjection:
         context: Mapping[str, str],
         resource: str | None = None,
         operations: Iterable[str] = (),
+        compact: bool = False,
     ) -> GroupDelivery:
         if type(max_bytes) is not int or max_bytes < 0:
             raise ValueError("max_bytes must be a non-negative integer")
@@ -166,19 +219,21 @@ class PackageProjection:
         selection = {"ref": reference, "revision": revision, "layer": layer}
         if resource is not None:
             selection["resource"] = resource
+        if compact:
+            selection["view"] = "compact"
         caller = self._callers.get(reference)
         if caller is None or caller.pin.revision != revision:
             return _selected(_refused("unavailable_revision"), selection)
         if layer == "L1" and resource is None:
-            delivery = self._read_l1(caller, max_bytes, actions)
-        elif layer == "L3":
+            delivery = self._read_l1(caller, max_bytes, actions, compact=compact)
+        elif layer == "L3" and not compact:
             delivery = self._read_l3(caller, resource, max_bytes, context, actions)
         else:
             delivery = _refused("invalid_selection")
         return _selected(delivery, selection)
 
     def _allowed(
-        self, caller: PackageCaller, layer: str, aliases: Iterable[str | None], actions: set[str]
+        self, caller: _Caller, layer: str, aliases: Iterable[str | None], actions: set[str]
     ) -> bool:
         return all(
             self._permits(caller.pin, layer, alias, action)
@@ -186,16 +241,28 @@ class PackageProjection:
             for action in actions
         )
 
-    def _read_l1(self, caller: PackageCaller, max_bytes: int, actions: set[str]) -> GroupDelivery:
+    def _read_l1(
+        self, caller: _Caller, max_bytes: int, actions: set[str], *, compact: bool,
+    ) -> GroupDelivery:
         if not self._allowed(caller, "L1", (None,), actions):
             return _refused("permission_denied")
-        if max_bytes < len(caller.l1):
-            return _refused("over_budget", required_bytes=len(caller.l1))
-        return _with_material(None, caller, "L1", None, caller.l1, caller.l1_receipt)
+        material = caller.l1_receipt
+        compact_caller = caller if compact and isinstance(caller, DerivedPackageCaller) else None
+        if compact:
+            if compact_caller is None or compact_caller.proof.l1_compact_receipt is None:
+                return _refused("invalid_selection")
+            material = compact_caller.proof.l1_compact_receipt
+        if max_bytes < material.size:
+            return _refused("over_budget", required_bytes=material.size)
+        try:
+            body = compact_caller.l1_compact if compact_caller is not None else caller.l1
+        except (OSError, ValueError):
+            return _refused("unavailable_revision")
+        return _with_material(None, caller, "L1", None, body, material)
 
     def _read_l3(
         self,
-        caller: PackageCaller,
+        caller: _Caller,
         resource: str | None,
         max_bytes: int,
         context: Mapping[str, str],
@@ -215,7 +282,7 @@ class PackageProjection:
         include_record = _RECORD in aliases
 
         delivery = self._read_originals(caller, uses, context, actions) if uses else None
-        required = len(caller.record) if include_record else 0
+        required = caller.record_receipt.size if include_record else 0
         if delivery is not None:
             if delivery.receipt["status"] != "delivered":
                 return delivery
@@ -225,11 +292,15 @@ class PackageProjection:
         if not include_record:
             assert delivery is not None
             return delivery
-        return _with_material(delivery, caller, "L3", _RECORD, caller.record, caller.record_receipt)
+        try:
+            body = caller.record
+        except (OSError, ValueError):
+            return _refused("unavailable_revision")
+        return _with_material(delivery, caller, "L3", _RECORD, body, caller.record_receipt)
 
     def _read_originals(
         self,
-        caller: PackageCaller,
+        caller: _Caller,
         uses: tuple[AtomUse, ...],
         context: Mapping[str, str],
         actions: set[str],
@@ -259,7 +330,7 @@ class PackageProjection:
 
 def _with_material(
     group: GroupDelivery | None,
-    caller: PackageCaller,
+    caller: _Caller,
     layer: str,
     resource: str | None,
     body: bytes,

@@ -251,16 +251,55 @@
       "required_before": ["baseline_measurement"]
     },
     {
+      "path": "protocol.profiling",
+      "user_choice": true,
+      "maps_to": "campaign-protocol",
+      "batch": 3,
+      "type": "choice",
+      "question": "Should this performance campaign collect new profiling traces?",
+      "options": [
+        {"value": "yes", "hint": "collect diagnostic traces separately from the timed benchmark"},
+        {"value": "no", "hint": "use benchmark results and existing evidence without collecting new traces"}
+      ],
+      "required_before": ["baseline_measurement", "candidate_search"]
+    },
+    {
       "path": "protocol.comparison",
       "user_choice": true,
       "maps_to": "campaign-protocol",
       "batch": 3,
       "type": "choice",
-      "question": "Should this round alternate baseline and candidate trials or use the service-reuse protocol?",
+      "question": "Should the campaign compare a retained reference with candidates in sequence, or alternate baseline and candidate trials?",
       "options": [
-        {"value": "abba", "hint": "alternate unchanged baseline and candidate under the same conditions"},
-        {"value": "service_reuse", "hint": "reuse one owned service within an attempt, then stop it before the next attempt"}
+        {"value": "reference_then_candidate", "hint": "measure A once, then evaluate B, C and D against the retained references"},
+        {"value": "abba", "hint": "alternate unchanged baseline and candidate under the same conditions"}
       ],
+      "required_before": ["candidate_search"]
+    },
+    {
+      "path": "protocol.reference_guard",
+      "user_choice": true,
+      "maps_to": "campaign-protocol",
+      "batch": 3,
+      "type": "object",
+      "question": "What JSON policy bounds the reference age or settled rounds and optionally checks drift before comparison? To disable the guard, state disabled: true and a non-empty reason for approval.",
+      "depends_on": ["protocol.comparison"],
+      "required_when": {"field": "protocol.comparison", "equals": "reference_then_candidate"},
+      "required_before": ["candidate_search"]
+    },
+    {
+      "path": "protocol.execution_protocol",
+      "user_choice": true,
+      "maps_to": "campaign-protocol",
+      "batch": 3,
+      "type": "choice",
+      "question": "Should each evaluation use one-shot commands or manage one owned service per attempt?",
+      "options": [
+        {"value": "task_protocol", "hint": "run standalone quality and measurement commands"},
+        {"value": "attempt", "hint": "start, reuse and stop an owned service within the attempt"}
+      ],
+      "depends_on": ["protocol.comparison"],
+      "required_when": {"field": "protocol.comparison", "equals": "reference_then_candidate"},
       "required_before": ["candidate_search"]
     },
     {
@@ -270,8 +309,8 @@
       "batch": 3,
       "type": "text",
       "question": "How should the protocol start, warm up, measure and stop the owned service, and which state should it clear?",
-      "depends_on": ["protocol.comparison"],
-      "required_when": {"field": "protocol.comparison", "equals": "service_reuse"},
+      "depends_on": ["protocol.comparison", "protocol.execution_protocol"],
+      "required_when": {"field": "protocol.execution_protocol", "equals": "attempt"},
       "required_before": ["candidate_search"]
     },
     {

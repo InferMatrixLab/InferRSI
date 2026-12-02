@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import sys
 from argparse import Namespace
+from collections.abc import Iterator
 
 from ...knowledge.atomic_generation import InstalledGeneration
 from ...knowledge.atomic_reader import AtomicReader, GroupDelivery
+from ...knowledge.catalog import _scoped_records
 from ...knowledge.decision_cards import DecisionSource
 from ...knowledge.knowledge_find import Document, launcher, load_documents
 from ...knowledge.knowledge_operations import Bundle, _json, _sources
@@ -17,6 +19,21 @@ class InstalledRecords:
     def __init__(self, source: InstalledGeneration, reader: AtomicReader) -> None:
         self.source = source
         self.reader = reader
+
+    def catalog_record(self, record_id: str) -> dict:
+        ref = f"package:{record_id}"
+        if self.supports(ref):
+            record = self._material(ref, self.source.compositions[ref]["revision"])
+            if record is not None:
+                return record
+        raise ValueError(f"Unknown knowledge ID: {record_id}")
+
+    def catalog_records(self) -> Iterator[dict]:
+        for ref, entry in self.source.compositions.items():
+            if self.supports(ref):
+                record = self._material(ref, entry["revision"])
+                if record is not None:
+                    yield record
 
     def supports(self, ref: str) -> bool:
         entry = self.source.compositions.get(ref)
@@ -66,11 +83,15 @@ class InstalledRecords:
             raise ValueError(f"Installed Record material does not match its selection: {ref}")
         return record
 
-    def document(self, ref: str, revision: str) -> tuple[Document, int] | None:
+    def document(
+        self, ref: str, revision: str, *, repo: str | None = None,
+        tier: str | None = None, scenario: str | None = None,
+    ) -> tuple[Document, int] | None:
         record = self._material(ref, revision)
         if record is None:
             return None
-        documents = load_documents(kinds=("record",), records=(record,))
+        eligible, _ = _scoped_records(records=(record,), repo=repo, tier=tier, scenario=scenario)
+        documents = load_documents(kinds=("record",), records=eligible)
         return (documents[0], len(_json(record))) if documents else None
 
     def decision_source(self, ref: str, revision: str) -> DecisionSource | None:

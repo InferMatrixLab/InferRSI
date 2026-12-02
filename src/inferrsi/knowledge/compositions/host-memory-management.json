@@ -177,6 +177,7 @@
           "revision": "sha256:ea9236ad6e1b4ada111c5e269e941ff5b1699a667617bafae2a220f327062286"
         },
         "cpython-psf-license": {
+          "role": "license-notice",
           "ref": "checkout:host-memory-management.cpython-psf-license",
           "revision": "sha256:3d74dcb692a9d0f63dadf13225ae76a9fbf5acb908a148c91a413280c3cacaeb"
         },
@@ -189,6 +190,7 @@
           "revision": "sha256:25fc259a2f2dddbfd581f03898a205bb7a77383f657f4cd5acd58e35a64d5370"
         },
         "pytorch-license": {
+          "role": "license-notice",
           "ref": "checkout:host-memory-management.pytorch-license",
           "revision": "sha256:2d7c2a3540bde6674a5917e0a33f25a3ecafb5468b10e0e4b9d3fc3eaf6d20be"
         },
@@ -201,6 +203,7 @@
           "revision": "sha256:05706092c4bc55db771e00f4b0ba34acc6cec6de69725407ee7968ab0195fac9"
         },
         "vllm-ascend-license": {
+          "role": "license-notice",
           "ref": "checkout:host-memory-management.vllm-ascend-license",
           "revision": "sha256:b5b80cf6bfbae0e3159a9361e470c6d312e252309e1929c359e1656389c9a0d6"
         },
@@ -232,12 +235,9 @@
             "procedure",
             "vllm-ascend-native-offload",
             "vllm-ascend-native-offload-readset",
-            "vllm-ascend-license",
             "pytorch-host-copy",
             "pytorch-host-copy-readset",
-            "pytorch-license",
             "cpython-free-threading-readset",
-            "cpython-psf-license",
             "legacy-source-notes"
           ]
         },

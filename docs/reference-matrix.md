@@ -4,6 +4,12 @@ The [original matrix](https://github.com/InferMatrixLab/InferRSI/blob/e0458654da
 records `opus/meta-skill-bootstrap` and `d96ff8d3` for the 2026-10-16 integration.
 Later entries carry their own source revisions.
 
+## EPD cold-serving allocation case
+
+| Source | Inspected scope | Extraction and qualification boundary |
+| --- | --- | --- |
+| Kelvin-Al/epd-provisioning cold comparison and integer allocator | Twelve published files cover the allocator, original comparison and position-balanced follow-up. The [typed source record](../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/epd-cold-provisioning.json) owns both immutable source revisions and the rehashed file identities. | [EPD cold-provisioning case](../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/epd-cold-provisioning.md). External author-reported four-H800, preprocessed MMMU observation. Formal acceptance INCONCLUSIVE. Answer quality and sustained service remain unqualified. |
+
 Current skill links resolve to the complete categorized
 [skill library](../src/inferrsi/knowledge/data/skill_library/README.md). Hardware-specific
 procedures live under their hardware owner; this relocation does not change
@@ -243,6 +249,7 @@ SSD/OS systems columns.
 
 | Reference (upstream @ revision) | Role | Used for | Consumed by |
 |---|---|---|---|
+| [NVIDIA host-overhead detector, Perfetto AI skill and AMD TraceLens quality checks (pinned sources)](../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/references/trace-evidence.md#sources-and-adaptation) | evaluation | Reproducible event joins, exposed-time accounting and scoped fallback for incomplete traces | `diagnose-inference-bottleneck` |
 | LearningToCommit/LearningToCommit @ 7e5a1d7 | history learning | temporal-split method (train/test cutoff discipline) | `repository-evolution-analysis` |
 | yetone/magpie @ 77800032 | corpus | carried 3,428-commit history and subsystem analysis; not causal proof of speed or automation | `repository-evolution-analysis`; new coordination case pending Dot delivery and owner review |
 | VectorSpaceLab/AREX-Skill @ ac3fe1af | distillation | repo→skill distillation model, artifact lifecycle, refresh/provenance policy | `npu-skill-factory` |

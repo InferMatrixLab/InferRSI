@@ -7,7 +7,9 @@ from contextlib import contextmanager
 import pytest
 
 from inferrsi.apps.views.dashboard import dashboard_snapshot, render_dashboard
+from inferrsi.apps.views.dashboard_data import _managed_diagnoses
 from inferrsi.apps.views.dashboard_live import DashboardServer
+from inferrsi.apps.views.dashboard_service import service_inputs
 from inferrsi.harness.records.campaign_records import record_decision
 from tests.apps.test_optimization_story import campaign, log_document, write_log
 from tests.apps.test_optimization_trace import record, setup_campaign, trace_document, write_trace
@@ -354,6 +356,14 @@ def test_managed_round_knowledge_and_measured_score(cpu_browser, tmp_path):
         {"round": 1, "query": "tile sizes", "items": [
             {"ref": "package:tile", "title": "Tiling", "delivered": True},
         ], "external": external},
+        {"round": 1, "query": "workspace", "items": [
+            {"ref": "package:worked", "reads": [
+                {"resource": "SKILL.md", "path": "knowledge/read-body.json"},
+                {"resource": "example.txt", "path": "knowledge/read-extra.json",
+                 "omission": "context_limit"},
+            ]},
+            {"ref": "package:another", "reads": []},
+        ]},
         {"round": None, "submitted_rounds": [2], "query": "earlier snapshot", "items": []},
         {"round": 2, "query": "empty query", "items": [],
          "external": {**external, "count": 0, "items": [], "reads": []}},
@@ -379,6 +389,9 @@ def test_managed_round_knowledge_and_measured_score(cpu_browser, tmp_path):
         analysis, retrieval, alternatives, choice, result = (
             root.locator(f'[data-rd-stage="{i}"]') for i in range(1, 6))
         expect(alternatives).to_contain_text("Submitted option · Reuse a table")
+        expect(retrieval).to_contain_text("Read resource · SKILL.md")
+        expect(retrieval).to_contain_text("Read omitted · example.txt · context_limit")
+        expect(retrieval).to_contain_text("No read recorded")
         expect(alternatives).to_contain_text("Cache across requests")
         expect(alternatives).not_to_contain_text(unused)
         expect(choice).to_contain_text("Submitted strategy · Share across layers")
@@ -417,3 +430,108 @@ def test_managed_round_knowledge_and_measured_score(cpu_browser, tmp_path):
         root.locator("select").select_option("unassigned")
         expect(analysis).to_contain_text("Unassigned finding")
         expect(analysis).not_to_contain_text("Repeated dispatch")
+
+
+@pytest.mark.parametrize("profile", [False, True])
+def test_measurement_fields_follow_round_and_language(cpu_browser, tmp_path, profile):
+    campaign(tmp_path)
+    snapshot = dashboard_snapshot(tmp_path)
+    fields = {
+        "metric_and_scope": "Dispatch P95 for 16 requests",
+        "limiting_dependency": "Repeated kernel dispatch",
+        "evidence": "Recorded trace\n<em>dispatch sample\nSource [redacted-path]",
+        "upper_bound": "",
+        "control": "Batch two launches",
+        "outcome": "Batch runtime held steady",
+    }
+    state = {
+        "contexts": [],
+        "attempts": [{"round_number": 1, "diagnosis_id": "dispatch"}],
+        "diagnoses": [{
+            "id": "dispatch",
+            "bottleneck": "Repeated dispatch",
+            "measurement_summary": "Retained first-round summary.",
+            "measurement_fields": {
+                **fields,
+                "evidence": fields["evidence"].replace("[redacted-path]", "/private/trace.json"),
+            },
+        }],
+    }
+    # Exercise each snapshot projection through one of the two browser layouts.
+    if profile:
+        plan = {"evaluation_settings": {"scenarios": [], "objectives": []}}
+        projected, = service_inputs(plan, state, {})["managed_diagnoses"]
+    else:
+        projected, = _managed_diagnoses(state, state["attempts"])
+    projected["measurement_fields"]["internal"] = "Extra field stays hidden"
+    translated_outcome = "整批运行时间持平"
+    snapshot["data"]["translations"] = {"zh": {fields["outcome"]: translated_outcome}}
+    snapshot["data"]["managed_diagnoses"] = [
+        projected,
+        {
+            "rounds": [2],
+            "bottleneck": "Historical diagnosis",
+            "measurement_summary": "Historical measurement text.",
+        },
+        {
+            "rounds": [2],
+            "bottleneck": "Incomplete diagnosis",
+            "measurement_summary": "Incomplete measurement text.",
+            "measurement_fields": {key: value for key, value in fields.items() if key != "control"},
+        },
+        {
+            "rounds": [2],
+            "bottleneck": "Invalid diagnosis",
+            "measurement_summary": "Invalid measurement text.",
+            "measurement_fields": {**fields, "evidence": 4},
+        },
+        {
+            "rounds": [],
+            "bottleneck": "Unassigned trial",
+            "measurement_summary": "Separate measurement text.",
+            "measurement_fields": {**fields, "evidence": "Trace without a round association"},
+        },
+    ]
+
+    with dashboard(cpu_browser, tmp_path, profile, snapshot=snapshot) as page:
+        root = page.locator("#round-decisions")
+        round_picker = root.locator("select")
+        analysis = root.locator('[data-rd-stage="1"]')
+        terms = analysis.locator("dl dt")
+        values = analysis.locator("dl dd")
+
+        expect(round_picker).to_have_value("1")
+        expect(analysis).to_contain_text("Retained first-round summary.")
+        expect(terms).to_have_text([
+            "Metric and scope", "Limiting dependency", "Evidence", "Upper bound", "Control",
+            "Recorded outcome",
+        ])
+        expect(values).to_have_text([
+            fields["metric_and_scope"], fields["limiting_dependency"], fields["evidence"],
+            "Not recorded", fields["control"], fields["outcome"],
+        ])
+        assert values.nth(2).inner_text() == fields["evidence"]
+        expect(analysis.locator("em")).to_have_count(0)
+        expect(analysis).not_to_contain_text("Extra field stays hidden")
+        expect(analysis).not_to_contain_text("Trace without a round association")
+
+        page.locator("#language" if profile else "#language-zh").click()
+        expect(round_picker).to_have_value("1")
+        expect(terms).to_have_text(["指标与范围", "限制依赖", "证据", "上界", "对照", "记录结果"])
+        expect(values.nth(3)).to_have_text("未记录")
+        expect(values.nth(5)).to_have_text(translated_outcome)
+
+        round_picker.select_option("2")
+        expect(analysis.locator("article h4:first-child")).to_have_text([
+            "Historical diagnosis", "Incomplete diagnosis", "Invalid diagnosis",
+        ])
+        expect(analysis.locator(".rd-measurement")).to_have_text([
+            "Historical measurement text.", "Incomplete measurement text.",
+            "Invalid measurement text.",
+        ])
+        expect(analysis.locator("dl")).to_have_count(0)
+
+        round_picker.select_option("unassigned")
+        expect(analysis).to_contain_text("Separate measurement text.")
+        expect(values.nth(2)).to_have_text("Trace without a round association")
+        expect(analysis).not_to_contain_text("Retained first-round summary.")
