@@ -1,5 +1,3 @@
-"""Publish all submitted rounds in a single diagnosis trace under the session lock."""
-
 import json
 
 from ..analyzer.diagnosis_trace import campaign_trace, round_diagnoses
@@ -29,7 +27,6 @@ def _publish(target, trace, marker):
 
 
 def recover(root):
-    """Rebuild an interrupted export from committed state, including older layouts."""
     if not (root / _PENDING).exists():
         return
     marker = safe_path(root, _PENDING)
@@ -56,7 +53,6 @@ def save_state(root, state, writer):
     target = safe_path(root, _TRACE)
     marker = safe_path(root, _PENDING)
     trace = campaign_trace(root, groups)
-    # A crash on either side of the state commit leaves a marker for recovery.
     durable_write_json(marker, {"schema_version": trace["schema_version"]})
     durable_write_json(root / "state.json", state)
     _publish(target, trace, marker)

@@ -1,4 +1,6 @@
 import json
+import multiprocessing
+import os
 from pathlib import Path
 
 import pytest
@@ -6,6 +8,7 @@ import pytest
 from inferrsi.harness.analyzer import diagnosis_draft, measurement_fields
 from inferrsi.harness.analyzer.diagnosis_trace import read_step_results
 from inferrsi.harness.manager import _diagnosis_trace as publication
+from inferrsi.harness.manager._state import _locked
 from inferrsi.harness.records.atomic_json import durable_write_json
 from tests.fixtures.diagnosis import diagnosis_steps
 
@@ -76,33 +79,55 @@ def test_campaign_trace_groups_retry_diagnoses_without_duplicating_rounds(tmp_pa
     assert json.loads(archived.read_bytes()) == data
 
 
+def _exit_at_state_commit(root, number, state_committed):
+    def interrupted(path, value):
+        if path.name != "state.json" or state_committed:
+            durable_write_json(path, value)
+        if path.name == "state.json":
+            os._exit(73)
+
+    publication.durable_write_json = interrupted
+    with _locked(root):
+        state = json.loads((root / "state.json").read_bytes())
+        state["pending"] = {"kind": "round", "round_number": number, "diagnosis_id": "d1"}
+        publication.save_state(root, state, durable_write_json)
+
+
 @pytest.mark.parametrize("state_committed", [False, True])
-def test_interrupted_trace_publish_recovers_committed_state(tmp_path, monkeypatch, state_committed):
+@pytest.mark.parametrize("prior_rounds", [0, 1])
+def test_interrupted_trace_publish_recovers_committed_state(
+    tmp_path, state_committed, prior_rounds,
+):
     diagnosis = {"id": "d1", "recorded_at": 10, "reference_epoch": None,
                  "trace_paths": {}, "step_results": diagnosis_steps(), "bottleneck": "host"}
-    state = {"rounds": [{"kind": "round", "round_number": 1, "diagnosis_id": "d1"}],
-             "diagnoses": [diagnosis]}
+    state = {"rounds": [{"kind": "round", "round_number": n, "diagnosis_id": "d1"}
+                        for n in range(1, prior_rounds + 1)], "diagnoses": [diagnosis]}
     publication.save_state(tmp_path, state, durable_write_json)
     output = tmp_path / "diagnosis.trace.json"
-    original = output.read_bytes()
-    state["pending"] = {"kind": "round", "round_number": 2, "diagnosis_id": "d1"}
-    with monkeypatch.context() as m:
-        def interrupted(path, value):
-            if path.name != "state.json" or state_committed:
-                durable_write_json(path, value)
-            if path.name == "state.json":
-                raise OSError("interrupted")
-
-        m.setattr(publication, "durable_write_json", interrupted)
-        with pytest.raises(OSError, match="interrupted"):
-            publication.save_state(tmp_path, state, durable_write_json)
-    assert output.read_bytes() == original
-    publication.recover(tmp_path)
-    groups = json.loads(output.read_bytes())["traceEvents"]
-    assert [group["round"] for group in groups] == ([1, 2] if state_committed else [1])
-    assert groups[0] == json.loads(original)["traceEvents"][0]
-    assert all(len(group["traceEvents"]) == 7 for group in groups)
-    assert not list(tmp_path.glob("*.pending"))
+    original = output.read_bytes() if prior_rounds else None
+    number = prior_rounds + 1
+    child = multiprocessing.get_context("spawn").Process(
+        target=_exit_at_state_commit, args=(tmp_path, number, state_committed))
+    child.start()
+    try:
+        child.join(timeout=20)
+        assert child.exitcode == 73
+    finally:
+        if child.is_alive():
+            child.kill()
+            child.join()
+    assert (output.read_bytes() if output.exists() else None) == original
+    marker = tmp_path / ".diagnosis.trace.pending"
+    assert marker.is_file()
+    with _locked(tmp_path):
+        assert not marker.exists()
+    count = prior_rounds + int(state_committed)
+    assert output.exists() == bool(count)
+    groups = json.loads(output.read_bytes())["traceEvents"] if count else []
+    assert [g["round"] for g in groups] == list(range(1, count + 1))
+    assert all(len(g["traceEvents"]) == 7 for g in groups)
+    if original:
+        assert groups[0] == json.loads(original)["traceEvents"][0]
 
 
 @pytest.mark.parametrize("recovery", [False, True])

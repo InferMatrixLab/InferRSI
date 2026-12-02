@@ -1,11 +1,9 @@
-"""Export the seven reported bottleneck observations as Chrome Trace instant events."""
-
 import json
 from collections import defaultdict
 from itertools import chain
 from pathlib import Path
 
-from ..records.optimization_log import read_regular
+from ..records.evidence import read_regular
 from ..records.service_io import safe_path
 
 _STEPS = ("objective", "hotspot", "scope", "metrics", "attribution", "kernel", "confirmation")
@@ -59,7 +57,6 @@ def _legacy_steps(root, diagnosis):
 
 
 def round_diagnoses(state: dict) -> dict:
-    """Group distinct structured diagnoses by the round that actually used them."""
     structured = {d["id"]: d for d in state.get("diagnoses", ())
                   if "step_results" in d or d.get("trace_path")}
     if not structured:
@@ -70,7 +67,7 @@ def round_diagnoses(state: dict) -> dict:
     for record in chain(attempts, state.get("unrun_attempts", ()), (state.get("pending") or {},)):
         if record.get("kind") == "round":
             number = record.get("round_number")
-            if number is None:  # Packaged and AB/BA sessions identify rounds by candidate ID.
+            if number is None:
                 number = int(record["candidate_id"].removeprefix("candidate-"))
             if type(number) is not int or number < 1:
                 raise ValueError("Expected a positive optimization round number")
@@ -109,7 +106,6 @@ def _round_trace(root: Path, number: int, diagnoses: list[dict]) -> dict:
 
 
 def campaign_trace(root: Path, groups: dict) -> dict:
-    """Each outer entry is a complete Chrome trace for one numeric round."""
     return {"schema_version": 4, "traceEvents": [
         _round_trace(root, number, groups[number]) for number in sorted(groups)
     ]}

@@ -124,6 +124,43 @@ def test_campaign_trace_contains_one_complete_object_per_round(session, capsys):
         assert {e["ts"] for e in events} == {round(diagnosis["recorded_at"] * 1_000_000)}
 
 
+def test_round_retries_busy_trace_after_state_commit(session, capsys, monkeypatch):
+    steps = session.parent / "steps.json"
+    steps.write_text(json.dumps(diagnosis_steps()), encoding="utf-8")
+    assert main([*diagnosis_args(session, "session"), "--step-results", str(steps)]) == 0
+    diagnosis_id = json.loads(capsys.readouterr().out)["diagnosis"]["id"]
+    submit(session, 2, capsys)
+    target = session / "diagnosis.trace.json"
+    original = target.read_bytes()
+    state_path = session / "state.json"
+    previous_ids = [d["id"] for d in json.loads(state_path.read_bytes())["diagnoses"]]
+    replacements = []
+    replace = Path.replace
+
+    def busy_once(source, destination):
+        if destination == target:
+            replacements.append(source)
+            if len(replacements) == 1:
+                committed = json.loads(state_path.read_bytes())
+                assert committed["pending"]["diagnosis_id"] == diagnosis_id
+                assert committed["pending"]["candidate_id"] == "candidate-002"
+                assert target.read_bytes() == original
+                raise PermissionError("trace is in use")
+        return replace(source, destination)
+
+    monkeypatch.setattr(Path, "replace", busy_once)
+    submit(session, 3, capsys)
+    assert len(replacements) == 2
+    state = json.loads(state_path.read_bytes())
+    assert [d["id"] for d in state["diagnoses"]] == previous_ids
+    assert [d["id"] for d in state["diagnoses"] if "step_results" in d] == [diagnosis_id]
+    groups = json.loads(target.read_bytes())["traceEvents"]
+    assert [g["round"] for g in groups] == [1, 2]
+    assert all([d["diagnosis_id"] for d in g["diagnoses"]] == [diagnosis_id] for g in groups)
+    assert all(len(g["traceEvents"]) == 7 for g in groups)
+    assert not (session / ".diagnosis.trace.pending").exists()
+
+
 def submit(root, factor, capsys, usage=None):
     args = round_arguments(root, factor)
     if usage is not None:
