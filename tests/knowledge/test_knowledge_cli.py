@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps.cli import main
-from inferrsi.knowledge import atomic_generation, knowledge_find, knowledge_operations
+from inferrsi.knowledge import atomic_generation, catalog, knowledge_find, knowledge_operations
 from inferrsi.knowledge.atomic_generation import SEAL, digest
 from inferrsi.knowledge.knowledge_operations import Bundle, KnowledgeReader
 from inferrsi.knowledge.knowledge_store import KnowledgeStore
@@ -195,7 +195,7 @@ def test_collect_selects_explicit_checkout_identity():
 
 @pytest.mark.parametrize("authority", ["checkout", "store"])
 @pytest.mark.parametrize("exact", [True, False], ids=["exact", "inventory"])
-@pytest.mark.parametrize("selection", ["host", "standalone", "stale-pin"])
+@pytest.mark.parametrize("selection", ["host", "standalone", "stale-pin", "release-wheel"])
 def test_collect_and_read_explicit_source_use_their_own_authority(
     authority, exact, selection, capsys, monkeypatch, tmp_path,
 ):
@@ -217,14 +217,21 @@ def test_collect_and_read_explicit_source_use_their_own_authority(
     monkeypatch.setattr(
         atomic_generation, "__file__", str(tmp_path / "knowledge/atomic_generation.py"),
     )
-    monkeypatch.setenv(
-        "INFERRSI_KNOWLEDGE_GENERATION",
-        generation if selection == "standalone" else f"sha256:{'0' * 64}",
-    )
+    if selection == "release-wheel":
+        monkeypatch.delenv("INFERRSI_KNOWLEDGE_GENERATION", raising=False)
+        release_pin = tmp_path / atomic_generation.RELEASE_INTAKE_PIN
+        release_pin.write_bytes((generation + "\n").encode("ascii"))
+        monkeypatch.setattr("inferrsi.apps.cli.files", lambda _package: tmp_path)
+    else:
+        monkeypatch.setenv(
+            "INFERRSI_KNOWLEDGE_GENERATION",
+            generation if selection == "standalone" else f"sha256:{'0' * 64}",
+        )
 
     def missing_records(*_args):
-        pytest.fail("Explicit Collect and Read must not consult the legacy package catalog")
+        pytest.fail("Explicit knowledge commands must not consult the legacy package catalog")
 
+    monkeypatch.setattr(catalog, "knowledge_records", missing_records)
     monkeypatch.setattr(knowledge_operations, "knowledge_records", missing_records)
     monkeypatch.setattr(knowledge_operations, "lookup_record", missing_records)
     monkeypatch.setattr(knowledge_find, "installed_skill_root", lambda: tmp_path / "absent-library")
@@ -269,7 +276,7 @@ def test_collect_and_read_explicit_source_use_their_own_authority(
     streams = capsys.readouterr()
     assert not streams.out and f"Unknown identity: package:{SOURCE}" in streams.err
 
-    if exact and selection == "host":
+    if exact and selection in {"host", "release-wheel"}:
         assert main([
             "find", "calibrate serving simulation", *source_args,
             "--decision-cards", "--no-external", "--json",

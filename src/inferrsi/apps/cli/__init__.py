@@ -133,7 +133,7 @@ def run_find(args, *, bundled_seal: str | None = None):
     return _knowledge_reader(args).find(
         args.query, kinds=kinds, repo=args.repo_type, tier=args.tier, scenario=args.scenario,
         backend=backend, revisions=_revisions(args.revisions or []), searchspace_index=index,
-        include_package=bundled_seal is None,
+        include_package=_include_legacy_catalog(bundled_seal),
         limit=args.limit, explain=args.explain, decision_cards=args.decision_cards,
         registry=registry,
         platform=args.platform, external_limit=args.external_limit,
@@ -282,6 +282,16 @@ def _fixed_attempt_command(args) -> int:
 
         _print({command: str(write_attempt_document(view, args.output, kind=command))})
     return 0
+
+
+def _include_legacy_catalog(bundled_seal: str | None) -> bool:
+    from ...knowledge.atomic_generation import GENERATION_SELECTOR, RELEASE_INTAKE_PIN
+
+    return (
+        bundled_seal is None
+        and GENERATION_SELECTOR not in os.environ
+        and not files("inferrsi").joinpath(RELEASE_INTAKE_PIN).is_file()
+    )
 
 
 def _knowledge_reader(args, *, include_package: bool = True) -> KnowledgeReader:
@@ -869,7 +879,6 @@ def main(
                 _print_find(result)
             return 0
         if args.command == "collect":
-            from ...knowledge.atomic_generation import GENERATION_SELECTOR
             from .atomic_knowledge import AtomicKnowledgeCLI
 
             if args.relevance is not None and not args.ids:
@@ -895,7 +904,7 @@ def main(
                 relevance_method=args.relevance_method,
                 context_bytes=args.context_bytes,
                 decision_cards=_decision_cards(args.decision_card or []),
-                include_package=bundled_seal is None and GENERATION_SELECTOR not in os.environ,
+                include_package=_include_legacy_catalog(bundled_seal),
             )
             if atomic is not None:
                 if args.archive is not None:
@@ -980,7 +989,6 @@ def main(
                 raise ValueError("--search-ref, --locator and --page require --session")
             if args.id is None:
                 argument_parser.error("read requires a knowledge ID or an external session locator")
-            from ...knowledge.atomic_generation import GENERATION_SELECTOR
             from .atomic_knowledge import AtomicKnowledgeCLI
 
             explicit_source = args.skill_root is not None or args.store is not None
@@ -1000,9 +1008,7 @@ def main(
                 return 0
             if args.layer is not None and args.layer != "L1":
                 raise ValueError("L0, L2 and L3 require a pinned installed generation")
-            include_package = not explicit_source or (
-                bundled_seal is None and GENERATION_SELECTOR not in os.environ
-            )
+            include_package = not explicit_source or _include_legacy_catalog(bundled_seal)
             if args.layer == "L1":
                 if (args.material or args.resource is not None or args.omit_resources
                         or args.byte_range is not None):
