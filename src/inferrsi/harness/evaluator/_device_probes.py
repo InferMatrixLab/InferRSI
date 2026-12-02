@@ -368,7 +368,7 @@ def _measure_abba(api, runs, x, flush, deadline):
         "baseline_ms": median([a, d]) * 1000,
         "candidate_ms": median([b, c]) * 1000,
         "gain_pct": (1 - median(ratios)) * 100,
-        "order_bias_pct": abs(ratios[0] / ratios[1] - 1) * 100,
+        "order_bias_pct": (max(ratios) / min(ratios) - 1) * 100,
         "order": "BAAB" if reverse else "ABBA",
         "iterations": repeats,
     }

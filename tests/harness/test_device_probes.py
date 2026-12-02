@@ -300,6 +300,45 @@ def test_unmeasurable_pilot_or_timed_block_is_a_coverage_gap(monkeypatch, block)
         probe._measure_abba(api, runs, 1, flush, time.time() + 5)
 
 
+def test_order_bias_and_retest_noise_are_invariant_to_random_start_order(monkeypatch):
+    api = SimpleNamespace(synchronize=lambda: None)
+    flush = SimpleNamespace(zero_=lambda: None)
+    runs = (lambda x: x, lambda x: x)
+
+    def measure(reverse, timed_durations):
+        # Two 4-iteration pilots (0.03s each -> repeats=4) plus four timed blocks.
+        durations = [0.12, 0.12, *timed_durations]
+        ticks = []
+        cursor = 0.0
+        for dt in durations:
+            ticks.extend((cursor, cursor + dt))
+            cursor += dt + 1.0
+        clock = iter(ticks)
+        monkeypatch.setattr(probe.time, "perf_counter", lambda: next(clock))
+        monkeypatch.setattr(probe.secrets, "randbelow", lambda _: reverse)
+        return probe._measure_abba(api, runs, 1, flush, time.time() + 5)
+
+    # Identical order effect: A-first has B/A=1.051, B-first has B/A=1.000.
+    abba = measure(0, [1.0, 1.051, 1.0, 1.0])
+    baab = measure(1, [1.0, 1.0, 1.0, 1.051])
+    assert abba["order"] == "ABBA" and baab["order"] == "BAAB"
+    assert abba["gain_pct"] == pytest.approx(-2.55)
+    assert baab["gain_pct"] == pytest.approx(abba["gain_pct"])
+    assert abba["order_bias_pct"] == pytest.approx(5.1)
+    assert baab["order_bias_pct"] == pytest.approx(abba["order_bias_pct"])
+
+    summaries = [
+        probe._timing_summary(
+            [{"shape": [1, 63, 64], "dtype": "bfloat16", "first": trial, "second": dict(trial)}],
+            DEFAULT_PROBE_THRESHOLDS,
+            None,
+        )
+        for trial in (abba, baab)
+    ]
+    assert summaries[0] == summaries[1]
+    assert summaries[0]["noise_exceeded"] is True
+
+
 @pytest.mark.parametrize("spike", [False, True])
 def test_lookup_pairs_use_all_shape_pools_without_duplicate_samples(spike):
     def rows(lengths):
