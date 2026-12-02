@@ -11,7 +11,7 @@ from typing import Any
 from uuid import uuid4
 
 from ...endpoint import Endpoint
-from ...kernel import jit
+from ...kernel import jit, syntax
 from ...kernel.swap import ManagedModule, discover_targets
 from ...kernel.witness import WitnessWindow, capture_snapshot
 from ...patch import install_rebuild, install_specs, module_role
@@ -106,6 +106,8 @@ class WorkerService:
             dict.fromkeys(WORKLOADS),
             self.state,
             module_resolver=self._resolve_module,
+            create_module_policy=self._create_module_path,
+            allowed_target=config.is_target_allowed,
             observe_check=self._observed,
         )
 
@@ -171,6 +173,20 @@ class WorkerService:
             self.observed_paths[top_pkg] = str(root)
         return root
 
+    def _create_module_path(self, name):
+        if not self.config.is_module_allowed(name):
+            raise BoxError("restart_required", "new module is outside the configured module policy")
+        top, *parts = name.split(".")
+        package = sys.modules.get(top)
+        source_root = self._source_root_for(name, package, record_observed=False)
+        origin = syntax.raw_namespace(package).get("__file__") if package is not None else None
+        if origin is None:
+            raise BoxError("restart_required", "new module has no loaded source package")
+        path = Path(origin).resolve().parent.joinpath(*parts).with_suffix(".py").resolve()
+        if not path.is_relative_to(source_root):
+            raise BoxError("restart_required", "new module is outside its configured source root")
+        return path
+
     def _resolve_module(
         self, module_name: str, *, instrument: bool = False, strict: bool = True
     ) -> ManagedModule | None:
@@ -203,7 +219,13 @@ class WorkerService:
             )
         if instrument and not strict:
             self._source_root_for(module_name, module, record_observed=True)
-        return ManagedModule(source_root, module, targets, instrument=instrument)
+        return ManagedModule(
+            source_root,
+            module,
+            targets,
+            instrument=instrument,
+            allow_target=lambda name: self.config.is_target_allowed(module_name, name),
+        )
 
     def _validate_target_policy(self, command: Command) -> None:
         if command.operation != "install":
@@ -431,9 +453,16 @@ class WorkerService:
             self.pending_reversal = (command, self.endpoint.log.checkpoint(self.plan[0]))
             if self.graphs is not None:
                 self.graph_checkpoint = self.graphs.snapshot()
+            restoring_jit = (
+                self._jit_mutation_bindings() if command.operation == "uninstall" else {}
+            )
             restored_graphs = self._undo_graphs(command)
             self.prepared = None
-            raw = self.endpoint.apply_prepared(command, self.plan)
+            raw = self.endpoint.apply_prepared(
+                command,
+                self.plan,
+                checkpoint=self.pending_reversal[1],
+            )
             reply = decode(raw)
             if reply["code"] in {"ok", "rolled_back"}:
                 details = reply["details"]
@@ -442,9 +471,9 @@ class WorkerService:
                         self._commit_graphs(command, details)
                     elif restored_graphs:
                         details["graphs"] = self.graphs.describe()
-                    native = self._jit_mutation_proof()
+                    native = restoring_jit or self._jit_mutation_bindings()
                     if native:
-                        details["triton"] = native
+                        details["triton"] = self._jit_mutation_proof(native)
                 if self._grouped_prepare:
                     details["abstain"] = not self.plan[0] and command.operation != "reset_state"
                 details["prefix_cache_enabled"] = self.prefix_cache_enabled
@@ -456,17 +485,31 @@ class WorkerService:
         finally:
             self.state.drained = False
 
-    def _jit_mutation_proof(self, counts=None):
-        return {
-            f"{change.module.module.__name__}:{target}": jit.compilation_proof(
-                compiled.native.scope,
-                change.module.bindings[target].witness_key,
-                counts or {},
-            )
-            for change in self.plan[0]
-            for target, compiled in change.codes.items()
-            if compiled.native is not None
-        }
+    def _jit_mutation_bindings(self):
+        bindings = {}
+        for change in self.plan[0]:
+            for target in dict.fromkeys((*change.codes, *change.plan.additions)):
+                binding = change.module.bindings.get(target)
+                if binding is not None and binding.kernel is not None:
+                    bindings[binding.witness_key] = (
+                        change.module,
+                        target,
+                        binding,
+                        binding.jit_scope,
+                    )
+        return bindings
+
+    @staticmethod
+    def _jit_mutation_proof(bindings, counts=None):
+        result = {}
+        for key, (module, target, previous, scope) in bindings.items():
+            binding = module.bindings.get(target)
+            if binding is None:
+                retired = jit.JitScope((previous.kernel,), ())
+                result[key] = {**jit.compilation_proof(retired, key, {}), "removed": True}
+            else:
+                result[key] = jit.compilation_proof(binding.jit_scope or scope, key, counts or {})
+        return result
 
     def _undo_graphs(self, command):
         if self.graph_checkpoint is None or command.operation != "uninstall":
@@ -482,23 +525,20 @@ class WorkerService:
         targets = tuple(
             f"{change.module.module.__name__}:{target}"
             for change in self.plan[0]
-            for target in change.codes
+            for target in (*change.codes, *change.plan.additions)
         )
+        native = self._jit_mutation_bindings()
         site_keys = tuple(
             site
-            for change in self.plan[0]
-            for target, compiled in change.codes.items()
-            if compiled.native is not None
-            for site in jit.witness_keys(
-                compiled.native.scope, change.module.bindings[target].witness_key
-            )
+            for key, (_, _, _, scope) in native.items()
+            for site in jit.witness_keys(scope, key)
         )
         before = capture_snapshot(site_keys, recorded=True)
         details["graphs"] = self.graphs.rebuild(self.capture_plan, targets, command.deadline)
         after = capture_snapshot(site_keys, recorded=True)
         if site_keys:
             counts = {key: {"calls": after[key] - before[key]} for key in site_keys}
-            details["graphs"]["triton"] = self._jit_mutation_proof(counts)
+            details["graphs"]["triton"] = self._jit_mutation_proof(native, counts)
         self.endpoint.log.stack[-1].effects["graphs"] = self.graph_checkpoint
 
     @staticmethod
@@ -533,7 +573,7 @@ class WorkerService:
         if self.pending_reversal is not None and self.pending_reversal[0] != command:
             raise BoxError("in_doubt", "group settlement refers to another transaction")
         if self.graph_checkpoint is not None:
-            discarded = (self.graph_checkpoint, *self._graph_states(self.pending_reversal[1][2]))
+            discarded = (self.graph_checkpoint, *self._graph_states(self.pending_reversal[1].stack))
             if self.discarded_graphs is not None:
                 discarded += (self.discarded_graphs,)
             self.graphs.release(discarded, self._graph_states(self.endpoint.log.stack))

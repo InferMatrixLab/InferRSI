@@ -8,7 +8,7 @@ import importlib.util
 import os
 import socket
 import sys
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict, replace
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
@@ -1881,3 +1881,85 @@ asyncio.run(main(Path(sys.argv[1])))
         assert box.close() is True
         assert lab.cleanup_proof is not None and lab.cleanup_proof["domain_empty"] is True
         assert asdict(box.identity)["lease_id"] == "lease-subproc"
+
+
+def test_cascade_removes_jit_added_then_edited_by_later_patch(tmp_path, monkeypatch):
+    from tests.box.vllm_common.fake_jit import FakeJit
+
+    triton = ModuleType("triton")
+    triton.jit = FakeJit
+    monkeypatch.setitem(sys.modules, "triton", triton)
+    lab, _, runner, _, _ = _build_stack(
+        tmp_path,
+        monkeypatch,
+        engine_args={"enable_prefix_caching": False},
+    )
+    with closing(Box(lab)) as box:
+        source = _ok(box.source(runner))
+        candidate = (
+            "from triton import jit\n\n"
+            + source["source"]
+            + ("\n\n@jit\ndef kernel(value):\n    return value + 3\n")
+        )
+        first = PatchSpec(
+            "add",
+            runner,
+            box.identity.instance_id,
+            box.identity.generation,
+            source["source_hash"],
+            (),
+            candidate,
+        )
+        _ok(box.install(first))
+        kernel = sys.modules[runner].kernel
+        changed = _patch_for(
+            box,
+            runner,
+            "edit",
+            "return value + 3",
+            "return value * 5",
+            ("kernel",),
+        )
+        _ok(box.install(changed))
+        assert kernel.run(2) == 10
+        removed = _ok(box.uninstall("add"))
+        assert removed["removed_patch_ids"] == ["edit", "add"]
+        proof = removed["triton"][f"{runner}:kernel"]
+        assert proof["removed"] and proof["compiled_cache_entries"] == 0
+        assert "kernel" not in _ok(box.source(runner))["bindings"]
+        assert not hasattr(sys.modules[runner], "kernel")
+        assert not kernel.pre_run_hooks and not kernel.device_caches
+        assert not box.isolated
+
+
+def test_eager_worker_creates_only_an_enrolled_module(tmp_path, monkeypatch):
+    from inferrsi.box.patch import CompoundPatchSpec
+
+    lab, _, runner, _, _ = _build_stack(
+        tmp_path, monkeypatch, engine_args={"enable_prefix_caching": False},
+    )
+    with closing(Box(lab)) as box:
+        package = runner.rpartition(".")[0]
+        leaf = package + ".staged"
+        blocked = PatchSpec(
+            "blocked", "outside.package", box.identity.instance_id, box.identity.generation,
+            None, (), "VALUE = 2\n", action="create",
+        )
+        assert box.install(blocked)["code"] == "restart_required"
+        source = _ok(box.source(runner))
+        create = PatchSpec(
+            "new", leaf, box.identity.instance_id, box.identity.generation, None, (),
+            "def offset(value):\n    return value + 3\n", action="create",
+        )
+        edit = PatchSpec(
+            "local", runner, box.identity.instance_id, box.identity.generation,
+            source["source_hash"], (), "from .staged import offset\n" + source["source"].replace(
+                "return [base + i", "return [offset(base) + i",
+            ),
+        )
+        details = _ok(box.install(CompoundPatchSpec("compound", (edit, create))))
+        assert leaf in details["structure_hashes"]
+        result = _ok(box.check("generate", {"prompt": "abc"}))
+        assert result["output"]["token_ids"] == [29, 30, 31]
+        _ok(box.uninstall())
+        assert leaf not in sys.modules and "staged" not in vars(sys.modules[package])

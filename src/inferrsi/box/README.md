@@ -30,19 +30,42 @@ verified reversal advances the generation and creates a fresh activation.
 `accept_evidence(receipt)` admits only a settled check from the current
 activation. Call `close()` when finished and inspect its cleanup result.
 
-Candidate modules are parsed and compiled using the worker's module semantics.
-The initial profile requires unchanged signatures, defaults, decorators,
-closures, and module bindings. New global or attribute dependencies, dynamic namespaces, shared-state writes
-and initialization changes require an independent launch. The Lab declares the expected reset items and admits trusted
-candidate sources and owns quiescence. A worker receiving a workload must keep
-all managed execution within that admitted lifetime. Witnesses use AST
-first-line hit counting (`__inferrsi_box_hit__`) with lock-protected window
-deltas across threads while keeping `describe()["code_hash"]` computed on the
-uninstrumented canonical bytecode. `Endpoint` and `TransactionLog` also accept
-optional `module_resolver` and `observe_check` hooks for engine adapters (such
-as `inferrsi.box.repos.vllm_ascend`) while remaining backward-compatible with
-fixed-module CPU workers. Box takes no
-ownership of model weights or engine state beyond the registered profile.
+Box parses and compiles candidates in `prepare`. It resolves imports and
+decorators from already loaded namespaces or staged declarations without
+running them. During commit, new functions use the actual module dictionary
+as their global namespace. A journal restores prior object identities on
+uninstall or rollback, including the inverse of a partially settled group
+uninstall.
+
+- A nonempty `targets` list keeps the original body-only admission, including
+  unchanged signatures, defaults, decorators, closures, and module bindings.
+  Omit `targets` on the wire or pass `targets=()` for structural discovery.
+  Box applies the enrolled target policy to the discovered definitions.
+- Structural edits support compatible function signatures and defaults,
+  declared constants, imports from loaded or same-patch modules, and added
+  functions and methods. Supported auxiliary classes and decorators use
+  verified construction semantics. A surviving reference to a removed method
+  must resolve to a callable fallback. Box also checks ordinary Python fallback
+  signatures for unambiguous direct calls with fixed argument counts and names.
+  In-place constructor or JIT signature changes, direct JIT deletion, and
+  unresolved cold imports require a restart.
+  To switch a JIT signature in a live process, add a renamed kernel and update
+  the wrapper in the same patch.
+- `PatchSpec(action="create", base_hash=None, targets=())` creates a dotted,
+  previously unused module in memory. `CompoundPatchSpec` orders staged
+  dependencies before their callers and retires them in reverse. CPU workers
+  opt in through an `Endpoint` `create_module_policy` callback returning the
+  approved virtual source path. Native adapters derive that approval from
+  their module allowlist or prefixes and source roots.
+
+The Lab declares reset items, admits trusted candidate sources, and owns
+quiescence. Each managed workload stays within its admitted lifetime. Python
+witnesses count AST-inserted hits and keep the canonical `code_hash`. Native
+JIT witnesses report launches and compiled cache entries. Source receipts
+include a deterministic `structure_hash`, and mutation receipts include
+`structure_hashes` by module. The native coordinator checks those hashes
+across worker ranks. Box controls registered Python bindings and the reset
+items declared by the Lab.
 
 The protocol limits a module's UTF-8 source to 256 KiB and a frame to 2 MiB.
 If the participant is lost or a receipt is incomplete, late, or inconsistent,

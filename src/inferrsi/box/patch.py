@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from typing import Literal
 
 from .protocol import MAX_SOURCE_BYTES, BoxError, fields, identifier
 
@@ -25,36 +26,53 @@ class PatchSpec:
     module: str
     instance_id: str
     generation: int
-    base_hash: str
+    base_hash: str | None
     targets: tuple[str, ...]
     source: str
     baseline_revision: str | None = None
     candidate_revision: str | None = None
     role: str = "worker"
+    action: Literal["edit", "create"] = "edit"
 
     def payload(self) -> dict:
         value = asdict(self)
         if self.role == "worker":
             del value["role"]
+        if self.action == "edit":
+            del value["action"]
         return value
 
     @classmethod
     def parse(cls, value: object) -> PatchSpec:
-        if isinstance(value, dict) and "role" not in value:
-            value = {**value, "role": "worker"}
+        if isinstance(value, dict):
+            value = {"role": "worker", "action": "edit", "targets": (), **value}
         value = fields(value, set(cls.__dataclass_fields__))
         if value["role"] not in ("worker", "core", "all"):
             raise BoxError("invalid_request", "patch role must be worker, core or all")
-        for name in ("patch_id", "module", "instance_id", "base_hash"):
+        for name in ("patch_id", "module", "instance_id"):
             identifier(value[name])
         if type(value["generation"]) is not int or value["generation"] < 0:
             raise BoxError("invalid_request", "invalid patch generation")
         targets = value["targets"]
-        if not isinstance(targets, (list, tuple)) or not targets:
-            raise BoxError("invalid_request", "patch requires registered targets")
+        if not isinstance(targets, (list, tuple)):
+            raise BoxError("invalid_request", "patch targets must be an array")
         targets = tuple(identifier(target) for target in targets)
         if len(set(targets)) != len(targets):
             raise BoxError("invalid_request", "patch repeats a target")
+        if value["action"] == "edit":
+            identifier(value["base_hash"])
+        elif value["action"] == "create":
+            if (
+                value["base_hash"] is not None
+                or targets
+                or "." not in value["module"]
+                or not all(part.isidentifier() for part in value["module"].split("."))
+            ):
+                raise BoxError(
+                    "invalid_request", "create needs a dotted new module without targets or base"
+                )
+        else:
+            raise BoxError("invalid_request", "patch action must be edit or create")
         revisions = (value["baseline_revision"], value["candidate_revision"])
         if (revisions[0] is None) != (revisions[1] is None):
             raise BoxError("invalid_request", "patch provenance needs both revisions")
@@ -134,6 +152,7 @@ def install_summary(payload: dict) -> dict:
             "targets": list(edit.targets),
             "baseline_revision": edit.baseline_revision,
             "candidate_revision": edit.candidate_revision,
+            **({"action": "create"} if edit.action == "create" else {}),
         }
         for edit in edits
         for role in (("worker", "core") if edit.role == "all" else (edit.role,))

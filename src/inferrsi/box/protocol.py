@@ -183,7 +183,7 @@ def receipt(command, current, code, *, phase="rejected", details=None) -> dict:
 def validate_receipt(
     command: Command,
     data: bytes,
-    patches: Mapping[str, tuple[str, ...]],
+    patches: Mapping[str, PatchHistory | tuple[str, ...]],
     known_modules: Mapping[str, tuple[str, dict]],
     expected_reset: tuple[str, ...],
 ) -> tuple[dict, Identity]:
@@ -251,27 +251,29 @@ def _hash(value: object) -> bool:
 
 
 def _valid_bindings(value: object) -> bool:
-    return (
-        isinstance(value, dict)
-        and bool(value)
-        and all(
-            isinstance(name, str)
-            and isinstance(proof, dict)
-            and isinstance(proof.get("binding_id"), str)
-            and bool(proof["binding_id"])
-            and _hash(proof.get("code_hash"))
-            and type(proof.get("verified_aliases")) is int
-            and proof["verified_aliases"] >= 0
-            for name, proof in value.items()
-        )
+    return isinstance(value, dict) and all(
+        isinstance(name, str)
+        and isinstance(proof, dict)
+        and isinstance(proof.get("binding_id"), str)
+        and bool(proof["binding_id"])
+        and _hash(proof.get("code_hash"))
+        and type(proof.get("verified_aliases")) is int
+        and proof["verified_aliases"] >= 0
+        for name, proof in value.items()
     )
+
+
+@dataclass(frozen=True)
+class PatchHistory:
+    previous: dict
+    targets: dict
 
 
 def _validate_proof(
     command: Command,
     code: str,
     details: dict,
-    patches: Mapping[str, tuple[str, ...]],
+    patches: Mapping[str, PatchHistory | tuple[str, ...]],
     known_modules: Mapping[str, tuple[str, dict]],
     expected_reset: tuple[str, ...],
 ) -> None:
@@ -287,6 +289,7 @@ def _validate_proof(
             and details.get("source_hash") == source_hash(source)
             and _valid_bindings(details.get("bindings"))
             and details.get("patch_stack") == stack
+            and ("structure_hash" not in details or _hash(details["structure_hash"]))
             and (
                 payload["module"] not in known_modules
                 or known_modules[payload["module"]] == (details["source_hash"], details["bindings"])
@@ -320,43 +323,45 @@ def _validate_proof(
     sources = details.get("source_hashes")
     _require(
         isinstance(bindings, dict)
-        and bool(bindings)
         and all(_valid_bindings(proof) for proof in bindings.values())
         and isinstance(sources, dict)
         and set(sources) == set(bindings)
         and all(_hash(digest) for digest in sources.values())
-        and set(known_modules) <= bindings.keys()
     )
-    for module, (_, active) in known_modules.items():
+    fingerprints = details.get("structure_hashes")
+    if fingerprints is not None:
         _require(
-            active.keys() <= bindings[module].keys()
-            and all(
-                proof["binding_id"] == bindings[module][name]["binding_id"]
-                and proof["verified_aliases"] == bindings[module][name]["verified_aliases"]
-                for name, proof in active.items()
-            )
+            isinstance(fingerprints, dict)
+            and fingerprints.keys() == bindings.keys()
+            and all(_hash(value) for value in fingerprints.values())
         )
-    if code == "rolled_back" or operation == "reset_state":
-        _require(
-            all(
-                previous == (sources[module], bindings[module])
-                for module, previous in known_modules.items()
-            )
-        )
+    expected = dict(known_modules)
+    required_targets = {}
+    changed = set()
     if operation == "install":
         from .patch import install_specs, install_summary, module_key
 
         patch_id, edits = install_specs(payload)
         _require(patch_id not in patches)
+        if any(not edit.targets for edit in edits):
+            _require(fingerprints is not None)
         for edit in edits:
             expected_source = edit.base_hash if code == "rolled_back" else source_hash(edit.source)
             roles = ("worker", "core") if edit.role == "all" else (edit.role,)
             for role in roles:
                 module = module_key(role, edit.module)
-                _require(
-                    set(edit.targets) <= bindings.get(module, {}).keys()
-                    and sources.get(module) == expected_source
-                )
+                _require(sources.get(module) == expected_source)
+                if code == "ok":
+                    _require(module in bindings)
+                    old = known_modules.get(module)
+                    if edit.action == "create":
+                        _require(old is None)
+                    if old is not None and edit.targets:
+                        _require(old[1].keys() == bindings[module].keys())
+                    allowed = bindings[module].keys() | (old[1].keys() if old else set())
+                    _require(set(edit.targets) <= allowed)
+                    changed.add(module)
+                    expected.pop(module, None)
         if code == "ok":
             _require(
                 all(details.get(key) == value for key, value in install_summary(payload).items())
@@ -366,13 +371,41 @@ def _validate_proof(
         patch_id = payload["patch_id"]
         _require(bool(stack) and (patch_id is None or patch_id in patches))
         index = len(stack) - 1 if patch_id is None else stack.index(patch_id)
-        for removed in stack[index:]:
-            for target in patches[removed]:
-                module, _, name = target.partition(":")
-                _require(name in bindings.get(module, {}))
+        if any(
+            isinstance(history, PatchHistory) and not all(history.targets.values())
+            for history in (patches[name] for name in stack[index:])
+        ):
+            _require(fingerprints is not None)
         if code == "ok":
-            _require(details.get("removed_patch_ids") == list(reversed(stack[index:])))
+            removed = list(reversed(stack[index:]))
+            _require(details.get("removed_patch_ids") == removed)
+            for identifier in removed:
+                history = patches[identifier]
+                if isinstance(history, PatchHistory):
+                    expected.update(history.previous)
+                    required_targets.update(history.targets)
+                else:
+                    for target in history:
+                        module, _, name = target.partition(":")
+                        _require(name in bindings.get(module, {}))
+                        expected.pop(module, None)
             stack = stack[:index]
+
+    for module, (previous_source, previous_bindings) in expected.items():
+        _require(sources.get(module) == previous_source)
+        if previous_bindings is not None:
+            _require(bindings.get(module) == previous_bindings)
+    for module, targets in required_targets.items():
+        _require(set(targets) <= bindings.get(module, {}).keys())
+    if code == "ok" and operation == "install":
+        for module in changed & known_modules.keys():
+            _, active = known_modules[module]
+            for name in active.keys() & bindings[module].keys():
+                new, old = bindings[module][name], active[name]
+                _require(
+                    new["binding_id"] == old["binding_id"]
+                    and new["verified_aliases"] == old["verified_aliases"]
+                )
     if code == "rolled_back":
         _require(
             isinstance(details.get("reason"), str) and details.get("restored_request_state") is True
