@@ -28,6 +28,8 @@ def test_phibench_cpu_task_scores_baseline_and_reference_candidate(tmp_path):
     assert revision == SUITE_REVISION
     assert not subprocess.check_output([*git, "status", "--porcelain"], text=True).strip()
     package = root / "tasks" / TASK / "task"
+    # Docker rejects CPU limits above the host's available CPUs.
+    cpu_limit = min(8, len(os.sched_getaffinity(0)))
 
     for mode in ("noop", "oracle"):
         completed = subprocess.run(
@@ -35,12 +37,19 @@ def test_phibench_cpu_task_scores_baseline_and_reference_candidate(tmp_path):
                 sys.executable, "-m", "inferrsi", "benchmarks", "external", "run",
                 "--root", str(root), "--task", TASK, "--executor", "docker",
                 "--mode", mode, "--output", str(tmp_path),
+                f"--runner-arg=--cpus={cpu_limit}",
             ],
             capture_output=True,
             text=True,
         )
-        assert completed.returncode == 0, (completed.stdout, completed.stderr)
         mode_dir = tmp_path / mode
+        runner_log = mode_dir / "runner.log"
+        assert completed.returncode == 0, (
+            completed.stdout,
+            completed.stderr,
+            runner_log.read_text(encoding="utf-8", errors="replace")[-4000:]
+            if runner_log.is_file() else "",
+        )
         result = json.loads((mode_dir / "result.json").read_text(encoding="utf-8"))
         assert result["status"] == "graded", result
         assert result["grade"]["exit_code"] == 0, result
