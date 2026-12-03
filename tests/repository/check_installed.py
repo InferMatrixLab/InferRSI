@@ -460,6 +460,22 @@ def check_legacy_knowledge(checkout):
     )
     assert ceiling_namespace["analyze"](**ceiling_example)["conditional_roof_flop_per_s"] == 60
     assert ceiling.joinpath("references", "roofline-contract.md").is_file()
+    ceiling_sol_cases = json.loads(
+        ceiling.joinpath("references", "sm90-sm100-operator-sol.json").read_text(encoding="utf-8")
+    )["cases"]
+    sm90_case = ceiling_sol_cases["sm90_h200_fp8_gemm_prefill"]
+    sm100_case = ceiling_sol_cases["sm100_b200_nvfp4_decode_gemv"]
+    assert ceiling_namespace["operator_sol_gap"](
+        sm90_case["workload"], sm90_case["hardware"], sm90_case["observation"]
+    )["analysis_status"] == "COMPUTED"
+    assert ceiling_namespace["operator_sol_gap"](
+        sm100_case["workload"], sm100_case["hardware"], sm100_case["observation"]
+    )["analysis_status"] == "COMPUTED"
+    mismatch_sol = ceiling_namespace["operator_sol_gap"](
+        sm90_case["workload"], sm90_case["hardware"], sm100_case["observation"]
+    )
+    assert mismatch_sol["analysis_status"] == "INSUFFICIENT_EVIDENCE"
+    assert mismatch_sol["sol_utilization_ratio"] is None
     model_sol = library.joinpath("playbooks", "measurement", "model-sol-analysis")
     model_sol_namespace = {}
     exec(compile(model_sol.joinpath("scripts", "model_sol.py").read_text(encoding="utf-8"),
@@ -690,7 +706,11 @@ def check_legacy_knowledge(checkout):
         **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
         **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
     }
-    assert len(inventory) == 782, f"installed resource count is {len(inventory)}, expected 782"
+    assert len(inventory) == 783, f"installed resource count is {len(inventory)}, expected 783"
+    assert (
+        "knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/"
+        "references/sm90-sm100-operator-sol.json"
+    ) in inventory
     assert (
         "knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/"
         "references/trace-evidence.md"
