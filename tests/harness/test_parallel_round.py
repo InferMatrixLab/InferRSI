@@ -2272,3 +2272,43 @@ def test_one_replica_with_unreadable_evidence_does_not_abort_the_other(tmp_path,
     assert all(
         not (round_dir / "leases" / f"{device}.lease").exists() for device in ("0", "1")
     )
+
+
+@requires_posix_round_storage
+def test_one_replica_assess_fail_blocks_promotion_from_another(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(
+        _sum_spec(
+            device_ids=["0", "1"],
+            minimum_pairs=1,
+            env={"CUDA_VISIBLE_DEVICES": "{device}"},
+            validation=[
+                sys.executable,
+                "-c",
+                (
+                    "import os, sys; "
+                    "sys.exit(1 if os.environ.get('CUDA_VISIBLE_DEVICES') == '1' else 0)"
+                ),
+            ],
+        ),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    with DeviceLease(round_dir / "leases").acquire("1"):
+        measured = serve_ticket(
+            round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN
+        )
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["status"] == "closed"
+    assert closed["accepted"] is False
+    assert closed["retained"] is True
+    assert closed["reason"] == "replica assess FAIL"
+    assert closed["successor"] is None
+    by_id = {item["id"]: item for item in closed["replicas"]}
+    assert by_id["g1"]["assess"] == "FAIL" or by_id["g1"]["ready"] is False

@@ -1812,6 +1812,7 @@ def _close_round_holding_lock(
                         )
 
         confinement_only = []
+        assess_fails = []
         for outcome in sorted(outcomes, key=lambda item: item["replica"]):
             replica = outcome["replica"]
             meta = next(item for item in replicas_meta if item["id"] == replica)
@@ -1844,6 +1845,7 @@ def _close_round_holding_lock(
                 finished_any = finished_any or kind != "confinement"
             elif kind == "assess":
                 finished_any = True
+                assess_fails.append(outcome)
 
         if (
             not samples
@@ -1865,6 +1867,30 @@ def _close_round_holding_lock(
         evidence_dir.mkdir(parents=True, exist_ok=True)
         write_json(evidence_dir / "samples.json", samples)
         write_json(evidence_dir / "receipt-plan.json", receipt_plan)
+
+        # Same stacked tree: one replica FAIL means the joint candidate is not clean.
+        if assess_fails:
+            _write_joint_failure(
+                round_dir,
+                plan,
+                selected,
+                {
+                    "verdict": "FAIL",
+                    "reasons": [assess_fails[0].get("reason") or "replica assess FAIL"],
+                    "improvement_pct": None,
+                },
+                evidence_dir,
+            )
+            return finish(
+                reason="replica assess FAIL",
+                composed=composed,
+                devices=devices_all,
+                replicas=replicas_meta,
+                pairs=0,
+                dropped_pairs=[],
+                verdict="retain",
+                run_dir=str(evidence_dir),
+            )
 
         if not samples:
             if incomplete_any or not finished_any:
