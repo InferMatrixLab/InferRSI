@@ -54,6 +54,30 @@ def compare(name, before, after, summary, baseline_key, candidate_key):
     print(f"{name}: {before:.3f} -> {after:.3f} s/image ({reduction:.2f}%)")
 
 
+def managed_trials(name, trials, spec, candidate_digest):
+    link = load("results/managed-inputs.json")[name]
+    receipt_path = f"results/input-pins-{name}.json"
+    for key, path in (("trials", trials), ("receipt", receipt_path)):
+        require(link[key] == path, f"{name}: {key} path")
+        digest = hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
+        require(link[f"{key}_sha256"] == digest, f"{name}: {key} hash")
+    receipt = load(receipt_path)
+    run = load("plan/runspec.json")
+    expected = {
+        "cohort": name,
+        "baseline_revision": spec["baseline"],
+        "candidate_revision": spec["candidate"],
+        "baseline_snapshot_sha256": spec["baseline_snapshot_sha256"],
+        "candidate_snapshot_sha256": candidate_digest,
+        "inferrsi_revision": spec["inferrsi"],
+        "protocol_sha256": spec["protocol_sha256"],
+        "runtime_image_id": run["runtime_image_id"],
+    }
+    for field, value in expected.items():
+        require(receipt[field] == value, f"{name}: {field}")
+    return load(trials)
+
+
 def check_cohorts(cohorts, summaries, reference, packed):
     require([c["cohort"] for c in cohorts] == ["round", "independent_final"], "Cohort names")
     for cohort in cohorts:
@@ -96,9 +120,14 @@ def check_cohorts(cohorts, summaries, reference, packed):
 if __name__ == "__main__":
     pins = load("validator/reference.json")
     require(pins == load("incremental/validator/reference.json"), "Reference changed")
-    check_cohorts(load("results/trials.json"), load("results/summary.json"), pins, False)
+    packed = load("incremental/decision.json")
+    shared_rows = managed_trials(
+        "shared", "results/trials.json", load("plan/runspec.json"), packed["baseline_snapshot_sha256"]
+    )
+    packed_rows = managed_trials("packed", "incremental/trials.json", packed, packed["candidate_sha256"])
+    check_cohorts(shared_rows, load("results/summary.json"), pins, False)
     inc = load("incremental/summary.json")
-    check_cohorts(load("incremental/trials.json"), {r["cohort"]: r for r in inc}, pins, True)
+    check_cohorts(packed_rows, {r["cohort"]: r for r in inc}, pins, True)
     direct = load("results/direct-stock-packed.json")
     inputs = direct["inputs"]
     require(inputs["receipt"] == "results/input-pins-direct.json", "Direct input receipt")
