@@ -233,7 +233,11 @@ def _restore_large_blob(git, destination, name, mode, oid, length):
         if pending.stat().st_size != length:
             raise ValueError("Unexpected Git blob size while restoring the recorded revision")
         pending.chmod(mode)
-        pending.replace(target)
+        # Publish only if no earlier Git path resolved to this filesystem name.
+        if os.name == "nt":
+            pending.rename(target)  # Windows rename fails if the destination exists.
+        else:
+            os.link(pending, target)
 
 
 def retain_service_revision(source, destination, includes, commit, *, deadline=None,
@@ -289,7 +293,8 @@ def retain_service_revision(source, destination, includes, commit, *, deadline=N
                 raise ValueError("Incomplete Git blob while restoring the recorded revision")
             target = service_io.safe_path(destination, name)
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(content)
+            with target.open("xb") as output:
+                output.write(content)
             target.chmod(mode)
 
 

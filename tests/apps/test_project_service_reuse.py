@@ -1865,6 +1865,45 @@ def test_large_blob_restore_uses_bounded_python_memory(
         assert stat.S_IMODE((restored / "c tail").stat().st_mode) == 0o444
 
 
+@pytest.mark.parametrize("fold_names", [False, True], ids=["host-filesystem", "aliased-paths"])
+@pytest.mark.parametrize("large_first", [False, True], ids=["small-first", "large-first"])
+def test_snapshot_case_variant_blobs(campaign, monkeypatch, fold_names, large_first):
+    repo = campaign["repo"]
+    destination = repo.parent / "snapshot"
+    large = b"b" * (8 * 1024 * 1024 + 1)
+    first, second = (large, b"small") if large_first else (b"small", large)
+
+    # Construct a commit without checking out either name, including on case-insensitive hosts.
+    def git(*args, data=None):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "-c", "user.name=Fixture", "-c",
+             "user.email=fixture@example.invalid", *args], input=data,
+        ).strip()
+
+    tree = git("mktree", data=b"".join(
+        b"100644 blob " + git("hash-object", "-w", "--stdin", data=payload) + b"\t" + name + b"\n"
+        for name, payload in [(b"Model.bin", first), (b"model.bin", second)]
+    ))
+    revision = git("commit-tree", tree.decode("ascii"), "-m", "Case variants").decode("ascii")
+    if fold_names:
+        # Exercise no-clobber on case-sensitive CI as well as the native volume above.
+        safe_path = service_io.safe_path
+        monkeypatch.setattr(
+            service_io, "safe_path", lambda root, name: safe_path(root, name.lower())
+        )
+    marker = repo.parent / "CaseProbe"
+    marker.touch()
+    if fold_names or marker.with_name("caseprobe").exists():
+        with pytest.raises(FileExistsError):
+            executor.retain_service_revision(repo, destination, None, revision)
+        retained, = destination.iterdir()
+        assert retained.read_bytes() == first
+    else:
+        executor.retain_service_revision(repo, destination, None, revision)
+        assert (destination / "Model.bin").read_bytes() == first
+        assert (destination / "model.bin").read_bytes() == second
+
+
 @pytest.mark.parametrize(("failure", "error"), [
     ("git", subprocess.CalledProcessError),
     ("timeout", TimeoutError),
