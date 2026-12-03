@@ -83,8 +83,12 @@ def test_replaying_a_receipt_under_another_repetition_does_not_add_a_pair():
     def samples(first, second):
         rows = []
         for repetition in (first, second):
-            rows.append(_sample("lane", "incumbent", 100, repetition=repetition, receipt="incumbent-1"))
-            rows.append(_sample("lane", "candidate", 80, repetition=repetition, receipt="candidate-1"))
+            rows.append(_sample(
+                "lane", "incumbent", 100, repetition=repetition, receipt="incumbent-1",
+            ))
+            rows.append(_sample(
+                "lane", "candidate", 80, repetition=repetition, receipt="candidate-1",
+            ))
         return rows
 
     earlier = joint_verdict(samples(1, 2), minimum_pairs=2)
