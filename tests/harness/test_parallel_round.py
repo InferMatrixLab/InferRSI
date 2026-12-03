@@ -2362,6 +2362,7 @@ def test_close_refuses_placeholder_rows_without_readable_trials(tmp_path, monkey
     assert closed.get("accepted") is not True
     assert closed.get("successor") is None
     assert not (round_dir / "close.json").exists()
+    monkeypatch.undo()
     again = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
     assert again["status"] == "closed"
     assert again["accepted"] is True
@@ -2481,6 +2482,7 @@ def test_close_refuses_pass_assess_without_readable_trials(tmp_path, monkeypatch
     assert closed.get("accepted") is not True
     assert closed.get("successor") is None
     assert not (round_dir / "close.json").exists()
+    monkeypatch.undo()
     again = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
     assert again["status"] == "closed"
     assert again["accepted"] is True

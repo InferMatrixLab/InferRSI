@@ -21,27 +21,43 @@ def _median(values: list[float]) -> float:
 def _invalid_measurement(sample: dict) -> bool:
     """A measurement is a finite number marked ok. Booleans and infinities are not."""
     value = sample.get("value")
-    return (
+    if (
         sample.get("ok") is not True
         or type(value) not in (int, float)
         or isinstance(value, bool)
-        or not math.isfinite(value)
-    )
+    ):
+        return True
+    try:
+        return not math.isfinite(value)
+    except OverflowError:
+        return True
 
 
 def _binding(sample: dict) -> tuple:
     return (sample["replica"], sample["workload"], sample["repetition"], sample["side"])
 
 
-def _declared_binding(sample: dict):
-    """The frozen plan names one key. A replay does not get to choose another."""
-    binding = sample.get("receipt_binding")
+def _frozen_binding(binding):
+    """A key uses str replica and workload, int repetition, and one of the two sides."""
     if not isinstance(binding, dict):
         return None
     needed = ("replica", "workload", "repetition", "side")
     if any(key not in binding for key in needed):
         return None
-    return tuple(binding[key] for key in needed)
+    replica = binding["replica"]
+    workload = binding["workload"]
+    repetition = binding["repetition"]
+    side = binding["side"]
+    if type(replica) is not str or type(workload) is not str or type(repetition) is not int:
+        return None
+    if side not in ("incumbent", "candidate"):
+        return None
+    return (replica, workload, repetition, side)
+
+
+def _declared_binding(sample: dict):
+    """The frozen plan names one key. A replay does not get to choose another."""
+    return _frozen_binding(sample.get("receipt_binding"))
 
 
 def _hashable(value) -> bool:
@@ -53,7 +69,9 @@ def _hashable(value) -> bool:
 
 
 def _copies_disagree(group: list[dict]) -> bool:
-    """Every copy of one receipt must share one finite value and one validity."""
+    """Every copy of one receipt must share one finite value and validity true."""
+    if any(_invalid_measurement(sample) for sample in group):
+        return True
     unhashable = any(
         not _hashable(sample.get("value")) or not _hashable(sample.get("ok"))
         for sample in group
@@ -68,7 +86,7 @@ def _plan_key(receipt_plan, receipt):
     """Return absent, invalid, or the verified key. A partial entry is not absent."""
     if not receipt_plan or receipt not in receipt_plan:
         return "absent", None
-    key = _declared_binding({"receipt_binding": receipt_plan[receipt]})
+    key = _frozen_binding(receipt_plan[receipt])
     if key is None or not _hashable(key):
         return "invalid", None
     return "ok", key

@@ -155,6 +155,67 @@ def test_a_self_reported_binding_cannot_override_the_verified_plan():
         assert verdict["pairs"] == 0
 
 
+def test_a_plan_key_with_the_wrong_type_drops_the_receipt():
+    rows = [
+        _sample("lane", "incumbent", 100, repetition=1, receipt="inc-1"),
+        _sample("lane", "candidate", 80, repetition=1, receipt="cand-1"),
+    ]
+    bool_repetition = {
+        "cand-1": {
+            "replica": "lane",
+            "workload": "clip",
+            "repetition": True,
+            "side": "candidate",
+        }
+    }
+    float_repetition = {
+        "cand-1": {
+            "replica": "lane",
+            "workload": "clip",
+            "repetition": 1.0,
+            "side": "candidate",
+        }
+    }
+    good = {
+        "cand-1": {
+            "replica": "lane",
+            "workload": "clip",
+            "repetition": 1,
+            "side": "candidate",
+        }
+    }
+    for plan in (bool_repetition, float_repetition):
+        verdicts = [
+            joint_verdict(list(order), minimum_pairs=1, receipt_plan=plan)
+            for order in itertools.permutations(rows)
+        ]
+        assert all(item["verdict"] == "retain" and item["pairs"] == 0 for item in verdicts)
+    control = joint_verdict(rows, minimum_pairs=1, receipt_plan=good)
+    assert control["verdict"] == "promote"
+    assert control["pairs"] == 1
+
+
+def test_a_planned_copy_with_truthy_ok_is_not_valid():
+    rows = [
+        _sample("lane", "incumbent", 100, repetition=1, receipt="inc-1"),
+        _sample("lane", "candidate", 80, repetition=1, receipt="cand-1"),
+        _sample("lane", "candidate", 80, repetition=2, receipt="cand-1", ok=1),
+    ]
+    plan = {
+        "cand-1": {
+            "replica": "lane",
+            "workload": "clip",
+            "repetition": 1,
+            "side": "candidate",
+        }
+    }
+    verdicts = [
+        joint_verdict(list(order), minimum_pairs=1, receipt_plan=plan)
+        for order in itertools.permutations(rows)
+    ]
+    assert all(item["verdict"] == "retain" and item["pairs"] == 0 for item in verdicts)
+
+
 def test_a_partial_plan_entry_drops_the_receipt():
     candidate = _sample("lane", "candidate", 80, repetition=2, receipt="cand-1")
     candidate["receipt_binding"] = _plan_binding(2, "candidate")
@@ -242,6 +303,19 @@ def test_exact_receipt_replay_counts_as_one_pair():
     verdict = joint_verdict(samples, minimum_pairs=1)
     assert verdict["verdict"] == "promote"
     assert verdict["pairs"] == 1
+
+
+def test_an_overflowing_integer_measurement_drops_the_pair():
+    verdict = joint_verdict(
+        [
+            _sample("lane", "incumbent", 100),
+            _sample("lane", "candidate", 10**400),
+        ],
+        minimum_pairs=1,
+    )
+    assert verdict["verdict"] == "retain"
+    assert verdict["pairs"] == 0
+    assert verdict["dropped"][0]["reason"] == "candidate invalid measurement"
 
 
 def test_boolean_and_infinite_measurements_do_not_promote():
