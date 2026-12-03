@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ..profiler import decode_profile, project
-from ..records import load_profile_receipt, read_retained_profile
+from ..records import load_profile_receipt, read_retained_profile, service_io
 from ..records.optimization_log import read_regular
 from ..records.profile_evidence import DecoderVersion
 from .measurement import profile_evidence
@@ -128,10 +128,11 @@ def compare_diagnostics(
                 if trace_rank is not None and c.rank != str(trace_rank):
                     raise ValueError("Diagnostic rank does not match the trace")
                 binding = planned.get(receipt.attempt_id)
+                entry = {**asdict(c), "revision": receipt.revision}
                 if (
                     not isinstance(binding, dict)
                     or type(binding.get("repetition")) is not int
-                    or binding != {**asdict(c), "revision": receipt.revision}
+                    or {"member": None, **binding} != entry
                 ):
                     raise ValueError("Capture does not match its frozen diagnostic binding")
                 projected = project(summary, scopes)
@@ -169,15 +170,6 @@ def compare_manifest(root, doc):
         raise ValueError("invalid diagnostic capture entries")
     if not all(isinstance(scope, str) for scope in doc["scopes"]):
         raise ValueError("invalid diagnostic projection")
-    frozen = root / "plan.json"
-    if frozen.exists():
-        from ..records import service_io
-
-        spec = service_io.read(frozen).get("profiler")
-        if spec and (set(options.get("scopes", [])) - set(spec["scopes"])
-                     or any(c.get("workload") != spec["workload"]
-                            for c in [*doc["baseline"], *doc["candidate"]])):
-            raise ValueError("comparison differs from the frozen workload or projected scopes")
     try:
         base = [DiagnosticCapture(**c) for c in doc["baseline"]]
         candidate = [DiagnosticCapture(**c) for c in doc["candidate"]]
@@ -187,5 +179,20 @@ def compare_manifest(root, doc):
     if mechanism and any(s["region"] not in options["scopes"]
                          for s in mechanism["expect"] if "region" in s):
         raise ValueError("mechanism cites a scope outside the projection")
-    evidence = compare_diagnostics(root, base, candidate, **options)
+    try:
+        frozen = root / "plan.json"
+        if frozen.exists():
+            spec = service_io.read(frozen).get("profiler")
+            if spec and (set(options.get("scopes", [])) - set(spec["scopes"])
+                         or any(c.get("workload") != spec["workload"]
+                                for c in [*doc["baseline"], *doc["candidate"]])):
+                raise ValueError("comparison differs from the frozen workload or projected scopes")
+        manifest = service_io.safe_path(root, "profile-evidence/diagnostic-bindings.json")
+        pin = read_regular(service_io.safe_path(root, "diagnostic-bindings.sha256"), 66)
+        evidence = compare_diagnostics(
+            root, base, candidate, manifest=manifest,
+            manifest_sha256=pin.decode("ascii").removesuffix("\n").removesuffix("\r"), **options,
+        )
+    except (OSError, ValueError) as error:
+        evidence = {"status": "unavailable", "reason": str(error)}
     return {"evidence": evidence, "mechanism": explain(mechanism, evidence)}

@@ -254,31 +254,60 @@ def test_wrap_is_backfill_only_and_exports_after_cleanup(campaign, monkeypatch, 
     assert backfill["profiling"]["available"] and events == ["launch", "start", "stop", "export"]
 
 
-def test_compare_cli_reports_mechanism_without_writing_evidence(tmp_path, capsys):
+@pytest.mark.parametrize("archive", [False, True], ids=["single", "archive"])
+def test_compare_cli_reports_mechanism_without_writing_evidence(tmp_path, capsys, archive):
     from dataclasses import asdict
 
-    from tests.harness.test_profiler import _MECHANISM, _captures
+    from tests.harness.test_profiler import _MECHANISM, _captures, _frozen_plan
 
-    sides = {
-        key: [asdict(c) for c in _captures(tmp_path, key, duration)]
-        for key, duration in (("baseline", 30), ("candidate", 20))
+    base = _captures(tmp_path, "base", 30, archive=archive)
+    candidate = _captures(tmp_path, "candidate", 20, archive=archive)
+    doc = {
+        "baseline": [asdict(c) for c in base],
+        "candidate": [asdict(c) for c in candidate],
+        "baseline_revision": "base",
+        "candidate_revision": "candidate",
+        "repetitions": list(range(len(base))),
+        "scopes": ["stage"],
+        "mechanism": _MECHANISM,
     }
-    manifest = tmp_path / "pairing.json"
-    manifest.write_text(
-        json.dumps(
-            {
-                **sides,
-                "baseline_revision": "baseline",
-                "candidate_revision": "candidate",
-                "repetitions": list(range(len(sides["baseline"]))),
-                "scopes": ["stage"],
-                "mechanism": _MECHANISM,
-            }
-        )
-    )
-    before = {p: p.stat().st_mtime_ns for p in tmp_path.rglob("*") if p.is_file()}
-    assert (
-        main(["profile", "compare", "--directory", str(tmp_path), "--manifest", str(manifest)]) == 0
-    )
-    assert json.loads(capsys.readouterr().out)["mechanism"]["status"] == "explained"
-    assert before == {p: p.stat().st_mtime_ns for p in tmp_path.rglob("*") if p.is_file()}
+    plan = _frozen_plan(tmp_path, member="worker-a.json" if archive else None)
+    directory = tmp_path / "profile-evidence"
+    plan["manifest"].rename(directory / "diagnostic-bindings.json")
+    pin = tmp_path / "diagnostic-bindings.sha256"
+    pin.write_text(plan["manifest_sha256"] + "\n")
+    manifest = directory / "comparison.json"
+    observation = tmp_path / "observation.json"
+    observation.write_text('{"assessment":{"verdict":"PASS"},"measurements":[120]}')
+    attempts = [{"profiling": {"capture_id": candidate[0].capture_id}}]
+
+    def check(evidence_status, mechanism_status):
+        manifest.write_text(json.dumps(doc))
+        before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+        assert main(["profile", "compare", "--directory", str(tmp_path),
+                     "--manifest", str(manifest)]) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["evidence"]["status"] == evidence_status
+        assert result["mechanism"]["status"] == mechanism_status
+        panel = profile_panels(tmp_path, attempts)[candidate[0].capture_id]
+        assert panel["mechanism"] == mechanism_status
+        assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+    frozen = {"profiler": {"workload": "load", "scopes": ["stage"]}}
+    (tmp_path / "plan.json").write_text(json.dumps(frozen))
+    check("available", "explained")
+    first, second = doc["candidate"][:2]
+    first["capture_id"], second["capture_id"] = second["capture_id"], first["capture_id"]
+    check("unavailable", "unverifiable")
+    first["capture_id"], second["capture_id"] = second["capture_id"], first["capture_id"]
+    if archive:
+        first["member"] = "worker-b.json"
+        check("unavailable", "unverifiable")
+        first["member"] = "worker-a.json"
+    first["workload"] = "unplanned"
+    check("unavailable", "unverifiable")
+    first["workload"] = "load"
+    pin.write_text("0" * 64)
+    check("unavailable", "unverifiable")
+    pin.unlink()
+    check("unavailable", "unverifiable")

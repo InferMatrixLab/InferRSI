@@ -73,6 +73,19 @@ The comparison manifest supplies `baseline_revision`, `candidate_revision`,
 `repetitions`, `scopes` and two lists, `baseline` and `candidate`. Each entry
 has `capture_id`, `repetition`, `comparison`, `workload`, `rank`, `clock` and
 `window`. Use `member` to select an archive member when rank alone is ambiguous.
+Freeze a separate map of collecting attempt IDs to expected capture bindings
+before analysis. For each attempt, record the capture ID, revision and all the
+entry fields above, including the member name when one is selected. A single
+trace uses the S1 binding format and may omit `member`. A rank-only archive
+selection requires exactly one matching member.
+
+Place the map at `DIR/profile-evidence/diagnostic-bindings.json`. Copy its
+independently recorded SHA-256 from the frozen workload plan to
+`DIR/diagnostic-bindings.sha256` as a hexadecimal string. Both the CLI and
+dashboard verify the exact bytes and look up each capture by its receipt's
+attempt ID. Missing pins, relabelled captures and mismatched members yield
+`unavailable` evidence. Reuse the same pin when changing the comparison query.
+
 Optional `reference_regions`, `family_size` and `mechanism` follow the measurement
 evidence contract. The same capture or lineage cannot supply independent repeats.
 The service dashboard shows verified category shares and scope totals. To display
