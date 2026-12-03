@@ -1988,6 +1988,72 @@ def test_promotion_refuses_a_file_changed_after_measurement(tmp_path, monkeypatc
 
 
 @requires_posix_round_storage
+def test_replay_refuses_finalized_gate_without_close_receipt(tmp_path, monkeypatch):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(_sum_spec(), incumbent, round_dir)
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    real_write = parallel_round.write_json
+
+    def write_json(path, value):
+        if getattr(path, "name", None) == "close.json":
+            raise OSError("simulated close receipt failure")
+        return real_write(path, value)
+
+    monkeypatch.setattr(parallel_round, "write_json", write_json)
+    with pytest.raises(OSError, match="simulated close receipt failure"):
+        close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    monkeypatch.undo()
+    assert not (round_dir / "close.json").exists()
+    evidence = round_dir / "runs" / "joint-close"
+    # Promote path commits close.json before publishing a finalized gate. A
+    # close-write failure must leave no finalized gate to replay as promote.
+    if (evidence / "gate.json").exists():
+        gate = json.loads((evidence / "gate.json").read_text(encoding="utf-8"))
+        assert gate.get("finalized") is not True
+        assert gate.get("status") != "closed"
+        replayed = replay_joint_close_evidence(evidence)
+        assert replayed["status"] == "refused"
+        assert replayed.get("verdict") != "promote"
+    # Even a leftover finalized gate without close.json must refuse.
+    parallel_round._write_joint_close_evidence(
+        evidence,
+        replicas=[{"id": "g0", "assess": "PASS"}],
+        samples=[
+            {
+                "replica": "g0",
+                "trial": 0,
+                "arm": "baseline",
+                "ok": True,
+                "metric": 10.0,
+            },
+            {
+                "replica": "g0",
+                "trial": 0,
+                "arm": "candidate",
+                "ok": True,
+                "metric": 8.0,
+            },
+        ],
+        receipt_plan={"metric": {"name": "latency_ms", "better": "lower"}},
+        minimum_pairs=1,
+        better="lower",
+        min_improvement_pct=0,
+        promotable=True,
+        status="closed",
+    )
+    orphan = replay_joint_close_evidence(evidence)
+    assert orphan["status"] == "refused"
+    assert orphan["reason"] == "close receipt missing"
+    assert orphan.get("verdict") != "promote"
+
+
+@requires_posix_round_storage
 def test_submit_refuses_while_close_runs_and_after_it_finishes(tmp_path):
     incumbent = tmp_path / "incumbent"
     _sum_tree(incumbent, "10", "10")

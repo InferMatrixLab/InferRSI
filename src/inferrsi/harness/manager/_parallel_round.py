@@ -48,7 +48,9 @@ errors. Promotion copies only the files the snapshot verified,
 and only when that snapshot still matches the candidate fingerprint stored for
 one completed replica run. Metrics that clear the promote gate are not a
 finalized close yet: ``gate.json`` stays ``refused`` / ``finalized=false``
-until that snapshot binds, so a binding failure cannot replay as promote.
+until that snapshot binds, and ``replay_joint_close_evidence`` also requires
+the round ``close.json`` receipt, so a binding miss or a crash before the
+receipt cannot replay as promote.
 Repository metadata is omitted, and a symlink is
 refused instead of followed. Any other completed verdict retains the incumbent
 and writes ``knowledge/joint-failure.json``. A build that started and exited
@@ -1180,6 +1182,15 @@ def replay_joint_close_evidence(evidence_dir: Path) -> dict:
             "composition": JOINT_COMPOSITION,
             "reason": gate.get("reason") or "replica measurement incomplete",
         }
+    # close.json is the round's commit marker. A finalized gate alone (for
+    # example after a crash between gate write and finish) must not replay.
+    close_path = evidence_dir.parent.parent / "close.json"
+    if not close_path.is_file():
+        return {
+            "status": "refused",
+            "composition": JOINT_COMPOSITION,
+            "reason": "close receipt missing",
+        }
     return decide_joint_close_from_evidence(
         replicas=replicas,
         samples=samples,
@@ -2192,8 +2203,9 @@ def _close_round_holding_lock(
                 "verdict": verdict["verdict"],
                 "improvement_pct": improvement,
             }
-        _write_joint_close_evidence(evidence_dir, status="closed", **evidence_kwargs)
-        return finish(
+        # Commit close.json first; only then publish a finalized gate so a
+        # crash between snapshot bind and finish cannot replay as promote.
+        body = finish(
             accepted=True,
             retained=False,
             reason="joint measurement PASS",
@@ -2209,6 +2221,8 @@ def _close_round_holding_lock(
             candidate=verdict["candidate"],
             incumbent=verdict["incumbent"],
         )
+        _write_joint_close_evidence(evidence_dir, status="closed", **evidence_kwargs)
+        return body
     finally:
         for _device, lease in all_held:
             lease.release()
