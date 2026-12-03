@@ -599,6 +599,31 @@ def check_legacy_knowledge(checkout):
     assert resource(
         "data/skill_library/records/vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.json"
     ).is_file()
+    # MUSA knowledge ships in the packaged legacy library, not in a sealed atomic
+    # generation, so these assertions are the release claim: a default install with
+    # no checkout resolves the records and the procedure through the public surface.
+    musa = find_records("MUSA", repo="vllm_musa", limit=100)
+    assert {row["id"] for row in musa} == {
+        "vllm_musa.musa.diffusion.omni_image_porting",
+        "vllm_musa.musa.llm.physical_device_identity",
+        "vllm_musa.musa.llm.torchada_dispatch_boundary",
+    }, sorted(row["id"] for row in musa)
+    musa_skill = [
+        row for row in search_knowledge(repo="inferrsi", backend="musa", limit=100)
+        if row["id"] == "inferrsi.musa.skills.vllm_musa"
+    ]
+    assert len(musa_skill) == 1, [row["id"] for row in search_knowledge(
+        repo="inferrsi", backend="musa", limit=100)]
+    musa_bundle = KnowledgeReader().read("package:inferrsi.musa.skills.vllm_musa")
+    assert musa_bundle.metadata["skill_documents"] == {
+        "original": "data/skill_library/systems/engines/vllm-musa/SKILL.md"
+    }, musa_bundle.metadata.get("skill_documents")
+    assert resource(
+        "data/skill_library/systems/engines/vllm-musa/SKILL.md"
+    ).is_file()
+    # The boundary is explicit: this wheel carries no sealed generation, so the
+    # records above are served by the legacy tree alone.
+    assert not files("inferrsi").joinpath("_atomic").exists()
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         assert main(["skills", "show", "ascend-operator-profiling"]) == 0
