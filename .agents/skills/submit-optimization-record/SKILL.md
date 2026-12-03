@@ -147,12 +147,20 @@ review. Publication does not confer campaign acceptance.
    Keep original prompt files, raw traces, transcripts, logs, and measured
    results out of the case. Include an evidence link only if it points to an
    approved public artifact at a fixed revision.
-2. Check the case index for an existing case on the same task. Confirm and
-   [claim the documentation scope](../claim-work/SKILL.md), then prepare the
-   change in a clean worktree from current `main`. Stage only the case file
-   at `docs/guides/prompt-cases/<task-slug>.md` and the README update that
-   indexes it.
-3. Show the user the staged diff, destination, and public PR title and body.
+2. Check the case index for an existing case on the same task and prepare a
+   local draft. If the user asks to see a draft first, show it and stop there.
+   Keep GitHub access read-only during draft preparation.
+3. When the user wants to submit, identify the governing documentation Issue.
+   If a new Issue is needed, make sure the user has approved its proposed
+   public content before opening it. Confirm accepted scope using the
+   [Issue workflow](../shape-issue/SKILL.md). Reuse any authorization that covers
+   the target Issue and the proposed claim comment. Otherwise, show the target
+   Issue and proposed comment, including the contributor, scope, and delivery
+   estimate, and obtain approval before posting it. Then
+   [claim the accepted scope](../claim-work/SKILL.md).
+4. In a clean worktree from current `main`, stage only the case file at
+   `docs/guides/prompt-cases/<task-slug>.md` and the README update that indexes
+   it. Show the user the staged diff, destination, and public PR title and body.
    Obtain explicit approval for that content before publication and repeat
    review if it changes. [Open the documentation PR](../open-pr/SKILL.md) and
    return the case path and PR link.
