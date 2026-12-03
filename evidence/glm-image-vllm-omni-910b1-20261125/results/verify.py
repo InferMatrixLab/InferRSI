@@ -162,3 +162,15 @@ if __name__ == "__main__":
         "stock_s",
         "packed_s",
     )
+
+    for stage, field in (("autoregressive", "stage_0_gen_ms"), ("diffusion", "stage_1_gen_ms")):
+        stage_seconds = [
+            median(image["stage_durations"][field] for image in row["result"]["images"]) / 1000
+            for row in rows
+        ]
+        stock_s = median([stage_seconds[0], stage_seconds[3]])
+        packed_s = median(stage_seconds[1:3])
+        summary = direct["stage_seconds_per_image"][stage]
+        for arm, value in (("stock", stock_s), ("packed", packed_s)):
+            require(math.isclose(summary[arm], value, rel_tol=1e-10), f"{stage}: {arm} timing")
+        print(f"stock to packed/{stage}: {stock_s:.2f} -> {packed_s:.2f} s/image")
