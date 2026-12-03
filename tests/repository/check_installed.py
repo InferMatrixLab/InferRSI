@@ -919,6 +919,64 @@ def check_installed_indexer_compare(
         assert bad_run.returncode == 2, (bad_run.returncode, bad_run.stdout, bad_run.stderr)
         assert "Unknown knowledge backend" in bad_run.stderr
 
+        # Exercise benchmarks indexer-evolve on the same unmodified frozen queries & wheel.
+        from inferrsi.knowledge.ranking_policy import RankingSpace
+
+        evo_space = RankingSpace(
+            bounds={"applicability": (2.0, 6.0, 4.0)}, base=DEFAULT_RANKING_POLICY,
+        )
+        evo_space_file = compare_root / "evo_space.json"
+        evo_space_file.write_text(
+            json.dumps(
+                {**evo_space.document(), "space_sha256": evo_space.digest()}, indent=2,
+            ) + "\n",
+            encoding="utf-8",
+        )
+        for label, extra in (("default", []), ("installed", ["--installed-library"])):
+            evo_out = compare_root / f"evo-{label}"
+            evo_run = subprocess.run(
+                [
+                    sys.executable, "-I", "-m", "inferrsi", "benchmarks", "indexer-evolve",
+                    "--dev-queries", str(queries_file),
+                    "--space-file", str(evo_space_file),
+                    "--output", str(evo_out),
+                    "--max-rounds", "1",
+                    "--budget-units", "3.0",
+                    "--call-reservation-units", "1.0",
+                    "--evolver-context-bytes", "65536",
+                    *extra,
+                ],
+                cwd=compare_root, env=clean_env, capture_output=True, text=True,
+                encoding="utf-8", check=False,
+            )
+            assert evo_run.returncode == 0, (label, evo_run.returncode, evo_run.stderr)
+            evo_report = json.loads(evo_run.stdout)
+            assert evo_report["dev_corpora_sha256"] == {"default": expected_digest}
+            if expected_generation is not None:
+                assert evo_report["knowledge_generation"] == expected_generation
+            if using_frozen_dev:
+                assert evo_report["status"] == "ready_for_holdout"
+                frozen_receipt = evo_report["frozen_candidate"]["candidate_receipt"]
+                assert frozen_receipt["weights"]["applicability"] == 6.0
+                cand_file = evo_out / "candidate_policy.json"
+                assert cand_file.is_file()
+                assert json.loads(cand_file.read_text(encoding="utf-8")) == frozen_receipt
+        bad_evo_out = compare_root / "evo-bad-backend"
+        bad_evo = subprocess.run(
+            [
+                sys.executable, "-I", "-m", "inferrsi", "benchmarks", "indexer-evolve",
+                "--dev-queries", str(bad_backend_file),
+                "--space-file", str(evo_space_file),
+                "--output", str(bad_evo_out),
+                "--max-rounds", "1",
+            ],
+            cwd=compare_root, env=clean_env, capture_output=True, text=True,
+            encoding="utf-8", check=False,
+        )
+        assert bad_evo.returncode == 2, (bad_evo.returncode, bad_evo.stdout, bad_evo.stderr)
+        assert "Unknown knowledge backend" in bad_evo.stderr
+        assert not bad_evo_out.exists()
+
 
 checkout = os.environ.get("INFERRSI_CHECKOUT_RESOURCES")
 atomic_release = len(sys.argv) == 3 and sys.argv[1] == "--atomic-generation"

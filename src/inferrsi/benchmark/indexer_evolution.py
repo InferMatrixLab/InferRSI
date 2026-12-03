@@ -260,6 +260,8 @@ def _has_regression(report: Mapping) -> bool:
         or changes.get("tradeoff")
         or (delta.get("forbidden_hit_cases") or 0) > 0
         or (delta.get("forbidden_delivered_cases") or 0) > 0
+        or (delta.get("forbidden_hits_added") or 0) > 0
+        or (delta.get("forbidden_delivered_added") or 0) > 0
     )
 
 
@@ -371,6 +373,22 @@ def check_rerun_agreement(
             return {
                 "decision": "retain_h0",
                 "reason": f"rerun_metric_mismatch:{count_key}",
+                "scope": "cpu_retrieval_only",
+            }
+    dev_delta = dev_report.get("delta", {})
+    rerun_delta = rerun_report.get("delta", {})
+    for delta_key in (
+        "forbidden_hits_added",
+        "forbidden_hits_removed",
+        "forbidden_delivered_added",
+        "forbidden_delivered_removed",
+    ):
+        if (delta_key in dev_delta or delta_key in rerun_delta) and (
+            dev_delta.get(delta_key) != rerun_delta.get(delta_key)
+        ):
+            return {
+                "decision": "retain_h0",
+                "reason": f"rerun_metric_mismatch:{delta_key}",
                 "scope": "cpu_retrieval_only",
             }
     return {

@@ -41,11 +41,15 @@ from ..storage.artifacts import atomic_write_json
 from .indexer_comparison import (
     MAX_POLICY_BYTES,
     MAX_SUITE_BYTES,
+    _include_legacy_catalog,
+    _installed_atomic_generation,
+    _load_installed_corpus,
     _read_json_object,
     _resolve_policy,
     _scope_key,
     _scope_label,
     _space_from_document,
+    _validate_suite_scopes,
     compare_indexer_policies,
 )
 from .knowledge import open_knowledge_store
@@ -101,21 +105,65 @@ def _verify_pinned_query_suite(
     return raw_doc
 
 
+def _resolve_evolution_atomic_source(
+    *,
+    skill_root: Path | None,
+    installed_library: bool,
+    store_root: Path | None,
+    sealed_source=None,
+    bundled_seal: str | None = None,
+):
+    if installed_library and skill_root is not None:
+        raise ValueError("Specify at most one of --skill-root and --installed-library")
+    alternate_source = skill_root is not None or store_root is not None
+    if sealed_source is not None:
+        if alternate_source:
+            raise ValueError(
+                "Sealed Knowledge generation cannot be combined with --skill-root or --store"
+            )
+        return sealed_source
+    from inferrsi.knowledge.atomic_generation import GENERATION_SELECTOR
+
+    explicit_generation = GENERATION_SELECTOR in os.environ
+    if alternate_source:
+        if explicit_generation:
+            raise ValueError(
+                "Pinned Knowledge generation cannot be combined with --skill-root or --store"
+            )
+        if installed_library and _installed_atomic_generation(bundled_seal) is not None:
+            raise ValueError("Installed Knowledge generation cannot be combined with --store")
+        return None
+    return _installed_atomic_generation(bundled_seal)
+
+
 def _snapshot_corpora_sha256(
     validated_suite: Mapping,
     *,
     skill_root: Path | None,
     installed_library: bool,
     store_root: Path | None,
+    atomic=None,
+    bundled_seal: str | None = None,
 ) -> dict[str, str]:
     """Compute per-scope corpus SHA-256 digests for a validated query suite."""
+    _validate_suite_scopes(validated_suite)
+    digests: dict[str, str] = {}
+    if atomic is not None:
+        for case in validated_suite["cases"]:
+            key = _scope_key(case["scope"])
+            label = _scope_label(key)
+            if label not in digests:
+                corpus = _load_installed_corpus(atomic, case["scope"])
+                digests[label] = corpus_digest(corpus)
+        return dict(sorted(digests.items()))
+
+    include_package = _include_legacy_catalog(bundled_seal)
     effective_skill_root = installed_skill_root() if installed_library else skill_root
     store = (
         open_knowledge_store(store_root=store_root, skill_root=effective_skill_root, writable=False)
         if store_root is not None
         else None
     )
-    digests: dict[str, str] = {}
     for case in validated_suite["cases"]:
         key = _scope_key(case["scope"])
         label = _scope_label(key)
@@ -124,7 +172,9 @@ def _snapshot_corpora_sha256(
                 name: (tuple(val) if isinstance(val, list) else val)
                 for name, val in case["scope"].items()
             }
-            corpus = load_corpus(effective_skill_root, store=store, **kwargs)
+            corpus = load_corpus(
+                effective_skill_root, store=store, include_package=include_package, **kwargs,
+            )
             digests[label] = corpus_digest(corpus)
     return dict(sorted(digests.items()))
 
@@ -267,6 +317,8 @@ def run_indexer_evolution(
     skill_root: Path | None = None,
     installed_library: bool = False,
     store_root: Path | None = None,
+    sealed_source=None,
+    bundled_seal: str | None = None,
 ) -> dict:
     """Run a bounded P1 Indexer evolution loop and optional single-use held-out gate."""
     if (dev_queries_path is None) == (dev_query_suite is None):
@@ -298,6 +350,14 @@ def run_indexer_evolution(
     if dev_sessions:
         validate_dev_session_dirs(dev_sessions, heldout_split=config["heldout_split"])
 
+    atomic = _resolve_evolution_atomic_source(
+        skill_root=skill_root,
+        installed_library=installed_library,
+        store_root=store_root,
+        sealed_source=sealed_source,
+        bundled_seal=bundled_seal,
+    )
+
     # Pin and validate both dev and (optional) held-out query suites AND per-scope corpora
     # BEFORE creating plan.json so missing suites fail with zero writes and only digests freeze.
     pinned_dev_suite, dev_suite_sha256 = _load_and_pin_query_suite(
@@ -314,6 +374,8 @@ def run_indexer_evolution(
         skill_root=skill_root,
         installed_library=installed_library,
         store_root=store_root,
+        atomic=atomic,
+        bundled_seal=bundled_seal,
     )
     has_holdout = heldout_queries_path is not None or heldout_query_suite is not None
     heldout_suite_sha256: str | None = None
@@ -333,6 +395,8 @@ def run_indexer_evolution(
             skill_root=skill_root,
             installed_library=installed_library,
             store_root=store_root,
+            atomic=atomic,
+            bundled_seal=bundled_seal,
         )
 
     controller = IndexerEvolutionController.prepare(
@@ -379,6 +443,8 @@ def run_indexer_evolution(
             skill_root=skill_root,
             installed_library=installed_library,
             store_root=store_root,
+            sealed_source=atomic,
+            bundled_seal=bundled_seal,
         )
         diag_path = controller.root / "diagnostics" / "h0_dev_baseline.json"
         diag_path.parent.mkdir(parents=True, exist_ok=True)
@@ -452,6 +518,8 @@ def run_indexer_evolution(
             skill_root=skill_root,
             installed_library=installed_library,
             store_root=store_root,
+            sealed_source=atomic,
+            bundled_seal=bundled_seal,
         )
         if _report_corpora_sha256(dev_report) != dev_corpora_sha256:
             raise ValueError("Development knowledge corpus changed after evolution plan freeze")
@@ -581,6 +649,8 @@ def run_indexer_evolution(
                 skill_root=skill_root,
                 installed_library=installed_library,
                 store_root=store_root,
+                atomic=atomic,
+                bundled_seal=bundled_seal,
             )
             != heldout_corpora_sha256
         ):
@@ -606,6 +676,8 @@ def run_indexer_evolution(
                 skill_root=skill_root,
                 installed_library=installed_library,
                 store_root=store_root,
+                sealed_source=atomic,
+                bundled_seal=bundled_seal,
             )
             if _report_corpora_sha256(holdout_report) != heldout_corpora_sha256:
                 raise ValueError("Held-out knowledge corpus changed after evolution plan freeze")
@@ -651,6 +723,8 @@ def run_indexer_evolution(
         "rounds_attempted": len(final_state["rounds"]),
         "rounds": final_state["rounds"],
     }
+    if atomic is not None:
+        report["knowledge_generation"] = atomic.generation
     if final_state["frozen_candidate"] is not None:
         report["candidate_policy_file"] = "candidate_policy.json"
     if holdout_outcome is not None:
@@ -661,7 +735,7 @@ def run_indexer_evolution(
     return report
 
 
-def indexer_evolve_command(args) -> dict:
+def indexer_evolve_command(args, *, bundled_seal: str | None = None) -> dict:
     """CLI entry point for ``inferrsi benchmarks indexer-evolve``."""
     policy = {
         "metrics": list(args.metric) if args.metric else list(DEFAULT_COMPARISON_POLICY["metrics"]),
@@ -708,4 +782,5 @@ def indexer_evolve_command(args) -> dict:
         skill_root=args.skill_root,
         installed_library=args.installed_library,
         store_root=args.store,
+        bundled_seal=bundled_seal,
     )

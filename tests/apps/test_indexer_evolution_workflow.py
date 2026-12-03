@@ -801,3 +801,184 @@ def test_workflow_corpus_snapshot_preserves_backend_filter(tmp_path):
     )
     assert report["status"] == "ready_for_holdout"
     assert "backend=ascend,kinds=case" in report["dev_corpora_sha256"]
+
+
+def test_isolated_atomic_install_runs_indexer_evolve_and_refuses_bad_backend(tmp_path):
+    """Formal atomic installs without skill_library run indexer-evolve on one sealed generation."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    from inferrsi.knowledge.atomic_build import build_generation
+    from inferrsi.knowledge.atomic_generation import RELEASE_INTAKE_PIN
+    from inferrsi.knowledge.catalog import packaged_skill_id
+    from inferrsi.knowledge.knowledge_operations import Bundle
+    from tests.knowledge.test_atomic_casebooks import ATOMS, canonical
+    from tests.knowledge.test_atomic_reader import allow
+    from tests.knowledge.test_atomic_workflows import LIBRARY, RELEASE, workflow_sources
+
+    skill_names = ("cite-check-downstream-pr", "claim-contract")
+    author, pinned = workflow_sources(tmp_path, skill_names)
+    selector = ATOMS / "skill-library.v0-3-4.index.json"
+    registry_atom = json.loads(selector.read_bytes())
+    filename, resource = next(iter(registry_atom["content"].items()))
+    raw_registry = (ATOMS / resource["path"]).read_bytes()
+    shutil.copy2(selector, author / "atoms" / selector.name)
+    registry_payload = author / "atoms" / resource["path"]
+    registry_payload.parent.mkdir(parents=True, exist_ok=True)
+    registry_payload.write_bytes(raw_registry)
+    (pinned / LIBRARY / "skill-index.json").parent.mkdir(parents=True, exist_ok=True)
+    (pinned / LIBRARY / "skill-index.json").write_bytes(raw_registry)
+    index_bundle = Bundle(registry_atom["metadata"], {filename: raw_registry}, {})
+    (author / "skill-registry.json").write_bytes(canonical({
+        "ref": "package:" + index_bundle.metadata["id"], "revision": index_bundle.revision,
+    }))
+    subset_skills = json.loads(raw_registry)["skills"]
+    staged_atomic = tmp_path / "staged-atomic"
+    generation = build_generation(
+        author,
+        staged_atomic,
+        permits=allow,
+        source_roots={RELEASE["source_commit"]: pinned},
+    )
+
+    site = tmp_path / "site"
+    pkg_dst = site / "inferrsi"
+    src_pkg = REPO_ROOT / "src/inferrsi"
+
+    def _ignore(directory: str, names: list[str]) -> set[str]:
+        rel = Path(directory).relative_to(src_pkg).as_posix()
+        ignored = {name for name in names if name == "__pycache__" or name.endswith(".pyc")}
+        if rel == "knowledge":
+            ignored |= {"atoms", "compositions", "skill-registry.json"}
+        elif rel == "knowledge/data":
+            ignored.add("skill_library")
+        return ignored
+
+    shutil.copytree(src_pkg, pkg_dst, ignore=_ignore)
+    shutil.copytree(staged_atomic, pkg_dst / "_atomic")
+    (pkg_dst / RELEASE_INTAKE_PIN).write_bytes(f"{generation}\n".encode("ascii"))
+    assert not (pkg_dst / "knowledge/data/skill_library").exists()
+
+    cite_stable = packaged_skill_id(
+        "cite-check-downstream-pr", subset_skills["cite-check-downstream-pr"]["backend"],
+    )
+    queries_file = _write_json(
+        tmp_path / "atomic_dev.json",
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "atomic-cite",
+                    "split": "development",
+                    "relevance": "cite check downstream pr",
+                    "limit": 5,
+                    "context_bytes": 262144,
+                    "relevant_ids": [cite_stable],
+                },
+            ],
+        },
+    )
+    space = RankingSpace(bounds={"applicability": (0.0, 6.0, 2.0)}, base=DEFAULT_RANKING_POLICY)
+    space_file = _write_json(
+        tmp_path / "space.json", {**space.document(), "space_sha256": space.digest()},
+    )
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    clean_env = {
+        key: value for key, value in os.environ.items()
+        if key not in ("PYTHONPATH", "INFERRSI_KNOWLEDGE_GENERATION")
+    }
+    runner = (
+        "import runpy, sys\n"
+        "from pathlib import Path\n"
+        "site = Path(sys.argv.pop(1)).resolve()\n"
+        "sys.path.insert(0, str(site))\n"
+        "import inferrsi\n"
+        "pkg = Path(inferrsi.__file__).resolve().parent\n"
+        "assert pkg.is_relative_to(site), pkg\n"
+        "assert not (pkg / 'knowledge/data/skill_library').exists()\n"
+        "runpy.run_module('inferrsi', run_name='__main__')\n"
+    )
+
+    def _run_isolated(cli_args: list[str]):
+        return subprocess.run(
+            [sys.executable, "-I", "-c", runner, str(site), *cli_args],
+            cwd=outside,
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+    out_default = tmp_path / "evo_default"
+    out_installed = tmp_path / "evo_installed"
+    reports = []
+    for out_dir, extra in ((out_default, []), (out_installed, ["--installed-library"])):
+        res = _run_isolated([
+            "benchmarks", "indexer-evolve",
+            "--dev-queries", str(queries_file),
+            "--space-file", str(space_file),
+            "--output", str(out_dir),
+            "--max-rounds", "1",
+            "--budget-units", "3.0",
+            "--call-reservation-units", "1.0",
+            "--evolver-context-bytes", "65536",
+            *extra,
+        ])
+        assert res.returncode == 0, (extra, res.returncode, res.stderr)
+        reports.append(json.loads(res.stdout))
+
+    rep_default, rep_installed = reports
+    assert rep_default["knowledge_generation"] == generation
+    assert rep_installed["knowledge_generation"] == generation
+    assert rep_default["dev_corpora_sha256"] == rep_installed["dev_corpora_sha256"]
+    assert rep_default["rounds"][0]["dev_summary"]["baseline"]["hit_at_1"] == 1.0
+    assert rep_default["rounds"][0]["dev_summary"]["baseline"]["delivery_rate"] == 1.0
+    assert rep_default["status"] == "completed_h0_retained"
+
+    # Typo backend refuses with exit 2 and creates zero output directory in both modes.
+    bad_backend = _write_json(
+        tmp_path / "bad_backend_dev.json",
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "bad-backend",
+                    "split": "development",
+                    "relevance": "cite check downstream pr",
+                    "filters": {"backend": "cdua", "kinds": ["skill"]},
+                    "relevant_ids": [cite_stable],
+                },
+            ],
+        },
+    )
+    bad_out = tmp_path / "evo_bad_backend_never_created"
+    bad_run = _run_isolated([
+        "benchmarks", "indexer-evolve",
+        "--dev-queries", str(bad_backend),
+        "--space-file", str(space_file),
+        "--output", str(bad_out),
+        "--max-rounds", "1",
+    ])
+    assert bad_run.returncode == 2
+    assert "Unknown knowledge backend" in bad_run.stderr
+    assert not bad_out.exists()
+
+    with pytest.raises(ValueError, match="Unknown knowledge backend"):
+        run_indexer_evolution(
+            output_dir=bad_out,
+            dev_queries_path=bad_backend,
+            baseline_name="default",
+            space=space,
+            evolution_config={
+                "max_rounds": 1,
+                "total_budget_units": 3.0,
+                "call_reservation_units": 1.0,
+                "context_bytes": 65536,
+            },
+            installed_library=True,
+        )
+    assert not bad_out.exists()

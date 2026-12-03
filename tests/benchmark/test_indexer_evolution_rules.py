@@ -294,3 +294,28 @@ def test_check_rerun_agreement_enforces_frozen_policy_selected_metrics():
     bad_pol = check_rerun_agreement(first, mismatch_policy)
     assert bad_pol["decision"] == "retain_h0"
     assert bad_pol["reason"] == "rerun_policy_mismatch"
+
+    # Per-case added forbidden hits/deliveries block promotion even with net-zero case deltas.
+    added_forb = {
+        **first,
+        "delta": {**first["delta"], "forbidden_hits_added": 1, "forbidden_hits_removed": 1},
+    }
+    sel_forb = select_development_candidate(added_forb, require_zero_regressions=True)
+    assert sel_forb["decision"] == "retain_h0"
+    assert sel_forb["reason"] == "development_case_regression"
+
+    holdout_forb = {**added_forb, "splits": ["heldout"]}
+    gate_forb = evaluate_holdout_gate(holdout_forb, require_zero_regressions=True)
+    assert gate_forb["decision"] == "retain_h0"
+    assert gate_forb["reason"] == "holdout_case_regression"
+
+    rerun_delta_drift = {
+        **first,
+        "delta": {**first["delta"], "forbidden_hits_removed": 1},
+    }
+    drift = check_rerun_agreement(
+        {**first, "delta": {**first["delta"], "forbidden_hits_removed": 0}},
+        rerun_delta_drift,
+    )
+    assert drift["decision"] == "retain_h0"
+    assert drift["reason"] == "rerun_metric_mismatch:forbidden_hits_removed"

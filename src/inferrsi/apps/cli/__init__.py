@@ -761,7 +761,7 @@ def main(
             if args.benchmark_action == "indexer-evolve":
                 from ..workflows.indexer_evolution import indexer_evolve_command
 
-                _print(indexer_evolve_command(args))
+                _print(indexer_evolve_command(args, bundled_seal=bundled_seal))
                 return 0
             if args.benchmark_action == "session":
                 return _session_command(args)
