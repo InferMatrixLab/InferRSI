@@ -151,7 +151,9 @@ def test_cli_prefab_dual_candidate_rejects_quality_failure_and_finalizes_winner(
     assert round1["best"]["score"] == pytest.approx(10.0)
     rejected_obs_path = root / obs1["path"] / "observation.json"
     rejected_obs_bytes = rejected_obs_path.read_bytes()
-    assert (root / obs1["path"] / "execution/execution.json").is_file()
+    exec1_path = root / obs1["path"] / "execution/execution.json"
+    exec1 = json.loads(exec1_path.read_text(encoding="utf-8"))
+    assert [step["id"] for step in exec1["steps"]] == ["quality-candidate"]
 
     (repo / "engine.py").write_text("def compute(x):\n    return x * 2\n", encoding="utf-8")
     (repo / "config.json").write_text(json.dumps({"latency_ms": 5.0}), encoding="utf-8")
@@ -188,6 +190,8 @@ def test_cli_prefab_dual_candidate_rejects_quality_failure_and_finalizes_winner(
     )
     assert final_view["state"] == "completed"
     assert final_view["can_finalize"] is False
+    assert final_view["final"]["attempt_id"] != obs2["attempt_id"]
+    assert final_view["final"]["path"] != obs2["path"]
     assert final_view["final"]["candidate_id"] == obs2["candidate_id"]
     assert final_view["final"]["candidate_sha256"] == obs2["candidate_sha256"]
     assert final_view["final"]["assessment"]["verdict"] == "PASS"
