@@ -2,22 +2,11 @@
 name: parallel-round-campaign
 description: >-
   Use when one optimization campaign splits a single model tree into disjoint
-  lanes and then accepts or retains that shared base as a whole. Freeze the
-  outer-round budget, one non-overlapping glob per lane, the gate metric, and
-  the keys that stop the service from becoming ready before the first round.
-  A direction has to name a file and a symbol that exist inside its glob. A
-  lane that does not change a source file inside that glob is sent back once
-  in the same round; a hypothesis note is not an edit, and the lane does not
-  start the server or edit the measure script. A change to a boot-breaking
-  key comes back once and is not scored as a speedup. Joint close stacks only
-  the lanes that passed their own measurement, copies that one tree onto every
-  device group that fits, and runs the same incumbent-versus-candidate
-  comparison on each copy. Pool the finished samples and decide on one median.
-  Leave out a replica that does not become ready; if every replica fails, keep
-  the incumbent. One device group is the same rule with a single server.
-  Promoting a successor and retaining the incumbent both consume one round of
-  the fixed budget. Do not open an extra round to replace a round that kept
-  the base.
+  lanes and then accepts or retains that shared base as a whole. Covers
+  freezing the outer-round budget and globs, rejecting directions that name
+  code outside a lane, re-dispatching a lane that does not edit, returning a
+  boot-breaking key once, and measuring one copy of the stacked tree on every
+  device group that fits before deciding on one pooled median.
 metadata:
   inferrsi: |
     {
@@ -40,6 +29,7 @@ metadata:
       "searchspace_not_applicable": "The procedure governs how a declared lane campaign is assigned and counted. It does not choose a hardware resource layer.",
       "applicability": {
         "scope": "A fixed number of outer rounds over disjoint lanes. Joint close stacks the passing lanes into one tree and measures a copy of that tree on every device group that fits.",
+        "prerequisites": "The outer-round budget, lane globs, gate metric and boot-breaking keys are frozen before round 1. Reading this skill does not start servers, hold devices or change the harness; those steps belong to the composing application and to parallel_round.",
         "input_contract": "The outer-round budget, one glob per lane, the incumbent tree, a direction for each lane, the campaign metric, and the list of boot-breaking keys.",
         "produced_artifact": "One closed record per outer round. Each lane either edited inside its glob or was re-dispatched once and then dropped. The joint verdict pools the samples from every replica of the stacked tree and either promotes a successor or retains the incumbent.",
         "failure_modes": [
@@ -62,8 +52,12 @@ metadata:
         "Count every closed round, whether the successor was promoted or the incumbent was retained."
       ],
       "limitations": [
-        "The procedure states how a declared lane campaign is assigned, measured, and counted. It does not choose a hardware resource layer.",
-        "When more than one replica runs, cross-device variation is part of the pooled median."
+        "First-party campaign procedure; no external paper readset and no measured campaign gain is claimed here.",
+        "When more than one replica runs, cross-device variation is part of the pooled median. A harness that still measures the stacked tree on one server has not yet followed this close rule."
+      ],
+      "references": [
+        "../optimization-search-policy/SKILL.md",
+        "../../measurement/audit-fixed-workload-claim/SKILL.md"
       ],
       "provenance_readsets": []
     }
@@ -71,10 +65,17 @@ metadata:
 
 # Run a fixed number of disjoint outer rounds
 
-The outer budget is fixed before the first round. A campaign that asks for five
-rounds starts and closes five rounds. Each closed round counts once. Promoting
-a successor and retaining the incumbent are both completed rounds. Those rounds
-are not repeats of the joint measurement.
+Use when one optimization campaign must split a shared model tree across
+lanes and then accept or retain that base as a whole. This is a first-party
+campaign procedure, not a paper-derived plan. It does not choose which edit
+to try inside a lane; load `optimization-search-policy` for that shortlist.
+It does not audit an already-written measurement report; load
+`audit-fixed-workload-claim` for that check.
+
+The outer budget is fixed before the first round. A campaign that asks for
+five rounds starts and closes five rounds. Each closed round counts once.
+Promoting a successor and retaining the incumbent are both completed rounds.
+Those rounds are not repeats of the joint measurement.
 
 ## Assign disjoint globs
 
@@ -134,3 +135,11 @@ stop.
 
 When only one device group fits, the close is that one server. That is the
 same rule with one replica.
+
+## Limits
+
+Reading this skill authorizes no server start, device lease, repository edit
+or measured claim. The composing application and `parallel_round` own those
+steps. If the harness still measures the stacked tree on one device group,
+report that the close rule above is not yet implemented rather than treating
+the single-server result as the multi-replica procedure.
