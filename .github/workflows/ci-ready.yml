@@ -12,6 +12,52 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  phibench-cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: one2piece2hello/faibench_Frontier_InfraBench
+          ref: 90d7251b03f51ebf30a3ffdf0323aed764fd920e
+          path: .phibench
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -e ".[dev]"
+      - name: Grade the Φ-Bench CPU task
+        env:
+          INFERRSI_TEST_PHIBENCH_CPU_ROOT: ${{ github.workspace }}/.phibench
+        run: |
+          docker info --format '{{.ServerVersion}}'
+          python -m pytest tests/benchmark/test_phibench_cpu_integration.py -rs \
+            --basetemp "$RUNNER_TEMP/phibench-cpu" \
+            --junitxml "$RUNNER_TEMP/phibench-cpu-junit.xml"
+          python - "$RUNNER_TEMP/phibench-cpu-junit.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 1 or any(cases[0].find(tag) is not None
+                                    for tag in ("skipped", "failure", "error")):
+              raise SystemExit("Expected one executed and passing Φ-Bench CPU test")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phibench-cpu-results
+          path: |
+            ${{ runner.temp }}/phibench-cpu-junit.xml
+            ${{ runner.temp }}/phibench-cpu/**/result.json
+            ${{ runner.temp }}/phibench-cpu/**/reward.json
+          if-no-files-found: warn
+
   installed-package:
     permissions:
       contents: read
