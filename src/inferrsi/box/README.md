@@ -14,6 +14,29 @@ the patch stack. The Harness supplies lifecycle and cleanup when it owns a
 service. A Lab can route `check` through its engine's workload path and return
 the same receipt with actual participant witnesses.
 
+## Architecture
+
+```mermaid
+flowchart TD
+    Caller["Caller"]
+    Box["Box (serializes commands, validates receipts)"]
+    Lab["Lab (starts and cleans up process domain)"]
+
+    subgraph Worker["Owned Worker Process"]
+        Endpoint["Endpoint"]
+        TxLog["TransactionLog (patch apply/reversal)"]
+        Code["Managed Code"]
+        Workloads["Registered Workloads"]
+    end
+
+    Caller --> Box
+    Box --> Lab
+    Lab <-->|"versioned local JSON commands/receipts"| Endpoint
+    Endpoint --> TxLog
+    TxLog --> Code
+    Endpoint -->|"observes for check receipt witnesses"| Workloads
+```
+
 The five operations are available through `inferrsi.box.control.Box`.
 
 | Operation | Behavior |
