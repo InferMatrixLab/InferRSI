@@ -1,5 +1,7 @@
 """CPU fixture for the joint-close pairing rule. The numbers are not measurements."""
 
+import itertools
+
 from inferrsi.harness.manager.joint_pairs import joint_verdict
 
 
@@ -93,8 +95,51 @@ def test_replaying_a_receipt_under_another_repetition_does_not_add_a_pair():
 
     earlier = joint_verdict(samples(1, 2), minimum_pairs=2)
     later = joint_verdict(samples(2, 1), minimum_pairs=2)
-    assert earlier["verdict"] == later["verdict"] == "retain"
-    assert earlier["pairs"] == later["pairs"] == 1
+    assert earlier == later
+    assert earlier["verdict"] == "retain"
+    assert earlier["pairs"] == 0
+    assert "conflicting receipt binding" in earlier["dropped"][0]["reason"]
+
+
+def _plan_binding(repetition, side):
+    return {
+        "replica": "lane",
+        "workload": "clip",
+        "repetition": repetition,
+        "side": side,
+    }
+
+
+def test_a_replay_cannot_pair_a_receipt_with_another_incumbent():
+    # Repetition 2 measured 70 ms against 80 ms. Repetition 1 measured only
+    # the 100 ms incumbent. Relabeling the 80 ms receipt onto repetition 1
+    # must not compare 80 with 100.
+    plain = [
+        _sample("lane", "incumbent", 100, repetition=1, receipt="incumbent-1"),
+        _sample("lane", "incumbent", 70, repetition=2, receipt="incumbent-2"),
+        _sample("lane", "candidate", 80, repetition=2, receipt="candidate-1"),
+        _sample("lane", "candidate", 80, repetition=1, receipt="candidate-1"),
+    ]
+    for order in itertools.permutations(plain):
+        verdict = joint_verdict(list(order), minimum_pairs=1)
+        assert verdict["verdict"] == "retain"
+        assert verdict["pairs"] == 0
+
+    bound = []
+    for sample in plain:
+        copied = dict(sample)
+        if copied["side"] == "candidate":
+            copied["receipt_binding"] = _plan_binding(2, "candidate")
+        bound.append(copied)
+    verdicts = [
+        joint_verdict(list(order), minimum_pairs=1)
+        for order in itertools.permutations(bound)
+    ]
+    assert all(item == verdicts[0] for item in verdicts)
+    assert verdicts[0]["verdict"] == "retain"
+    assert verdicts[0]["pairs"] == 1
+    assert verdicts[0]["incumbent"] == 70
+    assert verdicts[0]["candidate"] == 80
 
 
 def test_exact_receipt_replay_counts_as_one_pair():

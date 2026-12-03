@@ -33,8 +33,19 @@ def _binding(sample: dict) -> tuple:
     return (sample["replica"], sample["workload"], sample["repetition"], sample["side"])
 
 
+def _declared_binding(sample: dict):
+    """The frozen plan names one key. A replay does not get to choose another."""
+    binding = sample.get("receipt_binding")
+    if not isinstance(binding, dict):
+        return None
+    needed = ("replica", "workload", "repetition", "side")
+    if any(key not in binding for key in needed):
+        return None
+    return tuple(binding[key] for key in needed)
+
+
 def _receipt_bindings(samples: list[dict]) -> tuple[dict, set]:
-    """Bind one receipt to one frozen key. A cross-key replay is not another pair."""
+    """Keep a receipt only on its plan binding. An unbound cross-key claim is unusable."""
     grouped: dict[str, list] = {}
     for sample in samples:
         receipt = sample.get("receipt")
@@ -46,10 +57,11 @@ def _receipt_bindings(samples: list[dict]) -> tuple[dict, set]:
         if len(bindings) == 1:
             continue
         measurements = {(sample.get("value"), sample.get("ok")) for sample in group}
-        if len(measurements) != 1:
+        declared = {item for item in (_declared_binding(sample) for sample in group) if item}
+        if len(measurements) != 1 or len(declared) != 1 or not declared <= bindings:
             conflicts.add(receipt)
             continue
-        frozen[receipt] = min(bindings)
+        frozen[receipt] = next(iter(declared))
     return frozen, conflicts
 
 
