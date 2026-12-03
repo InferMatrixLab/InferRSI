@@ -1,5 +1,6 @@
 {
   "device": "Ascend 910B1 (64 GiB HBM), single exclusive card, host driver 25.5.0",
+  "expected_on_path_calls": 8,
   "image": {
     "id": "sha256:3babf8fbcd19e7a48009ad7f5273ebe007efade8f5c9c7023b72b96bb07e5b88",
     "reference": "dxw/vllm-omni-npu:v0.34.0-recipe"

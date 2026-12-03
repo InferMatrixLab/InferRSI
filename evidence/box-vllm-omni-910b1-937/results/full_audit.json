@@ -2,6 +2,7 @@
   "checks": {
     "all_arms_domain_empty": true,
     "async_videos_refused_404": true,
+    "check_receipt_binding": true,
     "code_hash_restored": true,
     "code_hashes_present": true,
     "cold_baseline_parity": true,

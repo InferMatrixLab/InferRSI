@@ -73,6 +73,80 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _activation(receipt: dict[str, Any]) -> tuple[str | None, int | None]:
+    identity = receipt.get("identity") or {}
+    activation = identity.get("activation_id")
+    generation = identity.get("generation")
+    if not isinstance(activation, str) or not activation:
+        activation = None
+    if not isinstance(generation, int):
+        generation = None
+    return activation, generation
+
+
+def _check_receipt_binding(
+    receipt: dict[str, Any],
+    *,
+    label: str,
+    media_sha256: str,
+    expected_stage: int,
+    expected_rank: int,
+    expected_pid: int,
+) -> tuple[list[str], str | None, int | None]:
+    """Bind a check receipt to the media bytes and the stage it claims to cover."""
+    issues: list[str] = []
+    if receipt.get("operation") != "check":
+        issues.append(f"{label}: operation={receipt.get('operation')!r} != 'check'")
+    details = receipt.get("details") or {}
+    output = details.get("output") or {}
+    if output.get("sha256") != media_sha256:
+        issues.append(f"{label}: check output sha256 does not match the media bytes")
+    if details.get("stage_id") != expected_stage:
+        issues.append(
+            f"{label}: check stage_id={details.get('stage_id')!r} != {expected_stage!r}"
+        )
+    if not isinstance(output.get("request_id"), str) or not output.get("request_id"):
+        issues.append(f"{label}: check output has no request id")
+    activation, generation = _activation(receipt)
+    if activation is None or generation is None:
+        issues.append(f"{label}: check receipt has no activation identity")
+    participants = details.get("participants") or {}
+    expected_participant = f"stage{expected_stage}/rank{expected_rank}"
+    if expected_participant not in participants:
+        issues.append(f"{label}: participants missing {expected_participant}")
+    else:
+        part = participants[expected_participant] or {}
+        if part.get("activation_id") != activation:
+            issues.append(f"{label}: participant activation differs from the receipt identity")
+        if part.get("operation_id") != details.get("request_id"):
+            issues.append(f"{label}: participant operation differs from the check request")
+    return issues, activation, generation
+
+
+def _operation_binding(
+    receipt: dict[str, Any] | None,
+    *,
+    label: str,
+    expected_operation: str,
+    expected_activation: str | None,
+) -> list[str]:
+    if not isinstance(receipt, dict):
+        return [f"{label}: missing {expected_operation} receipt"]
+    issues: list[str] = []
+    if receipt.get("code") != "ok":
+        issues.append(f"{label}: {expected_operation} code={receipt.get('code')!r}")
+    if receipt.get("operation") != expected_operation:
+        issues.append(
+            f"{label}: operation={receipt.get('operation')!r} != {expected_operation!r}"
+        )
+    activation, _generation = _activation(receipt)
+    if activation is None:
+        issues.append(f"{label}: {expected_operation} receipt has no activation identity")
+    elif expected_activation is not None and activation != expected_activation:
+        issues.append(f"{label}: {expected_operation} does not match the checked activation")
+    return issues
+
+
 def _check_same_request_witness(
     receipt: dict[str, Any],
     *,
@@ -242,6 +316,74 @@ def audit_pilot_bundle(
             "failures": media_issues,
         }
 
+    # 1b. Bind every check receipt to its media bytes, stage, participant and activation.
+    binding_issues: list[str] = []
+    activations: dict[str, tuple[str | None, int | None]] = {}
+
+    def _worker_of(doc: dict[str, Any], label: str) -> dict[str, Any]:
+        worker = (doc.get("startup") or {}).get("worker") or {}
+        if not isinstance(worker.get("stage_id"), int) or not isinstance(worker.get("rank"), int):
+            binding_issues.append(f"{label}: startup worker is missing stage/rank")
+            return {"stage_id": -1, "rank": -1, "pid": -1}
+        return worker
+
+    receipt_map = {
+        "cold-parent-1": (cold1["check_receipt"], cold1, "cold-parent-1"),
+        "cold-parent-2": (cold2["check_receipt"], cold2, "cold-parent-2"),
+        "cold-candidate": (cold_cand["check_receipt"], cold_cand, "cold-candidate"),
+        "hot.base": (hot["base"]["receipt"], hot, "hot.base"),
+        "hot.noop": (hot["noop"]["receipt"], hot, "hot.noop"),
+        "hot.after_noop_undo": (
+            hot["after_noop_undo"]["receipt"],
+            hot,
+            "hot.after_noop_undo",
+        ),
+        "hot.visible": (hot["visible"]["receipt"], hot, "hot.visible"),
+        "hot.restored": (hot["restored"]["receipt"], hot, "hot.restored"),
+    }
+    for media_key, (receipt, doc, label) in receipt_map.items():
+        worker = _worker_of(doc, label)
+        issues, activation, generation = _check_receipt_binding(
+            receipt,
+            label=label,
+            media_sha256=media_bindings[media_key][2] or "",
+            expected_stage=int(worker.get("stage_id", -1)),
+            expected_rank=int(worker.get("rank", -1)),
+            expected_pid=int(worker.get("pid", -1)),
+        )
+        binding_issues.extend(issues)
+        activations[media_key] = (activation, generation)
+
+    hot_activations = [activations[key][1] for key in (
+        "hot.base",
+        "hot.noop",
+        "hot.after_noop_undo",
+        "hot.visible",
+        "hot.restored",
+    )]
+    if None in hot_activations or len(set(hot_activations)) != len(hot_activations):
+        binding_issues.append("hot: check phases do not use distinct activations")
+    elif hot_activations != sorted(hot_activations):
+        binding_issues.append("hot: check activations are not monotonic across phases")
+
+    for label, receipt, operation, activation_key in (
+        ("hot.noop_install", hot.get("noop_install"), "install", "hot.noop"),
+        ("hot.noop_uninstall", hot.get("noop_uninstall"), "uninstall", "hot.after_noop_undo"),
+        ("hot.visible_install", hot.get("visible_install"), "install", "hot.visible"),
+        ("hot.visible_uninstall", hot.get("visible_uninstall"), "uninstall", "hot.restored"),
+        ("hot.state_reset", hot.get("state_reset"), "reset_state", None),
+    ):
+        binding_issues.extend(
+            _operation_binding(
+                receipt,
+                label=label,
+                expected_operation=operation,
+                expected_activation=activations.get(activation_key, (None, None))[0]
+                if activation_key
+                else None,
+            )
+        )
+
     m_cold1 = decoder(media_paths["cold-parent-1"])
     m_cold2 = decoder(media_paths["cold-parent-2"])
     m_cold_cand = decoder(media_paths["cold-candidate"])
@@ -264,7 +406,10 @@ def audit_pilot_bundle(
     hot_base_ok = _compare("hot_parent_vs_cold_parent", m_cold1, "hot.base")
     noop_ok = _compare("hot_noop_vs_cold_parent", m_cold1, "hot.noop")
     noop_undo_ok = _compare("hot_after_noop_undo_vs_cold_parent", m_cold1, "hot.after_noop_undo")
-    control_ok = noop_ok and noop_undo_ok
+    noop_operation_ok = not any(
+        issue.startswith(("hot.noop_install", "hot.noop_uninstall")) for issue in binding_issues
+    )
+    control_ok = noop_ok and noop_undo_ok and noop_operation_ok
 
     hot_vis_ok = _compare("hot_visible_vs_cold_candidate", m_cold_cand, "hot.visible")
     restored_raw_ok = _compare("hot_restored_vs_cold_parent", m_cold1, "hot.restored")
@@ -284,6 +429,7 @@ def audit_pilot_bundle(
     vis_changed = (not vis_vs_parent.video_bit_exact) or (not vis_vs_parent.audio_bit_exact)
 
     checks["media_digest_binding"] = True
+    checks["check_receipt_binding"] = len(binding_issues) == 0
     checks["cold_baseline_parity"] = cold_pair_ok
     checks["hot_parent_parity"] = hot_base_ok
     checks["noop_control_passed"] = control_ok
@@ -303,6 +449,7 @@ def audit_pilot_bundle(
     ):
         if not ok:
             failures.append(f"{label} failed")
+    failures.extend(binding_issues)
 
     # 2. Witness, effective eager, code_hash restoration, and same-request zero witness.
     witness_issues: list[str] = []
@@ -402,10 +549,12 @@ def audit_pilot_bundle(
     )
     srv_in = dr.get("inflight_server_admitted_monotonic")
     srv_post = dr.get("post_settle_server_admitted_monotonic")
+    inflight_answered = dr.get("inflight_answered_monotonic")
     drain_order_ok = (
         same_host_clock
         and isinstance(srv_in, (int, float))
         and isinstance(srv_post, (int, float))
+        and isinstance(inflight_answered, (int, float))
         and isinstance(dw.get("started_monotonic"), (int, float))
         and isinstance(dw.get("leases_drained_monotonic"), (int, float))
         and isinstance(dw.get("settled_monotonic"), (int, float))
@@ -414,6 +563,7 @@ def audit_pilot_bundle(
         and isinstance(probe.get("answered_monotonic"), (int, float))
         and srv_in < dw["started_monotonic"]
         and dw["started_monotonic"] <= dw["leases_drained_monotonic"]
+        and dw["started_monotonic"] <= inflight_answered <= dw["leases_drained_monotonic"]
         and dw["started_monotonic"] <= probe["sent_monotonic"]
         and probe["sent_monotonic"] <= probe["answered_monotonic"]
         and probe["answered_monotonic"] <= dw["settled_monotonic"]
@@ -530,6 +680,75 @@ def build_receipt_index(root_dir: Path, report: dict[str, Any]) -> dict[str, Any
     }
 
 
+SCOPE = "single-stage single-card eager MiniMax-H3 T2VA via /v1/videos/sync"
+LIMITS = (
+    "One exclusive Ascend 910B1 card; multi-card, multi-stage and ACLGraph paths are not covered.",
+    "Media and runtime logs are archived outside Git; the repository keeps the audit, index and "
+    "summary.",
+    "Host paths and the host name are redacted in the published archive.",
+)
+
+
+def _replay_rows(root: Path, report: dict[str, Any], archive_id: str) -> list[dict[str, Any]]:
+    rows = []
+    for arm in REQUIRED_ARMS:
+        doc = _load_json(root / arm / "evidence.json")
+        worker = (doc.get("startup") or {}).get("worker") or {}
+        rows.append(
+            {
+                "id": arm,
+                "status": "pass" if report["verified"] else "fail",
+                "conclusion": (
+                    "audit_pilot_bundle verified"
+                    if report["verified"]
+                    else "audit_pilot_bundle failed"
+                ),
+                "artifact_id": archive_id,
+                "source_record": f"{arm}/evidence.json",
+                "configuration": {
+                    "stage_id": worker.get("stage_id"),
+                    "rank": worker.get("rank"),
+                    "enforce_eager": worker.get("enforce_eager"),
+                    "diffusion_use_graph": worker.get("diffusion_use_graph"),
+                },
+            }
+        )
+    return rows
+
+
+def replay_summary(root: Path, report: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "campaign": root.name,
+        "verdict": "PASS" if report["verified"] else "FAIL",
+        "scope": SCOPE,
+        "verified": report["verified"],
+        "rollback_verdict": report["rollback_verdict"],
+        "checks": report["checks"],
+        "comparisons": len(report["comparisons"]),
+        "parity_rule_mode": report["parity_rule"].get("mode"),
+        "expected_on_path_calls": report["expected_on_path_calls"],
+        "failures": report["failures"],
+        "limits": list(LIMITS),
+    }
+
+
+def write_replay_results(
+    root_dir: Path, report: dict[str, Any], out_dir: Path, archive_id: str
+) -> None:
+    """Write the verifier-contract trial index and summary from receipts alone."""
+    root = Path(root_dir)
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    rows = _replay_rows(root, report, archive_id)
+    (out / "trials.jsonl").write_text(
+        "\n".join(json.dumps(row, sort_keys=True) for row in rows) + "\n", encoding="utf-8"
+    )
+    (out / "summary.json").write_text(
+        json.dumps(replay_summary(root, report), indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit #937 vLLM-Omni Ascend 910B1 pilot bundle")
     parser.add_argument("--root", required=True, help="Pilot run directory containing arm folders")
@@ -538,14 +757,32 @@ def main(argv: list[str] | None = None) -> int:
         "--index-out",
         help="Optional path to write the path-relative receipt index (sha256 of every file)",
     )
+    parser.add_argument(
+        "--results-dir",
+        help="Optional directory to write trials.jsonl and summary.json for verifier replay",
+    )
+    parser.add_argument(
+        "--archive-id",
+        default="",
+        help="Archive identifier recorded in each trial (defaults to the root directory name)",
+    )
+    parser.add_argument(
+        "--expected-calls",
+        type=int,
+        default=None,
+        help="Frozen on-path call count; defaults to the cold-parent-1 observation",
+    )
     args = parser.parse_args(argv)
 
-    report = audit_pilot_bundle(Path(args.root))
+    root = Path(args.root)
+    report = audit_pilot_bundle(root, expected_calls=args.expected_calls)
     rendered = json.dumps(report, indent=2, sort_keys=True)
     if args.output:
         Path(args.output).write_text(rendered + "\n", encoding="utf-8")
+    if args.results_dir:
+        write_replay_results(root, report, Path(args.results_dir), args.archive_id or root.name)
     if args.index_out:
-        index = build_receipt_index(Path(args.root), report)
+        index = build_receipt_index(root, report)
         Path(args.index_out).write_text(
             json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
