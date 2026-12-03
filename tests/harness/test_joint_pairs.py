@@ -1,6 +1,6 @@
 """CPU fixture for the joint-close pairing rule. The numbers are not measurements."""
 
-from inferrsi.harness.joint_pairs import joint_verdict
+from inferrsi.harness.manager.joint_pairs import joint_verdict
 
 
 def _sample(replica, side, value, repetition=1, workload="clip", ok=True, receipt=None):
