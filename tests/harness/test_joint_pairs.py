@@ -290,6 +290,30 @@ def test_an_unkeyable_row_beside_a_valid_arm_drops_that_pair():
     assert verdict["candidate"] == 70
 
 
+def test_an_unattributable_row_drops_every_pair():
+    rows = [
+        _sample("lane", "incumbent", 100),
+        _sample("lane", "candidate", 80),
+    ]
+    listed = _sample(["lane"], "candidate", 120)
+    missing = _sample("lane", "candidate", 120)
+    del missing["replica"]
+    other = [
+        _sample("lane", "incumbent", 100, repetition=2),
+        _sample("lane", "candidate", 70, repetition=2),
+    ]
+    for bad in (listed, missing):
+        verdicts = [
+            joint_verdict(list(order), minimum_pairs=1)
+            for order in itertools.permutations(rows + [bad])
+        ]
+        assert all(item["verdict"] == "retain" and item["pairs"] == 0 for item in verdicts)
+        wider = joint_verdict(rows + other + [bad], minimum_pairs=1)
+        assert wider["verdict"] == "retain"
+        assert wider["pairs"] == 0
+        assert {item["repetition"] for item in wider["dropped"]} == {1, 2}
+
+
 def test_an_unkeyable_sample_drops_the_pair_instead_of_raising():
     listed = _sample("lane", "candidate", 80, receipt=["cand-1"])
     missing = _sample("lane", "candidate", 80)

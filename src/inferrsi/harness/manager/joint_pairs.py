@@ -174,14 +174,19 @@ def pair_samples(samples: list[dict], receipt_plan=None) -> tuple[list[dict], li
     frozen, conflicts = _receipt_bindings(samples, receipt_plan)
     grouped: dict[tuple, dict[str, list]] = {}
     poisoned = set()
+    names_no_pair = False
     for sample in samples:
         if not _usable_sample(sample):
             key = _pair_key(sample)
-            if key is not None:
+            if key is None:
+                names_no_pair = True
+            else:
                 poisoned.add(key)
             continue
         key = (sample["replica"], sample["workload"], sample["repetition"])
         grouped.setdefault(key, {}).setdefault(sample["side"], []).append(sample)
+    if names_no_pair:
+        poisoned.update(grouped)
     for key in poisoned:
         grouped.setdefault(key, {})
     pairs, dropped = [], []
