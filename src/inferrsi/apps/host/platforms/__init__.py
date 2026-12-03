@@ -24,21 +24,38 @@ def _framed_cells(line: str) -> list[str] | None:
     return [cell.strip() for cell in stripped[1:-1].split("|")]
 
 
-def _npu_smi_records(stdout: str) -> list[dict]:
-    """Read one record per NPU row of the framed `npu-smi info` table.
+_NPU_HEALTH_VALUES = frozenset({"ok", "warning", "alarm", "critical", "general", "unknown"})
 
-    Each NPU row is "<id> <name>" (for example "0 910B3"). Its chip row repeats
-    the NPU ID followed by the chip index, and process rows carry a PID, so only
-    the two-token row with an alphabetic name identifies a device.
+
+def _is_npu_process_header(cells: list[str]) -> bool:
+    return len(cells) >= 2 and any(
+        "process" in cell.casefold() or "pid" in cell.casefold() for cell in cells
+    )
+
+
+def _npu_smi_records(stdout: str) -> list[dict]:
+    """Read one record per NPU row of the framed `npu-smi info` device table.
+
+    Each device summary row has 3 pipe-framed cells: ``<id> <name...> | <health> | ...``.
+    This handles Ascend A3 SKUs without ASCII letters (for example ``910_9391``),
+    multi-token model names (for example ``910 ProB``), and numeric-only names
+    (``910``), while skipping chip detail rows (PCI Bus-Id or ``NA`` in column 2)
+    and stopping before the trailing process table.
     """
     records = []
     for line in stdout.splitlines():
         cells = _framed_cells(line)
         if cells is None:
             continue
+        if _is_npu_process_header(cells):
+            break
+        if len(cells) != 3 or cells[1].casefold() not in _NPU_HEALTH_VALUES:
+            continue
         head = cells[0].split()
-        if len(head) == 2 and head[0].isdigit() and re.search(r"[A-Za-z]", head[1]):
-            records.append({"id": head[0], "name": head[1]})
+        if len(head) >= 2 and head[0].isdigit():
+            name = " ".join(head[1:])
+            if name.casefold() not in {"na", "n/a"}:
+                records.append({"id": head[0], "name": name})
     return records
 
 
