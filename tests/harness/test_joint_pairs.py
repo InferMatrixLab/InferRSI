@@ -244,6 +244,19 @@ def test_exact_receipt_replay_counts_as_one_pair():
     assert verdict["pairs"] == 1
 
 
+def test_an_overflowing_integer_measurement_drops_the_pair():
+    verdict = joint_verdict(
+        [
+            _sample("lane", "incumbent", 100),
+            _sample("lane", "candidate", 10**400),
+        ],
+        minimum_pairs=1,
+    )
+    assert verdict["verdict"] == "retain"
+    assert verdict["pairs"] == 0
+    assert verdict["dropped"][0]["reason"] == "candidate invalid measurement"
+
+
 def test_boolean_and_infinite_measurements_do_not_promote():
     boolean = joint_verdict(
         [

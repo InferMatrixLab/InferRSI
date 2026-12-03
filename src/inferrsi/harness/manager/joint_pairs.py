@@ -21,12 +21,16 @@ def _median(values: list[float]) -> float:
 def _invalid_measurement(sample: dict) -> bool:
     """A measurement is a finite number marked ok. Booleans and infinities are not."""
     value = sample.get("value")
-    return (
+    if (
         sample.get("ok") is not True
         or type(value) not in (int, float)
         or isinstance(value, bool)
-        or not math.isfinite(value)
-    )
+    ):
+        return True
+    try:
+        return not math.isfinite(value)
+    except OverflowError:
+        return True
 
 
 def _binding(sample: dict) -> tuple:
