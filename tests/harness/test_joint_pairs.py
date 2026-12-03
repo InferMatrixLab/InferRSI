@@ -142,6 +142,35 @@ def test_a_replay_cannot_pair_a_receipt_with_another_incumbent():
     assert verdicts[0]["candidate"] == 80
 
 
+def test_a_single_copy_on_another_key_does_not_pair():
+    # The only copy says it belongs to repetition 2, but it is filed under 1.
+    def rows(candidate_last):
+        candidate = _sample("lane", "candidate", 80, repetition=1, receipt="c-1")
+        candidate["receipt_binding"] = _plan_binding(2, "candidate")
+        incumbent = _sample("lane", "incumbent", 100, repetition=1, receipt="incumbent-1")
+        return [incumbent, candidate] if candidate_last else [candidate, incumbent]
+
+    for candidate_last in (False, True):
+        verdict = joint_verdict(rows(candidate_last), minimum_pairs=1)
+        assert verdict["verdict"] == "retain"
+        assert verdict["pairs"] == 0
+        assert "conflicting receipt binding" in verdict["dropped"][0]["reason"]
+
+
+def test_a_receipt_on_its_declared_binding_still_counts():
+    candidate = _sample("lane", "candidate", 80, repetition=1, receipt="c-1")
+    candidate["receipt_binding"] = _plan_binding(1, "candidate")
+    verdict = joint_verdict(
+        [
+            _sample("lane", "incumbent", 100, repetition=1, receipt="incumbent-1"),
+            candidate,
+        ],
+        minimum_pairs=1,
+    )
+    assert verdict["verdict"] == "promote"
+    assert verdict["pairs"] == 1
+
+
 def test_exact_receipt_replay_counts_as_one_pair():
     samples = [
         _sample("lane", "incumbent", 100, receipt="incumbent-1"),

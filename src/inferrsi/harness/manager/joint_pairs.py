@@ -54,10 +54,10 @@ def _receipt_bindings(samples: list[dict]) -> tuple[dict, set]:
     frozen, conflicts = {}, set()
     for receipt, group in grouped.items():
         bindings = {_binding(sample) for sample in group}
-        if len(bindings) == 1:
+        declared = {item for item in (_declared_binding(sample) for sample in group) if item}
+        if len(bindings) == 1 and (not declared or declared == bindings):
             continue
         measurements = {(sample.get("value"), sample.get("ok")) for sample in group}
-        declared = {item for item in (_declared_binding(sample) for sample in group) if item}
         if len(measurements) != 1 or len(declared) != 1 or not declared <= bindings:
             conflicts.add(receipt)
             continue
