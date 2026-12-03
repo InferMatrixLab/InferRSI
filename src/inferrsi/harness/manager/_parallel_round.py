@@ -2107,12 +2107,20 @@ def _close_round_holding_lock(
                 verdict["incumbent"], verdict["candidate"], plan["metric"]["better"]
             )
         if verdict["verdict"] != "promote":
+            # Assess hard-rejects stay FAIL in the joint-failure note; the close
+            # body still records retained/retain for the round outcome.
+            failure_verdict = (
+                "FAIL"
+                if verdict["reason"]
+                in {"replica assess FAIL", "no replica assess PASS"}
+                else verdict["verdict"]
+            )
             _write_joint_failure(
                 round_dir,
                 plan,
                 selected,
                 {
-                    "verdict": verdict["verdict"],
+                    "verdict": failure_verdict,
                     "reasons": [verdict["reason"]],
                     "improvement_pct": improvement,
                 },
