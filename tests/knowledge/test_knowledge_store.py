@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import py_compile
 import sqlite3
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from inferrsi.knowledge.knowledge_operations import (
     RevisionConflict,
 )
 from inferrsi.knowledge.knowledge_store import KnowledgeStore
+from inferrsi.knowledge.skill_catalog import is_bytecode_cache
 
 REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "src/inferrsi/knowledge/data/skill_library"
@@ -408,14 +410,32 @@ def test_real_shared_resource_bundle_keeps_old_dependency_bytes(tmp_path):
         )
 
 
-def _digest(paths):
+def _digest(paths, *, base=REPO):
     digest = hashlib.sha256()
     for root in paths:
         files = sorted(p for p in root.rglob("*") if p.is_file()) if root.is_dir() else [root]
         for path in files:
-            digest.update(path.relative_to(REPO).as_posix().encode())
+            # Parallel tests import evidence validators and can generate bytecode here.
+            if is_bytecode_cache(path):
+                continue
+            digest.update(path.relative_to(base).as_posix().encode())
             digest.update(path.read_bytes())
     return digest.hexdigest()
+
+
+def test_source_digest_ignores_import_bytecode(tmp_path):
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    validator = evidence / "validator.py"
+    validator.write_text("value = 1\n", encoding="utf-8")
+    before = _digest([evidence], base=tmp_path)
+
+    cache = evidence / "__pycache__" / f"validator.{sys.implementation.cache_tag}.pyc"
+    py_compile.compile(str(validator), cfile=str(cache), doraise=True)
+    assert _digest([evidence], base=tmp_path) == before
+
+    validator.write_text("value = 2\n", encoding="utf-8")
+    assert _digest([evidence], base=tmp_path) != before
 
 
 def test_operations_leave_sources_evidence_and_matrices_unchanged(tmp_path):

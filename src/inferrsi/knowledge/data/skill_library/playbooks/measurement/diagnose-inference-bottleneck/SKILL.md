@@ -173,9 +173,42 @@ the hypothesis is not supported, return to step 2 and re-measure another hotspot
 | The local mechanism changes as predicted, with comparable work and quality, but the target shows no demonstrated gain | This round did not support the proposed end-to-end attribution. Lower this candidate's priority under these conditions and inspect overlap, other queues or the next dependency. Distinguish a noisy small delta from a measured regression. |
 | The local intervention missed its target, the endpoint or clock is missing, work differs, or the measurements cannot discriminate between predictions | Insufficient evidence. Name the missing marker, comparison or signal. Use the frozen campaign policy to determine candidate retention separately. |
 
-Write the evidence as a UTF-8 text file for `inferrsi session diagnose --directory
-<campaign-dir> --bottleneck '<scoped hypothesis>' --evidence <summary.txt>`.
-The following prompts can help organize the summary.
+Keep the result of each step as you work. At baseline and after a controlled
+round, submit the seven results together with the UTF-8 measurement summary:
+
+```sh
+inferrsi session diagnose --directory <campaign-dir> --bottleneck '<scoped hypothesis>' \
+  --evidence summary.txt --step-results steps.json
+```
+
+Use an ordered UTF-8 JSON array for `steps.json` (up to 64 KiB). Write the
+observed value and its evidence location in `result`, or give the reason a
+step is pending or skipped. For example, a baseline diagnosis could record:
+
+```json
+[
+  {"step":"objective","status":"recorded","result":"Decode TPOT at concurrency 8, in ms per output token."},
+  {"step":"hotspot","status":"recorded","result":"The longest decode interval is step 42 in worker.json."},
+  {"step":"scope","status":"recorded","result":"Request 17 and worker step 42 share the same clock."},
+  {"step":"metrics","status":"recorded","result":"A 3 ms host submission gap precedes device work in step 42."},
+  {"step":"attribution","status":"recorded","result":"Late host submission is the candidate limit."},
+  {"step":"kernel","status":"skipped","result":"The observed gap precedes kernel execution."},
+  {"step":"confirmation","status":"pending","result":"Measure the effect of earlier submission on TPOT."}
+]
+```
+
+After a round uses a structured diagnosis, open `diagnosis.trace.json` at the
+campaign root. The outer `traceEvents` array contains one object per submitted
+round in numeric order. Find the desired `round`, read `diagnoses[].bottleneck`,
+then inspect that object's `traceEvents[].args.result`. Each distinct diagnosis
+used by that round contributes seven steps, including a diagnosis reused from
+an earlier round. Rounds without seven-step results have an empty event array.
+For Perfetto, extract the round object, for example with
+`jq '.traceEvents[] | select(.round == 1)' diagnosis.trace.json > round-001.trace.json`.
+Timestamps mark when the diagnosis was recorded. Use the referenced profiler
+artifacts for measured intervals.
+
+The following prompts can help organize `summary.txt`.
 
 ```text
 Metric and scope (unit, endpoints, useful work, quality):

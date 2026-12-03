@@ -294,10 +294,10 @@ def _prepared(prepared: dict) -> None:
     if timestamp is not None:
         _require(isinstance(timestamp, str)
                  and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z",
-                                  timestamp) is not None,
+                                  timestamp, re.ASCII) is not None,
                  "Invalid preparation timestamp.")
         try:
-            datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            datetime.fromisoformat(timestamp[:19])
         except ValueError:
             raise PreparationError("InvalidRequest", "Invalid preparation timestamp.") from None
     _require(isinstance(prepared["resources"], list), "Expected prepared resources.")

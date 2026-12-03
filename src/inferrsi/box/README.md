@@ -14,6 +14,10 @@ the patch stack. The Harness supplies lifecycle and cleanup when it owns a
 service. A Lab can route `check` through its engine's workload path and return
 the same receipt with actual participant witnesses.
 
+## Architecture
+
+![InferRSI Box architecture. The controller uses the Lab to exchange commands and receipts with the worker over versioned local JSON. The worker endpoint dispatches patch transactions and collects execution witnesses. Optional engine adapters route native workloads.](../../../docs/assets/box-architecture-zh-CN.png)
+
 The five operations are available through `inferrsi.box.control.Box`.
 
 | Operation | Behavior |
@@ -30,38 +34,52 @@ verified reversal advances the generation and creates a fresh activation.
 `accept_evidence(receipt)` admits only a settled check from the current
 activation. Call `close()` when finished and inspect its cleanup result.
 
-Box parses and compiles candidates in `prepare`. It resolves imports and
-decorators from already loaded namespaces or staged declarations without
-running them. During commit, new functions use the actual module dictionary
-as their global namespace. A journal restores prior object identities on
-uninstall or rollback, including the inverse of a partially settled group
-uninstall.
+Box checks import policy and compiles candidate code during `prepare`.
+At the commit safe point, CPython evaluates imports, constants, annotations,
+and decorators. New functions use the live module dictionary as their global
+namespace. The journal restores prior bindings on uninstall or rollback and
+restores escaped nested functions when a compatible earlier version exists.
+An unverifiable reversal isolates the participant until verified respawn.
 
 - A nonempty `targets` list keeps the original body-only admission, including
   unchanged signatures, defaults, decorators, closures, and module bindings.
   Omit `targets` on the wire or pass `targets=()` for structural discovery.
   Box applies the enrolled target policy to the discovered definitions.
 - Structural edits support compatible function signatures and defaults,
-  declared constants, imports from loaded or same-patch modules, and added
-  functions and methods. Supported auxiliary classes and decorators use
-  verified construction semantics. A surviving reference to a removed method
+  declared constants, added functions and methods, and new auxiliary classes.
+  New imports may use loaded modules, the standard library, same-patch created
+  modules, or sources admitted by the adapter's import policy. A surviving
+  reference to a removed method
   must resolve to a callable fallback. Box also checks ordinary Python fallback
   signatures for unambiguous direct calls with fixed argument counts and names.
-  In-place constructor or JIT signature changes, direct JIT deletion, and
-  unresolved cold imports require a restart.
+  Constructor changes on existing classes, in-place JIT signature changes,
+  and unauthorized cold imports require a restart. JIT deletion requires the
+  same caller and alias checks as Python definitions and clears launch hooks
+  and caches.
   To switch a JIT signature in a live process, add a renamed kernel and update
   the wrapper in the same patch.
 - `PatchSpec(action="create", base_hash=None, targets=())` creates a dotted,
-  previously unused module in memory. `CompoundPatchSpec` orders staged
-  dependencies before their callers and retires them in reverse. CPU workers
+  previously unused module in memory and executes its source at commit.
+  `CompoundPatchSpec` orders both created and edited modules by their new
+  imports and retires them in reverse. CPU workers
   opt in through an `Endpoint` `create_module_policy` callback returning the
   approved virtual source path. Native adapters derive that approval from
   their module allowlist or prefixes and source roots.
 
 The Lab declares reset items, admits trusted candidate sources, and owns
-quiescence. Each managed workload stays within its admitted lifetime. Python
-witnesses count AST-inserted hits and keep the canonical `code_hash`. Native
-JIT witnesses report launches and compiled cache entries. Source receipts
+quiescence. During native construction and journal reversal, Box checks existing containers
+reachable through built-in containers in managed namespaces, including dict key order.
+A failed construction also checks the attribute dicts of live objects reachable from
+managed namespaces. The profile's `RequestState` snapshots, restores, and resets the
+state it owns. A clean `rolled_back` receipt requires all of these checks; any other
+observed change returns `in_doubt` and isolates the Box until a verified respawn.
+Effects Box cannot observe, such as files, devices, or objects reachable only through
+C extensions, remain the responsibility of the Lab's candidate admission.
+
+Python witnesses count AST-inserted hits and keep the canonical `code_hash`. Native
+JIT witnesses report launches and compiled cache entries. The JIT rebuild runs
+after Python declarations have been bound so caller discovery sees new kernels.
+Device launches occur in the admitted workload. Source receipts
 include a deterministic `structure_hash`, and mutation receipts include
 `structure_hashes` by module. The native coordinator checks those hashes
 across worker ranks. Box controls registered Python bindings and the reset
