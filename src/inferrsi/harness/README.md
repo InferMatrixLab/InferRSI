@@ -251,13 +251,19 @@ allows the decoder to intersect preparation time with device idle gaps on the tr
 The coverage fields report ignored events, partial lanes and output limits.
 
 `project(summary, scopes)` returns elapsed microseconds and counters for one capture.
-For a diagnostic comparison, pass the two lists of `DiagnosticCapture` bindings from
-the workload manifest to [`compare_diagnostics`](evaluator/profile_diagnostics.py),
-along with the expected revisions, repetition IDs and scope names. Each binding identifies
-a retained capture, comparison, workload, logical rank, clock (`single_trace_us`) and
-window definition. These manifest fields describe the capture protocol. The reader
-checks the immutable receipt, raw bytes, exported rank when present, independent attempt
-identities and common protocol before joining by repetition. Named scopes must resolve to
+For a diagnostic comparison, freeze a JSON manifest before analysis and record the
+SHA-256 of its exact bytes in the workload plan. Each key is the collecting attempt's
+ID from its immutable receipt. The corresponding object contains `capture_id`,
+`revision`, `repetition` (an integer), `comparison`, `workload`, `rank`, `clock`
+(`single_trace_us`) and `window`. Use a separate entry for each collecting attempt.
+
+Pass the baseline and candidate `DiagnosticCapture` lists to
+[`compare_diagnostics`](evaluator/profile_diagnostics.py) with the expected revisions,
+repetition IDs and scope names. Pass the manifest path as `manifest` and the digest
+from the frozen plan as `manifest_sha256`. The reader verifies the manifest bytes
+(up to 1 MiB), finds each binding by the retained receipt's attempt ID and checks its
+capture ID and labels before comparing repetitions. Missing or mismatched bindings
+yield `unavailable`. Named scopes must resolve to
 the same nested path and host or device domain in both arms. Use the decimal rank from
 `distributedInfo.rank` when exported. Elapsed durations can be paired across captures
 with different clock origins. An incomplete or incompatible set returns `unavailable`.

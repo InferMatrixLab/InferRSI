@@ -1,11 +1,14 @@
 """Compare independently retained diagnostic repetitions outside the formal sample ledger."""
 
+import hashlib
+import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ..profiler import decode_profile, project
 from ..records import load_profile_receipt, read_retained_profile
+from ..records.optimization_log import read_regular
 from ..records.profile_evidence import DecoderVersion
 from .measurement import profile_evidence
 
@@ -23,6 +26,13 @@ class DiagnosticCapture:
     window: str
 
 
+def _unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate field or attempt ID in diagnostic manifest")
+    return fields
+
+
 def compare_diagnostics(
     root: Path,
     baseline: Sequence[DiagnosticCapture],
@@ -32,6 +42,8 @@ def compare_diagnostics(
     candidate_revision: str,
     repetitions: Sequence[int],
     scopes: Sequence[str],
+    manifest: Path | None = None,
+    manifest_sha256: str | None = None,
     reference_regions: Sequence[str] = (),
     family_size: int = 1,
 ) -> dict:
@@ -51,6 +63,15 @@ def compare_diagnostics(
     seen_captures, seen_attempts = set(), set()
     sides = []
     try:
+        if manifest is None or not manifest_sha256:
+            raise ValueError("Missing frozen diagnostic manifest or SHA-256")
+        limit = 1 << 20
+        raw = read_regular(manifest, limit)
+        if len(raw) > limit or hashlib.sha256(raw).hexdigest() != manifest_sha256:
+            raise ValueError("Diagnostic manifest exceeds the size limit or differs from its pin")
+        planned = json.loads(raw, object_pairs_hook=_unique_fields)
+        if not isinstance(planned, dict):
+            raise ValueError("Expected a diagnostic manifest keyed by attempt ID")
         for captures, revision in ((baseline, baseline_revision), (candidate, candidate_revision)):
             by_rep = {c.repetition: c for c in captures}
             if (
@@ -93,6 +114,13 @@ def compare_diagnostics(
                 trace_rank = summary["coverage"]["rank"]
                 if trace_rank is not None and c.rank != str(trace_rank):
                     raise ValueError("Diagnostic rank does not match the trace")
+                binding = planned.get(receipt.attempt_id)
+                if (
+                    not isinstance(binding, dict)
+                    or type(binding.get("repetition")) is not int
+                    or binding != {**asdict(c), "revision": receipt.revision}
+                ):
+                    raise ValueError("Capture does not match its frozen diagnostic binding")
                 projected = project(summary, scopes)
                 paths = sorted(
                     (row["domain"], tuple(row["path"]))
@@ -107,5 +135,5 @@ def compare_diagnostics(
         return profile_evidence(
             *sides, reference_regions=reference_regions, family_size=family_size
         )
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         return {"status": "unavailable", "reason": str(error)}

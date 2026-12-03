@@ -150,7 +150,29 @@ def _captures(root, revision, duration, *, category="user_annotation", nested=Fa
     return result
 
 
+def _frozen_plan(root):
+    plan = {
+        f"attempt-{rev}-{rep}": {
+            "capture_id": f"capture-{rev}-{rep}",
+            "revision": rev,
+            "repetition": rep,
+            "comparison": "comparison",
+            "workload": "load",
+            "rank": "0",
+            "clock": "single_trace_us",
+            "window": "one request",
+        }
+        for rev in ("base", "candidate")
+        for rep in range(MIN_PAIRS)
+    }
+    path = root / "diagnostic-manifest.json"
+    raw = json.dumps(plan).encode()
+    path.write_bytes(raw)
+    return {"manifest": path, "manifest_sha256": hashlib.sha256(raw).hexdigest()}
+
+
 def test_only_complete_independent_pairs_can_explain_a_mechanism(tmp_path):
+    plan = _frozen_plan(tmp_path)
     baseline = _captures(tmp_path, "base", 20)
     candidate = _captures(tmp_path, "candidate", 10)
     observation = tmp_path / "rounds" / "1" / "observation.json"
@@ -162,7 +184,7 @@ def test_only_complete_independent_pairs_can_explain_a_mechanism(tmp_path):
     )
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
 
-    def compare(captures, *, scopes=("stage",), base=baseline):
+    def compare(captures, *, scopes=("stage",), base=baseline, frozen=plan):
         return compare_diagnostics(
             tmp_path,
             base,
@@ -171,6 +193,7 @@ def test_only_complete_independent_pairs_can_explain_a_mechanism(tmp_path):
             candidate_revision="candidate",
             repetitions=range(MIN_PAIRS),
             scopes=scopes,
+            **frozen,
         )
 
     evidence = compare(candidate[::-1])
@@ -181,6 +204,13 @@ def test_only_complete_independent_pairs_can_explain_a_mechanism(tmp_path):
         "expect": [{"region": "stage", "direction": "increase"}],
     }
     assert explain(reverse, evidence)["status"] == "contradicted"
+    swapped = [
+        replace(candidate[0], capture_id=candidate[1].capture_id),
+        replace(candidate[1], capture_id=candidate[0].capture_id),
+        *candidate[2:],
+    ]
+    swapped_evidence = compare(swapped)
+    assert "frozen diagnostic binding" in swapped_evidence["reason"]
     cases = [candidate[:-1], [candidate[0], *candidate[:-1]]]
     for change in (
         {"capture_id": candidate[0].capture_id},
@@ -197,6 +227,13 @@ def test_only_complete_independent_pairs_can_explain_a_mechanism(tmp_path):
     assert "rank does not match" in compare(wrong_rank, base=wrong_base)["reason"]
     for observed in [
         *(compare(c) for c in cases),
+        swapped_evidence,
+        compare(candidate, frozen={}),
+        compare(candidate, frozen={**plan, "manifest_sha256": "0" * 64}),
+        compare(
+            [replace(c, workload="another load") for c in candidate],
+            base=[replace(c, workload="another load") for c in baseline],
+        ),
         compare(candidate, scopes=["absent"]),
         compare(candidate[:-1], base=baseline[:-1]),
     ]:
@@ -209,6 +246,7 @@ def test_only_complete_independent_pairs_can_explain_a_mechanism(tmp_path):
     ("category", "nested"), [("gpu_user_annotation", False), ("user_annotation", True)]
 )
 def test_same_leaf_in_different_scope_or_domain_cannot_explain(tmp_path, category, nested):
+    plan = _frozen_plan(tmp_path)
     baseline = _captures(tmp_path, "base", 20)
     candidate = _captures(tmp_path, "candidate", 10, category=category, nested=nested)
     observed = compare_diagnostics(
@@ -219,6 +257,7 @@ def test_same_leaf_in_different_scope_or_domain_cannot_explain(tmp_path, categor
         candidate_revision="candidate",
         repetitions=range(MIN_PAIRS),
         scopes=["stage"],
+        **plan,
     )
     assert observed["status"] == "unavailable"
     assert explain(_MECHANISM, observed)["status"] == "unverifiable"
