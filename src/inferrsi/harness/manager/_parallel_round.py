@@ -1075,7 +1075,10 @@ def _samples_from_replica_run(
     return samples, receipt_plan
 
 
-def _improvement_pct(incumbent: float, candidate: float, better: str) -> float | None:
+def _paired_improvement_pct(
+    incumbent: float, candidate: float, better: str
+) -> float | None:
+    """Percent gain from the paired medians. Not the lane-receipt helper below."""
     if incumbent == 0 or not math.isfinite(incumbent) or not math.isfinite(candidate):
         return None
     change = (candidate - incumbent) / incumbent * 100
@@ -1540,6 +1543,7 @@ def _close_round_holding_lock(
     samples: list[dict] = []
     receipt_plan: dict = {}
     promote_run_dir: Path | None = None
+    incomplete_any = False
     workload = plan["metric"]["name"]
     repeats = plan["metric"]["repeats"]
     minimum_pairs = plan.get("minimum_pairs", 1)
@@ -1712,22 +1716,76 @@ def _close_round_holding_lock(
                 meta["reason"] = str(exc)
                 continue
             finished_any = True
-            if failures:
+            evaluation = json.loads((run_dir / "evaluation.json").read_text(encoding="utf-8"))
+            meta["run_dir"] = str(run_dir)
+            meta["assess"] = evaluation.get("verdict")
+            if failures or evaluation.get("improvement_pct") is None:
+                incomplete_any = True
                 meta["ready"] = False
-                meta["reason"] = failures[-1]
+                meta["reason"] = (
+                    failures[-1]
+                    if failures
+                    else "; ".join(evaluation.get("reasons") or ["incomplete"])
+                )
+                continue
+            if evaluation.get("verdict") != "PASS":
+                meta["ready"] = False
+                meta["reason"] = "replica assess did not PASS"
+                meta["reasons"] = evaluation.get("reasons")
+                continue
             replica_samples, replica_plan = _samples_from_replica_run(
                 run_dir, replica=replica, workload=workload, repeats=repeats
             )
             samples.extend(replica_samples)
             receipt_plan.update(replica_plan)
-            meta["run_dir"] = str(run_dir)
-            if promote_run_dir is None and meta.get("ready"):
+            if promote_run_dir is None:
                 promote_run_dir = run_dir
 
         evidence_dir = round_dir / "runs" / "joint-close"
         evidence_dir.mkdir(parents=True, exist_ok=True)
         write_json(evidence_dir / "samples.json", samples)
         write_json(evidence_dir / "receipt-plan.json", receipt_plan)
+
+        if not samples:
+            if incomplete_any or not finished_any:
+                return {
+                    "status": "refused",
+                    "composition": JOINT_COMPOSITION,
+                    "reason": next(
+                        (
+                            item.get("reason")
+                            for item in replicas_meta
+                            if item.get("reason")
+                        ),
+                        "replica measurement incomplete",
+                    ),
+                    "composed": composed,
+                    "dropped": dropped,
+                    "devices": devices_all,
+                    "replicas": replicas_meta,
+                    "run_dir": str(evidence_dir),
+                }
+            _write_joint_failure(
+                round_dir,
+                plan,
+                selected,
+                {
+                    "verdict": "FAIL",
+                    "reasons": ["no replica assess PASS"],
+                    "improvement_pct": None,
+                },
+                evidence_dir,
+            )
+            return finish(
+                reason="no replica assess PASS",
+                composed=composed,
+                devices=devices_all,
+                replicas=replicas_meta,
+                pairs=0,
+                dropped_pairs=[],
+                verdict="retain",
+                run_dir=str(evidence_dir),
+            )
 
         verdict = joint_verdict(
             samples,
@@ -1737,7 +1795,7 @@ def _close_round_holding_lock(
         )
         improvement = None
         if "incumbent" in verdict and "candidate" in verdict:
-            improvement = _improvement_pct(
+            improvement = _paired_improvement_pct(
                 verdict["incumbent"], verdict["candidate"], plan["metric"]["better"]
             )
         if verdict["verdict"] != "promote":

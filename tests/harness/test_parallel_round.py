@@ -1447,8 +1447,8 @@ def test_joint_failure_of_lane_winners_writes_the_summary(tmp_path):
     assert not (round_dir / "successor").exists()
     note = json.loads((round_dir / "knowledge" / "joint-failure.json").read_text(encoding="utf-8"))
     assert note["kind"] == "inferrsi.parallel_round.joint_failure"
-    assert note["verdict"] == "retain"
-    assert closed["reason"] == "not strictly better"
+    assert note["verdict"] == "FAIL"
+    assert closed["reason"] == "no replica assess PASS"
     assert {item["ticket"] for item in note["tickets"]} == set(tickets)
     assert {item["lane_id"] for item in note["tickets"]} == {"L1", "L2"}
 
