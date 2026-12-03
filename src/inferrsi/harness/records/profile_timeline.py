@@ -15,6 +15,7 @@ import os
 import re
 import stat
 import uuid
+import zlib
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
@@ -191,17 +192,24 @@ class _TraceReader:
                 return value
 
 
-def _events(stream):
+def _events(stream, *, metadata=None):
     r = _TraceReader(stream)
+    def read_field(key):
+        value = r.value()
+        if metadata is not None and key in metadata:
+            metadata[key] = value
+
     wrapped = r.peek() == "{"
     if wrapped:
         r.token("{")
         while r.peek() != "}":
             key = r.value()
+            if metadata is not None and not isinstance(key, str):
+                raise ValueError("expected a trace object key")
             r.token(":")
             if key == "traceEvents":
                 break
-            r.value()
+            read_field(key)
             if r.peek() == "}":
                 break
             r.token(",")
@@ -221,28 +229,35 @@ def _events(stream):
     if wrapped:
         while r.peek() == ",":
             r.token(",")
-            r.value()
+            key = r.value()
+            if metadata is not None and (not isinstance(key, str) or key == "traceEvents"):
+                raise ValueError("invalid or duplicate trace object key")
             r.token(":")
-            r.value()
+            read_field(key)
         r.token("}")
     if r.peek():
         raise ValueError("unexpected trailing profile data")
 
 
-def compile_profile_trace(raw: bytes, compressed: bool) -> tuple[dict, bytes]:
+def iter_profile_events(raw: bytes, compressed: bool, *, metadata: dict | None = None):
+    """Stream the events of one Chrome trace through the bounded JSON reader."""
     source = io.BytesIO(raw)
     binary = gzip.GzipFile(fileobj=source) if compressed else source
-    names, lanes, rows = {}, {}, []
     with io.TextIOWrapper(binary, encoding="utf-8-sig") as stream:
-        for e in _events(stream):
-            if not _duration(e):
-                continue
-            identity = _lane(e)
-            if identity not in lanes and len(lanes) >= _MAX_LANES:
-                raise ValueError("profile exceeds 512 lanes")
-            name = str(e.get("name", "unnamed"))
-            rows.append((lanes.setdefault(identity, len(lanes)), names.setdefault(name, len(names)),
-                         e["ts"], e["dur"]))
+        yield from _events(stream, metadata=metadata)
+
+
+def compile_profile_trace(raw: bytes, compressed: bool) -> tuple[dict, bytes]:
+    names, lanes, rows = {}, {}, []
+    for e in iter_profile_events(raw, compressed):
+        if not _duration(e):
+            continue
+        identity = _lane(e)
+        if identity not in lanes and len(lanes) >= _MAX_LANES:
+            raise ValueError("profile exceeds 512 lanes")
+        name = str(e.get("name", "unnamed"))
+        rows.append((lanes.setdefault(identity, len(lanes)), names.setdefault(name, len(names)),
+                     e["ts"], e["dur"]))
     if not rows:
         raise ValueError("trace has no complete duration events")
     start = min(t for _, _, t, _ in rows)
@@ -308,6 +323,15 @@ def compile_profile_trace(raw: bytes, compressed: bool) -> tuple[dict, bytes]:
     with gzip.GzipFile(fileobj=buffer, mode="wb", compresslevel=3, mtime=0) as stream:
         stream.write(payload)
     return summary, buffer.getvalue()
+
+
+def chrome_trace_overview(raw: bytes, *, compressed: bool) -> dict:
+    """Preserve the overview and gzip error semantics of both Chrome v1 decoders."""
+    try:
+        overview, _ = compile_profile_trace(raw, compressed)
+    except (EOFError, gzip.BadGzipFile, zlib.error) as exc:
+        raise ValueError("invalid compressed profile") from exc
+    return overview
 
 
 def publish_immutable_profile_artifact(path: Path, data: bytes) -> None:
