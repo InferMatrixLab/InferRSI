@@ -700,6 +700,7 @@ class CompiledCode:
     native: jit.JitEdit | None = None
     stub: CodeType | None = None
     nested: tuple = ()
+    construction_nested: tuple = ()
 
 
 @dataclass
@@ -1295,6 +1296,8 @@ class ManagedModule:
             ),
         )
         names = {}
+        constructed_codes: dict[str, CodeType] = {}
+        class_units: dict[str, CodeType] = {}
         before_declarations = syntax.declarations(old.body)
         after_declarations = syntax.declarations(new.body)
         annotations = {
@@ -1315,6 +1318,13 @@ class ManagedModule:
             if after is not None:
                 code = None if before else _definition_unit(after, flags, filename, shell=shell)
                 plan.units.append((("definition", name), code))
+                if code is not None:
+                    if shell is None:
+                        constructed_codes[name] = _code(code, [after])
+                    else:
+                        shell_node = copy(shell)
+                        shell_node.decorator_list = []
+                        constructed_codes[name] = _code(code, [shell_node, after])
 
         def new_class_members(node, prefix):
             for member in node.body:
@@ -1348,7 +1358,9 @@ class ManagedModule:
                     syntax.check_name(after.name)
                     self._check_slot(self.module, after.name)
                     new_class(after)
-                    plan.units.append((key, _definition_unit(after, flags, filename)))
+                    class_code = _definition_unit(after, flags, filename)
+                    class_units[after.name] = class_code
+                    plan.units.append((key, class_code))
                 elif after is None:
                     syntax.reject("removing a class requires restart")
                 else:
@@ -1511,8 +1523,32 @@ class ManagedModule:
                     for a, b, compatible in pairs
                     if b is not None
                 )
+                construction_nested = ()
+                if before is None:
+                    top = target.partition(".")[0]
+                    if creating:
+                        constructed = canonical
+                    elif target in constructed_codes:
+                        constructed = constructed_codes[target]
+                    else:
+                        constructed = _code(class_units[top], path)
+                    construction_nested = tuple(
+                        (a, b)
+                        for a, b in _nested_pairs(constructed, replacement)
+                        if a is not None and b is not None
+                    )
+                    plan.reversals.extend(
+                        ClosureReversal(a, None, namespace, frozenset())
+                        for a, _ in construction_nested
+                    )
                 plans = plan.codes if before is not None else plan.additions
-                plans[target] = CompiledCode(canonical, replacement, stub=stub, nested=nested)
+                plans[target] = CompiledCode(
+                    canonical,
+                    replacement,
+                    stub=stub,
+                    nested=nested,
+                    construction_nested=construction_nested,
+                )
         return plan
 
     def retains_definition(self, identities, *, defining_slot=None):
@@ -1557,6 +1593,9 @@ class ManagedModule:
             if function is None:
                 raise BoxError("restart_required", "decorator did not retain its source function")
             journal.attr(function, "__code__", compiled.live)
+            for previous, replacement in compiled.construction_nested:
+                for nested in _functions_with_code(previous, namespace):
+                    journal.attr(nested, "__code__", replacement)
         else:
             function = kernel.fn
         binding = _Binding.from_function(
