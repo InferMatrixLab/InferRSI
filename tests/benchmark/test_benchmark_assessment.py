@@ -694,3 +694,121 @@ def test_conflicting_declared_candidate_expectation_is_a_binding_error(retained)
         "different-expectation.json", preparation_port.encode(prepared),
     ))
     assert run(retained)["code"] == "IdentityMismatch"
+
+
+def test_missing_declared_candidate_expectation_with_frozen_candidate_is_a_binding_error(retained):
+    prepared, record = retained["prepared"], retained["record"]
+    expected_sha = sha256(b"frozen expected candidate\n").hexdigest()
+    prepared["expected_candidate"] = {
+        "candidate_id": record["candidate"]["candidate_id"], "sha256": expected_sha,
+        "format_schema": deepcopy(prepared["candidate_contract"]["format_schema"]),
+    }
+    prepared["prepared_id"] = preparation_port.prepared_id(prepared)
+    record["prepared_ref"].update(prepared_id=prepared["prepared_id"], artifact=retained["put"](
+        "frozen-expectation.json", preparation_port.encode(prepared),
+    ))
+    record["bound_inputs"][0].update(expected_sha256=None, identity_status="not_performed")
+
+    class Never:
+        def open(self, ref):
+            pytest.fail("missing declared candidate expectation reached artifact IO")
+
+    result = run(retained, reader=Never())
+    assert result["code"] == "IdentityMismatch"
+    assert result["stage"] == "assessment_binding"
+
+
+@pytest.mark.parametrize(
+    ("freeze_prepared", "identity_status"),
+    [
+        pytest.param(True, "mismatched", id="frozen-mismatched"),
+        pytest.param(True, "matched", id="frozen-forged-matched"),
+        pytest.param(False, "mismatched", id="capture-only-mismatched"),
+        pytest.param(False, "matched", id="capture-only-forged-matched"),
+    ],
+)
+def test_substituted_candidate_bytes_cannot_pass_even_with_matching_proofs(
+    retained, freeze_prepared, identity_status,
+):
+    prepared, record = retained["prepared"], retained["record"]
+    expected_sha = sha256(b"expected candidate bytes\n").hexdigest()
+    if freeze_prepared:
+        prepared["expected_candidate"] = {
+            "candidate_id": record["candidate"]["candidate_id"], "sha256": expected_sha,
+            "format_schema": deepcopy(prepared["candidate_contract"]["format_schema"]),
+        }
+        prepared["prepared_id"] = preparation_port.prepared_id(prepared)
+        record["prepared_ref"].update(prepared_id=prepared["prepared_id"], artifact=retained["put"](
+            "frozen-for-substitution.json", preparation_port.encode(prepared),
+        ))
+    record["bound_inputs"][0].update(expected_sha256=expected_sha, identity_status=identity_status)
+
+    result = run(retained)
+    assert "code" not in result, result
+    assert [(claim["claim_id"], claim["verdict"]) for claim in result["claims"]] == [
+        ("F", "INCONCLUSIVE"), ("C", "INCONCLUSIVE"), ("M", "INCONCLUSIVE"),
+    ]
+    assert result["eligibility"][0]["status"] == "unknown"
+
+
+def test_frozen_expected_candidate_still_assesses_pre_capture_not_started_record(retained):
+    prepared, record = retained["prepared"], retained["record"]
+    prepared["expected_candidate"] = {
+        "candidate_id": record["candidate"]["candidate_id"],
+        "sha256": sha256(b"expected candidate bytes\n").hexdigest(),
+        "format_schema": deepcopy(prepared["candidate_contract"]["format_schema"]),
+    }
+    prepared["prepared_id"] = preparation_port.prepared_id(prepared)
+    record["prepared_ref"].update(prepared_id=prepared["prepared_id"], artifact=retained["put"](
+        "frozen-not-started.json", preparation_port.encode(prepared),
+    ))
+    record.update(bound_inputs=[], started=False, process_outcome="not_started", exit_code=None)
+    result = run(retained)
+    assert "code" not in result, result
+    assert [claim["verdict"] for claim in result["claims"]] == ["INCONCLUSIVE"] * 3
+    assert result["eligibility"][0]["status"] == "unknown"
+
+
+def test_capture_only_candidate_passes_with_not_performed_status(retained):
+    prepared, record = retained["prepared"], retained["record"]
+    assert prepared["expected_candidate"] is None
+    record["bound_inputs"][0].update(expected_sha256=None, identity_status="not_performed")
+    result = run(retained)
+    assert "code" not in result, result
+    assert [claim["verdict"] for claim in result["claims"]] == ["PASS"] * 3
+    assert result["eligibility"][0]["status"] == "eligible"
+
+
+@pytest.mark.parametrize(
+    ("freeze_prepared", "identity_status"),
+    [
+        pytest.param(True, "not_performed", id="frozen-not-performed"),
+        pytest.param(True, "bogus_status", id="frozen-bogus"),
+        pytest.param(True, None, id="frozen-none"),
+        pytest.param(False, "matched", id="capture-only-matched"),
+        pytest.param(False, "bogus_status", id="capture-only-bogus"),
+        pytest.param(False, None, id="capture-only-none"),
+    ],
+)
+def test_invalid_candidate_identity_status_cannot_pass(retained, freeze_prepared, identity_status):
+    prepared, record = retained["prepared"], retained["record"]
+    actual_sha = record["bound_inputs"][0]["actual_sha256"]
+    if freeze_prepared:
+        prepared["expected_candidate"] = {
+            "candidate_id": record["candidate"]["candidate_id"], "sha256": actual_sha,
+            "format_schema": deepcopy(prepared["candidate_contract"]["format_schema"]),
+        }
+        prepared["prepared_id"] = preparation_port.prepared_id(prepared)
+        record["prepared_ref"].update(prepared_id=prepared["prepared_id"], artifact=retained["put"](
+            "frozen-status-check.json", preparation_port.encode(prepared),
+        ))
+        record["bound_inputs"][0].update(expected_sha256=actual_sha)
+    else:
+        record["bound_inputs"][0].update(expected_sha256=None)
+    record["bound_inputs"][0]["identity_status"] = identity_status
+    result = run(retained)
+    assert "code" not in result, result
+    assert [(claim["claim_id"], claim["verdict"]) for claim in result["claims"]] == [
+        ("F", "INCONCLUSIVE"), ("C", "INCONCLUSIVE"), ("M", "INCONCLUSIVE"),
+    ]
+    assert result["eligibility"][0]["status"] == "unknown"
