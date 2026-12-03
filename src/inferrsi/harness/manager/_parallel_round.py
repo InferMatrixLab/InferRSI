@@ -1132,6 +1132,37 @@ def decide_joint_close_from_evidence(
     return verdict
 
 
+def _write_joint_close_evidence(
+    evidence_dir: Path,
+    *,
+    replicas: list,
+    samples: list,
+    receipt_plan: dict,
+    minimum_pairs: int,
+    better: str,
+    min_improvement_pct,
+    promotable: bool,
+    status: str,
+    reason: str | None = None,
+) -> None:
+    """Persist the joint evidence bundle. ``status`` is closed or refused."""
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    gate = {
+        "minimum_pairs": minimum_pairs,
+        "better": better,
+        "min_improvement_pct": min_improvement_pct,
+        "promotable": promotable,
+        "status": status,
+        "finalized": status == "closed",
+    }
+    if reason is not None:
+        gate["reason"] = reason
+    write_json(evidence_dir / "replicas.json", replicas)
+    write_json(evidence_dir / "gate.json", gate)
+    write_json(evidence_dir / "samples.json", samples)
+    write_json(evidence_dir / "receipt-plan.json", receipt_plan)
+
+
 def replay_joint_close_evidence(evidence_dir: Path) -> dict:
     """Recompute the close verdict from the machine-readable joint evidence."""
     replicas = json.loads((evidence_dir / "replicas.json").read_text(encoding="utf-8"))
@@ -1140,6 +1171,12 @@ def replay_joint_close_evidence(evidence_dir: Path) -> dict:
     receipt_plan = json.loads(
         (evidence_dir / "receipt-plan.json").read_text(encoding="utf-8")
     )
+    if gate.get("status") == "refused" or gate.get("finalized") is False:
+        return {
+            "status": "refused",
+            "composition": JOINT_COMPOSITION,
+            "reason": gate.get("reason") or "replica measurement incomplete",
+        }
     return decide_joint_close_from_evidence(
         replicas=replicas,
         samples=samples,
@@ -1975,40 +2012,53 @@ def _close_round_holding_lock(
         promotable = bool(samples)
         min_improvement_pct = plan["metric"].get("min_improvement_pct", 0)
         evidence_dir = round_dir / "runs" / "joint-close"
-        evidence_dir.mkdir(parents=True, exist_ok=True)
-        # Replicas + gate bind hard rejects and pool eligibility for replay.
-        write_json(evidence_dir / "replicas.json", replicas_meta)
-        write_json(
-            evidence_dir / "gate.json",
-            {
-                "minimum_pairs": minimum_pairs,
-                "better": plan["metric"]["better"],
-                "min_improvement_pct": min_improvement_pct,
-                "promotable": promotable,
-            },
-        )
-        write_json(evidence_dir / "samples.json", gate_samples)
-        write_json(evidence_dir / "receipt-plan.json", gate_plan)
+        better = plan["metric"]["better"]
 
         if not gate_samples and not assess_fails:
             if incomplete_any or not finished_any:
+                reason = next(
+                    (
+                        item.get("reason")
+                        for item in replicas_meta
+                        if item.get("reason")
+                    ),
+                    "replica measurement incomplete",
+                )
+                # Mark refused so offline replay cannot treat this as a closed retain.
+                _write_joint_close_evidence(
+                    evidence_dir,
+                    replicas=replicas_meta,
+                    samples=gate_samples,
+                    receipt_plan=gate_plan,
+                    minimum_pairs=minimum_pairs,
+                    better=better,
+                    min_improvement_pct=min_improvement_pct,
+                    promotable=False,
+                    status="refused",
+                    reason=reason,
+                )
                 return {
                     "status": "refused",
                     "composition": JOINT_COMPOSITION,
-                    "reason": next(
-                        (
-                            item.get("reason")
-                            for item in replicas_meta
-                            if item.get("reason")
-                        ),
-                        "replica measurement incomplete",
-                    ),
+                    "reason": reason,
                     "composed": composed,
                     "dropped": dropped,
                     "devices": devices_all,
                     "replicas": replicas_meta,
                     "run_dir": str(evidence_dir),
                 }
+            _write_joint_close_evidence(
+                evidence_dir,
+                replicas=replicas_meta,
+                samples=gate_samples,
+                receipt_plan=gate_plan,
+                minimum_pairs=minimum_pairs,
+                better=better,
+                min_improvement_pct=min_improvement_pct,
+                promotable=promotable,
+                status="closed",
+                reason="no replica assess PASS",
+            )
             _write_joint_failure(
                 round_dir,
                 plan,
@@ -2031,12 +2081,23 @@ def _close_round_holding_lock(
                 run_dir=str(evidence_dir),
             )
 
+        _write_joint_close_evidence(
+            evidence_dir,
+            replicas=replicas_meta,
+            samples=gate_samples,
+            receipt_plan=gate_plan,
+            minimum_pairs=minimum_pairs,
+            better=better,
+            min_improvement_pct=min_improvement_pct,
+            promotable=promotable,
+            status="closed",
+        )
         verdict = decide_joint_close_from_evidence(
             replicas=replicas_meta,
             samples=gate_samples,
             receipt_plan=gate_plan,
             minimum_pairs=minimum_pairs,
-            better=plan["metric"]["better"],
+            better=better,
             min_improvement_pct=min_improvement_pct,
             promotable=promotable,
         )

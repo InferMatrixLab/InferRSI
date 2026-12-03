@@ -2357,6 +2357,13 @@ def test_close_refuses_placeholder_rows_without_readable_trials(tmp_path, monkey
     assert closed.get("accepted") is not True
     assert closed.get("successor") is None
     assert not (round_dir / "close.json").exists()
+    evidence = round_dir / "runs" / "joint-close"
+    gate = json.loads((evidence / "gate.json").read_text(encoding="utf-8"))
+    assert gate["status"] == "refused"
+    assert gate["finalized"] is False
+    replayed = replay_joint_close_evidence(evidence)
+    assert replayed["status"] == "refused"
+    assert replayed.get("verdict") != "retain"
     monkeypatch.undo()
     again = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
     assert again["status"] == "closed"
@@ -2484,6 +2491,13 @@ def test_close_refuses_pass_assess_without_readable_trials(tmp_path, monkeypatch
     assert closed.get("accepted") is not True
     assert closed.get("successor") is None
     assert not (round_dir / "close.json").exists()
+    evidence = round_dir / "runs" / "joint-close"
+    gate = json.loads((evidence / "gate.json").read_text(encoding="utf-8"))
+    assert gate["status"] == "refused"
+    assert gate["finalized"] is False
+    replayed = replay_joint_close_evidence(evidence)
+    assert replayed["status"] == "refused"
+    assert "below minimum complete pairs" not in (replayed.get("reason") or "")
     monkeypatch.undo()
     again = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
     assert again["status"] == "closed"
