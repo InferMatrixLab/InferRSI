@@ -102,7 +102,7 @@ def test_all_published_task_owners_and_host_instructions(generation, name):
     expected_guide = (guide_root / before["source"]).read_bytes()
     if name == "task-performance":
         assert hashlib.sha256(expected_guide).hexdigest() == (
-            "59bba4acb3df87b23fb6ceb6400cd1b38b07d0209e65bc3c2053c2a60966a0b0"
+            "73a3df020feb505d93c93bcf6c4f75137647c70d3158c18d232846ec72346b2b"
         )
         assert host_guide == (ROOT / LIBRARY / before["source"]).read_bytes()
     assert host_guide == expected_guide
