@@ -52,6 +52,17 @@ qualification pilot for `inferrsi.box.repos.vllm_omni`.
 
 ## Usage
 
+Set the image identity before the arms so every receipt records it:
+
+```bash
+export INFERRSI_PILOT_IMAGE="dxw/vllm-omni-npu:v0.34.0-recipe@sha256:..."
+export INFERRSI_PILOT_IMAGE_ID="$(docker inspect --format '{{.Id}}' "$CONTAINER")"
+```
+
+Each arm records an `environment` block (Python, package versions, source
+revisions from `direct_url.json`, CANN version, image reference and ID, and the
+`model_index.json` SHA-256).
+
 Inside the container (preserve CANN's `PYTHONPATH` entries for `tbe`):
 
 ```bash
@@ -59,5 +70,10 @@ python tests/box/repos/vllm_omni/run_omni_npu_pilot.py \
   --arm cold-parent-1 --model "$MODEL" --output "$RUN_DIR/cold-parent-1"
 
 python tests/box/repos/vllm_omni/audit_pilot.py \
-  --root "$RUN_DIR" --output "$RUN_DIR/full_audit.json"
+  --root "$RUN_DIR" --output "$RUN_DIR/full_audit.json" \
+  --index-out "$RUN_DIR/receipt_index.json"
 ```
+
+`receipt_index.json` lists every bundle file with its size and SHA-256 plus each
+arm's target, code hash, media digest, and environment, using paths relative to
+the run directory so the index can be shared without host paths.

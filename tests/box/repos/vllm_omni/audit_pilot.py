@@ -479,16 +479,76 @@ def audit_pilot_bundle(
     }
 
 
+_INDEX_EXCLUDED = {"receipt_index.json", "full_audit.json"}
+
+
+def _bundle_path(value: Any, root: Path) -> str | None:
+    if not isinstance(value, str) or not value:
+        return None
+    path = Path(value)
+    try:
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return path.name
+
+
+def build_receipt_index(root_dir: Path, report: dict[str, Any]) -> dict[str, Any]:
+    """Build an immutable, path-relative index of a pilot run bundle."""
+    root = Path(root_dir)
+    files = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.name in _INDEX_EXCLUDED:
+            continue
+        files.append(
+            {
+                "path": path.relative_to(root).as_posix(),
+                "size": path.stat().st_size,
+                "sha256": _sha256_file(path),
+            }
+        )
+    arms = {}
+    for arm in REQUIRED_ARMS:
+        doc = _load_json(root / arm / "evidence.json")
+        arms[arm] = {
+            "target": doc.get("target"),
+            "zero_target": doc.get("zero_target"),
+            "code_hash": doc.get("code_hash"),
+            "mp4_file": _bundle_path(doc.get("mp4_path"), root),
+            "mp4_sha256": doc.get("mp4_sha256"),
+            "environment": doc.get("environment"),
+        }
+    return {
+        "run": root.name,
+        "files": files,
+        "arms": arms,
+        "audit": {
+            "verified": report["verified"],
+            "rollback_verdict": report["rollback_verdict"],
+            "parity_rule": report["parity_rule"],
+            "failures": report["failures"],
+        },
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit #937 vLLM-Omni Ascend 910B1 pilot bundle")
     parser.add_argument("--root", required=True, help="Pilot run directory containing arm folders")
     parser.add_argument("--output", help="Optional path to write JSON audit report")
+    parser.add_argument(
+        "--index-out",
+        help="Optional path to write the path-relative receipt index (sha256 of every file)",
+    )
     args = parser.parse_args(argv)
 
     report = audit_pilot_bundle(Path(args.root))
     rendered = json.dumps(report, indent=2, sort_keys=True)
     if args.output:
         Path(args.output).write_text(rendered + "\n", encoding="utf-8")
+    if args.index_out:
+        index = build_receipt_index(Path(args.root), report)
+        Path(args.index_out).write_text(
+            json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
     print(rendered)
     return 0 if report["verified"] else 1
 

@@ -25,6 +25,7 @@ import json
 import os
 import platform
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -114,6 +115,70 @@ def _npu_snapshot() -> dict[str, Any]:
         return {"ok": True, "lines": out.splitlines()}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+
+
+def _package_versions() -> dict[str, str | None]:
+    from importlib import metadata
+
+    names = ("vllm", "vllm-ascend", "vllm-omni", "torch", "torch-npu", "mindiesd", "av")
+    versions: dict[str, str | None] = {}
+    for name in names:
+        try:
+            versions[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            versions[name] = None
+    return versions
+
+
+def _source_revisions() -> dict[str, str]:
+    from importlib import metadata
+
+    revisions: dict[str, str] = {}
+    for name in ("vllm-omni", "vllm-ascend", "vllm"):
+        try:
+            raw = metadata.distribution(name).read_text("direct_url.json")
+        except (metadata.PackageNotFoundError, FileNotFoundError):
+            continue
+        if not raw:
+            continue
+        try:
+            commit = (json.loads(raw).get("vcs_info") or {}).get("commit_id")
+        except json.JSONDecodeError:
+            continue
+        if commit:
+            revisions[name] = commit
+    return revisions
+
+
+def _cann_version() -> str | None:
+    toolkit = os.environ.get("ASCEND_TOOLKIT_HOME")
+    candidates = [Path("/usr/local/Ascend/ascend-toolkit/latest/version.info")]
+    if toolkit:
+        candidates.insert(0, Path(toolkit) / "version.info")
+    for path in candidates:
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            key, _, value = line.partition("=")
+            if key.strip().lower() == "version" and value.strip():
+                return value.strip()
+    return None
+
+
+def _environment_snapshot(model_path: str) -> dict[str, Any]:
+    model_index = Path(model_path) / "model_index.json"
+    return {
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "packages": _package_versions(),
+        "source_revisions": _source_revisions(),
+        "cann_version": _cann_version(),
+        "image": {
+            "reference": os.environ.get("INFERRSI_PILOT_IMAGE"),
+            "id": os.environ.get("INFERRSI_PILOT_IMAGE_ID"),
+        },
+        "model_index_sha256": _sha256_file(model_index) if model_index.is_file() else None,
+    }
 
 
 def _post_public_video_sync(
@@ -271,6 +336,7 @@ def run_cold_arm(
             "request_fields": request_fields,
             "startup_s": round(startup_s, 3),
             "startup": lab.startup,
+            "environment": _environment_snapshot(model_path),
             "source_hash": src["details"]["source_hash"],
             "code_hash": src["details"]["bindings"][TARGET_FUNC]["code_hash"],
             "check_receipt": chk,
@@ -482,6 +548,7 @@ def run_hot_arm(
             "request_fields": request_fields,
             "startup_s": round(startup_s, 3),
             "startup": lab.startup,
+            "environment": _environment_snapshot(model_path),
             "async_videos_route_status": async_status,
             "parent_source_hash": base_hash,
             "parent_code_hash": parent_code_hash,
@@ -531,6 +598,7 @@ def run_graph_refusal_arm(
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "host_clock": _host_clock_attestation(),
         "model_path": model_path,
+        "environment": _environment_snapshot(model_path),
         "refused_code": refused_code,
         "refused_reason": refused_reason,
         "cleanup_proof": lab.cleanup_proof,
@@ -590,6 +658,7 @@ def run_fault_isolation_arm(
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "host_clock": _host_clock_attestation(),
             "model_path": model_path,
+            "environment": _environment_snapshot(model_path),
             "timed_out_receipt": timed_out,
             "isolated_after_timeout": timed_out["code"] in {"in_doubt", "deadline_exceeded"},
             "isolated_public_http_status": iso_status,

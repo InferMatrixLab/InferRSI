@@ -10,7 +10,7 @@ from pathlib import Path
 from tests.box.vllm_omni.media_parity import DecodedMedia
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "vllm_omni"))
-from audit_pilot import audit_pilot_bundle  # noqa: E402
+from audit_pilot import audit_pilot_bundle, build_receipt_index  # noqa: E402
 
 TARGET = (
     "vllm_omni.diffusion.models.minimax_h3.scheduling_minimax_h3_euler_ancestral:"
@@ -324,3 +324,19 @@ def test_audit_rejects_leases_drained_before_drain_start(tmp_path: Path):
     report = audit_pilot_bundle(tmp_path, decoder=lambda p: media_map[Path(p)])
     assert report["verified"] is False
     assert report["checks"]["inflight_drain_503_order"] is False
+
+
+def test_receipt_index_lists_bundle_files_without_absolute_paths(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    report = audit_pilot_bundle(tmp_path, decoder=lambda p: media_map[Path(p)])
+    index = build_receipt_index(tmp_path, report)
+    paths = {entry["path"] for entry in index["files"]}
+    assert "hot/evidence.json" in paths
+    assert "cold-parent-1/cold-parent-1.mp4" in paths
+    assert "receipt_index.json" not in paths
+    assert index["run"] == tmp_path.name
+    assert index["audit"]["verified"] is True
+    for entry in index["files"]:
+        assert not Path(entry["path"]).is_absolute()
+    for arm in index["arms"].values():
+        assert arm["mp4_file"] is None or not Path(arm["mp4_file"]).is_absolute()
