@@ -33,10 +33,12 @@ every outbox ticket has a terminal receipt, each lane keeps one PASS winner
 verified incumbent to ``candidates/frozen-incumbent`` and overlays the winners
 onto that snapshot. The joint build runs once in that tree. Every free device
 group of size ``max(lane device_count)`` boots its own copy of the same stacked
-tree and runs AB against the incumbent. Samples enter ``joint_verdict`` only as
+tree and runs AB against the incumbent at the same time, so idle groups are not
+held waiting on a serial queue. Samples enter ``joint_verdict`` only as
 complete same-replica pairs; an unpaired pool is not a verdict. Promote only
 when the paired medians are strictly better and at least ``minimum_pairs``
-complete pairs remain. Promotion copies only the files the snapshot verified,
+complete pairs remain. A replica contributes samples only after its own
+``make_assess`` verdict is PASS. Promotion copies only the files the snapshot verified,
 and only when that snapshot still matches the candidate fingerprint stored for
 one completed replica run. Repository metadata is omitted, and a symlink is
 refused instead of followed. Any other completed verdict retains the incumbent
@@ -61,6 +63,7 @@ import stat
 import subprocess
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
 from fnmatch import fnmatch
@@ -1544,6 +1547,7 @@ def _close_round_holding_lock(
     receipt_plan: dict = {}
     promote_run_dir: Path | None = None
     incomplete_any = False
+    finished_any = False
     workload = plan["metric"]["name"]
     repeats = plan["metric"]["repeats"]
     minimum_pairs = plan.get("minimum_pairs", 1)
@@ -1647,24 +1651,18 @@ def _close_round_holding_lock(
                 replicas=replicas_meta,
             )
 
-        finished_any = False
-        for index, group in enumerate(groups):
+        def measure_replica(index: int, group: list[tuple[str, object]]) -> dict:
+            """Run one replica AB. Ready groups are measured at the same time."""
             devices = [device for device, _lease in group]
             replica = f"g{index}"
             meta = next(item for item in replicas_meta if item["id"] == replica)
             if not meta.get("ready"):
-                continue
+                return {"replica": replica, "skipped": True}
             failures: list[str] = []
             run_dir = round_dir / "runs" / "joint-close" / replica
             try:
-                spec = _run_spec(
-                    plan,
-                    joint,
-                    frozen,
-                    devices,
-                    run_dir,
-                    seconds_remaining(deadline_utc, current()),
-                )
+                left = seconds_remaining(deadline_utc, current())
+                spec = _run_spec(plan, joint, frozen, devices, run_dir, left)
                 run_dir = _run_experiment(
                     spec,
                     {
@@ -1688,58 +1686,137 @@ def _close_round_holding_lock(
                 leases = DeviceLease(round_dir / "leases")
                 for device in devices:
                     leases.quarantine(device, f"joint-close/{replica}: {exc}")
-                meta["ready"] = False
-                meta["reason"] = str(exc)
-                continue
+                return {
+                    "replica": replica,
+                    "ready": False,
+                    "reason": str(exc),
+                    "kind": "unreaped",
+                }
             except CommandFailed as exc:
-                meta["ready"] = False
-                meta["reason"] = str(exc)
-                meta["stage"] = exc.stage
-                meta["returncode"] = exc.returncode
-                continue
+                return {
+                    "replica": replica,
+                    "ready": False,
+                    "reason": str(exc),
+                    "kind": "command",
+                    "stage": exc.stage,
+                    "returncode": exc.returncode,
+                }
             except ConfinementUnavailable as exc:
-                if not finished_any and not samples:
-                    return {
-                        "status": "refused",
-                        "composition": JOINT_COMPOSITION,
-                        "reason": str(exc),
-                        "composed": composed,
-                        "dropped": dropped,
-                        "devices": devices_all,
-                        "replicas": replicas_meta,
-                    }
-                meta["ready"] = False
-                meta["reason"] = str(exc)
-                continue
+                return {
+                    "replica": replica,
+                    "ready": False,
+                    "reason": str(exc),
+                    "kind": "confinement",
+                }
             except (BudgetError, ValueError) as exc:
-                meta["ready"] = False
-                meta["reason"] = str(exc)
-                continue
-            finished_any = True
-            evaluation = json.loads((run_dir / "evaluation.json").read_text(encoding="utf-8"))
-            meta["run_dir"] = str(run_dir)
-            meta["assess"] = evaluation.get("verdict")
+                return {
+                    "replica": replica,
+                    "ready": False,
+                    "reason": str(exc),
+                    "kind": "budget",
+                }
+            evaluation = json.loads(
+                (run_dir / "evaluation.json").read_text(encoding="utf-8")
+            )
+            result = {
+                "replica": replica,
+                "run_dir": run_dir,
+                "assess": evaluation.get("verdict"),
+                "finished": True,
+            }
             if failures or evaluation.get("improvement_pct") is None:
-                incomplete_any = True
-                meta["ready"] = False
-                meta["reason"] = (
-                    failures[-1]
-                    if failures
-                    else "; ".join(evaluation.get("reasons") or ["incomplete"])
+                result.update(
+                    ready=False,
+                    kind="incomplete",
+                    reason=(
+                        failures[-1]
+                        if failures
+                        else "; ".join(evaluation.get("reasons") or ["incomplete"])
+                    ),
                 )
-                continue
+                return result
             if evaluation.get("verdict") != "PASS":
-                meta["ready"] = False
-                meta["reason"] = "replica assess did not PASS"
-                meta["reasons"] = evaluation.get("reasons")
-                continue
+                result.update(
+                    ready=False,
+                    kind="assess",
+                    reason="replica assess did not PASS",
+                    reasons=evaluation.get("reasons"),
+                )
+                return result
             replica_samples, replica_plan = _samples_from_replica_run(
                 run_dir, replica=replica, workload=workload, repeats=repeats
             )
-            samples.extend(replica_samples)
-            receipt_plan.update(replica_plan)
-            if promote_run_dir is None:
-                promote_run_dir = run_dir
+            result.update(
+                ready=True,
+                samples=replica_samples,
+                receipt_plan=replica_plan,
+            )
+            return result
+
+        ready_indexes = [
+            index
+            for index, group in enumerate(groups)
+            if next(item for item in replicas_meta if item["id"] == f"g{index}").get("ready")
+        ]
+        outcomes: list[dict] = []
+        if ready_indexes:
+            with ThreadPoolExecutor(max_workers=len(ready_indexes)) as pool:
+                futures = {
+                    pool.submit(measure_replica, index, groups[index]): index
+                    for index in ready_indexes
+                }
+                for future in as_completed(futures):
+                    outcomes.append(future.result())
+
+        confinement_only = []
+        for outcome in sorted(outcomes, key=lambda item: item["replica"]):
+            replica = outcome["replica"]
+            meta = next(item for item in replicas_meta if item["id"] == replica)
+            if outcome.get("skipped"):
+                continue
+            if outcome.get("run_dir") is not None:
+                meta["run_dir"] = str(outcome["run_dir"])
+            if outcome.get("assess") is not None:
+                meta["assess"] = outcome["assess"]
+            if outcome.get("ready"):
+                finished_any = True
+                samples.extend(outcome["samples"])
+                receipt_plan.update(outcome["receipt_plan"])
+                if promote_run_dir is None:
+                    promote_run_dir = outcome["run_dir"]
+                continue
+            meta["ready"] = False
+            meta["reason"] = outcome.get("reason")
+            if "stage" in outcome:
+                meta["stage"] = outcome["stage"]
+            if "returncode" in outcome:
+                meta["returncode"] = outcome["returncode"]
+            if "reasons" in outcome:
+                meta["reasons"] = outcome["reasons"]
+            kind = outcome.get("kind")
+            if kind == "confinement":
+                confinement_only.append(outcome)
+            elif kind in {"incomplete", "budget", "unreaped", "command"}:
+                incomplete_any = True
+                finished_any = finished_any or kind != "confinement"
+            elif kind == "assess":
+                finished_any = True
+
+        if (
+            not samples
+            and confinement_only
+            and not finished_any
+            and not incomplete_any
+        ):
+            return {
+                "status": "refused",
+                "composition": JOINT_COMPOSITION,
+                "reason": confinement_only[0]["reason"],
+                "composed": composed,
+                "dropped": dropped,
+                "devices": devices_all,
+                "replicas": replicas_meta,
+            }
 
         evidence_dir = round_dir / "runs" / "joint-close"
         evidence_dir.mkdir(parents=True, exist_ok=True)

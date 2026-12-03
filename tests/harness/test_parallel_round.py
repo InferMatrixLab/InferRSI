@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -2181,3 +2182,40 @@ def test_close_does_not_promote_an_unpaired_pool(tmp_path):
     assert closed["retained"] is True
     assert closed["pairs"] == 0
     assert closed["successor"] is None
+
+
+@requires_posix_round_storage
+def test_close_runs_ready_replica_groups_at_the_same_time(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(
+        _sum_spec(device_ids=["0", "1"], minimum_pairs=2),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    starts = []
+    lock = threading.Lock()
+
+    class SlowFirstTrial(FixtureBackend):
+        def run(self, argv, cwd, writable, readable, deadline, **extras):
+            if "bench.py" in " ".join(argv):
+                with lock:
+                    starts.append(time.monotonic())
+                time.sleep(0.4)
+            return super().run(
+                argv, cwd, writable, readable, deadline, **extras
+            )
+
+    closed = close_round(round_dir, incumbent, backend=SlowFirstTrial(), now=WHEN)
+    assert closed["accepted"] is True
+    assert closed["pairs"] == 2
+    assert len(closed["replicas"]) == 2
+    assert all(not (round_dir / "leases" / f"{device}.lease").exists() for device in ("0", "1"))
+    assert len(starts) >= 2
+    assert abs(starts[0] - starts[1]) < 0.35
