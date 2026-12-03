@@ -3,11 +3,13 @@
 import copy
 import errno
 import json
+import os
 import shutil
 import stat
 import subprocess
 import sys
 import time
+import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
 from zipfile import ZipFile
@@ -1812,6 +1814,91 @@ def test_snapshot_batches_binary_and_empty_git_blobs(campaign):
     destination = repo.parent / "snapshot"
     executor.retain_service_revision(repo, destination, ["inputs", "inputs/c tail"], revision)
     assert {p.name: p.read_bytes() for p in (destination / "inputs").iterdir()} == blobs
+
+
+def test_large_blob_restore_uses_bounded_python_memory(campaign):
+    repo = campaign["repo"]
+    inputs = repo / "inputs"
+    inputs.mkdir()
+    large = inputs / "b binary"
+    block = bytes(range(256)) * 4096
+    with large.open("wb") as stream:
+        for _ in range(16):
+            stream.write(block)
+    large.chmod(0o755)
+    (inputs / "a empty").touch()
+    (inputs / "c tail").write_bytes(b"\0\r\n")
+    subprocess.run(["git", "-C", str(repo), "add", "inputs"], check=True)
+    commit(repo)
+    revision = executor.service_revision(repo, ["inputs"])
+    size = large.stat().st_size
+    large.write_bytes(b"uncommitted worktree contents")
+
+    destination = repo.parent / "snapshot"
+    tracemalloc.start()
+    try:
+        executor.retain_service_revision(
+            repo, destination, ["inputs", "inputs/b binary"], revision, private_snapshot=True,
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak < size, f"Restoring {size} bytes allocated {peak} bytes on the Python heap"
+    restored = destination / "inputs"
+    assert sorted(path.name for path in restored.iterdir()) == ["a empty", "b binary", "c tail"]
+    assert (restored / "a empty").read_bytes() == b""
+    assert (restored / "c tail").read_bytes() == b"\0\r\n"
+    with (restored / "b binary").open("rb") as stream:
+        for _ in range(16):
+            assert stream.read(len(block)) == block
+        assert stream.read(1) == b""
+    if os.name == "posix":
+        assert stat.S_IMODE((restored / "b binary").stat().st_mode) == 0o555
+        assert stat.S_IMODE((restored / "c tail").stat().st_mode) == 0o444
+
+
+@pytest.mark.parametrize(("failure", "error"), [
+    ("git", subprocess.CalledProcessError),
+    ("timeout", TimeoutError),
+    ("short", ValueError),
+    ("long", ValueError),
+])
+def test_large_blob_restore_discards_failed_output(campaign, monkeypatch, failure, error):
+    repo = campaign["repo"]
+    member = repo / "large.bin"
+    size = 8 * 1024 * 1024 + 1
+    with member.open("wb") as stream:
+        stream.truncate(size)
+    subprocess.run(["git", "-C", str(repo), "add", "large.bin"], check=True)
+    commit(repo)
+    revision = executor.service_revision(repo, ["large.bin"])
+    destination = repo.parent / "snapshot"
+    run = subprocess.run
+
+    def fail_after_write(argv, **options):
+        if "cat-file" not in argv:
+            return run(argv, **options)
+        assert "--no-replace-objects" in argv
+        assert options["env"]["GIT_CONFIG_NOSYSTEM"] == "1"
+        assert 0 < options["timeout"] <= 60
+        output = options["stdout"]
+        output.write(b"partial")
+        assert not (destination / "large.bin").exists()
+        if failure == "git":
+            raise subprocess.CalledProcessError(1, argv)
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(argv, options["timeout"])
+        output.truncate(size + 1 if failure == "long" else size - 1)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(subprocess, "run", fail_after_write)
+    with pytest.raises(error):
+        executor.retain_service_revision(
+            repo, destination, ["large.bin"], revision, private_snapshot=True,
+            deadline=time.monotonic() + 60,
+        )
+    assert list(destination.iterdir()) == []
 
 
 @pytest.mark.parametrize("attribute", ["export-ignore", "export-subst"])
