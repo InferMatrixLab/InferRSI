@@ -174,10 +174,6 @@ def validate_eager_worker(
         raise BoxError("restart_required", "dynamic expert balancing is outside the eager profile")
     if expert_parallel and ep_world_size != expected_tp:
         raise BoxError("restart_required", "expert parallel group does not match the worker ranks")
-    if getattr(vllm_config, "speculative_config", None) is not None:
-        raise BoxError(
-            "restart_required", "speculative decoding is outside the single-NPU eager profile"
-        )
     if getattr(vllm_config, "kv_transfer_config", None) is not None:
         raise BoxError("restart_required", "KV transfer is outside the single-NPU eager profile")
     if bool(getattr(runner, "is_pooling_model", False)):
