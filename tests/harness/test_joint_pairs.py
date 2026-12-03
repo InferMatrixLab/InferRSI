@@ -155,6 +155,24 @@ def test_a_self_reported_binding_cannot_override_the_verified_plan():
         assert verdict["pairs"] == 0
 
 
+def test_a_partial_plan_entry_drops_the_receipt():
+    candidate = _sample("lane", "candidate", 80, repetition=2, receipt="cand-1")
+    candidate["receipt_binding"] = _plan_binding(2, "candidate")
+    rows = [
+        _sample("lane", "incumbent", 70, repetition=1, receipt="inc-1"),
+        _sample("lane", "incumbent", 100, repetition=2, receipt="inc-2"),
+        candidate,
+    ]
+    incomplete = {"cand-1": {"replica": "lane", "workload": "clip", "repetition": 1}}
+    not_a_mapping = {"cand-1": "repetition-1"}
+    for plan in (incomplete, not_a_mapping):
+        verdicts = [
+            joint_verdict(list(order), minimum_pairs=1, receipt_plan=plan)
+            for order in itertools.permutations(rows)
+        ]
+        assert all(item["verdict"] == "retain" and item["pairs"] == 0 for item in verdicts)
+
+
 def test_planned_copies_must_agree_on_value_and_validity():
     plan = {"candidate-1": _plan_binding(1, "candidate")}
     incumbent = _sample("lane", "incumbent", 100, repetition=1, receipt="incumbent-1")

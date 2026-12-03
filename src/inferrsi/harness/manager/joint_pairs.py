@@ -65,10 +65,13 @@ def _copies_disagree(group: list[dict]) -> bool:
 
 
 def _plan_key(receipt_plan, receipt):
-    """The verified plan is a caller argument. A field on the sample is not the plan."""
+    """Return absent, invalid, or the verified key. A partial entry is not absent."""
     if not receipt_plan or receipt not in receipt_plan:
-        return None
-    return _declared_binding({"receipt_binding": receipt_plan[receipt]})
+        return "absent", None
+    key = _declared_binding({"receipt_binding": receipt_plan[receipt]})
+    if key is None or not _hashable(key):
+        return "invalid", None
+    return "ok", key
 
 
 def _receipt_bindings(samples: list[dict], receipt_plan=None) -> tuple[dict, set]:
@@ -90,11 +93,11 @@ def _receipt_bindings(samples: list[dict], receipt_plan=None) -> tuple[dict, set
         if declared and not declared <= bindings:
             conflicts.add(receipt)
             continue
-        plan_key = _plan_key(receipt_plan, receipt)
-        if plan_key is not None:
-            if not _hashable(plan_key) or _copies_disagree(group):
-                conflicts.add(receipt)
-                continue
+        status, plan_key = _plan_key(receipt_plan, receipt)
+        if status == "invalid" or (status == "ok" and _copies_disagree(group)):
+            conflicts.add(receipt)
+            continue
+        if status == "ok":
             frozen[receipt] = plan_key
             continue
         if len(bindings) == 1:
