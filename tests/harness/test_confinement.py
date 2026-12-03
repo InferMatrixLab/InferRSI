@@ -584,7 +584,10 @@ def test_unshare_gpu_trial_sees_only_the_held_device(tmp_path):
     assert f"NODES ['nvidia{device}']" in lines
 
 
-def test_namespace_plan_preserves_nested_mode_transitions_parent_before_child(tmp_path):
+def test_namespace_plan_preserves_nested_mode_transitions_parent_before_child(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(confinement, "runtime_files", lambda: ())
     root = tmp_path.resolve()
     work = root / "work"
     frozen = work / "frozen"
@@ -617,6 +620,7 @@ def test_namespace_plan_preserves_nested_mode_transitions_parent_before_child(tm
 def test_enter_namespace_mounts_parent_before_child_without_touching_existing_targets(
     tmp_path, monkeypatch
 ):
+    monkeypatch.setattr(confinement, "runtime_files", lambda: ())
     root = (tmp_path / "workspace").resolve()
     trial = root / "trial"
     trial.mkdir(parents=True)
@@ -834,6 +838,7 @@ def test_unshare_enforces_nested_ro_under_rw_and_rw_under_ro(tmp_path):
 
 
 def test_unshare_conflicting_mount_modes_fails_before_spawning_candidate(tmp_path, monkeypatch):
+    monkeypatch.setattr(confinement, "runtime_files", lambda: ())
     work = (tmp_path / "work").resolve()
     work.mkdir()
     marker = work / "ran.txt"
@@ -860,6 +865,7 @@ def test_unshare_conflicting_mount_modes_fails_before_spawning_candidate(tmp_pat
 
 
 def test_enter_namespace_mount_failure_exits_before_arming_or_exec(tmp_path, monkeypatch):
+    monkeypatch.setattr(confinement, "runtime_files", lambda: ())
     root = (tmp_path / "workspace").resolve()
     frozen = root / "frozen"
     frozen.mkdir(parents=True)
