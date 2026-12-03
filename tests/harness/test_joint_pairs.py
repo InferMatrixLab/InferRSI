@@ -155,6 +155,23 @@ def test_a_self_reported_binding_cannot_override_the_verified_plan():
         assert verdict["pairs"] == 0
 
 
+def test_planned_copies_must_agree_on_value_and_validity():
+    plan = {"candidate-1": _plan_binding(1, "candidate")}
+    incumbent = _sample("lane", "incumbent", 100, repetition=1, receipt="incumbent-1")
+    planned = _sample("lane", "candidate", 80, repetition=1, receipt="candidate-1")
+    other_value = _sample("lane", "candidate", 120, repetition=2, receipt="candidate-1")
+    other_validity = _sample(
+        "lane", "candidate", 80, repetition=2, receipt="candidate-1", ok=False,
+    )
+    for extra in (other_value, other_validity):
+        rows = [incumbent, planned, extra]
+        verdicts = [
+            joint_verdict(list(order), minimum_pairs=1, receipt_plan=plan)
+            for order in itertools.permutations(rows)
+        ]
+        assert all(item["verdict"] == "retain" and item["pairs"] == 0 for item in verdicts)
+
+
 def test_a_single_copy_on_another_key_does_not_pair():
     # The only copy says it belongs to repetition 2, but it is filed under 1.
     def rows(candidate_last):

@@ -52,6 +52,18 @@ def _hashable(value) -> bool:
     return True
 
 
+def _copies_disagree(group: list[dict]) -> bool:
+    """Every copy of one receipt must share one finite value and one validity."""
+    unhashable = any(
+        not _hashable(sample.get("value")) or not _hashable(sample.get("ok"))
+        for sample in group
+    )
+    if unhashable:
+        return True
+    measurements = {(sample.get("value"), sample.get("ok")) for sample in group}
+    return len(measurements) != 1
+
+
 def _plan_key(receipt_plan, receipt):
     """The verified plan is a caller argument. A field on the sample is not the plan."""
     if not receipt_plan or receipt not in receipt_plan:
@@ -80,7 +92,7 @@ def _receipt_bindings(samples: list[dict], receipt_plan=None) -> tuple[dict, set
             continue
         plan_key = _plan_key(receipt_plan, receipt)
         if plan_key is not None:
-            if not _hashable(plan_key):
+            if not _hashable(plan_key) or _copies_disagree(group):
                 conflicts.add(receipt)
                 continue
             frozen[receipt] = plan_key
