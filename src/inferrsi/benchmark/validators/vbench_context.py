@@ -70,8 +70,9 @@ def runtime_tree(root, excluded=()):
 def imported_paths():
     paths = []
     for module in tuple(sys.modules.values()):
-        paths.extend(Path(entry).resolve() for entry in getattr(module, "__path__", ()))
-        origin = getattr(module, "__file__", None)
+        namespace = vars(module) if module is not None else {}
+        paths.extend(Path(entry).resolve() for entry in namespace.get("__path__", ()))
+        origin = namespace.get("__file__")
         if origin:
             path = Path(origin).resolve()
             if not any(path.is_relative_to(root) for root in paths):

@@ -91,6 +91,9 @@ to qualify additional source roots during preparation. Imported filesystem sourc
 outside these roots, the interpreter's paths, the trusted InferRSI package and the
 frozen protocol/cache are unsupported and rejected. Late imports within a
 qualified root do not expand the frozen identity; changed file contents do.
+Keep session, scratch and media output directories outside editable/extra runtime
+roots: those roots are hashed whole, so generated files there would change the
+qualified environment. Use source-only roots for explicitly added local code.
 The declared `scorer_environment` is provenance only. Scoring uses this frozen
 interpreter with isolated imports and a fresh bytecode prefix, independently of
 the generator's Python/PYTHONPATH. The bootstrap loads only the trusted InferRSI

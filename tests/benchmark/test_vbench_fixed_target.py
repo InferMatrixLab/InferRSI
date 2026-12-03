@@ -531,6 +531,18 @@ def test_unregistered_runtime_source_requires_explicit_root(tmp_path, monkeypatc
     assert str(source) in actual["search_roots"]
 
 
+def test_imported_paths_does_not_invoke_dynamic_module_attributes(monkeypatch):
+    module = types.ModuleType("dynamic_metadata_fixture")
+
+    def missing(name):
+        pytest.fail("Runtime metadata scan invoked dynamic module attribute: " + name)
+
+    module.__getattr__ = missing
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setitem(sys.modules, "uninitialized_metadata_fixture", None)
+    assert isinstance(vbench_context.imported_paths(), list)
+
+
 def test_scorer_command_isolates_python_and_fixed_artifacts(quality_fixture):
     result = run_fixture(quality_fixture)
     plan = vbench.read(quality_fixture[0] / "quality.json")
