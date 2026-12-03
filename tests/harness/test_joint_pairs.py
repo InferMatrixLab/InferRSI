@@ -125,21 +125,34 @@ def test_a_replay_cannot_pair_a_receipt_with_another_incumbent():
         assert verdict["verdict"] == "retain"
         assert verdict["pairs"] == 0
 
-    bound = []
-    for sample in plain:
-        copied = dict(sample)
-        if copied["side"] == "candidate":
-            copied["receipt_binding"] = _plan_binding(2, "candidate")
-        bound.append(copied)
+    plan = {"candidate-1": _plan_binding(2, "candidate")}
     verdicts = [
-        joint_verdict(list(order), minimum_pairs=1)
-        for order in itertools.permutations(bound)
+        joint_verdict(list(order), minimum_pairs=1, receipt_plan=plan)
+        for order in itertools.permutations(plain)
     ]
     assert all(item == verdicts[0] for item in verdicts)
     assert verdicts[0]["verdict"] == "retain"
     assert verdicts[0]["pairs"] == 1
     assert verdicts[0]["incumbent"] == 70
     assert verdicts[0]["candidate"] == 80
+
+
+def test_a_self_reported_binding_cannot_override_the_verified_plan():
+    # The verified plan keeps this receipt on repetition 1. The only candidate
+    # row is filed under repetition 2 and says so itself. That must not pair
+    # 80 ms with the 100 ms incumbent.
+    candidate = _sample("lane", "candidate", 80, repetition=2, receipt="candidate-1")
+    candidate["receipt_binding"] = _plan_binding(2, "candidate")
+    rows = [
+        _sample("lane", "incumbent", 70, repetition=1, receipt="incumbent-1"),
+        _sample("lane", "incumbent", 100, repetition=2, receipt="incumbent-2"),
+        candidate,
+    ]
+    plan = {"candidate-1": _plan_binding(1, "candidate")}
+    for order in itertools.permutations(rows):
+        verdict = joint_verdict(list(order), minimum_pairs=1, receipt_plan=plan)
+        assert verdict["verdict"] == "retain"
+        assert verdict["pairs"] == 0
 
 
 def test_a_single_copy_on_another_key_does_not_pair():

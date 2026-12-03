@@ -945,10 +945,10 @@
   "parallel-round-campaign": {
     "header": {
       "name": "parallel-round-campaign",
-      "description": "Use when one optimization campaign splits a single model tree into disjoint lanes and then accepts or retains that shared base as a whole. Covers freezing the outer-round budget and globs, rejecting directions that name code outside a lane, re-dispatching a lane that does not edit, returning a boot-breaking key once, and measuring one copy of the stacked tree on every device group that fits. The joint gate uses complete same-replica pairs. An unpaired pool of leftover samples is not a verdict. A repeated receipt is one arm only when its value and validity match. It counts only on the binding named by the frozen plan. Replaying it under another key does not add a pair and does not move it. A cross-key receipt with no single plan binding is dropped. Any other conflict, or a value that is not a finite number, drops the pair. Arrival order does not change the verdict."
+      "description": "Use when one optimization campaign splits a single model tree into disjoint lanes and then accepts or retains that shared base as a whole. Covers freezing the outer-round budget and globs, rejecting directions that name code outside a lane, re-dispatching a lane that does not edit, returning a boot-breaking key once, and measuring one copy of the stacked tree on every device group that fits. The joint gate uses complete same-replica pairs. An unpaired pool of leftover samples is not a verdict. A repeated receipt is one arm only when its value and validity match. It counts only on the binding in the verified receipt plan passed beside the samples. A binding written on a sample does not choose the key. Replaying it under another key does not add a pair. A cross-key receipt with no plan entry is dropped. Any other conflict, or a value that is not a finite number, drops the pair. Arrival order does not change the verdict."
     },
     "files": {
-      "SKILL.md": "e56c1a4ccbe18f6b39be1277cf3e302cddb4c746b7d351adb796c3cb200baeec"
+      "SKILL.md": "949ea79c8d14f279ec33e1438a402afedc56b3ea9e4f1ef53cec2dafd88e7c39"
     }
   },
   "performance-ceiling-analysis": {

@@ -52,8 +52,15 @@ def _hashable(value) -> bool:
     return True
 
 
-def _receipt_bindings(samples: list[dict]) -> tuple[dict, set]:
-    """Keep a receipt only on its plan binding. An unbound cross-key claim is unusable."""
+def _plan_key(receipt_plan, receipt):
+    """The verified plan is a caller argument. A field on the sample is not the plan."""
+    if not receipt_plan or receipt not in receipt_plan:
+        return None
+    return _declared_binding({"receipt_binding": receipt_plan[receipt]})
+
+
+def _receipt_bindings(samples: list[dict], receipt_plan=None) -> tuple[dict, set]:
+    """Keep a receipt only on its verified plan key. A self-report does not choose."""
     grouped: dict[str, list] = {}
     for sample in samples:
         receipt = sample.get("receipt")
@@ -68,20 +75,19 @@ def _receipt_bindings(samples: list[dict]) -> tuple[dict, set]:
             continue
         bindings = set(raw_bindings)
         declared = set(declared_items)
-        if len(bindings) == 1 and (not declared or declared == bindings):
-            continue
-        unhashable_measure = any(
-            not _hashable(sample.get("value")) or not _hashable(sample.get("ok"))
-            for sample in group
-        )
-        if unhashable_measure:
+        if declared and not declared <= bindings:
             conflicts.add(receipt)
             continue
-        measurements = {(sample.get("value"), sample.get("ok")) for sample in group}
-        if len(measurements) != 1 or len(declared) != 1 or not declared <= bindings:
-            conflicts.add(receipt)
+        plan_key = _plan_key(receipt_plan, receipt)
+        if plan_key is not None:
+            if not _hashable(plan_key):
+                conflicts.add(receipt)
+                continue
+            frozen[receipt] = plan_key
             continue
-        frozen[receipt] = next(iter(declared))
+        if len(bindings) == 1:
+            continue
+        conflicts.add(receipt)
     return frozen, conflicts
 
 
@@ -120,9 +126,9 @@ def _arm(samples: list[dict], frozen: dict, conflicts: set) -> tuple[dict | None
     return kept, None
 
 
-def pair_samples(samples: list[dict]) -> tuple[list[dict], list[dict]]:
+def pair_samples(samples: list[dict], receipt_plan=None) -> tuple[list[dict], list[dict]]:
     """Return complete pairs and the pairs dropped for a missing or conflicting arm."""
-    frozen, conflicts = _receipt_bindings(samples)
+    frozen, conflicts = _receipt_bindings(samples, receipt_plan)
     grouped: dict[tuple, dict[str, list]] = {}
     for sample in samples:
         key = (sample["replica"], sample["workload"], sample["repetition"])
@@ -159,13 +165,15 @@ def pair_samples(samples: list[dict]) -> tuple[list[dict], list[dict]]:
     return pairs, dropped
 
 
-def joint_verdict(samples: list[dict], *, minimum_pairs: int, better: str = "lower") -> dict:
+def joint_verdict(
+    samples: list[dict], *, minimum_pairs: int, better: str = "lower", receipt_plan=None,
+) -> dict:
     """Promote only from complete pairs, and only when they meet the frozen minimum."""
     if better not in ("lower", "higher"):
         raise ValueError("better must be lower or higher")
     if type(minimum_pairs) is not int or minimum_pairs < 1:
         raise ValueError("minimum_pairs must be a positive integer")
-    pairs, dropped = pair_samples(samples)
+    pairs, dropped = pair_samples(samples, receipt_plan)
     if len(pairs) < minimum_pairs:
         return {
             "verdict": "retain",
