@@ -38,6 +38,11 @@ Provide an adapter directory with these trusted, task-specific scripts:
   only on completion. Runtime dependencies belong in the declared project
   inputs or the qualified task environment.
 
+The managed generator/scorer working directory is the frozen protocol directory.
+Keep outputs at the supplied paths and temporary/model-cache writes outside that
+directory; a write to protocol resources invalidates the evaluation. A manual
+`run --side baseline` requires candidate and baseline source digests to match.
+
 The request list, source metadata, adapter directory, upstream scorer resources
 and normalization are copied and hashed. The profile must contain exactly:
 
@@ -123,7 +128,10 @@ directory. `session final` creates another attempt and executes that candidate
 again. Search media, scores and PASS receipts cannot become final completion
 by changing phase. Only confirmed stages of the **same** quality identity can
 be recovered; a launch without a committed execution receipt refuses automatic
-redispatch and requires existing session recovery or a new authorized attempt.
+redispatch. Reconcile cleanup through session recovery before further execution.
+An unconfirmed baseline-cache entry remains unusable in that cache namespace;
+after cleanup and budget reconciliation, use a new session/cache namespace if
+the baseline must be executed again. Preserve the original launch evidence.
 When the enclosing session interrupts a nested worker, its cleanup protocol
 still governs; this adapter introduces no independent retry loop.
 

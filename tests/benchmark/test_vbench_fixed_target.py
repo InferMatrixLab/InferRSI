@@ -247,6 +247,14 @@ def test_search_evidence_copied_to_final_has_no_final_identity(quality_fixture, 
         run_fixture(quality_fixture, phase="final", attempt="final-1", directory=final)
 
 
+def test_manual_baseline_side_rejects_different_candidate_before_launch(quality_fixture):
+    protocol, baseline, candidate, cache, output = quality_fixture
+    with pytest.raises(ValueError, match="same baseline source"):
+        evaluate(protocol, candidate, baseline, output, cache, phase="baseline", attempt="manual",
+                 launch=lambda *a, **k: pytest.fail("invalid baseline launched a worker"),
+                 deadline=time.monotonic() + 5)
+
+
 def test_upstream_worker_receives_full_target_once_per_dimension(quality_fixture, monkeypatch):
     from inferrsi.benchmark.validators import vbench_worker
 

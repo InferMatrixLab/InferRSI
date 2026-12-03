@@ -97,10 +97,13 @@ def evaluate(protocol, candidate, baseline, directory, cache, *, phase, attempt,
     check_assets(plan)
     baseline_binding = identity(plan, baseline, phase="baseline_cache",
                                 attempt="immutable_baseline")
+    candidate_binding = identity(plan, candidate, phase=phase, attempt=attempt)
+    if (phase == "baseline"
+            and candidate_binding["source_sha256"] != baseline_binding["source_sha256"]):
+        raise ValueError("A baseline-side quality check requires the same baseline source")
     baseline_dir = cache / vbench.digest(baseline_binding)
     execute(plan, protocol, baseline, baseline_dir, baseline_binding,
             launch=launch, deadline=deadline, python=python)
-    candidate_binding = identity(plan, candidate, phase=phase, attempt=attempt)
     # Baseline-side checks reuse only the independently checked baseline cache.
     if (candidate_binding["source_sha256"] == baseline_binding["source_sha256"]
             and phase == "baseline"):

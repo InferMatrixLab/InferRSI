@@ -58,6 +58,9 @@ def test_slow_candidate_skips_all_quality_workers(quality_fixture, capsys):
     assert observation["assessment"]["quality_passed"] is None
     assert not (root / "quality-cache").exists()
     assert all(step["id"].startswith("measurement") for step in observation["execution"]["steps"])
+    _, state, summary = read_session_records(root)
+    assert state["rounds"][0]["assessment"]["verdict"] == "FAIL"
+    assert summary["completed_rounds"] == 1
     # A skip marker alone cannot authorize missing quality after passing performance.
     from inferrsi.harness.evaluator.project import assess_project
 
@@ -69,6 +72,17 @@ def test_slow_candidate_skips_all_quality_workers(quality_fixture, capsys):
     reassessed = assess_project(directory, plan["evaluation_settings"], observation["execution"])
     assert reassessed["verdict"] == "INCONCLUSIVE"
     assert reassessed["reason"] == "quality_skipped_without_failed_performance"
+
+
+def test_quality_skip_does_not_block_next_round(quality_fixture, capsys):
+    root = start(quality_fixture, capsys)
+    candidate = quality_fixture[2]
+    write_json(candidate / "config.json", {"quality": 1, "latency": 11})
+    assert submit(root, candidate, capsys)["assessment"]["verdict"] == "FAIL"
+    write_json(candidate / "config.json", {"quality": 0.995, "latency": 5})
+    assert submit(root, candidate, capsys)["assessment"]["verdict"] == "PASS"
+    _, state, summary = read_session_records(root)
+    assert len(state["rounds"]) == 2 and summary["completed_rounds"] == 2
 
 
 def test_full_quality_and_final_use_distinct_candidate_execution(quality_fixture, capsys):
