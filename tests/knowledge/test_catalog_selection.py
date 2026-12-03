@@ -830,17 +830,23 @@ def test_model_seam_and_budget_fallback(catalog):
     assert "prompt" not in result
 
 
-def test_cli_and_apps_reject_selection_from_another_scope(catalog, tmp_path, capsys):
+@pytest.mark.parametrize("expected_code", ["stale_snapshot", "revision_mismatch"])
+def test_cli_and_apps_report_the_same_selection_error(catalog, tmp_path, capsys, expected_code):
     from inferrsi.apps.cli import main
 
-    earlier = catalog.snapshot(kinds=("skill", "record"))
-    answer = {"snapshot_id": earlier["snapshot_id"], "selections": [selection("checkout:alpha")]}
+    if expected_code == "stale_snapshot":
+        snapshot = catalog.snapshot(kinds=("skill", "record"))
+        choice = selection("checkout:alpha")
+    else:
+        snapshot = catalog.snapshot(kinds=("skill",))
+        choice = selection("checkout:alpha", revision="sha256:" + "0" * 64)
+    answer = {"snapshot_id": snapshot["snapshot_id"], "selections": [choice]}
     with pytest.raises(SelectionError) as error:
         select_catalog_evidence(
             catalog, "alpha", lambda _prompt: answer, model="fixture-selector",
             token_budget=1000000, kinds=("skill",),
         )
-    assert error.value.code == "stale_snapshot"
+    assert error.value.code == expected_code
 
     path = tmp_path / "answer.json"
     path.write_text(json.dumps(answer), encoding="utf-8")
@@ -849,7 +855,8 @@ def test_cli_and_apps_reject_selection_from_another_scope(catalog, tmp_path, cap
               str(catalog.skill_root), "--selection", str(path)])
     assert cli_error.value.code == 2
     output = capsys.readouterr()
-    assert not output.out and str(error.value) in output.err
+    assert not output.out
+    assert json.loads(output.err) == {"error": {"code": expected_code, "message": str(error.value)}}
 
 
 def test_budget_fallback_ranks_the_prepared_documents_once(catalog, monkeypatch):

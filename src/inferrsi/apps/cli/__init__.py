@@ -1331,5 +1331,11 @@ def main(
             0 if status.get("verdict") == "PASS" else (1 if status.get("verdict") == "FAIL" else 2)
         )
     except (OSError, ValueError, json.JSONDecodeError, sqlite3.Error) as exc:
+        if args.command == "catalog-select":
+            from ...knowledge.catalog_selection import SelectionError
+
+            if isinstance(exc, SelectionError):
+                error = {"error": {"code": exc.code, "message": str(exc)}}
+                argument_parser.exit(2, json.dumps(error) + "\n")
         argument_parser.error(str(exc))
     return 2

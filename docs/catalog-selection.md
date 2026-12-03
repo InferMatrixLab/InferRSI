@@ -109,6 +109,12 @@ include all other context in this allowance. Over-budget input returns an explic
 `catalog_over_budget` fallback with ordinary Find results, no truncated directory
 and no selector call. Find ranks the candidates from that snapshot. If membership or
 source revisions change before delivery, refresh the stale snapshot and retry.
+
+On a `SelectionError`, the CLI exits with status 2, leaves stdout empty and
+writes one JSON object to stderr. `error.code` is the same stable code as
+`SelectionError.code` in Apps. Use `stale_snapshot` to refresh and reselect, and
+`revision_mismatch` to check the requested revision against the catalog.
+`error.message` provides the human-readable detail.
 A tokenizer counter/name can also be supplied through Python.
 Neither estimate nor encoding selection proves the host's actual token usage.
 
