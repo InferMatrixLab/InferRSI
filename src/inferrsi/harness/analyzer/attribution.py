@@ -12,7 +12,10 @@ def bounded_json(path, limit):
     raw = read_regular(path, limit)
     if len(raw) > limit:
         raise ValueError("diagnostic input exceeds byte limit")
-    return json.loads(raw), hashlib.sha256(raw).hexdigest()
+    document = json.loads(raw)
+    if not isinstance(document, dict):
+        raise ValueError("expected a diagnostic JSON object")
+    return document, hashlib.sha256(raw).hexdigest()
 
 
 def suggestions(summary, capture_id, digest, ledger=None, session_id=None):

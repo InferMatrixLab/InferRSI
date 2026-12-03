@@ -20,8 +20,10 @@ class WrapCapture:
     def start(self):
         self.host.signal("start", remaining(self.deadline))
 
-    def stop(self, workload):
+    def stop(self, workload, finish):
         self.host.signal("stop", remaining(self.deadline))
+        if workload is not None:
+            return finish(None)  # The vendor export becomes available after service exit.
 
     def export(self):
         path, pattern = self.host.export(remaining(self.deadline))

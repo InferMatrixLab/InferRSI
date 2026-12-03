@@ -297,7 +297,7 @@ def _resource_check(torch, api, entries, ops, x, rounds):
     }
 
 
-def _trace(torch, backend, api, run, x):
+def _trace(torch, backend, api, run, x, summaries=None):
     if backend == "cuda":
         profiler = torch.profiler
         activities = [profiler.ProfilerActivity.CPU, profiler.ProfilerActivity.CUDA]
@@ -318,6 +318,20 @@ def _trace(torch, backend, api, run, x):
         event.name for event in trace.events()
         if str(event.device_type).split(".")[-1].lower() in ("cuda", "npu", "privateuse1")
     ]
+    if summaries is not None:
+        from tempfile import TemporaryDirectory
+
+        version = "kineto-summary-v1" if backend == "cuda" else "torch-npu-trace-v1"
+        try:
+            with TemporaryDirectory() as directory:
+                summary = capture.export(Path(directory) / "trace.json", version)
+            # Preserve full launch names separately for gate attribution. Summaries
+            # describe only this diagnostic capture, outside every timed sample.
+            summaries.append({"decoder_version": version, "coverage": {
+                key: summary["coverage"][key] for key in ("clock", "rank", "notes")
+            }, "counters": summary["counters"]})
+        except (AttributeError, OSError, RuntimeError, ValueError):
+            summaries.append({"decoder_version": version, "coverage": "export_unavailable"})
     if not names:
         raise CoverageGap("device_trace_unavailable")
     return names
@@ -719,7 +733,12 @@ def run_device_probes(
                         expected = anchors.get(workload) if isinstance(anchors, dict) else None
                         row["trace_path"] = None
                         try:
-                            kernels = [_trace(torch, backend, api, run, x) for run in runs]
+                            summaries = []
+                            kernels = [
+                                _trace(torch, backend, api, run, x, summaries) for run in runs
+                            ]
+                            if summaries:
+                                row["diagnostic_profiles"] = summaries
                             row["trace_kernels"] = kernels
                             row["trace_path"] = _attribute_kernels(
                                 torch, backend, api, x, workload, ops[1], kernels, expected, speedup

@@ -155,8 +155,20 @@ def compare_diagnostics(
 def compare_manifest(root, doc):
     from .measurement import explain, validate_mechanism
 
+    if not isinstance(doc, dict):
+        raise ValueError("expected diagnostic comparison object")
     options = {key: doc[key] for key in ("baseline_revision", "candidate_revision", "repetitions",
                                         "scopes", "reference_regions", "family_size") if key in doc}
+    required = {"baseline", "candidate", "baseline_revision", "candidate_revision",
+                "scopes", "repetitions"}
+    if not required <= doc.keys() or not all(isinstance(doc[side], list)
+                                             for side in ("baseline", "candidate", "scopes",
+                                                          "repetitions")):
+        raise ValueError("invalid diagnostic comparison manifest")
+    if not all(isinstance(c, dict) for c in [*doc["baseline"], *doc["candidate"]]):
+        raise ValueError("invalid diagnostic capture entries")
+    if not all(isinstance(scope, str) for scope in doc["scopes"]):
+        raise ValueError("invalid diagnostic projection")
     frozen = root / "plan.json"
     if frozen.exists():
         from ..records import service_io
@@ -166,10 +178,14 @@ def compare_manifest(root, doc):
                      or any(c.get("workload") != spec["workload"]
                             for c in [*doc["baseline"], *doc["candidate"]])):
             raise ValueError("comparison differs from the frozen workload or projected scopes")
+    try:
+        base = [DiagnosticCapture(**c) for c in doc["baseline"]]
+        candidate = [DiagnosticCapture(**c) for c in doc["candidate"]]
+    except TypeError as error:
+        raise ValueError("invalid diagnostic capture identity in manifest") from error
     mechanism = validate_mechanism(doc["mechanism"]) if "mechanism" in doc else None
     if mechanism and any(s["region"] not in options["scopes"]
                          for s in mechanism["expect"] if "region" in s):
         raise ValueError("mechanism cites a scope outside the projection")
-    evidence = compare_diagnostics(root, [DiagnosticCapture(**c) for c in doc["baseline"]],
-                                   [DiagnosticCapture(**c) for c in doc["candidate"]], **options)
+    evidence = compare_diagnostics(root, base, candidate, **options)
     return {"evidence": evidence, "mechanism": explain(mechanism, evidence)}

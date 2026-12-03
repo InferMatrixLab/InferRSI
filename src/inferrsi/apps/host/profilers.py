@@ -45,11 +45,16 @@ class WrapBackend:
             *command,
         ]
 
+    def _nsys(self, args, timeout):
+        # The session CLI emits one JSON document on stdout. Retain vendor
+        # diagnostics beside the raw export instead of interleaving them.
+        with (self.directory / "control.log").open("ab") as log:
+            subprocess.run(["nsys", *args], check=True, timeout=timeout,
+                           stdout=log, stderr=subprocess.STDOUT)
+
     def signal(self, action, timeout):
         if self.backend == "nsys":
-            subprocess.run(
-                ["nsys", action, "--session=" + self.session], check=True, timeout=timeout
-            )
+            self._nsys([action, "--session=" + self.session], timeout)
         else:
             deadline = time.monotonic() + timeout
             while True:
@@ -66,16 +71,14 @@ class WrapBackend:
     def export(self, timeout):
         if self.backend == "nsys":
             output = self.report.with_suffix(".sqlite")
-            subprocess.run(
+            self._nsys(
                 [
-                    "nsys",
                     "export",
                     "--type=sqlite",
                     "--output=" + str(output),
                     str(self.report.with_suffix(".nsys-rep")),
                 ],
-                check=True,
-                timeout=timeout,
+                timeout,
             )
             return output, None
         return self.directory, "msprof_*.json"

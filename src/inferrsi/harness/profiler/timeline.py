@@ -48,6 +48,12 @@ class OmniLedger:
         }
 
     def spans(self, document):
+        try:
+            yield from self._spans(document)
+        except (KeyError, TypeError, IndexError) as error:
+            raise ValueError("malformed Omni session ledger") from error
+
+    def _spans(self, document):
         if document.get("schema_version") != 1 or document.get("clock") != {
             "source": "CLOCK_MONOTONIC",
             "unit": "ns",

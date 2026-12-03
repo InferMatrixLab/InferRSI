@@ -1,5 +1,6 @@
 """Execute the service stages and persist the candidate checkpoint before cleanup."""
 
+import json
 import os
 import shutil
 import time
@@ -137,6 +138,7 @@ def execute_service_attempt(
 
         profiler = ProfilerPlan.parse(settings["profiler"], settings)
         profile_timeout = profiler.timeout
+        environment["INFERRSI_PROFILE_PLAN"] = json.dumps(settings["profiler"], sort_keys=True)
     capture_started = None
 
     def save():

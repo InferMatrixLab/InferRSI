@@ -32,7 +32,8 @@ Add these fields to a complete service protocol. Use a workload name distinct
 from all formal scenarios. A plan accepts either this block or the existing
 `commands.profile` script. The legacy script keeps its existing receipt format.
 Every populated wait, warmup and active phase runs the dedicated command once.
-It receives `INFERRSI_PROFILE_WORKLOAD`, the usual attempt binding, and
+The service and its clients receive the frozen JSON spec in `INFERRSI_PROFILE_PLAN`.
+Each diagnostic client receives `INFERRSI_PROFILE_WORKLOAD`, the attempt binding, and
 `INFERRSI_PROFILE_WINDOW` as JSON with `kind`, `phase` and `count`.
 The client runs the declared number of requests or engine steps, or drives load
 for the specified seconds. It returns its observed workload and window with the

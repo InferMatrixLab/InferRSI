@@ -200,3 +200,85 @@ def test_omni_stage_union_preserves_separate_profile_clocks():
     assert drafts[0]["kind"] == "stage" and drafts[0]["observed_us"] == 5
     assert drafts[0]["evidence"]["ledger_sha256"] == "ledger-digest"
     assert drafts[0]["evidence"]["clock"] != drafts[1]["evidence"]["clock"]
+
+
+def test_wrap_is_backfill_only_and_exports_after_cleanup(campaign, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from inferrsi.harness.profiler import wrap
+
+    events = []
+    config = json.loads(campaign["config"].read_text())
+    config["commands"]["profile_workload"] = ["{python}", "{protocol}/window.py", "{result}"]
+    del config["commands"]["profile"]
+    config["profiler"] = {**spec("wrap", "nsys-sqlite-v1"), "backend": "nsys"}
+    campaign["config"].write_text(json.dumps(config))
+    (tmp_path / "protocol/window.py").write_text(
+        "import os,json,sys\nfrom pathlib import Path\n"
+        'Path(sys.argv[1]).write_text(json.dumps({"status":"completed",'
+        '"binding":json.loads(Path(os.environ["INFERRSI_ATTEMPT_REQUEST"]).read_text()),'
+        '"workload":os.environ["INFERRSI_PROFILE_WORKLOAD"],'
+        '"window":json.loads(os.environ["INFERRSI_PROFILE_WINDOW"])}))\n'
+    )
+
+    class Backend:
+        def __init__(self, backend, decoder, directory, identity):
+            self.attempt = directory.parent
+
+        def launch(self, argv):
+            events.append("launch")
+            return argv
+
+        def signal(self, action, timeout):
+            events.append(action)
+
+        def export(self, timeout):
+            assert json.loads((self.attempt / "service/owner.json").read_text())["domain_empty"]
+            events.append("export")
+            path = self.attempt / "test.sqlite"
+            with sqlite3.connect(path) as db:
+                db.executescript("""
+                    CREATE TABLE CUPTI_ACTIVITY_KIND_MEMCPY
+                    (start INTEGER,end INTEGER,globalPid INTEGER,streamId INTEGER,
+                     deviceId INTEGER,bytes INTEGER);
+                    INSERT INTO CUPTI_ACTIVITY_KIND_MEMCPY VALUES (10,50,1,0,0,4);
+                """)
+            return path, None
+
+    monkeypatch.setattr(wrap, "entry_points", lambda **kw: (SimpleNamespace(load=lambda: Backend),))
+    begin(campaign)
+    result = submit(campaign, a=90)["latest_observation"]
+    assert result["assessment"]["verdict"] == "PASS"
+    assert not result["profiling"]["available"] and not events
+    backfill = call(campaign, "profile", "--round", 1)
+    assert backfill["profiling"]["available"] and events == ["launch", "start", "stop", "export"]
+
+
+def test_compare_cli_reports_mechanism_without_writing_evidence(tmp_path, capsys):
+    from dataclasses import asdict
+
+    from tests.harness.test_profiler import _MECHANISM, _captures
+
+    sides = {
+        key: [asdict(c) for c in _captures(tmp_path, key, duration)]
+        for key, duration in (("baseline", 30), ("candidate", 20))
+    }
+    manifest = tmp_path / "pairing.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                **sides,
+                "baseline_revision": "baseline",
+                "candidate_revision": "candidate",
+                "repetitions": list(range(len(sides["baseline"]))),
+                "scopes": ["stage"],
+                "mechanism": _MECHANISM,
+            }
+        )
+    )
+    before = {p: p.stat().st_mtime_ns for p in tmp_path.rglob("*") if p.is_file()}
+    assert (
+        main(["profile", "compare", "--directory", str(tmp_path), "--manifest", str(manifest)]) == 0
+    )
+    assert json.loads(capsys.readouterr().out)["mechanism"]["status"] == "explained"
+    assert before == {p: p.stat().st_mtime_ns for p in tmp_path.rglob("*") if p.is_file()}

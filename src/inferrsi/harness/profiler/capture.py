@@ -18,7 +18,9 @@ from .decoders.archive import MAX_TRACES
 
 class CaptureDriver(Protocol):
     def start(self): ...
-    def stop(self, workload): ...
+    def stop(self, workload, finish) -> dict | None:
+        """Stop acquisition. Return the declaration after handing bytes to the session."""
+        ...
 
 
 def remaining(deadline):
@@ -105,14 +107,15 @@ class HttpCapture:
             raise ValueError("profiler trace directory already contains evidence")
         self.post("/start_profile")
 
-    def stop(self, workload):
+    def stop(self, workload, finish):
         self.post("/stop_profile")
         if workload is not None:
-            return collect_traces(
+            raw = collect_traces(
                 self.directory,
                 self.plan.limit,
                 archive=self.plan.decoder == DecoderVersion.KINETO_DIRECTORY,
             )
+            return finish(raw)
 
 
 class ScriptCapture:
@@ -123,13 +126,13 @@ class ScriptCapture:
     def start(self):
         pass
 
-    def stop(self, workload):
+    def stop(self, workload, finish):
         if workload is not None:
             source = service_io.safe_path(self.directory, workload.get("raw_artifact"))
             raw = read_regular(source, self.plan.limit)
             if not 0 < len(raw) <= self.plan.limit:
                 raise ValueError("script profile exceeds the frozen raw limit")
-            return raw
+            return finish(raw)
 
 
 def publish_ready(directory, binding, declaration, raw):
@@ -147,7 +150,7 @@ def publish_ready(directory, binding, declaration, raw):
     )
 
 
-def capture_session(plan, driver, directory, binding, run_phase):
+def capture_session(plan, driver: CaptureDriver, directory, binding, run_phase):
     """run_phase supervises a dedicated protocol process under the shared deadline."""
 
     def phase(name):
@@ -176,21 +179,30 @@ def capture_session(plan, driver, directory, binding, run_phase):
 
     for name in ("wait", "warmup"):
         phase(name)
+    def finish(raw):
+        nonlocal ended
+        ended = time.time()
+        declaration = {
+            "capture_id": binding["run_id"],
+            "metric": plan.metric,
+            "unit": plan.unit,
+            "decoder_version": plan.decoder.value,
+            "raw_artifact": "execution/profile/capture.raw",
+        }
+        if raw is not None:
+            publish_ready(directory, binding, declaration, raw)
+        return declaration
+
+    ended = None
     started = time.time()
     driver.start()
     workload = None
     try:
         workload = phase("active")
     finally:
-        raw = driver.stop(workload)
-    ended = time.time()
-    declaration = {
-        "capture_id": binding["run_id"],
-        "metric": plan.metric,
-        "unit": plan.unit,
-        "decoder_version": plan.decoder.value,
-        "raw_artifact": "execution/profile/capture.raw",
-    }
+        declaration = driver.stop(workload, finish)
+    if declaration is None or ended is None:
+        raise ValueError("driver did not declare a completed capture")
     result = {
         "status": "completed",
         "binding": binding,
@@ -200,6 +212,4 @@ def capture_session(plan, driver, directory, binding, run_phase):
         "profile_evidence": declaration,
     }
     atomic_write_json(directory / "execution/profile/result.json", result)
-    if raw is not None:
-        publish_ready(directory, binding, declaration, raw)
     return result
