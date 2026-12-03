@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
+import os
+import subprocess
 import sys
 from contextlib import nullcontext
+from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
 
@@ -20,6 +24,7 @@ from media_parity import (
 from inferrsi.box.patch import PatchSpec
 from inferrsi.box.protocol import BoxError, Command, Identity, decode, source_hash
 from inferrsi.box.repos.vllm_omni import (
+    NativeOmniServeLab,
     VllmOmniConfig,
     detect_diffusion_graph_mode,
     encode_multipart_form,
@@ -372,6 +377,197 @@ def test_omni_admission_middleware_closes_websockets_and_passes_lifespan(tmp_pat
         )
         assert health_sent[0]["status"] == 200
         assert reached == [("lifespan", ""), ("http", "/health")]
+
+
+@pytest.mark.skipif(
+    os.name != "posix", reason="native Omni bootstrap exec and admission flock require POSIX"
+)
+def test_omni_startup_wiring_attaches_admission_middleware_to_empty_asgi_app(tmp_path):
+    cfg = VllmOmniConfig(model="empty-asgi-app")
+    with pytest.raises(ValueError, match="Box-managed"):
+        NativeOmniServeLab(
+            cfg,
+            "lease-wiring",
+            lambda argv, n: None,
+            serve_args=("--middleware", "custom.BypassMiddleware"),
+        )
+    bad_cfg = VllmOmniConfig(
+        model="empty-asgi-app",
+        engine_args={"middleware": "custom.BypassMiddleware"},
+    )
+    launch_config = tmp_path / "launch.json"
+    launch_config.write_text(json.dumps({"env": {}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="Box-managed"):
+        NativeOmniServeLab(bad_cfg, "lease-wiring", lambda argv, n: None)._argv(
+            launch_config, 18080
+        )
+
+    lab = NativeOmniServeLab(
+        cfg,
+        "lease-wiring",
+        lambda argv, n: None,
+        executable=sys.executable,
+    )
+    argv = lab._argv(launch_config, 18080)
+    assert argv[:4] == [
+        sys.executable,
+        "-m",
+        "inferrsi.box.repos.vllm_omni.bootstrap",
+        str(launch_config),
+    ]
+    mw_index = argv.index("--middleware")
+    assert argv[mw_index + 1] == (
+        "inferrsi.box.repos.vllm_omni.admission.OmniBoxAdmissionMiddleware"
+    )
+
+    stub_script = "\n".join(
+        [
+            "import asyncio, importlib, json, os, sys",
+            "from pathlib import Path",
+            "from inferrsi.box.repos.vllm_common.admission import WINDOW_HEADER, Admission",
+            "from inferrsi.box.repos.vllm_omni.admission import ADMITTED_HEADER",
+            "from inferrsi.box.repos.vllm_omni.engine_hook import SOCKET_ENV",
+            "",
+            "mw_spec = sys.argv[sys.argv.index('--middleware') + 1]",
+            "mod_name, _, cls_name = mw_spec.rpartition('.')",
+            "mw_cls = getattr(importlib.import_module(mod_name), cls_name)",
+            "reached = []",
+            "seen_headers = []",
+            "",
+            "async def empty_asgi_app(scope, receive, send):",
+            "    reached.append([scope['type'], scope.get('path', '')])",
+            "    if scope['type'] == 'http':",
+            "        seen_headers.append(list(scope['headers']))",
+            "        await send({'type': 'http.response.start', 'status': 200, 'headers': []})",
+            "        await send({'type': 'http.response.body', 'body': b'ok'})",
+            "",
+            "wired = mw_cls(empty_asgi_app)",
+            "gate = Admission(Path(os.environ[SOCKET_ENV]).parent)",
+            "gate.initialize()",
+            "",
+            "async def dispatch(scope):",
+            "    sent = []",
+            "    async def receive():",
+            "        return {'type': 'http.request', 'body': b'', 'more_body': False}",
+            "    async def send(msg):",
+            "        sent.append(msg)",
+            "    await wired(scope, receive, send)",
+            "    return sent",
+            "",
+            "async def http(method, path, headers=()):",
+            "    return await dispatch(",
+            "        {'type': 'http', 'method': method, 'path': path, 'headers': list(headers)}",
+            "    )",
+            "",
+            "async def ws(path, headers=()):",
+            "    return await dispatch(",
+            "        {'type': 'websocket', 'path': path, 'headers': list(headers)}",
+            "    )",
+            "",
+            "async def run_all():",
+            "    token = b'a' * 32",
+            "    w_hdr = [(WINDOW_HEADER, token)]",
+            "    lifespan = await dispatch({'type': 'lifespan'})",
+            "    h_open = await http('GET', '/health')",
+            "    ws_open = [await ws('/v1/realtime'), await ws('/health')]",
+            "    s_open = await http('POST', '/v1/videos/sync')",
+            "    a_open = await http('POST', '/v1/videos')",
+            "    gate.set_mode(b'closed')",
+            "    ws_closed = await ws('/v1/realtime')",
+            "    s_closed = await http('POST', '/v1/videos/sync')",
+            "    h_closed = await http('GET', '/health')",
+            "    gate.set_mode(token)",
+            "    s_win = await http('POST', '/v1/videos/sync', w_hdr)",
+            "    ws_win = await ws('/v1/videos/sync', w_hdr)",
+            "    gate.isolate()",
+            "    ws_iso = await ws('/v1/realtime')",
+            "    s_iso = await http('POST', '/v1/videos/sync', w_hdr)",
+            "    h_iso = await http('GET', '/health')",
+            "    return {",
+            "        'socket_env': os.environ[SOCKET_ENV],",
+            "        'dev_mode': os.environ['VLLM_SERVER_DEV_MODE'],",
+            "        'lora_update': os.environ['VLLM_ALLOW_RUNTIME_LORA_UPDATING'],",
+            "        'middleware_class': f'{type(wired).__module__}.{type(wired).__name__}',",
+            "        'hook_installed': any(",
+            "            type(f).__name__ == '_AfterImport' for f in sys.meta_path",
+            "        ),",
+            "        'lifespan_sent': lifespan,",
+            "        'health_statuses': [",
+            "            h_open[0]['status'],",
+            "            h_closed[0]['status'],",
+            "            h_iso[0]['status'],",
+            "        ],",
+            "        'ws_open': ws_open,",
+            "        'ws_closed': ws_closed,",
+            "        'ws_window': ws_win,",
+            "        'ws_isolated': ws_iso,",
+            "        'sync_open_status': s_open[0]['status'],",
+            "        'sync_open_admitted_header': any(",
+            "            k == ADMITTED_HEADER for k, _ in s_open[0]['headers']",
+            "        ),",
+            "        'async_open_status': a_open[0]['status'],",
+            "        'sync_closed_status': s_closed[0]['status'],",
+            "        'sync_window_status': s_win[0]['status'],",
+            "        'window_header_leaked': any(",
+            "            k == WINDOW_HEADER for hdrs in seen_headers for k, _ in hdrs",
+            "        ),",
+            "        'sync_isolated_status': s_iso[0]['status'],",
+            "        'reached': reached,",
+            "    }",
+            "",
+            "print(json.dumps(asyncio.run(run_all())))",
+        ]
+    )
+    (tmp_path / "serve").write_text(stub_script + "\n", encoding="utf-8")
+
+    src_dir = Path(__file__).resolve().parents[3] / "src"
+    env = dict(os.environ)
+    pythonpath = [str(src_dir)] if src_dir.is_dir() else []
+    if env.get("PYTHONPATH"):
+        pythonpath.append(env["PYTHONPATH"])
+    if pythonpath:
+        env["PYTHONPATH"] = os.pathsep.join(pythonpath)
+
+    proc = subprocess.run(
+        argv,
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    report = json.loads(proc.stdout)
+    expected_close = [{"type": "websocket.close", "code": 1008}]
+    assert report["socket_env"] == str(launch_config.with_name("control.sock"))
+    assert report["dev_mode"] == "0"
+    assert report["lora_update"] == "0"
+    assert (
+        report["middleware_class"]
+        == "inferrsi.box.repos.vllm_omni.admission.OmniBoxAdmissionMiddleware"
+    )
+    assert report["hook_installed"] is True
+    assert report["lifespan_sent"] == []
+    assert report["health_statuses"] == [200, 200, 200]
+    assert report["ws_open"] == [expected_close, expected_close]
+    assert report["ws_closed"] == expected_close
+    assert report["ws_window"] == expected_close
+    assert report["ws_isolated"] == expected_close
+    assert report["sync_open_status"] == 200
+    assert report["sync_open_admitted_header"] is True
+    assert report["async_open_status"] == 404
+    assert report["sync_closed_status"] == 503
+    assert report["sync_window_status"] == 200
+    assert report["window_header_leaked"] is False
+    assert report["sync_isolated_status"] == 503
+    assert report["reached"] == [
+        ["lifespan", ""],
+        ["http", "/health"],
+        ["http", "/v1/videos/sync"],
+        ["http", "/health"],
+        ["http", "/v1/videos/sync"],
+        ["http", "/health"],
+    ]
 
 
 def test_diffusion_worker_enforces_allowed_targets_on_created_modules(tmp_path, monkeypatch):
