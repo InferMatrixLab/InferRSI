@@ -37,8 +37,11 @@ tree and runs AB against the incumbent at the same time, so idle groups are not
 held waiting on a serial queue. Samples enter ``joint_verdict`` only as
 complete same-replica pairs; an unpaired pool is not a verdict. Promote only
 when the paired medians are strictly better and at least ``minimum_pairs``
-complete pairs remain. A replica contributes samples only after its own
-``make_assess`` verdict is PASS. Promotion copies only the files the snapshot verified,
+complete pairs remain. A replica may feed the promote pool only after its own
+``make_assess`` verdict is PASS. An incomplete assess with readable trial rows
+may feed the pair gate only to close as retain (missing arms); it never
+promotes or selects a successor receipt. Zero readable trials stay refused so
+the round can retry. Promotion copies only the files the snapshot verified,
 and only when that snapshot still matches the candidate fingerprint stored for
 one completed replica run. Repository metadata is omitted, and a symlink is
 refused instead of followed. Any other completed verdict retains the incumbent
@@ -1046,7 +1049,12 @@ def _sample_receipt(replica: str, workload: str, repetition: int, side: str) -> 
 def _samples_from_replica_run(
     run_dir: Path, *, replica: str, workload: str, repeats: int
 ) -> tuple[list[dict], dict]:
-    """Turn one replica's AB trials into joint_pairs samples and a verified plan."""
+    """Turn one replica's AB trials into joint_pairs samples and a verified plan.
+
+    Expected arms always appear as rows so a missing file stays a missing arm.
+    Callers that decide refuse-vs-retain must count ``ok`` rows, not row count:
+    placeholders alone are not readable evidence.
+    """
     samples: list[dict] = []
     receipt_plan: dict = {}
     for side_dir, side in (("baseline", "incumbent"), ("candidate", "candidate")):
@@ -1076,6 +1084,11 @@ def _samples_from_replica_run(
                 "side": side,
             }
     return samples, receipt_plan
+
+
+def _readable_trial_count(samples: list[dict]) -> int:
+    """Count rows that actually carried a completed metric, not placeholders."""
+    return sum(1 for sample in samples if sample.get("ok"))
 
 
 def _paired_improvement_pct(
@@ -1760,28 +1773,27 @@ def _close_round_holding_lock(
                     receipt_plan=replica_plan,
                 )
                 return result
-            # Incomplete assess: keep trial rows so missing arms drop pairs,
-            # instead of refusing the whole close as if confinement failed.
-            if replica_samples:
+            # Incomplete assess: placeholders alone stay refused/retryable.
+            # Readable rows may explain missing arms and close as retain, but
+            # never enter the promote pool or pick a successor receipt.
+            incomplete_reason = (
+                failures[-1]
+                if failures
+                else "; ".join(evaluation.get("reasons") or ["incomplete"])
+            )
+            if _readable_trial_count(replica_samples) == 0:
                 result.update(
-                    ready=True,
-                    samples=replica_samples,
-                    receipt_plan=replica_plan,
-                    reason=(
-                        failures[-1]
-                        if failures
-                        else "; ".join(evaluation.get("reasons") or ["incomplete"])
-                    ),
+                    ready=False,
+                    kind="incomplete",
+                    reason=incomplete_reason,
                 )
                 return result
             result.update(
                 ready=False,
-                kind="incomplete",
-                reason=(
-                    failures[-1]
-                    if failures
-                    else "; ".join(evaluation.get("reasons") or ["incomplete"])
-                ),
+                kind="incomplete_trials",
+                samples=replica_samples,
+                receipt_plan=replica_plan,
+                reason=incomplete_reason,
             )
             return result
 
@@ -1813,6 +1825,8 @@ def _close_round_holding_lock(
 
         confinement_only = []
         assess_fails = []
+        retain_only_samples: list[dict] = []
+        retain_only_plan: dict = {}
         for outcome in sorted(outcomes, key=lambda item: item["replica"]):
             replica = outcome["replica"]
             meta = next(item for item in replicas_meta if item["id"] == replica)
@@ -1840,6 +1854,10 @@ def _close_round_holding_lock(
             kind = outcome.get("kind")
             if kind == "confinement":
                 confinement_only.append(outcome)
+            elif kind == "incomplete_trials":
+                finished_any = True
+                retain_only_samples.extend(outcome.get("samples") or [])
+                retain_only_plan.update(outcome.get("receipt_plan") or {})
             elif kind in {"incomplete", "budget", "unreaped", "command"}:
                 incomplete_any = True
                 finished_any = finished_any or kind != "confinement"
@@ -1849,6 +1867,7 @@ def _close_round_holding_lock(
 
         if (
             not samples
+            and not retain_only_samples
             and confinement_only
             and not finished_any
             and not incomplete_any
@@ -1863,10 +1882,12 @@ def _close_round_holding_lock(
                 "replicas": replicas_meta,
             }
 
+        gate_samples = samples if samples else retain_only_samples
+        gate_plan = receipt_plan if samples else retain_only_plan
         evidence_dir = round_dir / "runs" / "joint-close"
         evidence_dir.mkdir(parents=True, exist_ok=True)
-        write_json(evidence_dir / "samples.json", samples)
-        write_json(evidence_dir / "receipt-plan.json", receipt_plan)
+        write_json(evidence_dir / "samples.json", gate_samples)
+        write_json(evidence_dir / "receipt-plan.json", gate_plan)
 
         # Same stacked tree: one replica FAIL means the joint candidate is not clean.
         if assess_fails:
@@ -1892,7 +1913,7 @@ def _close_round_holding_lock(
                 run_dir=str(evidence_dir),
             )
 
-        if not samples:
+        if not gate_samples:
             if incomplete_any or not finished_any:
                 return {
                     "status": "refused",
@@ -1934,11 +1955,18 @@ def _close_round_holding_lock(
             )
 
         verdict = joint_verdict(
-            samples,
+            gate_samples,
             minimum_pairs=minimum_pairs,
             better=plan["metric"]["better"],
-            receipt_plan=receipt_plan,
+            receipt_plan=gate_plan,
         )
+        # Retain-only incomplete rows may explain missing arms, never promote.
+        if not samples and verdict["verdict"] == "promote":
+            verdict = {
+                **verdict,
+                "verdict": "retain",
+                "reason": "replica assess incomplete",
+            }
         improvement = None
         if "incumbent" in verdict and "candidate" in verdict:
             improvement = _paired_improvement_pct(

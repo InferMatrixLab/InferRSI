@@ -2312,3 +2312,66 @@ def test_one_replica_assess_fail_blocks_promotion_from_another(tmp_path):
     assert closed["successor"] is None
     by_id = {item["id"]: item for item in closed["replicas"]}
     assert by_id["g1"]["assess"] == "FAIL" or by_id["g1"]["ready"] is False
+
+
+@requires_posix_round_storage
+def test_close_refuses_placeholder_rows_without_readable_trials(tmp_path, monkeypatch):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(_sum_spec(device_ids=["0"], minimum_pairs=1), incumbent, round_dir)
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    real_read = Path.read_text
+
+    def patched(self, *args, **kwargs):
+        text = real_read(self, *args, **kwargs)
+        if self.name == "evaluation.json" and "joint-close" in self.parts:
+            for path in self.parent.rglob("execution.json"):
+                path.unlink(missing_ok=True)
+            body = json.loads(text)
+            body["verdict"] = "INCONCLUSIVE"
+            body["reasons"] = ["forced incomplete without trials"]
+            return json.dumps(body)
+        return text
+
+    monkeypatch.setattr(Path, "read_text", patched)
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed.get("status") == "refused"
+    assert closed.get("accepted") is not True
+    assert closed.get("successor") is None
+
+
+@requires_posix_round_storage
+def test_close_retains_complete_pairs_when_assessor_does_not_pass(tmp_path, monkeypatch):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(_sum_spec(device_ids=["0"], minimum_pairs=1), incumbent, round_dir)
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    real_read = Path.read_text
+
+    def patched(self, *args, **kwargs):
+        text = real_read(self, *args, **kwargs)
+        if self.name == "evaluation.json" and "joint-close" in self.parts:
+            body = json.loads(text)
+            body["verdict"] = "INCONCLUSIVE"
+            body["reasons"] = ["forced incomplete with numbers"]
+            return json.dumps(body)
+        return text
+
+    monkeypatch.setattr(Path, "read_text", patched)
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed.get("status") == "closed"
+    assert closed["accepted"] is False
+    assert closed["retained"] is True
+    assert closed["reason"] == "replica assess incomplete"
+    assert closed["successor"] is None
+    assert closed["pairs"] >= 1
