@@ -86,6 +86,24 @@ def _item_id(item: Mapping) -> str:
     return str(ref)
 
 
+def _verify_registered_identity(
+    resolved: RankingPolicy, *, role: str, via_file: bool,
+) -> str:
+    if resolved.policy_id not in MANAGED_RANKING_POLICIES:
+        return "configuration"
+    registered = MANAGED_RANKING_POLICIES[resolved.policy_id]
+    if via_file and role == "candidate":
+        raise ValueError(
+            f"Candidate ranking policy cannot reuse a registered policy id: {resolved.policy_id}"
+        )
+    if resolved.receipt() != registered.receipt():
+        raise ValueError(
+            f"{role.capitalize()} ranking policy cannot reuse registered policy id "
+            f"{resolved.policy_id!r} with a different configuration"
+        )
+    return "registry"
+
+
 def _resolve_policy(
     *,
     name: str | None = None,
@@ -99,7 +117,7 @@ def _resolve_policy(
     if policy is not None:
         if not isinstance(policy, RankingPolicy):
             raise ValueError(f"{role} policy must be a RankingPolicy")
-        source = "registry" if policy.policy_id in MANAGED_RANKING_POLICIES else "configuration"
+        source = _verify_registered_identity(policy, role=role, via_file=False)
         return policy, {"source": source, "receipt": policy.receipt()}
     if name is not None:
         if name not in MANAGED_RANKING_POLICIES:
@@ -114,12 +132,9 @@ def _resolve_policy(
         config_path, label=f"--{role}-file", max_bytes=MAX_POLICY_BYTES,
     )
     resolved = RankingPolicy.from_configuration(config)
-    if role == "candidate" and resolved.policy_id in MANAGED_RANKING_POLICIES:
-        raise ValueError(
-            f"Candidate ranking policy cannot reuse a registered policy id: {resolved.policy_id}"
-        )
+    source = _verify_registered_identity(resolved, role=role, via_file=True)
     return resolved, {
-        "source": "configuration",
+        "source": source,
         "file_sha256": digest,
         "receipt": resolved.receipt(),
     }

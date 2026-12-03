@@ -11,7 +11,12 @@ from inferrsi.apps.cli import main
 from inferrsi.apps.workflows.indexer_comparison import compare_indexer_policies
 from inferrsi.knowledge.knowledge_find import installed_skill_root, load_corpus
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
-from inferrsi.knowledge.ranking_policy import DEFAULT_RANKING_POLICY, RankingPolicy, RankingSpace
+from inferrsi.knowledge.ranking_policy import (
+    DEFAULT_RANKING_POLICY,
+    MANAGED_RANKING_POLICIES,
+    RankingPolicy,
+    RankingSpace,
+)
 from inferrsi.knowledge.ranking_replay import verify_replay
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -480,3 +485,90 @@ def test_concurrent_output_writers_preserve_first_report_atomically(tmp_path):
     assert isinstance(errors[0], ValueError)
     assert "must not already exist" in str(errors[0])
     assert json.loads(target_out.read_text(encoding="utf-8")) == results[0]
+
+
+def test_registered_policy_identity_enforced_for_objects_and_files(tmp_path):
+    """Registered names require matching effective configuration across objects and files."""
+    corpus_root = REPO_ROOT / "tests/fixtures/indexer/ranking-corpus"
+    suite = {
+        "schema_version": 1,
+        "label_scope": "registered policy identity check",
+        "cases": [
+            {
+                "id": "reg-id-1",
+                "split": "development",
+                "query": "qxrankprobe",
+                "filters": {"kind": "case"},
+                "limit": 2,
+                "context_bytes": 2048,
+                "relevant_ids": ["case.alternate"],
+            },
+        ],
+    }
+    spoofed_default = RankingPolicy("default", {"applicability": 6.0})
+    out_cand_spoof = tmp_path / "cand_spoof.json"
+    with pytest.raises(ValueError, match="cannot reuse registered policy id 'default'"):
+        compare_indexer_policies(
+            query_suite=suite,
+            baseline_name="default",
+            candidate_policy=spoofed_default,
+            skill_root=corpus_root,
+            output_path=out_cand_spoof,
+        )
+    assert not out_cand_spoof.exists()
+
+    out_base_spoof = tmp_path / "base_spoof.json"
+    with pytest.raises(ValueError, match="cannot reuse registered policy id 'default'"):
+        compare_indexer_policies(
+            query_suite=suite,
+            baseline_policy=spoofed_default,
+            candidate_name="applicability",
+            skill_root=corpus_root,
+            output_path=out_base_spoof,
+        )
+    assert not out_base_spoof.exists()
+
+    spoofed_base_file = _write_json(tmp_path / "spoofed_default.json", spoofed_default.receipt())
+    out_file_spoof = tmp_path / "base_file_spoof.json"
+    with pytest.raises(ValueError, match="cannot reuse registered policy id 'default'"):
+        compare_indexer_policies(
+            query_suite=suite,
+            baseline_file=spoofed_base_file,
+            candidate_name="applicability",
+            skill_root=corpus_root,
+            output_path=out_file_spoof,
+        )
+    assert not out_file_spoof.exists()
+
+    # Genuine registered objects remain accepted and record source='registry'.
+    genuine_obj = compare_indexer_policies(
+        query_suite=suite,
+        baseline_policy=DEFAULT_RANKING_POLICY,
+        candidate_policy=MANAGED_RANKING_POLICIES["applicability"],
+        skill_root=corpus_root,
+    )
+    assert genuine_obj["metadata"]["baseline_policy"]["source"] == "registry"
+    assert genuine_obj["metadata"]["candidate_policy"]["source"] == "registry"
+    assert (
+        genuine_obj["metadata"]["baseline_policy"]["receipt"]
+        == DEFAULT_RANKING_POLICY.receipt()
+    )
+    assert (
+        genuine_obj["metadata"]["candidate_policy"]["receipt"]
+        == MANAGED_RANKING_POLICIES["applicability"].receipt()
+    )
+
+    # Exact registered baseline file resolves as source='registry' while retaining file_sha256.
+    genuine_base_file = _write_json(
+        tmp_path / "genuine_default.json", DEFAULT_RANKING_POLICY.receipt(),
+    )
+    genuine_from_file = compare_indexer_policies(
+        query_suite=suite,
+        baseline_file=genuine_base_file,
+        candidate_name="applicability",
+        skill_root=corpus_root,
+    )
+    base_meta = genuine_from_file["metadata"]["baseline_policy"]
+    assert base_meta["source"] == "registry"
+    assert len(base_meta["file_sha256"]) == 64
+    assert base_meta["receipt"] == DEFAULT_RANKING_POLICY.receipt()
