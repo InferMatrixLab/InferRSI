@@ -1896,6 +1896,64 @@ def test_construction_time_closures_migrate_validate_and_isolate_on_escape(setup
 
 
 @pytest.mark.parametrize("action", ["edit", "create"])
+def test_construction_time_closures_partial_uninstall_restores_previous_patch(setup, action):
+    module, _, _, box = setup
+    creating = action == "create"
+    target_name = f"{module.__package__}.partial_closures" if creating else module.__name__
+    prefix = "" if creating else BASE + "\n"
+    p1_src = (
+        prefix
+        + "def factory(base):\n"
+        + "    def inner(scale=2):\n"
+        + "        return base * scale\n"
+        + "    return inner\n\n"
+        + "def outer(a):\n"
+        + "    def mid(b):\n"
+        + "        def leaf(c=1):\n"
+        + "            return a + b + c\n"
+        + "        return leaf\n"
+        + "    return mid\n\n"
+        + "CALLBACK = factory(3)\n"
+        + "HANDLERS = [factory(4)]\n"
+        + "def run_default(cb=factory(5)):\n"
+        + "    return cb()\n"
+        + "MID = outer(10)\n"
+        + "LEAF = MID(20)\n"
+    )
+    assert box.install(patch(box, target_name, p1_src, name="p1", create=creating))["code"] == "ok"
+    target_mod = sys.modules[target_name]
+    cb_id = id(target_mod.CALLBACK)
+    handler_id = id(target_mod.HANDLERS[0])
+    leaf_id = id(target_mod.LEAF)
+    assert target_mod.CALLBACK() == 6 and target_mod.HANDLERS[0]() == 8
+    assert target_mod.run_default() == 10 and target_mod.LEAF() == 31
+
+    p2_src = p1_src.replace("return base * scale", "return base * scale + 1").replace(
+        "return a + b + c", "return a + b + c + 1000"
+    )
+    assert box.install(patch(box, target_name, p2_src, name="p2"))["code"] == "ok"
+    assert target_mod.CALLBACK() == 7 and target_mod.HANDLERS[0]() == 9
+    assert target_mod.run_default() == 11 and target_mod.LEAF() == 1031
+
+    partial = box.uninstall("p2")
+    assert partial["code"] == "ok" and partial["details"]["patch_stack"] == ["p1"]
+    assert not box.isolated
+    assert id(target_mod.CALLBACK) == cb_id and target_mod.CALLBACK() == 6
+    assert id(target_mod.HANDLERS[0]) == handler_id and target_mod.HANDLERS[0]() == 8
+    assert target_mod.run_default() == 10
+    assert id(target_mod.LEAF) == leaf_id and target_mod.LEAF() == 31
+    assert target_mod.factory(3)() == 6 and target_mod.factory(5)() == 10
+    assert target_mod.MID(20)() == 31 and target_mod.outer(10)(20)() == 31
+
+    del target_mod
+    assert box.uninstall("p1")["code"] == "ok" and not box.isolated
+    if creating:
+        assert target_name not in sys.modules
+    else:
+        assert {"CALLBACK", "HANDLERS", "LEAF"}.isdisjoint(vars(module))
+
+
+@pytest.mark.parametrize("action", ["edit", "create"])
 def test_failed_construction_leaking_new_closure_isolates(setup, action):
     module, _, _, box = setup
     creating = action == "create"
