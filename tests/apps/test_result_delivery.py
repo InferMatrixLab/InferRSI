@@ -1,6 +1,7 @@
 """Delivery acceptance fixtures use synthetic measurements, never a performance claim."""
 
 import json
+import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from zipfile import ZipFile
 
@@ -10,7 +11,7 @@ from inferrsi.apps import delivery
 from inferrsi.apps.cli import main
 from inferrsi.apps.delivery.projection import metric
 from inferrsi.apps.delivery.schema import decode, validate_result
-from inferrsi.apps.delivery.snapshot import MAX_DOCUMENT_BYTES, Snapshot
+from inferrsi.apps.delivery.snapshot import MAX_DOCUMENT_BYTES, Snapshot, SnapshotChanged
 from inferrsi.apps.storage import archive
 from inferrsi.apps.storage.artifacts import atomic_write_json, sha256
 from inferrsi.apps.storage.result import preparation_result
@@ -1157,3 +1158,126 @@ def test_snapshot_stable_rechecks_documents_without_artifact_sha256(tmp_path, mo
     assert value == {"ok": True}
     assert snap.entries[ref]["integrity"] == "verified"
     assert snap.stable() is True
+
+
+def rewrite_same_size(path):
+    before = path.stat()
+    with path.open("r+b") as stream:
+        first = stream.read(1)
+        stream.seek(0)
+        stream.write(b"x" if first != b"x" else b"y")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 2_000_000_000))
+    assert path.stat().st_size == before.st_size
+
+
+@pytest.mark.parametrize("check", ["stable", "object", "file"])
+@pytest.mark.parametrize("mutation", ["rewrite", "replace"])
+def test_snapshot_unhashed_document_detects_same_size_changes(
+    tmp_path, monkeypatch, check, mutation
+):
+    from inferrsi.apps.delivery import snapshot as snapshot_module
+
+    monkeypatch.setattr(snapshot_module, "MAX_DOCUMENT_BYTES", 64)
+    path = tmp_path / "large.json"
+    path.write_bytes(b" " * 65)
+    snap = Snapshot(tmp_path, "2026-01-01T00:00:00+00:00")
+    value, ref = snap.object(path.name, "assessment")
+    assert value is None
+    assert snap.object(path.name, "assessment") == (None, ref)
+    assert snap.stable() is True
+    entry = snap.entries[ref].copy()
+    before = path.stat()
+    if mutation == "rewrite":
+        rewrite_same_size(path)
+    else:
+        replacement = tmp_path / "replacement.json"
+        replacement.write_bytes(b"x" * before.st_size)
+        os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+        replacement.replace(path)
+    assert path.stat().st_size == before.st_size
+    original_open = Path.open
+
+    def reject_document_open(self, *args, **kwargs):
+        assert self != path, "A changed unopened document must be rejected before reading"
+        return original_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", reject_document_open)
+    if check == "stable":
+        assert snap.stable() is False
+    else:
+        with pytest.raises(SnapshotChanged):
+            getattr(snap, check)(path.name, "assessment")
+    assert snap.entries[ref] == entry
+    assert snap.stable() is False
+
+
+@pytest.mark.parametrize("rewrite_before_hash", [True, False])
+def test_snapshot_unhashed_document_detects_changes_during_first_hash(
+    tmp_path, monkeypatch, rewrite_before_hash
+):
+    from inferrsi.apps.delivery import snapshot as snapshot_module
+
+    monkeypatch.setattr(snapshot_module, "MAX_DOCUMENT_BYTES", 64)
+    path = tmp_path / "large.json"
+    path.write_bytes(b" " * 65)
+    snap = Snapshot(tmp_path, "2026-01-01T00:00:00+00:00")
+    _, ref = snap.object(path.name, "assessment")
+    entry = snap.entries[ref].copy()
+
+    def hash_during_rewrite(source):
+        if rewrite_before_hash:
+            rewrite_same_size(source)
+        digest = sha256(source)
+        if not rewrite_before_hash:
+            rewrite_same_size(source)
+        return digest
+
+    monkeypatch.setattr(snapshot_module, "sha256", hash_during_rewrite)
+    with pytest.raises(SnapshotChanged):
+        snap.file(path.name, "evidence")
+    assert snap.entries[ref] == entry
+    assert snap.stable() is False
+
+
+@pytest.mark.parametrize("rewrites", [1, 3])
+def test_export_retries_unhashed_document_changes(tmp_path, monkeypatch, rewrites):
+    root = make_campaign(tmp_path)
+    control = state(root)
+    record = control["rounds"][0]
+    name = record["path"] + "/observation.json"
+    path = root / name
+    path.write_bytes(b" " * (MAX_DOCUMENT_BYTES + 1))
+    record["observation_sha256"] = sha256(path)
+    record["assessment"]["evidence_files"]["observation.json"] = sha256(path)
+    atomic_write_json(root / "state.json", control)
+    original_file = Snapshot.file
+    document_reads = 0
+
+    def rewrite_after_document(self, file_name, role, expected=None, *, document=False):
+        nonlocal document_reads
+        ref = original_file(self, file_name, role, expected, document=document)
+        if file_name == name and document:
+            document_reads += 1
+            if document_reads <= rewrites:
+                rewrite_same_size(path)
+        return ref
+
+    monkeypatch.setattr(Snapshot, "file", rewrite_after_document)
+    output = tmp_path / "delivery"
+    receipt = delivery.export_bundle(root, output, export_id="unhashed-rewrite")
+    if rewrites == 1:
+        assert document_reads == 2
+        assert receipt["status"] == "published", receipt
+        result = delivery.read_bundle(output)
+        assert any(g["code"] == "EVIDENCE_UNVERIFIED" and g["affects"] == "source:" + name
+                   for g in result["gaps"])
+        index = json.loads((output / "artifacts.json").read_text(encoding="utf-8"))
+        entry = next(item for item in index["artifacts"] if item["location"] == name)
+        assert entry["availability"] == "unreadable"
+        assert entry["integrity"] == "mismatch"
+        assert entry["observed_sha256"] == sha256(path)
+    else:
+        assert document_reads == 3
+        assert receipt["status"] == "error", receipt
+        assert "Source changed during export" in receipt["error"]
+        assert not output.exists()
