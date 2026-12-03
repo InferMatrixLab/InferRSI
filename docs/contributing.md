@@ -351,3 +351,5 @@ the four CI lanes retain their current roles.
 For feedback-coupled models, stochastic audio and streaming/graph experiments,
 use the [Omni experiment contract](../src/inferrsi/knowledge/data/skill_library/workflows/governance/rsi-evidence/references/omni-experiments.md) to select
 reference, preflight and executable per-trial qualification checks.
+
+<!-- Temporary documentation-only fixture for Actions policy verification. -->
