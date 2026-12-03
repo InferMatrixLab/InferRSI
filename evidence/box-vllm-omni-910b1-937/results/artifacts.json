@@ -1,0 +1,59 @@
+{
+  "archive": {
+    "bytes": 20795294,
+    "file": "box-vllm-omni-910b1-937-v1.tar.gz",
+    "files": 40,
+    "format": "tar+gzip",
+    "id": "box-vllm-omni-910b1-937-v1",
+    "key_files": {
+      "configuration": "box-vllm-omni-910b1-937/hot/evidence.json",
+      "control": "box-vllm-omni-910b1-937/receipt_index.json",
+      "validator": "box-vllm-omni-910b1-937/audit_pilot.py"
+    },
+    "retention_owner": "Dong1017",
+    "root": "box-vllm-omni-910b1-937",
+    "sha256": "5ed2699330d70119e358e4c5f6a453cbd21c75be6cc66159f41391246797f3dc",
+    "source_revision": "d79299f9c9c73ec759738b8f1d7f30776d447cd1",
+    "uncompressed_bytes": 21317878,
+    "url": "https://github.com/Dong1017/OmniRSI/releases/download/evidence-pr937-box-omni-910b1-v1/box-vllm-omni-910b1-937-v1.tar.gz"
+  },
+  "availability_limits": [
+    "Archive media and runtime logs are published as a Dong1017 fork Release asset; verify bytes with tools/verify_evidence_archive.py --download.",
+    "The model weights, the Ascend host and the original container remain outside the public bundle."
+  ],
+  "retention_policy": "Dong1017 keeps this Release asset retrievable while #937 references it; publish a new version for any rerun.",
+  "schema_version": 2,
+  "verification": {
+    "absolute_tolerance": 0,
+    "command": [
+      "python",
+      "audit_pilot.py",
+      "--root",
+      "box-vllm-omni-910b1-937",
+      "--output",
+      "full_audit.json",
+      "--index-out",
+      "receipt_index.json"
+    ],
+    "inputs": [
+      {
+        "path": "box-vllm-omni-910b1-937/receipt_index.json",
+        "role": "control",
+        "sha256": "8f3c8238799b0ad00dce9e94997679584e93f99e69ba7e656e9910f8ef0afaa9"
+      },
+      {
+        "path": "box-vllm-omni-910b1-937/hot/evidence.json",
+        "role": "configuration",
+        "sha256": "e489b8bb79e8e49eeba52a6211423a02a5ab2541675a15a32199b95130eda300"
+      },
+      {
+        "path": "box-vllm-omni-910b1-937/audit_pilot.py",
+        "role": "validator",
+        "sha256": "3a4314f97e834c8b971b85e39d06667ddb614c1a0b256d9e67945c06c9c2b84c"
+      }
+    ],
+    "relative_tolerance": 0,
+    "summary": "results/summary.json",
+    "trials": "results/trials.jsonl"
+  }
+}

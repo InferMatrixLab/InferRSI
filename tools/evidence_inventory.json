@@ -288,6 +288,26 @@
         "Qwen/Qwen2.5-1.5B-Instruct checkpoint weights (revision 989aa7980e4cf806f80c7fef2b1adb7bc71aa306) and generated layer_slice_2l.safetensors remain external and are regenerated locally via plan/prepare.py.",
         "Ascend hardware execution, cross-layer fusion, native compilation failures, and production traffic screening rates remain outside this CUDA validation bundle."
       ]
+    },
+    "box-vllm-omni-910b1-937": {
+      "kind": "campaign",
+      "manifests": [
+        {
+          "path": "results/core-integrity.json",
+          "schema": "bundle-sha256"
+        },
+        {
+          "path": "results/artifacts.json",
+          "schema": "archive-sha256",
+          "field": "archive",
+          "artifact": "results/box-vllm-omni-910b1-937-v1.tar.gz"
+        }
+      ],
+      "external": [
+        "The six-arm receipts, decoded media and runtime logs are published as a versioned Release asset on the Dong1017 fork; results/artifacts.json is authoritative and the local asset is absent by design.",
+        "The exclusive Ascend host, the MiniMax-H3 weights and the original container remain controlled; host paths and the host name are redacted in the published archive.",
+        "Multi-card, multi-stage and ACLGraph qualification remain outside this single-stage eager pilot."
+      ]
     }
   }
 }

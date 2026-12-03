@@ -1,0 +1,85 @@
+{
+  "device": "Ascend 910B1 (64 GiB HBM), single exclusive card, host driver 25.5.0",
+  "image": {
+    "id": "sha256:3babf8fbcd19e7a48009ad7f5273ebe007efade8f5c9c7023b72b96bb07e5b88",
+    "reference": "dxw/vllm-omni-npu:v0.34.0-recipe"
+  },
+  "issue": "https://github.com/InferMatrixLab/InferRSI/issues/937",
+  "model": {
+    "index": "FL2VA/model_index.json",
+    "model_index_sha256": "d1113e0f123c69f79cd0de35ca1771606ebc3ec924270d257b771f96f584aa6b",
+    "path": "$MODEL/MiniMax-H3"
+  },
+  "parity_rule": {
+    "audio_duration_abs_diff_s": 0.0,
+    "audio_max_abs_diff": 0.0,
+    "audio_mean_abs_diff": 0.0,
+    "cold_pair_count": 1,
+    "mode": "exact",
+    "observed_cold_spread": {
+      "audio_duration_abs_diff_s": 0.0,
+      "audio_max_abs_diff": 0.0,
+      "audio_mean_abs_diff": 0.0,
+      "video_duration_abs_diff_s": 0.0,
+      "video_max_abs_diff": 0,
+      "video_mean_abs_diff": 0.0,
+      "video_timestamp_max_abs_diff_s": 0.0
+    },
+    "video_duration_abs_diff_s": 0.0,
+    "video_max_abs_diff": 0,
+    "video_mean_abs_diff": 0.0,
+    "video_timestamp_max_abs_diff_s": 0.0
+  },
+  "request": {
+    "aspect_ratio": "16:9",
+    "audio_flow_shift": 3.0,
+    "extra_params": {
+      "duration": 4.0,
+      "task": "t2va"
+    },
+    "flow_shift": 12.0,
+    "fps": 24,
+    "height": 384,
+    "num_inference_steps": 4,
+    "prompt": "In a snowy blue-purple forest, Ori carefully walks past a sleeping giant; footsteps crunch in the snow while the creature breathes and softly snorts.",
+    "seed": 1101,
+    "width": 672
+  },
+  "software": {
+    "av": "19.0.2",
+    "cann": "9.3.0",
+    "mindiesd": "3.3.0",
+    "platform": "Linux-5.10.0-182.0.0.95.r3582_286.hce2.aarch64-aarch64-with-glibc2.35",
+    "python": "3.12.13",
+    "torch": "2.10.0+cpu",
+    "torch-npu": "2.10.0.post7",
+    "vllm": "0.34.0+empty",
+    "vllm-ascend": "0.19.1rc2.dev3635+g19c063b54",
+    "vllm-omni": "0.34.0+npu"
+  },
+  "source_revisions": {
+    "vllm": "62d4bc3c7e33b1b6c906e233e6af2d3506c482ca",
+    "vllm-ascend": "19c063b5471f90e158e163d27c2e0cc54af1700e",
+    "vllm-omni": "06a28821a7f72bdb436c3df656b10f67fded0846"
+  },
+  "targets": {
+    "off_path": "vllm_omni.diffusion.models.minimax_h3.scheduling_minimax_h3_euler_ancestral:MiniMaxH3EulerAncestralEta0SchedulerAdapter.step_denoising",
+    "on_path": "vllm_omni.diffusion.models.minimax_h3.scheduling_minimax_h3_euler_ancestral:minimax_h3_rf_v_to_x0"
+  },
+  "topology": {
+    "diffusion_attention_backend": "FLASH_ATTN",
+    "diffusion_offload_config": {
+      "components": [
+        "dit",
+        "text_encoder"
+      ],
+      "mode": "layer"
+    },
+    "diffusion_use_graph": false,
+    "distributed_executor_backend": "mp",
+    "enforce_eager": true,
+    "num_gpus": 1,
+    "stage_id": 0,
+    "task_type": "fl2va"
+  }
+}
