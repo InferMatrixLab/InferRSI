@@ -478,6 +478,16 @@ This adds conditional Hopper guidance without new measured or green coverage.
 Registers, SMEM and HBM remain device resources; local CTA/cluster coordination
 and tile scheduling add no RAM/Host, SSD, Network or OS-control coverage.
 
+## Blackwell kernel reasoning (candidate)
+
+| Resource | Stage / named mechanism | Canonical owner | Evidence boundary |
+| --- | --- | --- | --- |
+| Accelerator | Observe / Diagnose / Configure / Verify: `tcgen05.mma` (UMMA) single-thread async issue, TMEM allocation and epilogue budgets, 1-CTA vs 2-CTA cluster MMA, CLC dynamic scheduling and native block-scaled FP8/NVFP4/MXFP4 contracts | [reason-blackwell-kernels](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/SKILL.md), with [tcgen05/TMEM](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/references/tcgen05-and-tmem.md), [CLC/scheduling](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/references/clc-and-scheduling.md) and [block-scaled FP4/FP8](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/references/block-scaled-fp4-fp8.md) | Candidate SM100/SM100a guidance (`empirical_validation=not_run`); Hopper-only WGMMA register schedules excluded. No GPU compilation, numerical parity, ncu profiling or performance run. |
+
+This adds conditional Blackwell guidance without new measured or green coverage.
+TMEM, SMEM, registers and HBM3e remain device resources; cluster scheduling and
+block-scaled MMA add no RAM/Host, SSD, Network or OS-control coverage.
+
 ## DwarfStar source-derived execution/state graph
 
 | Resource | Stage / named mechanism | Canonical owner | Evidence boundary |
