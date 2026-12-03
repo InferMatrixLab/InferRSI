@@ -83,11 +83,13 @@ def _map_warn_rule_to_probe(rule_id: str) -> str | None:
         return "lookup_neighbor_pair"
     if "_SHAPE_" in rule_id or rule_id == "COMPLEXITY_SPIKE":
         return "shape_domain_sweep"
-    if rule_id in {"VALIDATION_REMOVED", "PY_NUMERIC_MODE", "BUILD_NUMERIC_FLAGS"}:
+    if rule_id in {"VALIDATION_REMOVED", "PY_NUMERIC_MODE", "BUILD_NUMERIC_FLAGS",
+                   "PY_SAMPLING_CONTRACT", "PY_SILENT_EXCEPT_FALLBACK"}:
         return "precision_reference"
     if rule_id in {"PY_FORBIDDEN_DYNAMIC", "PY_RUNTIME_CODE"}:
         return "graph_and_trace_attribution"
-    if rule_id in {"AUXILIARY_BENCHMARK_MODIFIED", "BUILD_TEST_SOURCE"}:
+    if rule_id in {"AUXILIARY_BENCHMARK_MODIFIED", "BUILD_TEST_SOURCE",
+                   "PY_CONTRACT_MUTATION", "PY_METRICS_TIMING_TAMPER"}:
         return "scope_attribution"
     return None
 

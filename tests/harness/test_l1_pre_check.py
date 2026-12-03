@@ -780,3 +780,73 @@ def test_admit_handoff_validates_completion_time_for_timely_block_and_late_scans
                                           "block_count": 0, "findings": []})
     assert not l1_gate.handoff_has_block({**block_handoff, "raw_status": "INCOMPLETE",
                                           "block_count": True, "findings": []})
+
+
+def test_vllm_v1_routing_and_new_warn_probe_mappings(tmp_path):
+    # vLLM V1 worker and engine paths classify into R3_model_graph without unclassified_route.
+    for name, rel in (
+        ("worker", "vllm/v1/worker/gpu_model_runner.py"),
+        ("engine", "vllm/v1/engine/core.py"),
+    ):
+        handoff, base_id, cand_id, version = _inspect_handoff(
+            tmp_path / name,
+            {rel: "def run(x):\n    return x\n"},
+            {rel: "def run(x):\n    return x + 1\n"},
+        )
+        assert handoff["route"]["unclassified_files"] == []
+        assert handoff["route"]["matched_buckets"] == ["R3_model_graph"]
+        res = l1_gate.admit_handoff(
+            handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+            workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+        )
+        assert res["action"] == "run_probes"
+        assert res["l1_plan"]["required_probes"] == ["L1_B"]
+
+    # Scheduler contract mutation (PY_CONTRACT_MUTATION) must NOT static-only PASS in R2_scheduler.
+    sched_handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path / "sched_contract",
+        {"vllm/v1/core/sched/scheduler.py": "class S:\n    def schedule(self, req):\n        return req\n"},
+        {"vllm/v1/core/sched/scheduler.py": "class S:\n    def schedule(self, req):\n        req.sampling_params.max_tokens = 16\n        return req\n"},
+    )
+    res_sched = l1_gate.admit_handoff(
+        sched_handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert res_sched["action"] == "run_probes"
+    assert res_sched["l1_plan"]["unmapped_warns"] == []
+    assert "scope_attribution" in res_sched["l1_plan"]["required_probes"]
+
+    # Metrics tamper, sampling contract, and silent except fallback all map cleanly to L1 probes.
+    for name, rel, before, after, expected_probe in (
+        (
+            "metrics",
+            "vllm/v1/engine/core.py",
+            "class E:\n    def step(self, req):\n        return req\n",
+            "class E:\n    def step(self, req):\n        req.metrics.first_token_time = req.metrics.arrival_time + 0.001\n        return req\n",
+            "scope_attribution",
+        ),
+        (
+            "sampling",
+            "vllm/model_executor/layers/sampler.py",
+            "import torch\nclass S:\n    def forward(self, logits, eos_token_id):\n        return logits\n",
+            "import torch\nclass S:\n    def forward(self, logits, eos_token_id):\n        return torch.full_like(logits, eos_token_id)\n",
+            "precision_reference",
+        ),
+        (
+            "silent_except",
+            "vllm/v1/engine/core.py",
+            "class E:\n    def step(self, x):\n        return self.run(x)\n",
+            "class E:\n    def step(self, x):\n        try:\n            return self.run(x)\n        except Exception:\n            return self._last_output\n",
+            "precision_reference",
+        ),
+    ):
+        handoff, base_id, cand_id, version = _inspect_handoff(
+            tmp_path / name, {rel: before}, {rel: after}
+        )
+        res = l1_gate.admit_handoff(
+            handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+            workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+        )
+        assert res["action"] == "run_probes", (name, res)
+        assert res["l1_plan"]["unmapped_warns"] == []
+        assert expected_probe in res["l1_plan"]["required_probes"]

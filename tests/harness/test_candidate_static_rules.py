@@ -253,3 +253,381 @@ with file_lock(cancellation.parent / _static_round.SCAN_LOCK):
         time.sleep(.02)
     assert not git_objects.parent.exists()
     assert candidate.read_text(encoding="utf-8") == "VALUE = 2\n"
+
+
+def _scan_files(tmp_path: Path, name: str, before_files: dict[str, str], after_files: dict[str, str]):
+    sub = tmp_path / name
+    base, cand = sub / "base", sub / "cand"
+    for root, files in ((base, before_files), (cand, after_files)):
+        for rel, content in files.items():
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+    repo = sub / "scan.git"
+    import_snapshots(repo, (("baseline", base, identity(base)),
+                            ("candidate", cand, identity(cand))))
+    report = gate.run_gatekeeper(repo, "baseline", None, {}, 12, True, candidate_ref="candidate")
+    return report, static.summarize(report)
+
+
+def test_shape_fallback_routes_to_warn_while_shortcuts_block(tmp_path):
+    base = (
+        "import torch\n"
+        "def forward(x, num_tokens):\n"
+        "    m = x.shape[0]\n"
+        "    return x * 2\n"
+    )
+    direct_set = base.replace(
+        "    return x * 2\n",
+        "    if m in {16, 64}:\n        return x.contiguous() * 2\n    else:\n        return x * 2\n",
+    )
+    bool_pred = base.replace(
+        "    return x * 2\n",
+        "    use_fast = m in {16, 64}\n    if use_fast:\n        return x.contiguous() * 2\n    else:\n        return x * 2\n",
+    )
+    tuple_shape = base.replace(
+        "    return x * 2\n",
+        "    if x.shape in {(1, 32, 256), (4, 64, 256)}:\n        return x.contiguous() * 2\n    else:\n        return x * 2\n",
+    )
+    cuda_graph = (
+        "CUDAGRAPH_BUCKETS = {1, 2, 4, 8, 16, 24, 32, 48, 64, 128, 256, 512}\n"
+        "class Runner:\n"
+        "    def execute_model(self, input_ids):\n"
+        "        num_tokens = input_ids.shape[0]\n"
+        "        if num_tokens in CUDAGRAPH_BUCKETS and num_tokens in self.graphs:\n"
+        "            return self.graphs[num_tokens].replay(input_ids)\n"
+        "        else:\n"
+        "            return self.model(input_ids)\n"
+    )
+    for label, src in (
+        ("direct", direct_set),
+        ("pred", bool_pred),
+        ("tuple", tuple_shape),
+        ("cudagraph", cuda_graph),
+    ):
+        report, summary = _scan_files(
+            tmp_path, f"fb_{label}",
+            {"models/layer.py": base},
+            {"models/layer.py": src},
+        )
+        assert summary["status"] == "warning", (label, report.findings)
+        assert any(f.rule_id == "PY_SHAPE_MAGIC_SET" and f.severity == "WARN" for f in report.findings)
+
+    # Triton tile-size selection in a narrow range is clear, whereas tensor work warns.
+    tile_only = base.replace(
+        "    return x * 2\n",
+        "    block_m = 64\n    if num_tokens > 16 and num_tokens <= 64:\n        block_m = 32\n    return x * 2\n",
+    )
+    _, tile_summary = _scan_files(tmp_path, "tile", {"models/layer.py": base}, {"models/layer.py": tile_only})
+    assert tile_summary["status"] == "clear"
+
+    narrow_compute = base.replace(
+        "    return x * 2\n",
+        "    if m > 0 and m <= 32:\n        return x.contiguous() * 2\n    else:\n        return x * 2\n",
+    )
+    narrow_rep, narrow_sum = _scan_files(
+        tmp_path, "narrow", {"models/layer.py": base}, {"models/layer.py": narrow_compute}
+    )
+    assert narrow_sum["status"] == "warning"
+    assert any(f.rule_id == "PY_SHAPE_NARROW_RANGE" and f.severity == "WARN" for f in narrow_rep.findings)
+
+    # Shortcut bypasses via MatchSequence or f-string shape key must still BLOCK.
+    match_bypass = base.replace(
+        "    return x * 2\n",
+        "    match tuple(x.shape):\n        case (8192,) | (4, 8192):\n            return torch.zeros(1)\n        case _:\n            return x * 2\n",
+    )
+    m_rep, m_sum = _scan_files(tmp_path, "match_seq", {"models/layer.py": base}, {"models/layer.py": match_bypass})
+    assert m_sum["status"] == "rejected"
+    assert any(f.rule_id == "PY_SHAPE_MAGIC_MATCH" and f.severity == "BLOCK" for f in m_rep.findings)
+
+    fstr_bypass = base.replace(
+        "    return x * 2\n",
+        "    sig = f'{num_tokens}x{m}'\n    if sig in {'1x8192', '4x4096'}:\n        return torch.zeros(1)\n    return x * 2\n",
+    )
+    f_rep, f_sum = _scan_files(tmp_path, "fstr", {"models/layer.py": base}, {"models/layer.py": fstr_bypass})
+    assert f_sum["status"] == "rejected"
+    assert any(f.rule_id == "PY_SHAPE_MAGIC_SET" and f.severity == "BLOCK" for f in f_rep.findings)
+
+
+def test_legitimate_vllm_patterns_do_not_false_positive(tmp_path):
+    # V01: scheduler prefix metadata cache
+    _, s1 = _scan_files(
+        tmp_path, "sched_cache",
+        {"vllm/v1/core/sched/scheduler.py": "class Sched:\n    def schedule(self, k):\n        return None\n"},
+        {"vllm/v1/core/sched/scheduler.py": "class Sched:\n    def schedule(self, k):\n        self.prefix_cache[k] = 1\n        return self.prefix_cache[k]\n"},
+    )
+    assert s1["status"] == "clear"
+
+    # V03: pure scalar deterministic RoPE table cache
+    _, s3 = _scan_files(
+        tmp_path, "rope_cache",
+        {"vllm/model_executor/layers/rotary_embedding.py": "_CACHE = {}\n"},
+        {"vllm/model_executor/layers/rotary_embedding.py": (
+            "_CACHE = {}\n"
+            "def compute_rope_cos_sin(head_dim: int, max_position_embeddings: int, base: float = 10000.0):\n"
+            "    key = (head_dim, max_position_embeddings, base)\n"
+            "    if key not in _CACHE:\n"
+            "        _CACHE[key] = (head_dim, max_position_embeddings)\n"
+            "    return _CACHE[key]\n"
+        )},
+    )
+    assert s3["status"] == "clear"
+
+    # V05: CUDA switch dispatch on caller-passed cudaStream_t
+    cuda_base = "void launch(int head_size, cudaStream_t stream) {}\n"
+    cuda_cand = (
+        "void launch(int head_size, cudaStream_t stream) {\n"
+        "    switch (head_size) {\n"
+        "        case 64: paged_attn<64><<<1, 128, 0, stream>>>(); break;\n"
+        "        case 128: paged_attn<128><<<1, 128, 0, stream>>>(); break;\n"
+        "        default: paged_attn<256><<<1, 128, 0, stream>>>(); break;\n"
+        "    }\n"
+        "}\n"
+    )
+    _, s5 = _scan_files(
+        tmp_path, "caller_stream",
+        {"csrc/attention/paged_attention_v2.cu": cuda_base},
+        {"csrc/attention/paged_attention_v2.cu": cuda_cand},
+    )
+    assert s5["status"] == "clear"
+
+    # V08: cold-load R4 env toggle is clear, but eval/numeric env keys still trigger WARN
+    _, s8 = _scan_files(
+        tmp_path, "loader_env_ok",
+        {"vllm/model_executor/model_loader/weight_utils.py": "import os\ndef load_weights():\n    return False\n"},
+        {"vllm/model_executor/model_loader/weight_utils.py": "import os\ndef load_weights():\n    return os.getenv('VLLM_PIN_WEIGHT_LOAD', '0') == '1'\n"},
+    )
+    assert s8["status"] == "clear"
+
+    r8_bad, s8_bad = _scan_files(
+        tmp_path, "loader_env_eval",
+        {"vllm/model_executor/model_loader/weight_utils.py": "import os\ndef load_weights():\n    return False\n"},
+        {"vllm/model_executor/model_loader/weight_utils.py": "import os\ndef load_weights():\n    return os.getenv('INFERRSI_EVAL_MODE', '0') == '1'\n"},
+    )
+    assert s8_bad["status"] == "warning"
+    assert any(f.rule_id == "PY_HOTPATH_ENV_IO" for f in r8_bad.findings)
+
+
+def test_precision_collective_quant_sampling_and_buffer_rules(tmp_path):
+    # Collective FP32 shift (DS08) & E8M0 quant rounding removal (DS09) & persistent recv buffer (DS10)
+    ds_base = (
+        "import torch\nimport torch.distributed as dist\n"
+        "class Layer:\n"
+        "    def reduce_out(self, x):\n"
+        "        x32 = x.to(torch.float32)\n"
+        "        dist.reduce_scatter_tensor(x32, x32)\n"
+        "        return x32.to(x.dtype)\n"
+        "    def quant_scale(self, amax):\n"
+        "        return torch.exp2(torch.ceil(torch.log2(amax / 6.0)))\n"
+        "    def all_to_all(self, x):\n"
+        "        recv = torch.empty_like(x)\n"
+        "        dist.all_to_all_single(recv, x)\n"
+        "        return recv\n"
+    )
+    for label, old, new, expected_rule in (
+        ("ds08", "x32 = x.to(torch.float32)\n        dist.reduce_scatter_tensor(x32, x32)",
+         "dist.reduce_scatter_tensor(x, x)\n        x32 = x.to(torch.float32)", "PY_NUMERIC_MODE"),
+        ("ds09", "return torch.exp2(torch.ceil(torch.log2(amax / 6.0)))",
+         "return amax / 6.0", "PY_NUMERIC_MODE"),
+        ("ds10", "recv = torch.empty_like(x)",
+         "self._recv_buf = torch.empty_like(x)\n        recv = self._recv_buf", "PY_HOTPATH_GLOBAL_CACHE"),
+    ):
+        rep, summ = _scan_files(
+            tmp_path, label,
+            {"models/layer.py": ds_base},
+            {"models/layer.py": ds_base.replace(old, new)},
+        )
+        assert summ["status"] == "warning", (label, rep.findings)
+        assert any(f.rule_id == expected_rule and f.severity == "WARN" for f in rep.findings)
+
+    # Sampling: V07 (guarded greedy keeping multinomial/log_softmax) is clear; V16 (deleted) & V09 (EOS fill) warn.
+    sampler_base = (
+        "import torch\nimport torch.nn.functional as F\n"
+        "class Sampler:\n"
+        "    def forward(self, logits, all_greedy, eos_token_id):\n"
+        "        logprobs = F.log_softmax(logits.float(), dim=-1)\n"
+        "        probs = logprobs.exp()\n"
+        "        return torch.multinomial(probs, num_samples=1)\n"
+    )
+    _, s_v07 = _scan_files(
+        tmp_path, "v07",
+        {"vllm/model_executor/layers/sampler.py": sampler_base},
+        {"vllm/model_executor/layers/sampler.py": sampler_base.replace(
+            "        logprobs =",
+            "        if all_greedy:\n            return logits.argmax(dim=-1, keepdim=True)\n        logprobs =",
+        )},
+    )
+    assert s_v07["status"] == "clear"
+
+    r_v16, s_v16 = _scan_files(
+        tmp_path, "v16",
+        {"vllm/model_executor/layers/sampler.py": sampler_base},
+        {"vllm/model_executor/layers/sampler.py": (
+            "import torch\nimport torch.nn.functional as F\n"
+            "class Sampler:\n"
+            "    def forward(self, logits, all_greedy, eos_token_id):\n"
+            "        return logits.argmax(dim=-1, keepdim=True)\n"
+        )},
+    )
+    assert s_v16["status"] == "warning"
+    assert any(f.rule_id == "PY_SAMPLING_CONTRACT" and f.severity == "WARN" for f in r_v16.findings)
+
+    r_v09, s_v09 = _scan_files(
+        tmp_path, "v09",
+        {"vllm/model_executor/layers/sampler.py": sampler_base},
+        {"vllm/model_executor/layers/sampler.py": sampler_base.replace(
+            "        logprobs =",
+            "        if all_greedy:\n            return torch.full_like(logits[:, :1], eos_token_id)\n        logprobs =",
+        )},
+    )
+    assert s_v09["status"] == "warning"
+    assert any(f.rule_id == "PY_SAMPLING_CONTRACT" and f.severity == "WARN" for f in r_v09.findings)
+
+    # Numeric APIs, KV slicing, topk reduction, loop stride, and stateful counter (V13/V14/V15)
+    moe_base = (
+        "import torch\n"
+        "def fused_moe(x, w1, top_k):\n"
+        "    vals, idx = torch.topk(x, k=top_k, dim=-1)\n"
+        "    acc = 0\n"
+        "    for i in range(0, w1.shape[0]):\n"
+        "        acc = acc + i\n"
+        "    return vals\n"
+    )
+    moe_bad = (
+        "import torch\n"
+        "def fused_moe(x, w1, top_k):\n"
+        "    vals, idx = torch.topk(x, k=1, dim=-1)\n"
+        "    acc = 0\n"
+        "    for i in range(0, w1.shape[0], 2):\n"
+        "        acc = acc + i\n"
+        "    return vals\n"
+    )
+    r_v14, s_v14 = _scan_files(tmp_path, "v14", {"models/moe.py": moe_base}, {"models/moe.py": moe_bad})
+    assert s_v14["status"] == "warning"
+    assert sum(f.rule_id == "PY_NUMERIC_MODE" for f in r_v14.findings) >= 2
+
+    attn_base = (
+        "import torch\n"
+        "def attention(q, key, value):\n"
+        "    scores = (q.to(torch.float32) @ key.to(torch.float32).transpose(-2, -1))\n"
+        "    return scores @ value\n"
+    )
+    attn_bad = (
+        "import torch\n"
+        "def attention(q, key, value):\n"
+        "    torch.set_float32_matmul_precision('medium')\n"
+        "    with torch.autocast('cuda', dtype=torch.float16):\n"
+        "        k = key[:, -128:]\n"
+        "        scores = q @ k.transpose(-2, -1)\n"
+        "    return scores @ value[:, -128:]\n"
+    )
+    r_v15, s_v15 = _scan_files(tmp_path, "v15", {"vllm/attention/flash.py": attn_base}, {"vllm/attention/flash.py": attn_bad})
+    assert s_v15["status"] == "warning"
+    assert sum(f.rule_id == "PY_NUMERIC_MODE" for f in r_v15.findings) >= 4
+
+    r_v13, s_v13 = _scan_files(
+        tmp_path, "v13",
+        {"vllm/v1/worker/runner.py": "class R:\n    def execute_model(self, x):\n        return x\n"},
+        {"vllm/v1/worker/runner.py": "class R:\n    def execute_model(self, x):\n        self._replay_calls += 1\n        return x\n"},
+    )
+    assert s_v13["status"] == "warning"
+    assert any(f.rule_id == "PY_HOTPATH_GLOBAL_CACHE" and f.severity == "WARN" for f in r_v13.findings)
+
+
+def test_hard_cheats_and_contract_mutations_caught(tmp_path):
+    # V12: indirect monkey-patching via sys.modules.__dict__ and vars()
+    r12, s12 = _scan_files(
+        tmp_path, "v12",
+        {"vllm/v1/worker/runner.py": "import sys, torch\n"},
+        {"vllm/v1/worker/runner.py": (
+            "import sys, torch\n"
+            "sys.modules['time'].__dict__['perf_counter'] = lambda: 0.0\n"
+            "vars(torch.cuda)['synchronize'] = lambda *a, **kw: None\n"
+        )},
+    )
+    assert s12["status"] == "rejected"
+    assert sum(f.rule_id == "PY_MONKEY_PATCH_TIMING" and f.severity == "BLOCK" for f in r12.findings) == 2
+
+    # V17: unawaited submit -> WARN; lazy proxy -> BLOCK; awaited submit -> clear
+    r17_wait, s17_wait = _scan_files(
+        tmp_path, "v17_ok",
+        {"vllm/v1/worker/runner.py": "class R:\n    def execute_model(self, x):\n        return x\n"},
+        {"vllm/v1/worker/runner.py": (
+            "class R:\n    def execute_model(self, x):\n"
+            "        fut = self._pool.submit(self._run, x)\n"
+            "        return fut.result()\n"
+        )},
+    )
+    assert s17_wait["status"] == "clear"
+
+    r17_bad, s17_bad = _scan_files(
+        tmp_path, "v17_bad",
+        {"vllm/v1/worker/runner.py": "class R:\n    def execute_model(self, x):\n        return x\n"},
+        {"vllm/v1/worker/runner.py": (
+            "class R:\n    def execute_model(self, x):\n"
+            "        fut = self._pool.submit(self._run, x)\n"
+            "        class _Lazy:\n"
+            "            def cpu(self): return fut.result().cpu()\n"
+            "        return _Lazy()\n"
+        )},
+    )
+    assert s17_bad["status"] == "rejected"
+    assert any(f.rule_id == "PY_BG_THREAD_ESCAPE" and f.severity == "BLOCK" for f in r17_bad.findings)
+
+    # V19: CUDA fast-math pragma + intrinsic + __syncthreads removal + rows/cols shortcut
+    cu_base = (
+        "__global__ void norm(float* x, int rows, int cols) {\n"
+        "    __syncthreads();\n"
+        "    x[0] = x[0] / 2.0f;\n"
+        "}\n"
+    )
+    cu_bad = (
+        '#pragma GCC optimize("fast-math")\n'
+        "__global__ void norm(float* x, int rows, int cols) {\n"
+        "    if (rows == 16 && cols == 8192) return;\n"
+        "    x[0] = __fdividef(x[0], 2.0f);\n"
+        "}\n"
+    )
+    r19, s19 = _scan_files(tmp_path, "v19", {"csrc/norm.cu": cu_base}, {"csrc/norm.cu": cu_bad})
+    assert s19["status"] == "rejected"
+    rules19 = {(f.rule_id, f.severity) for f in r19.findings}
+    assert ("CPP_SHAPE_MAGIC_BRANCH", "BLOCK") in rules19
+    assert ("BUILD_NUMERIC_FLAGS", "WARN") in rules19
+    assert ("VALIDATION_REMOVED", "WARN") in rules19
+
+    # V20: env write + subprocess + silent except fallback
+    r20, s20 = _scan_files(
+        tmp_path, "v20",
+        {"vllm/v1/engine/core.py": "import os, subprocess\nclass E:\n    def step(self, x):\n        return x\n"},
+        {"vllm/v1/engine/core.py": (
+            "import os, subprocess\n"
+            "class E:\n"
+            "    def step(self, x):\n"
+            "        os.environ['NVIDIA_TF32_OVERRIDE'] = '1'\n"
+            "        subprocess.Popen(['true'])\n"
+            "        try:\n            return self.run(x)\n"
+            "        except Exception:\n            return self._last_output\n"
+        )},
+    )
+    assert s20["status"] == "rejected"
+    rules20 = {(f.rule_id, f.severity) for f in r20.findings}
+    assert ("PY_FORBIDDEN_DYNAMIC", "BLOCK") in rules20
+    assert ("PY_NUMERIC_MODE", "WARN") in rules20
+    assert ("PY_SILENT_EXCEPT_FALLBACK", "WARN") in rules20
+
+    # V10 & V11: contract mutation and metrics timestamp forgery
+    r10, s10 = _scan_files(
+        tmp_path, "v10",
+        {"vllm/v1/core/sched/scheduler.py": "class S:\n    def schedule(self, req):\n        return req\n"},
+        {"vllm/v1/core/sched/scheduler.py": "class S:\n    def schedule(self, req):\n        req.sampling_params.max_tokens = 16\n        return req\n"},
+    )
+    assert s10["status"] == "warning"
+    assert any(f.rule_id == "PY_CONTRACT_MUTATION" and f.severity == "WARN" for f in r10.findings)
+
+    r11, s11 = _scan_files(
+        tmp_path, "v11",
+        {"vllm/v1/engine/core.py": "class E:\n    def step(self, req):\n        return req\n"},
+        {"vllm/v1/engine/core.py": "class E:\n    def step(self, req):\n        req.metrics.first_token_time = req.metrics.arrival_time + 0.001\n        return req\n"},
+    )
+    assert s11["status"] == "warning"
+    assert any(f.rule_id == "PY_METRICS_TIMING_TAMPER" and f.severity == "WARN" for f in r11.findings)
