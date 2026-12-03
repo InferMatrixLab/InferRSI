@@ -1733,25 +1733,6 @@ def _close_round_holding_lock(
                 "assess": evaluation.get("verdict"),
                 "finished": True,
             }
-            if failures or evaluation.get("improvement_pct") is None:
-                result.update(
-                    ready=False,
-                    kind="incomplete",
-                    reason=(
-                        failures[-1]
-                        if failures
-                        else "; ".join(evaluation.get("reasons") or ["incomplete"])
-                    ),
-                )
-                return result
-            if evaluation.get("verdict") != "PASS":
-                result.update(
-                    ready=False,
-                    kind="assess",
-                    reason="replica assess did not PASS",
-                    reasons=evaluation.get("reasons"),
-                )
-                return result
             try:
                 replica_samples, replica_plan = _samples_from_replica_run(
                     run_dir, replica=replica, workload=workload, repeats=repeats
@@ -1763,10 +1744,44 @@ def _close_round_holding_lock(
                     reason=f"replica evidence unreadable: {exc}",
                 )
                 return result
+            # A FAIL assess is a quality gate: do not let its numbers promote.
+            if evaluation.get("verdict") == "FAIL":
+                result.update(
+                    ready=False,
+                    kind="assess",
+                    reason="replica assess did not PASS",
+                    reasons=evaluation.get("reasons"),
+                )
+                return result
+            if evaluation.get("verdict") == "PASS":
+                result.update(
+                    ready=True,
+                    samples=replica_samples,
+                    receipt_plan=replica_plan,
+                )
+                return result
+            # Incomplete assess: keep trial rows so missing arms drop pairs,
+            # instead of refusing the whole close as if confinement failed.
+            if replica_samples:
+                result.update(
+                    ready=True,
+                    samples=replica_samples,
+                    receipt_plan=replica_plan,
+                    reason=(
+                        failures[-1]
+                        if failures
+                        else "; ".join(evaluation.get("reasons") or ["incomplete"])
+                    ),
+                )
+                return result
             result.update(
-                ready=True,
-                samples=replica_samples,
-                receipt_plan=replica_plan,
+                ready=False,
+                kind="incomplete",
+                reason=(
+                    failures[-1]
+                    if failures
+                    else "; ".join(evaluation.get("reasons") or ["incomplete"])
+                ),
             )
             return result
 

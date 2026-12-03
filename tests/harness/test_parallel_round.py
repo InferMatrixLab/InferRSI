@@ -2178,6 +2178,7 @@ def test_close_does_not_promote_an_unpaired_pool(tmp_path):
     measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
     assert measured["verdict"] == "PASS"
     closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed.get("status") == "closed"
     assert closed["accepted"] is False
     assert closed["retained"] is True
     assert closed["pairs"] == 0
