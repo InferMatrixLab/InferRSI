@@ -200,7 +200,9 @@ def call(campaign, action, *extra, expected=0):
             conditions = config["conditions"]
         protocol = ("frozen/protocol" if "--next-stage" in extra or "--stage-config" in extra
                     else state["protocol_path"])
-        review = service_review(root, conditions, plan["baseline_revision"], config, root / protocol)
+        review = service_review(
+            root, conditions, plan["baseline_revision"], config, root / protocol,
+        )
         extra = (*extra, "--target-review", review)
     args = (
         approved_start(campaign["start"])
