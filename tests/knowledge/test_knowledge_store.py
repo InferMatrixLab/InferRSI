@@ -402,9 +402,6 @@ def _digest(paths):
     for root in paths:
         files = sorted(p for p in root.rglob("*") if p.is_file()) if root.is_dir() else [root]
         for path in files:
-            # Parallel tests import evidence validators and can populate their bytecode caches.
-            if path.parent.name == "__pycache__" and ".pyc" in path.suffixes:
-                continue
             digest.update(path.relative_to(REPO).as_posix().encode())
             digest.update(path.read_bytes())
     return digest.hexdigest()

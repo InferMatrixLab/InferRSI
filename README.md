@@ -1,7 +1,7 @@
 <div align="center">
 
 <p>
-  <img src="docs/assets/logo/InferRSI-recursive-v2.gif" width="16%" align="middle" alt="Animated InferRSI cat mascot with successively smaller copies and the caption “快优化啊！InferRSI”">
+  <a href="docs/assets/logo/InferRSI-recursive-v2.gif"><img src="docs/assets/logo/InferRSI-recursive-v2-lite.gif" width="16%" align="middle" alt="Animated InferRSI cat mascot with successively smaller copies and the caption “快优化啊！InferRSI”"></a>
   <img src="docs/assets/inferrsi-banner.svg" width="82%" align="middle" alt="InferRSI — an agent app to onboard and optimize models. The outer loop improves the engine and the inner loop improves the optimizer.">
 </p>
 
