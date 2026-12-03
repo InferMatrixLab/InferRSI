@@ -98,9 +98,11 @@ repairs = {
 The Lab supplies its authoritative object tree through `Endpoint(repair_root=...)`.
 The vLLM worker adapter enrolls its model runner and vLLM config as
 `worker.model_runner` and `worker.vllm_config`. The root must reach every live
-instance it serves through direct Python attribute storage, plain container
-members, or Python slots. Each path reads ordinary dictionary keys or instance
-dictionary entries. Resolution repeats at commit and the installation receipt
+instance it serves through direct Python attribute storage, Python slots, or
+members of dict, list, tuple, set, frozenset and deque containers. The census
+reads the built-in storage of their subclasses, including `defaultdict`,
+`Counter` and `OrderedDict`, alongside subclass attributes and slots. Each path
+reads ordinary dictionary keys or instance dictionary entries. Resolution repeats at commit and the installation receipt
 reports the matched instances and field writes under `instance_repairs`;
 multi-rank receipts carry the counts for each participant. Zero matches allow
 the constructor edit to serve future instances.

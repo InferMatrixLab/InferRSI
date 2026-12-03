@@ -2,6 +2,7 @@
 
 import importlib
 import sys
+from collections import Counter, OrderedDict, defaultdict, deque
 from dataclasses import replace
 from types import ModuleType
 from uuid import uuid4
@@ -215,3 +216,87 @@ def test_ctor_must_reach_new_field_without_skipping_dependent_initialization(lab
         after = before.replace("self.derived =", "self.enabled = True\n        self.derived =")
     spec = replace(patch(box, mod.__name__, after), repairs={"Layer": {}})
     assert box.install(spec)["code"] == "restart_required"
+
+
+def test_container_subclass_storage_attributes_slots_and_duplicate_paths(lab):
+    box, _, mod, root, state = lab
+    config = root["config"]
+    direct = root["layers"][0]
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("instance census called an overridden container operation")
+
+    class LayerMap(defaultdict):
+        __slots__ = ("extra", "__dict__")
+        __iter__ = keys = values = items = get = __getitem__ = unexpected
+
+    class LayerList(list):
+        __iter__ = __getitem__ = unexpected
+
+    class Holder:
+        pass
+
+    keyed, counted, slotted, attribute, in_list, in_dict = (mod.Layer(config) for _ in range(6))
+    owned = LayerMap(unexpected)
+    owned[keyed] = Counter({counted: 1})
+    owned.extra = slotted
+    owned.layer = attribute
+    owned["config"] = config
+    owned["sequence"] = LayerList([direct, in_list, keyed, owned])
+    holder = Holder()
+    holder.__dict__ = LayerMap(unexpected, layer=in_dict)
+    root.update(owned=owned, holder=holder)
+    all_layers = [*root["layers"], keyed, counted, slotted, attribute, in_list, in_dict]
+    spec = candidate(box, mod)
+    spec.repairs["Layer"]["group"] = {"from": "worker.owned.config.group"}
+
+    state.fail = True
+    assert box.install(spec)["code"] == "rolled_back"
+    assert all(vars(obj) == {"config": config} for obj in all_layers)
+    spec = replace(spec, generation=box.identity.generation)
+    installed = box.install(spec)
+    assert installed["code"] == "ok", installed
+    assert installed["details"]["instance_repairs"][mod.__name__ + ":Layer.__init__"] == {
+        "instances": len(all_layers),
+        "field_writes": 5 * len(all_layers),
+    }
+    assert all(obj.group is config["group"] and obj.run(2) == 6 for obj in all_layers)
+    assert box.uninstall()["code"] == "ok"
+    assert all(vars(obj) == {"config": config} and obj.run(2) == 3 for obj in all_layers)
+
+
+@pytest.mark.parametrize("container", [list, tuple, set, frozenset, deque, dict, OrderedDict])
+def test_builtin_subclass_iterators_are_never_called(lab, container):
+    box, _, mod, root, _ = lab
+    hidden = mod.Layer(root["config"])
+
+    class Carrier(container):
+        def __iter__(self):
+            pytest.fail("instance census called a custom iterator")
+
+    value = Carrier({hidden: hidden} if issubclass(container, dict) else (hidden,))
+    root["hidden"] = value
+    assert box.install(candidate(box, mod))["code"] == "ok"
+    assert hidden.run(1) == 5
+    assert box.uninstall()["code"] == "ok"
+    assert hidden.run(1) == 2
+
+
+def test_failed_reset_cannot_certify_nested_existing_state(lab):
+    box, _, mod, root, state = lab
+
+    # The module-owned object participates in rollback verification even when
+    # the instance under repair is reached separately from the enrolled root.
+    class Route:
+        enabled = False
+
+    route = Route()
+    mod.route_cache = defaultdict(dict, {route: root["layers"][0]})
+
+    def fail():
+        route.enabled = True
+        raise RuntimeError("injected failure after an unjournaled write")
+
+    state.reset = fail
+    result = box.install(candidate(box, mod))
+    assert result["code"] == "in_doubt" and box.isolated

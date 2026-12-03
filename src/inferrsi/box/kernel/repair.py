@@ -13,7 +13,7 @@ from weakref import ref
 
 from ..protocol import BoxError
 from . import syntax
-from .journal import MISSING, Slot
+from .journal import MISSING, Slot, container_members, slot_members
 
 
 def _mro(cls):
@@ -26,13 +26,19 @@ def _dict_descriptor(cls):
     )
 
 
-def _instance_dict(obj):
+def _instance_storage(obj):
     getter = _dict_descriptor(type(obj))
     if type(getter) in (GetSetDescriptorType, MemberDescriptorType):
         state = getter.__get__(obj)
-        if type(state) is dict:
+        if issubclass(type(state), dict):
             return state
     return None
+
+
+def _instance_dict(obj):
+    # Only write dictionaries with the standard binding semantics.
+    state = _instance_storage(obj)
+    return state if type(state) is dict else None
 
 
 def _instances(root, owner):
@@ -49,30 +55,19 @@ def _instances(root, owner):
             if kind is not owner:
                 syntax.reject("repair of a class with live derived instances requires restart")
             yield obj
-        if kind in (dict, OrderedDict):
-            pending.extend(obj.keys())
-            pending.extend(obj.values())
-        elif kind in (list, tuple, set, frozenset, deque):
-            pending.extend(obj)
-        elif not any(
+        # Read built-in storage directly. A subclass may redefine its public
+        # iterator, and its own dictionary or slots can hold additional layers.
+        children = container_members(obj)
+        if children is not None:
+            pending.extend(children)
+        if kind in (dict, list, tuple, set, frozenset, deque) or any(
             base is type or base is ModuleType or base is FunctionType for base in _mro(kind)
         ):
-            # Read Python slots through their built-in storage descriptors.
-            for cls in _mro(kind):
-                space = syntax.raw_namespace(cls)
-                if "__slots__" in space:
-                    for name, descriptor in space.items():
-                        if type(descriptor) is MemberDescriptorType and name not in (
-                            "__dict__",
-                            "__weakref__",
-                        ):
-                            try:
-                                pending.append(descriptor.__get__(obj))
-                            except AttributeError:
-                                pass  # An uninitialized slot holds no instance.
-            state = _instance_dict(obj)
-            if state is not None:
-                pending.extend(state.values())
+            continue
+        pending.extend(slot_members(obj))
+        state = _instance_storage(obj)
+        if state is not None:
+            pending.append(state)
 
 
 def _added_fields(before, after):
@@ -294,10 +289,10 @@ class InstanceRepair:
         first, *parts = rule["from"].split(".")
         obj = obj if first == "instance" else self.root
         for part in parts:
-            state = obj if type(obj) in (dict, OrderedDict) else _instance_dict(obj)
-            if state is None or part not in state:
+            state = obj if issubclass(type(obj), dict) else _instance_storage(obj)
+            obj = MISSING if state is None else dict.get(state, part, MISSING)
+            if obj is MISSING:
                 syntax.reject("repair source field is unavailable on this participant")
-            obj = state[part]
         return obj
 
     def resolve(self, *, applying=False):

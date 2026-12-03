@@ -1,11 +1,11 @@
 """Reversible writes at a Box transaction safe point."""
 
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from itertools import chain
 from operator import is_
 from sys import getrefcount
-from types import FunctionType, GetSetDescriptorType
+from types import FunctionType, GetSetDescriptorType, MemberDescriptorType
 
 from ..protocol import BoxError
 from .syntax import raw_namespace
@@ -49,6 +49,32 @@ def instance_dict(value):
     return state if type(state) is dict else None
 
 
+def container_members(value):
+    """Enumerate the underlying built-in storage, bypassing subtype overrides."""
+    kind = type(value)
+    if issubclass(kind, dict):
+        return tuple(chain.from_iterable(dict.items(value)))
+    for base in (tuple, list, set, frozenset, deque):
+        if kind is base:
+            return value
+        if issubclass(kind, base):
+            return tuple(base.__iter__(value))
+    return None
+
+
+def slot_members(value):
+    for cls in type.__dict__["__mro__"].__get__(type(value)):
+        space = raw_namespace(cls)
+        if "__slots__" not in space:
+            continue
+        for name, descriptor in space.items():
+            if type(descriptor) is MemberDescriptorType and name not in ("__dict__", "__weakref__"):
+                try:
+                    yield descriptor.__get__(value)
+                except AttributeError:
+                    pass  # An uninitialized slot holds no object.
+
+
 def walk_containers(roots, *, defaults=None, instances=None):
     pending, seen = list(roots), set()
     while pending:
@@ -63,10 +89,12 @@ def walk_containers(roots, *, defaults=None, instances=None):
         if instances is not None and (state := instance_dict(value)) is not None:
             instances.append((value, state, state.copy()))
             pending.extend(state.values())
-        if kind in (dict, tuple, list, set, frozenset):
-            children = tuple(chain.from_iterable(value.items())) if kind is dict else value
+        children = container_members(value)
+        if children is not None:
             yield value, children
             pending.extend(children)
+            if instances is not None and kind not in (dict, tuple, list, set, frozenset, deque):
+                pending.extend(slot_members(value))
 
 
 @dataclass(frozen=True)
