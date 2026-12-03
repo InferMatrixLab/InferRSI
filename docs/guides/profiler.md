@@ -56,7 +56,8 @@ per member. Missing or ambiguous scopes remain visible in replay.
 inferrsi profile summarize --directory DIR --capture-id ID
 inferrsi profile summarize --directory DIR --capture-id ID --diagnosis-draft > draft.json
 inferrsi session diagnose --session DIR --bottleneck "Agent-selected hypothesis" --evidence draft.json
-inferrsi profile compare --directory DIR --manifest paired-repetitions.json
+inferrsi profile compare --directory DIR --manifest paired-repetitions.json \
+    --bindings-sha256 "$EXPECTED_BINDINGS_SHA256"
 ```
 
 Summarize verifies the immutable receipt and digest, then replays its recorded
@@ -79,12 +80,18 @@ entry fields above, including the member name when one is selected. A single
 trace uses the S1 binding format and may omit `member`. A rank-only archive
 selection requires exactly one matching member.
 
-Place the map at `DIR/profile-evidence/diagnostic-bindings.json`. Copy its
-independently recorded SHA-256 from the frozen workload plan to
-`DIR/diagnostic-bindings.sha256` as a hexadecimal string. Both the CLI and
-dashboard verify the exact bytes and look up each capture by its receipt's
-attempt ID. Missing pins, relabelled captures and mismatched members yield
-`unavailable` evidence. Reuse the same pin when changing the comparison query.
+Place the map at `DIR/profile-evidence/diagnostic-bindings.json`. Take its
+expected SHA-256 from the frozen workload plan, a signed receipt, or an issue
+record kept outside the campaign directory. Supply that value to the compare
+command with `--bindings-sha256`. For the dashboard, set
+`INFERRSI_PROFILE_BINDINGS_SHA256` in the dashboard process environment to
+the recorded value for the campaign being reviewed.
+
+Both readers verify the exact map bytes and look up each capture by its receipt's
+attempt ID. A missing or mismatched external digest yields `unavailable`
+comparison evidence. Existing capture summaries can still be replayed.
+The digest authenticates the attempt-to-capture map against the external record.
+The raw trace checksum is checked separately against the retained capture receipt.
 
 Optional `reference_regions`, `family_size` and `mechanism` follow the measurement
 evidence contract. The same capture or lineage cannot supply independent repeats.

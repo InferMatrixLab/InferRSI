@@ -153,7 +153,7 @@ def compare_diagnostics(
         return {"status": "unavailable", "reason": str(error)}
 
 
-def compare_manifest(root, doc):
+def compare_manifest(root, doc, *, bindings_sha256=None):
     from .measurement import explain, validate_mechanism
 
     if not isinstance(doc, dict):
@@ -188,10 +188,8 @@ def compare_manifest(root, doc):
                                 for c in [*doc["baseline"], *doc["candidate"]])):
                 raise ValueError("comparison differs from the frozen workload or projected scopes")
         manifest = service_io.safe_path(root, "profile-evidence/diagnostic-bindings.json")
-        pin = read_regular(service_io.safe_path(root, "diagnostic-bindings.sha256"), 66)
         evidence = compare_diagnostics(
-            root, base, candidate, manifest=manifest,
-            manifest_sha256=pin.decode("ascii").removesuffix("\n").removesuffix("\r"), **options,
+            root, base, candidate, manifest=manifest, manifest_sha256=bindings_sha256, **options,
         )
     except (OSError, ValueError) as error:
         evidence = {"status": "unavailable", "reason": str(error)}

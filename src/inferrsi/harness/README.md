@@ -257,7 +257,7 @@ ID from its immutable receipt. The corresponding object contains `capture_id`,
 `revision`, `repetition` (an integer), `comparison`, `workload`, `rank`, `clock`
 and `window`. Include `member` when selecting a named trace inside an archive.
 Use a separate entry for each collecting attempt. The [profiler guide](../../../docs/guides/profiler.md#offline-replay-and-diagnosis)
-describes the binding and digest files used by the CLI and dashboard.
+describes how to supply the expected digest to the CLI and dashboard.
 
 Pass the baseline and candidate `DiagnosticCapture` lists to
 [`compare_diagnostics`](evaluator/profile_diagnostics.py) with the expected revisions,

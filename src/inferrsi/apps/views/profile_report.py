@@ -1,5 +1,7 @@
 """Build small dashboard panels from verified raw evidence and optional paired repeats."""
 
+import os
+
 from inferrsi.harness.analyzer.attribution import bounded_json
 from inferrsi.harness.analyzer.profile import replay_profile
 from inferrsi.harness.evaluator.profile_diagnostics import compare_manifest
@@ -13,7 +15,10 @@ def profile_panels(root, attempts):
         path = service_io.safe_path(root, "profile-evidence/comparison.json")
         if path.exists():
             manifest, _ = bounded_json(path, 65536)
-            mechanism = compare_manifest(root, manifest)["mechanism"]["status"]
+            comparison = compare_manifest(
+                root, manifest, bindings_sha256=os.environ.get("INFERRSI_PROFILE_BINDINGS_SHA256")
+            )
+            mechanism = comparison["mechanism"]["status"]
             compared = {c["capture_id"] for c in manifest["candidate"]}
     except (KeyError, ValueError, OSError, TypeError):
         pass

@@ -24,19 +24,23 @@ def add_parser(commands):
     compare = actions.add_parser("compare", help="Compare two planned sets of retained repeats")
     compare.add_argument("--directory", type=Path, required=True)
     compare.add_argument("--manifest", type=Path, required=True)
+    compare.add_argument(
+        "--bindings-sha256",
+        help="Expected SHA-256 of the capture bindings from an independent workload record",
+    )
 
 
-def comparison(root, manifest):
+def comparison(root, manifest, *, bindings_sha256=None):
     from ...harness.analyzer.attribution import bounded_json
     from ...harness.evaluator.profile_diagnostics import compare_manifest
 
     doc, _ = bounded_json(manifest, 65536)
-    return compare_manifest(root, doc)
+    return compare_manifest(root, doc, bindings_sha256=bindings_sha256)
 
 
 def report(args):
     if args.profile_action == "compare":
-        return comparison(args.directory, args.manifest)
+        return comparison(args.directory, args.manifest, bindings_sha256=args.bindings_sha256)
     from ...harness.analyzer.attribution import bounded_json, suggestions
     from ...harness.analyzer.profile import replay_profile
     from ...harness.records import load_profile_receipt

@@ -255,7 +255,9 @@ def test_wrap_is_backfill_only_and_exports_after_cleanup(campaign, monkeypatch, 
 
 
 @pytest.mark.parametrize("archive", [False, True], ids=["single", "archive"])
-def test_compare_cli_reports_mechanism_without_writing_evidence(tmp_path, capsys, archive):
+def test_compare_cli_reports_mechanism_without_writing_evidence(
+    tmp_path, capsys, archive, monkeypatch
+):
     from dataclasses import asdict
 
     from tests.harness.test_profiler import _MECHANISM, _captures, _frozen_plan
@@ -274,18 +276,23 @@ def test_compare_cli_reports_mechanism_without_writing_evidence(tmp_path, capsys
     plan = _frozen_plan(tmp_path, member="worker-a.json" if archive else None)
     directory = tmp_path / "profile-evidence"
     plan["manifest"].rename(directory / "diagnostic-bindings.json")
-    pin = tmp_path / "diagnostic-bindings.sha256"
-    pin.write_text(plan["manifest_sha256"] + "\n")
+    digest = plan["manifest_sha256"]
+    (tmp_path / "diagnostic-bindings.sha256").write_text(digest + "\n")
     manifest = directory / "comparison.json"
     observation = tmp_path / "observation.json"
     observation.write_text('{"assessment":{"verdict":"PASS"},"measurements":[120]}')
     attempts = [{"profiling": {"capture_id": candidate[0].capture_id}}]
 
-    def check(evidence_status, mechanism_status):
+    def check(evidence_status, mechanism_status, expected_digest=digest):
         manifest.write_text(json.dumps(doc))
         before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
-        assert main(["profile", "compare", "--directory", str(tmp_path),
-                     "--manifest", str(manifest)]) == 0
+        args = ["profile", "compare", "--directory", str(tmp_path), "--manifest", str(manifest)]
+        if expected_digest is None:
+            monkeypatch.delenv("INFERRSI_PROFILE_BINDINGS_SHA256", raising=False)
+        else:
+            args.extend(["--bindings-sha256", expected_digest])
+            monkeypatch.setenv("INFERRSI_PROFILE_BINDINGS_SHA256", expected_digest)
+        assert main(args) == 0
         result = json.loads(capsys.readouterr().out)
         assert result["evidence"]["status"] == evidence_status
         assert result["mechanism"]["status"] == mechanism_status
@@ -307,7 +314,7 @@ def test_compare_cli_reports_mechanism_without_writing_evidence(tmp_path, capsys
     first["workload"] = "unplanned"
     check("unavailable", "unverifiable")
     first["workload"] = "load"
-    pin.write_text("0" * 64)
-    check("unavailable", "unverifiable")
-    pin.unlink()
-    check("unavailable", "unverifiable")
+    check("unavailable", "unverifiable", "0" * 64)
+    check("unavailable", "unverifiable", None)
+    (tmp_path / "diagnostic-bindings.sha256").unlink()
+    check("available", "explained")
