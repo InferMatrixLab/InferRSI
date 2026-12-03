@@ -24,11 +24,14 @@ def test_published_service_gates_across_synthetic_rounds(
     config = settings()
     config["objectives"][0].update(threshold_type=threshold_type, gain_threshold=parent_gain)
     campaign["config"].write_text(json.dumps(config))
-    args = approved_start(campaign["start"], overrides={
-        "protocol.target_kind": "relative_improvement_pct",
-        "protocol.target_value": 30,
-        "acceptance.min_improvement_pct": approved_min_pct,
-    })
+    args = approved_start(
+        campaign["start"],
+        overrides={
+            "protocol.target_kind": "relative_improvement_pct",
+            "protocol.target_value": 30,
+            "acceptance.min_improvement_pct": approved_min_pct,
+        },
+    )
     assert main(args) == 0
     campaign["capsys"].readouterr()
 
@@ -36,7 +39,8 @@ def test_published_service_gates_across_synthetic_rounds(
     primary = plan["evaluation_settings"]["objectives"][0]
     assert (primary["threshold_type"], primary["gain_threshold"]) == (threshold_type, parent_gain)
     assert plan["performance_target"] == {
-        "target_kind": "relative_improvement_pct", "target_value": 30,
+        "target_kind": "relative_improvement_pct",
+        "target_value": 30,
     }
     if threshold_type == "relative_percent":
         assert "candidate_min_improvement_pct" not in plan
