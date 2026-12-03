@@ -945,10 +945,10 @@
   "parallel-round-campaign": {
     "header": {
       "name": "parallel-round-campaign",
-      "description": "Use when one optimization campaign splits a single model tree into disjoint lanes and then accepts or retains that shared base as a whole. Covers freezing the outer-round budget and globs, rejecting directions that name code outside a lane, re-dispatching a lane that does not edit, returning a boot-breaking key once, and measuring one copy of the stacked tree on every device group that fits. The joint gate uses complete same-replica pairs. An unpaired pool of leftover samples is not a verdict. A repeated receipt is one arm only when its value and validity match. Any other conflict, or a value that is not a finite number, drops the pair. Arrival order does not change the verdict."
+      "description": "Use when one optimization campaign splits a single model tree into disjoint lanes and then accepts or retains that shared base as a whole. Covers freezing the outer-round budget and globs, rejecting directions that name code outside a lane, re-dispatching a lane that does not edit, returning a boot-breaking key once, and measuring one copy of the stacked tree on every device group that fits. The joint gate uses complete same-replica pairs. An unpaired pool of leftover samples is not a verdict. A repeated receipt is one arm only when its value and validity match, and it stays bound to one replica, workload, repetition, and side. Replaying it under another key does not add a pair. Any other conflict, or a value that is not a finite number, drops the pair. Arrival order does not change the verdict."
     },
     "files": {
-      "SKILL.md": "d54532d1ce76cc1fa0972262321e45d14045816f6cfceb8a8224dd07ca14dca9"
+      "SKILL.md": "263711f9ce78d08b36a30da2bd725c818de2af885df2575d89665688cd98b426"
     }
   },
   "performance-ceiling-analysis": {

@@ -79,6 +79,20 @@ def test_same_receipt_with_different_values_is_order_independent():
     assert earlier["dropped"][0]["reason"] == "candidate conflicting receipts"
 
 
+def test_replaying_a_receipt_under_another_repetition_does_not_add_a_pair():
+    def samples(first, second):
+        rows = []
+        for repetition in (first, second):
+            rows.append(_sample("lane", "incumbent", 100, repetition=repetition, receipt="incumbent-1"))
+            rows.append(_sample("lane", "candidate", 80, repetition=repetition, receipt="candidate-1"))
+        return rows
+
+    earlier = joint_verdict(samples(1, 2), minimum_pairs=2)
+    later = joint_verdict(samples(2, 1), minimum_pairs=2)
+    assert earlier["verdict"] == later["verdict"] == "retain"
+    assert earlier["pairs"] == later["pairs"] == 1
+
+
 def test_exact_receipt_replay_counts_as_one_pair():
     samples = [
         _sample("lane", "incumbent", 100, receipt="incumbent-1"),

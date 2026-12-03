@@ -29,6 +29,30 @@ def _invalid_measurement(sample: dict) -> bool:
     )
 
 
+def _binding(sample: dict) -> tuple:
+    return (sample["replica"], sample["workload"], sample["repetition"], sample["side"])
+
+
+def _receipt_bindings(samples: list[dict]) -> tuple[dict, set]:
+    """Bind one receipt to one frozen key. A cross-key replay is not another pair."""
+    grouped: dict[str, list] = {}
+    for sample in samples:
+        receipt = sample.get("receipt")
+        if receipt:
+            grouped.setdefault(receipt, []).append(sample)
+    frozen, conflicts = {}, set()
+    for receipt, group in grouped.items():
+        bindings = {_binding(sample) for sample in group}
+        if len(bindings) == 1:
+            continue
+        measurements = {(sample.get("value"), sample.get("ok")) for sample in group}
+        if len(measurements) != 1:
+            conflicts.add(receipt)
+            continue
+        frozen[receipt] = min(bindings)
+    return frozen, conflicts
+
+
 def _same_receipt(kept: dict, sample: dict) -> bool:
     """One receipt is one arm only when the value and validity also match."""
     receipt = kept.get("receipt")
@@ -40,13 +64,23 @@ def _same_receipt(kept: dict, sample: dict) -> bool:
     )
 
 
-def _arm(samples: list[dict]) -> tuple[dict | None, str | None]:
+def _arm(samples: list[dict], frozen: dict, conflicts: set) -> tuple[dict | None, str | None]:
     """Keep one valid arm, or say why this side cannot be used."""
     if not samples:
         return None, "missing"
     if any(_invalid_measurement(sample) for sample in samples):
         return None, "invalid measurement"
-    kept = samples[0]
+    if any(sample.get("receipt") in conflicts for sample in samples):
+        return None, "conflicting receipt binding"
+    usable = [
+        sample for sample in samples
+        if not sample.get("receipt") or sample.get("receipt") not in frozen
+        or _binding(sample) == frozen[sample["receipt"]]
+    ]
+    if not usable:
+        return None, "receipt already bound"
+    kept = usable[0]
+    samples = usable
     for sample in samples[1:]:
         if _same_receipt(kept, sample):
             continue
@@ -56,6 +90,7 @@ def _arm(samples: list[dict]) -> tuple[dict | None, str | None]:
 
 def pair_samples(samples: list[dict]) -> tuple[list[dict], list[dict]]:
     """Return complete pairs and the pairs dropped for a missing or conflicting arm."""
+    frozen, conflicts = _receipt_bindings(samples)
     grouped: dict[tuple, dict[str, list]] = {}
     for sample in samples:
         key = (sample["replica"], sample["workload"], sample["repetition"])
@@ -65,7 +100,7 @@ def pair_samples(samples: list[dict]) -> tuple[list[dict], list[dict]]:
         arms = grouped[(replica, workload, repetition)]
         ready, reasons = {}, []
         for side in ("incumbent", "candidate"):
-            arm, reason = _arm(arms.get(side, []))
+            arm, reason = _arm(arms.get(side, []), frozen, conflicts)
             if arm is None:
                 reasons.append(f"{side} {reason}")
             else:
