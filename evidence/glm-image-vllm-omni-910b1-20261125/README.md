@@ -10,6 +10,8 @@ The incremental protocol also renders the teapot at seed 43 in both quality arms
 
 The source snapshots, runtime, weights, workload, output oracle and acceptance gates are recorded in `plan/`. The incremental selection and its two alternatives are in `incremental/decision.json`. The 40-layer diagnostics describe the rotary region only.
 
+The run specification pins the Docker image by digest and records Ascend driver 25.5.0. The retained environment records omit the CANN toolkit version. The three `results/input-pins-*.json` receipts document host checks made after the original measurements began. They do not establish that those runs passed preflight before timing. A new replay writes its own timestamped preflight receipt to the workspace. See the [replay instructions](plan/README.md).
+
 ### End-to-end results on two Ascend 910B1s
 
 Directly comparing stock with the two commits together on the same reserved card pair gave **57.58 → 49.19 s/image**, a **14.58%** latency reduction (1.171× speedup). The stage timings for these same requests were 52.71 → 44.56 s for autoregressive generation and 4.86 → 4.61 s for diffusion.
@@ -21,8 +23,8 @@ Directly comparing stock with the two commits together on the same reserved card
 
 Each column comes from fresh engine invocations, in baseline/candidate then candidate/baseline order. An invocation's score is the median wall time of two fixed prompts. The report shows the median of the two scores per side. These workload-specific point estimates have two repetitions per side. The direct comparison is a separate AB/BA run. Each incremental change also cleared a 3% gate in an independent final.
 
-The incremental quality runs compared four decoded 512×512 RGB arrays, including the teapot at two different seeds. Every image had zero differing pixels and maximum absolute channel difference zero between implementations. Changing the teapot seed changed its reference bytes. Each timed invocation also reproduced all three frozen stock RGB hashes.
+The incremental quality runs compared four decoded 512×512 RGB arrays, including the teapot at two different seeds. Every image had zero differing pixels and maximum absolute channel difference zero between implementations. Changing the teapot seed changed its reference bytes. Each timed invocation also reproduced all three frozen stock RGB hashes. The public bundle contains the RGB hashes and per-pixel comparison counts. The quality PNGs were kept in the source campaign's local archive. See the [archive description](results/archive.md).
 
-The incremental campaign froze InferRSI PR #663 at `1c235ec9`. The final PR head `bf1968eb` changed two documentation files after that freeze. The source tree for the controller and dashboard is identical at both revisions.
+The incremental campaign froze InferRSI PR #663 at `1c235ec9`. The final head of InferRSI PR #663, `bf1968eb`, changed two documentation files after that freeze. The source tree for the controller and dashboard is identical at both revisions.
 
 From this evidence directory, run `python results/verify.py` to verify the saved result hashes, RGB checks, AB/BA order, summary statistics and comparison verdicts. The per-request stage times and image hashes are in `results/trials.json`, `incremental/trials.json` and `results/direct-stock-packed.json`.
