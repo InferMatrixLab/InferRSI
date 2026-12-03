@@ -72,6 +72,7 @@ def test_phibench_cpu_task_scores_baseline_and_reference_candidate(tmp_path):
         assert raw_reward["reward"] == result["score"]["reward"]
         patch_file = run_dir / "artifacts" / "model.patch"
         assert patch_file.resolve() == patch_file
+        assert patch_file.is_file(), f"missing patch artifact: {patch_file}"
         captured_patch = patch_file.read_bytes()
         assert result["model_patch_bytes"] == len(captured_patch)
         if mode == "oracle":

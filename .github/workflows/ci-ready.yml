@@ -112,6 +112,7 @@ jobs:
             ${{ runner.temp }}/phibench-cpu-junit.xml
             ${{ runner.temp }}/phibench-cpu/**/result.json
             ${{ runner.temp }}/phibench-cpu/**/reward.json
+            ${{ runner.temp }}/phibench-cpu/**/runner.log
           if-no-files-found: warn
 
   dashboard-browser:
