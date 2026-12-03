@@ -16,26 +16,7 @@ the same receipt with actual participant witnesses.
 
 ## Architecture
 
-```mermaid
-flowchart TD
-    Caller["Caller"]
-    Box["Box (serializes commands, validates receipts)"]
-    Lab["Lab (starts and cleans up process domain)"]
-
-    subgraph Worker["Owned Worker Process"]
-        Endpoint["Endpoint"]
-        TxLog["TransactionLog (patch apply/reversal)"]
-        Code["Managed Code"]
-        Workloads["Registered Workloads"]
-    end
-
-    Caller --> Box
-    Box --> Lab
-    Lab <-->|"versioned local JSON commands/receipts"| Endpoint
-    Endpoint --> TxLog
-    TxLog --> Code
-    Endpoint -->|"observes for check receipt witnesses"| Workloads
-```
+![InferRSI Box 架构图。调用方通过 Box 和 Lab 向工作进程的 Endpoint 发送本地 JSON 命令并接收回执。Lab 启动和清理进程域。Endpoint 通过事务日志应用或撤销补丁，并执行已注册工作负载、采集见证。](../../../docs/assets/box-architecture-zh-CN.png)
 
 The five operations are available through `inferrsi.box.control.Box`.
 
