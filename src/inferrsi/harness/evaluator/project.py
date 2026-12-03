@@ -22,6 +22,8 @@ def project_steps(settings: dict) -> list[dict]:
                 result.append({"id": f"{phase}-{index + 1:03d}-{side}",
                                "phase": phase, "side": side,
                                "argv": settings["measure_command"]})
+    if settings.get("quality_order") == "after_performance":
+        return result[2:] + result[:2]
     return result
 
 
@@ -102,6 +104,22 @@ def inspect_project_step(
     except (OSError, ValueError):
         return {**failure, "reason": "missing_or_invalid_result"}
     evidence = {relative: sha256(path)}
+    retained = document.get("retained_evidence", {})
+    if not isinstance(retained, dict):
+        return {**failure, "reason": "invalid_retained_evidence", "evidence_files": evidence}
+    for name, expected_digest in retained.items():
+        if not isinstance(name, str):
+            return {**failure, "reason": "invalid_retained_evidence", "evidence_files": evidence}
+        artifact = path.parent / name
+        try:
+            if (not isinstance(expected_digest, str) or artifact.is_symlink()
+                    or not artifact.resolve().is_relative_to(path.parent.resolve())
+                    or sha256(artifact) != expected_digest):
+                raise ValueError("Retained quality evidence changed")
+        except (OSError, ValueError):
+            return {**failure, "reason": "retained_quality_evidence_changed",
+                    "evidence_files": evidence}
+        evidence[artifact.relative_to(directory).as_posix()] = expected_digest
     rejected = document.get("status") == "candidate_failure"
     benchmark = settings.get("quality_benchmark")
     if (definition["phase"] == "quality" and benchmark is not None and not rejected
@@ -237,7 +255,7 @@ def assess_project_sequential(directory: Path, settings: dict, execution: dict, 
 
 def assess_project(directory: Path, settings: dict, execution: dict, *,
                    mechanism: dict | None = None,
-                   final_target: dict | None = None) -> dict:
+                   final_target: dict | None = None, performance_only: bool = False) -> dict:
     """Judge one attempt; ``mechanism`` is the declaration bound before execution."""
     evidence = {}
 
@@ -247,6 +265,16 @@ def assess_project(directory: Path, settings: dict, execution: dict, *,
                 "reason": reason, "evidence_files": evidence, **fields}
 
     expected = project_steps(settings)
+    if (not performance_only and settings.get("quality_order") == "after_performance"
+            and execution.get("quality_skipped") == "performance_not_passed"):
+        performance = assess_project(directory, settings, execution, mechanism=mechanism,
+                                     final_target=final_target, performance_only=True)
+        if performance["verdict"] != "PASS":
+            return {**performance, "quality_status": "not_performed",
+                    "quality_passed": None}
+        return result("infrastructure_failure", "quality_skipped_without_failed_performance")
+    if performance_only:
+        expected = [step for step in expected if step["phase"] != "quality"]
     actual = execution.get("steps", [])
     checks = execution.get("source_checks", [])
     if (not actual or len(actual) > len(expected) or len(checks) != len(actual)
@@ -323,7 +351,7 @@ def assess_project(directory: Path, settings: dict, execution: dict, *,
     explanation = explain(mechanism, observed)
     if mechanism_error:
         explanation = {"status": "unverifiable", "reason": mechanism_error}
-    if settings.get("require_explanation", False) and verdict == "PASS":
+    if settings.get("require_explanation", False) and verdict == "PASS" and not performance_only:
         # Only evidence against the prediction fails; missing evidence is INCONCLUSIVE.
         if explanation["status"] == "contradicted":
             verdict, reason = "FAIL", "explanation_" + explanation["status"]
@@ -357,7 +385,8 @@ def assess_project(directory: Path, settings: dict, execution: dict, *,
     return result(
         "completed", reason,
         verdict=verdict, score=score, baseline_score=baseline_score, score_basis=basis,
-        eligible=accepted, quality_passed=True, improvement_pct=improvement, speedup=speedup,
+        eligible=accepted and not performance_only, quality_passed=candidate_quality,
+        improvement_pct=improvement, speedup=speedup,
         point_estimate=point,
         metrics={"name": settings["metric_key"], "unit": settings["metric_unit"],
                  "direction": settings["direction"], "baseline": before, "candidate": after,

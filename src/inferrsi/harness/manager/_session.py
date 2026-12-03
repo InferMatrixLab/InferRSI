@@ -48,6 +48,10 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
         raise ValueError("Choose valid project evaluation settings")
     comparison = comparison or ("abba" if mode == "abba" else "reference_then_candidate")
     managed = request.evaluation_config is not None
+    if request.quality_order not in ("before_performance", "after_performance"):
+        raise ValueError("Choose a supported quality order")
+    if request.quality_order == "after_performance" and (comparison != "abba" or managed):
+        raise ValueError("Quality after performance currently requires one-shot AB/BA")
     if comparison == "abba" and managed:
         if mode == "abba":
             raise ValueError("AB/BA does not accept --evaluation-config")
@@ -243,6 +247,8 @@ def run_session(
                 "require_explanation")}
             specification.update(measure_command=shlex.split(request.measure_command),
                                  quality_command=shlex.split(request.quality_command))
+            if request.quality_order != "before_performance":
+                specification["quality_order"] = request.quality_order
             if guard is not None:
                 specification["cumulative_regression_limit"] = request.cumulative_regression_limit
             settings = prepare_project(root / "frozen", request.protocol.resolve(),

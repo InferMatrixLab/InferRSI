@@ -214,6 +214,9 @@ def _optimization_start(start, *, project):
         start.add_argument("--quality-benchmark",
                            help="Dataset identity (including version/split) reported "
                                 "by the quality script")
+        start.add_argument("--quality-order", choices=("before_performance", "after_performance"),
+                           default="before_performance",
+                           help="AB/BA only: skip expensive quality when performance cannot pass")
         start.add_argument("--direction", choices=("minimize", "maximize"))
         start.add_argument("--min-improvement-pct", type=float)
         start.add_argument("--repetitions", type=int)
@@ -571,9 +574,11 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
             else parser_class(description=description))
     root.add_argument("--version", action="version", version=__version__)
     commands = root.add_subparsers(dest="command", required=True, parser_class=parser_class)
+    from ..workflows.video_quality import register as add_video_quality_parser
     from .evaluate import add_parser as add_evaluate_parser
 
     add_evaluate_parser(commands)
+    add_video_quality_parser(commands)
     _search_arguments(commands)
     mindie = commands.add_parser("mindie", help="Use project-approved, local MindIE knowledge")
     mindie_actions = mindie.add_subparsers(dest="mindie_action", required=True)

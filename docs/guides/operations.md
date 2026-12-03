@@ -3,6 +3,10 @@
 Use the intent map to choose a command or Python entry point, then follow the
 linked contract for the complete procedure.
 
+For lossy video candidates, [fixed-target video quality](video-quality.md)
+connects `video-quality prepare|run|assess` to the existing project session,
+including optional performance-first evaluation and independent final execution.
+
 Effect classes used below:
 
 - **Read-only** — no writes outside caller-chosen output files.

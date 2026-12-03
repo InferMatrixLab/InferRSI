@@ -1,0 +1,147 @@
+"""VBench worker recipe with an injected Harness executor and retained completions."""
+
+import os
+import shutil
+import sys
+
+from .artifacts import atomic_write_json, sha256, write_json
+from .validators import vbench
+
+
+def source_identity(source):
+    return vbench.digest(vbench.files_identity(source))
+
+
+def identity(plan, source, *, phase, attempt):
+    return {"protocol_sha256": vbench.digest(plan), "source_sha256": source_identity(source),
+            "phase": phase, "attempt": attempt}
+
+
+def execute(plan, protocol, source, directory, binding, *, launch, deadline, python=None):
+    """Execute only this identity's pending stages; unknown launches are not retried.
+
+    Harness supervises every call. A completed baseline can be reused only after
+    the same offline inspection used for candidate evidence. Candidate paths are
+    owned by the enclosing session attempt, including its independent final.
+    """
+    python = python or sys.executable
+    if directory.exists():
+        if vbench.read(directory / "identity.json") != binding:
+            raise ValueError("Cannot reuse another quality execution identity")
+        if (directory / "completed.json").is_file():
+            vbench.inspect_run(plan, directory, binding)
+            return
+    else:
+        directory.mkdir(parents=True)
+        write_json(directory / "identity.json", binding)
+    metadata = []
+    for entry in plan["metadata"]:
+        metadata.append({**entry, "video_list": [str((directory / r["media"]).resolve())
+                                                for r in plan["requests"]
+                                                if r["prompt"] == entry["prompt_en"]]})
+    write_json(directory / "metadata.json", metadata)
+    environment = dict(os.environ)
+    environment["PYTHONDONTWRITEBYTECODE"] = "1"
+    stages = []
+    for request in plan["requests"]:
+        stage = "generate-" + request["id"]
+        request_path = directory / (stage + ".json")
+        payload = {**request, "generation": plan["generation"], "identity": binding,
+                   "output": str((directory / request["media"]).resolve())}
+        if request_path.exists() and vbench.read(request_path) != payload:
+            raise ValueError("Frozen generation request changed")
+        write_json(request_path, payload)
+        (directory / request["media"]).parent.mkdir(parents=True, exist_ok=True)
+        stages.append((stage, [python, str(protocol / "adapter/generate.py"),
+                               "--candidate", str(source), "--request", str(request_path),
+                               "--result", "{result}"]))
+    stages.append(("score", [python, str(protocol / "score.py"), "--protocol", str(protocol),
+                             "--run", str(directory), "--result", "{result}"]))
+    for stage, argv in stages:
+        step = directory / "steps" / stage
+        receipt = step / "execution.json"
+        if receipt.exists():
+            record = vbench.read(receipt)
+        elif step.exists():
+            # A launch without a committed receipt may have reached a device.
+            # Recovery must reconcile it in the enclosing Harness, not reissue it.
+            raise ValueError("Unconfirmed quality launch; use session recovery/new attempt")
+        else:
+            if source_identity(source) != binding["source_sha256"]:
+                raise ValueError("Generation source changed")
+            record = launch(tuple(argv), protocol, step, deadline, None,
+                            environment=environment, include_cleanup=True,
+                            launch_path=directory / ("launch-" + stage + ".json"))
+        if (record.get("status") != "completed" or record.get("returncode") != 0
+                or record.get("cleanup_verified") is not True):
+            raise ValueError("Quality worker did not complete with confirmed cleanup")
+        if source_identity(source) != binding["source_sha256"]:
+            raise ValueError("Generation source changed during execution")
+    evidence = vbench.files_identity(directory)
+    # Bind every media file, request, raw score and execution receipt before
+    # publishing a completion; a crash before this commit is never a PASS.
+    atomic_write_json(directory / "completed.json", {"identity": binding, "evidence": evidence})
+    vbench.inspect_run(plan, directory, binding)
+
+
+def evaluate(protocol, candidate, baseline, directory, cache, *, phase, attempt,
+             launch, deadline, python=None):
+    plan = vbench.read(protocol / "quality.json")
+    resources = vbench.read(protocol / "resources.json")
+    actual = vbench.files_identity(protocol)
+    actual.pop("resources.json", None)
+    if actual != resources:
+        raise ValueError("Frozen video-quality protocol resources changed")
+    if plan["evaluator_identity"] != vbench.evaluator_identity():
+        raise ValueError("Quality evaluator differs from the frozen implementation")
+    check_assets(plan)
+    baseline_binding = identity(plan, baseline, phase="baseline_cache",
+                                attempt="immutable_baseline")
+    baseline_dir = cache / vbench.digest(baseline_binding)
+    execute(plan, protocol, baseline, baseline_dir, baseline_binding,
+            launch=launch, deadline=deadline, python=python)
+    candidate_binding = identity(plan, candidate, phase=phase, attempt=attempt)
+    # Baseline-side checks reuse only the independently checked baseline cache.
+    if (candidate_binding["source_sha256"] == baseline_binding["source_sha256"]
+            and phase == "baseline"):
+        candidate_dir, candidate_binding = baseline_dir, baseline_binding
+    else:
+        candidate_dir = directory / "candidate-quality"
+        execute(plan, protocol, candidate, candidate_dir, candidate_binding,
+                launch=launch, deadline=deadline, python=python)
+    assessment = vbench.assess(plan, baseline_dir, candidate_dir,
+                              baseline_binding, candidate_binding)
+    check_assets(plan)
+    after = vbench.files_identity(protocol)
+    after.pop("resources.json", None)
+    if after != resources:
+        raise ValueError("Frozen video-quality protocol resources changed during execution")
+    retained = {}
+    for label, source in (("baseline-evidence", baseline_dir),
+                          ("candidate-evidence", candidate_dir)):
+        completed = vbench.read(source / "completed.json")
+        for name, expected in {**completed["evidence"],
+                               "completed.json": sha256(source / "completed.json")}.items():
+            target = directory / label / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.exists():
+                try:
+                    os.link(source / name, target)
+                except OSError:
+                    shutil.copyfile(source / name, target)
+            if sha256(target) != expected:
+                raise ValueError("Retained quality evidence changed")
+            retained[label + "/" + name] = expected
+    return {**assessment, "dataset": "vbench-fixed-target-v1", "unit": "boolean",
+            "relative_loss_unit": "percent",
+            "retained_evidence": retained,
+            "baseline_evidence": str(baseline_dir / "completed.json"),
+            "candidate_evidence": str(candidate_dir / "completed.json"),
+            "baseline_evidence_sha256": sha256(baseline_dir / "completed.json"),
+            "candidate_evidence_sha256": sha256(candidate_dir / "completed.json")}
+
+
+def check_assets(plan):
+    for asset in plan["assets"]:
+        if sha256(asset["path"]) != asset["sha256"]:
+            raise ValueError("External model/scorer asset changed from the frozen protocol")

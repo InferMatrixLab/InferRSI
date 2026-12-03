@@ -1,0 +1,257 @@
+"""Pure fixed-target VBench protocol and retained-evidence assessment.
+
+Dimension reducers run upstream on the entire selected target. In particular,
+this module never averages batch scores or invents bounds for early stopping.
+"""
+
+import ast
+import hashlib
+import json
+import math
+import random
+from collections import Counter
+from decimal import Decimal
+from pathlib import Path
+
+from ..artifacts import sha256
+from .video import MediaContract
+
+DIMENSIONS = (
+    "subject_consistency", "background_consistency", "temporal_flickering",
+    "motion_smoothness", "dynamic_degree", "aesthetic_quality", "imaging_quality",
+    "object_class", "multiple_objects", "human_action", "color", "spatial_relationship",
+    "scene", "appearance_style", "temporal_style", "overall_consistency",
+)
+VERSION = "vbench-fixed-target-v1"
+
+
+def evaluator_identity():
+    root = Path(__file__).parents[1]
+    return {name: sha256(root / name) for name in (
+        "validators/vbench.py", "validators/video.py", "video_quality.py",
+    )}
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                    allow_nan=False).encode()).hexdigest()
+
+
+def read(path):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def files_identity(root):
+    """Hash regular resources, excluding interpreter caches, never following links."""
+    root = Path(root)
+    paths = [p for p in root.rglob("*") if "__pycache__" not in p.parts
+             and p.suffix != ".pyc"]
+    if root.is_symlink() or any(p.is_symlink() for p in paths):
+        raise ValueError("Quality inputs must not contain symbolic links")
+    result = {p.relative_to(root).as_posix(): sha256(p) for p in paths if p.is_file()}
+    if not result:
+        raise ValueError("Empty quality inputs")
+    return result
+
+
+def normalization(source):
+    """Read upstream scoring constants as literals without executing caller code."""
+    names = {"NORMALIZE_DIC", "DIM_WEIGHT", "QUALITY_LIST", "SEMANTIC_LIST",
+             "QUALITY_WEIGHT", "SEMANTIC_WEIGHT"}
+    result = {}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in names:
+                    result[target.id] = ast.literal_eval(node.value)
+    if set(result) != names:
+        raise ValueError("Unsupported VBench normalization constants")
+    groups = result["QUALITY_LIST"] + result["SEMANTIC_LIST"]
+    if (len(groups) != len(DIMENSIONS)
+            or set(groups) != {name.replace("_", " ") for name in DIMENSIONS}):
+        raise ValueError("Expected the classic 16-dimension VBench scoring profile")
+    for name in groups:
+        limits = result["NORMALIZE_DIC"][name]
+        lo, hi, weight = limits["Min"], limits["Max"], result["DIM_WEIGHT"][name]
+        if not all(finite(x) for x in (lo, hi, weight)) or hi <= lo or weight <= 0:
+            raise ValueError("Invalid VBench normalization")
+    if any(not finite(result[name]) or result[name] <= 0
+           for name in ("QUALITY_WEIGHT", "SEMANTIC_WEIGHT")):
+        raise ValueError("Invalid VBench group weights")
+    return result
+
+
+def finite(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def make_plan(metadata, scoring, *, prompt_count, seed_count=1, first_seed=0,
+              selection_seed, max_loss_pct, generation, media_contract, provenance):
+    if (type(prompt_count) is not int or prompt_count < 1
+            or type(seed_count) is not int or seed_count < 1
+            or type(first_seed) is not int or first_seed < 0
+            or type(selection_seed) is not int):
+        raise ValueError("Positive prompt/seed counts and explicit integer seeds are required")
+    if not finite(max_loss_pct) or not 0 <= max_loss_pct < 100:
+        raise ValueError("An explicit quality loss percent in [0, 100) is required")
+    MediaContract(**media_contract)
+    if not isinstance(generation, dict) or not generation or not provenance:
+        raise ValueError("Freeze generation configuration and model/scorer provenance")
+    if not isinstance(metadata, list) or not metadata:
+        raise ValueError("Expected VBench metadata entries")
+    for entry in metadata:
+        if (not isinstance(entry.get("prompt_en"), str) or not entry["prompt_en"]
+                or not isinstance(entry.get("dimension"), list)
+                or not entry["dimension"] or set(entry["dimension"]) - set(DIMENSIONS)):
+            raise ValueError("Unsupported VBench metadata")
+    prompts = sorted({entry["prompt_en"] for entry in metadata})
+    if prompt_count > len(prompts):
+        raise ValueError("prompt_count exceeds the source's unique prompts")
+    random.Random(selection_seed).shuffle(prompts)
+    prompts = prompts[:prompt_count]
+    selected = [entry for entry in metadata if entry["prompt_en"] in set(prompts)]
+    if set().union(*(set(e["dimension"]) for e in selected)) != set(DIMENSIONS):
+        raise ValueError("Selected target does not cover all 16 dimensions; increase prompt_count")
+    seeds = list(range(first_seed, first_seed + seed_count))
+    requests = []
+    for prompt in prompts:
+        human_action = any("human_action" in e["dimension"] for e in selected
+                           if e["prompt_en"] == prompt)
+        for slot, seed in enumerate(seeds):
+            # The upstream human-action scorer reads the action from the basename.
+            name = f"{prompt}-{slot}.mp4" if human_action else "video.mp4"
+            if "/" in name or "\\" in name or "\x00" in name:
+                raise ValueError("Unsafe prompt for upstream human-action filenames")
+            ordinal = len(requests)
+            requests.append({"id": f"{ordinal:06d}", "ordinal": ordinal, "prompt": prompt,
+                             "seed": seed, "slot": slot,
+                             "media": f"media/{ordinal:06d}/{name}"})
+    return {"schema_version": 1, "protocol": VERSION,
+            "evaluator_identity": evaluator_identity(),
+            "evaluation_scope": "custom_vbench_target", "official_standard": False,
+            "source_metadata_sha256": digest(metadata), "metadata": selected,
+            "requests": requests, "prompt_count": prompt_count, "seed_count": seed_count,
+            "seeds": seeds, "selection_seed": selection_seed,
+            "generation": generation, "media_contract": media_contract,
+            "provenance": provenance, "scoring": scoring,
+            "max_loss_pct": max_loss_pct, "threshold_source": "explicit_user",
+            "assessment_basis": "full_target_measurement",
+            "statistical_risk": {"status": "not_used", "spent": 0}}
+
+
+def aggregate(plan, results):
+    if set(results) != set(DIMENSIONS):
+        raise ValueError("Missing or extra VBench dimensions")
+    scoring = plan["scoring"]
+    normalized = {}
+    for dimension, result in results.items():
+        if not isinstance(result, list) or len(result) != 2 or not finite(result[0]):
+            raise ValueError("Invalid upstream dimension score")
+        name = dimension.replace("_", " ")
+        bounds = scoring["NORMALIZE_DIC"][name]
+        normalized[name] = ((result[0] - bounds["Min"]) / (bounds["Max"] - bounds["Min"])
+                            * scoring["DIM_WEIGHT"][name])
+    groups = {}
+    for group in ("QUALITY", "SEMANTIC"):
+        dimensions = scoring[group + "_LIST"]
+        groups[group.lower()] = (sum(normalized[name] for name in dimensions)
+                                 / sum(scoring["DIM_WEIGHT"][name] for name in dimensions))
+    total = sum(groups[name.lower()] * scoring[name + "_WEIGHT"]
+                for name in ("QUALITY", "SEMANTIC")) / (
+                    scoring["QUALITY_WEIGHT"] + scoring["SEMANTIC_WEIGHT"])
+    if not all(finite(value) for value in (*groups.values(), total)):
+        raise ValueError("Nonfinite aggregate")
+    return {**groups, "total": total, "dimensions": {name: value[0]
+                                                     for name, value in results.items()}}
+
+
+def expected_dimension_media(plan, directory, dimension):
+    requests = plan["requests"]
+    return Counter(str((directory / r["media"]).resolve())
+                   for entry in plan["metadata"] if dimension in entry["dimension"]
+                   for r in requests if r["prompt"] == entry["prompt_en"])
+
+
+def inspect_run(plan, directory, identity):
+    """Read only; every completion must belong to this execution identity."""
+    if identity.get("protocol_sha256") != digest(plan):
+        raise ValueError("Quality identity belongs to another frozen target protocol")
+    record = read(directory / "completed.json")
+    if record.get("identity") != identity:
+        raise ValueError("Quality completion belongs to another attempt, phase or source")
+    expected_files = record.get("evidence", {})
+    if not expected_files:
+        raise ValueError("Missing quality evidence")
+    for relative, expected in expected_files.items():
+        path = directory / relative
+        if (path.is_symlink() or not path.resolve().is_relative_to(directory.resolve())
+                or sha256(path) != expected):
+            raise ValueError("Quality evidence changed")
+    for request in plan["requests"]:
+        media = request["media"]
+        if media not in expected_files:
+            raise ValueError("Missing target media")
+    stages = ["generate-" + r["id"] for r in plan["requests"]] + ["score"]
+    for stage in stages:
+        relative = "steps/" + stage + "/execution.json"
+        execution = read(directory / relative)
+        if (relative not in expected_files or execution.get("status") != "completed"
+                or execution.get("returncode") != 0
+                or execution.get("cleanup_verified") is not True):
+            raise ValueError("Incomplete or unconfirmed quality execution")
+    results_path = "steps/score/result.json"
+    if results_path not in expected_files:
+        raise ValueError("Missing retained score")
+    scored = read(directory / results_path)
+    if scored.get("identity") != identity or scored.get("media_contract_passed") is not True:
+        raise ValueError("Scorer identity or media integrity mismatch")
+    results = scored["dimensions"]
+    aggregate(plan, results)  # Validate the shape before traversing observation lists.
+    for dimension in DIMENSIONS:
+        actual = Counter(item["video_path"] for item in results[dimension][1])
+        if actual != expected_dimension_media(plan, directory, dimension):
+            raise ValueError("Missing, duplicated or unexpected dimension observations")
+    return aggregate(plan, results)
+
+
+def assess(plan, baseline_dir, candidate_dir, baseline_identity, candidate_identity):
+    base = {"verdict": "INCONCLUSIVE", "quality_passed": None,
+            "assessment_basis": "full_target_measurement",
+            "evaluation_scope": plan["evaluation_scope"], "target_sha256": digest(plan),
+            "planned": {"videos": len(plan["requests"]), "dimensions": len(DIMENSIONS)},
+            "completed": coverage(plan, candidate_dir),
+            "statistical_risk": plan["statistical_risk"]}
+    try:
+        if plan["evaluator_identity"] != evaluator_identity():
+            raise ValueError("Quality evaluator differs from the frozen implementation")
+        baseline = inspect_run(plan, baseline_dir, baseline_identity)
+        candidate = inspect_run(plan, candidate_dir, candidate_identity)
+        if baseline["total"] <= 0:
+            raise ValueError("Relative quality loss requires a positive baseline aggregate")
+        loss = ((Decimal(str(baseline["total"])) - Decimal(str(candidate["total"])))
+                / Decimal(str(baseline["total"])) * 100)
+        if not loss.is_finite():
+            raise ValueError("Nonfinite relative quality loss")
+        passed = loss <= Decimal(str(plan["max_loss_pct"]))
+        return {**base, "verdict": "PASS" if passed else "FAIL", "quality_passed": passed,
+                "reason": "relative_loss_within_gate" if passed else "relative_loss_exceeds_gate",
+                "completed": base["planned"], "baseline": baseline, "candidate": candidate,
+                "relative_loss_pct": float(loss), "max_loss_pct": plan["max_loss_pct"],
+                "baseline_identity": baseline_identity, "candidate_identity": candidate_identity}
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+        return {**base, "reason": "incomplete_or_invalid_quality_evidence", "detail": str(error)}
+
+
+def coverage(plan, directory):
+    """Report confirmed generation separately from dimension scoring progress."""
+    completed = 0
+    for request in plan["requests"]:
+        try:
+            receipt = read(directory / "steps" / ("generate-" + request["id"]) / "execution.json")
+            if (receipt.get("status") == "completed" and receipt.get("returncode") == 0
+                    and receipt.get("cleanup_verified") is True
+                    and (directory / request["media"]).is_file()):
+                completed += 1
+        except (OSError, ValueError, TypeError):
+            pass
+    return {"videos": completed, "dimensions": 0}
