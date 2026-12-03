@@ -1824,23 +1824,28 @@ def test_snapshot_batches_tree_lookups_for_explicit_includes(
 ):
     repo = campaign["repo"]
     payloads = {f"inputs/part {i:03}{suffix}.bin": bytes([i]) * 4096 for i in range(126)}
-    payloads.update({"inputs/group/executable-é.bin": b"\0\r\n", "inputs/group/empty": b""})
-    executable = repo / "inputs/group/executable-é.bin"
+    explicit_files = list(reversed(payloads))
+    empty = "inputs/group/empty"
+    executable = "inputs/group/executable-é.bin"
+    payloads.update({empty: b"", executable: b"\0\r\n"})
     for name, content in {**payloads, "inputs/group-other/undeclared": b"excluded"}.items():
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-    executable.chmod(0o755)
+    (repo / executable).chmod(0o755)
     subprocess.run(["git", "-C", str(repo), "add", "inputs"], check=True)
     subprocess.run(["git", "-C", str(repo), "update-index", "--chmod=+x", "--",
-                    executable.relative_to(repo).as_posix()], check=True)
+                    executable], check=True)
     commit(repo)
-    includes = [*reversed(payloads), "inputs/group", "inputs/group/empty"]
+    includes = [empty, "inputs/group", *explicit_files, executable, empty]
     revision = executor.service_revision(repo, includes)
-    executable.write_bytes(b"uncommitted worktree bytes")
+    (repo / executable).write_bytes(b"uncommitted worktree bytes")
 
+    destination = repo.parent / "snapshot"
     run = subprocess.run
+    open_path = Path.open
     commands = []
+    written_paths = []
 
     def count_restore(argv, **options):
         commands.append(argv[4])
@@ -1849,18 +1854,25 @@ def test_snapshot_batches_tree_lookups_for_explicit_includes(
         assert 0 < options["timeout"] <= 60
         return run(argv, **options)
 
+    def record_writes(path, mode="r", *args, **kwargs):
+        if mode == "xb" and path.is_relative_to(destination):
+            written_paths.append(path.relative_to(destination).as_posix())
+        return open_path(path, mode, *args, **kwargs)
+
     monkeypatch.setattr(subprocess, "run", count_restore)
-    destination = repo.parent / "snapshot"
+    monkeypatch.setattr(Path, "open", record_writes)
     executor.retain_service_revision(
         repo, destination, includes, revision,
         private_snapshot=True, deadline=time.monotonic() + 60,
     )
-    assert commands == ["ls-tree"] * listings + ["cat-file"]
+    assert written_paths == [empty, executable, *explicit_files]
     assert {p.relative_to(destination).as_posix(): p.read_bytes()
             for p in destination.rglob("*") if p.is_file()} == payloads
     if os.name == "posix":
-        assert stat.S_IMODE((destination / executable.relative_to(repo)).stat().st_mode) == 0o555
-        assert stat.S_IMODE((destination / "inputs/group/empty").stat().st_mode) == 0o444
+        expected_modes = {name: 0o555 if name == executable else 0o444 for name in payloads}
+        assert {name: stat.S_IMODE((destination / name).stat().st_mode)
+                for name in payloads} == expected_modes
+    assert commands == ["ls-tree"] * listings + ["cat-file"]
 
 
 def test_snapshot_preserves_git_literal_pathspecs(campaign):
@@ -2034,13 +2046,16 @@ def test_execution_preserves_tree_inputs_despite_export_attributes(campaign, att
 
 
 @pytest.mark.parametrize("invalid", ["missing", "symlink"])
-@pytest.mark.parametrize("valid", ["engine.py", "."])
+@pytest.mark.parametrize("valid", ["engine.py", "included", "."])
 def test_tree_snapshot_rejects_missing_or_special_declared_input(campaign, invalid, valid):
     repo = campaign["repo"]
+    (repo / "included").mkdir()
+    (repo / "included/keep").write_bytes(b"included")
+    subprocess.run(["git", "-C", str(repo), "add", "included"], check=True)
     if invalid == "symlink":
         (repo / invalid).symlink_to("engine.py")
         subprocess.run(["git", "-C", str(repo), "add", invalid], check=True)
-        commit(repo)
+    commit(repo)
     revision = subprocess.check_output(
         ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
     ).strip()
