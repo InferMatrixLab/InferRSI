@@ -38,10 +38,12 @@ held waiting on a serial queue. Samples enter ``joint_verdict`` only as
 complete same-replica pairs; an unpaired pool is not a verdict. Promote only
 when the paired medians are strictly better and at least ``minimum_pairs``
 complete pairs remain. A replica may feed the promote pool only after its own
-``make_assess`` verdict is PASS. An incomplete assess with readable trial rows
-may feed the pair gate only to close as retain (missing arms); it never
-promotes or selects a successor receipt. Zero readable trials stay refused so
-the round can retry. Promotion copies only the files the snapshot verified,
+``make_assess`` verdict is PASS and at least one trial metric was readable.
+An incomplete assess with readable trial rows may feed the pair gate only to
+close as retain (missing arms); it never promotes or selects a successor
+receipt. Zero readable trials stay refused so the round can retry. A FAIL
+assess on any replica retains the whole close even if trial collection then
+errors. Promotion copies only the files the snapshot verified,
 and only when that snapshot still matches the candidate fingerprint stored for
 one completed replica run. Repository metadata is omitted, and a symlink is
 refused instead of followed. Any other completed verdict retains the incumbent
@@ -1740,12 +1742,24 @@ def _close_round_holding_lock(
                     "kind": "incomplete",
                     "reason": f"replica evidence unreadable: {exc}",
                 }
+            assess = evaluation.get("verdict")
             result = {
                 "replica": replica,
                 "run_dir": run_dir,
-                "assess": evaluation.get("verdict"),
+                "assess": assess,
                 "finished": True,
             }
+            # Record FAIL before reading trials so a later metric I/O error
+            # cannot demote this into plain incomplete and let another
+            # replica promote the same stacked tree.
+            if assess == "FAIL":
+                result.update(
+                    ready=False,
+                    kind="assess",
+                    reason="replica assess did not PASS",
+                    reasons=evaluation.get("reasons"),
+                )
+                return result
             try:
                 replica_samples, replica_plan = _samples_from_replica_run(
                     run_dir, replica=replica, workload=workload, repeats=repeats
@@ -1757,16 +1771,14 @@ def _close_round_holding_lock(
                     reason=f"replica evidence unreadable: {exc}",
                 )
                 return result
-            # A FAIL assess is a quality gate: do not let its numbers promote.
-            if evaluation.get("verdict") == "FAIL":
-                result.update(
-                    ready=False,
-                    kind="assess",
-                    reason="replica assess did not PASS",
-                    reasons=evaluation.get("reasons"),
-                )
-                return result
-            if evaluation.get("verdict") == "PASS":
+            if assess == "PASS":
+                if _readable_trial_count(replica_samples) == 0:
+                    result.update(
+                        ready=False,
+                        kind="incomplete",
+                        reason="replica assess PASS without readable trials",
+                    )
+                    return result
                 result.update(
                     ready=True,
                     samples=replica_samples,
@@ -1852,6 +1864,12 @@ def _close_round_holding_lock(
             if "reasons" in outcome:
                 meta["reasons"] = outcome["reasons"]
             kind = outcome.get("kind")
+            # A FAIL assess blocks the whole stacked tree even if a later
+            # metric read error relabeled the outcome as incomplete.
+            if outcome.get("assess") == "FAIL" or kind == "assess":
+                finished_any = True
+                assess_fails.append(outcome)
+                continue
             if kind == "confinement":
                 confinement_only.append(outcome)
             elif kind == "incomplete_trials":
@@ -1861,9 +1879,6 @@ def _close_round_holding_lock(
             elif kind in {"incomplete", "budget", "unreaped", "command"}:
                 incomplete_any = True
                 finished_any = finished_any or kind != "confinement"
-            elif kind == "assess":
-                finished_any = True
-                assess_fails.append(outcome)
 
         if (
             not samples
