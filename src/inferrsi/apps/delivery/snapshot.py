@@ -28,6 +28,10 @@ def relative_path(name):
     return path
 
 
+def _file_version(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 class Snapshot:
     def __init__(self, root: Path, observed_at: str):
         self.root = root
@@ -36,6 +40,7 @@ class Snapshot:
         self.documents = {}
         self.document_names = set()
         self.observations = {}
+        self.unhashed_metadata = {}
         self.trees = {}
         self.included = []
 
@@ -73,28 +78,37 @@ class Snapshot:
         previous_observed = (previous or {}).get("observed_sha256")
         previous_availability = (previous or {}).get("availability")
         previous_size = (previous or {}).get("size_bytes")
+        previous_metadata = self.unhashed_metadata.get(name)
         conflict = bool(previous and expected and previous_sha and previous_sha != expected)
         sticky_mismatch = bool(previous and previous["integrity"] == "mismatch")
         expected_sha = previous_sha if conflict else (expected or previous_sha)
         raw = None
         observed = None
         size = None
+        unread_metadata = None
         try:
             info = path.stat()
             if not stat.S_ISREG(info.st_mode):
                 raise ValueError("Delivery source must be a regular file")
+            if previous_metadata is not None and _file_version(info) != previous_metadata:
+                raise SnapshotChanged("Source changed during snapshot")
             size = info.st_size
             availability = "available"
             if size > MAX_DOCUMENT_BYTES and is_document:
                 availability = "unreadable"
                 if not document or previous_observed is not None:
                     observed = sha256(path)
+                else:
+                    unread_metadata = _file_version(info)
             elif document:
                 raw = path.read_bytes()
                 size = len(raw)
                 observed = hashlib.sha256(raw).hexdigest()
             else:
                 observed = sha256(path)
+            if previous_metadata is not None and observed is not None:
+                if _file_version(path.stat()) != previous_metadata:
+                    raise SnapshotChanged("Source changed during snapshot")
         except FileNotFoundError:
             availability = "missing"
             size = None
@@ -151,6 +165,10 @@ class Snapshot:
             self.document_names.add(name)
         self.entries[identity] = entry
         self.observations[name] = (availability, observed, size)
+        if unread_metadata is None:
+            self.unhashed_metadata.pop(name, None)
+        else:
+            self.unhashed_metadata[name] = unread_metadata
         if raw is not None:
             self.documents[name] = raw
         return identity
@@ -221,7 +239,8 @@ class Snapshot:
                 document=name in self.document_names
                 and not (availability == "unreadable" and observed is not None),
             )
-        if probe.observations != self.observations:
+        if (probe.observations != self.observations
+                or probe.unhashed_metadata != self.unhashed_metadata):
             return False
         for name, expected in self.trees.items():
             path = probe.path(name)
