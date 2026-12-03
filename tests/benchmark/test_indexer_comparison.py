@@ -260,6 +260,117 @@ def test_compare_arms_opposite_forbidden_hit_and_delivery_deltas_report_tradeoff
     assert res["conclusion"]["kind"] == "tradeoff"
 
 
+def test_compare_arms_single_case_extra_forbidden_item_reports_tradeoff_with_clean_control():
+    """Adding a second forbidden item on the same case is a tradeoff even at net case delta 0."""
+    suite = validate_query_suite({
+        "schema_version": 1,
+        "label_scope": "single-case additional forbidden item",
+        "cases": [
+            {
+                "id": "q1",
+                "split": "development",
+                "query": "Single query with two forbidden labels",
+                "limit": 3,
+                "context_bytes": 4096,
+                "relevant_ids": ["rel.1"],
+                "forbidden_ids": ["forb.a", "forb.b"],
+            },
+        ],
+    })
+    base = {
+        "q1": _obs(
+            ["forb.a", "rel.1", "normal.1"],
+            ["forb.a", "rel.1", "normal.1"],
+            complete=["rel.1"],
+        ),
+    }
+    cand_extra_forb = {
+        "q1": _obs(
+            ["rel.1", "forb.a", "forb.b"],
+            ["rel.1", "forb.a", "forb.b"],
+            complete=["rel.1"],
+        ),
+    }
+    res = compare_arms(suite, base, cand_extra_forb)
+    assert res["delta"]["forbidden_hit_cases"] == 0
+    assert res["delta"]["forbidden_delivered_cases"] == 0
+    assert res["delta"]["forbidden_hits_added"] == 1
+    assert res["delta"]["forbidden_delivered_added"] == 1
+    assert res["delta"]["forbidden_hits_removed"] == 0
+    assert res["delta"]["forbidden_delivered_removed"] == 0
+    assert res["case_changes"]["tradeoff"] == ["q1"]
+    assert res["cases"][0]["delta"]["forbidden_hits_added"] == ["forb.b"]
+    assert res["cases"][0]["delta"]["forbidden_delivered_added"] == ["forb.b"]
+    assert res["conclusion"]["kind"] == "tradeoff"
+
+    # Control: identical rank improvement with no new forbidden item remains 'improved'.
+    cand_clean = {
+        "q1": _obs(
+            ["rel.1", "forb.a", "normal.1"],
+            ["rel.1", "forb.a", "normal.1"],
+            complete=["rel.1"],
+        ),
+    }
+    res_clean = compare_arms(suite, base, cand_clean)
+    assert res_clean["delta"]["forbidden_hit_cases"] == 0
+    assert res_clean["delta"]["forbidden_delivered_cases"] == 0
+    assert res_clean["delta"]["forbidden_hits_added"] == 0
+    assert res_clean["delta"]["forbidden_delivered_added"] == 0
+    assert res_clean["case_changes"]["improved"] == ["q1"]
+    assert res_clean["conclusion"]["kind"] == "improved"
+
+
+def test_compare_arms_cross_case_canceling_forbidden_changes_report_tradeoff():
+    """Adding forbidden hits/deliveries on case A and removing them on case B cannot hide as win."""
+    suite = validate_query_suite({
+        "schema_version": 1,
+        "label_scope": "cross-case net-zero forbidden cancellation",
+        "cases": [
+            {
+                "id": "case-a",
+                "split": "development",
+                "query": "Case A",
+                "limit": 2,
+                "context_bytes": 4096,
+                "relevant_ids": ["rel.a"],
+                "forbidden_ids": ["forb.a"],
+            },
+            {
+                "id": "case-b",
+                "split": "development",
+                "query": "Case B",
+                "limit": 2,
+                "context_bytes": 4096,
+                "relevant_ids": ["rel.b"],
+                "forbidden_ids": ["forb.b"],
+            },
+        ],
+    })
+    base = {
+        "case-a": _obs(["other.a", "rel.a"], ["other.a", "rel.a"], complete=["rel.a"]),
+        "case-b": _obs(["rel.b", "forb.b"], ["rel.b", "forb.b"], complete=["rel.b"]),
+    }
+    cand = {
+        "case-a": _obs(["rel.a", "forb.a"], ["rel.a", "forb.a"], complete=["rel.a"]),
+        "case-b": _obs(["rel.b", "other.b"], ["rel.b", "other.b"], complete=["rel.b"]),
+    }
+    res = compare_arms(suite, base, cand)
+    assert res["delta"]["forbidden_hit_cases"] == 0
+    assert res["delta"]["forbidden_delivered_cases"] == 0
+    assert res["delta"]["forbidden_hits_added"] == 1
+    assert res["delta"]["forbidden_hits_removed"] == 1
+    assert res["delta"]["forbidden_delivered_added"] == 1
+    assert res["delta"]["forbidden_delivered_removed"] == 1
+    assert res["case_changes"]["tradeoff"] == ["case-a"]
+    assert res["case_changes"]["improved"] == ["case-b"]
+    case_by_id = {row["id"]: row for row in res["cases"]}
+    assert case_by_id["case-a"]["delta"]["forbidden_hits_added"] == ["forb.a"]
+    assert case_by_id["case-a"]["delta"]["forbidden_delivered_added"] == ["forb.a"]
+    assert case_by_id["case-b"]["delta"]["forbidden_hits_removed"] == ["forb.b"]
+    assert case_by_id["case-b"]["delta"]["forbidden_delivered_removed"] == ["forb.b"]
+    assert res["conclusion"]["kind"] == "tradeoff"
+
+
 def test_score_case_enforces_explicit_source_prefix():
     suite = validate_query_suite(_sample_suite())
     c1 = suite["cases"][0]  # relevant_ids == ["package:skill.a"]

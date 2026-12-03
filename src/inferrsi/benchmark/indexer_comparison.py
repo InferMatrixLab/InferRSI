@@ -411,13 +411,19 @@ def _sign(delta: float, tolerance: float) -> int:
 
 
 def _case_status(baseline: dict, candidate: dict) -> str:
+    base_hits = set(baseline["forbidden_hits"])
+    cand_hits = set(candidate["forbidden_hits"])
+    base_deliv = set(baseline["forbidden_delivered"])
+    cand_deliv = set(candidate["forbidden_delivered"])
     signals = [
         int(candidate["delivered_relevant"]) - int(baseline["delivered_relevant"]),
         int(candidate["complete_delivery"]) - int(baseline["complete_delivery"]),
         1 if candidate["rr_at_k"] > baseline["rr_at_k"]
         else (-1 if candidate["rr_at_k"] < baseline["rr_at_k"] else 0),
-        len(baseline["forbidden_hits"]) - len(candidate["forbidden_hits"]),
-        len(baseline["forbidden_delivered"]) - len(candidate["forbidden_delivered"]),
+        1 if (base_hits - cand_hits) else 0,
+        -1 if (cand_hits - base_hits) else 0,
+        1 if (base_deliv - cand_deliv) else 0,
+        -1 if (cand_deliv - base_deliv) else 0,
     ]
     positive = any(value > 0 for value in signals)
     negative = any(value < 0 for value in signals)
@@ -448,7 +454,7 @@ def _conclusion(
         ),
         "tradeoff": (
             "Candidate improved some selected CPU retrieval/delivery metrics while "
-            "regressing others or introducing additional forbidden hits."
+            "regressing others or introducing additional forbidden hits/deliveries."
         ),
         "insufficient_evidence": (
             "The comparison lacks comparable scored cases; no retrieval comparison "
@@ -506,6 +512,10 @@ def compare_arms(
     regressed_ids: list[str] = []
     tradeoff_ids: list[str] = []
     unchanged_ids: list[str] = []
+    forbidden_hits_added = 0
+    forbidden_hits_removed = 0
+    forbidden_delivered_added = 0
+    forbidden_delivered_removed = 0
 
     for case in cases:
         cid = case["id"]
@@ -522,6 +532,19 @@ def compare_arms(
             tradeoff_ids.append(cid)
         else:
             unchanged_ids.append(cid)
+
+        base_hits = set(base_row["forbidden_hits"])
+        cand_hits = set(cand_row["forbidden_hits"])
+        base_deliv = set(base_row["forbidden_delivered"])
+        cand_deliv = set(cand_row["forbidden_delivered"])
+        added_hits = sorted(cand_hits - base_hits)
+        removed_hits = sorted(base_hits - cand_hits)
+        added_deliv = sorted(cand_deliv - base_deliv)
+        removed_deliv = sorted(base_deliv - cand_deliv)
+        forbidden_hits_added += len(added_hits)
+        forbidden_hits_removed += len(removed_hits)
+        forbidden_delivered_added += len(added_deliv)
+        forbidden_delivered_removed += len(removed_deliv)
 
         entry = {
             "id": cid,
@@ -541,6 +564,13 @@ def compare_arms(
                 ),
                 "rr_at_k": cand_row["rr_at_k"] - base_row["rr_at_k"],
                 "forbidden_hits": len(cand_row["forbidden_hits"]) - len(base_row["forbidden_hits"]),
+                "forbidden_delivered": (
+                    len(cand_row["forbidden_delivered"]) - len(base_row["forbidden_delivered"])
+                ),
+                "forbidden_hits_added": added_hits,
+                "forbidden_hits_removed": removed_hits,
+                "forbidden_delivered_added": added_deliv,
+                "forbidden_delivered_removed": removed_deliv,
                 "context_bytes_used": (
                     cand_row["context_bytes_used"] - base_row["context_bytes_used"]
                 ),
@@ -556,6 +586,10 @@ def compare_arms(
         delta = {metric: None for metric in INDEXER_METRICS}
         delta["forbidden_hit_cases"] = 0
         delta["forbidden_delivered_cases"] = 0
+        delta["forbidden_hits_added"] = 0
+        delta["forbidden_hits_removed"] = 0
+        delta["forbidden_delivered_added"] = 0
+        delta["forbidden_delivered_removed"] = 0
         kind = "insufficient_evidence"
     else:
         delta = {
@@ -569,6 +603,10 @@ def compare_arms(
             candidate_summary["forbidden_delivered_cases"]
             - baseline_summary["forbidden_delivered_cases"]
         )
+        delta["forbidden_hits_added"] = forbidden_hits_added
+        delta["forbidden_hits_removed"] = forbidden_hits_removed
+        delta["forbidden_delivered_added"] = forbidden_delivered_added
+        delta["forbidden_delivered_removed"] = forbidden_delivered_removed
         tol = comparison_policy["tolerance"]
         signs = {_sign(delta[metric], tol) for metric in comparison_policy["metrics"]}
         for forbidden_key in ("forbidden_hit_cases", "forbidden_delivered_cases"):
@@ -576,6 +614,10 @@ def compare_arms(
                 signs.add(-1)
             elif delta[forbidden_key] < 0:
                 signs.add(1)
+        if forbidden_hits_added > 0 or forbidden_delivered_added > 0:
+            signs.add(-1)
+        if forbidden_hits_removed > 0 or forbidden_delivered_removed > 0:
+            signs.add(1)
         if 1 in signs and -1 in signs:
             kind = "tradeoff"
         elif 1 in signs:
