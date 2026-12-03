@@ -50,8 +50,9 @@ one completed replica run. Metrics that clear the promote gate are not a
 finalized close yet: ``gate.json`` stays ``refused`` / ``finalized=false``
 until that snapshot binds. On promote success the full evidence bundle is
 written first, then ``close.json`` is the commit marker and carries the
-evidence digest; ``replay_joint_close_evidence`` requires that matching
-receipt and an accepted close before it can return promote.
+evidence digest over the full bundle including ``gate.json``;
+``replay_joint_close_evidence`` requires that matching receipt and checks
+the recomputed verdict against the committed accept/retain state both ways.
 Repository metadata is omitted, and a symlink is
 refused instead of followed. Any other completed verdict retains the incumbent
 and writes ``knowledge/joint-failure.json``. A build that started and exited
@@ -1139,9 +1140,9 @@ def decide_joint_close_from_evidence(
 
 
 def _joint_evidence_digest(evidence_dir: Path) -> str:
-    """Digest the measurement evidence files a close receipt must bind."""
+    """Digest the evidence bundle a close receipt must bind, including gate."""
     digest = hashlib.sha256()
-    for name in ("replicas.json", "samples.json", "receipt-plan.json"):
+    for name in ("replicas.json", "gate.json", "samples.json", "receipt-plan.json"):
         raw = (evidence_dir / name).read_bytes()
         digest.update(name.encode("utf-8") + b"\0")
         digest.update(len(raw).to_bytes(8, "big"))
@@ -1227,11 +1228,18 @@ def replay_joint_close_evidence(evidence_dir: Path) -> dict:
         min_improvement_pct=gate.get("min_improvement_pct", 0),
         promotable=bool(gate.get("promotable")),
     )
-    if verdict.get("verdict") == "promote" and close.get("accepted") is not True:
+    accepted = close.get("accepted") is True
+    if verdict.get("verdict") == "promote" and not accepted:
         return {
             "status": "refused",
             "composition": JOINT_COMPOSITION,
             "reason": "close receipt did not accept promote",
+        }
+    if accepted and verdict.get("verdict") != "promote":
+        return {
+            "status": "refused",
+            "composition": JOINT_COMPOSITION,
+            "reason": "close receipt accepted but evidence does not promote",
         }
     return verdict
 

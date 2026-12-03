@@ -2047,6 +2047,34 @@ def test_replay_refuses_finalized_gate_without_close_receipt(tmp_path, monkeypat
 
 
 @requires_posix_round_storage
+def test_replay_refuses_when_accepted_close_gate_is_swapped(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(_sum_spec(), incumbent, round_dir)
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["accepted"] is True
+    assert closed.get("evidence_digest")
+    evidence = round_dir / "runs" / "joint-close"
+    assert replay_joint_close_evidence(evidence)["verdict"] == "promote"
+    gate_path = evidence / "gate.json"
+    gate = json.loads(gate_path.read_text(encoding="utf-8"))
+    gate["min_improvement_pct"] = 99
+    gate_path.write_text(
+        json.dumps(gate, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    swapped = replay_joint_close_evidence(evidence)
+    assert swapped["status"] == "refused"
+    assert swapped["reason"] == "close receipt does not match evidence"
+    assert swapped.get("verdict") != "promote"
+
+
+@requires_posix_round_storage
 def test_submit_refuses_while_close_runs_and_after_it_finishes(tmp_path):
     incumbent = tmp_path / "incumbent"
     _sum_tree(incumbent, "10", "10")
