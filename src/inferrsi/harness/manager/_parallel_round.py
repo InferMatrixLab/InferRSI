@@ -36,9 +36,10 @@ group of size ``max(lane device_count)`` boots its own copy of the same stacked
 tree and runs AB against the incumbent at the same time, so idle groups are not
 held waiting on a serial queue. Samples enter ``joint_verdict`` only as
 complete same-replica pairs; an unpaired pool is not a verdict. Promote only
-when the paired medians are strictly better and at least ``minimum_pairs``
-complete pairs remain. A replica may feed the promote pool only after its own
-``make_assess`` verdict is PASS and at least one trial metric was readable.
+when the paired medians clear the frozen ``min_improvement_pct`` (same threshold
+as each replica's assess) and at least ``minimum_pairs`` complete pairs remain.
+A replica may feed the promote pool only after its own ``make_assess`` verdict
+is PASS and at least one trial metric was readable.
 An incomplete assess with readable trial rows may feed the pair gate only to
 close as retain (missing arms); it never promotes or selects a successor
 receipt. Zero readable trials stay refused so the round can retry. A FAIL
@@ -1093,6 +1094,34 @@ def _readable_trial_count(samples: list[dict]) -> int:
     return sum(1 for sample in samples if sample.get("ok"))
 
 
+def replay_joint_close_evidence(evidence_dir: Path) -> dict:
+    """Recompute the close verdict from the machine-readable joint evidence.
+
+    ``samples.json`` alone is not enough: ``replicas.json`` hard-rejects on any
+    assess FAIL, and ``gate.json`` carries the frozen pair count and threshold.
+    """
+    replicas = json.loads((evidence_dir / "replicas.json").read_text(encoding="utf-8"))
+    gate = json.loads((evidence_dir / "gate.json").read_text(encoding="utf-8"))
+    samples = json.loads((evidence_dir / "samples.json").read_text(encoding="utf-8"))
+    receipt_plan = json.loads(
+        (evidence_dir / "receipt-plan.json").read_text(encoding="utf-8")
+    )
+    if any(item.get("assess") == "FAIL" for item in replicas):
+        return {
+            "verdict": "retain",
+            "reason": "replica assess FAIL",
+            "pairs": 0,
+            "dropped": [],
+        }
+    return joint_verdict(
+        samples,
+        minimum_pairs=gate["minimum_pairs"],
+        better=gate["better"],
+        min_improvement_pct=gate.get("min_improvement_pct", 0),
+        receipt_plan=receipt_plan,
+    )
+
+
 def _paired_improvement_pct(
     incumbent: float, candidate: float, better: str
 ) -> float | None:
@@ -1913,8 +1942,20 @@ def _close_round_holding_lock(
 
         gate_samples = samples if samples else retain_only_samples
         gate_plan = receipt_plan if samples else retain_only_plan
+        min_improvement_pct = plan["metric"].get("min_improvement_pct", 0)
         evidence_dir = round_dir / "runs" / "joint-close"
         evidence_dir.mkdir(parents=True, exist_ok=True)
+        # Replicas + gate bind hard rejects to the sample pool so a replay of
+        # samples.json alone is not the close decision.
+        write_json(evidence_dir / "replicas.json", replicas_meta)
+        write_json(
+            evidence_dir / "gate.json",
+            {
+                "minimum_pairs": minimum_pairs,
+                "better": plan["metric"]["better"],
+                "min_improvement_pct": min_improvement_pct,
+            },
+        )
         write_json(evidence_dir / "samples.json", gate_samples)
         write_json(evidence_dir / "receipt-plan.json", gate_plan)
 
@@ -1987,6 +2028,7 @@ def _close_round_holding_lock(
             gate_samples,
             minimum_pairs=minimum_pairs,
             better=plan["metric"]["better"],
+            min_improvement_pct=min_improvement_pct,
             receipt_plan=gate_plan,
         )
         # Retain-only incomplete rows may explain missing arms, never promote.

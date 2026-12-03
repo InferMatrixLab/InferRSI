@@ -40,6 +40,7 @@ from inferrsi.harness.manager._parallel_round import (
     _tree_digest,
     hold_devices,
     materialize,
+    replay_joint_close_evidence,
 )
 
 WHEN = datetime(2026, 10, 30, tzinfo=timezone.utc)
@@ -2117,13 +2118,7 @@ def test_close_measures_every_free_replica_group(tmp_path):
     assert [item["id"] for item in closed["replicas"]] == ["g0", "g1", "g2"]
     used = {device for item in closed["replicas"] for device in item["devices"]}
     assert used == {"0", "1", "2"}
-    samples = json.loads((round_dir / "runs" / "joint-close" / "samples.json").read_text())
-    plan = json.loads((round_dir / "runs" / "joint-close" / "receipt-plan.json").read_text())
-    from inferrsi.harness.manager.joint_pairs import joint_verdict
-
-    again = joint_verdict(
-        samples, minimum_pairs=3, better="lower", receipt_plan=plan
-    )
+    again = replay_joint_close_evidence(round_dir / "runs" / "joint-close")
     assert again["verdict"] == "promote"
     assert again["pairs"] == 3
 
@@ -2518,6 +2513,111 @@ HUGE_JOINT_BENCH = (
     "body = {'metrics': {'latency_ms': value}, 'synthetic': True}\n"
     "path.write_text(json.dumps(body))\n"
 )
+
+
+THRESHOLD_JOINT_BENCH = (
+    "import json, os, sys\n"
+    "from pathlib import Path\n"
+    "path = Path(sys.argv[1])\n"
+    "value = float(Path('knobs/a.txt').read_text())\n"
+    "if 'joint-close' in path.parts:\n"
+    "    device = (os.environ.get('CUDA_VISIBLE_DEVICES') or '').split(',')[0]\n"
+    "    side = path.parts[-3]\n"
+    "    rep = int(path.parts[-2].split('-')[1])\n"
+    "    table = {\n"
+    "        ('0', 'baseline', 1): 3, ('0', 'candidate', 1): 3,\n"
+    "        ('0', 'baseline', 2): 4, ('0', 'candidate', 2): 3,\n"
+    "        ('0', 'baseline', 3): 4, ('0', 'candidate', 3): 3,\n"
+    "        ('1', 'baseline', 1): 3, ('1', 'candidate', 1): 4,\n"
+    "        ('1', 'baseline', 2): 5, ('1', 'candidate', 2): 4,\n"
+    "        ('1', 'baseline', 3): 5, ('1', 'candidate', 3): 4,\n"
+    "    }\n"
+    "    value = table[(device, side, rep)]\n"
+    "body = {'metrics': {'latency_ms': value}, 'synthetic': True}\n"
+    "path.write_text(json.dumps(body))\n"
+)
+
+
+@requires_posix_round_storage
+def test_close_retains_when_joint_median_misses_frozen_threshold(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    (incumbent / "bench.py").write_text(THRESHOLD_JOINT_BENCH, encoding="utf-8")
+    round_dir = tmp_path / "round"
+    prepare(
+        _one_lane(
+            device_ids=["0", "1"],
+            minimum_pairs=6,
+            env={"CUDA_VISIBLE_DEVICES": "{device}"},
+            metric={
+                "name": "latency_ms",
+                "better": "lower",
+                "repeats": 3,
+                "min_improvement_pct": 20,
+            },
+        ),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "7", "10")
+    (work / "bench.py").write_text(THRESHOLD_JOINT_BENCH, encoding="utf-8")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["status"] == "closed"
+    assert closed["accepted"] is False
+    assert closed["retained"] is True
+    assert closed["reason"] == "below min_improvement_pct"
+    assert closed["incumbent"] == 4
+    assert closed["candidate"] == 3.5
+    replayed = replay_joint_close_evidence(round_dir / "runs" / "joint-close")
+    assert replayed["verdict"] == "retain"
+    assert replayed["reason"] == "below min_improvement_pct"
+
+
+@requires_posix_round_storage
+def test_fail_assess_evidence_replays_as_retain(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(
+        _one_lane(
+            device_ids=["0", "1"],
+            minimum_pairs=1,
+            env={"CUDA_VISIBLE_DEVICES": "{device}"},
+            validation=[
+                sys.executable,
+                "-c",
+                (
+                    "import os, sys; "
+                    "sys.exit(1 if os.environ.get('CUDA_VISIBLE_DEVICES') == '1' else 0)"
+                ),
+            ],
+        ),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    with DeviceLease(round_dir / "leases").acquire("1"):
+        measured = serve_ticket(
+            round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN
+        )
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["reason"] == "replica assess FAIL"
+    evidence = round_dir / "runs" / "joint-close"
+    assert (evidence / "replicas.json").exists()
+    assert (evidence / "gate.json").exists()
+    samples = json.loads((evidence / "samples.json").read_text(encoding="utf-8"))
+    # PASS-only samples may look promotable; the bound replica FAIL wins.
+    assert samples
+    replayed = replay_joint_close_evidence(evidence)
+    assert replayed["verdict"] == "retain"
+    assert replayed["reason"] == "replica assess FAIL"
 
 
 @requires_posix_round_storage

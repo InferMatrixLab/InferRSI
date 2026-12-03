@@ -319,6 +319,33 @@ def test_an_overflowing_integer_measurement_drops_the_pair():
     assert verdict["dropped"][0]["reason"] == "candidate invalid measurement"
 
 
+def test_joint_threshold_uses_exact_combined_median():
+    # Two replicas each clear 20% alone; the combined median is only 12.5%.
+    samples = [
+        _sample("g0", "incumbent", 3, repetition=1),
+        _sample("g0", "candidate", 3, repetition=1),
+        _sample("g0", "incumbent", 4, repetition=2),
+        _sample("g0", "candidate", 3, repetition=2),
+        _sample("g0", "incumbent", 4, repetition=3),
+        _sample("g0", "candidate", 3, repetition=3),
+        _sample("g1", "incumbent", 3, repetition=1),
+        _sample("g1", "candidate", 4, repetition=1),
+        _sample("g1", "incumbent", 5, repetition=2),
+        _sample("g1", "candidate", 4, repetition=2),
+        _sample("g1", "incumbent", 5, repetition=3),
+        _sample("g1", "candidate", 4, repetition=3),
+    ]
+    promote = joint_verdict(samples, minimum_pairs=6, min_improvement_pct=0)
+    assert promote["verdict"] == "promote"
+    assert promote["incumbent"] == 4
+    assert promote["candidate"] == 3.5
+    retain = joint_verdict(samples, minimum_pairs=6, min_improvement_pct=20)
+    assert retain["verdict"] == "retain"
+    assert retain["reason"] == "below min_improvement_pct"
+    assert retain["incumbent"] == 4
+    assert retain["candidate"] == 3.5
+
+
 def test_even_float_medians_keep_order_without_binary_sum():
     near_one = joint_verdict(
         [

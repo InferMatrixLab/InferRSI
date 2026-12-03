@@ -266,14 +266,38 @@ def pair_samples(samples: list[dict], receipt_plan=None) -> tuple[list[dict], li
     return pairs, dropped
 
 
+def _exact_improvement_pct(incumbent, candidate, better: str) -> Fraction | None:
+    """Percent gain from exact medians. Zero incumbent is not a ratio."""
+    inc = incumbent if isinstance(incumbent, Fraction) else Fraction(incumbent)
+    cand = candidate if isinstance(candidate, Fraction) else Fraction(candidate)
+    if inc == 0:
+        return None
+    change = (cand - inc) / inc * 100
+    if better == "lower":
+        change = -change
+    return change
+
+
 def joint_verdict(
-    samples: list[dict], *, minimum_pairs: int, better: str = "lower", receipt_plan=None,
+    samples: list[dict],
+    *,
+    minimum_pairs: int,
+    better: str = "lower",
+    min_improvement_pct=0,
+    receipt_plan=None,
 ) -> dict:
-    """Promote only from complete pairs, and only when they meet the frozen minimum."""
+    """Promote only from complete pairs that clear the frozen minimum and threshold."""
     if better not in ("lower", "higher"):
         raise ValueError("better must be lower or higher")
     if type(minimum_pairs) is not int or minimum_pairs < 1:
         raise ValueError("minimum_pairs must be a positive integer")
+    if (
+        type(min_improvement_pct) not in (int, float)
+        or isinstance(min_improvement_pct, bool)
+        or not math.isfinite(min_improvement_pct)
+        or min_improvement_pct < 0
+    ):
+        raise ValueError("min_improvement_pct must be a finite non-negative number")
     pairs, dropped = pair_samples(samples, receipt_plan)
     if len(pairs) < minimum_pairs:
         return {
@@ -285,11 +309,28 @@ def joint_verdict(
     incumbent = _median([item["incumbent"] for item in pairs])
     candidate = _median([item["candidate"] for item in pairs])
     improved = candidate < incumbent if better == "lower" else candidate > incumbent
-    return {
-        "verdict": "promote" if improved else "retain",
-        "reason": "complete pairs" if improved else "not strictly better",
+    reported = {
         "incumbent": _reported_median(incumbent),
         "candidate": _reported_median(candidate),
         "pairs": len(pairs),
         "dropped": dropped,
+    }
+    if not improved:
+        return {
+            "verdict": "retain",
+            "reason": "not strictly better",
+            **reported,
+        }
+    change = _exact_improvement_pct(incumbent, candidate, better)
+    threshold = Fraction(min_improvement_pct)
+    if change is None or change < threshold:
+        return {
+            "verdict": "retain",
+            "reason": "below min_improvement_pct",
+            **reported,
+        }
+    return {
+        "verdict": "promote",
+        "reason": "complete pairs",
+        **reported,
     }
