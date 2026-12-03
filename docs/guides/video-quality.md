@@ -103,6 +103,11 @@ project includes, time/round budgets and performance criteria:
 --quality-benchmark vbench-fixed-target-v1
 ```
 
+Project commands expand `{session}`, `{attempt_dir}`, `{side}` and
+`{evaluation_phase}` as well as the existing source/protocol/result tokens.
+This applies to measurement and quality argv alike; these spellings are reserved
+for substitution, including when they occur inside a longer argument.
+
 The quality admission field is Boolean (`unit: boolean`); its supporting
 `relative_loss_pct` is reported in percent. The frozen quality command decides
 that Boolean from the explicitly chosen loss tolerance. The existing intake's
@@ -122,6 +127,10 @@ search, call `video-quality run` on the retained baseline snapshot with
 `--side baseline`, the same session cache, protocol and Python environment.
 The generator/scorer layout must match the frozen profile. No baseline cache is
 reused from a different target, seed list, scoring definition or asset digest.
+
+The shared cache uses a nonblocking lock for evaluation. A concurrent invocation
+using that cache returns INCONCLUSIVE without launching quality workers, rather
+than waiting in a queue. Finish baseline pre-population before starting search.
 
 Candidate quality always uses its enclosing session attempt's identity and
 directory. `session final` creates another attempt and executes that candidate
