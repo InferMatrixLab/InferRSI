@@ -294,5 +294,200 @@ def test_unknown_patch_after_uninstall_isolates_admission(tmp_path: Path):
         with admission.request():
             pass
     assert exc_info.value.code == "unsafe_point"
-    assert admission._isolated is True
-    assert admission._blocked is True
+
+
+@pytest.mark.parametrize(
+    ("op", "code", "phase", "advance_identity", "details_override", "reply_override"),
+    [
+        pytest.param("install", "ok", "observed", False, None, None, id="install-ok-observed"),
+        pytest.param("install", "ok", "rolled_back", True, None, None, id="install-ok-rolled-back"),
+        pytest.param(
+            "uninstall", "ok", "rejected", False, {"patch_stack": []}, None,
+            id="uninstall-ok-rejected",
+        ),
+        pytest.param(
+            "install", "base_mismatch", "committed", True, None, None,
+            id="install-error-committed",
+        ),
+        pytest.param(
+            "install", "rolled_back", "rejected", False, None, None,
+            id="install-rollback-rejected",
+        ),
+        pytest.param("reset_state", "ok", "observed", False, {}, None, id="reset-ok-observed"),
+        pytest.param(
+            "install", "ok", "committed", True, {"source_hashes": {"mod_a": ""}}, None,
+            id="install-empty-sha256",
+        ),
+        pytest.param(
+            "install", "ok", "committed", True, {"source_hashes": {"mod_a": "z" * 64}}, None,
+            id="install-non-hex-sha256",
+        ),
+        pytest.param(
+            "install", "ok", "committed", True, {"patch_id": "forged-pid"}, None,
+            id="install-mismatched-patch-id",
+        ),
+        pytest.param(
+            "install", "ok", "committed", True, {"candidate_revision": "rev-evil"}, None,
+            id="install-mismatched-revision",
+        ),
+        pytest.param(
+            "install", "ok", "committed", True, {"source_hashes": {"mod_a": "b" * 64}}, None,
+            id="install-mismatched-source-hash",
+        ),
+        pytest.param(
+            "install", "ok", "committed", True, None, {"operation_id": "wrong-op-id"},
+            id="install-mismatched-operation-id",
+        ),
+        pytest.param(
+            "source", "ok", "in_doubt", False, {"module": "mod_a"}, None,
+            id="source-ok-in-doubt",
+        ),
+        pytest.param(
+            "source", "rolled_back", "rejected", False, {"module": "mod_a"}, None,
+            id="source-rolled-back",
+        ),
+        pytest.param(
+            "install", "rolled_back", "rolled_back", True, {"patch_stack": ["patch-1"]}, None,
+            id="install-rolled-back-forged-stack",
+        ),
+        pytest.param(
+            "uninstall-empty-payload", "ok", "committed", True, {"patch_stack": []}, None,
+            id="uninstall-missing-patch-id-key",
+        ),
+    ],
+)
+def test_inconsistent_or_forged_mutation_replies_isolate_admission(
+    tmp_path: Path, op, code, phase, advance_identity, details_override, reply_override
+):
+    src = "def run(x):\n    return x + 2\n"
+    expected_sha = source_hash(src)
+    base_sha = "a" * 64
+
+    class _StubEndpoint:
+        def __init__(self):
+            self.identity = Identity("inst-1", "lease-1", "worker", 0, "act-0")
+            self.mode = "forged"
+
+        def handle(self, data: bytes) -> bytes:
+            cmd = Command.parse(data)
+            if self.mode == "commit_install":
+                self.identity = replace(
+                    self.identity,
+                    generation=self.identity.generation + 1,
+                    activation_id=f"act-{self.identity.generation + 1}",
+                )
+                return encode(
+                    receipt(
+                        cmd,
+                        self.identity,
+                        "ok",
+                        phase="committed",
+                        details={
+                            "patch_id": "patch-1",
+                            "candidate_revision": "rev-1",
+                            "module": "mod_a",
+                            "source_hashes": {"mod_a": expected_sha},
+                            "patch_stack": ["patch-1"],
+                        },
+                    )
+                )
+            if advance_identity:
+                self.identity = replace(
+                    self.identity,
+                    generation=self.identity.generation + 1,
+                    activation_id=f"act-{self.identity.generation + 1}",
+                )
+            details = {
+                "patch_id": "patch-1",
+                "candidate_revision": "rev-1",
+                "module": "mod_a",
+                "source_hashes": {"mod_a": expected_sha},
+                "patch_stack": ["patch-1"],
+            }
+            if details_override is not None:
+                details.update(details_override)
+            body = receipt(cmd, self.identity, code, phase=phase, details=details)
+            if reply_override is not None:
+                body.update(reply_override)
+            return encode(body)
+
+    endpoint = _StubEndpoint()
+    admission = ServingAdmission(
+        endpoint,
+        profile="fixture",
+        loaded_root=tmp_path,
+        loaded_revision="rev-base",
+        parent_hash=base_sha,
+    )
+    if op in ("uninstall", "uninstall-empty-payload"):
+        endpoint.mode = "commit_install"
+        seed = PatchSpec(
+            "patch-1", "mod_a", "inst-1", 0, base_sha, ("run",), src, "rev-base", "rev-1"
+        )
+        assert _tx(admission, endpoint, "install", seed.payload())["result"]["code"] == "ok"
+        endpoint.mode = "forged"
+        payload = {"patch_id": "patch-1"} if op == "uninstall" else {}
+        op = "uninstall"
+    elif op == "install":
+        payload = PatchSpec(
+            "patch-1", "mod_a", "inst-1", 0, base_sha, ("run",), src, "rev-base", "rev-1"
+        ).payload()
+    elif op == "source":
+        payload = {"module": "mod_a"}
+    else:
+        payload = {}
+
+    response = _tx(admission, endpoint, op, payload)
+    assert response["error"] == "in_doubt"
+    assert _control(admission, {"action": "startup"})["error"] == "in_doubt"
+    with pytest.raises(BoxError) as exc_info:
+        with admission.request():
+            pass
+    assert exc_info.value.code == "unsafe_point"
+
+
+def test_rolled_back_mutation_with_fresh_activation_keeps_admission_open(tmp_path: Path):
+    base_sha = "a" * 64
+    src = "def run(x):\n    return x + 2\n"
+
+    class _RollbackEndpoint:
+        def __init__(self):
+            self.identity = Identity("inst-1", "lease-1", "worker", 0, "act-0")
+
+        def handle(self, data: bytes) -> bytes:
+            cmd = Command.parse(data)
+            self.identity = replace(
+                self.identity,
+                generation=self.identity.generation + 1,
+                activation_id=f"act-{self.identity.generation + 1}",
+            )
+            return encode(
+                receipt(
+                    cmd,
+                    self.identity,
+                    "rolled_back",
+                    phase="rolled_back",
+                    details={"patch_stack": [], "reason": "reset failed"},
+                )
+            )
+
+    endpoint = _RollbackEndpoint()
+    admission = ServingAdmission(
+        endpoint,
+        profile="fixture",
+        loaded_root=tmp_path,
+        loaded_revision="rev-base",
+        parent_hash=base_sha,
+    )
+    patch = PatchSpec(
+        "patch-1", "mod_a", "inst-1", 0, base_sha, ("run",), src, "rev-base", "rev-1"
+    )
+    response = _tx(admission, endpoint, "install", patch.payload())
+    assert response["result"]["code"] == "rolled_back"
+    assert response["result"]["phase"] == "rolled_back"
+    startup = _control(admission, {"action": "startup"})["result"]
+    assert startup["revision"] == "rev-base"
+    assert startup["artifact_id"] == "sha256:" + base_sha
+    assert startup["identity"]["generation"] == 1
+    with admission.request() as req:
+        assert req.lineage["revision"] == "rev-base"
