@@ -16,7 +16,117 @@ the same receipt with actual participant witnesses.
 
 ## Architecture
 
-![InferRSI Box 架构图。调用方通过 Box 和 Lab 向工作进程的 Endpoint 发送本地 JSON 命令并接收回执。Lab 启动和清理进程域。Endpoint 通过事务日志应用或撤销补丁，并执行已注册工作负载、采集见证。](../../../docs/assets/box-architecture-zh-CN.png)
+![InferRSI Box 架构图。控制端经版本化本地 JSON 通道向工作进程发送命令并接收回执。Endpoint 将补丁交给事务内核，并采集已注册工作负载的运行见证。可选的引擎适配提供原生服务和工作负载路由。](../../../docs/assets/box-architecture-zh-CN.png)
+
+### 展开模块
+
+<details>
+<summary>调用方</summary>
+
+调用方使用 `Box(lab)` 读取源码、安装补丁、运行检查、撤销补丁或重置。重试时用同一个 `operation_id`，用 `expected` 绑定目标实例和激活。通过 `accept_evidence()` 提交的检查回执必须已结算，且属于当前激活。
+
+实现入口为 [Box 公共接口](control.py)。
+
+</details>
+
+<details>
+<summary>Box 控制器</summary>
+
+Box 串行发送命令，校验回执与操作、实例和激活的对应关系，再更新当前身份和补丁记录。遇到回执超时、参与方丢失或回执不一致时，返回 `in_doubt` 并暂停接收后续操作，直到完成受验证的重启。
+
+实现位于 [control.py](control.py)。
+
+</details>
+
+<details>
+<summary>Lab · 进程管理</summary>
+
+Lab 持有固定的起始源码和工作进程域。它通过 `start()` 返回启动身份，用支持截止时间的 `exchange()` 收发命令，并由 `cleanup()` 确认旧进程域已清空。Box 通过 Lab 完成清理后重启。
+
+接口位于 [control.py](control.py)，原生服务的进程管理实现在 [owned.py](repos/vllm_common/owned.py)。
+
+</details>
+
+<details>
+<summary>本地 JSON 协议 · 命令与回执</summary>
+
+`Command` 携带协议版本、操作 ID、预期身份、截止时间和载荷。身份包含实例、代际和激活，回执校验检查它们是否与已发出的命令对应。单个模块的 UTF-8 源码上限为 256 KiB，协议帧上限为 2 MiB。
+
+实现位于 [protocol.py](protocol.py)。
+
+</details>
+
+<details>
+<summary>Endpoint · 准入与分发</summary>
+
+Endpoint 在工作进程内解析命令并核对身份、截止时间和重复请求。它从受管模块读取有效源码，将写操作交给事务日志，并为已注册的工作负载运行检查。检查前后都会验证受管绑定。
+
+实现位于 [endpoint.py](endpoint.py)。
+
+</details>
+
+<details>
+<summary>PatchSpec · 补丁定义</summary>
+
+`PatchSpec` 描述候选模块、完整候选源码、基线哈希和目标绑定。显式列出目标时沿用函数体替换规则，空目标列表启用结构发现。多个模块编辑可用 `CompoundPatchSpec` 作为一次操作提交。
+
+实现位于 [patch.py](patch.py)。
+
+</details>
+
+<details>
+<summary>TransactionLog · 补丁事务</summary>
+
+事务日志先准备各模块的候选计划，再在已验证的安全点应用变更并更新补丁栈。它利用检查点处理部分失败，也能撤销栈顶补丁，或撤销指定补丁及其后继补丁。
+
+实现位于 [transaction.py](kernel/transaction.py)。
+
+</details>
+
+<details>
+<summary>ManagedModule · 受管模块</summary>
+
+受管模块记录生效源码、已登记的绑定和代码指纹。准备阶段解析、编译且检查候选源码。应用函数体编辑时可在同一函数对象上替换代码，已登记的别名和绑定方法仍引用该对象。
+
+实现位于 [swap.py](kernel/swap.py)。
+
+</details>
+
+<details>
+<summary>Journal · 逆序恢复</summary>
+
+Journal 记录由 Box 写入的属性和命名空间条目及其前后值。撤销时先确认当前值仍与记录一致，再按逆序写回并验证原值。恢复无法核验时，事务进入 `in_doubt`。
+
+实现位于 [journal.py](kernel/journal.py)。
+
+</details>
+
+<details>
+<summary>WitnessWindow · 执行见证</summary>
+
+`check` 执行已注册的工作负载，并返回输出与各目标的命中记录。`WitnessWindow` 计算请求前后的线程安全计数差，Python 命中来自 AST 插桩，代码指纹使用未插桩的字节码。
+
+实现位于 [witness.py](kernel/witness.py)。
+
+</details>
+
+<details>
+<summary>Triton JIT · 启动与编译见证</summary>
+
+受支持的 Triton 补丁会刷新相关编译和调优缓存。执行检查可以在 Python 命中之外返回内核启动与编译缓存见证。撤销用快照恢复原有 JIT 状态。
+
+实现位于 [jit.py](kernel/jit.py)。
+
+</details>
+
+<details>
+<summary>可选引擎适配 · vLLM-Ascend 与 vLLM-Omni</summary>
+
+原生服务适配器实现 Lab，并把 Box 管理命令送到相应参与方。适配器还可经已准入的原生工作负载路径运行检查，并把真实的参与方见证汇入回执。
+
+入口见 [vLLM-Ascend](repos/vllm_ascend/README.md) 和 [vLLM-Omni](repos/vllm_omni/README.md)。
+
+</details>
 
 The five operations are available through `inferrsi.box.control.Box`.
 
