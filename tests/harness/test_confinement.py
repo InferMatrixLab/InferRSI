@@ -696,6 +696,31 @@ def test_runtime_roots_have_no_ancestor_descendant_overlap():
                 assert second not in first.parents
 
 
+def test_runtime_roots_collapses_descendants_under_contained_base_prefix(tmp_path, monkeypatch):
+    import sysconfig
+
+    base = tmp_path / "python-base"
+    venv = tmp_path / "venv"
+    stdlib = base / "lib" / "python3.11"
+    bindir = base / "bin"
+    venv_bin = venv / "bin"
+    for directory in (stdlib, bindir, venv_bin):
+        directory.mkdir(parents=True)
+    executable = bindir / "python3"
+    executable.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(confinement.sys, "prefix", str(venv))
+    monkeypatch.setattr(confinement.sys, "base_prefix", str(base))
+    monkeypatch.setattr(confinement.sys, "executable", str(executable))
+    monkeypatch.setattr(
+        sysconfig,
+        "get_path",
+        lambda name, *args, **kwargs: str(stdlib) if name == "stdlib" else "",
+    )
+
+    assert runtime_roots() == (base.resolve(), venv.resolve())
+
+
 @pytest.mark.skipif(not namespaces_available(), reason="user namespaces are unavailable")
 def test_unshare_enforces_nested_ro_under_rw_and_rw_under_ro(tmp_path):
     work = tmp_path / "work"
