@@ -4,6 +4,12 @@
 
 ### Added
 
+- A service-reuse round can cite a Read receipt with `session round --knowledge-ref`
+  (Refs #893). The receipt must come from the same session and from the current
+  references: Find receipts, receipts from another session and receipts read before a
+  reference refresh are refused before a round slot or candidate is started. The citation
+  is stored on the attempt and shown in `session status`; a retry records its own. It is
+  provenance only and does not reach the evaluation protocol or change scoring.
 - `tools/phibench_ab.py` runs a Φ-Bench A/B batch with one command: it draws
   tasks in the suite's type mix, runs plain Codex and Codex + InferRSI per task
   in an isolated run directory, retries unfinished arms on `--resume`, and

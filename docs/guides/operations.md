@@ -26,7 +26,9 @@ arguments until no continuation remains. Each page records only its returned
 bytes, with UTF-8 boundaries preserved. The continuation keeps the same
 resource, revision and search reference.
 Cite a used read's `reference.path` with `round --knowledge-ref` in a one-shot
-project or benchmark. A service-reuse attempt retains prepared contexts
+project, a benchmark or a service-reuse campaign. A service-reuse round accepts
+only a Read receipt delivered since the last reference refresh, and `session status`
+lists each round's citations. Its attempt also retains prepared contexts
 automatically. Record any passage that influenced the candidate in its
 hypothesis. If the host clipped an asynchronous round's response, use
 `session status --session DIR --round-receipt N` before closing the archive.
