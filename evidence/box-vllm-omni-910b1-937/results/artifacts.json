@@ -1,6 +1,6 @@
 {
   "archive": {
-    "bytes": 20796866,
+    "bytes": 20797434,
     "file": "box-vllm-omni-910b1-937-v1.tar.gz",
     "files": 42,
     "format": "tar+gzip",
@@ -12,9 +12,9 @@
     },
     "retention_owner": "Dong1017",
     "root": "box-vllm-omni-910b1-937",
-    "sha256": "3ec81b29e27dc581c6a61194452d174167e644df93a6e84ff9ac78fae1dcc90f",
+    "sha256": "4dfdf78e601bf225a318401268cada9892c0936ba3b6779cb2ceb13d18065739",
     "source_revision": "d79299f9c9c73ec759738b8f1d7f30776d447cd1",
-    "uncompressed_bytes": 21323439,
+    "uncompressed_bytes": 21326008,
     "url": "https://github.com/Dong1017/OmniRSI/releases/download/evidence-pr937-box-omni-910b1-v1/box-vllm-omni-910b1-937-v1.tar.gz"
   },
   "availability_limits": [
@@ -45,7 +45,7 @@
       {
         "path": "box-vllm-omni-910b1-937/receipt_index.json",
         "role": "control",
-        "sha256": "8510aca06a1ba4897cbf87bde4d917507f72878c5515570e8bb10229b1a46d58"
+        "sha256": "6f04efb57157c52dd21d4bfea52a54d38ad3a9c9d0fa7543f7052eb1cf5aeee2"
       },
       {
         "path": "box-vllm-omni-910b1-937/hot/evidence.json",
@@ -55,7 +55,7 @@
       {
         "path": "box-vllm-omni-910b1-937/audit_pilot.py",
         "role": "validator",
-        "sha256": "dbfcbbfdaa0c2d41aaaad240f25612545f6875934f0d93d8feac69c2f8cfe475"
+        "sha256": "bb28d066654e9a6668f653c710d01e6910d7a99d237750743b7cc685cb41e733"
       }
     ],
     "relative_tolerance": 0,

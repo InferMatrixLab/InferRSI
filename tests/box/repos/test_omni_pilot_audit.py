@@ -52,6 +52,7 @@ def _check_receipt(
     activation: str,
     generation: int,
     request_id: str,
+    output_request_id: str,
     output_sha: str,
 ) -> dict:
     return {
@@ -61,11 +62,15 @@ def _check_receipt(
         "details": {
             "stage_id": stage,
             "request_id": request_id,
-            "output": {"sha256": output_sha, "request_id": request_id},
+            "output": {"sha256": output_sha, "request_id": output_request_id},
             "participants": {
                 f"stage{stage}/rank{rank}": {
                     "activation_id": activation,
                     "operation_id": request_id,
+                    "stage_id": stage,
+                    "rank": rank,
+                    "pid": pid,
+                    "witnesses": {TARGET: calls, ZERO: zero_calls},
                 }
             },
             "witnesses": {
@@ -86,6 +91,10 @@ def _check_receipt(
             },
         },
     }
+
+
+def _output_request_id(name: str) -> str:
+    return "video_sync-" + hashlib.sha256(name.encode()).hexdigest()[:16]
 
 
 def _operation_receipt(operation: str, activation: str, generation: int, code_hash: str) -> dict:
@@ -141,6 +150,7 @@ def _write_bundle(root: Path) -> dict[Path, DecodedMedia]:
                 activation=f"act-{arm}",
                 generation=0,
                 request_id=f"req-{arm}",
+                output_request_id=_output_request_id(arm),
                 output_sha=sha,
                 pid=pid,
             ),
@@ -180,6 +190,7 @@ def _write_bundle(root: Path) -> dict[Path, DecodedMedia]:
                 activation=activation,
                 generation=generation,
                 request_id=request_id,
+                output_request_id=_output_request_id(f"hot-{step}"),
                 output_sha=sha,
             ),
             "mp4_path": path,
@@ -447,3 +458,42 @@ def test_replay_results_match_verifier_contract(tmp_path: Path):
     summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     assert summary["verified"] is True
     assert summary["campaign"] == tmp_path.name
+
+
+def test_audit_rejects_duplicate_output_request_id(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    doc["visible"]["receipt"]["details"]["output"]["request_id"] = doc["base"]["receipt"][
+        "details"
+    ]["output"]["request_id"]
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["check_receipt_binding"] is False
+    assert any("reused" in failure for failure in report["failures"])
+
+
+def test_audit_marks_rollback_unattributable_when_noop_check_binding_fails(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    doc["noop"]["receipt"]["details"]["stage_id"] = 1
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["rollback_verdict"] == "unattributable"
+    assert report["checks"]["noop_control_passed"] is False
+
+
+def test_audit_rejects_participant_witness_count_mismatch(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    participant = doc["visible"]["receipt"]["details"]["participants"]["stage0/rank0"]
+    participant["witnesses"][TARGET] = 0
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["check_receipt_binding"] is False
+    assert any("participant" in failure and "calls" in failure for failure in report["failures"])

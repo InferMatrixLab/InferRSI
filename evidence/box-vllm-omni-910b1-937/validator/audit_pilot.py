@@ -84,6 +84,9 @@ def _activation(receipt: dict[str, Any]) -> tuple[str | None, int | None]:
     return activation, generation
 
 
+_REQUEST_ID = re.compile(r"video_sync-[0-9a-f]{16}")
+
+
 def _check_receipt_binding(
     receipt: dict[str, Any],
     *,
@@ -92,8 +95,20 @@ def _check_receipt_binding(
     expected_stage: int,
     expected_rank: int,
     expected_pid: int,
-) -> tuple[list[str], str | None, int | None]:
-    """Bind a check receipt to the media bytes and the stage it claims to cover."""
+    target: str,
+    zero_target: str,
+    expected_calls: int,
+) -> tuple[list[str], str | None, int | None, str | None]:
+    """Bind a check receipt to the media bytes and the stage it claims to cover.
+
+    The two request identifiers live in different namespaces:
+    ``details.request_id`` is the Box operation id, also carried by every
+    participant as ``operation_id``, while ``details.output.request_id`` is the
+    server-issued ``X-Request-Id`` (``video_sync-<hex>``). They are not equal by
+    design, so the binding is proven by their co-presence in one receipt, the
+    per-participant operation id and witness counts, the output digest matching
+    the decoded bytes, and uniqueness of the server request id across the bundle.
+    """
     issues: list[str] = []
     if receipt.get("operation") != "check":
         issues.append(f"{label}: operation={receipt.get('operation')!r} != 'check'")
@@ -105,8 +120,12 @@ def _check_receipt_binding(
         issues.append(
             f"{label}: check stage_id={details.get('stage_id')!r} != {expected_stage!r}"
         )
-    if not isinstance(output.get("request_id"), str) or not output.get("request_id"):
-        issues.append(f"{label}: check output has no request id")
+    output_request_id = output.get("request_id")
+    if not isinstance(output_request_id, str) or not _REQUEST_ID.fullmatch(output_request_id):
+        issues.append(f"{label}: check output request id is not a video_sync request id")
+        output_request_id = None
+    if output_request_id is not None and output_request_id == details.get("request_id"):
+        issues.append(f"{label}: output and operation request ids share a namespace")
     activation, generation = _activation(receipt)
     if activation is None or generation is None:
         issues.append(f"{label}: check receipt has no activation identity")
@@ -120,7 +139,28 @@ def _check_receipt_binding(
             issues.append(f"{label}: participant activation differs from the receipt identity")
         if part.get("operation_id") != details.get("request_id"):
             issues.append(f"{label}: participant operation differs from the check request")
-    return issues, activation, generation
+        for field, expected in (
+            ("stage_id", expected_stage),
+            ("rank", expected_rank),
+            ("pid", expected_pid),
+        ):
+            if part.get(field) != expected:
+                issues.append(
+                    f"{label}: participant {field}={part.get(field)!r} != {expected!r}"
+                )
+        counts = part.get("witnesses") or {}
+        summary = details.get("witnesses") or {}
+        for name, expected in ((target, expected_calls), (zero_target, 0)):
+            recorded = (summary.get(name) or {}).get("calls")
+            if recorded != expected:
+                issues.append(
+                    f"{label}: witness summary {name} calls={recorded!r} != {expected!r}"
+                )
+            if counts.get(name) != expected:
+                issues.append(
+                    f"{label}: participant {name} calls={counts.get(name)!r} != {expected!r}"
+                )
+    return issues, activation, generation, output_request_id
 
 
 def _operation_binding(
@@ -341,18 +381,29 @@ def audit_pilot_bundle(
         "hot.visible": (hot["visible"]["receipt"], hot, "hot.visible"),
         "hot.restored": (hot["restored"]["receipt"], hot, "hot.restored"),
     }
+    output_request_ids: dict[str, str] = {}
     for media_key, (receipt, doc, label) in receipt_map.items():
         worker = _worker_of(doc, label)
-        issues, activation, generation = _check_receipt_binding(
+        issues, activation, generation, output_request_id = _check_receipt_binding(
             receipt,
             label=label,
             media_sha256=media_bindings[media_key][2] or "",
             expected_stage=int(worker.get("stage_id", -1)),
             expected_rank=int(worker.get("rank", -1)),
             expected_pid=int(worker.get("pid", -1)),
+            target=target,
+            zero_target=zero_target,
+            expected_calls=expected_calls,
         )
         binding_issues.extend(issues)
         activations[media_key] = (activation, generation)
+        if output_request_id is not None:
+            if output_request_id in output_request_ids:
+                binding_issues.append(
+                    f"{label}: output request id reused by {output_request_ids[output_request_id]}"
+                )
+            else:
+                output_request_ids[output_request_id] = label
 
     hot_activations = [activations[key][1] for key in (
         "hot.base",
@@ -407,7 +458,15 @@ def audit_pilot_bundle(
     noop_ok = _compare("hot_noop_vs_cold_parent", m_cold1, "hot.noop")
     noop_undo_ok = _compare("hot_after_noop_undo_vs_cold_parent", m_cold1, "hot.after_noop_undo")
     noop_operation_ok = not any(
-        issue.startswith(("hot.noop_install", "hot.noop_uninstall")) for issue in binding_issues
+        issue.startswith(
+            (
+                "hot.noop_install",
+                "hot.noop_uninstall",
+                "hot.noop:",
+                "hot.after_noop_undo:",
+            )
+        )
+        for issue in binding_issues
     )
     control_ok = noop_ok and noop_undo_ok and noop_operation_ok
 
