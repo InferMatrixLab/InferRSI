@@ -287,6 +287,9 @@ def audit_pilot_bundle(
             .get("calls")
         )
         expected_calls = int(observed_calls) if isinstance(observed_calls, int) else 0
+        expected_calls_source = "cold-parent-1"
+    else:
+        expected_calls_source = "cli"
 
     failures: list[str] = []
     checks: dict[str, Any] = {}
@@ -358,6 +361,7 @@ def audit_pilot_bundle(
         return {
             "verified": False,
             "expected_on_path_calls": expected_calls,
+            "expected_calls_source": expected_calls_source,
             "parity_rule": {},
             "rollback_verdict": "unattributable",
             "checks": {"media_digest_binding": False},
@@ -414,6 +418,24 @@ def audit_pilot_bundle(
             else:
                 output_request_ids[output_request_id] = label
 
+    hot_instance = (hot["base"]["receipt"].get("identity") or {}).get("instance_id")
+    if not isinstance(hot_instance, str) or not hot_instance:
+        binding_issues.append("hot.base: check receipt has no instance identity")
+        hot_instance = None
+    else:
+        for media_key in (
+            "hot.noop",
+            "hot.after_noop_undo",
+            "hot.visible",
+            "hot.restored",
+        ):
+            receipt = receipt_map[media_key][0]
+            instance = (receipt.get("identity") or {}).get("instance_id")
+            if instance != hot_instance:
+                binding_issues.append(
+                    f"{media_key}: check ran in a different instance than hot.base"
+                )
+
     hot_activations = [activations[key][1] for key in (
         "hot.base",
         "hot.noop",
@@ -426,7 +448,6 @@ def audit_pilot_bundle(
     elif hot_activations != sorted(hot_activations):
         binding_issues.append("hot: check activations are not monotonic across phases")
 
-    hot_instance = (hot["base"]["receipt"].get("identity") or {}).get("instance_id")
     visible_generation = activations["hot.visible"][1]
     operations = (
         ("hot.noop_install", hot.get("noop_install"), "install", "hot.noop", hot_instance, None),
@@ -722,6 +743,7 @@ def audit_pilot_bundle(
     return {
         "verified": len(failures) == 0,
         "expected_on_path_calls": expected_calls,
+        "expected_calls_source": expected_calls_source,
         "parity_rule": rule.to_dict(),
         "rollback_verdict": rollback_verdict,
         "checks": checks,
@@ -819,8 +841,34 @@ def _arm_result(
             or "code_hash" in f
             or "witness" in f
         ]
-        ok = report["rollback_verdict"] == "pass" and not reasons
-        return ok, reasons
+        checks = report["checks"]
+        hot_checks = (
+            "hot_parent_parity",
+            "noop_control_passed",
+            "hot_visible_matches_cold_candidate",
+            "visible_patch_changed_output",
+            "inflight_old_matches_cold_parent",
+            "post_settle_matches_cold_candidate",
+        )
+        failed_checks = [name for name in hot_checks if checks.get(name) is not True]
+        if doc.get("async_videos_route_status") != 404:
+            failed_checks.append("async_videos_route_status")
+        if (doc.get("recoverable_refusal") or {}).get("code") not in {
+            "restart_required",
+            "invalid_request",
+            "binding_mismatch",
+        }:
+            failed_checks.append("recoverable_refusal")
+        if (doc.get("post_refusal_models") or {}).get("code") != "ok":
+            failed_checks.append("post_refusal_models")
+        if not cleanup:
+            failed_checks.append("cleanup_proof.domain_empty")
+        ok = (
+            report["rollback_verdict"] == "pass"
+            and not reasons
+            and not failed_checks
+        )
+        return ok, reasons + [f"hot check failed: {name}" for name in failed_checks]
     reasons = [
         f
         for f in failures
@@ -865,6 +913,7 @@ def replay_summary(root: Path, report: dict[str, Any]) -> dict[str, Any]:
         "comparisons": len(report["comparisons"]),
         "parity_rule_mode": report["parity_rule"].get("mode"),
         "expected_on_path_calls": report["expected_on_path_calls"],
+        "expected_calls_source": report["expected_calls_source"],
         "failures": report["failures"],
         "limits": list(LIMITS),
     }

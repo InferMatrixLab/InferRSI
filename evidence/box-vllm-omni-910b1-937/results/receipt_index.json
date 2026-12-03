@@ -231,8 +231,8 @@
     },
     {
       "path": "audit_pilot.py",
-      "sha256": "96aecf0d1effe68451865b5fae3d1909e8924cb43a00e589df0770e4e720e1c9",
-      "size": 38086
+      "sha256": "a30b17f3595319f28d67fad475ec90b8275ab82314143a89f1b1dc0873637ea3",
+      "size": 40109
     },
     {
       "path": "cold-candidate/arm.stderr.log",
@@ -411,8 +411,8 @@
     },
     {
       "path": "results/summary.json",
-      "sha256": "fd170f4c845277ea09cd797868236e89c7a915bce885d33db277a81e8034f954",
-      "size": 1323
+      "sha256": "e16c8c9e7eb033774c5a41aad1c1ecc04a7e0e6ffce1b4d82f0ee3ff1cb4d141",
+      "size": 1357
     },
     {
       "path": "results/trials.jsonl",

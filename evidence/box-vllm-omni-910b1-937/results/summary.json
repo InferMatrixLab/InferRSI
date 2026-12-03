@@ -22,6 +22,7 @@
     "witnesses_valid": true
   },
   "comparisons": 8,
+  "expected_calls_source": "cli",
   "expected_on_path_calls": 8,
   "failures": [],
   "limits": [

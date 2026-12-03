@@ -214,6 +214,7 @@
       "reasons": []
     }
   },
+  "expected_calls_source": "cli",
   "expected_on_path_calls": 8,
   "failures": [],
   "parity_rule": {

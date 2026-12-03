@@ -542,3 +542,54 @@ def test_replay_trials_keep_per_arm_results(tmp_path: Path):
     assert rows["fault-isolation"]["status"] == "fail"
     assert sum(row["status"] == "pass" for row in rows.values()) == 5
     assert rows["cold-parent-1"]["status"] == "pass"
+
+
+def test_audit_rejects_hot_check_from_another_instance(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    doc["visible"]["receipt"]["identity"]["instance_id"] = "inst-cold-parent-1"
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["check_receipt_binding"] is False
+    assert any(
+        "hot.visible" in failure and "different instance" in failure
+        for failure in report["failures"]
+    )
+
+
+def test_audit_requires_base_instance_identity(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    doc["base"]["receipt"]["identity"].pop("instance_id")
+    doc["state_reset"]["identity"]["instance_id"] = "inst-cold-parent-1"
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert any("no instance identity" in failure for failure in report["failures"])
+
+
+def test_replay_trials_mark_hot_fail_on_cleanup_or_route(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    doc["cleanup_proof"]["domain_empty"] = False
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    out = tmp_path / "replay" / "results"
+    write_replay_results(tmp_path, report, out, "box-vllm-omni-910b1-937-v1")
+    rows = {r["id"]: r for r in map(json.loads, (out / "trials.jsonl").read_text().splitlines())}
+    assert rows["hot"]["status"] == "fail"
+    assert sum(row["status"] == "pass" for row in rows.values()) == 5
+
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    doc["cleanup_proof"] = {"domain_empty": True}
+    doc["async_videos_route_status"] = 200
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    write_replay_results(tmp_path, report, out, "box-vllm-omni-910b1-937-v1")
+    rows = {r["id"]: r for r in map(json.loads, (out / "trials.jsonl").read_text().splitlines())}
+    assert rows["hot"]["status"] == "fail"
+    assert sum(row["status"] == "pass" for row in rows.values()) == 5
