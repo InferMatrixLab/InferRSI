@@ -161,8 +161,8 @@ def _scope_tree(scopes, invalid_scopes):
                 continue
             scope_totals[key] = scope_totals.get(key, 0) + (span.end - span.start)
     rows = [
-        {"pid": pid, "tid": tid, "path": list(path), "total_us": value}
-        for ((pid, tid), path), value in sorted(scope_totals.items())
+        {"domain": domain, "pid": pid, "tid": tid, "path": list(path), "total_us": value}
+        for ((domain, pid, tid), path), value in sorted(scope_totals.items())
     ]
 
     return rows, not invalid_scopes
@@ -250,7 +250,8 @@ def _read_events(events):
         args = args if isinstance(args, dict) else {}
         span = _Span(t, t + d, name, cat, None)
         if cat in _SCOPE_CATS:
-            scopes[lane].append(span)
+            domain = "device" if cat == "gpu_user_annotation" else "host"
+            scopes[(domain, *lane)].append(span)
         if cat in _HOST_CATS or cat in {"user_annotation", "nvtx"}:
             host_pids.add(lane[0])
         if cat in _HOST_CATS:

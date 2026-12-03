@@ -142,15 +142,20 @@ def _lane(e: dict) -> tuple:
     return (_kind(str(e.get("cat", ""))), str(e.get("pid", "?"))[:48], str(e.get("tid", "?"))[:48])
 
 
+def _invalid_constant(token):
+    raise ValueError(f"invalid JSON number {token}")
+
+
 class _TraceReader:
     """Incremental JSON reader. Decode one top-level field or trace event at a time."""
 
-    def __init__(self, stream):
+    def __init__(self, stream, *, strict=False):
         self.stream = stream
         self.buf = ""
         self.pos = 0
         self.read_chars = 0
-        self.decoder = json.JSONDecoder()
+        self.decoder = (json.JSONDecoder(parse_constant=_invalid_constant) if strict
+                        else json.JSONDecoder())
 
     def more(self):
         self.buf = self.buf[self.pos:]
@@ -193,10 +198,15 @@ class _TraceReader:
 
 
 def _events(stream, *, metadata=None):
-    r = _TraceReader(stream)
+    r = _TraceReader(stream, strict=metadata is not None)
+    seen = set()
+
     def read_field(key):
         value = r.value()
         if metadata is not None and key in metadata:
+            if key in seen:
+                raise ValueError("duplicate trace metadata field")
+            seen.add(key)
             metadata[key] = value
 
     wrapped = r.peek() == "{"

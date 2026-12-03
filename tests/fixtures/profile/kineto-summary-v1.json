@@ -101,6 +101,7 @@
   ],
   "scopes": [
     {
+      "domain": "host",
       "path": [
         "stage"
       ],
@@ -109,6 +110,7 @@
       "total_us": 30
     },
     {
+      "domain": "host",
       "path": [
         "stage",
         "stage.prepare"

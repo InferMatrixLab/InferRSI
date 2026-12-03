@@ -256,9 +256,11 @@ the workload manifest to [`compare_diagnostics`](evaluator/profile_diagnostics.p
 along with the expected revisions, repetition IDs and scope names. Each binding identifies
 a retained capture, comparison, workload, logical rank, clock (`single_trace_us`) and
 window definition. These manifest fields describe the capture protocol. The reader
-checks the immutable receipt, raw bytes, exported rank when present, independent attempt identities and common
-protocol before joining by repetition. Use the decimal rank from `distributedInfo.rank` when exported. Elapsed durations can be paired across captures
-with different clock origins. An incomplete or incompatible set returns `unavailable`;
+checks the immutable receipt, raw bytes, exported rank when present, independent attempt
+identities and common protocol before joining by repetition. Named scopes must resolve to
+the same nested path and host or device domain in both arms. Use the decimal rank from
+`distributedInfo.rank` when exported. Elapsed durations can be paired across captures
+with different clock origins. An incomplete or incompatible set returns `unavailable`.
 `explain()` reports `unverifiable` for a declared mechanism. This read-only path
 leaves formal performance and quality samples out of the comparison.
 

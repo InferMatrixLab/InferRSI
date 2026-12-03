@@ -45,7 +45,9 @@ def compare_diagnostics(
         return {"status": "unavailable", "reason": "Invalid planned diagnostic repetitions"}
     if baseline_revision == candidate_revision:
         return {"status": "unavailable", "reason": "Diagnostic revisions must be distinct"}
-    contract = None
+    if set(reference_regions) - set(scopes):
+        return {"status": "unavailable", "reason": "A reference region is outside the projection"}
+    contract = scope_identity = None
     seen_captures, seen_attempts = set(), set()
     sides = []
     try:
@@ -91,7 +93,16 @@ def compare_diagnostics(
                 trace_rank = summary["coverage"]["rank"]
                 if trace_rank is not None and c.rank != str(trace_rank):
                     raise ValueError("Diagnostic rank does not match the trace")
-                side.append(project(summary, scopes))
+                projected = project(summary, scopes)
+                paths = sorted(
+                    (row["domain"], tuple(row["path"]))
+                    for row in summary["scopes"]
+                    if row["path"][-1] in projected["breakdown"]
+                )
+                if scope_identity is not None and paths != scope_identity:
+                    raise ValueError("Diagnostic scope path or clock domain mismatch")
+                scope_identity = paths
+                side.append(projected)
             sides.append(side)
         return profile_evidence(
             *sides, reference_regions=reference_regions, family_size=family_size

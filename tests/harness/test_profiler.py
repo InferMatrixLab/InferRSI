@@ -65,6 +65,7 @@ def test_versioned_offline_bytes_and_legacy_overview(tmp_path, compressed):
         _RAW[:-2],
         b"[]",
         b"not a trace",
+        _RAW.replace(b'"rank": 0', b'"rank": NaN'),
         b'{"traceEvents":[],"traceEvents":[]}',
     ],
 )
@@ -123,13 +124,14 @@ def test_summary_bounds_and_deterministic_order():
         project(summary, ["op-0"])
 
 
-def _captures(root, revision, duration):
+def _captures(root, revision, duration, *, category="user_annotation", nested=False):
     result = []
     for rep in range(MIN_PAIRS):
-        event = dict(
-            ph="X", cat="user_annotation", name="stage", pid=1, tid=1, ts=20 * rep, dur=duration
-        )
-        raw = json.dumps({"traceEvents": [event], "distributedInfo": {"rank": 0}}).encode()
+        event = dict(ph="X", cat=category, name="stage", pid=1, tid=1, ts=20 * rep, dur=duration)
+        events = [event]
+        if nested:
+            events.append(dict(event, name="parent", dur=duration + 1))
+        raw = json.dumps({"traceEvents": events, "distributedInfo": {"rank": 0}}).encode()
         receipt = _receipt(raw, "kineto-summary-v1", revision, rep)
         path = root / "source"
         path.write_bytes(raw)
@@ -151,6 +153,13 @@ def _captures(root, revision, duration):
 def test_only_complete_independent_pairs_can_explain_a_mechanism(tmp_path):
     baseline = _captures(tmp_path, "base", 20)
     candidate = _captures(tmp_path, "candidate", 10)
+    observation = tmp_path / "rounds" / "1" / "observation.json"
+    observation.parent.mkdir(parents=True)
+    observation.write_text(
+        json.dumps(
+            {"assessment": {"verdict": "PASS"}, "measurements": [120], "quality": {"passed": True}}
+        )
+    )
     before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
 
     def compare(captures, *, scopes=("stage",), base=baseline):
@@ -194,3 +203,22 @@ def test_only_complete_independent_pairs_can_explain_a_mechanism(tmp_path):
         assert observed["status"] == "unavailable"
         assert explain(_MECHANISM, observed)["status"] == "unverifiable"
     assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize(
+    ("category", "nested"), [("gpu_user_annotation", False), ("user_annotation", True)]
+)
+def test_same_leaf_in_different_scope_or_domain_cannot_explain(tmp_path, category, nested):
+    baseline = _captures(tmp_path, "base", 20)
+    candidate = _captures(tmp_path, "candidate", 10, category=category, nested=nested)
+    observed = compare_diagnostics(
+        tmp_path,
+        baseline,
+        candidate,
+        baseline_revision="base",
+        candidate_revision="candidate",
+        repetitions=range(MIN_PAIRS),
+        scopes=["stage"],
+    )
+    assert observed["status"] == "unavailable"
+    assert explain(_MECHANISM, observed)["status"] == "unverifiable"
