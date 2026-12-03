@@ -7,7 +7,9 @@ description: >-
   code outside a lane, re-dispatching a lane that does not edit, returning a
   boot-breaking key once, and measuring one copy of the stacked tree on every
   device group that fits. The joint gate uses complete same-replica pairs.
-  An unpaired pool of leftover samples is not a verdict.
+  An unpaired pool of leftover samples is not a verdict. A second copy of the
+  same receipt is one arm; a different receipt for that arm drops the pair.
+  Arrival order does not change the verdict.
 metadata:
   inferrsi: |
     {
@@ -32,7 +34,7 @@ metadata:
         "scope": "A fixed number of outer rounds over disjoint lanes. Joint close stacks the passing lanes into one tree and measures a copy of that tree on every device group that fits.",
         "prerequisites": "The outer-round budget, lane globs, gate metric and boot-breaking keys are frozen before round 1. Reading this skill does not start servers, hold devices or change the harness; those steps belong to the composing application and to parallel_round.",
         "input_contract": "The outer-round budget, one glob per lane, the incumbent tree, a direction for each lane, the campaign metric, and the list of boot-breaking keys.",
-        "produced_artifact": "One closed record per outer round. Each lane either edited inside its glob or was re-dispatched once and then dropped. The joint verdict pools the samples from every replica of the stacked tree and either promotes a successor or retains the incumbent.",
+        "produced_artifact": "One closed record per outer round. Each lane either edited inside its glob or was re-dispatched once and then dropped. The joint verdict uses only complete same-replica pairs. A different receipt for the same arm drops that pair. Fewer complete pairs than the frozen minimum retains the incumbent; otherwise one median of those paired arms promotes a successor or retains the incumbent.",
         "failure_modes": [
           "A direction names a file or symbol that is absent from the incumbent or outside the lane glob",
           "A hypothesis note or an edit outside the glob is submitted as the lane change",
@@ -55,7 +57,7 @@ metadata:
       ],
       "limitations": [
         "First-party campaign procedure; no external paper readset and no measured campaign gain is claimed here.",
-        "When more than one replica runs, cross-device variation is part of the pooled median. A harness that still measures the stacked tree on one server has not yet followed this close rule."
+        "When more than one replica runs, cross-device variation remains inside the median of complete pairs. A harness that still measures the stacked tree on one server has not yet followed this close rule."
       ],
       "references": [
         "../optimization-search-policy/SKILL.md",
@@ -131,8 +133,10 @@ incumbent, alternating the two sides.
 
 A sample enters the gate only as one arm of a complete pair: the same replica,
 the same workload, and the same repetition, with both the incumbent and the
-candidate valid. If either arm is missing or invalid, drop that pair and
-record why. Do not fill the gap with a sample from another replica. The gate
+candidate valid. A second copy of the same receipt is that same arm. A
+different receipt for the same arm drops the pair, and the arrival order does
+not choose between them. If either arm is missing or invalid, drop that pair
+and record why. Do not fill the gap with a sample from another replica. The gate
 compares one median of the candidate arms with one median of the incumbent
 arms, and only those paired arms. Freeze the minimum number of complete pairs
 before round 1. Below that minimum, retain the incumbent and do not promote.

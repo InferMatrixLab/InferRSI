@@ -3,8 +3,8 @@
 from inferrsi.harness.joint_pairs import joint_verdict
 
 
-def _sample(replica, side, value, repetition=1, workload="clip", ok=True):
-    return {
+def _sample(replica, side, value, repetition=1, workload="clip", ok=True, receipt=None):
+    sample = {
         "replica": replica,
         "workload": workload,
         "repetition": repetition,
@@ -12,6 +12,9 @@ def _sample(replica, side, value, repetition=1, workload="clip", ok=True):
         "value": value,
         "ok": ok,
     }
+    if receipt is not None:
+        sample["receipt"] = receipt
+    return sample
 
 
 def test_unpaired_fast_candidate_and_slow_incumbent_do_not_promote():
@@ -38,6 +41,26 @@ def test_complete_pairs_promote_only_when_the_paired_median_is_faster():
     assert verdict["verdict"] == "promote"
     assert verdict["incumbent"] == 55
     assert verdict["candidate"] == 44
+
+
+def test_conflicting_receipts_keep_the_same_verdict_when_arrival_order_flips():
+    incumbent = _sample("lane", "incumbent", 100, receipt="incumbent-1")
+    slower_last = [
+        incumbent,
+        _sample("lane", "candidate", 80, receipt="candidate-a"),
+        _sample("lane", "candidate", 120, receipt="candidate-b"),
+    ]
+    faster_last = [
+        incumbent,
+        _sample("lane", "candidate", 120, receipt="candidate-b"),
+        _sample("lane", "candidate", 80, receipt="candidate-a"),
+    ]
+    first = joint_verdict(slower_last, minimum_pairs=1)
+    second = joint_verdict(faster_last, minimum_pairs=1)
+    assert first == second
+    assert first["verdict"] == "retain"
+    assert first["pairs"] == 0
+    assert first["dropped"][0]["reason"] == "candidate conflicting receipts"
 
 
 def test_one_complete_pair_below_the_frozen_minimum_retains():

@@ -64,7 +64,7 @@ def test_find_loads_canonical_owners_without_compiled_catalog(monkeypatch):
 
     monkeypatch.setattr(catalog, "skill_views", unexpected_view)
     corpus = load_corpus(ROOT)
-    assert len(corpus.documents) == len({doc.identity for doc in corpus.documents}) == 138
+    assert len(corpus.documents) == len({doc.identity for doc in corpus.documents}) == 139
 
 
 def test_corpus_covers_all_three_kinds_without_double_counting(corpus):

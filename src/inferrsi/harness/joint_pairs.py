@@ -16,21 +16,42 @@ def _median(values: list[float]) -> float:
     return (ordered[mid - 1] + ordered[mid]) / 2
 
 
+def _same_receipt(kept: dict, sample: dict) -> bool:
+    """A second copy of one frozen receipt is the same arm, not a new one."""
+    receipt = kept.get("receipt")
+    return bool(receipt) and receipt == sample.get("receipt")
+
+
+def _arm(samples: list[dict]) -> tuple[dict | None, str | None]:
+    """Keep one valid arm, or say why this side cannot be used."""
+    valid = [sample for sample in samples if sample.get("ok", True)]
+    if not valid:
+        return None, "missing"
+    kept = valid[0]
+    for sample in valid[1:]:
+        if _same_receipt(kept, sample):
+            continue
+        return None, "conflicting receipts"
+    return kept, None
+
+
 def pair_samples(samples: list[dict]) -> tuple[list[dict], list[dict]]:
-    """Return complete pairs and the pairs dropped because an arm is missing."""
-    grouped: dict[tuple, dict] = {}
+    """Return complete pairs and the pairs dropped for a missing or conflicting arm."""
+    grouped: dict[tuple, dict[str, list]] = {}
     for sample in samples:
         key = (sample["replica"], sample["workload"], sample["repetition"])
-        grouped.setdefault(key, {})[sample["side"]] = sample
+        grouped.setdefault(key, {}).setdefault(sample["side"], []).append(sample)
     pairs, dropped = [], []
     for replica, workload, repetition in sorted(grouped):
         arms = grouped[(replica, workload, repetition)]
-        ready = {
-            side: arms[side]
-            for side in ("incumbent", "candidate")
-            if side in arms and arms[side].get("ok", True)
-        }
-        if set(ready) == {"incumbent", "candidate"}:
+        ready, reasons = {}, []
+        for side in ("incumbent", "candidate"):
+            arm, reason = _arm(arms.get(side, []))
+            if arm is None:
+                reasons.append(f"{side} {reason}")
+            else:
+                ready[side] = arm
+        if not reasons:
             pairs.append(
                 {
                     "replica": replica,
@@ -41,13 +62,12 @@ def pair_samples(samples: list[dict]) -> tuple[list[dict], list[dict]]:
                 }
             )
             continue
-        missing = [side for side in ("incumbent", "candidate") if side not in ready]
         dropped.append(
             {
                 "replica": replica,
                 "workload": workload,
                 "repetition": repetition,
-                "reason": "missing " + " and ".join(missing),
+                "reason": "; ".join(reasons),
             }
         )
     return pairs, dropped

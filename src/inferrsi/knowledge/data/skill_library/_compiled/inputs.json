@@ -945,10 +945,10 @@
   "parallel-round-campaign": {
     "header": {
       "name": "parallel-round-campaign",
-      "description": "Use when one optimization campaign splits a single model tree into disjoint lanes and then accepts or retains that shared base as a whole. Covers freezing the outer-round budget and globs, rejecting directions that name code outside a lane, re-dispatching a lane that does not edit, returning a boot-breaking key once, and measuring one copy of the stacked tree on every device group that fits. The joint gate uses complete same-replica pairs. An unpaired pool of leftover samples is not a verdict."
+      "description": "Use when one optimization campaign splits a single model tree into disjoint lanes and then accepts or retains that shared base as a whole. Covers freezing the outer-round budget and globs, rejecting directions that name code outside a lane, re-dispatching a lane that does not edit, returning a boot-breaking key once, and measuring one copy of the stacked tree on every device group that fits. The joint gate uses complete same-replica pairs. An unpaired pool of leftover samples is not a verdict. A second copy of the same receipt is one arm; a different receipt for that arm drops the pair. Arrival order does not change the verdict."
     },
     "files": {
-      "SKILL.md": "c968a9baf700256c85274fc90e776f8815ef55f201d9081760172e9509be190b"
+      "SKILL.md": "852912267d797c99dc3623a3f8af82d1b1968241de19dde5b3dd9d192cf3c7e5"
     }
   },
   "performance-ceiling-analysis": {
