@@ -154,7 +154,7 @@ def test_structural_fingerprints_and_partial_commit_undo(tmp_path):
             source = (
                 body
                 + """\n
-STRUCTURAL_TABLE = dict({("z", 1), ("b", 2), ("k", 3)})
+STRUCTURAL_TABLE = dict(zip(("z", "b", "k"), range(3)))
 
 def structural_helper(value, choices=STRUCTURAL_TABLE):
     return value + len(choices)
