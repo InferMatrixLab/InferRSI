@@ -945,10 +945,10 @@
   "parallel-round-campaign": {
     "header": {
       "name": "parallel-round-campaign",
-      "description": "Use when one optimization campaign splits a single model tree into disjoint lanes and then accepts or retains that shared base as a whole. Covers freezing the outer-round budget and globs, rejecting directions that name code outside a lane, re-dispatching a lane that does not edit, returning a boot-breaking key once, and measuring one copy of the stacked tree on every device group that fits. The joint gate uses complete same-replica pairs. An unpaired pool of leftover samples is not a verdict. A repeated receipt is one arm only when its value and validity match. It counts only on the binding in the verified receipt plan passed beside the samples. A binding written on a sample does not choose the key. Replaying it under another key does not add a pair. A cross-key receipt with no plan entry is dropped. A plan entry that does not name a complete key drops that receipt. Any other conflict, or a value that is not a finite number, drops the pair. A sample that cannot be keyed drops the pair it belongs to. A side other than incumbent or candidate drops that pair. A key field of the wrong type names no pair. A sample that names no pair drops every pair. The close does not abort. Arrival order does not change the verdict."
+      "description": "Use when one optimization campaign splits a single model tree into disjoint lanes and then accepts or retains that shared base as a whole. Covers freezing the outer-round budget and globs, rejecting directions that name code outside a lane, re-dispatching a lane that does not edit, returning a boot-breaking key once, and measuring one copy of the stacked tree on every device group that fits. The joint gate uses complete same-replica pairs. An unpaired pool of leftover samples is not a verdict. A repeated receipt is one arm only when its value and validity match. It counts only on the binding in the verified receipt plan passed beside the samples. A binding written on a sample does not choose the key. Replaying it under another key does not add a pair. A cross-key receipt with no plan entry is dropped. A plan entry that does not name a complete key, or whose key fields use the wrong type, drops that receipt. Validity is the boolean true. Any other conflict, or a value that is not a finite number, drops the pair. A sample that cannot be keyed drops the pair it belongs to. A side other than incumbent or candidate drops that pair. A key field of the wrong type names no pair. A sample that names no pair drops every pair. The close does not abort. Arrival order does not change the verdict."
     },
     "files": {
-      "SKILL.md": "27042cd833c3cbfa5ba2953431964a99c206eca371c8832cf9a2a7c305c35e94"
+      "SKILL.md": "acb08ffdc7cd86d49b306b0d272ea5fbff5127e3483c2253c77872d624ee086e"
     }
   },
   "performance-ceiling-analysis": {
@@ -979,11 +979,10 @@
       "references/papers-20261015/references/inferencebench.md": "21f47111197a0b7f8d6384ea918d139dc8318a62ca3313ce060048271f50b639",
       "references/papers-20261015/references/prior-coverage.md": "35d47ac078591221fcb666219bcd824f9400fc17aafecdc0499d8336f7178238",
       "references/papers-20261015/references/vidur.md": "d38602af5219f5feeb49e6cd6bf53d66098c77fad141dae676f1d8a6743cf25d",
-      "references/roofline-contract.md": "e3ca119fe895aa1f0911855cc7f03ebc1099be0d366f0ee75cd399d3a9da0ceb",
+      "references/roofline-contract.md": "419ec4bcaec45ac579a133bce083d4f48779f26e664d7a86f720fa65f343b1d1",
       "references/roofline-example.json": "597cd3205df043cff3ae9d15924c77934e8d8eb300c00c4840f6bb2921f90faf",
-      "references/sm90-sm100-operator-sol.json": "eb71f9c350899124a17d7be26c96d1300371bc95fdc57b3bb79a48809644a497",
       "references/xllm-pd-handoff.md": "66226190ab90cab2057cdd867714725a084396fa9ccaa87efab8b14ca021bd2a",
-      "scripts/roofline.py": "bf64167a3d004cbd4d79e4fa9ea9b853f80e7d9b44628793a07fdeeeeade8923"
+      "scripts/roofline.py": "524de48a6764401695fe1444f1fa3d38f363069b0cd2fba4715a86ca4b28a5d4"
     }
   },
   "plan-activation-residency": {

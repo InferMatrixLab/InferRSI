@@ -12,7 +12,8 @@ description: >-
   binding in the verified receipt plan passed beside the samples. A binding
   written on a sample does not choose the key. Replaying it under another key
   does not add a pair. A cross-key receipt with no plan entry is dropped.
-  A plan entry that does not name a complete key drops that receipt.
+  A plan entry that does not name a complete key, or whose key fields use the
+  wrong type, drops that receipt. Validity is the boolean true.
   Any other conflict, or a value that is not a finite
   number, drops the pair. A sample that cannot be keyed drops the pair it
   belongs to. A side other than incumbent or candidate drops that pair.
@@ -43,7 +44,7 @@ metadata:
         "scope": "A fixed number of outer rounds over disjoint lanes. Joint close stacks the passing lanes into one tree and measures a copy of that tree on every device group that fits.",
         "prerequisites": "The outer-round budget, lane globs, gate metric and boot-breaking keys are frozen before round 1. Reading this skill does not start servers, hold devices or change the harness; those steps belong to the composing application and to parallel_round.",
         "input_contract": "The outer-round budget, one glob per lane, the incumbent tree, a direction for each lane, the campaign metric, and the list of boot-breaking keys.",
-        "produced_artifact": "One closed record per outer round. Each lane either edited inside its glob or was re-dispatched once and then dropped. The joint verdict uses only complete same-replica pairs. A repeated receipt is one arm only when its value and validity match. It counts only on the binding in the verified receipt plan passed beside the samples. A binding written on a sample does not choose the key. Replaying it under another key does not add a pair. A cross-key receipt with no plan entry is dropped. A plan entry that does not name a complete key drops that receipt. A different receipt, a different value, or a value that is not a finite number drops that pair. A sample that cannot be keyed drops the pair it belongs to. A side other than incumbent or candidate drops that pair. A key field of the wrong type names no pair. A sample that names no pair drops every pair. The close does not abort. Fewer complete pairs than the frozen minimum retains the incumbent; otherwise one median of those paired arms promotes a successor or retains the incumbent.",
+        "produced_artifact": "One closed record per outer round. Each lane either edited inside its glob or was re-dispatched once and then dropped. The joint verdict uses only complete same-replica pairs. A repeated receipt is one arm only when its value and validity match. It counts only on the binding in the verified receipt plan passed beside the samples. A binding written on a sample does not choose the key. Replaying it under another key does not add a pair. A cross-key receipt with no plan entry is dropped. A plan entry that does not name a complete key, or whose key fields use the wrong type, drops that receipt. Validity is the boolean true. A different receipt, a different value, or a value that is not a finite number drops that pair. A sample that cannot be keyed drops the pair it belongs to. A side other than incumbent or candidate drops that pair. A key field of the wrong type names no pair. A sample that names no pair drops every pair. The close does not abort. Fewer complete pairs than the frozen minimum retains the incumbent; otherwise one median of those paired arms promotes a successor or retains the incumbent.",
         "failure_modes": [
           "A direction names a file or symbol that is absent from the incumbent or outside the lane glob",
           "A hypothesis note or an edit outside the glob is submitted as the lane change",
@@ -147,7 +148,8 @@ validity match. It counts only on the binding in the verified receipt plan
 passed beside the samples. A binding written on a sample does not choose the
 key. Replaying that receipt under another key does not add a pair. A
 cross-key receipt with no plan entry is dropped. A plan entry that does not
-name a complete key drops that receipt. A
+name a complete key, or whose key fields use the wrong type, drops that
+receipt. Validity is the boolean true. A
 different receipt, a different value, or a value that is not a finite number
 drops the pair, and the arrival order does not choose between them. A sample
 that cannot be keyed drops the pair it belongs to. A side other than
