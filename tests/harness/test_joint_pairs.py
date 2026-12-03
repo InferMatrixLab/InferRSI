@@ -305,6 +305,32 @@ def test_exact_receipt_replay_counts_as_one_pair():
     assert verdict["pairs"] == 1
 
 
+def test_even_count_integer_medians_keep_exact_order():
+    huge_incumbent = 9007199254740993
+    huge_candidate = 9007199254740992
+    one = joint_verdict(
+        [
+            _sample("lane", "incumbent", huge_incumbent),
+            _sample("lane", "candidate", huge_candidate),
+        ],
+        minimum_pairs=1,
+    )
+    assert one["verdict"] == "promote"
+    assert one["pairs"] == 1
+    two = joint_verdict(
+        [
+            _sample("a", "incumbent", huge_incumbent, repetition=1),
+            _sample("a", "candidate", huge_candidate, repetition=1),
+            _sample("b", "incumbent", huge_incumbent, repetition=1),
+            _sample("b", "candidate", huge_candidate, repetition=1),
+        ],
+        minimum_pairs=2,
+    )
+    assert two["verdict"] == "promote"
+    assert two["pairs"] == 2
+    assert two["candidate"] < two["incumbent"]
+
+
 def test_an_overflowing_integer_measurement_drops_the_pair():
     verdict = joint_verdict(
         [

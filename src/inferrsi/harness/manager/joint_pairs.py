@@ -8,14 +8,19 @@ frozen minimum retains the incumbent.
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 
 
-def _median(values: list[float]) -> float:
+def _median(values: list):
+    """Even-count integer arms keep exact order. Floats still use true division."""
     ordered = sorted(values)
     mid = len(ordered) // 2
     if len(ordered) % 2:
         return ordered[mid]
-    return (ordered[mid - 1] + ordered[mid]) / 2
+    left, right = ordered[mid - 1], ordered[mid]
+    if type(left) is int and type(right) is int:
+        return Fraction(left + right, 2)
+    return (left + right) / 2
 
 
 def _invalid_measurement(sample: dict) -> bool:
