@@ -37,7 +37,7 @@ def recover(root):
         sync_directory(root)
         return
     target = safe_path(root, _TRACE)
-    trace = campaign_trace(root, groups)
+    trace = campaign_trace(groups)
     if _bind_trace(groups):
         durable_write_json(root / "state.json", state)
     _publish(target, trace, marker)
@@ -52,7 +52,7 @@ def save_state(root, state, writer):
         return
     target = safe_path(root, _TRACE)
     marker = safe_path(root, _PENDING)
-    trace = campaign_trace(root, groups)
+    trace = campaign_trace(groups)
     durable_write_json(marker, {"schema_version": trace["schema_version"]})
     durable_write_json(root / "state.json", state)
     _publish(target, trace, marker)

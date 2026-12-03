@@ -45,18 +45,9 @@ def test_invalid_step_results_are_rejected(tmp_path, invalid):
 
 
 def test_campaign_trace_groups_retry_diagnoses_without_duplicating_rounds(tmp_path):
-    archived = tmp_path / "diagnosis-traces" / "diagnosis-old.trace.json"
-    archived.parent.mkdir()
     older = {"id": "diagnosis-old", "recorded_at": 10, "reference_epoch": 0,
-             "trace_path": archived.relative_to(tmp_path).as_posix(), "bottleneck": "host"}
-    current = {**older, "id": "diagnosis-new", "recorded_at": 20,
-               "trace_path": "diagnosis.trace.json", "step_results": diagnosis_steps()}
-    data = {"schema_version": 1, "diagnosis_id": older["id"], "reference_epoch": 0,
-            "bottleneck": "host", "traceEvents": [
-                {"name": s["step"],
-                 "args": {"step": i, "status": s["status"], "result": s["result"]}}
-                for i, s in enumerate(diagnosis_steps(), 1)]}
-    archived.write_text(json.dumps(data), encoding="utf-8")
+             "step_results": diagnosis_steps(), "bottleneck": "host"}
+    current = {**older, "id": "diagnosis-new", "recorded_at": 20}
     old_attempt = {"kind": "round", "round_number": 1, "diagnosis_id": older["id"]}
     retry = {**old_attempt, "diagnosis_id": current["id"]}
     state = {"diagnoses": [older, {"id": "summary-only"}, current], "rounds": [],
@@ -73,10 +64,10 @@ def test_campaign_trace_groups_retry_diagnoses_without_duplicating_rounds(tmp_pa
     assert trace["round"] == 1
     assert [d["diagnosis_id"] for d in trace["diagnoses"]] == [older["id"], current["id"]]
     assert [e["pid"] for e in trace["traceEvents"]] == [1] * 7 + [2] * 7
+    assert [e["ts"] for e in trace["traceEvents"]] == [10_000_000] * 7 + [20_000_000] * 7
     assert all(e["args"]["round"] == 1 for e in trace["traceEvents"])
     expected = {"1": output.relative_to(tmp_path).as_posix()}
     assert older["trace_paths"] == current["trace_paths"] == expected
-    assert json.loads(archived.read_bytes()) == data
 
 
 def _exit_at_state_commit(root, number, state_committed):

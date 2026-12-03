@@ -38,9 +38,8 @@ without structured results has empty arrays. Campaigns using only summary
 evidence continue to record their diagnoses in `state.json`.
 
 If publication is interrupted, the next operation that acquires the session
-lock rebuilds the trace from round bindings committed in `state.json`.
-Historical per-diagnosis files are read only through those records. A leftover
-file without a committed diagnosis contributes no events.
+lock rebuilds the trace from the diagnoses and round bindings committed in
+`state.json`.
 
 For Perfetto, extract the complete object for the round you want. For example:
 

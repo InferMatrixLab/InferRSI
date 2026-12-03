@@ -4,7 +4,6 @@ from itertools import chain
 from pathlib import Path
 
 from ..records.evidence import read_regular
-from ..records.service_io import safe_path
 
 _STEPS = ("objective", "hotspot", "scope", "metrics", "attribution", "kernel", "confirmation")
 
@@ -17,10 +16,6 @@ def read_step_results(path: Path) -> list[dict]:
         steps = json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError) as exc:
         raise ValueError("--step-results must contain UTF-8 JSON") from exc
-    return _validate_steps(steps)
-
-
-def _validate_steps(steps):
     if not isinstance(steps, list) or len(steps) != len(_STEPS):
         raise ValueError("--step-results requires all seven bottleneck steps in order")
     results = []
@@ -36,29 +31,8 @@ def _validate_steps(steps):
     return results
 
 
-def _legacy_steps(root, diagnosis):
-    relative = f"diagnosis-traces/{diagnosis['id']}.trace.json"
-    if diagnosis["trace_path"] != relative:
-        raise ValueError("Unexpected legacy diagnosis trace path")
-    raw = read_regular(safe_path(root, relative), 256 << 10)
-    if len(raw) > 256 << 10:
-        raise ValueError("Oversized legacy diagnosis trace")
-    trace = json.loads(raw)
-    if (not isinstance(trace, dict) or trace.get("schema_version") != 1
-            or trace.get("diagnosis_id") != diagnosis["id"]
-            or trace.get("bottleneck") != diagnosis["bottleneck"]
-            or trace.get("reference_epoch") != diagnosis["reference_epoch"]):
-        raise ValueError("Legacy trace does not match its diagnosis")
-    try:
-        steps = [{**e["args"], "step": e["name"]} for e in trace["traceEvents"]]
-    except (KeyError, TypeError) as error:
-        raise ValueError("Invalid events in legacy diagnosis trace") from error
-    return _validate_steps(steps)
-
-
 def round_diagnoses(state: dict) -> dict:
-    structured = {d["id"]: d for d in state.get("diagnoses", ())
-                  if "step_results" in d or d.get("trace_path")}
+    structured = {d["id"]: d for d in state.get("diagnoses", ()) if "step_results" in d}
     if not structured:
         return {}
     groups = {}
@@ -83,17 +57,15 @@ def round_diagnoses(state: dict) -> dict:
     return groups
 
 
-def _round_trace(root: Path, number: int, diagnoses: list[dict]) -> dict:
+def _round_trace(number: int, diagnoses: list[dict]) -> dict:
     summaries, events = [], []
     for pid, diagnosis in enumerate(diagnoses, start=1):
-        steps = (diagnosis["step_results"] if "step_results" in diagnosis
-                 else _legacy_steps(root, diagnosis))
         identity = diagnosis["id"]
         summaries.append({
             "diagnosis_id": identity, "bottleneck": diagnosis["bottleneck"],
             "reference_epoch": diagnosis["reference_epoch"], "pid": pid,
         })
-        for index, step in enumerate(steps, start=1):
+        for index, step in enumerate(diagnosis["step_results"], start=1):
             events.append({
                 "name": f"R{number} / {step['step']}",
                 "cat": "bottleneck.diagnosis", "ph": "i", "s": "t",
@@ -105,7 +77,7 @@ def _round_trace(root: Path, number: int, diagnoses: list[dict]) -> dict:
     return {"schema_version": 3, "round": number, "diagnoses": summaries, "traceEvents": events}
 
 
-def campaign_trace(root: Path, groups: dict) -> dict:
+def campaign_trace(groups: dict) -> dict:
     return {"schema_version": 4, "traceEvents": [
-        _round_trace(root, number, groups[number]) for number in sorted(groups)
+        _round_trace(number, groups[number]) for number in sorted(groups)
     ]}
