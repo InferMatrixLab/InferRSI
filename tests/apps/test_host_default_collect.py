@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps import cli
+from inferrsi.apps.workflows import knowledge as knowledge_workflow
 from inferrsi.knowledge import atomic_generation, knowledge_find
 from inferrsi.knowledge.atomic_generation import SEAL, digest
 from inferrsi.knowledge.atomic_reader import AtomicReader
@@ -69,6 +70,29 @@ def test_collect_and_next_read_share_one_installed_generation(installed_selectio
     assert read["receipt"] == item["receipt"]
     assert read["bodies"] == [{"text": "See [criteria](references/criteria.md).\n"}]
     assert file_bytes(target) == before
+
+
+def test_catalog_defaults_use_installed_discovery(installed_selection, monkeypatch, capsys):
+    _, generation, seal = installed_selection
+    args = ["catalog-select", "analysis-example", "--token-budget", "262144"]
+    assert cli.main(args, bundled_seal=seal) == 0
+    installed = json.loads(capsys.readouterr().out)
+
+    def legacy_reader(*_args, **_kwargs):
+        pytest.fail("Apps must use the installed catalog for its default source")
+
+    monkeypatch.setattr(knowledge_workflow, "knowledge_reader", legacy_reader)
+    monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", generation)
+    prepared = knowledge_workflow.prepare_catalog_selection(
+        None, "analysis-example", token_budget=262144,
+    )
+    assert prepared["status"] == installed["status"] == "selection_required"
+    assert prepared["model_calls"] == installed["model_calls"] == 0
+    assert prepared["snapshot_id"] == installed["snapshot_id"]
+    catalog = prepared["prompt"]["catalog"]
+    assert catalog == installed["prompt"]["catalog"]
+    assert catalog["scope"]["sources"] == ["installed"]
+    assert catalog["scope"]["knowledge_generation"] == generation
 
 
 def test_host_discovery_prefers_its_verified_seal_to_an_inherited_pin(bundled, monkeypatch, capsys):

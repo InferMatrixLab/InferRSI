@@ -19,7 +19,7 @@ from ...knowledge.knowledge_find import (
     Corpus,
     Document,
     _flatten,
-    _skill_description,
+    _skill_header,
     find,
     launcher,
 )
@@ -309,7 +309,7 @@ class AtomicKnowledgeCLI:
         tags = tags if isinstance(tags, list) else []
         return {
             "title": guide_path.parent.name.replace("-", " "),
-            "summary": _skill_description(body),
+            "summary": _skill_header(body)[0],
             "tags": " ".join(tag for tag in tags if isinstance(tag, str)),
             "findings": "",
             "applicability": _flatten(metadata.get("applicability", {})),
