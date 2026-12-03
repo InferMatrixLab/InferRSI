@@ -122,7 +122,7 @@ def declarations(nodes):
 
 def raw_namespace(obj):
     """Read a real module or class dictionary without descriptor lookup on its type."""
-    owner = ModuleType if isinstance(obj, ModuleType) else type
+    owner = ModuleType if issubclass(type(obj), ModuleType) else type
     return owner.__dict__["__dict__"].__get__(obj)
 
 

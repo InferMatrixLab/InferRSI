@@ -43,9 +43,9 @@ def same_mapping(first, second):
 
 def instance_dict(value):
     """Return an instance's plain attribute dict without running user descriptors."""
-    kind = type(value)
-    getter = next((c.__dict__["__dict__"] for c in kind.__mro__ if "__dict__" in c.__dict__), None)
-    state = getter.__get__(value, kind) if type(getter) is GetSetDescriptorType else None
+    mro = type.__dict__["__mro__"].__get__(type(value))
+    getter = next((s["__dict__"] for s in map(raw_namespace, mro) if "__dict__" in s), None)
+    state = getter.__get__(value) if type(getter) is GetSetDescriptorType else None
     return state if type(state) is dict else None
 
 
@@ -61,7 +61,7 @@ def walk_containers(roots, *, defaults=None, instances=None):
         if kind is FunctionType and defaults is not None:
             pending.extend(defaults(value))
         if instances is not None and (state := instance_dict(value)) is not None:
-            instances.append((state, state.copy()))
+            instances.append((value, state, state.copy()))
             pending.extend(state.values())
         if kind in (dict, tuple, list, set, frozenset):
             children = tuple(chain.from_iterable(value.items())) if kind is dict else value

@@ -1588,6 +1588,44 @@ def test_failed_construction_that_mutates_a_live_object_requires_respawn(setup, 
     assert result["code"] == "in_doubt" and box.isolated and opaque.value == 42
 
 
+def test_failed_construction_that_replaces_a_live_object_dict_requires_respawn(setup):
+    module, _, _, box = setup
+
+    class Opaque:
+        def __init__(self):
+            self.value = 0
+
+    module.opaque = opaque = Opaque()
+
+    def replace_then_fail():
+        opaque.__dict__ = {"value": 0}
+        raise RuntimeError("construction failed")
+
+    module.replace_then_fail = replace_then_fail
+    result = box.install(patch(box, module.__name__, BASE + "\nCANDIDATE = replace_then_fail()\n"))
+    assert result["code"] == "in_doubt" and box.isolated and opaque.value == 0
+
+
+def test_checkpoint_sampling_runs_no_metaclass_hooks(setup):
+    module, _, _, box = setup
+    reads = []
+
+    class Recording(type):
+        def __getattribute__(cls, name):
+            if name in ("__mro__", "__dict__"):
+                reads.append(name)
+            return super().__getattribute__(name)
+
+    class Config(metaclass=Recording):
+        def __init__(self):
+            self.size = 1
+
+    module.CONFIG = Config()
+    reads.clear()
+    result = box.install(patch(box, module.__name__, BASE + "\nUNRELATED = 7\n"))
+    assert result["code"] == "ok" and module.UNRELATED == 7 and reads == []
+
+
 def test_failed_construction_that_leaves_a_live_object_unchanged_rolls_back(setup):
     module, _, _, box = setup
 

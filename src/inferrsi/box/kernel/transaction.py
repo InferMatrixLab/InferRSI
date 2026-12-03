@@ -18,7 +18,7 @@ from uuid import uuid4, uuid5
 from ..patch import PatchSpec, install_summary
 from ..protocol import BoxError, source_hash
 from . import jit, syntax
-from .journal import MISSING, Journal, same_mapping, walk_containers
+from .journal import MISSING, Journal, instance_dict, same_mapping, walk_containers
 from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_method_removals
 
 
@@ -338,7 +338,7 @@ class TransactionLog:
             return checkpoint.journal.owned_references(
                 chain.from_iterable(entry.undo for entry in self.stack),
                 (*checkpoint.mappings, *checkpoint.container_mappings),
-                checkpoint.containers,
+                (*checkpoint.containers, *((obj, ()) for obj, _, _ in checkpoint.instances)),
             )
 
         for closure in closures:
@@ -360,7 +360,8 @@ class TransactionLog:
         ):
             raise BoxError("in_doubt", "untracked bindings survived reversal")
         _verify_contents(checkpoint.containers)
-        if not all(same_mapping(state, before) for state, before in checkpoint.instances):
+        instances = checkpoint.instances  # Re-read: a replaced __dict__ is not a restore.
+        if not all(instance_dict(o) is d and same_mapping(d, b) for o, d, b in instances):
             raise BoxError("in_doubt", "native effects changed live object attributes")
         if self.state.snapshot() != checkpoint.state:
             raise BoxError("in_doubt", "request state reversal did not verify")
