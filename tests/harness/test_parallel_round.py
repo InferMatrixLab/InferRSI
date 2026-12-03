@@ -2075,6 +2075,28 @@ def test_replay_refuses_when_accepted_close_gate_is_swapped(tmp_path):
 
 
 @requires_posix_round_storage
+def test_replay_refuses_non_object_close_receipt(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(_sum_spec(), incumbent, round_dir)
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["accepted"] is True
+    evidence = round_dir / "runs" / "joint-close"
+    assert replay_joint_close_evidence(evidence)["verdict"] == "promote"
+    (round_dir / "close.json").write_text("null\n", encoding="utf-8")
+    refused = replay_joint_close_evidence(evidence)
+    assert refused["status"] == "refused"
+    assert refused["reason"] == "close receipt is not an object"
+    assert refused.get("verdict") != "promote"
+
+
+@requires_posix_round_storage
 def test_submit_refuses_while_close_runs_and_after_it_finishes(tmp_path):
     incumbent = tmp_path / "incumbent"
     _sum_tree(incumbent, "10", "10")

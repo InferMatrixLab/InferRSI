@@ -1212,6 +1212,12 @@ def replay_joint_close_evidence(evidence_dir: Path) -> dict:
             "composition": JOINT_COMPOSITION,
             "reason": f"close receipt unreadable: {exc}",
         }
+    if not isinstance(close, dict):
+        return {
+            "status": "refused",
+            "composition": JOINT_COMPOSITION,
+            "reason": "close receipt is not an object",
+        }
     evidence_digest = _joint_evidence_digest(evidence_dir)
     if close.get("evidence_digest") != evidence_digest:
         return {
