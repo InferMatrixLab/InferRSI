@@ -11,6 +11,7 @@ from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from inferrsi.knowledge.ranking_policy import DEFAULT_RANKING_POLICY, RankingPolicy
 from inferrsi.knowledge.ranking_replay import (
     delivery_difference,
+    ranked_items,
     replay_binding,
     replay_find,
     verify_replay,
@@ -330,3 +331,118 @@ def test_deleted_omitted_body_reports_corpus_changed_with_unreadable_diagnostics
     # Missing delivered/omitted in retained raises an explicit ValueError when pack is supplied.
     with pytest.raises(ValueError, match="Retained delivery lacks delivered"):
         verify_replay(binding, {"items": retained["items"]}, reloaded, pack=pack)
+
+
+@pytest.mark.parametrize("policy", [DEFAULT_RANKING_POLICY, CANDIDATE])
+def test_ordinary_find_and_delivery_replay_preserve_unreadable_semantics(library, policy):
+    """Unchanged corpus with a pre-existing unreadable hit reproduces both Find and delivery."""
+    (library / "demo" / "cases" / "bravo.md").unlink()
+    corpus = _corpus(library)
+
+    # 1. Ordinary Find keeps the unreadable hit in items (collect_unreadable=False).
+    raw_found = find(CUE, corpus, limit=2, pin_material=True, ranking_policy=policy)
+    assert len(raw_found["items"]) == 2
+    assert any("unreadable" in hit and hit["id"] == B for hit in raw_found["items"])
+    rank_binding = replay_binding(
+        query=CUE, limit=2, ranking_policy=raw_found["ranking_policy"], corpus=corpus,
+    )
+    assert rank_binding["collect_unreadable"] is False
+    rank_replay = verify_replay(rank_binding, {"items": raw_found["items"]}, _corpus(library))
+    assert rank_replay["replayed"]["corpus_matches"] is True
+    assert rank_replay["state"] == "reproduced" and rank_replay["mismatches"] == []
+    assert len(rank_replay["replayed"]["items"]) == 2
+    assert rank_replay["replayed"]["unreadable"] == []
+
+    # 2. Delivery flow collects unreadable hits separately (collect_unreadable=True).
+    collected_unreadable: list[dict] = []
+    delivery_found = find(
+        CUE, corpus, limit=2, pin_material=True, unreadable_hits=collected_unreadable,
+        ranking_policy=policy,
+    )
+    assert [hit["id"] for hit in delivery_found["items"]] == [A]
+    assert [hit["id"] for hit in collected_unreadable] == [B]
+    pack = _packer(library, CUE, 2)
+    packed = pack(delivery_found["items"], policy, 13)
+    delivery_binding = replay_binding(
+        query=CUE, limit=2, ranking_policy=delivery_found["ranking_policy"],
+        corpus=corpus, context_bytes=13,
+    )
+    assert delivery_binding["collect_unreadable"] is True
+    retained = {
+        "items": delivery_found["items"],
+        "delivered": [c["ref"] for c in packed["contexts"]],
+        "omitted": [o["ref"] for o in packed["context_omissions"]],
+    }
+    delivery_replay = verify_replay(delivery_binding, retained, _corpus(library), pack=pack)
+    assert delivery_replay["replayed"]["corpus_matches"] is True
+    assert delivery_replay["state"] == "reproduced" and delivery_replay["mismatches"] == []
+    assert [hit["ref"] for hit in delivery_replay["replayed"]["items"]] == ["checkout:" + A]
+    assert [hit["id"] for hit in delivery_replay["replayed"]["unreadable"]] == [B]
+
+    with pytest.raises(ValueError, match="collect_unreadable=True"):
+        replay_binding(
+            query=CUE, limit=2, ranking_policy=delivery_found["ranking_policy"],
+            corpus=corpus, context_bytes=13, collect_unreadable=False,
+        )
+
+
+@pytest.mark.parametrize("policy", [DEFAULT_RANKING_POLICY, CANDIDATE])
+def test_replay_from_disk_persisted_capture_and_replay_record(library, tmp_path, policy):
+    """Verify exact replay using inputs loaded strictly from disk (capture and replay file)."""
+    corpus = _corpus(library)
+    found = find(CUE, corpus, limit=2, pin_material=True, ranking_policy=policy)
+    pack = _packer(library, CUE, 2)
+    packed = pack(found["items"], policy, 13)
+    campaign = tmp_path / f"disk-{policy.policy_id}"
+    create_campaign(campaign, "replay")
+    capture_path, _ = save_retrieval(campaign, context_id="selected", result=packed)
+    binding_path = campaign / "replay_binding.json"
+    replay_record_path = campaign / "replay_record.json"
+    binding = replay_binding(
+        query=CUE, limit=2, ranking_policy=found["ranking_policy"],
+        corpus=corpus, context_bytes=13,
+    )
+    binding_path.write_text(json.dumps(binding), encoding="utf-8")
+    replay_record_path.write_text(
+        json.dumps({
+            "binding": binding,
+            "retained": {
+                "items": ranked_items(found["items"]),
+                "delivered": [c["ref"] for c in packed["contexts"]],
+                "omitted": [o["ref"] for o in packed["context_omissions"]],
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    # 1. Reload ONLY from the independent on-disk replay record (full ref + revision + score).
+    disk_record = json.loads(replay_record_path.read_text(encoding="utf-8"))
+    record_replay = verify_replay(
+        disk_record["binding"], disk_record["retained"], _corpus(library),
+        pack=_packer(library, CUE, 2),
+    )
+    assert record_replay["state"] == "reproduced" and record_replay["mismatches"] == []
+
+    # Score mismatch (including explicit None) on a score-bearing record still reports differs.
+    tampered = json.loads(replay_record_path.read_text(encoding="utf-8"))
+    tampered["retained"]["items"][0]["score"] = None
+    tampered_replay = verify_replay(
+        tampered["binding"], tampered["retained"], _corpus(library),
+        pack=_packer(library, CUE, 2),
+    )
+    assert tampered_replay["state"] == "differs" and tampered_replay["mismatches"]
+
+    # 2. Reload ONLY from the archived capture file + on-disk binding (capture items omit score).
+    saved, state = verify_capture(capture_path.read_bytes())
+    assert state == "verified"
+    assert all("score" not in item for item in saved["items"])
+    disk_binding = json.loads(binding_path.read_text(encoding="utf-8"))
+    disk_retained = {
+        "items": saved["items"],
+        "delivered": [c["ref"] for c in saved["contexts"]],
+        "omitted": [o["ref"] for o in saved["context_omissions"]],
+    }
+    capture_replay = verify_replay(
+        disk_binding, disk_retained, _corpus(library), pack=_packer(library, CUE, 2),
+    )
+    assert capture_replay["state"] == "reproduced" and capture_replay["mismatches"] == []

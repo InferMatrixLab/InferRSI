@@ -73,11 +73,19 @@ def _verify_replay_policy_receipt(recorded: object) -> tuple[dict, int]:
 
 
 def replay_binding(*, query: str, limit: int, ranking_policy: Mapping, corpus: Corpus,
-                   backend: str | None = None, context_bytes: int | None = None) -> dict:
+                   backend: str | None = None, context_bytes: int | None = None,
+                   collect_unreadable: bool | None = None) -> dict:
     """Record everything an exact replay of one Find and delivery depends on."""
     policy = RankingPolicy.from_configuration(ranking_policy)
+    if collect_unreadable is None:
+        collect_unreadable = context_bytes is not None
+    elif type(collect_unreadable) is not bool:
+        raise ValueError("Replay binding collect_unreadable must be a boolean")
+    if context_bytes is not None and not collect_unreadable:
+        raise ValueError("Delivery replay binding requires collect_unreadable=True")
     return {
         "query": query, "limit": limit, "backend": backend, "context_bytes": context_bytes,
+        "collect_unreadable": collect_unreadable,
         "ranking_policy": policy.receipt(), "scoring_version": RANKING_VERSION,
         "corpus_sha256": corpus_digest(corpus),
     }
@@ -86,9 +94,14 @@ def replay_binding(*, query: str, limit: int, ranking_policy: Mapping, corpus: C
 def _project_hit(item: Mapping) -> dict:
     ref = item.get("material_ref") or item.get("ref")
     if ref is not None:
-        return {"ref": ref, "revision": item.get("revision"), "score": item.get("score")}
+        projected: dict = {"ref": ref, "revision": item.get("revision")}
+        if "score" in item:
+            projected["score"] = item["score"]
+        return projected
     if "unreadable" in item:
-        projected: dict = {"score": item.get("score"), "unreadable": item["unreadable"]}
+        projected = {"unreadable": item["unreadable"]}
+        if "score" in item:
+            projected["score"] = item["score"]
         if "id" in item:
             projected["id"] = item["id"]
         if "path" in item:
@@ -110,9 +123,11 @@ def replay_find(binding: Mapping, corpus: Corpus, *,
 
     ``pack(hits, policy, context_bytes)`` assembles the delivery the same way the
     original call did and returns its ``contexts`` and ``context_omissions``.
-    Unreadable hits are collected separately (matching production delivery) and
-    returned under ``unreadable`` as diagnostics so ``pack`` receives only
-    readable pinned hits and corpus changes still report ``corpus_changed``.
+    When ``binding["collect_unreadable"]`` is true (default for delivery bindings
+    where ``context_bytes`` is set), unreadable hits are collected separately
+    under ``unreadable`` so ``pack`` receives only readable pinned hits. When
+    false (default for ordinary ranking-only Find bindings), unreadable hits stay
+    in ``items`` just as ordinary ``find(..., pin_material=True)`` returns them.
     When ``binding`` was produced under a different scoring version, its receipt
     integrity is still verified and ``scoring_matches`` is returned as ``False``
     without attempting to rebuild the rule under the newer runtime version.
@@ -128,6 +143,13 @@ def replay_find(binding: Mapping, corpus: Corpus, *,
         raise ValueError("Replay binding scoring_version differs from ranking_policy version")
     if pack is not None and binding["context_bytes"] is None:
         raise ValueError("Replay binding lacks the delivery byte budget")
+    collect_unreadable = binding.get("collect_unreadable")
+    if collect_unreadable is None:
+        collect_unreadable = binding["context_bytes"] is not None
+    elif type(collect_unreadable) is not bool:
+        raise ValueError("Replay binding collect_unreadable must be a boolean")
+    if (pack is not None or binding["context_bytes"] is not None) and not collect_unreadable:
+        raise ValueError("Delivery replay requires collect_unreadable=True")
 
     corpus_matches = binding["corpus_sha256"] == corpus_digest(corpus)
     if scoring_version != RANKING_VERSION:
@@ -145,8 +167,9 @@ def replay_find(binding: Mapping, corpus: Corpus, *,
 
     policy = RankingPolicy.from_configuration(recorded_receipt)
     unreadable: list[dict] = []
+    find_kwargs = {"unreadable_hits": unreadable} if collect_unreadable else {}
     result = find(binding["query"], corpus, limit=binding["limit"], pin_material=True,
-                  unreadable_hits=unreadable, ranking_policy=policy, backend=binding["backend"])
+                  ranking_policy=policy, backend=binding["backend"], **find_kwargs)
     replayed = {
         "scoring_matches": True,
         "corpus_matches": corpus_matches,
@@ -202,6 +225,14 @@ def _rank_mismatches(retained: list[dict], replayed: list[dict]) -> list[dict]:
     for rank in range(max(len(retained), len(replayed))):
         before = retained[rank] if rank < len(retained) else None
         after = replayed[rank] if rank < len(replayed) else None
+        if (
+            before is not None
+            and after is not None
+            and "score" not in before
+            and "score" in after
+            and before == {k: v for k, v in after.items() if k != "score"}
+        ):
+            continue
         if before != after:
             mismatches.append({"rank": rank + 1, "retained": before, "replayed": after})
     return mismatches
