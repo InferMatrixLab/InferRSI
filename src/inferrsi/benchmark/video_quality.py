@@ -9,7 +9,7 @@ from .validators import vbench
 
 
 def source_identity(source):
-    return vbench.digest(vbench.files_identity(source))
+    return vbench.digest(vbench.executable_files_identity(source))
 
 
 def identity(plan, source, *, phase, attempt):
@@ -90,10 +90,12 @@ def evaluate(protocol, candidate, baseline, directory, cache, *, phase, attempt,
              launch, deadline, python=None):
     plan = vbench.read(protocol / "quality.json")
     resources = vbench.read(protocol / "resources.json")
-    actual = vbench.files_identity(protocol)
+    actual = vbench.executable_files_identity(protocol)
     actual.pop("resources.json", None)
     if actual != resources:
         raise ValueError("Frozen video-quality protocol resources changed")
+    if vbench.protocol_resources_identity(protocol) != plan["resource_identity"]:
+        raise ValueError("Quality resource identity differs from the frozen protocol")
     if plan["evaluator_identity"] != vbench.evaluator_identity():
         raise ValueError("Quality evaluator differs from the frozen implementation")
     check_assets(plan)
@@ -117,7 +119,7 @@ def evaluate(protocol, candidate, baseline, directory, cache, *, phase, attempt,
     assessment = vbench.assess(plan, baseline_dir, candidate_dir,
                               baseline_binding, candidate_binding)
     check_assets(plan)
-    after = vbench.files_identity(protocol)
+    after = vbench.executable_files_identity(protocol)
     after.pop("resources.json", None)
     if after != resources:
         raise ValueError("Frozen video-quality protocol resources changed during execution")

@@ -44,7 +44,11 @@ directory; a write to protocol resources invalidates the evaluation. A manual
 `run --side baseline` requires candidate and baseline source digests to match.
 
 The request list, source metadata, adapter directory, upstream scorer resources
-and normalization are copied and hashed. The profile must contain exactly:
+and normalization are copied and hashed. Source and executable-resource identities
+include POSIX execute bits as well as content hashes. Sealing's write-bit changes
+do not alter that execution identity. The complete worker/resource identity is
+also part of the frozen protocol, so an executable-bit or scorer change cannot
+reuse the previous baseline cache. The profile must contain exactly:
 
 ```json
 {

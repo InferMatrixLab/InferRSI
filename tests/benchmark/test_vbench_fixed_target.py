@@ -1,5 +1,6 @@
 """Protocol properties and real CPU subprocesses; no model-quality claims."""
 
+import os
 import shutil
 import sys
 import time
@@ -126,7 +127,10 @@ def quality_fixture(tmp_path):
         " dimensions[name]=[sum(r['video_results'] for r in rows)/len(rows),rows]\n"
         "Path(a.result).write_text(json.dumps({'identity':json.loads("
         "(run/'identity.json').read_text()),'media_contract_passed':True,'dimensions':dimensions}))\n")
-    resources = vbench.files_identity(protocol)
+    plan = vbench.read(protocol / "quality.json")
+    plan["resource_identity"] = vbench.protocol_resources_identity(protocol)
+    write_json(protocol / "quality.json", plan)
+    resources = vbench.executable_files_identity(protocol)
     resources.pop("resources.json")
     write_json(protocol / "resources.json", resources)
     baseline, candidate = tmp_path / "baseline", tmp_path / "candidate"
@@ -236,6 +240,66 @@ def test_external_asset_change_prevents_cache_reuse(quality_fixture):
     Path(plan["assets"][0]["path"]).write_bytes(b"other model weights")
     with pytest.raises(ValueError, match="asset changed"):
         run_fixture(quality_fixture)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable permission semantics")
+def test_baseline_execute_bit_change_cannot_hit_previous_cache(quality_fixture, tmp_path):
+    entry = quality_fixture[1] / "entry.sh"
+    entry.write_text("#!/bin/sh\nexit 0\n")
+    entry.chmod(0o755)
+    before_bytes = entry.read_bytes()
+    before = run_fixture(quality_fixture)
+    entry.chmod(0o644)
+    after = run_fixture(quality_fixture, attempt="round-2", directory=tmp_path / "round-2")
+    assert entry.read_bytes() == before_bytes
+    assert (after["baseline_identity"]["source_sha256"]
+            != before["baseline_identity"]["source_sha256"])
+    assert after["baseline_evidence"] != before["baseline_evidence"]
+    assert Path(after["baseline_evidence"]).is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX executable permission semantics")
+def test_protocol_execute_bit_change_is_rejected_before_launch(quality_fixture):
+    run_fixture(quality_fixture)
+    protocol, baseline, candidate, cache, output = quality_fixture
+    generator = protocol / "adapter/generate.py"
+    generator.chmod(generator.stat().st_mode ^ 0o111)
+    with pytest.raises(ValueError, match="protocol resources changed"):
+        evaluate(protocol, candidate, baseline, output, cache, phase="search", attempt="round-1",
+                 launch=lambda *a, **k: pytest.fail("changed mode launched a worker"),
+                 deadline=time.monotonic() + 5)
+
+
+def test_changed_resource_cannot_reuse_cache_by_rewriting_only_resource_ledger(quality_fixture):
+    run_fixture(quality_fixture)
+    protocol, baseline, candidate, cache, output = quality_fixture
+    scorer = protocol / "score.py"
+    scorer.write_text(scorer.read_text() + "\n# changed worker\n")
+    ledger = vbench.executable_files_identity(protocol)
+    ledger.pop("resources.json")
+    write_json(protocol / "resources.json", ledger)
+    with pytest.raises(ValueError, match="resource identity differs"):
+        evaluate(protocol, candidate, baseline, output, cache, phase="search", attempt="round-1",
+                 launch=lambda *a, **k: pytest.fail("changed scorer launched a worker"),
+                 deadline=time.monotonic() + 5)
+
+
+@pytest.mark.parametrize("relative", ["generate-000000.json", "steps/score/result.json",
+                                     "steps/score/execution.json", "completed.json",
+                                     "observations.json"])
+def test_wrong_json_shapes_remain_inconclusive_offline(quality_fixture, relative, monkeypatch):
+    result = run_fixture(quality_fixture)
+    plan = vbench.read(quality_fixture[0] / "quality.json")
+    candidate = Path(result["candidate_evidence"]).parent
+    write_json(candidate / relative, [])
+    if relative != "completed.json":
+        manifest = vbench.read(candidate / "completed.json")
+        manifest["evidence"][relative] = sha256(candidate / relative)
+        write_json(candidate / "completed.json", manifest)
+    monkeypatch.setattr("subprocess.Popen", lambda *a, **k: pytest.fail("offline process"))
+    assessment = vbench.assess(plan, Path(result["baseline_evidence"]).parent, candidate,
+                               result["baseline_identity"], result["candidate_identity"])
+    assert assessment["verdict"] == "INCONCLUSIVE"
 
 
 def test_search_evidence_copied_to_final_has_no_final_identity(quality_fixture, tmp_path):

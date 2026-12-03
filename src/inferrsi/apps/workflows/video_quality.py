@@ -46,8 +46,8 @@ def prepare(args):
         if path.is_symlink() or not path.is_file():
             raise ValueError("External model/scorer assets must be regular files")
         plan["assets"].append({"path": str(path), "sha256": vbench.sha256(path)})
-    inputs = {"adapter": vbench.files_identity(adapter),
-              "scorer": vbench.files_identity(upstream / "vbench")}
+    inputs = {"adapter": vbench.executable_files_identity(adapter),
+              "scorer": vbench.executable_files_identity(upstream / "vbench")}
     plan["source_files"] = inputs
     output.mkdir(parents=True)
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
@@ -59,18 +59,19 @@ def prepare(args):
     (output / "quality.py").write_text(
         "from inferrsi.apps.workflows.video_quality import script_main\n"
         "raise SystemExit(script_main())\n", encoding="utf-8")
-    write_json(output / "quality.json", plan)
-    if (vbench.files_identity(adapter) != inputs["adapter"]
-            or vbench.files_identity(upstream / "vbench") != inputs["scorer"]
-            or vbench.files_identity(output / "adapter") != inputs["adapter"]
-            or vbench.files_identity(output / "scorer/vbench") != inputs["scorer"]):
+    if (vbench.executable_files_identity(adapter) != inputs["adapter"]
+            or vbench.executable_files_identity(upstream / "vbench") != inputs["scorer"]
+            or vbench.executable_files_identity(output / "adapter") != inputs["adapter"]
+            or vbench.executable_files_identity(output / "scorer/vbench") != inputs["scorer"]):
         raise ValueError("Quality resources changed during preparation")
     copied_scoring = (output / "normalization-source.py").read_text(encoding="utf-8")
     if (vbench.digest(vbench.read(output / "source-metadata.json"))
             != plan["source_metadata_sha256"]
             or vbench.normalization(copied_scoring) != plan["scoring"]):
         raise ValueError("Metadata or scoring constants changed during preparation")
-    write_json(output / "resources.json", vbench.files_identity(output))
+    plan["resource_identity"] = vbench.protocol_resources_identity(output)
+    write_json(output / "quality.json", plan)
+    write_json(output / "resources.json", vbench.executable_files_identity(output))
     return {"protocol": str(output), "target_sha256": vbench.digest(plan),
             "evaluation_scope": plan["evaluation_scope"], "prompt_count": plan["prompt_count"],
             "seed_count": plan["seed_count"], "videos": len(plan["requests"]),

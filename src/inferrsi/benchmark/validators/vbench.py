@@ -54,6 +54,20 @@ def files_identity(root):
     return result
 
 
+def executable_files_identity(root):
+    """Bind contents and POSIX execute bits; ignore sealing's write-bit changes."""
+    root = Path(root)
+    return {name: {"sha256": checksum, "execute_bits": (root / name).stat().st_mode & 0o111}
+            for name, checksum in files_identity(root).items()}
+
+
+def protocol_resources_identity(root):
+    resources = executable_files_identity(root)
+    for name in ("quality.json", "resources.json"):
+        resources.pop(name, None)
+    return resources
+
+
 def normalization(source):
     """Read upstream scoring constants as literals without executing caller code."""
     names = {"NORMALIZE_DIC", "DIM_WEIGHT", "QUALITY_LIST", "SEMANTIC_LIST",
@@ -183,6 +197,8 @@ def canonical_observations(plan, directory, identity):
     outputs, videos_by_prompt = {}, {}
     for request in plan["requests"]:
         payload = read(directory / ("generate-" + request["id"] + ".json"))
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid retained generation request")
         output = payload.get("output")
         expected = {**request, "generation": plan["generation"], "identity": identity,
                     "output": output}
@@ -197,7 +213,8 @@ def canonical_observations(plan, directory, identity):
         raise ValueError("Retained scoring metadata differs from the frozen generation requests")
     raw_path = directory / "steps/score/result.json"
     scored = read(raw_path)
-    if scored.get("identity") != identity or scored.get("media_contract_passed") is not True:
+    if (not isinstance(scored, dict) or scored.get("identity") != identity
+            or scored.get("media_contract_passed") is not True):
         raise ValueError("Scorer identity or media integrity mismatch")
     results = scored["dimensions"]
     aggregate(plan, results)
@@ -222,10 +239,10 @@ def inspect_run(plan, directory, identity):
     if identity.get("protocol_sha256") != digest(plan):
         raise ValueError("Quality identity belongs to another frozen target protocol")
     record = read(directory / "completed.json")
-    if record.get("identity") != identity:
+    if not isinstance(record, dict) or record.get("identity") != identity:
         raise ValueError("Quality completion belongs to another attempt, phase or source")
     expected_files = record.get("evidence", {})
-    if not expected_files:
+    if not isinstance(expected_files, dict) or not expected_files:
         raise ValueError("Missing quality evidence")
     for relative, expected in expected_files.items():
         path = directory / relative
@@ -241,7 +258,8 @@ def inspect_run(plan, directory, identity):
     for stage in stages:
         relative = "steps/" + stage + "/execution.json"
         execution = read(directory / relative)
-        if (relative not in expected_files or execution.get("status") != "completed"
+        if (relative not in expected_files or not isinstance(execution, dict)
+                or execution.get("status") != "completed"
                 or execution.get("returncode") != 0
                 or execution.get("cleanup_verified") is not True):
             raise ValueError("Incomplete or unconfirmed quality execution")
@@ -250,7 +268,8 @@ def inspect_run(plan, directory, identity):
     if any(name not in expected_files for name in required):
         raise ValueError("Missing retained score, metadata or canonical observations")
     scored = read(directory / results_path)
-    if scored.get("identity") != identity or scored.get("media_contract_passed") is not True:
+    if (not isinstance(scored, dict) or scored.get("identity") != identity
+            or scored.get("media_contract_passed") is not True):
         raise ValueError("Scorer identity or media integrity mismatch")
     if read(directory / "observations.json") != canonical_observations(plan, directory, identity):
         raise ValueError("Canonical observations disagree with retained raw scoring evidence")
@@ -291,7 +310,8 @@ def coverage(plan, directory):
     for request in plan["requests"]:
         try:
             receipt = read(directory / "steps" / ("generate-" + request["id"]) / "execution.json")
-            if (receipt.get("status") == "completed" and receipt.get("returncode") == 0
+            if (isinstance(receipt, dict) and receipt.get("status") == "completed"
+                    and receipt.get("returncode") == 0
                     and receipt.get("cleanup_verified") is True
                     and (directory / request["media"]).is_file()):
                 completed += 1
