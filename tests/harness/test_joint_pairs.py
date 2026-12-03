@@ -306,6 +306,8 @@ def test_exact_receipt_replay_counts_as_one_pair():
 
 
 def test_even_count_integer_medians_keep_exact_order():
+    import json
+
     huge_incumbent = 9007199254740993
     huge_candidate = 9007199254740992
     one = joint_verdict(
@@ -317,6 +319,7 @@ def test_even_count_integer_medians_keep_exact_order():
     )
     assert one["verdict"] == "promote"
     assert one["pairs"] == 1
+    json.dumps(one)
     two = joint_verdict(
         [
             _sample("a", "incumbent", huge_incumbent, repetition=1),
@@ -329,6 +332,66 @@ def test_even_count_integer_medians_keep_exact_order():
     assert two["verdict"] == "promote"
     assert two["pairs"] == 2
     assert two["candidate"] < two["incumbent"]
+    json.dumps(two)
+    half = joint_verdict(
+        [
+            _sample("a", "incumbent", 1, repetition=1),
+            _sample("a", "candidate", 0, repetition=1),
+            _sample("b", "incumbent", 2, repetition=1),
+            _sample("b", "candidate", 1, repetition=1),
+        ],
+        minimum_pairs=2,
+    )
+    assert half["verdict"] == "promote"
+    assert half["incumbent"] == 1.5
+    assert half["candidate"] == 0.5
+    json.dumps(half)
+
+
+def test_even_count_float_medians_keep_one_step_improvements():
+    import json
+    import math
+
+    lower = joint_verdict(
+        [
+            _sample("a", "incumbent", 1.0000000000000004, repetition=1),
+            _sample("a", "candidate", 1.0000000000000002, repetition=1),
+            _sample("b", "incumbent", 1.0000000000000007, repetition=1),
+            _sample("b", "candidate", 1.0000000000000004, repetition=1),
+        ],
+        minimum_pairs=2,
+        better="lower",
+    )
+    assert lower["verdict"] == "promote"
+    json.dumps(lower)
+    higher = joint_verdict(
+        [
+            _sample("a", "incumbent", 1.0000000000000002, repetition=1),
+            _sample("a", "candidate", 1.0000000000000004, repetition=1),
+            _sample("b", "incumbent", 1.0000000000000004, repetition=1),
+            _sample("b", "candidate", 1.0000000000000007, repetition=1),
+        ],
+        minimum_pairs=2,
+        better="higher",
+    )
+    assert higher["verdict"] == "promote"
+    json.dumps(higher)
+    large = 1.7e308
+    large_candidate = math.nextafter(large, 0.0)
+    large_lower = joint_verdict(
+        [
+            _sample("a", "incumbent", large, repetition=1),
+            _sample("a", "candidate", large_candidate, repetition=1),
+            _sample("b", "incumbent", large, repetition=1),
+            _sample("b", "candidate", large_candidate, repetition=1),
+        ],
+        minimum_pairs=2,
+        better="lower",
+    )
+    assert large_lower["verdict"] == "promote"
+    assert math.isfinite(large_lower["incumbent"])
+    assert math.isfinite(large_lower["candidate"])
+    json.dumps(large_lower)
 
 
 def test_an_overflowing_integer_measurement_drops_the_pair():

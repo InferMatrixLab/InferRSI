@@ -7,21 +7,37 @@ frozen minimum retains the incumbent.
 
 from __future__ import annotations
 
+import json
 import math
 from fractions import Fraction
 
 
-def _median(values: list):
-    """Even-count integer arms keep exact order. Floats still use true division."""
+def _as_fraction(value) -> Fraction:
+    """Keep the exact binary value for ints and finite floats."""
+    return Fraction(value)
+
+
+def _exact_median(values: list) -> Fraction:
+    """Median as an exact Fraction so one-step float wins and huge ints stay ordered."""
     ordered = sorted(values)
     mid = len(ordered) // 2
     if len(ordered) % 2:
-        return ordered[mid]
-    left, right = ordered[mid - 1], ordered[mid]
-    if type(left) is int and type(right) is int:
-        return Fraction(left + right, 2)
-    return (left + right) / 2
+        return _as_fraction(ordered[mid])
+    return (_as_fraction(ordered[mid - 1]) + _as_fraction(ordered[mid])) / 2
 
+
+def _report_median(exact: Fraction):
+    """JSON-safe reported median. Integral means stay int; otherwise use float()."""
+    if exact.denominator == 1:
+        return int(exact)
+    return float(exact)
+
+
+def _strictly_better(candidate_values: list, incumbent_values: list, better: str) -> bool:
+    """Compare exact medians. Round only the reported values, not the gate."""
+    candidate = _exact_median(candidate_values)
+    incumbent = _exact_median(incumbent_values)
+    return candidate < incumbent if better == "lower" else candidate > incumbent
 
 def _invalid_measurement(sample: dict) -> bool:
     """A measurement is a finite number marked ok. Booleans and infinities are not."""
@@ -266,14 +282,16 @@ def joint_verdict(
             "pairs": len(pairs),
             "dropped": dropped,
         }
-    incumbent = _median([item["incumbent"] for item in pairs])
-    candidate = _median([item["candidate"] for item in pairs])
-    improved = candidate < incumbent if better == "lower" else candidate > incumbent
-    return {
+    incumbent_values = [item["incumbent"] for item in pairs]
+    candidate_values = [item["candidate"] for item in pairs]
+    improved = _strictly_better(candidate_values, incumbent_values, better)
+    result = {
         "verdict": "promote" if improved else "retain",
         "reason": "complete pairs" if improved else "not strictly better",
-        "incumbent": incumbent,
-        "candidate": candidate,
+        "incumbent": _report_median(_exact_median(incumbent_values)),
+        "candidate": _report_median(_exact_median(candidate_values)),
         "pairs": len(pairs),
         "dropped": dropped,
     }
+    json.dumps(result)
+    return result
