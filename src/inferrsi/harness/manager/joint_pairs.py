@@ -74,6 +74,19 @@ def _plan_key(receipt_plan, receipt):
     return "ok", key
 
 
+def _pair_key(sample):
+    """The pair a bad sample belongs to, when that pair can still be named."""
+    if not isinstance(sample, dict):
+        return None
+    needed = ("replica", "workload", "repetition")
+    if any(key not in sample for key in needed):
+        return None
+    key = (sample["replica"], sample["workload"], sample["repetition"])
+    if not _hashable(key):
+        return None
+    return key
+
+
 def _usable_sample(sample) -> bool:
     """A sample that cannot be keyed is dropped. It must not abort the close."""
     if not isinstance(sample, dict):
@@ -160,13 +173,29 @@ def pair_samples(samples: list[dict], receipt_plan=None) -> tuple[list[dict], li
     """Return complete pairs and the pairs dropped for a missing or conflicting arm."""
     frozen, conflicts = _receipt_bindings(samples, receipt_plan)
     grouped: dict[tuple, dict[str, list]] = {}
+    poisoned = set()
     for sample in samples:
         if not _usable_sample(sample):
+            key = _pair_key(sample)
+            if key is not None:
+                poisoned.add(key)
             continue
         key = (sample["replica"], sample["workload"], sample["repetition"])
         grouped.setdefault(key, {}).setdefault(sample["side"], []).append(sample)
+    for key in poisoned:
+        grouped.setdefault(key, {})
     pairs, dropped = [], []
     for replica, workload, repetition in sorted(grouped):
+        if (replica, workload, repetition) in poisoned:
+            dropped.append(
+                {
+                    "replica": replica,
+                    "workload": workload,
+                    "repetition": repetition,
+                    "reason": "unkeyable sample",
+                }
+            )
+            continue
         arms = grouped[(replica, workload, repetition)]
         ready, reasons = {}, []
         for side in ("incumbent", "candidate"):

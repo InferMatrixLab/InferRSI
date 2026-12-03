@@ -265,6 +265,31 @@ def test_boolean_and_infinite_measurements_do_not_promote():
     assert infinite["dropped"][0]["reason"] == "incumbent invalid measurement"
 
 
+def test_an_unkeyable_row_beside_a_valid_arm_drops_that_pair():
+    listed = _sample("lane", "candidate", 120, receipt=["c-2"])
+    missing = _sample("lane", "candidate", 120)
+    del missing["side"]
+    rows = [
+        _sample("lane", "incumbent", 100),
+        _sample("lane", "candidate", 80),
+    ]
+    for bad in (listed, missing):
+        verdicts = [
+            joint_verdict(list(order), minimum_pairs=1)
+            for order in itertools.permutations(rows + [bad])
+        ]
+        assert all(item["verdict"] == "retain" and item["pairs"] == 0 for item in verdicts)
+        assert all(item["dropped"][0]["reason"] == "unkeyable sample" for item in verdicts)
+    other = [
+        _sample("lane", "incumbent", 100, repetition=2),
+        _sample("lane", "candidate", 70, repetition=2),
+    ]
+    verdict = joint_verdict(rows + [listed] + other, minimum_pairs=1)
+    assert verdict["verdict"] == "promote"
+    assert verdict["pairs"] == 1
+    assert verdict["candidate"] == 70
+
+
 def test_an_unkeyable_sample_drops_the_pair_instead_of_raising():
     listed = _sample("lane", "candidate", 80, receipt=["cand-1"])
     missing = _sample("lane", "candidate", 80)
