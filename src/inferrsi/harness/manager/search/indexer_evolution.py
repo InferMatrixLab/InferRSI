@@ -20,6 +20,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+from ...records import service_io
 from ...records.artifact_primitives import digest, file_lock, sha256
 from ...records.atomic_json import atomic_write_json, durable_write_json
 from ...records.evidence import sanitized_text
@@ -317,6 +318,9 @@ def _load_and_validate_dev_session(
             raise ValueError(
                 f"{tag}: frozen ranking policy source differs between campaign and plan"
             )
+        # Consistent with service_io.no_fingerprints: service_reuse state (including contexts)
+        # must not carry fingerprint/sha256/digest fields.
+        service_io.no_fingerprints(state)
     else:
         if digest(plan) != state.get("plan_digest"):
             raise ValueError(f"{tag}: frozen session plan_digest mismatch")
@@ -436,45 +440,30 @@ def _collect_one_session(
     capture_queries: list[dict] = []
     seen_paths: set[Path] = set()
 
-    def _register_capture(path: Path, expected_sha: object) -> None:
+    def _register_capture(ref: Mapping) -> None:
+        raw_path = ref.get("path")
+        if not isinstance(raw_path, str):
+            return
+        path = session_root / raw_path
         resolved = path.resolve()
         if resolved in seen_paths:
             return
         if not resolved.is_relative_to(session_root):
             raise ValueError(f"{tag}: knowledge capture escapes session directory")
-        has_valid_sha = isinstance(expected_sha, str) and bool(_SHA256_RE.fullmatch(expected_sha))
-        if not is_service_reuse:
-            # Standard sessions must bind every capture in state["contexts"] to a valid SHA-256.
-            if not has_valid_sha:
-                return
-        elif expected_sha is not None and not has_valid_sha:
-            return
-        seen_paths.add(resolved)
         eid = f"{tag}:capture:{path.stem}"
-        entry: dict = {
-            "evidence_id": eid,
-            "split": development_split,
-            "kind": "knowledge_capture",
-            "path": resolved,
-        }
         is_find = False
-        raw, _ = _read_bounded_regular(resolved, MAX_CONTEXT_CAPTURE_BYTES)
-        if has_valid_sha:
-            assert isinstance(expected_sha, str)
-            entry["expected_sha256"] = expected_sha
-            if raw is not None and _sha256_bytes(raw) == expected_sha:
-                parsed, vstate, _ = _verify_any_capture(raw)
-                if parsed is not None and vstate == "verified":
-                    capture_queries.append(_summarize_capture_query(parsed, eid))
-                    retrieval = parsed.get("retrieval")
-                    is_find = (
-                        isinstance(retrieval, Mapping) and retrieval.get("entrypoint") == "find"
-                    )
-        else:
-            # service_reuse omits sha256 by protocol (service_io.no_fingerprints); bind delivery
-            # strictly to service_knowledge_context whose context_id matches the recorded stem.
-            entry["expected_capture_kind"] = _SERVICE_CAPTURE_KIND
-            entry["expected_context_id"] = path.stem
+        if is_service_reuse:
+            service_io.no_fingerprints(dict(ref))
+            seen_paths.add(resolved)
+            entry: dict = {
+                "evidence_id": eid,
+                "split": development_split,
+                "kind": "knowledge_capture",
+                "path": resolved,
+                "expected_capture_kind": _SERVICE_CAPTURE_KIND,
+                "expected_context_id": path.stem,
+            }
+            raw, _ = _read_bounded_regular(resolved, MAX_CONTEXT_CAPTURE_BYTES)
             if raw is not None:
                 parsed, vstate, cap_kind = _verify_any_capture(raw)
                 if (
@@ -489,14 +478,42 @@ def _collect_one_session(
                     is_find = (
                         isinstance(retrieval, Mapping) and retrieval.get("entrypoint") == "find"
                     )
+        else:
+            expected_sha = ref.get("sha256")
+            if not isinstance(expected_sha, str) or not _SHA256_RE.fullmatch(expected_sha):
+                return
+            seen_paths.add(resolved)
+            entry = {
+                "evidence_id": eid,
+                "split": development_split,
+                "kind": "knowledge_capture",
+                "path": resolved,
+                "expected_sha256": expected_sha,
+                "expected_capture_kind": "knowledge_context",
+                "expected_context_id": path.stem,
+            }
+            raw, _ = _read_bounded_regular(resolved, MAX_CONTEXT_CAPTURE_BYTES)
+            if raw is not None and _sha256_bytes(raw) == expected_sha:
+                parsed, vstate, cap_kind = _verify_any_capture(raw)
+                if (
+                    parsed is not None
+                    and vstate == "verified"
+                    and cap_kind == "knowledge_context"
+                    and parsed.get("context_id") == path.stem
+                ):
+                    capture_queries.append(_summarize_capture_query(parsed, eid))
+                    retrieval = parsed.get("retrieval")
+                    is_find = (
+                        isinstance(retrieval, Mapping) and retrieval.get("entrypoint") == "find"
+                    )
         if is_find:
             find_capture_entries.append(entry)
         else:
             other_capture_entries.append(entry)
 
     for ref in state.get("contexts", []):
-        if isinstance(ref, Mapping) and isinstance(ref.get("path"), str):
-            _register_capture(session_root / ref["path"], ref.get("sha256"))
+        if isinstance(ref, Mapping):
+            _register_capture(ref)
 
     best_raw = state.get("best") if isinstance(state.get("best"), Mapping) else {}
     timing = None

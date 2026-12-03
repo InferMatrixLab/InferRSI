@@ -1606,26 +1606,17 @@ def test_trace_summary_ignores_capture_whose_bytes_disagree_with_expected_sha(tm
     cap_path.write_text(json.dumps(second_cap), encoding="utf-8")
 
     plan = {
-        "schema_version": 3,
-        "evaluation_mode": "service_reuse",
-        "task": "project:example-engine",
-        "diagnosis_required": False,
-        "ranking_policy": H0_RECEIPT,
-        "evaluation_settings": {"protocol_id": "example-proto"},
-    }
-    campaign = {
+        "schema_version": 1,
         "campaign_id": "camp-sha-check",
-        "evaluation_mode": "service_reuse",
-        "protocol_id": "example-proto",
-        "diagnosis_required": False,
-        "ranking_policy": H0_RECEIPT,
+        "split": "development",
     }
     state = {
-        "schema_version": 2,
-        "protocol_id": "example-proto",
+        "schema_version": 1,
+        "plan_digest": _record_digest(plan),
         "state": "completed",
+        "stop_reason": "round_limit_reached",
+        "best": {"kind": "candidate", "candidate_id": "c1", "score": 1.1},
         "rounds": [],
-        "attempts": [],
         "contexts": [
             {
                 "path": "knowledge/cap-001.json",
@@ -1636,7 +1627,6 @@ def test_trace_summary_ignores_capture_whose_bytes_disagree_with_expected_sha(tm
         ],
     }
     (sdir / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
-    (sdir / "campaign.json").write_text(json.dumps(campaign), encoding="utf-8")
     (sdir / "state.json").write_text(json.dumps(state), encoding="utf-8")
 
     evidence = collect_session_trace_evidence([sdir], output_dir=tmp_path / "traces")
@@ -2061,3 +2051,76 @@ def test_service_reuse_mismatched_context_id_and_wrong_kind_are_omitted_not_deli
         "service_knowledge_context"
     )
     assert omitted["session_01:capture:wrong-kind"]["actual_capture_kind"] == "knowledge_context"
+
+    # A service_reuse state["contexts"] row carrying a sha256 fingerprint is rejected at
+    # ingestion before any summary or delivery is produced (matching service_io.no_fingerprints).
+    wrong_id_sha = hashlib.sha256(
+        (svc / "knowledge" / "read-001.json").read_bytes()
+    ).hexdigest()
+    svc_fp = tmp_path / "svc_with_sha_ref"
+    (svc_fp / "knowledge").mkdir(parents=True)
+    (svc_fp / "knowledge" / "read-001.json").write_text(
+        json.dumps(wrong_id_cap), encoding="utf-8",
+    )
+    (svc_fp / "plan.json").write_text(json.dumps(svc_plan), encoding="utf-8")
+    (svc_fp / "campaign.json").write_text(json.dumps(svc_campaign), encoding="utf-8")
+    (svc_fp / "state.json").write_text(
+        json.dumps({
+            **svc_state,
+            "contexts": [{
+                "path": "knowledge/read-001.json",
+                "kind": "delivered_context",
+                "round": 1,
+                "sha256": wrong_id_sha,
+            }],
+        }),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="File fingerprints are not part of the service-reuse"):
+        validate_dev_session_dirs([svc_fp])
+    out_fp = tmp_path / "out_svc_fp"
+    with pytest.raises(ValueError, match="File fingerprints are not part of the service-reuse"):
+        collect_session_trace_evidence([svc_fp], output_dir=out_fp)
+    assert not out_fp.exists()
+
+    # Standard sessions enforce kind + context_id even when sha256 matches the bytes on disk.
+    std_mis = tmp_path / "std_mismatch"
+    (std_mis / "knowledge").mkdir(parents=True)
+    _, std_wrong_id_sha = _write_verified_capture(
+        std_mis / "knowledge" / "cap-expected.json",
+        "cap-other-id",
+        "STD_WRONG_ID_MARKER",
+    )
+    (std_mis / "knowledge" / "svc-in-std.json").write_text(
+        json.dumps(good_find), encoding="utf-8",
+    )
+    svc_in_std_sha = hashlib.sha256(
+        (std_mis / "knowledge" / "svc-in-std.json").read_bytes()
+    ).hexdigest()
+    std_plan = {"schema_version": 1, "campaign_id": "std-mis", "split": "development"}
+    std_state = {
+        "schema_version": 1,
+        "plan_digest": _record_digest(std_plan),
+        "state": "completed",
+        "rounds": [],
+        "contexts": [
+            {"path": "knowledge/cap-expected.json", "sha256": std_wrong_id_sha},
+            {"path": "knowledge/svc-in-std.json", "sha256": svc_in_std_sha},
+        ],
+    }
+    (std_mis / "plan.json").write_text(json.dumps(std_plan), encoding="utf-8")
+    (std_mis / "state.json").write_text(json.dumps(std_state), encoding="utf-8")
+    std_entries = collect_session_trace_evidence([std_mis], output_dir=tmp_path / "out_std_mis")
+    std_trace = json.loads(std_entries[0]["path"].read_text(encoding="utf-8"))
+    assert std_trace["knowledge_queries"] == []
+    std_prompt, std_receipt = pack_evolver_context(
+        std_entries,
+        parent_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        context_bytes=65536,
+    )
+    assert [e["evidence_id"] for e in std_receipt["delivered_evidence"]] == ["session_01:trace"]
+    assert "STD_WRONG_ID_MARKER" not in std_prompt
+    std_omitted = {item["evidence_id"]: item for item in std_receipt["omitted_evidence"]}
+    assert std_omitted["session_01:capture:cap-expected"]["reason"] == "context_id_mismatch"
+    assert std_omitted["session_01:capture:svc-in-std"]["reason"] == "capture_kind_mismatch"
