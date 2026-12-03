@@ -28,7 +28,6 @@ def test_phibench_cpu_task_scores_baseline_and_reference_candidate(tmp_path):
     assert revision == SUITE_REVISION
     assert not subprocess.check_output([*git, "status", "--porcelain"], text=True).strip()
     package = root / "tasks" / TASK / "task"
-    # Docker rejects CPU limits above the host's available CPUs.
     cpu_limit = min(8, len(os.sched_getaffinity(0)))
 
     for mode in ("noop", "oracle"):
@@ -57,8 +56,6 @@ def test_phibench_cpu_task_scores_baseline_and_reference_candidate(tmp_path):
         assert result["task"]["gpus"] == 0
         assert result["mode"] == mode
         assert math.isfinite(result["score"]["reward"]), result
-        # The unchanged baseline can legitimately miss the speedup gate.
-        # This integration test checks grading, without requiring a speedup.
         assert set(result["score"]["hard_fail_reasons"]) <= {"speedup_not_above_baseline"}, (
             result
         )
@@ -76,7 +73,6 @@ def test_phibench_cpu_task_scores_baseline_and_reference_candidate(tmp_path):
         captured_patch = patch_file.read_bytes()
         assert result["model_patch_bytes"] == len(captured_patch)
         if mode == "oracle":
-            # The upstream and captured diffs can use different hunk context.
             baseline = (package / "environment/repo/blocked_dot.py").read_bytes()
             postimages = []
             for label, patch in (
