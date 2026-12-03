@@ -2,20 +2,27 @@
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import json
 import re
-import zlib
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
+from enum import Enum
 from pathlib import Path
 
 from .optimization_log import read_regular
-from .profile_timeline import compile_profile_trace, publish_immutable_profile_artifact
+from .profile_timeline import chrome_trace_overview, publish_immutable_profile_artifact
 
-_MAX_RAW_BYTES = 64 << 20
-_DECODER_VERSIONS = {"chrome-trace-json-v1", "chrome-trace-gzip-v1"}
+MAX_RAW_BYTES = 64 << 20
+
+
+class DecoderVersion(str, Enum):
+    """Wire identities stored in v1 receipts, independent of decoder imports."""
+
+    CHROME_JSON = "chrome-trace-json-v1"
+    CHROME_GZIP = "chrome-trace-gzip-v1"
+    KINETO_SUMMARY = "kineto-summary-v1"
 
 
 def _identifier(value: str) -> None:
@@ -81,11 +88,10 @@ class ProfileReceipt:
             r"[0-9a-f]{64}", self.raw_sha256
         ):
             raise ValueError("invalid raw profile digest")
-        if (
-            not isinstance(self.decoder_version, str)
-            or self.decoder_version not in _DECODER_VERSIONS
-        ):
-            raise ValueError("unknown profile decoder version")
+        try:
+            DecoderVersion(self.decoder_version)
+        except ValueError as exc:
+            raise ValueError("unknown profile decoder version") from exc
         if (
             not _utc(self.capture_started_at)
             <= _utc(self.capture_ended_at)
@@ -113,22 +119,27 @@ def _receipt_bytes(receipt: ProfileReceipt) -> bytes:
 
 
 def _verified_raw(path: Path, digest: str) -> bytes:
-    raw = read_regular(path, _MAX_RAW_BYTES)
-    if not raw or len(raw) > _MAX_RAW_BYTES or hashlib.sha256(raw).hexdigest() != digest:
+    raw = read_regular(path, MAX_RAW_BYTES)
+    if not raw or len(raw) > MAX_RAW_BYTES or hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("raw profile does not match its receipt")
     return raw
 
 
 def decode_profile_trace(raw: bytes, receipt: ProfileReceipt) -> dict:
     """Decode the raw evidence with the format pinned in the receipt."""
-    try:
-        overview, _ = compile_profile_trace(raw, receipt.decoder_version == "chrome-trace-gzip-v1")
-    except (EOFError, gzip.BadGzipFile, zlib.error) as exc:
-        raise ValueError("invalid compressed profile") from exc
-    return overview
+    if receipt.decoder_version not in (DecoderVersion.CHROME_JSON, DecoderVersion.CHROME_GZIP):
+        raise ValueError("a registered decoder is required for this profile")
+    compressed = receipt.decoder_version == DecoderVersion.CHROME_GZIP
+    return chrome_trace_overview(raw, compressed=compressed)
 
 
-def retain_profile(root: Path, source: Path, receipt: ProfileReceipt) -> None:
+def retain_profile(
+    root: Path,
+    source: Path,
+    receipt: ProfileReceipt,
+    *,
+    decode: Callable[[bytes, ProfileReceipt], dict] = decode_profile_trace,
+) -> None:
     """Publish verified raw bytes, then commit the immutable capture binding."""
     directory = _directory(root)
     destination = _receipt_path(directory, receipt.capture_id)
@@ -148,7 +159,7 @@ def retain_profile(root: Path, source: Path, receipt: ProfileReceipt) -> None:
         ):
             raise ValueError("profile recapture does not match the prior capture lineage")
     raw = _verified_raw(source, receipt.raw_sha256)
-    decode_profile_trace(raw, receipt)
+    decode(raw, receipt)
     directory.mkdir(exist_ok=True)
     publish_immutable_profile_artifact(directory / f"{receipt.raw_sha256}.raw", raw)
     publish_immutable_profile_artifact(destination, binding)

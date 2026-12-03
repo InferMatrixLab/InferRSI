@@ -15,6 +15,8 @@ measurement and assessment rules.
   The [service observation reader](records/service_observations.py) reconstructs settled
   rounds, including older embedded profiles. Service readers and writers share the
   [path, JSON and diagnostic limits](records/service_io.py).
+- [Profiler](profiler/__init__.py) decodes verified traces offline and projects named scope
+  totals for one diagnostic capture.
 - [Manager](manager/__init__.py) exposes `run_session` for typed requests such as
   `StartProjectSession`, `StartBenchmarkSession`, `EvaluateSessionRound` and `RecoverSession`.
   Apps resolves task resources and supplies the ranking policy, knowledge reader and assessor.
@@ -27,6 +29,8 @@ measurement and assessment rules.
 - [Skill trials](executor/skill_evaluation.py) execute commands and retain their results.
   The [artifact sandbox](executor/artifact_sandbox.py) captures
   and replays submitted artifacts.
+- [Profiler](profiler/__init__.py) decodes verified traces offline and projects named scope
+  totals for one diagnostic capture.
 - [Manager](manager/__init__.py) exposes the common session loop as
   `from inferrsi.harness.manager import run_experiment`. Apps supplies the
   `execute`, `snapshot`, `assess` and `report` ports. Manager records the
@@ -233,6 +237,38 @@ that lineage. The revision, metric and unit must agree with the prior receipt.
 Analyzer can run `replay_profile(root, receipt)` on the
 retained bytes after the service and original files are gone. It verifies the binding
 and digest before decoding. Missing, altered or unsupported evidence fails the replay.
+
+For `kineto-summary-v1`, use `retain_profile(root, source, receipt, decode=decode_profile)`
+with `decode_profile` from `inferrsi.harness.profiler`. The serving collector injects it
+automatically. This version reads one Chrome trace object or event array, plain or gzip,
+within the existing 64 MiB raw limit. Replay returns a JSON-compatible `ProfileSummary`.
+A named scope path belongs to one process and thread. Operator self time excludes nested
+operators on the same lane. Device shares partition the interval from first to last
+observed activity on that device, including concurrent categories and internal idle gaps.
+Host busy shares use each host lane's own observed interval. An explicit
+`host_preparation` category or named host annotation on one observed host process
+allows the decoder to intersect preparation time with device idle gaps on the trace clock.
+The coverage fields report ignored events, partial lanes and output limits.
+
+`project(summary, scopes)` returns elapsed microseconds and counters for one capture.
+For a diagnostic comparison, freeze a JSON manifest before analysis and record the
+SHA-256 of its exact bytes in the workload plan. Each key is the collecting attempt's
+ID from its immutable receipt. The corresponding object contains `capture_id`,
+`revision`, `repetition` (an integer), `comparison`, `workload`, `rank`, `clock`
+(`single_trace_us`) and `window`. Use a separate entry for each collecting attempt.
+
+Pass the baseline and candidate `DiagnosticCapture` lists to
+[`compare_diagnostics`](evaluator/profile_diagnostics.py) with the expected revisions,
+repetition IDs and scope names. Pass the manifest path as `manifest` and the digest
+from the frozen plan as `manifest_sha256`. The reader verifies the manifest bytes
+(up to 1 MiB), finds each binding by the retained receipt's attempt ID and checks its
+capture ID and labels before comparing repetitions. Missing or mismatched bindings
+yield `unavailable`. Named scopes must resolve to
+the same nested path and host or device domain in both arms. Use the decimal rank from
+`distributedInfo.rank` when exported. Elapsed durations can be paired across captures
+with different clock origins. An incomplete or incompatible set returns `unavailable`.
+`explain()` reports `unverifiable` for a declared mechanism. This read-only path
+leaves formal performance and quality samples out of the comparison.
 
 A service collector can describe immutable raw evidence in the `profile_evidence`
 object of its validated `execution/profile/result.json`. The object carries

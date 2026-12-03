@@ -146,7 +146,7 @@ class AtomicReader:
         return snapshot
 
     def _materialize(self, required, optional, *, max_bytes, context, actions,
-                     layer=None) -> GroupDelivery:
+                     layer=None, required_only=False) -> GroupDelivery:
         cached: dict[AtomPin, tuple[bytes, dict]] = {}
         paths: dict[AtomPin, list[list[str]]] = {}
         omissions = []
@@ -196,10 +196,14 @@ class AtomicReader:
             if routes != supplied:
                 raise ValueError(f"Selected route has no required root supplying {layer}")
         for group in optional:
-            refusal = include(group)
-            if refusal is not None:
-                omissions.append({"path": list(group[-1].path),
-                                  "reason": refusal.receipt["status"]})
+            if required_only:
+                reason = "optional_not_requested"
+            else:
+                refusal = include(group)
+                if refusal is None:
+                    continue
+                reason = refusal.receipt["status"]
+            omissions.append({"path": list(group[-1].path), "reason": reason})
         installed = self.source if isinstance(self.source, InstalledGeneration) else None
         records = [{"ref": pin.ref, "revision": pin.revision, "paths": via,
                     "source_range_verification": ("verified_at_build" if installed
@@ -223,7 +227,7 @@ class AtomicReader:
     def read_selection(
         self, reference: str, *, revision: str, layer: str, max_bytes: int,
         context: Mapping[str, str], finding: str | None = None, operations: Iterable[str] = (),
-        resource: str | None = None, legacy_package: bool = False,
+        resource: str | None = None, legacy_package: bool = False, required_only: bool = False,
     ) -> GroupDelivery:
         """Read a pinned layer, a Case finding, or one exact original L3 resource."""
         pin = AtomPin(reference, revision)
@@ -269,6 +273,7 @@ class AtomicReader:
         if plan.refusal:
             return _selected(_refused(plan.refusal), requested)
         delivery = self._materialize(plan.required, plan.optional, max_bytes=max_bytes,
-                                     context=context, actions=actions, layer=layer)
+                                     context=context, actions=actions, layer=layer,
+                                     required_only=required_only)
         return _selected(delivery, {**requested, "canonical_finding": plan.finding,
                                     "routes": list(plan.routes)})

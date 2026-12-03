@@ -17,6 +17,9 @@ delivers Knowledge context where the workflow calls for it.
   See [public benchmarks](../../../docs/benchmarks/public-benchmarks.md).
 - [`metrics.py`](metrics.py) reads and validates trial metrics. Task packages
   supply their own workload semantics and correctness rules.
+- [`indexer_comparison.py`](indexer_comparison.py) holds pure CPU comparison
+  and descriptive scoring rules for two Indexer `RankingPolicy` arms over
+  normalized retrieval/delivery facts (`inferrsi benchmarks indexer-compare`).
 
 ## Add an engineering task
 

@@ -1,0 +1,126 @@
+"""Prepare an isolated CPU example. This script never starts a session or service."""
+
+import argparse
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+
+def prepare(root):
+    root = Path(root).resolve()
+    root.mkdir(parents=True, exist_ok=False)
+    project, protocol = root / "project", root / "protocol"
+    project.mkdir()
+    protocol.mkdir()
+    shutil.copyfile(Path(__file__).with_name("protocol.py"), protocol / "protocol.py")
+    (project / "config.json").write_text(
+        json.dumps(
+            {
+                "label": "A",
+                "algorithm": "loop",
+                "units": 10000,
+                "allow": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    for args in [
+        ["init", "-q"],
+        ["add", "config.json"],
+        [
+            "-c",
+            "user.name=CPU example",
+            "-c",
+            "user.email=example@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "Initial CPU example",
+        ],
+    ]:
+        subprocess.run(["git", "-C", str(project), *args], check=True, capture_output=True)
+    (root / "TASK.md").write_text(
+        "CPU integration example only. Compare exact integer implementations. "
+        "No model quality, hardware qualification or service performance claim.",
+        encoding="utf-8",
+    )
+    settings = {
+        "schema_version": 1,
+        "protocol_id": "external-cpu-example-v1",
+        "conditions": {
+            "id": "cpu-example",
+            "workload": "integer-sum-squares",
+            "model": "none",
+            "precision": "integers",
+            "topology": "one-local-process",
+            "runtime": "python-stdlib",
+            "timing_scope": "server-compute-seconds",
+            "effective_config": {"units": 10000},
+        },
+        "commands": {
+            stage: [
+                "{python}",
+                "{protocol}/protocol.py",
+                stage,
+                "{candidate}",
+                str(project),
+                "{attempt_dir}/request.json",
+                "{service_receipt}",
+                "{result}",
+            ]
+            for stage in ("precheck", "service", "ready", "warmup", "measure", "quality", "stop")
+        },
+        "sampling": {
+            "stage_timeout_seconds": 8,
+            **{
+                role: {
+                    "repetitions": 1,
+                    "warmups": 0,
+                    "warmup_reason": "CPU integration demonstration, no device state",
+                }
+                for role in ("baseline", "candidate", "final")
+            },
+        },
+        "scenarios": [
+            {"id": "sum", "workload": "integer-sum-squares", "requests": 1, "required_successes": 1}
+        ],
+        "objectives": [
+            {
+                "id": "compute",
+                "scenario": "sum",
+                "key": "seconds",
+                "unit": "s",
+                "domain": {"min": 0, "max": 1e6},
+                "direction": "minimize",
+                "aggregate": "median",
+                "threshold_type": "relative_percent",
+                "gain": True,
+                "gain_threshold": 0,
+                "parent_regression_limit": 0,
+                "cumulative_regression_limit": 0,
+            }
+        ],
+        "ranking": ["compute"],
+        "stagnation": {"disabled": True},
+        "reference_guard": {"max_age_seconds": 600},
+        "quality": {
+            "mode": "absolute",
+            "dataset": "integer-sum-squares-v1",
+            "scorer": "exact-integer-v1",
+            "unit": "points",
+            "samples": 1,
+            "key": "quality",
+            "direction": "maximize",
+            "threshold": 1,
+        },
+    }
+    (root / "evaluation.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    return root
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path, help="new directory outside the InferRSI checkout")
+    print(prepare(parser.parse_args().directory))
