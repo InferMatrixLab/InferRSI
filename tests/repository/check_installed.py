@@ -737,6 +737,110 @@ def check_legacy_knowledge(checkout):
     return inventory
 
 
+def check_installed_indexer_compare(expected_generation: str | None = None) -> None:
+    """Verify ``benchmarks indexer-compare`` works from an isolated wheel install."""
+    from inferrsi.apps.cli.atomic_knowledge import AtomicKnowledgeCLI
+    from inferrsi.apps.workflows.indexer_comparison import (
+        _InstalledGenerationReader,
+        _load_installed_corpus,
+    )
+    from inferrsi.knowledge.knowledge_find import installed_skill_root
+    from inferrsi.knowledge.ranking_replay import corpus_digest, verify_replay
+
+    with tempfile.TemporaryDirectory(prefix="inferrsi-indexer-compare-") as compare_dir:
+        compare_root = Path(compare_dir)
+        queries_file = compare_root / "queries.json"
+        if expected_generation is not None:
+            relevant_id = "checkout:cgroup-resource-controls"
+        else:
+            relevant_id = "inferrsi.common.skills.cgroup_resource_controls"
+        queries_file.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "label_scope": "isolated wheel indexer-compare smoke",
+                    "cases": [
+                        {
+                            "id": "installed-dev01",
+                            "split": "development",
+                            "relevance": "cgroupv2 cpu quota",
+                            "limit": 5,
+                            "context_bytes": 262144,
+                            "relevant_ids": [relevant_id],
+                            "required_resource_suffixes": [
+                                "/cgroup-resource-controls/SKILL.md",
+                            ],
+                        },
+                    ],
+                },
+                indent=2,
+            ) + "\n",
+            encoding="utf-8",
+        )
+        # Do not rely on INFERRSI_KNOWLEDGE_GENERATION: the formal wheel must resolve
+        # its packaged release default automatically for both default and --installed-library.
+        clean_env = {
+            key: value for key, value in os.environ.items()
+            if key != "INFERRSI_KNOWLEDGE_GENERATION"
+        }
+        base_cmd = [
+            sys.executable, "-I", "-m", "inferrsi", "benchmarks", "indexer-compare",
+            "--queries", str(queries_file), "--baseline", "default", "--candidate", "applicability",
+        ]
+        reports = []
+        for extra in ([], ["--installed-library"]):
+            run = subprocess.run(
+                [*base_cmd, *extra],
+                cwd=compare_root, env=clean_env, capture_output=True, text=True,
+                encoding="utf-8", check=False,
+            )
+            assert run.returncode == 0, (extra, run.returncode, run.stderr)
+            reports.append(json.loads(run.stdout))
+        default_report, installed_report = reports
+        assert default_report == installed_report
+        case = default_report["cases"][0]
+        if expected_generation is not None:
+            atomic_cli = AtomicKnowledgeCLI.installed(release_default=True)
+            assert atomic_cli is not None and atomic_cli.generation == expected_generation
+            assert default_report["metadata"]["knowledge_generation"] == expected_generation
+            assert default_report["metadata"]["corpora"]["default"]["knowledge_generation"] == (
+                expected_generation
+            )
+            assert default_report["metadata"]["corpora"]["default"]["sources"] == ["installed"]
+            corpus = _load_installed_corpus(atomic_cli, {})
+            expected_digest = corpus_digest(atomic_cli.corpus(("case", "skill", "record")))
+            reader = _InstalledGenerationReader(atomic_cli)
+        else:
+            corpus = load_corpus(installed_skill_root())
+            expected_digest = corpus_digest(corpus)
+            reader = KnowledgeReader(skill_root=installed_skill_root())
+        assert expected_digest == corpus_digest(corpus)
+        assert default_report["metadata"]["corpora"]["default"]["corpus_sha256"] == expected_digest
+        for arm in ("baseline", "candidate"):
+            arm_data = case[arm]
+            assert arm_data["hit_at_1"] is True
+            assert arm_data["complete_delivery"] is True
+            arm_binding = arm_data["replay_binding"]
+            assert arm_binding["corpus_sha256"] == expected_digest
+            replayed = verify_replay(
+                arm_binding,
+                {
+                    "items": arm_data["ranked_items"],
+                    "delivered": arm_data["delivered_refs"],
+                    "omitted": arm_data["omitted_refs"],
+                },
+                corpus,
+                pack=lambda hits, pol, budget, b=arm_binding: reader.pack_find_hits(
+                    hits, cue=b["query"], limit=b["limit"],
+                    context_bytes=budget, ranking_policy=pol,
+                ),
+            )
+            assert replayed["state"] == "reproduced", (arm, replayed)
+            assert replayed["mismatches"] == [], (arm, replayed)
+            assert replayed["replayed"]["corpus_matches"] is True
+            assert replayed["replayed"]["scoring_matches"] is True
+
+
 checkout = os.environ.get("INFERRSI_CHECKOUT_RESOURCES")
 atomic_release = len(sys.argv) == 3 and sys.argv[1] == "--atomic-generation"
 if atomic_release:
@@ -763,6 +867,7 @@ if atomic_release:
     material = json.loads(read)
     assert material["status"] == "delivered" and material["revision"] == item["revision"]
     assert material["knowledge_generation"] == expected and material["receipt"] == item["receipt"]
+    check_installed_indexer_compare(expected_generation=expected)
     inventory = {
         **_inventory(package / "knowledge/data", "knowledge/data"),
         **_inventory(package / "resources/repo_packs", "resources/repo_packs"),
@@ -776,6 +881,7 @@ if atomic_release:
     print(f"Installed atomic Knowledge release matches {expected}")
 else:
     inventory = check_legacy_knowledge(checkout)
+    check_installed_indexer_compare()
 
 # #451 C1: the shared data/byte contracts ship as one package. The four retired root
 # modules are not in the wheel and have no alias.

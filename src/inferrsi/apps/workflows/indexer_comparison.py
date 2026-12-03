@@ -16,6 +16,7 @@ from inferrsi.benchmark.indexer_comparison import (
     validate_comparison_policy,
     validate_query_suite,
 )
+from inferrsi.knowledge._skill_selection import candidate_contexts
 from inferrsi.knowledge.knowledge_find import find, installed_skill_root, load_corpus
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from inferrsi.knowledge.ranking_policy import (
@@ -186,8 +187,108 @@ def _scope_label(key: tuple[tuple[str, object], ...]) -> str:
     )
 
 
+class _InstalledGenerationReader:
+    """Pack and verify pinned hits directly from one installed atomic generation."""
+
+    def __init__(self, atomic) -> None:
+        self._atomic = atomic
+        self._source = atomic.source
+        self._catalog = atomic.catalog
+        self._records_by_ref: dict[str, dict] = {}
+
+    def read(self, reference: str, *, revision: str | None = None):
+        entry = self._catalog.get(reference)
+        if entry is None:
+            raise ValueError(f"Unknown installed generation reference: {reference}")
+        if revision is None:
+            revision = entry["revision"]
+        _, bundle = self._source.read_resolved(reference, revision=revision)
+        return bundle
+
+    def _record_for(self, reference: str, bundle) -> dict:
+        if reference not in self._records_by_ref:
+            record: dict = {}
+            if self._atomic.records.supports(reference):
+                raw = bundle.content.get("record.json")
+                if raw is not None:
+                    record = json.loads(raw.decode("utf-8"))
+            self._records_by_ref[reference] = record
+        return self._records_by_ref[reference]
+
+    def pack_find_hits(
+        self,
+        hits: list[dict],
+        *,
+        cue: str,
+        limit: int,
+        context_bytes: int,
+        ranking_policy: RankingPolicy = DEFAULT_RANKING_POLICY,
+    ) -> dict:
+        if type(context_bytes) is not int or context_bytes < 0:
+            raise ValueError("A candidate context requires a nonnegative byte limit")
+        found_entries = []
+        for hit in hits[:limit]:
+            ref = hit["material_ref"]
+            revision = hit["revision"]
+            bundle = self.read(ref, revision=revision)
+            authority, _, identity = ref.partition(":")
+            view = {**bundle.view(), "authority": authority, "ref": ref}
+            if view.get("kind") == "case":
+                view.setdefault("title", identity.removeprefix("case."))
+            record = self._record_for(ref, bundle)
+            found_entries.append((view, record, bundle.content, hit["body_resource"]))
+        if not found_entries:
+            return {"contexts": [], "context_omissions": [], "context_bytes": 0}
+        contexts, context_omissions, context_used = candidate_contexts(
+            found_entries, cue, context_bytes, ranking_policy,
+        )
+        return {
+            "contexts": contexts,
+            "context_omissions": context_omissions,
+            "context_bytes": context_used,
+        }
+
+
+def _include_legacy_catalog(bundled_seal: str | None = None) -> bool:
+    from importlib.resources import files
+
+    from inferrsi.knowledge.atomic_generation import GENERATION_SELECTOR, RELEASE_INTAKE_PIN
+
+    return (
+        bundled_seal is None
+        and GENERATION_SELECTOR not in os.environ
+        and not files("inferrsi").joinpath(RELEASE_INTAKE_PIN).is_file()
+    )
+
+
+def _installed_atomic_generation(bundled_seal: str | None = None):
+    from ..cli.atomic_knowledge import AtomicKnowledgeCLI
+
+    return AtomicKnowledgeCLI.for_request(bundled_seal, release_default=True)
+
+
+def _load_installed_corpus(atomic, scope: Mapping):
+    kinds = tuple(scope.get("kinds", ("case", "skill", "record")))
+    corpus = atomic.corpus(
+        kinds,
+        backend=scope.get("backend"),
+        repo=scope.get("repo"),
+        tier=scope.get("tier"),
+        scenario=scope.get("scenario"),
+    )
+    for document in corpus.documents:
+        entry = atomic.catalog.get(document.qualified)
+        if entry is None:
+            raise ValueError(f"Unknown installed generation reference: {document.qualified}")
+        _, bundle = atomic.source.read_resolved(
+            document.qualified, revision=entry["revision"],
+        )
+        document.stored_bundle = bundle
+    return corpus
+
+
 def _verify_context_complete(
-    reader: KnowledgeReader,
+    reader: KnowledgeReader | _InstalledGenerationReader,
     context: Mapping,
     required_suffixes: list[str],
 ) -> bool:
@@ -215,7 +316,7 @@ def _evaluate_arm(
     cases: list[dict],
     policy: RankingPolicy,
     corpora: Mapping[tuple[tuple[str, object], ...], object],
-    reader: KnowledgeReader,
+    reader: KnowledgeReader | _InstalledGenerationReader,
 ) -> tuple[dict[str, dict], dict[str, list[dict]], dict[str, list[dict]]]:
     observations: dict[str, dict] = {}
     ranked_by_case: dict[str, list[dict]] = {}
@@ -301,6 +402,8 @@ def compare_indexer_policies(
     skill_root: Path | None = None,
     installed_library: bool = False,
     store_root: Path | None = None,
+    sealed_source=None,
+    bundled_seal: str | None = None,
     output_path: Path | None = None,
 ) -> dict:
     """Compare two Indexer RankingPolicies on CPU against a pinned corpus and query suite."""
@@ -367,35 +470,77 @@ def compare_indexer_policies(
     if space is not None:
         space.check(cand_policy)
 
-    effective_skill_root = installed_skill_root() if installed_library else skill_root
-    store = (
-        open_knowledge_store(store_root=store_root, skill_root=effective_skill_root, writable=False)
-        if store_root is not None
-        else None
-    )
-    reader_root = (
-        installed_skill_root()
-        if effective_skill_root is None and store is None
-        else effective_skill_root
-    )
-    reader = KnowledgeReader(skill_root=reader_root, store=store)
+    alternate_source = skill_root is not None or store_root is not None
+    if sealed_source is not None:
+        if alternate_source:
+            raise ValueError(
+                "Sealed Knowledge generation cannot be combined with --skill-root or --store"
+            )
+        atomic = sealed_source
+    else:
+        from inferrsi.knowledge.atomic_generation import GENERATION_SELECTOR
+
+        explicit_generation = GENERATION_SELECTOR in os.environ
+        if alternate_source:
+            if explicit_generation:
+                raise ValueError(
+                    "Pinned Knowledge generation cannot be combined with --skill-root or --store"
+                )
+            if installed_library and _installed_atomic_generation(bundled_seal) is not None:
+                raise ValueError("Installed Knowledge generation cannot be combined with --store")
+            atomic = None
+        else:
+            atomic = _installed_atomic_generation(bundled_seal)
 
     corpora = {}
     corpora_meta = {}
-    for case in suite["cases"]:
-        key = _scope_key(case["scope"])
-        if key not in corpora:
-            kwargs = {
-                name: (tuple(val) if isinstance(val, list) else val)
-                for name, val in case["scope"].items()
-            }
-            corpus = load_corpus(effective_skill_root, store=store, **kwargs)
-            corpora[key] = corpus
-            corpora_meta[_scope_label(key)] = {
-                "document_count": len(corpus.documents),
-                "corpus_sha256": corpus_digest(corpus),
-                "sources": list(corpus.sources),
-            }
+    if atomic is not None:
+        reader = _InstalledGenerationReader(atomic)
+        for case in suite["cases"]:
+            key = _scope_key(case["scope"])
+            if key not in corpora:
+                corpus = _load_installed_corpus(atomic, case["scope"])
+                corpora[key] = corpus
+                corpora_meta[_scope_label(key)] = {
+                    "document_count": len(corpus.documents),
+                    "corpus_sha256": corpus_digest(corpus),
+                    "sources": list(corpus.sources),
+                    "knowledge_generation": atomic.generation,
+                }
+    else:
+        include_package = _include_legacy_catalog(bundled_seal)
+        effective_skill_root = installed_skill_root() if installed_library else skill_root
+        store = (
+            open_knowledge_store(
+                store_root=store_root, skill_root=effective_skill_root, writable=False,
+            )
+            if store_root is not None
+            else None
+        )
+        reader_root = (
+            installed_skill_root()
+            if effective_skill_root is None and store is None
+            else effective_skill_root
+        )
+        reader = KnowledgeReader(
+            skill_root=reader_root, store=store, include_package=include_package,
+        )
+        for case in suite["cases"]:
+            key = _scope_key(case["scope"])
+            if key not in corpora:
+                kwargs = {
+                    name: (tuple(val) if isinstance(val, list) else val)
+                    for name, val in case["scope"].items()
+                }
+                corpus = load_corpus(
+                    effective_skill_root, store=store, include_package=include_package, **kwargs,
+                )
+                corpora[key] = corpus
+                corpora_meta[_scope_label(key)] = {
+                    "document_count": len(corpus.documents),
+                    "corpus_sha256": corpus_digest(corpus),
+                    "sources": list(corpus.sources),
+                }
 
     base_obs, base_ranked, base_delivered = _evaluate_arm(
         suite["cases"], base_policy, corpora, reader,
@@ -421,6 +566,8 @@ def compare_indexer_policies(
         "corpora": corpora_meta,
         "context_bytes_override": context_bytes_override,
     }
+    if atomic is not None:
+        metadata["knowledge_generation"] = atomic.generation
     if suite_sha256 is not None:
         metadata["query_set_sha256"] = suite_sha256
     if space_meta is not None:
@@ -439,7 +586,7 @@ def compare_indexer_policies(
     return result
 
 
-def indexer_compare_command(args) -> dict:
+def indexer_compare_command(args, *, bundled_seal: str | None = None) -> dict:
     """CLI entry point for ``inferrsi benchmarks indexer-compare``."""
     policy = {
         "metrics": list(args.metric) if args.metric else list(DEFAULT_COMPARISON_POLICY["metrics"]),
@@ -460,5 +607,6 @@ def indexer_compare_command(args) -> dict:
         skill_root=args.skill_root,
         installed_library=args.installed_library,
         store_root=args.store,
+        bundled_seal=bundled_seal,
         output_path=args.output,
     )

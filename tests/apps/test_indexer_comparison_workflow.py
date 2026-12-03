@@ -572,3 +572,218 @@ def test_registered_policy_identity_enforced_for_objects_and_files(tmp_path):
     assert base_meta["source"] == "registry"
     assert len(base_meta["file_sha256"]) == 64
     assert base_meta["receipt"] == DEFAULT_RANKING_POLICY.receipt()
+
+
+def test_isolated_atomic_install_compares_shared_generation_and_replays(tmp_path):
+    """Formal atomic installs without skill_library compare both arms on one sealed generation."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    from inferrsi.knowledge.atomic_build import build_generation
+    from inferrsi.knowledge.atomic_generation import RELEASE_INTAKE_PIN
+    from tests.knowledge.test_atomic_reader import allow
+    from tests.knowledge.test_atomic_workflows import RELEASE, workflow_sources
+
+    author, pinned = workflow_sources(tmp_path, ("cite-check-downstream-pr", "claim-contract"))
+    staged_atomic = tmp_path / "staged-atomic"
+    generation = build_generation(
+        author,
+        staged_atomic,
+        permits=allow,
+        source_roots={RELEASE["source_commit"]: pinned},
+    )
+
+    site = tmp_path / "site"
+    pkg_dst = site / "inferrsi"
+    src_pkg = REPO_ROOT / "src/inferrsi"
+
+    def _ignore(directory: str, names: list[str]) -> set[str]:
+        rel = Path(directory).relative_to(src_pkg).as_posix()
+        ignored = {name for name in names if name == "__pycache__" or name.endswith(".pyc")}
+        if rel == "knowledge":
+            ignored |= {"atoms", "compositions", "skill-registry.json"}
+        elif rel == "knowledge/data":
+            ignored.add("skill_library")
+        return ignored
+
+    shutil.copytree(src_pkg, pkg_dst, ignore=_ignore)
+    shutil.copytree(staged_atomic, pkg_dst / "_atomic")
+    (pkg_dst / RELEASE_INTAKE_PIN).write_bytes(f"{generation}\n".encode("ascii"))
+    assert not (pkg_dst / "knowledge/data/skill_library").exists()
+    assert not (pkg_dst / "knowledge/skill-registry.json").exists()
+
+    queries_file = _write_json(
+        tmp_path / "atomic_queries.json",
+        {
+            "schema_version": 1,
+            "label_scope": "isolated atomic generation comparison",
+            "cases": [
+                {
+                    "id": "atomic-cite",
+                    "split": "development",
+                    "relevance": "cite check downstream pr",
+                    "limit": 5,
+                    "context_bytes": 262144,
+                    "relevant_ids": ["checkout:cite-check-downstream-pr"],
+                    "required_resource_suffixes": ["/cite-check-downstream-pr/SKILL.md"],
+                },
+            ],
+        },
+    )
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    clean_env = {
+        key: value for key, value in os.environ.items()
+        if key not in ("PYTHONPATH", "INFERRSI_KNOWLEDGE_GENERATION")
+    }
+    runner = (
+        "import runpy, sys\n"
+        "from pathlib import Path\n"
+        "site = Path(sys.argv.pop(1)).resolve()\n"
+        "sys.path.insert(0, str(site))\n"
+        "import inferrsi\n"
+        "pkg = Path(inferrsi.__file__).resolve().parent\n"
+        "assert pkg.is_relative_to(site), pkg\n"
+        "assert not (pkg / 'knowledge/data/skill_library').exists()\n"
+        "runpy.run_module('inferrsi', run_name='__main__')\n"
+    )
+
+    def _run_isolated(cli_args: list[str], *, extra_env: dict[str, str] | None = None):
+        env = {**clean_env, **(extra_env or {})}
+        return subprocess.run(
+            [sys.executable, "-I", "-c", runner, str(site), *cli_args],
+            cwd=outside,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+    base_args = [
+        "benchmarks", "indexer-compare",
+        "--queries", str(queries_file),
+        "--baseline", "default",
+        "--candidate", "applicability",
+    ]
+    default_run = _run_isolated(base_args)
+    assert default_run.returncode == 0, default_run.stderr
+    installed_run = _run_isolated([*base_args, "--installed-library"])
+    assert installed_run.returncode == 0, installed_run.stderr
+
+    default_report = json.loads(default_run.stdout)
+    installed_report = json.loads(installed_run.stdout)
+    assert default_report == installed_report
+    assert default_report["metadata"]["knowledge_generation"] == generation
+    assert default_report["metadata"]["corpora"]["default"]["knowledge_generation"] == generation
+    assert default_report["metadata"]["corpora"]["default"]["sources"] == ["installed"]
+
+    # Verify both baseline and candidate replay bindings reproduce against the installed corpus.
+    replay_probe = (
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "site = Path(sys.argv[1]).resolve()\n"
+        "sys.path.insert(0, str(site))\n"
+        "from inferrsi.apps.cli.atomic_knowledge import AtomicKnowledgeCLI\n"
+        "from inferrsi.apps.workflows.indexer_comparison import (\n"
+        "    _InstalledGenerationReader, _load_installed_corpus,\n"
+        ")\n"
+        "from inferrsi.knowledge.ranking_replay import corpus_digest, verify_replay\n"
+        "report = json.loads(Path(sys.argv[2]).read_text(encoding='utf-8'))\n"
+        "atomic = AtomicKnowledgeCLI.installed(release_default=True)\n"
+        "assert atomic is not None and atomic.generation == sys.argv[3]\n"
+        "raw_digest = corpus_digest(atomic.corpus(('case', 'skill', 'record')))\n"
+        "corpus = _load_installed_corpus(atomic, {})\n"
+        "assert corpus_digest(corpus) == raw_digest\n"
+        "assert report['metadata']['corpora']['default']['corpus_sha256'] == raw_digest\n"
+        "reader = _InstalledGenerationReader(atomic)\n"
+        "case = report['cases'][0]\n"
+        "for arm in ('baseline', 'candidate'):\n"
+        "    arm_data = case[arm]\n"
+        "    assert arm_data['hit_at_1'] is True\n"
+        "    assert arm_data['complete_delivery'] is True\n"
+        "    binding = arm_data['replay_binding']\n"
+        "    assert binding['corpus_sha256'] == raw_digest\n"
+        "    replayed = verify_replay(\n"
+        "        binding,\n"
+        "        {\n"
+        "            'items': arm_data['ranked_items'],\n"
+        "            'delivered': arm_data['delivered_refs'],\n"
+        "            'omitted': arm_data['omitted_refs'],\n"
+        "        },\n"
+        "        corpus,\n"
+        "        pack=lambda hits, pol, budget, b=binding: reader.pack_find_hits(\n"
+        "            hits, cue=b['query'], limit=b['limit'],\n"
+        "            context_bytes=budget, ranking_policy=pol,\n"
+        "        ),\n"
+        "    )\n"
+        "    assert replayed['state'] == 'reproduced', (arm, replayed)\n"
+        "    assert replayed['mismatches'] == []\n"
+        "    assert replayed['replayed']['corpus_matches'] is True\n"
+        "    assert replayed['replayed']['scoring_matches'] is True\n"
+    )
+    saved_report = _write_json(tmp_path / "saved_atomic_report.json", default_report)
+    replayed = subprocess.run(
+        [sys.executable, "-I", "-c", replay_probe, str(site), str(saved_report), generation],
+        cwd=outside,
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert replayed.returncode == 0, replayed.stderr
+
+    # Explicit --skill-root still works inside an atomic install without legacy skill_library.
+    custom_corpus = REPO_ROOT / "tests/fixtures/indexer/ranking-corpus"
+    custom_queries = _write_json(
+        tmp_path / "custom_queries.json",
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "custom-1",
+                    "split": "development",
+                    "query": "qxrankprobe",
+                    "filters": {"kind": "case"},
+                    "limit": 2,
+                    "context_bytes": 2048,
+                    "relevant_ids": ["case.alternate"],
+                },
+            ],
+        },
+    )
+    custom_run = _run_isolated([
+        "benchmarks", "indexer-compare",
+        "--queries", str(custom_queries),
+        "--baseline", "default",
+        "--candidate", "applicability",
+        "--skill-root", str(custom_corpus),
+    ])
+    assert custom_run.returncode == 0, custom_run.stderr
+    custom_report = json.loads(custom_run.stdout)
+    assert "knowledge_generation" not in custom_report["metadata"]
+    assert custom_report["metadata"]["corpora"]["kinds=case"]["sources"] == ["checkout"]
+
+    # Combining --installed-library with --store refuses cleanly in atomic release mode.
+    refused_store = _run_isolated([
+        *base_args, "--installed-library", "--store", str(tmp_path / "empty-store"),
+    ])
+    assert refused_store.returncode == 2
+    assert "cannot be combined with --store" in refused_store.stderr
+
+    # Explicit INFERRSI_KNOWLEDGE_GENERATION refuses --skill-root cleanly.
+    refused_env = _run_isolated(
+        [
+            "benchmarks", "indexer-compare",
+            "--queries", str(custom_queries),
+            "--baseline", "default",
+            "--candidate", "applicability",
+            "--skill-root", str(custom_corpus),
+        ],
+        extra_env={"INFERRSI_KNOWLEDGE_GENERATION": generation},
+    )
+    assert refused_env.returncode == 2
+    assert "cannot be combined with --skill-root or --store" in refused_env.stderr

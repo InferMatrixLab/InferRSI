@@ -756,7 +756,7 @@ def main(
             if args.benchmark_action == "indexer-compare":
                 from ..workflows.indexer_comparison import indexer_compare_command
 
-                _print(indexer_compare_command(args))
+                _print(indexer_compare_command(args, bundled_seal=bundled_seal))
                 return 0
             if args.benchmark_action == "session":
                 return _session_command(args)
