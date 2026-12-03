@@ -543,6 +543,47 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotEqual(before["snapshot_hash"], after["snapshot_hash"])
         self.assertNotEqual(before["untracked"][0]["sha256"], after["untracked"][0]["sha256"])
 
+    def test_untracked_file_and_broken_symlinks_hash_target_without_error(self):
+        file_a = self.root / "file_a.txt"
+        file_b = self.root / "file_b.txt"
+        file_a.write_text("same-payload\n", encoding="utf-8")
+        file_b.write_text("same-payload\n", encoding="utf-8")
+        file_link = self.repo / "linked_file"
+        try:
+            file_link.symlink_to(file_a)
+        except OSError as exc:
+            self.skipTest(f"Symlinks unavailable: {exc}")
+        id_a = repository_identity(self.repo)
+        file_link.unlink()
+        file_link.symlink_to(file_b)
+        id_b = repository_identity(self.repo)
+        self.assertTrue(id_a["available"])
+        self.assertTrue(id_b["available"])
+        self.assertEqual(len(id_a["untracked"]), 1)
+        self.assertEqual(id_a["untracked"][0]["path"], "linked_file")
+        self.assertNotIn("contents", id_a["untracked"][0])
+        self.assertNotEqual(id_a["snapshot_hash"], id_b["snapshot_hash"])
+        self.assertNotEqual(id_a["dirty_hash"], id_b["dirty_hash"])
+        self.assertNotEqual(id_a["untracked"][0]["sha256"], id_b["untracked"][0]["sha256"])
+
+        file_link.unlink()
+        broken_link = self.repo / "dangling_link"
+        broken_link.symlink_to(self.root / "missing_a")
+        broken_a = repository_identity(self.repo)
+        broken_link.unlink()
+        broken_link.symlink_to(self.root / "missing_b")
+        broken_b = repository_identity(self.repo)
+        self.assertTrue(broken_a["available"])
+        self.assertTrue(broken_b["available"])
+        self.assertEqual(len(broken_a["untracked"]), 1)
+        self.assertEqual(broken_a["untracked"][0]["path"], "dangling_link")
+        self.assertNotIn("contents", broken_a["untracked"][0])
+        self.assertNotEqual(broken_a["snapshot_hash"], broken_b["snapshot_hash"])
+        self.assertNotEqual(broken_a["dirty_hash"], broken_b["dirty_hash"])
+        self.assertNotEqual(
+            broken_a["untracked"][0]["sha256"], broken_b["untracked"][0]["sha256"]
+        )
+
     def test_tilde_cache_path_cannot_hide_inside_the_source_checkout(self):
         # A cache configured as "~/..." must be compared after expansion; the
         # literal path resolves to <cwd>/~ and would pass the guard.
