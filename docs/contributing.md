@@ -25,8 +25,10 @@ details, inject credentials securely at runtime and review artifacts for leaks.
 
 `image` is optional for the control CLI and required to run PNG quality tests.
 Synthetic benchmark scripts belong in `tests/fixtures/`; historical validator
-snapshots in `tests/fixtures/legacy/` remain byte-for-byte frozen. Current runnable
-examples are the three Qwen scripts under `examples/`.
+snapshots in `tests/fixtures/legacy/` remain byte-for-byte frozen. Current model examples are the three Qwen scripts under `examples/`. The
+[CPU external-service walkthrough](../examples/external_service_cpu/README.md)
+is a runnable integration example, with its verifier under `tests/repository/`;
+it does not qualify a model or measure an accelerator.
 
 Run the [Codex Qwen-Image E2E case](e2e-qwen-image-codex.md) on a prepared
 Ascend A2 host to optimize the model and independently measure the delivered patch.
