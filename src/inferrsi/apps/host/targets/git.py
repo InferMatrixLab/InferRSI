@@ -54,7 +54,9 @@ def _untracked_facts(repo: Path, name: str, exclude: Path | None) -> dict | None
     path = repo / name
     if exclude and path.absolute().is_relative_to(Path(exclude).resolve()):
         return None
-    if not path.is_symlink() and path.is_dir():
+    if path.is_symlink():
+        return {"path": name, "contents": "symlink", "sha256": _file_digest(path)}
+    if path.is_dir():
         # Git reports an untracked nested repository as one directory entry
         # rather than listing its files, so its contents are hashed directly.
         return {"path": name, "contents": "directory", "sha256": _directory_digest(path)}

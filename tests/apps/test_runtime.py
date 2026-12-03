@@ -498,10 +498,23 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(id_b["available"])
         self.assertEqual(len(id_a["untracked"]), 1)
         self.assertEqual(id_a["untracked"][0]["path"], "models")
-        self.assertNotIn("contents", id_a["untracked"][0])
+        self.assertEqual(id_a["untracked"][0]["contents"], "symlink")
         self.assertNotEqual(id_a["snapshot_hash"], id_b["snapshot_hash"])
         self.assertNotEqual(id_a["dirty_hash"], id_b["dirty_hash"])
         self.assertNotEqual(id_a["untracked"][0]["sha256"], id_b["untracked"][0]["sha256"])
+
+        # Hold the digest constant to check that the entry type alone changes identity.
+        link.unlink()
+        link.write_bytes(b"regular file")
+        with patch(
+            "inferrsi.apps.host.targets.git._file_digest",
+            return_value=id_b["untracked"][0]["sha256"],
+        ):
+            regular = repository_identity(self.repo)
+        self.assertTrue(regular["available"])
+        self.assertNotIn("contents", regular["untracked"][0])
+        self.assertNotEqual(regular["dirty_hash"], id_b["dirty_hash"])
+        self.assertNotEqual(regular["snapshot_hash"], id_b["snapshot_hash"])
 
     def test_untracked_self_directory_symlink_does_not_bypass_exclude(self):
         out_dir = self.repo / "results"
@@ -521,7 +534,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(before["dirty_hash"], after["dirty_hash"])
         self.assertEqual(len(before["untracked"]), 1)
         self.assertEqual(before["untracked"][0]["path"], "self_link")
-        self.assertNotIn("contents", before["untracked"][0])
+        self.assertEqual(before["untracked"][0]["contents"], "symlink")
 
     def test_untracked_nested_git_directory_hashes_directory_contents(self):
         nested = self.repo / "nested"
@@ -561,7 +574,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(id_b["available"])
         self.assertEqual(len(id_a["untracked"]), 1)
         self.assertEqual(id_a["untracked"][0]["path"], "linked_file")
-        self.assertNotIn("contents", id_a["untracked"][0])
+        self.assertEqual(id_a["untracked"][0]["contents"], "symlink")
         self.assertNotEqual(id_a["snapshot_hash"], id_b["snapshot_hash"])
         self.assertNotEqual(id_a["dirty_hash"], id_b["dirty_hash"])
         self.assertNotEqual(id_a["untracked"][0]["sha256"], id_b["untracked"][0]["sha256"])
@@ -577,7 +590,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(broken_b["available"])
         self.assertEqual(len(broken_a["untracked"]), 1)
         self.assertEqual(broken_a["untracked"][0]["path"], "dangling_link")
-        self.assertNotIn("contents", broken_a["untracked"][0])
+        self.assertEqual(broken_a["untracked"][0]["contents"], "symlink")
         self.assertNotEqual(broken_a["snapshot_hash"], broken_b["snapshot_hash"])
         self.assertNotEqual(broken_a["dirty_hash"], broken_b["dirty_hash"])
         self.assertNotEqual(
