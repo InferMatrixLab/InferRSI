@@ -28,7 +28,7 @@ def _dict_descriptor(cls):
 
 def _instance_storage(obj):
     getter = _dict_descriptor(type(obj))
-    if type(getter) in (GetSetDescriptorType, MemberDescriptorType):
+    if syntax.exact_type(getter, GetSetDescriptorType, MemberDescriptorType):
         state = getter.__get__(obj)
         if issubclass(type(state), dict):
             return state
@@ -62,7 +62,7 @@ def _instances(root, owner):
         children = container_members(obj)
         if children is not None:
             pending.extend(children)
-        if kind in (dict, list, tuple, set, frozenset, deque) or any(
+        if syntax.exact_type(obj, dict, list, tuple, set, frozenset, deque) or any(
             base is type or base is ModuleType or base is FunctionType for base in _mro(kind)
         ):
             continue
@@ -211,7 +211,8 @@ def _state(obj, name, value, module_type):
         tensor_type = vars(sys.modules["torch"])["Tensor"]
         registries = (state.get(key, {}) for key in ("_modules", "_buffers", "_parameters"))
         if any(
-            type(registry) not in (dict, OrderedDict) or name in registry for registry in registries
+            not syntax.exact_type(registry, dict, OrderedDict) or name in registry
+            for registry in registries
         ) or isinstance(value, (module_type, tensor_type)):
             syntax.reject("module, parameter or tensor registration requires restart")
     return state
@@ -249,7 +250,7 @@ class InstanceRepair:
         ].__get__(cls):
             syntax.reject("instance repair requires weak references and an attribute dictionary")
         getter = _dict_descriptor(cls)
-        if type(getter) not in (MemberDescriptorType, GetSetDescriptorType):
+        if not syntax.exact_type(getter, MemberDescriptorType, GetSetDescriptorType):
             syntax.reject("custom attribute dictionary requires restart")
         self.module_type = _setter(cls)
         lookup = next(

@@ -8,7 +8,7 @@ from sys import getrefcount
 from types import FunctionType, GetSetDescriptorType, MemberDescriptorType
 
 from ..protocol import BoxError
-from .syntax import raw_namespace
+from .syntax import exact_type, raw_namespace
 
 MISSING = object()
 
@@ -93,7 +93,9 @@ def walk_containers(roots, *, defaults=None, instances=None):
         if children is not None:
             yield value, children
             pending.extend(children)
-            if instances is not None and kind not in (dict, tuple, list, set, frozenset, deque):
+            if instances is not None and not exact_type(
+                value, dict, tuple, list, set, frozenset, deque
+            ):
                 pending.extend(slot_members(value))
 
 

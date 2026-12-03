@@ -151,7 +151,7 @@ class TransactionLog:
                 if leaf in parent_namespace:
                     syntax.reject("new module would shadow a parent package attribute")
                 paths = parent_namespace["__path__"]
-                if type(paths) not in (list, tuple) or not all(
+                if not syntax.exact_type(paths, list, tuple) or not all(
                     isinstance(item, str) for item in paths
                 ):
                     syntax.reject("parent import paths cannot be inspected statically")
@@ -320,7 +320,7 @@ class TransactionLog:
                 containers = tuple(
                     value
                     for value, _ in walk_containers(chain(visible, retained), instances=instances)
-                    if type(value) in (dict, list, set)
+                    if syntax.exact_type(value, dict, list, set)
                 )
             return Checkpoint(
                 changes,

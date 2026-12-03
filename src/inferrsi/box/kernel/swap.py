@@ -954,7 +954,7 @@ def _namespace_retains(owner, identities, defining_slot=None):
         if id(value) in identities:
             return True
         if (
-            type(value) in (MethodType, staticmethod, classmethod)
+            syntax.exact_type(value, MethodType, staticmethod, classmethod)
             and id(value.__func__) in identities
         ):
             return True
@@ -1211,7 +1211,7 @@ class ManagedModule:
     def fingerprint(self):
         def normalize(value, path=frozenset()):
             kind = type(value)
-            if kind in (list, tuple, set, frozenset, dict, slice):
+            if syntax.exact_type(value, list, tuple, set, frozenset, dict, slice):
                 if id(value) in path:
                     return "cycle", kind.__name__
                 nested = path | {id(value)}
@@ -1225,12 +1225,14 @@ class ManagedModule:
                     members = map(item, (value.start, value.stop, value.step))
                 else:
                     members = map(item, value)
-                if kind in (set, frozenset, dict):
+                if syntax.exact_type(value, set, frozenset, dict):
                     members = sorted(
                         marshal.dumps(member, _MARSHAL_VALUE_FORMAT) for member in members
                     )
                 return kind.__name__, tuple(members)
-            if kind in (int, float, bool, bytes, str, complex, type(None), type(Ellipsis)):
+            if syntax.exact_type(
+                value, int, float, bool, bytes, str, complex, type(None), type(Ellipsis)
+            ):
                 return "value", value
             if isinstance(value, (type, FunctionType)):
                 return "definition", value.__module__, value.__qualname__

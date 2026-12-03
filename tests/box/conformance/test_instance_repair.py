@@ -386,3 +386,36 @@ def test_instance_metadata_collision_and_replacement(lab):
     vars(live)[key] = object()
     assert box.uninstall()["code"] == "in_doubt"
     assert box.isolated
+
+
+def test_metaclass_equality_is_unused_in_census_and_reversal(lab):
+    box, _, mod, root, _ = lab
+    compared = []
+
+    class ObservedMeta(type):
+        def __eq__(cls, other):
+            compared.append(other)
+            return type.__eq__(cls, other)
+
+    class Layers(list, metaclass=ObservedMeta):
+        __slots__ = ("slotted", "__dict__")
+
+    config = root["config"]
+    member, slotted, attribute = (mod.Layer(config) for _ in range(3))
+    holder = Layers([member, root["layers"][0]])
+    holder.slotted = slotted
+    holder.attribute = attribute
+    root["holder"] = mod.holder = holder
+    instances = [*root["layers"], member, slotted, attribute]
+    spec = candidate(box, mod)
+    compared.clear()
+    receipt = box.install(spec)
+    assert receipt["code"] == "ok", receipt
+    assert receipt["details"]["instance_repairs"][mod.__name__ + ":Layer.__init__"] == {
+        "instances": len(instances),
+        "field_writes": 5 * len(instances),
+    }
+    assert all(obj.run(3) == 7 and obj.group is config["group"] for obj in instances)
+    assert box.uninstall()["code"] == "ok"
+    assert all(vars(obj) == {"config": config} and obj.run(3) == 4 for obj in instances)
+    assert compared == []
