@@ -63,6 +63,55 @@ def test_conflicting_receipts_keep_the_same_verdict_when_arrival_order_flips():
     assert first["dropped"][0]["reason"] == "candidate conflicting receipts"
 
 
+def test_same_receipt_with_different_values_is_order_independent():
+    def samples(first, second):
+        return [
+            _sample("lane", "incumbent", 100, receipt="incumbent-1"),
+            _sample("lane", "candidate", first, receipt="candidate-1"),
+            _sample("lane", "candidate", second, receipt="candidate-1"),
+        ]
+
+    earlier = joint_verdict(samples(80, 120), minimum_pairs=1)
+    later = joint_verdict(samples(120, 80), minimum_pairs=1)
+    assert earlier == later
+    assert earlier["verdict"] == "retain"
+    assert earlier["pairs"] == 0
+    assert earlier["dropped"][0]["reason"] == "candidate conflicting receipts"
+
+
+def test_exact_receipt_replay_counts_as_one_pair():
+    samples = [
+        _sample("lane", "incumbent", 100, receipt="incumbent-1"),
+        _sample("lane", "incumbent", 100, receipt="incumbent-1"),
+        _sample("lane", "candidate", 80, receipt="candidate-1"),
+        _sample("lane", "candidate", 80, receipt="candidate-1"),
+    ]
+    verdict = joint_verdict(samples, minimum_pairs=1)
+    assert verdict["verdict"] == "promote"
+    assert verdict["pairs"] == 1
+
+
+def test_boolean_and_infinite_measurements_do_not_promote():
+    boolean = joint_verdict(
+        [
+            _sample("lane", "incumbent", 100, receipt="incumbent-1"),
+            _sample("lane", "candidate", False, receipt="candidate-1"),
+        ],
+        minimum_pairs=1,
+    )
+    infinite = joint_verdict(
+        [
+            _sample("lane", "incumbent", float("inf"), receipt="incumbent-1"),
+            _sample("lane", "candidate", 100, receipt="candidate-1"),
+        ],
+        minimum_pairs=1,
+    )
+    assert boolean["verdict"] == infinite["verdict"] == "retain"
+    assert boolean["pairs"] == infinite["pairs"] == 0
+    assert boolean["dropped"][0]["reason"] == "candidate invalid measurement"
+    assert infinite["dropped"][0]["reason"] == "incumbent invalid measurement"
+
+
 def test_one_complete_pair_below_the_frozen_minimum_retains():
     samples = [
         _sample("fast", "incumbent", 10, repetition=1),

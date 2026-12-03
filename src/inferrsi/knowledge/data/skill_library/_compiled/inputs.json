@@ -945,10 +945,10 @@
   "parallel-round-campaign": {
     "header": {
       "name": "parallel-round-campaign",
-      "description": "Use when one optimization campaign splits a single model tree into disjoint lanes and then accepts or retains that shared base as a whole. Covers freezing the outer-round budget and globs, rejecting directions that name code outside a lane, re-dispatching a lane that does not edit, returning a boot-breaking key once, and measuring one copy of the stacked tree on every device group that fits. The joint gate uses complete same-replica pairs. An unpaired pool of leftover samples is not a verdict. A second copy of the same receipt is one arm; a different receipt for that arm drops the pair. Arrival order does not change the verdict."
+      "description": "Use when one optimization campaign splits a single model tree into disjoint lanes and then accepts or retains that shared base as a whole. Covers freezing the outer-round budget and globs, rejecting directions that name code outside a lane, re-dispatching a lane that does not edit, returning a boot-breaking key once, and measuring one copy of the stacked tree on every device group that fits. The joint gate uses complete same-replica pairs. An unpaired pool of leftover samples is not a verdict. A repeated receipt is one arm only when its value and validity match. Any other conflict, or a value that is not a finite number, drops the pair. Arrival order does not change the verdict."
     },
     "files": {
-      "SKILL.md": "852912267d797c99dc3623a3f8af82d1b1968241de19dde5b3dd9d192cf3c7e5"
+      "SKILL.md": "d54532d1ce76cc1fa0972262321e45d14045816f6cfceb8a8224dd07ca14dca9"
     }
   },
   "performance-ceiling-analysis": {
@@ -1227,7 +1227,7 @@
       "description": "Use when a correct inference baseline misses a latency, throughput, memory or cost target. Compare compatible changes under the user's workload and quality gate."
     },
     "files": {
-      "SKILL.md": "a9679c07cd1358a96ef80451815b996022b803380fac76f2eb4331c016fe290c",
+      "SKILL.md": "59bba4acb3df87b23fb6ceb6400cd1b38b07d0209e65bc3c2053c2a60966a0b0",
       "intake.json": "4f5c00ceb11d48fcdf576efb8eb94c2da11123d0bac25f69b28d38e729349210"
     }
   },

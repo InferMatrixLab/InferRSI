@@ -7,6 +7,8 @@ frozen minimum retains the incumbent.
 
 from __future__ import annotations
 
+import math
+
 
 def _median(values: list[float]) -> float:
     ordered = sorted(values)
@@ -16,19 +18,36 @@ def _median(values: list[float]) -> float:
     return (ordered[mid - 1] + ordered[mid]) / 2
 
 
+def _invalid_measurement(sample: dict) -> bool:
+    """A measurement is a finite number marked ok. Booleans and infinities are not."""
+    value = sample.get("value")
+    return (
+        sample.get("ok") is not True
+        or type(value) not in (int, float)
+        or isinstance(value, bool)
+        or not math.isfinite(value)
+    )
+
+
 def _same_receipt(kept: dict, sample: dict) -> bool:
-    """A second copy of one frozen receipt is the same arm, not a new one."""
+    """One receipt is one arm only when the value and validity also match."""
     receipt = kept.get("receipt")
-    return bool(receipt) and receipt == sample.get("receipt")
+    return (
+        bool(receipt)
+        and receipt == sample.get("receipt")
+        and kept.get("value") == sample.get("value")
+        and kept.get("ok") is sample.get("ok")
+    )
 
 
 def _arm(samples: list[dict]) -> tuple[dict | None, str | None]:
     """Keep one valid arm, or say why this side cannot be used."""
-    valid = [sample for sample in samples if sample.get("ok", True)]
-    if not valid:
+    if not samples:
         return None, "missing"
-    kept = valid[0]
-    for sample in valid[1:]:
+    if any(_invalid_measurement(sample) for sample in samples):
+        return None, "invalid measurement"
+    kept = samples[0]
+    for sample in samples[1:]:
         if _same_receipt(kept, sample):
             continue
         return None, "conflicting receipts"
