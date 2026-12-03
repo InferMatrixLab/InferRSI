@@ -131,6 +131,12 @@ def execute_service_attempt(
     standalone = pending.get("kind") == "profile"
     sampling = settings["sampling"]
     profile_timeout = sampling.get("profile_timeout_seconds", sampling["stage_timeout_seconds"])
+    profiler = wrapped = None
+    if "profiler" in settings:
+        from ...profiler.plan import ProfilerPlan
+
+        profiler = ProfilerPlan.parse(settings["profiler"], settings)
+        profile_timeout = profiler.timeout
     capture_started = None
 
     def save():
@@ -461,15 +467,48 @@ def execute_service_attempt(
             step.update(status="failed", reason=diagnostic["message"])
         save()
 
+    def planned_capture():
+        from ...profiler.capture import HttpCapture, ScriptCapture, capture_session
+
+        limit = capture_started + profile_timeout
+        step = {"id": "profile", "started_at": time.time(), "status": "running"}
+        record["steps"].append(step)
+        save()
+        driver = wrapped or (HttpCapture(profiler, ready, directory, limit)
+                             if profiler.driver == "http" else ScriptCapture(profiler, directory))
+
+        def run_phase(name, extra):
+            if process.poll() is not None:
+                raise ValueError("Service exited during diagnostic workload")
+            phase_dir = output / "profile" / name
+            executed = execute_trial(tuple(command(settings["commands"]["profile_workload"])),
+                                     workspace, phase_dir, limit, None,
+                                     environment={**environment, **extra}, include_cleanup=True)
+            if executed["status"] == "timeout":
+                raise TimeoutError("Diagnostic workload timed out")
+            if executed["status"] != "completed" or not executed["cleanup_verified"]:
+                raise ValueError(f"Diagnostic workload failed during {name}")
+            return service_io.read(phase_dir / "result.json")
+
+        trace = capture_session(profiler, driver, directory, expected, run_phase)
+        if process.poll() is not None:
+            raise ValueError("Service exited during diagnostic capture")
+        step.update(status="completed", execution_status="completed", ended_at=time.time())
+        save()
+        return trace
+
     def capture_profile():
         nonlocal profile, prepared_profile, profile_ready_deadline
-        if "profile" not in settings["commands"]:
+        if profiler is None and "profile" not in settings["commands"]:
             skipped(("profile",), "not_configured")
+            return
+        if profiler and profiler.driver == "wrap" and not standalone:
+            skipped(("profile",), "restart_requires_backfill")
             return
         try:
             if not standalone:
                 begin_capture()
-            trace = stage("profile")
+            trace = planned_capture() if profiler else stage("profile")
             args = root, directory, pending["attempt_id"], conditions, expected, record["steps"][-1]
             if "profile_evidence" in trace:
                 prepared_profile = freeze_profile_capture(*args, captured=trace)
@@ -495,7 +534,7 @@ def execute_service_attempt(
         values["protocol"] = str(protocol)
         if standalone:
             members(protocol)
-            if "profile" not in settings["commands"]:
+            if profiler is None and "profile" not in settings["commands"]:
                 raise ValueError("No profiler configured in the retained protocol")
         # Rebuild from Git objects; retained directories can be replaced after acceptance.
         repository = pending.get("source_repo")
@@ -537,6 +576,13 @@ def execute_service_attempt(
             record["steps"].append(service_step)
             save()
             service_argv = [*plan["evaluation_prefix"], *command(settings["commands"]["service"])]
+            if standalone and profiler and profiler.driver == "wrap":
+                from ...profiler.wrap import WrapCapture
+
+                wrapped = WrapCapture(
+                    profiler, directory, expected, capture_started + profile_timeout
+                )
+                service_argv = wrapped.host.launch(service_argv)
             owner_path = (
                 (managed_search.directory / "service/owner.json").relative_to(root)
                 if managed_search else Path("service/owner.json")
@@ -606,7 +652,14 @@ def execute_service_attempt(
                     raise
                 finally:
                     if not managed_search:
-                        cleanup_service()
+                        clean = cleanup_service()
+                        if clean and wrapped and prepared_profile:
+                            try:
+                                remaining = max(0, profile_ready_deadline - time.monotonic())
+                                process.wait(timeout=remaining)
+                            except SubprocessError as error:
+                                profile_error("profile", TimeoutError(str(error)))
+                                prepared_profile = None
             if not managed_search:
                 record["cleanup_verified"] = (
                     owner["domain_empty"] is True
@@ -617,6 +670,10 @@ def execute_service_attempt(
                     raise ValueError(record.get("cleanup_error") or "Service cleanup is unverified")
             if prepared_profile is not None:
                 try:
+                    if wrapped:
+                        from ...profiler.capture import publish_ready
+
+                        publish_ready(directory, expected, prepared_profile[1], wrapped.export())
                     profile = retain_service_profile(
                         root,
                         directory,
@@ -624,6 +681,7 @@ def execute_service_attempt(
                         prepared_profile,
                         deadline=profile_ready_deadline,
                         ready_by=record["capture"]["started_at"] + profile_timeout,
+                        max_raw_bytes=profiler.limit if profiler else None,
                     )
                     record["profile"] = profile
                     if standalone:

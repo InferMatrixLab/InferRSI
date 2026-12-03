@@ -1,0 +1,79 @@
+# Diagnostic profiling
+
+Service campaigns can freeze a dedicated capture in their evaluation JSON. The
+manager copies the profiler block into both plan.json and campaign.json before
+search. Inline capture runs after the candidate checkpoint. A settled round can
+also be profiled through `inferrsi session profile --session DIR --round N`.
+A diagnostic workload has a separate command, timeout, receipts and clock.
+Performance and quality decisions use the existing formal stages.
+
+```json
+{
+  "profiler": {
+    "version": 1,
+    "backend": "torch-cuda",
+    "driver": "http",
+    "workload": "profile-request",
+    "window": {"kind": "requests", "wait": 0, "warmup": 1, "active": 2},
+    "decoder_version": "kineto-dir-tar-v1",
+    "timeout_seconds": 300,
+    "max_raw_bytes": 268435456,
+    "scopes": ["stage0"],
+    "metric": "duration",
+    "unit": "us"
+  },
+  "commands": {
+    "profile_workload": ["{python}", "{protocol}/diagnostic.py", "{result}"]
+  }
+}
+```
+
+Add these fields to a complete service protocol. Use a workload name distinct
+from all formal scenarios. A plan accepts either this block or the existing
+`commands.profile` script. The legacy script keeps its existing receipt format.
+Every populated wait, warmup and active phase runs the dedicated command once.
+It receives `INFERRSI_PROFILE_WORKLOAD`, the usual attempt binding, and
+`INFERRSI_PROFILE_WINDOW` as JSON with `kind`, `phase` and `count`.
+The client runs the declared number of requests or engine steps, or drives load
+for the specified seconds. It returns its observed workload and window with the
+usual bound, completed result. Only the active phase runs between start and stop.
+
+| Driver | Service contract | Retained format |
+| --- | --- | --- |
+| http | The verified ready result includes `"profiler":{"endpoint":"http://127.0.0.1:PORT","trace_directory":"traces"}` with a numeric port. Launch the service with profiling enabled and a fresh trace directory inside this attempt. If the plan declares `activities`, `record_shapes` or `with_stack`, configure them at launch and attest them by value in `ready.profiler.options`. The collector posts to `/start_profile` and `/stop_profile`. | A single JSON/gzip leaf using `kineto-summary-v1` or `torch-npu-trace-v1`. For multiple Kineto workers use `kineto-dir-tar-v1`. Each member has its own clock, rank and coverage. |
+| script | The dedicated script controls its profiler during the active workload and returns an additional attempt-relative `raw_artifact` path. | The plan selects the decoder. |
+| wrap | Backfill restarts an owned foreground service under the installed host backend. Ready binds the supervisor PID and actual loaded revision. The protocol stop command gracefully stops the service so the wrapper can flush its export. | Backend `nsys` uses its named session and SQLite export. Backend `msprof` uses a dynamic launch and collects exported `msprof_*.json` timelines into a tar file. |
+
+The plan caps retained bytes. The original single-file Kineto and Chrome versions
+retain their 64 MiB limit. New formats allow up to 256 MiB per capture. Directory
+captures accept up to 32 JSON or gzip traces. Scope projections are produced
+per member. Missing or ambiguous scopes remain visible in replay.
+
+## Offline replay and diagnosis
+
+```sh
+inferrsi profile summarize --directory DIR --capture-id ID
+inferrsi profile summarize --directory DIR --capture-id ID --diagnosis-draft > draft.json
+inferrsi session diagnose --session DIR --bottleneck "Agent-selected hypothesis" --evidence draft.json
+inferrsi profile compare --directory DIR --manifest paired-repetitions.json
+```
+
+Summarize verifies the immutable receipt and digest, then replays its recorded
+decoder. For an existing external campaign, supply `--source FILE --decoder-version
+VERSION --capture-id ID` to read archived bytes and compute their digest.
+`--ledger FILE` adds a native vLLM-Omni SessionPerfLedger snapshot. For a duplex
+benchmark metrics file, also pass `--session-id ID`. The report ranks recorded
+stage busy time by interval union and reports dropped or late spans as partial
+coverage. Device category time and operator self time retain their trace clock.
+Every suggestion carries a replay query, coverage and capture identity.
+Saving a draft and selecting a bottleneck uses the normal diagnosis evidence path.
+
+The comparison manifest supplies `baseline_revision`, `candidate_revision`,
+`repetitions`, `scopes` and two lists, `baseline` and `candidate`. Each entry
+has `capture_id`, `repetition`, `comparison`, `workload`, `rank`, `clock` and
+`window`. Use `member` to select an archive member when rank alone is ambiguous.
+Optional `reference_regions`, `family_size` and `mechanism` follow the measurement
+evidence contract. The same capture or lineage cannot supply independent repeats.
+The service dashboard shows verified category shares and scope totals. To display
+a mechanism check for its candidate captures, supply the manifest at
+`profile-evidence/comparison.json`. The dashboard recomputes the result.

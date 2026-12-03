@@ -678,6 +678,11 @@ def main(
 
             _print(video_quality_command(args))
             return 0
+        if args.command == "profile":
+            from .profile import report
+
+            _print(report(args))
+            return 0
         if args.command == "evaluate":
             from .evaluate import dispatch
 

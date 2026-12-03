@@ -576,7 +576,9 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     commands = root.add_subparsers(dest="command", required=True, parser_class=parser_class)
     from ..workflows.video_quality import register as add_video_quality_parser
     from .evaluate import add_parser as add_evaluate_parser
+    from .profile import add_parser as add_profile_parser
 
+    add_profile_parser(commands)
     add_evaluate_parser(commands)
     add_video_quality_parser(commands)
     _search_arguments(commands)

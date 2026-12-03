@@ -305,9 +305,15 @@ def _trace(torch, backend, api, run, x):
         from torch_npu import profiler
 
         activities = [profiler.ProfilerActivity.CPU, profiler.ProfilerActivity.NPU]
-    with profiler.profile(activities=activities) as trace:
+    from ..profiler.inproc import InprocCapture
+
+    capture = InprocCapture(profiler, activities)
+    capture.start()
+    try:
         _consume(api, run(x))
         api.synchronize()
+    finally:
+        trace = capture.stop()
     names = [
         event.name for event in trace.events()
         if str(event.device_type).split(".")[-1].lower() in ("cuda", "npu", "privateuse1")
