@@ -130,11 +130,33 @@ def _package_versions() -> dict[str, str | None]:
     return versions
 
 
+def _git_head(checkout: Path) -> str | None:
+    head = checkout / ".git" / "HEAD"
+    try:
+        raw = head.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    if raw.startswith("ref: "):
+        try:
+            return (checkout / ".git" / raw[5:]).read_text(encoding="utf-8").strip() or None
+        except OSError:
+            return None
+    return raw
+
+
 def _source_revisions() -> dict[str, str]:
     from importlib import metadata
 
     revisions: dict[str, str] = {}
     for name in ("vllm-omni", "vllm-ascend", "vllm"):
+        commit = _git_head(Path("/vllm-workspace") / name)
+        if commit:
+            revisions[name] = commit
+    for name in ("vllm-omni", "vllm-ascend", "vllm"):
+        if name in revisions:
+            continue
         try:
             raw = metadata.distribution(name).read_text("direct_url.json")
         except (metadata.PackageNotFoundError, FileNotFoundError):
@@ -151,10 +173,11 @@ def _source_revisions() -> dict[str, str]:
 
 
 def _cann_version() -> str | None:
-    toolkit = os.environ.get("ASCEND_TOOLKIT_HOME")
-    candidates = [Path("/usr/local/Ascend/ascend-toolkit/latest/version.info")]
-    if toolkit:
-        candidates.insert(0, Path(toolkit) / "version.info")
+    candidates: list[Path] = []
+    for env in ("ASCEND_TOOLKIT_HOME", "ASCEND_TOOLKIT_LATEST_HOME"):
+        root = os.environ.get(env)
+        if root:
+            candidates.extend((Path(root) / "version.info", Path(root) / "opp" / "version.info"))
     for path in candidates:
         if not path.is_file():
             continue
@@ -165,8 +188,16 @@ def _cann_version() -> str | None:
     return None
 
 
+def _model_index(model_path: str) -> tuple[str | None, str | None]:
+    root = Path(model_path)
+    for candidate in (root / "model_index.json", *sorted(root.glob("*/model_index.json"))):
+        if candidate.is_file():
+            return candidate.relative_to(root).as_posix(), _sha256_file(candidate)
+    return None, None
+
+
 def _environment_snapshot(model_path: str) -> dict[str, Any]:
-    model_index = Path(model_path) / "model_index.json"
+    model_index_path, model_index_sha256 = _model_index(model_path)
     return {
         "python": sys.version.split()[0],
         "platform": platform.platform(),
@@ -177,7 +208,8 @@ def _environment_snapshot(model_path: str) -> dict[str, Any]:
             "reference": os.environ.get("INFERRSI_PILOT_IMAGE"),
             "id": os.environ.get("INFERRSI_PILOT_IMAGE_ID"),
         },
-        "model_index_sha256": _sha256_file(model_index) if model_index.is_file() else None,
+        "model_index_path": model_index_path,
+        "model_index_sha256": model_index_sha256,
     }
 
 
