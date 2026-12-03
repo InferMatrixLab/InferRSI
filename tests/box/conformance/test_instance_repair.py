@@ -1,11 +1,13 @@
 """CPU conformance for live constructor fields and their transaction lifetime."""
 
+import gc
 import importlib
 import sys
 from collections import Counter, OrderedDict, defaultdict, deque
 from dataclasses import replace
 from types import ModuleType
 from uuid import uuid4
+from weakref import ref
 
 import pytest
 
@@ -300,3 +302,87 @@ def test_failed_reset_cannot_certify_nested_existing_state(lab):
     state.reset = fail
     result = box.install(candidate(box, mod))
     assert result["code"] == "in_doubt" and box.isolated
+
+
+@pytest.mark.parametrize(
+    ("lab", "shadow"),
+    [
+        (BASE, False),
+        (BASE.replace("self, config):", "self, config, *, set=tuple):"), True),
+        (BASE.replace("ROWS = 2", "set = tuple\nROWS = 2"), True),
+    ],
+    indirect=["lab"],
+)
+def test_nested_factory_uses_the_constructor_binding(lab, shadow):
+    box, _, mod, root, _ = lab
+    before = box.source(mod.__name__)["details"]["source"]
+    after = before.replace(
+        "self.config = config", "self.config = config\n        self.history = [set()]"
+    )
+    spec = replace(patch(box, mod.__name__, after), repairs={"Layer": {}})
+    result = box.install(spec)
+    if shadow:
+        assert result["code"] == "restart_required"
+        assert all("history" not in vars(obj) for obj in root["layers"])
+    else:
+        assert result["code"] == "ok"
+        fresh = mod.Layer(root["config"])
+        assert fresh.history == root["layers"][0].history == [set()]
+        assert fresh.history[0] is not root["layers"][0].history[0]
+        assert box.uninstall()["code"] == "ok"
+
+
+def test_undo_values_follow_instance_lifetime_and_restore_singular_reference(lab):
+    box, _, mod, root, state = lab
+
+    class Group:
+        pass
+
+    def cyclic_config():
+        group = Group()
+        return {"group": group, "enabled": True}
+
+    prior = Group()
+    live = root["layers"][0]
+    live.group = prior
+    prior.owner = live
+    weak_prior = ref(prior)
+    del prior
+    config = cyclic_config()
+    before = mod.Layer(config)
+    config["group"].owner = before
+    root["layers"].append(before)
+    weak_before, weak_group = ref(before), ref(config["group"])
+    del before, config
+
+    spec = candidate(box, mod)
+    spec.repairs["Layer"]["group"] = {"from": "instance.config.group"}
+    assert box.install(spec)["code"] == "ok"
+    root["layers"].pop()
+    config = cyclic_config()
+    after = mod.Layer(config)
+    config["group"].owner = after
+    weak_after, weak_new_group = ref(after), ref(config["group"])
+    del after, config
+    gc.collect()
+    assert all(weak() is None for weak in (weak_before, weak_group, weak_after, weak_new_group))
+    assert weak_prior() is not None and live.group is root["config"]["group"]
+    state.fail = True
+    assert box.uninstall()["code"] == "rolled_back"
+    assert live.group is root["config"]["group"] and weak_prior() is not None
+    assert box.uninstall()["code"] == "ok"
+    assert live.group is weak_prior() and live.group.owner is live
+    assert set(vars(live)) == {"config", "group"}
+
+
+def test_instance_metadata_collision_and_replacement(lab):
+    box, _, mod, root, _ = lab
+    live = root["layers"][0]
+    key = "__inferrsi_box_repair___init___Layer__"
+    occupied = vars(live)[key] = object()
+    assert box.install(candidate(box, mod))["code"] == "restart_required"
+    assert vars(live).pop(key) is occupied
+    assert box.install(candidate(box, mod))["code"] == "ok"
+    vars(live)[key] = object()
+    assert box.uninstall()["code"] == "in_doubt"
+    assert box.isolated

@@ -108,8 +108,11 @@ multi-rank receipts carry the counts for each participant. Zero matches allow
 the constructor edit to serve future instances.
 
 The journal restores reference identity and removes newly introduced fields,
-including fields written on objects constructed during the patch. Replacing
-a managed binding or keeping new data in an automatic default makes reversal
+including fields written on objects constructed during the patch. Instances hold
+their own private rollback metadata while enrolled, so cyclic references to a
+layer can be collected when the application drops it. The journal removes the
+metadata on reversal and checks its identity along with the field bindings.
+Replacing a managed binding or keeping new data in an automatic default makes reversal
 indeterminate. The initial profile supports weak-referenceable instances with
 ordinary attribute dictionaries, including plain fields on `torch.nn.Module`.
 Descriptors, live subclasses, custom field accessors, parameter/buffer/submodule

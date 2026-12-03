@@ -350,7 +350,7 @@ class TransactionLog:
     def _restore(self, checkpoint):
         try:
             for repair in checkpoint.installed_repairs:
-                repair.revert_new(Journal())
+                repair.revert(Journal(), existing=False)
             self._restore_closures(checkpoint.closures, checkpoint, Journal())
         finally:
             checkpoint.journal.undo_to(0)
@@ -518,7 +518,7 @@ class TransactionLog:
                     self._restore_closures(entry.closures, checkpoint, journal)
                     for change in reversed(entry.changes):
                         for repair, _ in change.plan.repairs.values():
-                            repair.revert_new(journal)
+                            repair.revert(journal, existing=True)
                     journal.revert(entry.undo)
                     if retired and any(
                         module.retains_definition(retired) for module in self.modules.values()

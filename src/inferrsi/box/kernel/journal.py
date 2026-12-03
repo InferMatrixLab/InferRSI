@@ -166,12 +166,21 @@ class Journal:
 
     def __init__(self):
         self._entries = []
+        self._checkpoint_only = set()
 
     def mark(self):
         return len(self._entries)
 
     def commit_slice(self, mark):
-        return tuple(self._entries[mark:])
+        return tuple(
+            entry
+            for i, entry in enumerate(self._entries[mark:], mark)
+            if i not in self._checkpoint_only
+        )
+
+    def checkpoint_only(self, mark):
+        # Live-instance writes have owner-scoped undo records once installation settles.
+        self._checkpoint_only.update(range(mark, len(self._entries)))
 
     def change(self, read, write, apply, *, same=is_, slot=None):
         before = read()
@@ -218,6 +227,7 @@ class Journal:
         while len(self._entries) > mark:
             self._undo(self._entries[-1])
             self._entries.pop()
+            self._checkpoint_only.discard(len(self._entries))
 
     def revert(self, entries):
         for e in reversed(entries):

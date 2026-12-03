@@ -13,7 +13,7 @@ from weakref import ref
 
 from ..protocol import BoxError
 from . import syntax
-from .journal import MISSING, Slot, container_members, slot_members
+from .journal import MISSING, container_members, slot_members
 
 
 def _mro(cls):
@@ -51,6 +51,8 @@ def _instances(root, owner):
             continue
         seen.add(id(obj))
         kind = type(obj)
+        if kind is _FieldHistory:
+            continue
         if any(cls is owner for cls in _mro(kind)):
             if kind is not owner:
                 syntax.reject("repair of a class with live derived instances requires restart")
@@ -157,18 +159,19 @@ def _added_fields(before, after):
 
 
 def _literal(node, function, code, declared):
-    if isinstance(node, ast.Call):
+    for call in (child for child in ast.walk(node) if isinstance(child, ast.Call)):
         if (
-            not isinstance(node.func, ast.Name)
-            or node.func.id not in ("list", "tuple", "dict", "set", "frozenset")
-            or node.args
-            or node.keywords
-            or node.func.id in declared
-            or node.func.id in function.__globals__
-            or function.__builtins__.get(node.func.id) is not getattr(builtins, node.func.id)
-            or node.func.id in (*code.co_varnames, *code.co_freevars)
+            not isinstance(call.func, ast.Name)
+            or call.func.id not in ("list", "tuple", "dict", "set", "frozenset")
+            or call.args
+            or call.keywords
+            or call.func.id in declared
+            or call.func.id in function.__globals__
+            or function.__builtins__.get(call.func.id) is not getattr(builtins, call.func.id)
+            or call.func.id in (*code.co_varnames, *code.co_freevars, *code.co_cellvars)
         ):
             syntax.reject("a computed field needs an explicit repair")
+    if isinstance(node, ast.Call):
         return getattr(builtins, node.func.id)()
     try:
         return ast.literal_eval(node)
@@ -223,6 +226,17 @@ def _snapshot(value):
         raise BoxError("in_doubt", "a repaired default contains unsupported state") from None
 
 
+class _FieldHistory:
+    """Undo values share the owner's lifetime, even when a value points back to it."""
+
+    __slots__ = ("state", "existing", "constructed", "__weakref__")
+
+    def __init__(self, state):
+        self.state = state
+        self.existing = {}
+        self.constructed = {}
+
+
 class InstanceRepair:
     """The constructor hook observes future writes; the transaction owns every reversal."""
 
@@ -264,7 +278,7 @@ class InstanceRepair:
         ):
             syntax.reject("constructor repair hook is already bound")
         self.code = function.__code__
-        self.new_instances = {}
+        self.owners = {}
         self.counts = {}
 
     def instrument(self):
@@ -311,6 +325,8 @@ class InstanceRepair:
             for name in self.statements:
                 value = self._value(obj, name)
                 state = _state(obj, name, value, self.module_type)
+                if self.hook_name in state:
+                    syntax.reject("instance repair metadata is already bound")
                 if name in self.defaults and name in state:
                     continue
                 writes.append((obj, name, value))
@@ -318,57 +334,77 @@ class InstanceRepair:
             self.counts = {"instances": matched, "field_writes": len(writes)}
         return writes
 
+    def _history(self, obj, state, journal):
+        key = id(obj)
+        registered = self.owners.get(key)
+        if registered is not None:
+            history = registered[1]()
+            if (
+                registered[0]() is not obj
+                or history is None
+                or (history.state is not state or state.get(self.hook_name) is not history)
+            ):
+                raise BoxError("in_doubt", "instance repair metadata changed")
+            return history
+        if self.hook_name in state:
+            raise BoxError("in_doubt", "instance repair metadata is already bound")
+        history = _FieldHistory(state)
+        if journal is None:
+            state[self.hook_name] = history
+        else:
+            journal.mapping(state, self.hook_name, history)
+
+        def expired(weak):
+            current = self.owners.get(key)
+            if current is not None and current[0] is weak:
+                del self.owners[key]
+
+        self.owners[key] = (ref(obj, expired), ref(history))
+        return history
+
+    def _remember(self, fields, state, name, value):
+        previous = fields[name][0] if name in fields else state.get(name, MISSING)
+        initial = _snapshot(value) if name in self.defaults else None
+        fields[name] = (previous, value, initial)
+
     def apply_field(self, journal, obj, name, value):
         state = _state(obj, name, value, self.module_type)
-        weak = ref(obj)
-        initial = _snapshot(value) if name in self.defaults else None
-
-        def read(mapping, field):
-            live = weak()
-            if live is not None and _instance_dict(live) is not mapping:
-                raise BoxError("in_doubt", "a repaired instance replaced its attribute dictionary")
-            item = mapping.get(field, MISSING)
-            if item is value and initial is not None and _snapshot(item) != initial:
-                raise BoxError("in_doubt", "a repaired default holds live state")
-            return item
-
-        def put(mapping, field, item):
-            if item is MISSING:
-                mapping.pop(field, None)
-            else:
-                mapping[field] = item
-
-        journal.set(Slot(state, name, read, put), value)
+        history = self._history(obj, state, journal)
+        self._remember(history.existing, state, name, value)
+        journal.mapping(state, name, value)
 
     def record(self, obj, name, value):
-        # Invoked just before the candidate's native STORE_ATTR. A weak owner
-        # lets ordinary short-lived instances disappear between transactions.
+        # The constructor's following STORE_ATTR uses native field semantics.
         state = _state(obj, name, value, self.module_type)
-        key = id(obj)
-        if key not in self.new_instances:
-            self.new_instances[key] = (ref(obj, lambda _: self.new_instances.pop(key, None)), {})
-        fields = self.new_instances[key][1]
-        before = fields[name][0] if name in fields else state.get(name, MISSING)
-        initial = _snapshot(value) if name in self.defaults else None
-        fields[name] = (before, value, id(state), initial)
+        history = self._history(obj, state, None)
+        self._remember(history.constructed, state, name, value)
         return value
 
-    def revert_new(self, journal):
-        for weak, fields in tuple(self.new_instances.values()):
+    def revert(self, journal, *, existing):
+        for weak, history_ref in tuple(self.owners.values()):
             obj = weak()
-            if obj is not None:
-                for name, (before, after, dictionary_id, initial) in fields.items():
-                    state = _instance_dict(obj)
-                    if (
-                        id(state) != dictionary_id
-                        or state.get(name, MISSING) is not after
-                        or initial is not None
-                        and _snapshot(after) != initial
+            if obj is None:
+                continue
+            state = _instance_dict(obj)
+            history = history_ref()
+            if (
+                history is None
+                or history.state is not state
+                or state.get(self.hook_name) is not history
+            ):
+                raise BoxError("in_doubt", "instance repair metadata changed")
+            for group in (history.constructed, history.existing):
+                for name, (before, after, initial) in reversed(group.items()):
+                    if state.get(name, MISSING) is not after or (
+                        initial is not None and _snapshot(after) != initial
                     ):
-                        raise BoxError(
-                            "in_doubt", "a constructed instance changed its repaired binding"
-                        )
-                    journal.mapping(state, name, before)
+                        raise BoxError("in_doubt", "an instance changed its repaired binding")
+                    # A failed install still owns its original physical journal. Validate
+                    # those writes here and let that journal restore their previous bindings.
+                    if group is history.constructed or existing:
+                        journal.mapping(state, name, before)
+            if existing or not history.existing:
+                journal.mapping(state, self.hook_name, MISSING)
 
 
 def _frames(frame):

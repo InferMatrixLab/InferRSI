@@ -1635,8 +1635,10 @@ class ManagedModule:
     def apply(self, plan: SourcePlan, source, journal, run) -> None:
         namespace = vars(self.module)
         for target, (repair, binding) in plan.repairs.items():
+            fields_mark = journal.mark()
             for obj, name, value in repair.resolve(applying=True):
                 repair.apply_field(journal, obj, name, value)
+            journal.checkpoint_only(fields_mark)
             hook = repair.record
             journal.mapping(namespace, repair.hook_name, hook)
             journal.mapping(self._declarations, repair.hook_name, hook)
