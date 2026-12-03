@@ -8,7 +8,7 @@ import importlib.util
 import os
 import socket
 import sys
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import asdict, replace
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
@@ -42,6 +42,7 @@ from inferrsi.box.repos.vllm_ascend import (
     detect_graph_mode,
     validate_eager_worker,
 )
+from inferrsi.box.repos.vllm_ascend.backend import AscendDeviceBackend
 from inferrsi.box.repos.vllm_ascend.worker import _WorkerService
 from inferrsi.harness.executor.local_process import supervised_service
 
@@ -1239,9 +1240,6 @@ def test_graph_and_unsupported_topology_refused():
         worker_empty_keys, ascend_config=ascend_empty_keys, visible_device_count=1
     )
 
-    # A declared npugraph_ex flag is inert under the NONE modes Box requires: the Ascend
-    # compiler does not run, and vLLM-Ascend clears the flag from additional_config when
-    # cudagraph mode is NONE. It must not block an otherwise eager profile.
     worker_npugraph, ascend_npugraph = _eager_worker_stub()
     ascend_npugraph.ascend_compilation_config.enable_npugraph_ex = True
     worker_npugraph.vllm_config.additional_config = {
@@ -1249,17 +1247,6 @@ def test_graph_and_unsupported_topology_refused():
     }
     assert detect_graph_mode(worker_npugraph, ascend_config=ascend_npugraph) is None
     validate_eager_worker(worker_npugraph, ascend_config=ascend_npugraph, visible_device_count=1)
-    # The ACLGraph profile checks the same alternate graph paths: npugraph_ex is
-    # admitted there too, while xlite still fails closed.
-    validate_eager_worker(
-        worker_npugraph, ascend_config=ascend_npugraph, visible_device_count=1, allow_graph=True
-    )
-    ascend_npugraph.xlite_graph_config.enabled = True
-    with pytest.raises(BoxError) as exc_info:
-        validate_eager_worker(
-            worker_npugraph, ascend_config=ascend_npugraph, visible_device_count=1, allow_graph=True
-        )
-    assert exc_info.value.code == "restart_required"
 
     # Every graph/compilation/topology violation must fail closed with restart_required.
     mutations = [
@@ -1313,6 +1300,82 @@ def test_graph_and_unsupported_topology_refused():
     w, a = _eager_worker_stub()
     with pytest.raises(BoxError) as exc_info:
         validate_eager_worker(w, ascend_config=a, visible_device_count=2)
+    assert exc_info.value.code == "restart_required"
+
+
+@pytest.mark.parametrize("source", ["additional_config", "ascend_config"])
+def test_aclgraph_npugraph_ex_admission(monkeypatch, source):
+    class NPUWorker(NS):
+        pass
+
+    class ModelCudaGraphManager(NS):
+        pass
+
+    class ModelState:
+        pass
+
+    modes = NS(NONE="NONE", FULL_DECODE_ONLY="FULL_DECODE_ONLY", FULL="FULL")
+
+    class Descriptor:
+        cg_mode = modes.FULL
+        num_tokens = 1
+
+    graph = ModelCudaGraphManager(
+        graphs={Descriptor(): object()},
+        _graphs_captured=True,
+        pool=object(),
+        run_fullgraph=lambda desc: None,
+        dispatch=lambda num_reqs, num_tokens: None,
+    )
+    runner = NS(cudagraph_manager=graph, model_state=ModelState(), attn_groups=())
+    worker = NPUWorker(**vars(_make_worker(runner, enforce_eager=False)))
+    worker.vllm_config.compilation_config.cudagraph_mode = modes.FULL_DECODE_ONLY
+    ascend = NS(ascend_compilation_config=NS())
+
+    for name, fields in {
+        "vllm.config": dict(CUDAGraphMode=modes, set_current_vllm_config=nullcontext),
+        "vllm.v1.worker.gpu.cudagraph_utils": dict(ModelCudaGraphManager=ModelCudaGraphManager),
+        "vllm.v1.worker.gpu.model_states.interface": dict(ModelState=ModelState),
+        "vllm_ascend.ascend_config": dict(get_ascend_config=lambda: ascend),
+        "vllm_ascend.worker.worker": dict(NPUWorker=NPUWorker),
+        "vllm_ascend.compilation.acl_graph": dict(get_graph_params=object),
+        "vllm_ascend.utils": dict(use_updatable_graph=lambda backend: True),
+        "vllm_ascend.worker.v2.aclgraph_utils": dict(_get_graph_update_backend=lambda groups: None),
+    }.items():
+        module = ModuleType(name)
+        vars(module).update(fields)
+        monkeypatch.setitem(sys.modules, name, module)
+
+    backend = AscendDeviceBackend(npu=NS(device_count=lambda: 1))
+    config = VllmAscendConfig(model="fake-model", engine_args={"enforce_eager": False})
+
+    def set_compilation_flags(**flags):
+        if source == "additional_config":
+            worker.vllm_config.additional_config["ascend_compilation_config"] = flags
+        else:
+            ascend.ascend_compilation_config = NS(**flags)
+
+    set_compilation_flags(enable_npugraph_ex=True)
+    assert backend.graph_recapture(worker, config) is not None
+
+    worker.vllm_config.compilation_config.mode = 3
+    with pytest.raises(BoxError, match="requires plain V2 FULL_DECODE_ONLY") as exc_info:
+        backend.graph_recapture(worker, config)
+    assert exc_info.value.code == "restart_required"
+    worker.vllm_config.compilation_config.mode = 0
+
+    static_flags = {"enable_static_kernel": True}
+    if source == "ascend_config":
+        static_flags["enable_npugraph_ex"] = True
+    set_compilation_flags(**static_flags)
+    with pytest.raises(BoxError, match="enable_static_kernel is enabled") as exc_info:
+        backend.graph_recapture(worker, config)
+    assert exc_info.value.code == "restart_required"
+
+    set_compilation_flags(enable_npugraph_ex=True)
+    ascend.xlite_graph_config = NS(enabled=True)
+    with pytest.raises(BoxError, match="xlite_graph_config is enabled") as exc_info:
+        backend.graph_recapture(worker, config)
     assert exc_info.value.code == "restart_required"
 
 
