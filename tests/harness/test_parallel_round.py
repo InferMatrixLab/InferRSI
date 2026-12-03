@@ -2393,6 +2393,13 @@ def test_close_retains_complete_pairs_when_assessor_does_not_pass(tmp_path, monk
     assert closed["reason"] == "replica assess incomplete"
     assert closed["successor"] is None
     assert closed["pairs"] >= 1
+    gate = json.loads(
+        (round_dir / "runs" / "joint-close" / "gate.json").read_text(encoding="utf-8")
+    )
+    assert gate["promotable"] is False
+    replayed = replay_joint_close_evidence(round_dir / "runs" / "joint-close")
+    assert replayed["verdict"] == closed["verdict"] == "retain"
+    assert replayed["reason"] == closed["reason"] == "replica assess incomplete"
 
 
 @requires_posix_round_storage

@@ -1094,18 +1094,21 @@ def _readable_trial_count(samples: list[dict]) -> int:
     return sum(1 for sample in samples if sample.get("ok"))
 
 
-def replay_joint_close_evidence(evidence_dir: Path) -> dict:
-    """Recompute the close verdict from the machine-readable joint evidence.
+def decide_joint_close_from_evidence(
+    *,
+    replicas: list,
+    samples: list,
+    receipt_plan: dict,
+    minimum_pairs: int,
+    better: str,
+    min_improvement_pct=0,
+    promotable: bool,
+) -> dict:
+    """Shared close/replay gate: FAIL hard-reject, then PASS pool vs diagnostic.
 
-    ``samples.json`` alone is not enough: ``replicas.json`` hard-rejects on any
-    assess FAIL, and ``gate.json`` carries the frozen pair count and threshold.
+    ``promotable`` is true only when ``samples`` came from assess-PASS replicas.
+    Diagnostic-only rows may explain missing arms but never promote.
     """
-    replicas = json.loads((evidence_dir / "replicas.json").read_text(encoding="utf-8"))
-    gate = json.loads((evidence_dir / "gate.json").read_text(encoding="utf-8"))
-    samples = json.loads((evidence_dir / "samples.json").read_text(encoding="utf-8"))
-    receipt_plan = json.loads(
-        (evidence_dir / "receipt-plan.json").read_text(encoding="utf-8")
-    )
     if any(item.get("assess") == "FAIL" for item in replicas):
         return {
             "verdict": "retain",
@@ -1113,12 +1116,38 @@ def replay_joint_close_evidence(evidence_dir: Path) -> dict:
             "pairs": 0,
             "dropped": [],
         }
-    return joint_verdict(
+    verdict = joint_verdict(
         samples,
+        minimum_pairs=minimum_pairs,
+        better=better,
+        min_improvement_pct=min_improvement_pct,
+        receipt_plan=receipt_plan,
+    )
+    if not promotable and verdict["verdict"] == "promote":
+        return {
+            **verdict,
+            "verdict": "retain",
+            "reason": "replica assess incomplete",
+        }
+    return verdict
+
+
+def replay_joint_close_evidence(evidence_dir: Path) -> dict:
+    """Recompute the close verdict from the machine-readable joint evidence."""
+    replicas = json.loads((evidence_dir / "replicas.json").read_text(encoding="utf-8"))
+    gate = json.loads((evidence_dir / "gate.json").read_text(encoding="utf-8"))
+    samples = json.loads((evidence_dir / "samples.json").read_text(encoding="utf-8"))
+    receipt_plan = json.loads(
+        (evidence_dir / "receipt-plan.json").read_text(encoding="utf-8")
+    )
+    return decide_joint_close_from_evidence(
+        replicas=replicas,
+        samples=samples,
+        receipt_plan=receipt_plan,
         minimum_pairs=gate["minimum_pairs"],
         better=gate["better"],
         min_improvement_pct=gate.get("min_improvement_pct", 0),
-        receipt_plan=receipt_plan,
+        promotable=bool(gate.get("promotable")),
     )
 
 
@@ -1942,11 +1971,12 @@ def _close_round_holding_lock(
 
         gate_samples = samples if samples else retain_only_samples
         gate_plan = receipt_plan if samples else retain_only_plan
+        # PASS pool only. Incomplete readable rows are diagnostic, not promotable.
+        promotable = bool(samples)
         min_improvement_pct = plan["metric"].get("min_improvement_pct", 0)
         evidence_dir = round_dir / "runs" / "joint-close"
         evidence_dir.mkdir(parents=True, exist_ok=True)
-        # Replicas + gate bind hard rejects to the sample pool so a replay of
-        # samples.json alone is not the close decision.
+        # Replicas + gate bind hard rejects and pool eligibility for replay.
         write_json(evidence_dir / "replicas.json", replicas_meta)
         write_json(
             evidence_dir / "gate.json",
@@ -1954,36 +1984,13 @@ def _close_round_holding_lock(
                 "minimum_pairs": minimum_pairs,
                 "better": plan["metric"]["better"],
                 "min_improvement_pct": min_improvement_pct,
+                "promotable": promotable,
             },
         )
         write_json(evidence_dir / "samples.json", gate_samples)
         write_json(evidence_dir / "receipt-plan.json", gate_plan)
 
-        # Same stacked tree: one replica FAIL means the joint candidate is not clean.
-        if assess_fails:
-            _write_joint_failure(
-                round_dir,
-                plan,
-                selected,
-                {
-                    "verdict": "FAIL",
-                    "reasons": [assess_fails[0].get("reason") or "replica assess FAIL"],
-                    "improvement_pct": None,
-                },
-                evidence_dir,
-            )
-            return finish(
-                reason="replica assess FAIL",
-                composed=composed,
-                devices=devices_all,
-                replicas=replicas_meta,
-                pairs=0,
-                dropped_pairs=[],
-                verdict="retain",
-                run_dir=str(evidence_dir),
-            )
-
-        if not gate_samples:
+        if not gate_samples and not assess_fails:
             if incomplete_any or not finished_any:
                 return {
                     "status": "refused",
@@ -2024,20 +2031,15 @@ def _close_round_holding_lock(
                 run_dir=str(evidence_dir),
             )
 
-        verdict = joint_verdict(
-            gate_samples,
+        verdict = decide_joint_close_from_evidence(
+            replicas=replicas_meta,
+            samples=gate_samples,
+            receipt_plan=gate_plan,
             minimum_pairs=minimum_pairs,
             better=plan["metric"]["better"],
             min_improvement_pct=min_improvement_pct,
-            receipt_plan=gate_plan,
+            promotable=promotable,
         )
-        # Retain-only incomplete rows may explain missing arms, never promote.
-        if not samples and verdict["verdict"] == "promote":
-            verdict = {
-                **verdict,
-                "verdict": "retain",
-                "reason": "replica assess incomplete",
-            }
         improvement = None
         if "incumbent" in verdict and "candidate" in verdict:
             improvement = _paired_improvement_pct(
