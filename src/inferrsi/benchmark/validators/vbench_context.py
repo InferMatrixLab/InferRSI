@@ -19,6 +19,7 @@ CACHE_FILES = (
     "aesthetic_model/emb_reader/sa_0_4_vit_l_14_linear.pth",
     "pyiqa_model/musiq_spaq_ckpt-358bb6af.pth", "grit_model/grit_b_densecap_objectdet.pth",
     "caption_model/tag2text_swin_14m.pth", "ViCLIP/ViClip-InternVid-10M-FLT.pth",
+    "ViCLIP/bpe_simple_vocab_16e6.txt.gz",
 )
 
 
@@ -103,7 +104,7 @@ def cache_snapshot(path):
     missing = set(CACHE_FILES) - files.keys()
     if missing:
         raise ValueError("Prepared scorer cache is missing artifacts: "
-                         + ", ".join(sorted(missing)))
+                         + ", ".join(str(path / name) for name in sorted(missing)))
     return {"path": str(path), "files": files}
 
 

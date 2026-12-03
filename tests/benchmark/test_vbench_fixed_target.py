@@ -1,5 +1,6 @@
 """Protocol properties and real CPU subprocesses; no model-quality claims."""
 
+import importlib
 import os
 import shutil
 import sys
@@ -495,3 +496,67 @@ def test_download_guard_allows_local_hostname_but_blocks_network_and_fetchers(mo
                              ("subprocess.Popen", ("wget",))):
         with pytest.raises(RuntimeError):
             guards[0](event, arguments)
+
+
+def test_prepare_reports_missing_viclip_vocab_before_worker(quality_fixture, monkeypatch):
+    protocol = quality_fixture[0]
+    plan = vbench.read(protocol / "quality.json")
+    missing = Path(plan["scorer_cache"]["path"]) / "ViCLIP/bpe_simple_vocab_16e6.txt.gz"
+    missing.unlink()
+    monkeypatch.setattr("inferrsi.harness.executor.trials.external.execute_trial",
+                        lambda *a, **k: pytest.fail("missing vocab launched qualification"))
+    root = protocol.parent
+    with pytest.raises(ValueError) as error:
+        prepare(Namespace(output=root / "new-protocol", adapter=root / "adapter",
+                          vbench_root=root / "upstream", profile=root / "profile.json",
+                          metadata=None, prompt_count=2, seed_count=1, first_seed=42,
+                          selection_seed=19, max_loss_pct=1, scorer_python=Path(sys.executable)))
+    assert str(missing) in str(error.value)
+    assert "missing artifacts" in str(error.value)
+    assert not (root / "new-protocol").exists()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_pinned_upstream_viclip_import_resolves_vocab(tmp_path, monkeypatch, missing):
+    fixture = Path(__file__).parents[1] / "fixtures/vbench-viclip"
+    source = fixture / "simple_tokenizer.py.txt"
+    assert sha256(source) == vbench.read(fixture / "provenance.json")["fixture_sha256"]
+    root = tmp_path / "scorer"
+    for name in ("vbench", "vbench.third_party", "vbench.third_party.ViCLIP"):
+        path = root.joinpath(*name.split("."))
+        path.mkdir(parents=True, exist_ok=True)
+        module = types.ModuleType(name)
+        module.__path__ = [str(path)]
+        monkeypatch.setitem(sys.modules, name, module)
+    shutil.copyfile(source, root / "vbench/third_party/ViCLIP/simple_tokenizer.py")
+    cache = tmp_path / "cache"
+    vocab = cache / "ViCLIP/bpe_simple_vocab_16e6.txt.gz"
+    vocab.parent.mkdir(parents=True)
+    if not missing:
+        vocab.write_bytes(b"import-only placeholder; tokenizer is not instantiated")
+    utils = types.ModuleType("vbench.utils")
+    utils.CACHE_DIR = str(cache)
+    monkeypatch.setitem(sys.modules, "vbench.utils", utils)
+    for name in ("ftfy", "regex"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    name = "vbench.third_party.ViCLIP.simple_tokenizer"
+    monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.delitem(sys.modules, name)
+    guards, fetches = [], []
+    monkeypatch.setattr(sys, "addaudithook", guards.append)
+    vbench_context.block_implicit_downloads()
+
+    def fetch(argv, *args, **kwargs):
+        fetches.append(argv)
+        guards[0]("subprocess.Popen", (argv[0],))
+
+    monkeypatch.setattr("subprocess.run", fetch)
+    if missing:
+        with pytest.raises(RuntimeError, match="frozen media decoders"):
+            importlib.import_module(name)
+        assert len(fetches) == 1 and fetches[0][0] == "wget"
+        assert fetches[0][-1] == str(vocab.parent)
+    else:
+        module = importlib.import_module(name)
+        assert Path(module.SimpleTokenizer.__init__.__defaults__[0]) == vocab
+        assert not fetches

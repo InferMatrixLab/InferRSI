@@ -69,6 +69,10 @@ The generator remains responsible for loading those declared inputs.
 
 `scorer_cache` must be a fully prepared classic VBench cache, including DINO's
 local code checkout, all scoring weights and any dependency model caches. Its
+ViCLIP inputs include both the model weight and
+`ViCLIP/bpe_simple_vocab_16e6.txt.gz`, which upstream resolves during import.
+Missing required paths are reported before the qualification worker is launched.
+The cache's
 files and execute bits are frozen. The worker supplies explicit local paths to
 every dimension, checks the actual imported VBench cache root, isolates HOME and
 derived caches, and blocks implicit downloads/fetch subprocesses. Missing files
