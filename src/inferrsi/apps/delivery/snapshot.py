@@ -212,13 +212,14 @@ class Snapshot:
     def stable(self):
         """Detect uncoordinated writes, including candidate member-set changes."""
         probe = Snapshot(self.root, self.observed_at)
-        for name, (_, observed, _) in self.observations.items():
+        for name, (availability, observed, _) in self.observations.items():
             if name in self.document_names:
                 probe.document_names.add(name)
             probe.file(
                 name,
                 "snapshot_check",
-                document=name in self.document_names and observed is None,
+                document=name in self.document_names
+                and not (availability == "unreadable" and observed is not None),
             )
         if probe.observations != self.observations:
             return False

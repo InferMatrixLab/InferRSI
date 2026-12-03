@@ -1141,3 +1141,19 @@ def test_snapshot_oversized_mixed_document_reads_stay_stable_and_detect_mutation
     assert snap.stable() is False
     with pytest.raises(snapshot_module.SnapshotChanged):
         snap.object("big.json", "document")
+
+
+def test_snapshot_stable_rechecks_documents_without_artifact_sha256(tmp_path, monkeypatch):
+    from inferrsi.apps.delivery import snapshot as snapshot_module
+
+    (tmp_path / "doc.json").write_text('{"ok": true}\n', encoding="utf-8")
+    monkeypatch.setattr(
+        snapshot_module,
+        "sha256",
+        lambda path: pytest.fail(f"Unexpected artifact sha256 call for {path}"),
+    )
+    snap = Snapshot(tmp_path, "2026-01-01T00:00:00+00:00")
+    value, ref = snap.object("doc.json", "control")
+    assert value == {"ok": True}
+    assert snap.entries[ref]["integrity"] == "verified"
+    assert snap.stable() is True
