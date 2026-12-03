@@ -58,7 +58,12 @@ def detect_graph_mode(worker: Any, *, ascend_config: Any = None) -> str | None:
     Pure eager is admitted when:
     - ``enforce_eager=True`` with no conflicting graph/compilation flags or captured caches, OR
     - ``enforce_eager=False`` with explicit ``compilation_mode=NONE``, ``cudagraph_mode=NONE``,
-      ``xlite`` disabled, ``npugraph_ex`` disabled, and no active captured graph caches.
+      ``xlite`` disabled, and no active captured graph caches.
+
+    ``ascend_compilation_config.enable_npugraph_ex`` is not a refusal by itself: the
+    Ascend compiler only consults it when a compilation mode is active, and the NONE
+    modes below leave no compiler running. Active compilation/cudagraph modes and
+    captured graph caches still fail closed.
     """
     vllm_config = getattr(worker, "vllm_config", None)
     if vllm_config is None:
@@ -115,19 +120,10 @@ def _alternate_graph_mode(vllm_config, ascend_config):
         xlite_additional = additional.get("xlite_graph_config")
         if isinstance(xlite_additional, Mapping) and bool(xlite_additional.get("enabled", False)):
             return "xlite_graph_config is enabled in additional_config"
-        ascend_comp_additional = additional.get("ascend_compilation_config")
-        if isinstance(ascend_comp_additional, Mapping) and bool(
-            ascend_comp_additional.get("enable_npugraph_ex", False)
-        ):
-            return "enable_npugraph_ex is enabled in additional_config"
-
     if ascend_config is not None:
         xlite_cfg = getattr(ascend_config, "xlite_graph_config", None)
         if bool(getattr(xlite_cfg, "enabled", False)):
             return "xlite_graph_config is enabled"
-        ascend_comp_cfg = getattr(ascend_config, "ascend_compilation_config", None)
-        if bool(getattr(ascend_comp_cfg, "enable_npugraph_ex", False)):
-            return "enable_npugraph_ex is enabled"
     return None
 
 

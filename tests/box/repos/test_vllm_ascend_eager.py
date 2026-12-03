@@ -1239,6 +1239,28 @@ def test_graph_and_unsupported_topology_refused():
         worker_empty_keys, ascend_config=ascend_empty_keys, visible_device_count=1
     )
 
+    # A declared npugraph_ex flag is inert under the NONE modes Box requires: the Ascend
+    # compiler does not run, and vLLM-Ascend clears the flag from additional_config when
+    # cudagraph mode is NONE. It must not block an otherwise eager profile.
+    worker_npugraph, ascend_npugraph = _eager_worker_stub()
+    ascend_npugraph.ascend_compilation_config.enable_npugraph_ex = True
+    worker_npugraph.vllm_config.additional_config = {
+        "ascend_compilation_config": {"enable_npugraph_ex": True}
+    }
+    assert detect_graph_mode(worker_npugraph, ascend_config=ascend_npugraph) is None
+    validate_eager_worker(worker_npugraph, ascend_config=ascend_npugraph, visible_device_count=1)
+    # The ACLGraph profile checks the same alternate graph paths: npugraph_ex is
+    # admitted there too, while xlite still fails closed.
+    validate_eager_worker(
+        worker_npugraph, ascend_config=ascend_npugraph, visible_device_count=1, allow_graph=True
+    )
+    ascend_npugraph.xlite_graph_config.enabled = True
+    with pytest.raises(BoxError) as exc_info:
+        validate_eager_worker(
+            worker_npugraph, ascend_config=ascend_npugraph, visible_device_count=1, allow_graph=True
+        )
+    assert exc_info.value.code == "restart_required"
+
     # Every graph/compilation/topology violation must fail closed with restart_required.
     mutations = [
         lambda w, a: setattr(w.vllm_config, "compilation_config", None)
@@ -1248,14 +1270,8 @@ def test_graph_and_unsupported_topology_refused():
             w.vllm_config.compilation_config, "cudagraph_mode", "FULL_DECODE_ONLY"
         ),
         lambda w, a: setattr(a.xlite_graph_config, "enabled", True),
-        lambda w, a: setattr(a.ascend_compilation_config, "enable_npugraph_ex", True),
         lambda w, a: setattr(
             w.vllm_config, "additional_config", {"xlite_graph_config": {"enabled": True}}
-        ),
-        lambda w, a: setattr(
-            w.vllm_config,
-            "additional_config",
-            {"ascend_compilation_config": {"enable_npugraph_ex": True}},
         ),
         lambda w, a: setattr(w.model_runner.cudagraph_manager, "cudagraph_mode", "PIECEWISE"),
         lambda w, a: setattr(w.model_runner.cudagraph_manager, "graphs", {1: object()}),
