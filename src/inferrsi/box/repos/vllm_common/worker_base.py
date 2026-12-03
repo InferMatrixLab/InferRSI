@@ -109,6 +109,10 @@ class WorkerService:
             create_module_policy=self._create_module_path,
             allowed_target=config.is_target_allowed,
             allowed_import=config.is_module_allowed,
+            repair_root={
+                "model_runner": self.runner,
+                "vllm_config": getattr(worker, "vllm_config", None),
+            },
             observe_check=self._observed,
         )
 
