@@ -121,7 +121,8 @@ def _snapshot_corpora_sha256(
         label = _scope_label(key)
         if label not in digests:
             kwargs = {
-                name: value for name, value in key if name != "backend" and value is not None
+                name: (tuple(val) if isinstance(val, list) else val)
+                for name, val in case["scope"].items()
             }
             corpus = load_corpus(effective_skill_root, store=store, **kwargs)
             digests[label] = corpus_digest(corpus)
@@ -274,6 +275,10 @@ def run_indexer_evolution(
         raise ValueError("Supply at most one of heldout_queries_path or heldout_query_suite")
     if (space_file is None) == (space is None):
         raise ValueError("Supply exactly one of space_file or space")
+    if context_bytes_override is not None and (
+        type(context_bytes_override) is not int or context_bytes_override < 0
+    ):
+        raise ValueError("--context-bytes must be a nonnegative integer")
 
     config = validate_evolution_config(evolution_config)
     h0_policy, _ = _resolve_policy(
@@ -343,7 +348,9 @@ def run_indexer_evolution(
         heldout_query_suite_sha256=heldout_suite_sha256,
         dev_corpora_sha256=dev_corpora_sha256,
         heldout_corpora_sha256=heldout_corpora_sha256,
+        retrieval_context_bytes_override=context_bytes_override,
     )
+    frozen_context_bytes_override = controller.frozen_plan()["retrieval_context_bytes_override"]
 
     session_evidence: list[dict] = []
     if dev_sessions:
@@ -366,7 +373,7 @@ def run_indexer_evolution(
             query_suite=pinned_dev_suite,
             baseline_policy=h0_policy,
             candidate_policy=h0_policy,
-            context_bytes_override=context_bytes_override,
+            context_bytes_override=frozen_context_bytes_override,
             allowed_splits=(config["development_split"],),
             comparison_policy=config["comparison_policy"],
             skill_root=skill_root,
@@ -439,7 +446,7 @@ def run_indexer_evolution(
             baseline_policy=h0_policy,
             candidate_policy=cand_policy,
             space=resolved_space,
-            context_bytes_override=context_bytes_override,
+            context_bytes_override=frozen_context_bytes_override,
             allowed_splits=(config["development_split"],),
             comparison_policy=config["comparison_policy"],
             skill_root=skill_root,
@@ -593,7 +600,7 @@ def run_indexer_evolution(
                 baseline_policy=h0_policy,
                 candidate_policy=cand_policy,
                 space=resolved_space,
-                context_bytes_override=context_bytes_override,
+                context_bytes_override=frozen_context_bytes_override,
                 allowed_splits=(config["heldout_split"],),
                 comparison_policy=config["comparison_policy"],
                 skill_root=skill_root,
@@ -632,6 +639,7 @@ def run_indexer_evolution(
         "heldout_query_suite_sha256": heldout_suite_sha256,
         "dev_corpora_sha256": dev_corpora_sha256,
         "heldout_corpora_sha256": heldout_corpora_sha256,
+        "retrieval_context_bytes_override": frozen_context_bytes_override,
         "status": final_state["status"],
         "stop_reason": final_state["stop_reason"],
         "h0_receipt": final_state["h0_receipt"],

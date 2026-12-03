@@ -702,3 +702,102 @@ def test_builtin_provider_enforces_fixed_call_cost_before_dispatch(tmp_path, mon
     assert report["budget"]["spent_units"] == pytest.approx(0.0)
     assert report["budget"]["effective_remaining_units"] == pytest.approx(0.5)
     assert report["budget"]["evolver_calls_submitted"] == 0
+
+
+def test_workflow_freezes_retrieval_context_bytes_override_in_plan(tmp_path):
+    """Retrieval context_bytes_override is validated pre-plan and frozen in plan.json."""
+    corpus = _copy_ranking_corpus(tmp_path)
+    space = RankingSpace(bounds={"applicability": (0.0, 6.0, 1.0)}, base=DEFAULT_RANKING_POLICY)
+    cfg = {
+        "max_rounds": 1,
+        "total_budget_units": 5.0,
+        "call_reservation_units": 1.0,
+        "context_bytes": 65536,
+    }
+
+    bad_dir = tmp_path / "evo_bad_ctx"
+    with pytest.raises(ValueError, match="--context-bytes must be a nonnegative integer"):
+        run_indexer_evolution(
+            output_dir=bad_dir,
+            dev_query_suite=_ranking_corpus_suite("development"),
+            baseline_name="default",
+            space=space,
+            evolution_config=cfg,
+            evolver_mode="deterministic",
+            context_bytes_override=-1,
+            skill_root=corpus,
+        )
+    assert not bad_dir.exists()
+
+    out_small = tmp_path / "evo_ctx_1"
+    out_large = tmp_path / "evo_ctx_262144"
+    rep_small = run_indexer_evolution(
+        output_dir=out_small,
+        dev_query_suite=_ranking_corpus_suite("development"),
+        baseline_name="default",
+        space=space,
+        evolution_config=cfg,
+        evolver_mode="deterministic",
+        context_bytes_override=1,
+        skill_root=corpus,
+    )
+    rep_large = run_indexer_evolution(
+        output_dir=out_large,
+        dev_query_suite=_ranking_corpus_suite("development"),
+        baseline_name="default",
+        space=space,
+        evolution_config=cfg,
+        evolver_mode="deterministic",
+        context_bytes_override=262144,
+        skill_root=corpus,
+    )
+    plan_small = json.loads((out_small / "plan.json").read_text(encoding="utf-8"))
+    plan_large = json.loads((out_large / "plan.json").read_text(encoding="utf-8"))
+    assert plan_small["retrieval_context_bytes_override"] == 1
+    assert plan_large["retrieval_context_bytes_override"] == 262144
+    assert rep_small["retrieval_context_bytes_override"] == 1
+    assert rep_large["retrieval_context_bytes_override"] == 262144
+    assert rep_small["rounds"][0]["dev_summary"]["baseline"]["delivery_rate"] == 0.0
+    assert rep_large["rounds"][0]["dev_summary"]["baseline"]["delivery_rate"] == 1.0
+
+
+def test_workflow_corpus_snapshot_preserves_backend_filter(tmp_path):
+    """Queries with filters.backend snapshot the exact backend-filtered corpus."""
+    corpus = _copy_ranking_corpus(tmp_path)
+    # Add an extra case on a different backend so omitting backend changes the digest.
+    cases_dir = corpus / "demo" / "cases"
+    (cases_dir / "gamma.md").write_text("qxrankprobe cuda only\n", encoding="utf-8")
+    _write_json(
+        cases_dir / "gamma.json",
+        {
+            "id": "case.cuda_only",
+            "kind": "case",
+            "content": "gamma.md",
+            "state": "historical_observation",
+            "backend": "cuda",
+            "applicability": ["qxrankprobe"],
+            "limitations": [],
+            "attribution": "Demo",
+            "sources": [{"type": "internal", "issue": "local", "artifact": "fixture"}],
+        },
+    )
+    space = RankingSpace(bounds={"applicability": (0.0, 6.0, 1.0)}, base=DEFAULT_RANKING_POLICY)
+    suite = _ranking_corpus_suite("development")
+    suite["cases"][0]["filters"] = {"kind": "case", "backend": "ascend"}
+    out = tmp_path / "evo_backend_ascend"
+    report = run_indexer_evolution(
+        output_dir=out,
+        dev_query_suite=suite,
+        baseline_name="default",
+        space=space,
+        evolution_config={
+            "max_rounds": 2,
+            "total_budget_units": 5.0,
+            "call_reservation_units": 1.0,
+            "context_bytes": 65536,
+        },
+        evolver_mode="deterministic",
+        skill_root=corpus,
+    )
+    assert report["status"] == "ready_for_holdout"
+    assert "backend=ascend,kinds=case" in report["dev_corpora_sha256"]

@@ -226,3 +226,71 @@ def test_deterministic_proposer_steps_within_bounds_and_exhausts_cleanly():
         tried.add(canonical_weight_key({**PARENT["weights"], "applicability": val}))
     # From 2.0 on [0.0, 4.0] step 2.0, valid neighbors are 4.0 and 0.0, then exhausted.
     assert seen_vals == [4.0, 0.0]
+
+
+def test_check_rerun_agreement_enforces_frozen_policy_selected_metrics():
+    """Rerun check verifies all metrics selected by the frozen comparison policy."""
+    policy = {"metrics": ["complete_delivery_rate"], "tolerance": 0.0}
+    first = {
+        "kind": "indexer_comparison",
+        "splits": ["development"],
+        "policy": policy,
+        "conclusion": {"kind": "improved"},
+        "case_changes": {
+            "improved": ["c1", "c2"], "regressed": [], "tradeoff": [], "unchanged": [],
+        },
+        "summary": {
+            "baseline": {
+                "case_count": 2,
+                "delivery_rate": 1.0,
+                "hit_at_1": 1.0,
+                "hit_at_k": 1.0,
+                "mrr_at_k": 1.0,
+                "complete_delivery_rate": 0.0,
+                "forbidden_hit_cases": 0,
+                "forbidden_delivered_cases": 0,
+            },
+            "candidate": {
+                "case_count": 2,
+                "delivery_rate": 1.0,
+                "hit_at_1": 1.0,
+                "hit_at_k": 1.0,
+                "mrr_at_k": 1.0,
+                "complete_delivery_rate": 1.0,
+                "forbidden_hit_cases": 0,
+                "forbidden_delivered_cases": 0,
+            },
+        },
+        "delta": {
+            "complete_delivery_rate": 1.0,
+            "forbidden_hit_cases": 0,
+            "forbidden_delivered_cases": 0,
+        },
+    }
+    rerun_dropped = {
+        **first,
+        "case_changes": {"improved": ["c1"], "regressed": [], "tradeoff": [], "unchanged": ["c2"]},
+        "summary": {
+            "baseline": first["summary"]["baseline"],
+            "candidate": {**first["summary"]["candidate"], "complete_delivery_rate": 0.5},
+        },
+        "delta": {
+            "complete_delivery_rate": 0.5,
+            "forbidden_hit_cases": 0,
+            "forbidden_delivered_cases": 0,
+        },
+    }
+    res = check_rerun_agreement(first, rerun_dropped)
+    assert res["decision"] == "retain_h0"
+    assert res["reason"] == "rerun_metric_mismatch:complete_delivery_rate"
+
+    # Matching rerun confirms freeze_for_holdout.
+    ok = check_rerun_agreement(first, first)
+    assert ok["decision"] == "freeze_for_holdout"
+    assert ok["reason"] == "rerun_confirmed"
+
+    # Policy mismatch between dev report and rerun report is rejected.
+    mismatch_policy = {**first, "policy": {"metrics": ["hit_at_1"], "tolerance": 0.0}}
+    bad_pol = check_rerun_agreement(first, mismatch_policy)
+    assert bad_pol["decision"] == "retain_h0"
+    assert bad_pol["reason"] == "rerun_policy_mismatch"

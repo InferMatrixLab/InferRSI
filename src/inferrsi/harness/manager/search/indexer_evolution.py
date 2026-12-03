@@ -936,6 +936,7 @@ class IndexerEvolutionController:
         heldout_query_suite_sha256: str | None = None,
         dev_corpora_sha256: Mapping[str, str] | None = None,
         heldout_corpora_sha256: Mapping[str, str] | None = None,
+        retrieval_context_bytes_override: int | None = None,
     ) -> IndexerEvolutionController:
         """Freeze the evolution plan before any candidate search; refuses existing directories."""
         root = Path(root).resolve()
@@ -943,6 +944,13 @@ class IndexerEvolutionController:
             raise ValueError("Evolution run directory must be new")
         if evolver_mode not in ("provider", "deterministic"):
             raise ValueError("evolver_mode must be 'provider' or 'deterministic'")
+        if retrieval_context_bytes_override is not None and (
+            type(retrieval_context_bytes_override) is not int
+            or retrieval_context_bytes_override < 0
+        ):
+            raise ValueError(
+                "retrieval_context_bytes_override must be a nonnegative integer or None"
+            )
         for label, value in (
             ("dev_query_suite_sha256", dev_query_suite_sha256),
             ("heldout_query_suite_sha256", heldout_query_suite_sha256),
@@ -983,6 +991,7 @@ class IndexerEvolutionController:
             "model": model,
             "effort": effort,
             "config": dict(config),
+            "retrieval_context_bytes_override": retrieval_context_bytes_override,
             "h0_receipt": dict(h0_receipt),
             "space_document": dict(space_document),
             "space_sha256": space_sha256,
@@ -1039,6 +1048,12 @@ class IndexerEvolutionController:
             raise ValueError("Frozen evolution plan changed")
         return plan, state
 
+    def frozen_plan(self) -> dict:
+        """Return a verified copy of the frozen evolution plan."""
+        with self._lock():
+            plan, _ = self._load()
+            return json.loads(json.dumps(plan))
+
     def _save_state(self, state: dict) -> None:
         durable_write_json(self._state_path, state, exclusive=False)
 
@@ -1082,16 +1097,25 @@ class IndexerEvolutionController:
             isinstance(rnd, Mapping) and rnd.get("round") == frozen_dict["round"]
             for rnd in state["rounds"]
         ):
-            state["rounds"].append({
-                "round": frozen_dict["round"],
-                "candidate_receipt": cand_receipt,
-                "proposal": frozen_dict.get("proposal"),
-                "dev_summary": frozen_dict.get("dev_summary"),
-                "rerun_summary": frozen_dict.get("rerun_summary"),
-                "outcome": "frozen_for_holdout",
-                "reason": "rerun_confirmed",
-                "reconciled_from_frozen_candidate": True,
-            })
+            saved_round = frozen_dict.get("round_record")
+            if isinstance(saved_round, Mapping):
+                restored_round = json.loads(json.dumps(saved_round))
+                restored_round["reconciled_from_frozen_candidate"] = True
+            else:
+                restored_round = {
+                    "round": frozen_dict["round"],
+                    "candidate_receipt": cand_receipt,
+                    "proposal": frozen_dict.get("proposal"),
+                    "dev_summary": frozen_dict.get("dev_summary"),
+                    "rerun_summary": frozen_dict.get("rerun_summary"),
+                    "outcome": "frozen_for_holdout",
+                    "reason": "rerun_confirmed",
+                    "reconciled_from_frozen_candidate": True,
+                }
+            state["rounds"].append(restored_round)
+            saved_budget = frozen_dict.get("budget_snapshot")
+            if isinstance(saved_budget, Mapping):
+                state["budget"] = json.loads(json.dumps(saved_budget))
             changed = True
         if (
             not state.get("holdout_claimed")
@@ -1848,6 +1872,8 @@ class IndexerEvolutionController:
                 }
 
             # Freeze H1 before single-use held-out gate.
+            round_record["outcome"] = "frozen_for_holdout"
+            round_record["reason"] = "rerun_confirmed"
             frozen = {
                 "schema_version": SCHEMA_VERSION,
                 "round": round_index,
@@ -1857,11 +1883,11 @@ class IndexerEvolutionController:
                 "delivery_receipt_sha256": sha256(delivery_path),
                 "dev_summary": dev_report.get("summary"),
                 "rerun_summary": rerun_report.get("summary"),
+                "round_record": json.loads(json.dumps(round_record)),
+                "budget_snapshot": json.loads(json.dumps(budget)),
             }
             durable_write_json(self._frozen_candidate_path, frozen, exclusive=True)
             durable_write_json(self._candidate_policy_path, candidate_receipt, exclusive=True)
-            round_record["outcome"] = "frozen_for_holdout"
-            round_record["reason"] = "rerun_confirmed"
             state["frozen_candidate"] = frozen
             state["status"] = "ready_for_holdout"
             state["rounds"].append(round_record)

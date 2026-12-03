@@ -1653,3 +1653,102 @@ def test_trace_summary_ignores_capture_whose_bytes_disagree_with_expected_sha(tm
         om["evidence_id"] == "session_01:capture:cap-001" and om["reason"] == "hash_mismatch"
         for om in receipt["omitted_evidence"]
     )
+
+
+@pytest.mark.parametrize("mode", ["provider", "deterministic"])
+def test_frozen_candidate_crash_recovery_restores_exact_budget_idempotently(
+    tmp_path, monkeypatch, mode,
+):
+    """Crashing after frozen_candidate.json restores identical budget with zero double-charge."""
+    from inferrsi.harness.manager.search import indexer_evolution as mod
+
+    cap_path, cap_sha = _write_verified_capture(tmp_path / "cap.json", "cap1", "dev evidence")
+    evidence = [{"evidence_id": "cap1", "split": "development", "path": cap_path}]
+    config = validate_evolution_config({
+        "max_rounds": 1,
+        "total_budget_units": 6.0,
+        "call_reservation_units": 1.0,
+        "context_bytes": 65536,
+    })
+
+    def _run_once(run_dir: Path, *, crash: bool) -> IndexerEvolutionController:
+        ctrl = IndexerEvolutionController.prepare(
+            run_dir,
+            config=config,
+            h0_receipt=H0_RECEIPT,
+            space_document=SPACE.document(),
+            space_sha256=SPACE.digest(),
+            evolver_mode=mode,
+        )
+        orig_durable = mod.durable_write_json
+
+        def _fail_cand(path, payload, *, exclusive=False):
+            if Path(path).name == "candidate_policy.json":
+                raise RuntimeError("crash after frozen_candidate.json")
+            return orig_durable(path, payload, exclusive=exclusive)
+
+        kwargs = {
+            "evidence_inputs": evidence,
+            "validate_proposal_fn": _validate_prop,
+            "build_candidate_fn": _build_cand,
+            "evaluate_dev_fn": lambda cand, stage: _make_report("development", "improved"),
+            "select_dev_fn": select_development_candidate,
+            "check_rerun_fn": check_rerun_agreement,
+        }
+        if mode == "provider":
+            kwargs["provider_submit_fn"] = lambda jid, h, d: {
+                "job_id": jid,
+                "session_id": f"s-{jid[:8]}",
+                "state": "completed",
+                "budget_units_used": 1.0,
+                "usage": {"input_tokens": 50, "output_tokens": 20},
+                "proposal": _proposal_for("cand-budget-rec", 4.0, "cap1", cap_sha),
+            }
+        else:
+            kwargs["deterministic_propose_fn"] = (
+                lambda ridx, deliv, parent: _proposal_for("cand-budget-rec", 4.0, "cap1", cap_sha)
+            )
+
+        if crash:
+            monkeypatch.setattr(mod, "durable_write_json", _fail_cand)
+            with pytest.raises(RuntimeError, match="crash after frozen_candidate.json"):
+                ctrl.run_round(**kwargs)
+            monkeypatch.setattr(mod, "durable_write_json", orig_durable)
+        else:
+            ctrl.run_round(**kwargs)
+        return ctrl
+
+    normal_ctrl = _run_once(tmp_path / f"normal_{mode}", crash=False)
+    normal_budget = normal_ctrl.status()["budget"]
+
+    crashed_dir = tmp_path / f"crashed_{mode}"
+    _run_once(crashed_dir, crash=True)
+    reopened = IndexerEvolutionController(crashed_dir)
+    rec_1 = reopened.status()
+    rec_2 = reopened.status()
+
+    assert rec_1["status"] == "ready_for_holdout"
+    assert rec_1["budget"]["dev_evaluations"] == 1
+    assert rec_1["budget"]["reruns"] == 1
+    assert rec_1["budget"]["spent_units"] == pytest.approx(1.0)
+    # Compare every deterministic budget field against normal completion (ignore random job_id).
+    for key in (
+        "total_units",
+        "spent_units",
+        "reserved_units",
+        "effective_remaining_units",
+        "evolver_calls_submitted",
+        "evolver_calls_reconciled",
+        "evolver_calls_not_created",
+        "dev_evaluations",
+        "reruns",
+        "holdout_evaluations",
+        "usage_tokens_known",
+        "total_input_tokens",
+        "total_output_tokens",
+        "active_reservations",
+        "uncertain_calls",
+    ):
+        assert rec_1["budget"][key] == normal_budget[key], f"mismatch on {key}"
+    # Repeated status() calls must be strictly idempotent (zero double-charging).
+    assert rec_2["budget"] == rec_1["budget"]

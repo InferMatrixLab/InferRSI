@@ -14,6 +14,7 @@ from collections.abc import Iterable, Mapping
 from decimal import Decimal
 
 from .indexer_comparison import (
+    DEFAULT_COMPARISON_POLICY,
     HELDOUT_SPLIT,
     validate_comparison_policy,
 )
@@ -339,14 +340,37 @@ def check_rerun_agreement(
             "reason": f"rerun_{rerun_selection['reason']}",
             "scope": "cpu_retrieval_only",
         }
+    dev_policy = dev_report.get("policy")
+    rerun_policy = rerun_report.get("policy")
+    if dev_policy != rerun_policy:
+        return {
+            "decision": "retain_h0",
+            "reason": "rerun_policy_mismatch",
+            "scope": "cpu_retrieval_only",
+        }
+    if (
+        isinstance(dev_policy, Mapping)
+        and isinstance(dev_policy.get("metrics"), list)
+        and dev_policy["metrics"]
+    ):
+        metrics_to_check = list(dev_policy["metrics"])
+    else:
+        metrics_to_check = list(DEFAULT_COMPARISON_POLICY["metrics"])
     dev_cand = dev_report.get("summary", {}).get("candidate", {})
     rerun_cand = rerun_report.get("summary", {}).get("candidate", {})
-    for metric in ("delivery_rate", "hit_at_1", "hit_at_k", "mrr_at_k"):
+    for metric in metrics_to_check:
         before, after = dev_cand.get(metric), rerun_cand.get(metric)
         if before is None or after is None or abs(float(after) - float(before)) > 1e-12:
             return {
                 "decision": "retain_h0",
                 "reason": f"rerun_metric_mismatch:{metric}",
+                "scope": "cpu_retrieval_only",
+            }
+    for count_key in ("forbidden_hit_cases", "forbidden_delivered_cases"):
+        if dev_cand.get(count_key) != rerun_cand.get(count_key):
+            return {
+                "decision": "retain_h0",
+                "reason": f"rerun_metric_mismatch:{count_key}",
                 "scope": "cpu_retrieval_only",
             }
     return {
