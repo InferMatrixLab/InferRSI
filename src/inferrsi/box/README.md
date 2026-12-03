@@ -16,7 +16,7 @@ the same receipt with actual participant witnesses.
 
 ## Architecture
 
-![InferRSI Box 架构图。控制端经版本化本地 JSON 通道向工作进程发送命令并接收回执。Endpoint 将补丁交给事务内核，并采集已注册工作负载的运行见证。可选的引擎适配提供原生服务和工作负载路由。](../../../docs/assets/box-architecture-zh-CN.png)
+![InferRSI Box architecture. The controller uses the Lab to exchange commands and receipts with the worker over versioned local JSON. The worker endpoint dispatches patch transactions and collects execution witnesses. Optional engine adapters route native workloads.](../../../docs/assets/box-architecture-zh-CN.png)
 
 The five operations are available through `inferrsi.box.control.Box`.
 
