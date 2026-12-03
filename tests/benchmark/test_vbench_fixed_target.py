@@ -124,7 +124,8 @@ def quality_fixture(tmp_path, monkeypatch):
     protocol = tmp_path / "protocol"
     prepare(Namespace(output=protocol, adapter=adapter, vbench_root=upstream, profile=profile,
                       metadata=None, prompt_count=2, seed_count=1, first_seed=42,
-                      selection_seed=19, max_loss_pct=1, scorer_python=Path(sys.executable)))
+                      selection_seed=19, max_loss_pct=1, scorer_python=Path(sys.executable),
+                      scorer_runtime_root=[]))
     baseline, candidate = tmp_path / "baseline", tmp_path / "candidate"
     for source, quality in ((baseline, 1), (candidate, 0.995)):
         source.mkdir()
@@ -360,7 +361,9 @@ def test_retained_copies_assess_without_original_directories(quality_fixture, tm
             request["id"] for request in plan["requests"]]
 
 
-def test_upstream_worker_receives_full_target_once_per_dimension(quality_fixture, monkeypatch):
+@pytest.mark.parametrize("lazy_editable", [False, True])
+def test_upstream_worker_receives_full_target_once_per_dimension(quality_fixture, monkeypatch,
+                                                               lazy_editable):
     protocol, _, candidate, _, directory = quality_fixture
     directory.mkdir()
     plan = vbench.read(protocol / "quality.json")
@@ -374,6 +377,11 @@ def test_upstream_worker_receives_full_target_once_per_dimension(quality_fixture
         module = types.ModuleType("vbench." + dimension)
 
         def compute(metadata_path, device, submodules, dimension=dimension):
+            if lazy_editable and "lazy_vbench_dependency" not in sys.modules:
+                spec = importlib.util.spec_from_file_location("lazy_vbench_dependency", dependency)
+                loaded = importlib.util.module_from_spec(spec)
+                monkeypatch.setitem(sys.modules, "lazy_vbench_dependency", loaded)
+                spec.loader.exec_module(loaded)
             entries = vbench.read(metadata_path)
             assert len(entries) == plan["prompt_count"]
             assert device == "cpu"
@@ -394,8 +402,35 @@ def test_upstream_worker_receives_full_target_once_per_dimension(quality_fixture
     monkeypatch.setitem(sys.modules, "vbench.distributed", distributed)
     monkeypatch.setitem(sys.modules, "vbench.utils", utils)
     monkeypatch.setattr(sys, "path", list(sys.path))
-    monkeypatch.setattr(vbench_context, "runtime_identity",
-                        lambda *a: plan["scoring_context"]["runtime"])
+    if lazy_editable:
+        search = protocol.parent / "dependency-site"
+        metadata = search / "lazy_fixture-1.0.dist-info"
+        metadata.mkdir(parents=True)
+        source = protocol.parent / "editable-source"
+        source.mkdir()
+        dependency = source / "lazy_vbench_dependency.py"
+        dependency.write_text("value = 1\n")
+        (metadata / "METADATA").write_text("Name: lazy-fixture\nVersion: 1.0\n")
+        write_json(metadata / "direct_url.json",
+                   {"url": source.as_uri(), "dir_info": {"editable": True}})
+        package = protocol.parent / "trusted-inferrsi"
+        package.mkdir()
+        (package / "__init__.py").write_text("# controlled runtime\n")
+        monkeypatch.setattr(vbench_context, "__file__",
+                            str(package / "benchmark/validators/vbench_context.py"))
+        monkeypatch.setattr(sys, "path", [str(search)])
+        monkeypatch.setattr(vbench_context, "imported_paths", lambda: [
+            Path(module.__file__) for name, module in tuple(sys.modules.items())
+            if name == "lazy_vbench_dependency"])
+        monkeypatch.setattr(vbench_context.shutil, "which", lambda name: None)
+        plan.pop("scoring_context")
+        plan["scoring_context"] = vbench_worker.setup(protocol, plan)[2]
+        write_json(protocol / "quality.json", plan)
+        binding = identity(plan, candidate, phase="search", attempt="r1")
+        write_json(directory / "identity.json", binding)
+    else:
+        monkeypatch.setattr(vbench_context, "runtime_identity",
+                            lambda *a, **k: plan["scoring_context"]["runtime"])
     clip = types.SimpleNamespace(luma=types.SimpleNamespace(shape=(8, 8, 8)),
                                  fps="8/1", display_rotation=None)
     monkeypatch.setattr(vbench_worker, "load_clip", lambda *a: clip)
@@ -403,6 +438,10 @@ def test_upstream_worker_receives_full_target_once_per_dimension(quality_fixture
     assert calls == list(vbench.DIMENSIONS)
     assert scored["identity"] == binding and scored["media_contract_passed"] is True
     assert scored["scoring_context"] == plan["scoring_context"]
+    if lazy_editable:
+        dependency.write_text("value = 2\n")
+        with pytest.raises(ValueError, match="frozen context"):
+            vbench_worker.score(protocol, directory)
     distributed.get_world_size = lambda: 2
     with pytest.raises(ValueError, match="one scoring process"):
         vbench_worker.score(protocol, directory)
@@ -459,7 +498,12 @@ def test_actual_runtime_identity_binds_dependency_and_interpreter_bytes(tmp_path
     search.mkdir(exist_ok=True)
     monkeypatch.setattr(sys, "path", [str(search), str(search / "missing.zip")])
     monkeypatch.setattr(sys, "executable", str(python))
-    monkeypatch.setattr(vbench_context, "imported_paths", lambda: [runtime] if editable else [])
+    monkeypatch.setattr(vbench_context, "editable_roots", lambda: [runtime] if editable else [])
+    monkeypatch.setattr(vbench_context, "imported_paths", lambda: [])
+    package = tmp_path / "inferrsi"
+    package.mkdir()
+    monkeypatch.setattr(vbench_context, "__file__",
+                        str(package / "benchmark/validators/vbench_context.py"))
     monkeypatch.setattr(vbench_context.shutil, "which", lambda name: None)
     before = vbench_context.runtime_identity(tmp_path / "protocol", tmp_path / "cache")
     dependency.write_bytes(b"version B")
@@ -467,6 +511,24 @@ def test_actual_runtime_identity_binds_dependency_and_interpreter_bytes(tmp_path
     assert after != before and after["python"] == before["python"]
     python.write_bytes(b"interpreter B")
     assert vbench_context.runtime_identity(tmp_path / "protocol", tmp_path / "cache") != after
+
+
+def test_unregistered_runtime_source_requires_explicit_root(tmp_path, monkeypatch):
+    search, source = tmp_path / "site", tmp_path / "outside-source"
+    search.mkdir()
+    source.mkdir()
+    dependency = source / "lazy.py"
+    dependency.write_text("value = 1\n")
+    monkeypatch.setattr(sys, "path", [str(search)])
+    monkeypatch.setattr(vbench_context, "editable_roots", lambda: [])
+    monkeypatch.setattr(vbench_context, "imported_paths", lambda: [dependency])
+    monkeypatch.setattr(vbench_context, "__file__",
+                        str(search / "inferrsi/benchmark/validators/vbench_context.py"))
+    with pytest.raises(ValueError, match="outside qualified runtime roots"):
+        vbench_context.runtime_identity(tmp_path / "protocol", tmp_path / "cache")
+    actual = vbench_context.runtime_identity(tmp_path / "protocol", tmp_path / "cache",
+                                            extra_roots=[source])
+    assert str(source) in actual["search_roots"]
 
 
 def test_scorer_command_isolates_python_and_fixed_artifacts(quality_fixture):
@@ -546,7 +608,8 @@ def test_prepare_reports_missing_viclip_vocab_before_worker(quality_fixture, mon
         prepare(Namespace(output=root / "new-protocol", adapter=root / "adapter",
                           vbench_root=root / "upstream", profile=root / "profile.json",
                           metadata=None, prompt_count=2, seed_count=1, first_seed=42,
-                          selection_seed=19, max_loss_pct=1, scorer_python=Path(sys.executable)))
+                          selection_seed=19, max_loss_pct=1, scorer_python=Path(sys.executable),
+                          scorer_runtime_root=[]))
     assert str(missing) in str(error.value)
     assert "missing artifacts" in str(error.value)
     assert not (root / "new-protocol").exists()

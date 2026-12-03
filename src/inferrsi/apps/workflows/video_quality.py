@@ -43,6 +43,8 @@ def prepare(args):
     if scorer_python is None:
         raise ValueError("Scoring Python executable does not exist")
     plan["scorer_python"] = str(Path(scorer_python).absolute())
+    plan["scorer_runtime_roots"] = sorted({str(path.resolve())
+                                           for path in args.scorer_runtime_root})
     plan["scorer_cache"] = vbench_context.cache_snapshot(profile["scorer_cache"])
     assets = profile["assets"]
     if not isinstance(assets, list) or not assets:
@@ -158,6 +160,7 @@ def register(commands):
         freeze.add_argument("--" + name, type=Path, required=True)
     freeze.add_argument("--metadata", type=Path)
     freeze.add_argument("--scorer-python", type=Path, default=Path(sys.executable))
+    freeze.add_argument("--scorer-runtime-root", type=Path, action="append", default=[])
     freeze.add_argument("--prompt-count", type=int, required=True)
     freeze.add_argument("--seed-count", type=int, default=1)
     freeze.add_argument("--first-seed", type=int, default=0)

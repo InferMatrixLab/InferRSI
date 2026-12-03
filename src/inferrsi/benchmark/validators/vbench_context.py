@@ -1,10 +1,14 @@
 """Actual scorer context and fixed local artifact bindings for classic VBench."""
 
+import json
 import os
 import platform
 import shutil
 import sys
+from importlib import metadata
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 from ..artifacts import sha256
 from . import vbench
@@ -64,7 +68,6 @@ def runtime_tree(root, excluded=()):
 
 
 def imported_paths():
-    # Editable dependencies may resolve outside sys.path through import hooks.
     paths = []
     for module in tuple(sys.modules.values()):
         paths.extend(Path(entry).resolve() for entry in getattr(module, "__path__", ()))
@@ -76,12 +79,47 @@ def imported_paths():
     return paths
 
 
-def runtime_identity(protocol, cache):
+def editable_roots():
+    roots = set()
+    for distribution in metadata.distributions(path=sys.path):
+        document = distribution.read_text("direct_url.json")
+        if not document:
+            continue
+        direct = json.loads(document)
+        if direct.get("dir_info", {}).get("editable") is not True:
+            continue
+        url = urlsplit(direct["url"])
+        if url.scheme != "file" or url.netloc not in ("", "localhost"):
+            raise ValueError("Editable scorer dependencies require local installation roots")
+        roots.add(Path(url2pathname(url.path)).resolve())
+    for entry in sys.path:
+        directory = Path(entry)
+        if directory.is_dir():
+            for link in directory.glob("*.egg-link"):
+                root = Path(link.read_text(encoding="utf-8").splitlines()[0])
+                roots.add((directory / root).resolve())
+    if any(not root.is_dir() for root in roots):
+        raise ValueError("An installed editable scorer root is unavailable")
+    return sorted(roots)
+
+
+def runtime_identity(protocol, cache, *, extra_roots=()):
     roots = {}
     excluded = (protocol.resolve(), cache.resolve())
     order = [str(Path(entry).resolve()) for entry in sys.path
              if not any(Path(entry).resolve().is_relative_to(root) for root in excluded)]
-    paths = list(dict.fromkeys([Path(entry).resolve() for entry in sys.path] + imported_paths()))
+    declared = [Path(entry).resolve() for entry in extra_roots]
+    if any(not root.is_dir() for root in declared):
+        raise ValueError("Explicit scorer runtime roots must be existing directories")
+    paths = list(dict.fromkeys([Path(entry).resolve() for entry in sys.path]
+                              + [Path(__file__).resolve().parents[2]]
+                              + editable_roots() + declared))
+    for imported in imported_paths():
+        if (imported.exists() and not any(imported.is_relative_to(root)
+                                         for root in (*paths, *excluded))):
+            raise ValueError("Imported scorer source is outside qualified runtime roots: "
+                             + str(imported) + "; register its editable install or use "
+                             "--scorer-runtime-root before preparation")
     for path in paths:
         if any(path.is_relative_to(root) for root in excluded):
             continue

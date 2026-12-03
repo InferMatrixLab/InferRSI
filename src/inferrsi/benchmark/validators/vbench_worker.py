@@ -44,7 +44,8 @@ def setup(protocol, plan):
                object_class, multiple_objects, human_action, color, spatial_relationship,
                scene, appearance_style, temporal_style, overall_consistency)
     context = {"runtime": vbench_context.runtime_identity(
-        protocol, Path(plan["scorer_cache"]["path"])), "artifacts": artifacts}
+        protocol, Path(plan["scorer_cache"]["path"]),
+        extra_roots=plan["scorer_runtime_roots"]), "artifacts": artifacts}
     expected = plan.get("scoring_context")
     if expected is not None and context != expected:
         raise ValueError("Actual scoring runtime/artifacts differ from the frozen context")

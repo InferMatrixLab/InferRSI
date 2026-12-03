@@ -82,8 +82,15 @@ An explicitly different `VBENCH_CACHE_DIR` is rejected before cache lookup.
 `prepare` runs a managed CPU qualification probe using `--scorer-python` (default:
 the current interpreter). The probe imports all scoring dimensions without
 generating media or loading their scoring models. It binds the actual interpreter,
-import search order, standard-library/dependency file trees (including imported
-editable-package roots), ffmpeg/ffprobe binaries and execution environment fields.
+import search order, standard-library/dependency file trees, ffmpeg/ffprobe
+binaries and execution environment fields. Editable source roots come from the
+scoring environment's PEP 610 `direct_url.json` metadata or legacy `.egg-link`
+files, so their complete file identities are frozen even before the first import.
+For other local import-hook layouts, repeat `--scorer-runtime-root <directory>`
+to qualify additional source roots during preparation. Imported filesystem sources
+outside these roots, the interpreter's paths, the trusted InferRSI package and the
+frozen protocol/cache are unsupported and rejected. Late imports within a
+qualified root do not expand the frozen identity; changed file contents do.
 The declared `scorer_environment` is provenance only. Scoring uses this frozen
 interpreter with isolated imports and a fresh bytecode prefix, independently of
 the generator's Python/PYTHONPATH. The bootstrap loads only the trusted InferRSI
