@@ -63,7 +63,7 @@ def walk_containers(roots, *, defaults=None, instances=None):
         if instances is not None and (state := instance_dict(value)) is not None:
             instances.append((value, state, state.copy()))
             pending.extend(state.values())
-        if kind in (dict, tuple, list, set, frozenset):
+        if any(kind is c for c in (dict, tuple, list, set, frozenset)):  # No metaclass __eq__.
             children = tuple(chain.from_iterable(value.items())) if kind is dict else value
             yield value, children
             pending.extend(children)
@@ -211,6 +211,21 @@ class Journal:
             counts[id(value)] += 1
             counts.update(map(id, before))
         return OwnedReferences(roots, counts, slots)
+
+    def verify_live(self, containers, instances, owner):
+        """Check sampled containers, then project owned writes onto sampled attribute dicts."""
+        for value, before in containers:
+            identities = tuple if type(value) is list else frozenset
+            if identities(map(id, value)) != identities(map(id, before)):
+                raise BoxError("in_doubt", "native effects changed a live container")
+        w = {(id(e.slot.owner), e.slot.name) for e in self._entries if e.slot}
+        snapshots = [e.before for e in self._entries if type(e.before) is owner]
+        exempt = {id(item) for snapshot in snapshots for item, _ in snapshot.attributes}
+        for obj, state, old in instances:  # A replaced __dict__ never matches.
+            names = (state.keys() | old.keys()) - {n for k, n in w if k in (id(obj), id(state))}
+            same = all(state.get(n, MISSING) is old.get(n, MISSING) for n in names)
+            if id(obj) not in exempt and not (instance_dict(obj) is state and same):
+                raise BoxError("in_doubt", "native effects changed live object attributes")
 
     def verify_mappings(self, snapshots, *, ordered=False):
         """Project owned writes onto checkpoint bindings, including inverse writes."""

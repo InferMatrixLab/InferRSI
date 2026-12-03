@@ -1616,6 +1616,14 @@ def test_checkpoint_sampling_runs_no_metaclass_hooks(setup):
                 reads.append(name)
             return super().__getattribute__(name)
 
+        def __eq__(cls, other):
+            reads.append("__eq__")
+            return super().__eq__(other)
+
+        def __hash__(cls):
+            reads.append("__hash__")
+            return super().__hash__()
+
     class Config(metaclass=Recording):
         def __init__(self):
             self.size = 1
@@ -1624,6 +1632,36 @@ def test_checkpoint_sampling_runs_no_metaclass_hooks(setup):
     reads.clear()
     result = box.install(patch(box, module.__name__, BASE + "\nUNRELATED = 7\n"))
     assert result["code"] == "ok" and module.UNRELATED == 7 and reads == []
+
+
+def test_successful_construction_that_changes_a_live_object_requires_respawn(setup):
+    module, _, _, box = setup
+
+    class Opaque:
+        def __init__(self):
+            self.value = 0
+
+    module.opaque = opaque = Opaque()
+
+    def mutate():
+        opaque.value = 42
+        return 1
+
+    module.mutate = mutate
+    result = box.install(patch(box, module.__name__, BASE + "\nCANDIDATE = mutate()\n"))
+    assert result["code"] == "in_doubt" and box.isolated
+
+
+def test_successful_construction_with_only_journaled_object_writes_installs(setup):
+    module, _, _, box = setup
+
+    class Opaque:
+        def __init__(self):
+            self.value = 0
+
+    module.opaque = opaque = Opaque()
+    result = box.install(patch(box, module.__name__, BASE + "\nCANDIDATE = 1\n"))
+    assert result["code"] == "ok" and not box.isolated and opaque.value == 0
 
 
 def test_failed_construction_that_leaves_a_live_object_unchanged_rolls_back(setup):
