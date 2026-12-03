@@ -683,7 +683,7 @@ def test_builtin_provider_enforces_fixed_call_cost_before_dispatch(tmp_path, mon
     space = RankingSpace(bounds={"applicability": (0.0, 6.0, 1.0)}, base=DEFAULT_RANKING_POLICY)
     http_calls: list[object] = []
 
-    def _fail_if_called(request, *, timeout=None):
+    def _fail_if_called(request, *, timeout=None, direct_only=False):
         http_calls.append(request)
         raise AssertionError("HTTP adapter should never dispatch when budget < fixed call cost")
 
@@ -1259,3 +1259,16 @@ def test_provider_enforces_tls_for_remote_and_no_credentials_on_loopback_http(
             tls_adapter(f"job-redir-{status_code}", {"prompt": "dev prompt"}, {})
         assert len(captured_requests) == 1
         assert captured_requests[0].full_url == "https://api.example.invalid/v1/chat/completions"
+
+    # 6. Plaintext loopback http:// must bypass environment proxies (direct local transport only)
+    #    even when HTTP_PROXY/http_proxy/ALL_PROXY/all_proxy are set in the process environment.
+    redirect_spec["code"] = None
+    redirect_spec["location"] = None
+    captured_requests.clear()
+    for var in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.setenv(var, "http://proxy.example.invalid:3128")
+    local_adapter("job-local-direct", {"prompt": "dev prompt"}, {})
+    assert len(captured_requests) == 1
+    assert captured_requests[0].host == "127.0.0.1:8000"
+    assert captured_requests[0].selector == "/v1/chat/completions"
+    assert captured_requests[0].get_header("Authorization") is None

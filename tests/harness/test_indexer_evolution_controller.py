@@ -2057,3 +2057,7 @@ def test_service_reuse_mismatched_context_id_and_wrong_kind_are_omitted_not_deli
     assert omitted["session_01:capture:read-001"]["expected_context_id"] == "read-001"
     assert omitted["session_01:capture:read-001"]["actual_context_id"] == "different-context-999"
     assert omitted["session_01:capture:wrong-kind"]["reason"] == "capture_kind_mismatch"
+    assert omitted["session_01:capture:wrong-kind"]["expected_capture_kind"] == (
+        "service_knowledge_context"
+    )
+    assert omitted["session_01:capture:wrong-kind"]["actual_capture_kind"] == "knowledge_context"

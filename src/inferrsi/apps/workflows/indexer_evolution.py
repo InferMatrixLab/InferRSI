@@ -242,8 +242,13 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
-def _open_provider_request(request: urllib.request.Request, *, timeout: float):
-    opener = urllib.request.build_opener(_NoRedirectHandler())
+def _open_provider_request(
+    request: urllib.request.Request, *, timeout: float, direct_only: bool = False,
+):
+    handlers: list[urllib.request.BaseHandler] = [_NoRedirectHandler()]
+    if direct_only:
+        handlers.append(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(*handlers)
     return opener.open(request, timeout=timeout)
 
 
@@ -302,6 +307,7 @@ def make_openai_compatible_provider(
     fixed_units = float(call_budget_units)
 
     endpoint = base_url.strip().rstrip("/") + "/chat/completions"
+    direct_only = parsed.scheme == "http"
 
     def _preflight() -> None:
         if env_var is not None and not os.environ.get(env_var, ""):
@@ -351,7 +357,9 @@ def make_openai_compatible_provider(
             headers=headers,
             method="POST",
         )
-        with _open_provider_request(request, timeout=timeout_seconds) as response:
+        with _open_provider_request(
+            request, timeout=timeout_seconds, direct_only=direct_only,
+        ) as response:
             raw = json.loads(response.read().decode("utf-8"))
         choice = raw["choices"][0]["message"]["content"]
         proposal = json.loads(choice)

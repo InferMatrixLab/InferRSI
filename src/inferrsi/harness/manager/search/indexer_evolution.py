@@ -839,6 +839,8 @@ def pack_evolver_context(
                 omitted_evidence.append({
                     "evidence_id": evidence_id,
                     "sha256": actual_sha,
+                    "expected_capture_kind": expected_capture_kind,
+                    "actual_capture_kind": capture_kind,
                     "state": "capture_kind_mismatch",
                     "reason": "capture_kind_mismatch",
                 })
