@@ -47,7 +47,9 @@ usual bound, completed result. Only the active phase runs between start and stop
 
 The plan caps retained bytes. The original single-file Kineto and Chrome versions
 retain their 64 MiB limit. New formats allow up to 256 MiB per capture. Directory
-captures accept up to 32 JSON or gzip traces. Scope projections are produced
+captures accept up to 32 JSON or gzip traces. When msprof exports decimal epoch timestamps,
+Ascend summaries report relative microseconds and record the integer epoch offset
+in `coverage.timestamp_origin_us`. Scope projections are produced
 per member. Missing or ambiguous scopes remain visible in replay.
 
 ## Offline replay and diagnosis

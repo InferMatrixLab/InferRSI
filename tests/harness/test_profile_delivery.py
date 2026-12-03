@@ -138,6 +138,21 @@ def test_multi_rank_replay_and_archive_limits(tmp_path):
         collect_traces(tmp_path, 128, archive=True)
 
 
+def test_msprof_decimal_epoch_preserves_submicrosecond_kernel_time(tmp_path):
+    trace = [
+        {"ph": "M", "name": "process_name", "pid": 12, "args": {"name": "Ascend Hardware"}},
+        {"ph": "X", "name": "PROFILING_ENABLE", "pid": 12, "tid": 49,
+         "ts": "1796306809783475.660", "dur": 0.02},
+        {"ph": "X", "name": "Add", "pid": 12, "tid": 47, "ts": "1796306809783475.760", "dur": 0.04},
+    ]
+    (tmp_path / "msprof_device.json").write_text(json.dumps(trace))
+    raw = collect_traces(tmp_path, 16384, archive=True, pattern="msprof_*.json")
+    summary = decode_bytes(raw, "msprof-tar-v1")["traces"][0]["summary"]
+    assert summary["coverage"]["timestamp_origin_us"] == 1796306809783475
+    assert summary["devices"][0]["category_us"]["compute"] == pytest.approx(0.04)
+    assert summary["devices"][0]["start_us"] == pytest.approx(0.760)
+
+
 def test_native_ascend_exports_are_offline(tmp_path):
     trace = [
         {"ph": "M", "name": "process_name", "pid": 12, "args": {"name": "Ascend Hardware"}},

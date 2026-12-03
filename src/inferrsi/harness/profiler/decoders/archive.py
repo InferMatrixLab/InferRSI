@@ -1,7 +1,9 @@
 """Versioned directory captures keep each worker's timeline on its own clock."""
 
 import io
+import re
 import tarfile
+from decimal import Decimal
 from pathlib import PurePosixPath
 
 from ...records.profile_evidence import MAX_PLANNED_RAW_BYTES, DecoderVersion
@@ -9,6 +11,7 @@ from ...records.profile_timeline import iter_profile_events
 from .kineto import _read_events, trace_summary
 
 MAX_TRACES = 32
+_MSPROF_TIMESTAMP = re.compile(r"-?[0-9]{1,18}(?:\.[0-9]{1,9})?")
 
 
 def torch_npu(raw):
@@ -18,9 +21,14 @@ def torch_npu(raw):
         return iter_profile_events(raw, raw.startswith(b"\x1f\x8b"), metadata={})
 
     hardware = set()
+    origin = None
     for event in events():
         if not isinstance(event, dict):
             raise ValueError("invalid Ascend timeline event")
+        ts = event.get("ts")
+        if (origin is None and event.get("ph") == "X"
+                and isinstance(ts, str) and _MSPROF_TIMESTAMP.fullmatch(ts)):
+            origin = int(Decimal(ts))
         if event.get("ph") == "M" and event.get("name") == "process_name":
             label = event.get("args", {}).get("name", "")
             if str(label).lower().startswith(("ascend hardware", "device hardware")):
@@ -28,11 +36,19 @@ def torch_npu(raw):
 
     def normalized():
         for event in events():
+            if origin is not None and event.get("ph") == "X":
+                ts = event.get("ts")
+                if isinstance(ts, str) and _MSPROF_TIMESTAMP.fullmatch(ts):
+                    event = {**event, "ts": float(Decimal(ts) - origin)}
+                elif type(ts) in (int, float) and -1e18 < ts < 1e18:
+                    event = {**event, "ts": ts - origin}
             category = str(event.get("cat", "")).lower()
             if category in ("kernel", "ai_core", "aicore", "aicpu", "ai_cpu") or (
                 event.get("pid") in hardware and event.get("ph") == "X"
             ):
                 name = str(event.get("name", "")).lower()
+                if name in {"profiling_enable", "profiling_disable", "place_holder_sqe"}:
+                    continue
                 category = (
                     "communication"
                     if "hccl" in name
@@ -47,6 +63,8 @@ def torch_npu(raw):
     summary = _read_events(normalized())
     summary["decoder_version"] = DecoderVersion.TORCH_NPU.value
     summary["coverage"].update(rank=None, clock="ascend_trace_us")
+    if origin is not None:
+        summary["coverage"]["timestamp_origin_us"] = origin
     return summary
 
 
