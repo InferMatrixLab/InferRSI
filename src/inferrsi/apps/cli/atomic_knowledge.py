@@ -29,5 +29,5 @@ class AtomicKnowledgeCLI(InstalledKnowledge):
             ref=args.id, revision=args.revision, layer=args.layer, finding=args.finding,
             resource=args.resource, max_bytes=args.max_bytes, compact=args.compact,
             material=args.material, omit_resources=args.omit_resources,
-            installed_library=args.installed_library,
+            installed_library=getattr(args, "installed_library", False),
         ))
