@@ -48,9 +48,10 @@ errors. Promotion copies only the files the snapshot verified,
 and only when that snapshot still matches the candidate fingerprint stored for
 one completed replica run. Metrics that clear the promote gate are not a
 finalized close yet: ``gate.json`` stays ``refused`` / ``finalized=false``
-until that snapshot binds, and ``replay_joint_close_evidence`` also requires
-the round ``close.json`` receipt, so a binding miss or a crash before the
-receipt cannot replay as promote.
+until that snapshot binds. On promote success the full evidence bundle is
+written first, then ``close.json`` is the commit marker;
+``replay_joint_close_evidence`` requires that receipt, so a binding miss or a
+crash before the receipt cannot replay as promote.
 Repository metadata is omitted, and a symlink is
 refused instead of followed. Any other completed verdict retains the incumbent
 and writes ``knowledge/joint-failure.json``. A build that started and exited
@@ -2203,9 +2204,11 @@ def _close_round_holding_lock(
                 "verdict": verdict["verdict"],
                 "improvement_pct": improvement,
             }
-        # Commit close.json first; only then publish a finalized gate so a
-        # crash between snapshot bind and finish cannot replay as promote.
-        body = finish(
+        # Publish the full evidence bundle first, then commit close.json as
+        # the round receipt. Replay still requires that receipt, so a crash
+        # after the gate write cannot replay as promote.
+        _write_joint_close_evidence(evidence_dir, status="closed", **evidence_kwargs)
+        return finish(
             accepted=True,
             retained=False,
             reason="joint measurement PASS",
@@ -2221,8 +2224,6 @@ def _close_round_holding_lock(
             candidate=verdict["candidate"],
             incumbent=verdict["incumbent"],
         )
-        _write_joint_close_evidence(evidence_dir, status="closed", **evidence_kwargs)
-        return body
     finally:
         for _device, lease in all_held:
             lease.release()

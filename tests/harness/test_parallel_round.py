@@ -2011,46 +2011,15 @@ def test_replay_refuses_finalized_gate_without_close_receipt(tmp_path, monkeypat
     monkeypatch.undo()
     assert not (round_dir / "close.json").exists()
     evidence = round_dir / "runs" / "joint-close"
-    # Promote path commits close.json before publishing a finalized gate. A
-    # close-write failure must leave no finalized gate to replay as promote.
-    if (evidence / "gate.json").exists():
-        gate = json.loads((evidence / "gate.json").read_text(encoding="utf-8"))
-        assert gate.get("finalized") is not True
-        assert gate.get("status") != "closed"
-        replayed = replay_joint_close_evidence(evidence)
-        assert replayed["status"] == "refused"
-        assert replayed.get("verdict") != "promote"
-    # Even a leftover finalized gate without close.json must refuse.
-    parallel_round._write_joint_close_evidence(
-        evidence,
-        replicas=[{"id": "g0", "assess": "PASS"}],
-        samples=[
-            {
-                "replica": "g0",
-                "trial": 0,
-                "arm": "baseline",
-                "ok": True,
-                "metric": 10.0,
-            },
-            {
-                "replica": "g0",
-                "trial": 0,
-                "arm": "candidate",
-                "ok": True,
-                "metric": 8.0,
-            },
-        ],
-        receipt_plan={"metric": {"name": "latency_ms", "better": "lower"}},
-        minimum_pairs=1,
-        better="lower",
-        min_improvement_pct=0,
-        promotable=True,
-        status="closed",
-    )
-    orphan = replay_joint_close_evidence(evidence)
-    assert orphan["status"] == "refused"
-    assert orphan["reason"] == "close receipt missing"
-    assert orphan.get("verdict") != "promote"
+    # Evidence is published before close.json. A close-write failure may leave
+    # a finalized gate on disk; replay must still refuse without the receipt.
+    gate = json.loads((evidence / "gate.json").read_text(encoding="utf-8"))
+    assert gate["status"] == "closed"
+    assert gate["finalized"] is True
+    replayed = replay_joint_close_evidence(evidence)
+    assert replayed["status"] == "refused"
+    assert replayed["reason"] == "close receipt missing"
+    assert replayed.get("verdict") != "promote"
 
 
 @requires_posix_round_storage
