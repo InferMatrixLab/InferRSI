@@ -758,6 +758,101 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         "--output", type=Path,
         help="Write the JSON comparison report to a new file path",
     )
+    indexer_evolve = actions.add_parser(
+        "indexer-evolve",
+        help="Run a bounded P1 Indexer evolution loop on CPU (deterministic control or provider)",
+        description=(
+            "Bounded Indexer RankingPolicy evolution within a frozen RankingSpace, with "
+            "verified development-evidence delivery boundaries, agent-session call "
+            "accounting/recovery, mandatory rerun, and optional single-use held-out gate. "
+            "Establishes offline CPU retrieval/software behavior only, never task or "
+            "service-level PASS."
+        ),
+    )
+    indexer_evolve.add_argument(
+        "--dev-queries", type=Path, required=True,
+        help="Frozen development schema v1 query suite JSON",
+    )
+    indexer_evolve.add_argument(
+        "--dev-session", type=Path, action="append", default=[],
+        help="Completed development optimization session directory whose retained trace "
+             "(knowledge captures, rounds, optimization_trace, final, timing) enters "
+             "the Evolver context; repeatable",
+    )
+    indexer_evolve.add_argument(
+        "--heldout-queries", type=Path,
+        help="Optional frozen single-use held-out schema v1 query suite JSON",
+    )
+    indexer_evolve.add_argument(
+        "--space-file", type=Path, required=True,
+        help="Frozen RankingSpace JSON defining editable weight bounds and steps",
+    )
+    evolve_base = indexer_evolve.add_mutually_exclusive_group()
+    evolve_base.add_argument(
+        "--baseline", choices=tuple(MANAGED_RANKING_POLICIES), default="default",
+        help="Registered H0 baseline ranking policy (default: default)",
+    )
+    evolve_base.add_argument(
+        "--baseline-file", type=Path,
+        help="Baseline H0 ranking configuration JSON file",
+    )
+    indexer_evolve.add_argument(
+        "--mode", choices=("deterministic", "provider"), default="deterministic",
+        help="Evolver mode: deterministic coordinate control or external LLM provider",
+    )
+    indexer_evolve.add_argument(
+        "--max-rounds", type=int, default=4,
+        help="Frozen maximum evolution rounds (default: 4)",
+    )
+    indexer_evolve.add_argument(
+        "--budget-units", type=float, default=10.0,
+        help="Frozen total Evolver budget units (default: 10.0)",
+    )
+    indexer_evolve.add_argument(
+        "--call-reservation-units", type=float, default=1.0,
+        help="Hard upper bound reserved per Evolver call (default: 1.0)",
+    )
+    indexer_evolve.add_argument(
+        "--evolver-context-bytes", type=int, default=65536,
+        help="Byte cap on the serialized verified context delivered to each Evolver call",
+    )
+    indexer_evolve.add_argument("--dev-split", default="development")
+    indexer_evolve.add_argument("--heldout-split", default="heldout")
+    indexer_evolve.add_argument(
+        "--allow-case-regressions", action="store_true",
+        help="Allow case-level regressions when aggregate selected metrics improve",
+    )
+    indexer_evolve.add_argument(
+        "--context-bytes", type=int,
+        help="Optional uniform context byte budget override for Indexer evaluation",
+    )
+    indexer_evolve.add_argument(
+        "--metric", action="append", choices=_INDEXER_METRICS, default=[],
+        help="Select metrics for descriptive comparison; repeatable",
+    )
+    indexer_evolve.add_argument("--tolerance", type=float, default=0.0)
+    indexer_evolve.add_argument(
+        "--provider-base-url",
+        help=(
+            "OpenAI-compatible endpoint URL "
+            "(https:// required for remote hosts; plaintext http:// only for loopback endpoints)"
+        ),
+    )
+    indexer_evolve.add_argument("--model", help="Explicit Evolver model ID")
+    indexer_evolve.add_argument("--effort", help="Explicit Evolver effort label")
+    indexer_evolve.add_argument(
+        "--api-key-env", default=None,
+        help=(
+            "Environment variable name holding the provider API key for https:// endpoints "
+            "(defaults to OPENAI_API_KEY on https://; disallowed on plaintext loopback http://; "
+            "never persisted)"
+        ),
+    )
+    _read_sources(indexer_evolve)
+    indexer_evolve.add_argument(
+        "--output", type=Path, required=True,
+        help="New directory for frozen plan, agent sessions, deliveries and report",
+    )
     show = actions.add_parser("show")
     show.add_argument("task", help="Packaged engineering task name")
     run = actions.add_parser("run", help="Run the selected task's benchmark.py")
