@@ -2,12 +2,69 @@
 
 import argparse
 import json
+import runpy
 import shutil
 import subprocess
+import timeit
 from pathlib import Path
+from statistics import median
 
 
-def prepare(root):
+def calibrate(root, protocol):
+    """Measure both algorithms on the local CPU before the campaign starts."""
+    config = json.loads((root / "project/config.json").read_text())
+    settings = json.loads((root / "evaluation.json").read_text())
+    revision = subprocess.check_output(
+        ["git", "-C", str(root / "project"), "rev-parse", "HEAD"], text=True
+    ).strip()
+    compute = runpy.run_path(str(protocol / "protocol.py"))["compute"]
+    faster = {**config, "algorithm": "formula"}
+    assert compute(config) == compute(faster)
+
+    def samples(variant):
+        timer = timeit.Timer(lambda: compute(variant))
+        return [median(timer.repeat(repeat=5, number=32)) / 32 for _ in range(3)]
+
+    baseline, candidate = samples(config), samples(faster)
+    directory = root / "calibration"
+    directory.mkdir()
+    shutil.copytree(protocol, directory / "measurements.json.protocol")
+    context = {
+        k: settings[k]
+        for k in ("conditions", "scenarios", "protocol_id", "commands", "sampling", "quality")
+    }
+    context["baseline_revision"] = revision
+    objective = settings["objectives"][0]
+    measured = {
+        k: objective[k] for k in ("unit", "direction", "threshold_type", "aggregate", "scenario")
+    }
+    measured.update(
+        metric=objective["key"],
+        method="calibrated_projection",
+        baseline_samples=baseline,
+        attainable_value=median(candidate),
+        calibration_evidence="Local median compute times for the loop and formula on this CPU.",
+    )
+    receipt = {
+        "context": context,
+        "objectives": {"compute": measured},
+        "formula_samples": candidate,
+    }
+    (directory / "measurements.json").write_text(json.dumps(receipt), encoding="utf-8")
+    target = {
+        "source": "derived",
+        "target_reference": "Loop versus formula on this CPU",
+        "target": objective["gain_threshold"],
+    }
+    path = directory / "target.json"
+    path.write_text(
+        json.dumps({"calibration": "measurements.json", "objectives": {"compute": target}}),
+        encoding="utf-8",
+    )
+    return path
+
+
+def prepare(root, *, with_calibration=True):
     root = Path(root).resolve()
     root.mkdir(parents=True, exist_ok=False)
     project, protocol = root / "project", root / "protocol"
@@ -97,7 +154,7 @@ def prepare(root):
                 "aggregate": "median",
                 "threshold_type": "relative_percent",
                 "gain": True,
-                "gain_threshold": 0,
+                "gain_threshold": 50,
                 "parent_regression_limit": 0,
                 "cumulative_regression_limit": 0,
             }
@@ -117,6 +174,8 @@ def prepare(root):
         },
     }
     (root / "evaluation.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    if with_calibration:
+        calibrate(root, protocol)
     return root
 
 

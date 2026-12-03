@@ -38,6 +38,7 @@ from inferrsi.harness.records import service_io
 from inferrsi.harness.records.atomic_json import atomic_write_json
 from tests.fixtures.diagnosis import diagnosis_evidence
 from tests.fixtures.service_reuse import settings
+from tests.fixtures.target_review import service_review
 
 pytestmark = pytest.mark.skipif(
     os.name != "posix" or not hasattr(socket, "AF_UNIX"), reason="private Unix socket fixture",
@@ -127,7 +128,9 @@ def campaign(
     atomic_write_json(configuration_path, configuration)
     instructions = tmp_path / "TASK.md"
     instructions.write_text("Synthetic service integration fixture.\n")
+    review = service_review(root, configuration["conditions"], baseline, configuration, protocol)
     operation(StartProjectSession(
+        target_review=Path(review),
         session=root, repo=repo, include=["engine.py"], protocol=protocol,
         instructions=instructions, evaluation_config=configuration_path,
         evaluation_mode="service_reuse" if guard is None else None,
@@ -143,7 +146,11 @@ def campaign(
     if staged:
         commit(repo, "value + 1, 90")
         operation(EvaluateSessionRound(session=root, candidate=repo, hypothesis="Stage parent"))
+        formal_review = service_review(
+            root, formal["conditions"], baseline, formal, root / "frozen/protocol",
+        )
         switched = operation(RefreshSessionReferences(
+            target_review=Path(formal_review),
             session=root, next_stage=True, reason="Advance frozen stage",
         ))
         assert switched["reference_epoch"] == 1

@@ -17,6 +17,14 @@ def write(path, value):
     temporary.replace(path)
 
 
+def compute(config):
+    n = config["units"]
+    if config["algorithm"] == "loop":
+        return sum(i * i for i in range(n))
+    if config["algorithm"] == "formula":
+        return (n - 1) * n * (2 * n - 1) // 6
+    raise ValueError("Unknown example algorithm")
+
 def main():
     phase, candidate, repository, request_file, receipt, result = sys.argv[1:]
     candidate, repository, request_file, receipt, result = map(
@@ -47,14 +55,6 @@ def main():
         write(result, body)
         return
 
-    def compute():
-        n = config["units"]
-        if config["algorithm"] == "loop":
-            return sum(i * i for i in range(n))
-        if config["algorithm"] == "formula":
-            return (n - 1) * n * (2 * n - 1) // 6
-        raise ValueError("Unknown example algorithm")
-
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -72,7 +72,7 @@ def main():
                 )
             elif stage in ("warmup", "measure"):
                 started = time.perf_counter()
-                compute()
+                compute(config)
                 elapsed = max(time.perf_counter() - started, 1e-12)
                 body["scenarios"] = {
                     "sum": {
@@ -91,7 +91,7 @@ def main():
                     scorer="exact-integer-v1",
                     samples=1,
                     unit="points",
-                    quality=int(compute() == (n - 1) * n * (2 * n - 1) // 6),
+                    quality=int(compute(config) == (n - 1) * n * (2 * n - 1) // 6),
                 )
             elif stage == "stop":
                 body["cleanup_complete"] = True

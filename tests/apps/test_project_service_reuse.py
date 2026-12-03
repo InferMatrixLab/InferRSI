@@ -2701,6 +2701,7 @@ def test_service_start_compares_approved_gates_and_full_configuration(campaign):
     changed = settings()
     changed["quality"]["threshold"] = 0
     campaign["config"].write_text(json.dumps(changed))
+    calibrated_start(campaign["start"])
     assert main(args) == 2
     blocked = json.loads(campaign["capsys"].readouterr().out)
     assert blocked["reason"] == "launch_conflict"
@@ -2708,10 +2709,12 @@ def test_service_start_compares_approved_gates_and_full_configuration(campaign):
     changed = settings()
     changed["sampling"]["final"]["warmups"] += 1
     campaign["config"].write_text(json.dumps(changed))
+    calibrated_start(campaign["start"])
     assert main(args) == 2
     assert json.loads(campaign["capsys"].readouterr().out)["reason"] == "launch_changed"
     assert not campaign["root"].exists()
     campaign["config"].write_text(json.dumps(original))
+    calibrated_start(campaign["start"])
     assert main(args) == 0
     plan = service_io.read(campaign["root"] / "plan.json")
     assert (campaign["root"] / plan["intake_receipt"]).is_file()
@@ -2888,12 +2891,14 @@ def test_service_scores_in_the_approved_quality_unit(campaign, mode, baseline, l
     changed = copy.deepcopy(config)
     changed["quality"]["unit"] = "fraction"
     campaign["config"].write_text(json.dumps(changed))
+    calibrated_start(campaign["start"])
     assert main(args) == 2
     blocked = json.loads(campaign["capsys"].readouterr().out)
     assert blocked["reason"] == "launch_conflict"
     assert blocked["conflicts"] == [
         {"field": "protocol.quality_unit", "approved": "%", "actual": "fraction"}]
     campaign["config"].write_text(json.dumps(config))
+    calibrated_start(campaign["start"])
     assert main(args) == 0
     campaign["capsys"].readouterr()
     frozen = service_io.read(campaign["root"] / "plan.json")["evaluation_settings"]

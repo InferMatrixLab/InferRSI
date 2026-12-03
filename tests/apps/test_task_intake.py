@@ -910,8 +910,9 @@ def test_managed_profiling_must_match_the_answer(campaign, capsys, collector):  
             stage["commands"]["profile"] = profile
             formal.write_text(json.dumps(stage))
     answer = "yes" if collector == "absent" else "no"
-    record = write_start_record(campaign["start"], overrides={"protocol.profiling": answer})
-    assert cli.main([*campaign["start"], "--intake", str(record), "--prepare-intake"]) == 2
+    arguments = calibrated_start(campaign["start"])
+    record = write_start_record(arguments, overrides={"protocol.profiling": answer})
+    assert cli.main([*arguments, "--intake", str(record), "--prepare-intake"]) == 2
     result = json.loads(capsys.readouterr().out)
     assert result["conflicts"] == [{
         "field": "protocol.profiling", "approved": answer,

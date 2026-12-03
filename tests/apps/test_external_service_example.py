@@ -19,8 +19,14 @@ def test_precheck_crash_does_not_pass_as_functional_rejection(tmp_path, monkeypa
     def break_precheck(project, **changes):
         original_commit(project, **changes)
         if changes.get("allow") is False:
-            (project.parent / "protocol/protocol.py").write_text(
-                "raise RuntimeError('synthetic precheck failure')\n", encoding="utf-8"
+            protocol = project.parent / "protocol/protocol.py"
+            source = protocol.read_text(encoding="utf-8")
+            original = '    if phase == "precheck":'
+            assert source.count(original) == 1
+            failure = "\n        raise RuntimeError('synthetic precheck failure')"
+            protocol.write_text(
+                source.replace(original, original + failure),
+                encoding="utf-8",
             )
 
     monkeypatch.setattr(checker, "commit", break_precheck)

@@ -81,7 +81,7 @@ def verify(directory, example):
     spec.loader.exec_module(setup)
 
     def start(name, **config):
-        root = setup.prepare(directory / name)
+        root = setup.prepare(directory / name, with_calibration=False)
         if config:
             commit(root / "project", **config)
         moved = root / "moved protocol"
@@ -92,6 +92,7 @@ def verify(directory, example):
                 repo=root / "project",
                 include=["config.json"],
                 protocol=moved,
+                target_review=setup.calibrate(root, moved),
                 instructions=root / "TASK.md",
                 evaluation_config=root / "evaluation.json",
                 rounds=2,
