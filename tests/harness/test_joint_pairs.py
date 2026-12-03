@@ -265,6 +265,20 @@ def test_boolean_and_infinite_measurements_do_not_promote():
     assert infinite["dropped"][0]["reason"] == "incumbent invalid measurement"
 
 
+def test_an_unkeyable_sample_drops_the_pair_instead_of_raising():
+    listed = _sample("lane", "candidate", 80, receipt=["cand-1"])
+    missing = _sample("lane", "candidate", 80)
+    del missing["side"]
+    unhashable_key = _sample(["lane"], "candidate", 80)
+    for candidate in (listed, missing, unhashable_key):
+        verdict = joint_verdict(
+            [_sample("lane", "incumbent", 100), candidate],
+            minimum_pairs=1,
+        )
+        assert verdict["verdict"] == "retain"
+        assert verdict["pairs"] == 0
+
+
 def test_one_complete_pair_below_the_frozen_minimum_retains():
     samples = [
         _sample("fast", "incumbent", 10, repetition=1),

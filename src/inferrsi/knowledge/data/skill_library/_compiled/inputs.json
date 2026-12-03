@@ -945,10 +945,10 @@
   "parallel-round-campaign": {
     "header": {
       "name": "parallel-round-campaign",
-      "description": "Use when one optimization campaign splits a single model tree into disjoint lanes and then accepts or retains that shared base as a whole. Covers freezing the outer-round budget and globs, rejecting directions that name code outside a lane, re-dispatching a lane that does not edit, returning a boot-breaking key once, and measuring one copy of the stacked tree on every device group that fits. The joint gate uses complete same-replica pairs. An unpaired pool of leftover samples is not a verdict. A repeated receipt is one arm only when its value and validity match. It counts only on the binding in the verified receipt plan passed beside the samples. A binding written on a sample does not choose the key. Replaying it under another key does not add a pair. A cross-key receipt with no plan entry is dropped. A plan entry that does not name a complete key drops that receipt. Any other conflict, or a value that is not a finite number, drops the pair. Arrival order does not change the verdict."
+      "description": "Use when one optimization campaign splits a single model tree into disjoint lanes and then accepts or retains that shared base as a whole. Covers freezing the outer-round budget and globs, rejecting directions that name code outside a lane, re-dispatching a lane that does not edit, returning a boot-breaking key once, and measuring one copy of the stacked tree on every device group that fits. The joint gate uses complete same-replica pairs. An unpaired pool of leftover samples is not a verdict. A repeated receipt is one arm only when its value and validity match. It counts only on the binding in the verified receipt plan passed beside the samples. A binding written on a sample does not choose the key. Replaying it under another key does not add a pair. A cross-key receipt with no plan entry is dropped. A plan entry that does not name a complete key drops that receipt. Any other conflict, or a value that is not a finite number, drops the pair. A sample that cannot be keyed drops that pair instead of aborting the close. Arrival order does not change the verdict."
     },
     "files": {
-      "SKILL.md": "9489812117f745a2389e0b3e356783206604a978763906421b73ec40d3cd535e"
+      "SKILL.md": "4969232b2fc6c672d4ba6e5390c550536f5f383df92c580ffaece73abbecbab6"
     }
   },
   "performance-ceiling-analysis": {

@@ -74,10 +74,25 @@ def _plan_key(receipt_plan, receipt):
     return "ok", key
 
 
+def _usable_sample(sample) -> bool:
+    """A sample that cannot be keyed is dropped. It must not abort the close."""
+    if not isinstance(sample, dict):
+        return False
+    needed = ("replica", "workload", "repetition", "side")
+    if any(key not in sample for key in needed):
+        return False
+    if any(not _hashable(sample[key]) for key in needed):
+        return False
+    receipt = sample.get("receipt")
+    return not receipt or _hashable(receipt)
+
+
 def _receipt_bindings(samples: list[dict], receipt_plan=None) -> tuple[dict, set]:
     """Keep a receipt only on its verified plan key. A self-report does not choose."""
     grouped: dict[str, list] = {}
     for sample in samples:
+        if not _usable_sample(sample):
+            continue
         receipt = sample.get("receipt")
         if receipt:
             grouped.setdefault(receipt, []).append(sample)
@@ -146,6 +161,8 @@ def pair_samples(samples: list[dict], receipt_plan=None) -> tuple[list[dict], li
     frozen, conflicts = _receipt_bindings(samples, receipt_plan)
     grouped: dict[tuple, dict[str, list]] = {}
     for sample in samples:
+        if not _usable_sample(sample):
+            continue
         key = (sample["replica"], sample["workload"], sample["repetition"])
         grouped.setdefault(key, {}).setdefault(sample["side"], []).append(sample)
     pairs, dropped = [], []
