@@ -222,6 +222,31 @@ def _is_loopback_host(host: str) -> bool:
         return False
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse HTTP redirects so provider credentials and prompts stay on the configured origin."""
+
+    def _reject(self, fp, code: int) -> None:
+        if fp is not None:
+            fp.close()
+        raise ValueError(
+            f"Provider HTTP redirects are not permitted (status {code}); "
+            "credentials and evidence stay bound to the configured origin"
+        )
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self._reject(fp, code)
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        self._reject(fp, code)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _open_provider_request(request: urllib.request.Request, *, timeout: float):
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    return opener.open(request, timeout=timeout)
+
+
 def make_openai_compatible_provider(
     *,
     base_url: str,
@@ -326,7 +351,7 @@ def make_openai_compatible_provider(
             headers=headers,
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
+        with _open_provider_request(request, timeout=timeout_seconds) as response:
             raw = json.loads(response.read().decode("utf-8"))
         choice = raw["choices"][0]["message"]["content"]
         proposal = json.loads(choice)

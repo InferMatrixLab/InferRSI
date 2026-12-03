@@ -471,8 +471,10 @@ def _collect_one_session(
                         isinstance(retrieval, Mapping) and retrieval.get("entrypoint") == "find"
                     )
         else:
-            # service_reuse omits sha256 by protocol (service_io.no_fingerprints); accept only
-            # verified service_knowledge_context files whose context_id matches the recorded stem.
+            # service_reuse omits sha256 by protocol (service_io.no_fingerprints); bind delivery
+            # strictly to service_knowledge_context whose context_id matches the recorded stem.
+            entry["expected_capture_kind"] = _SERVICE_CAPTURE_KIND
+            entry["expected_context_id"] = path.stem
             if raw is not None:
                 parsed, vstate, cap_kind = _verify_any_capture(raw)
                 if (
@@ -830,6 +832,26 @@ def pack_evolver_context(
                     "sha256": actual_sha,
                     "state": state,
                     "reason": state,
+                })
+                continue
+            expected_capture_kind = entry.get("expected_capture_kind")
+            if expected_capture_kind is not None and capture_kind != expected_capture_kind:
+                omitted_evidence.append({
+                    "evidence_id": evidence_id,
+                    "sha256": actual_sha,
+                    "state": "capture_kind_mismatch",
+                    "reason": "capture_kind_mismatch",
+                })
+                continue
+            expected_context_id = entry.get("expected_context_id")
+            if expected_context_id is not None and parsed.get("context_id") != expected_context_id:
+                omitted_evidence.append({
+                    "evidence_id": evidence_id,
+                    "sha256": actual_sha,
+                    "expected_context_id": expected_context_id,
+                    "actual_context_id": parsed.get("context_id"),
+                    "state": "context_id_mismatch",
+                    "reason": "context_id_mismatch",
                 })
                 continue
             if capture_kind == _SERVICE_CAPTURE_KIND:

@@ -676,20 +676,19 @@ def test_workflow_pins_corpus_snapshot_and_rejects_midrun_corpus_mutation(tmp_pa
 
 def test_builtin_provider_enforces_fixed_call_cost_before_dispatch(tmp_path, monkeypatch):
     """Built-in provider with fixed cost 1.0 refuses dispatch when budget/reservation is 0.5."""
-    import urllib.request
-
+    from inferrsi.apps.workflows import indexer_evolution as evo_wf
     from inferrsi.apps.workflows.indexer_evolution import make_openai_compatible_provider
 
     corpus = _copy_ranking_corpus(tmp_path)
     space = RankingSpace(bounds={"applicability": (0.0, 6.0, 1.0)}, base=DEFAULT_RANKING_POLICY)
     http_calls: list[object] = []
 
-    def _fail_if_called(request, timeout=None):
+    def _fail_if_called(request, *, timeout=None):
         http_calls.append(request)
         raise AssertionError("HTTP adapter should never dispatch when budget < fixed call cost")
 
     monkeypatch.setenv("TEST_EVOLVER_KEY", "dummy-key")
-    monkeypatch.setattr(urllib.request, "urlopen", _fail_if_called)
+    monkeypatch.setattr(evo_wf, "_open_provider_request", _fail_if_called)
     adapter = make_openai_compatible_provider(
         base_url="https://127.0.0.1:9999/v1",
         model="mock-evolver",
@@ -1183,27 +1182,48 @@ def test_provider_enforces_tls_for_remote_and_no_credentials_on_loopback_http(
     assert not remote_http_out.exists()
 
     # 4. Unauthenticated loopback http:// sends NO Authorization header even if env var is set;
-    #    https:// sends Authorization: Bearer strictly over TLS.
+    #    https:// sends Authorization: Bearer strictly to the configured origin and refuses
+    #    redirects (301/302/303/307/308, cross-origin HTTPS or HTTP downgrade) through the real
+    #    _NoRedirectHandler opener without dispatching any follow-up request.
+    import urllib.response
+    from email.message import Message
+
     captured_requests: list[urllib.request.Request] = []
+    redirect_spec: dict[str, object] = {"code": None, "location": None}
 
-    class _FakeResp(io.BytesIO):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-    def _fake_urlopen(request, timeout=None):
+    def _make_response(request: urllib.request.Request):
         captured_requests.append(request)
+        code = redirect_spec["code"]
+        if code is not None:
+            headers = Message()
+            headers["Location"] = str(redirect_spec["location"])
+            resp = urllib.response.addinfourl(
+                io.BytesIO(b""), headers, request.full_url, code=int(code),
+            )
+            resp.msg = "Redirect"
+            return resp
         payload = json.dumps({
             "id": "resp-mock",
             "choices": [{"message": {"content": json.dumps({"candidate_id": "c1"})}}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 5},
         }).encode("utf-8")
-        return _FakeResp(payload)
+        headers = Message()
+        headers["Content-Type"] = "application/json"
+        resp = urllib.response.addinfourl(
+            io.BytesIO(payload), headers, request.full_url, code=200,
+        )
+        resp.msg = "OK"
+        return resp
 
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "test-only-placeholder")
-    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setattr(
+        urllib.request.HTTPHandler, "http_open", lambda self, req: _make_response(req),
+    )
+    monkeypatch.setattr(
+        urllib.request.HTTPSHandler, "https_open", lambda self, req: _make_response(req),
+    )
 
     local_adapter = make_openai_compatible_provider(
         base_url="http://127.0.0.1:8000/v1", model="local-dev",
@@ -1220,3 +1240,22 @@ def test_provider_enforces_tls_for_remote_and_no_credentials_on_loopback_http(
     tls_adapter("job-tls", {"prompt": "dev prompt"}, {})
     assert len(captured_requests) == 2
     assert captured_requests[1].get_header("Authorization") == "Bearer test-only-placeholder"
+
+    # 5. Redirects (both cross-origin HTTPS and HTTPS->HTTP downgrade) are rejected before any
+    #    follow-up request is sent, keeping Authorization strictly on the configured HTTPS origin.
+    for status_code, location in (
+        (301, "https://other-origin.invalid/v1/chat/completions"),
+        (302, "http://attacker.invalid/steal"),
+        (303, "https://other-origin.invalid/other"),
+        (307, "https://other-origin.invalid/v1/chat/completions"),
+        (308, "http://attacker.invalid/downgrade"),
+    ):
+        captured_requests.clear()
+        redirect_spec["code"] = status_code
+        redirect_spec["location"] = location
+        with pytest.raises(
+            ValueError, match=f"redirects are not permitted \\(status {status_code}\\)",
+        ):
+            tls_adapter(f"job-redir-{status_code}", {"prompt": "dev prompt"}, {})
+        assert len(captured_requests) == 1
+        assert captured_requests[0].full_url == "https://api.example.invalid/v1/chat/completions"

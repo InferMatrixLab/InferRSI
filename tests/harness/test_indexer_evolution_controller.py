@@ -1959,3 +1959,101 @@ def test_session_collector_ignores_unreferenced_knowledge_files_and_unbound_stan
     assert [q["evidence_id"] for q in svc_trace["knowledge_queries"]] == [
         "session_01:capture:find-001",
     ]
+
+
+def test_service_reuse_mismatched_context_id_and_wrong_kind_are_omitted_not_delivered(tmp_path):
+    """A service_reuse capture failing identity or kind binding is omitted and never delivered."""
+    svc = tmp_path / "svc_mismatch"
+    (svc / "knowledge").mkdir(parents=True)
+    good_find = {
+        "kind": "service_knowledge_context",
+        "context_id": "find-001",
+        "request": {"query": "legit find", "backend": "cuda", "limit": 5},
+        "selection": {"method": "find-lexical-v1", "ranking_policy": H0_RECEIPT},
+        "items": [{"id": "example.doc", "score": 10.0}],
+        "omissions": [],
+        "context_omissions": [],
+        "context_bytes_used": 0,
+        "contexts": [],
+        "retrieval": {"schema_version": 1, "entrypoint": "find", "display": {"matched": 1}},
+    }
+    wrong_marker = "WRONG_CONTEXT_ID_SHOULD_NEVER_BE_DELIVERED"
+    wrong_bytes = len(wrong_marker.encode("utf-8"))
+    wrong_id_cap = {
+        "kind": "service_knowledge_context",
+        "context_id": "different-context-999",
+        "request": {"query": "wrong id query", "backend": "cuda", "limit": 1},
+        "selection": {"method": "explicit_ids", "ranking_policy": H0_RECEIPT},
+        "items": [{"ref": "package:example.wrong"}],
+        "omissions": [],
+        "context_omissions": [],
+        "context_bytes_used": wrong_bytes,
+        "contexts": [{
+            "ref": "package:example.wrong",
+            "revision": "rev1",
+            "content_bytes": wrong_bytes,
+            "resources": [{"path": "record.json", "role": "core", "content": wrong_marker}],
+        }],
+        "retrieval": {"schema_version": 1, "entrypoint": "read", "display": {}},
+    }
+    (svc / "knowledge" / "find-001.json").write_text(json.dumps(good_find), encoding="utf-8")
+    (svc / "knowledge" / "read-001.json").write_text(json.dumps(wrong_id_cap), encoding="utf-8")
+    _write_verified_capture(
+        svc / "knowledge" / "wrong-kind.json",
+        "wrong-kind",
+        "WRONG_KIND_CAPTURE_SHOULD_NEVER_BE_DELIVERED",
+    )
+    svc_plan = {
+        "schema_version": 3,
+        "evaluation_mode": "service_reuse",
+        "task": "project:example-engine",
+        "diagnosis_required": False,
+        "ranking_policy": H0_RECEIPT,
+        "evaluation_settings": {"protocol_id": "example-proto"},
+    }
+    svc_campaign = {
+        "campaign_id": "svc-mismatch-test",
+        "evaluation_mode": "service_reuse",
+        "protocol_id": "example-proto",
+        "diagnosis_required": False,
+        "ranking_policy": H0_RECEIPT,
+    }
+    svc_state = {
+        "schema_version": 2,
+        "protocol_id": "example-proto",
+        "state": "completed",
+        "rounds": [],
+        "attempts": [],
+        "contexts": [
+            {"path": "knowledge/find-001.json", "kind": "knowledge_search", "round": 1},
+            {"path": "knowledge/read-001.json", "kind": "delivered_context", "round": 1},
+            {"path": "knowledge/wrong-kind.json", "kind": "delivered_context", "round": 1},
+        ],
+    }
+    (svc / "plan.json").write_text(json.dumps(svc_plan), encoding="utf-8")
+    (svc / "campaign.json").write_text(json.dumps(svc_campaign), encoding="utf-8")
+    (svc / "state.json").write_text(json.dumps(svc_state), encoding="utf-8")
+
+    entries = collect_session_trace_evidence([svc], output_dir=tmp_path / "out_mismatch")
+    trace_doc = json.loads(entries[0]["path"].read_text(encoding="utf-8"))
+    assert [q["evidence_id"] for q in trace_doc["knowledge_queries"]] == [
+        "session_01:capture:find-001",
+    ]
+
+    prompt_text, receipt = pack_evolver_context(
+        entries,
+        parent_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        context_bytes=65536,
+    )
+    assert [e["evidence_id"] for e in receipt["delivered_evidence"]] == [
+        "session_01:trace",
+        "session_01:capture:find-001",
+    ]
+    assert wrong_marker not in prompt_text
+    assert "WRONG_KIND_CAPTURE_SHOULD_NEVER_BE_DELIVERED" not in prompt_text
+    omitted = {item["evidence_id"]: item for item in receipt["omitted_evidence"]}
+    assert omitted["session_01:capture:read-001"]["reason"] == "context_id_mismatch"
+    assert omitted["session_01:capture:read-001"]["expected_context_id"] == "read-001"
+    assert omitted["session_01:capture:read-001"]["actual_context_id"] == "different-context-999"
+    assert omitted["session_01:capture:wrong-kind"]["reason"] == "capture_kind_mismatch"
