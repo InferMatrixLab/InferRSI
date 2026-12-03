@@ -3654,6 +3654,7 @@ def service_command(root, request, *, ranking_policy_for=None):
                 refresh_review = review_service_targets(
                     request.target_review, conditions, plan["baseline_revision"],
                     transition["settings"] if transition else plan["evaluation_settings"],
+                    root / ("frozen/protocol" if transition else state["protocol_path"]),
                 )
             source, commit = root / plan["baseline_path"], plan["baseline_revision"]
             candidate_id, number = "reference-refresh", None

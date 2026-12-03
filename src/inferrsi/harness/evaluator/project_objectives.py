@@ -5,7 +5,7 @@ from pathlib import Path
 from statistics import mean, median
 
 from ..records.evidence import bounded_record_bytes
-from ..records.service_io import finite_number, no_fingerprints
+from ..records.service_io import finite_number, no_fingerprints, safe_path
 from .service import service_metric_change
 
 
@@ -154,10 +154,23 @@ def review_one_shot_targets(path, frozen, *, baseline, device_scope, comparison,
     return review_targets(path, context, [objective])
 
 
-def review_service_targets(path, conditions, revision, settings):
+def review_service_targets(path, conditions, revision, settings, protocol):
+    from ..executor.candidates import members
+
     context = {
         "conditions": conditions, "baseline_revision": revision, "scenarios": settings["scenarios"],
+        **{key: settings[key] for key in ("protocol_id", "commands", "sampling", "quality")},
     }
     review = review_targets(path, context, [obj for obj in settings["objectives"] if obj["gain"]])
+    snapshot = safe_path(path.parent, review["calibration"] + ".protocol")
+    if not snapshot.is_dir() or snapshot.samefile(protocol):
+        raise ValueError("Supply an independent copy of the calibrated service protocol")
+    expected, actual = members(snapshot), members(protocol)
+    if expected.keys() != actual.keys() or any(
+        expected[name].read_bytes() != file.read_bytes()
+        or (expected[name].stat().st_mode ^ file.stat().st_mode) & 0o111
+        for name, file in actual.items()
+    ):
+        raise ValueError("Target calibration is not comparable: service protocol changed")
     no_fingerprints(review)
     return review

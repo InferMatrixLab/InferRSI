@@ -378,8 +378,6 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
            for row in transitions):
         raise ValueError("A stage cannot change the frozen reference guard")
     commit = service_revision(source, args.include)
-    reviewed = ({"target_review": review_targets(settings["conditions"], commit, settings)}
-                if review_targets is not None else {})
     members(protocol)
     if not args.instructions.is_file() or args.instructions.is_symlink():
         raise ValueError("Regular task instructions required")
@@ -388,6 +386,9 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
     if service_revision(source, args.include) != commit:
         raise ValueError("Candidate revision changed while retaining inputs")
     retain(protocol, root / "frozen/protocol", fingerprint=False)
+    reviewed = ({"target_review": review_targets(
+        settings["conditions"], commit, settings, root / "frozen/protocol",
+    )} if review_targets is not None else {})
     (root / "frozen/TASK.md").write_bytes(args.instructions.read_bytes())
     atomic_write_json(root / "frozen/evaluation.json", settings)
     for path in (root / "frozen").rglob("*"):

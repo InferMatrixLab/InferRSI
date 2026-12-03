@@ -2654,6 +2654,22 @@ def test_service_target_review_checks_workload_under_same_scenario_id(campaign, 
     assert not campaign["root"].exists()
 
 
+@pytest.mark.parametrize("changed", ["program", "command"])
+def test_service_target_review_rejects_changed_measurement_program(campaign, changed):
+    args = calibrated_start(campaign["start"])
+    program = Path(args[args.index("--protocol") + 1]) / "protocol.py"
+    if changed == "program":
+        program.write_text(program.read_text() + "\nraise RuntimeError('different program')\n")
+    else:
+        config = json.loads(campaign["config"].read_text())
+        config["commands"]["measure"].append("--other-timing-boundary")
+        campaign["config"].write_text(json.dumps(config))
+    with pytest.raises(SystemExit):
+        main(preparation_arguments(args))
+    assert "not comparable" in campaign["capsys"].readouterr().err
+    assert not campaign["root"].exists()
+
+
 def test_service_target_review_respects_any_gain_and_condition_binding(campaign):
     args = campaign["start"] = calibrated_start(campaign["start"])
     path = Path(args[args.index("--target-review") + 1]).with_suffix(".calibration.json")

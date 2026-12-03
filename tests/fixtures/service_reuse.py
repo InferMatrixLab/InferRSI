@@ -198,7 +198,9 @@ def call(campaign, action, *extra, expected=0):
                 if stage.is_file():
                     config = json.loads(stage.read_text())
             conditions = config["conditions"]
-        review = service_review(root, conditions, plan["baseline_revision"], config)
+        protocol = ("frozen/protocol" if "--next-stage" in extra or "--stage-config" in extra
+                    else state["protocol_path"])
+        review = service_review(root, conditions, plan["baseline_revision"], config, root / protocol)
         extra = (*extra, "--target-review", review)
     args = (
         approved_start(campaign["start"])

@@ -2,6 +2,7 @@
 
 import json
 import shlex
+import shutil
 from dataclasses import replace
 from pathlib import Path
 
@@ -36,7 +37,7 @@ def write_review(path, context, measurements, targets):
     return str(path)
 
 
-def service_review(root, conditions, revision, config):
+def service_review(root, conditions, revision, config, protocol):
     objectives = [obj for obj in config["objectives"] if obj["gain"]]
     measurements = {
         obj["id"]: {
@@ -49,7 +50,12 @@ def service_review(root, conditions, revision, config):
     }
     context = {
         "conditions": conditions, "baseline_revision": revision, "scenarios": config["scenarios"],
+        **{key: config[key] for key in ("protocol_id", "commands", "sampling", "quality")},
     }
+    snapshot = root.with_suffix(".review.calibration.json.protocol")
+    if snapshot.exists():
+        shutil.rmtree(snapshot)
+    shutil.copytree(protocol, snapshot)
     return write_review(
         root.with_suffix(".review.json"), context, measurements,
         {obj["id"]: obj["gain_threshold"] for obj in objectives},
@@ -61,7 +67,7 @@ def calibrated_start(arguments):
     if args.evaluation_config is not None:
         config = json.loads(args.evaluation_config.read_text())
         path = service_review(args.session, config["conditions"],
-                              service_revision(args.repo, args.include), config)
+                              service_revision(args.repo, args.include), config, args.protocol)
         return [*arguments, "--target-review", path]
     device = args.device_scope or "synthetic CPU"
     path = one_shot_review(args, device)
