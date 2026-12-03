@@ -227,7 +227,7 @@ def _assert_runtime_roots_exclude_broad_hosts(roots, *, prefix, base_prefix, std
     prefix_path = Path(prefix).resolve()
     # Virtualenv prefix must stay visible; a system prefix of /usr is skipped on purpose.
     if prefix_path not in {Path("/"), Path("/usr")}:
-        assert prefix_path in roots
+        assert any(root == prefix_path or prefix_path.is_relative_to(root) for root in roots)
 
 
 def test_runtime_roots_include_stdlib_without_mounting_usr():
@@ -696,11 +696,11 @@ def test_runtime_roots_have_no_ancestor_descendant_overlap():
                 assert second not in first.parents
 
 
-def test_runtime_roots_collapses_descendants_under_contained_base_prefix(tmp_path, monkeypatch):
+def test_runtime_roots_collapses_base_descendants_with_sibling_venv(tmp_path, monkeypatch):
     import sysconfig
 
-    base = tmp_path / "python-base"
-    venv = tmp_path / "venv"
+    base = (tmp_path / "python-base").resolve()
+    venv = (tmp_path / "venv").resolve()
     stdlib = base / "lib" / "python3.11"
     bindir = base / "bin"
     venv_bin = venv / "bin"
@@ -718,7 +718,62 @@ def test_runtime_roots_collapses_descendants_under_contained_base_prefix(tmp_pat
         lambda name, *args, **kwargs: str(stdlib) if name == "stdlib" else "",
     )
 
-    assert runtime_roots() == (base.resolve(), venv.resolve())
+    roots = runtime_roots()
+    assert roots == (base, venv)
+    _assert_runtime_roots_exclude_broad_hosts(roots, prefix=venv, base_prefix=base, stdlib=stdlib)
+
+
+def test_contained_venv_under_base_prefix_checks_conflicts_and_visibility(tmp_path, monkeypatch):
+    import sysconfig
+
+    base = (tmp_path / "python-base").resolve()
+    venv = base / "venv"
+    stdlib = base / "lib" / "python3.11"
+    bindir = base / "bin"
+    outside_work = (tmp_path / "outside-work").resolve()
+    nested_work = base / "work"
+    nested_venv = nested_work / "venv"
+    for directory in (stdlib, bindir, venv / "bin", outside_work, nested_venv / "bin"):
+        directory.mkdir(parents=True)
+    executable = bindir / "python3"
+    executable.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(confinement.sys, "prefix", str(venv))
+    monkeypatch.setattr(confinement.sys, "base_prefix", str(base))
+    monkeypatch.setattr(confinement.sys, "executable", str(executable))
+    monkeypatch.setattr(
+        sysconfig,
+        "get_path",
+        lambda name, *args, **kwargs: str(stdlib) if name == "stdlib" else "",
+    )
+    monkeypatch.setattr(confinement, "runtime_files", lambda: ())
+
+    roots = runtime_roots()
+    assert roots == (base,)
+    _assert_runtime_roots_exclude_broad_hosts(roots, prefix=venv, base_prefix=base, stdlib=stdlib)
+
+    for runtime_path in (base, venv, stdlib, bindir):
+        with pytest.raises(ConfinementUnavailable, match="conflicting mount modes"):
+            namespace_plan((runtime_path,), ())
+
+    plan = namespace_plan((outside_work,), ())
+    assert [(item["source"], item["mode"]) for item in plan["mounts"]] == [
+        (str(outside_work), "rw"),
+        (str(base), "ro"),
+    ]
+
+    monkeypatch.setattr(confinement.sys, "prefix", str(nested_venv))
+    nested_roots = runtime_roots()
+    assert nested_roots == (base,)
+    _assert_runtime_roots_exclude_broad_hosts(
+        nested_roots, prefix=nested_venv, base_prefix=base, stdlib=stdlib
+    )
+    nested_plan = namespace_plan((nested_work,), ())
+    assert [(item["source"], item["mode"]) for item in nested_plan["mounts"]] == [
+        (str(base), "ro"),
+        (str(nested_work), "rw"),
+        (str(nested_venv), "ro"),
+    ]
 
 
 @pytest.mark.skipif(not namespaces_available(), reason="user namespaces are unavailable")

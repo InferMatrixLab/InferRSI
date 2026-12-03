@@ -117,6 +117,28 @@ def minimal_environment(extra: dict | None = None) -> dict:
 _BROAD_RUNTIME_ROOTS = frozenset({Path("/"), Path("/usr")})
 
 
+def _runtime_candidates() -> tuple[Path, ...]:
+    """Eligible Python runtime directories before ancestor-descendant collapsing."""
+    import sysconfig
+
+    prefix = Path(sys.prefix).resolve()
+    candidates = [prefix, Path(sys.executable).resolve().parent]
+    stdlib = Path(sysconfig.get_path("stdlib")).resolve()
+    if stdlib.is_dir():
+        candidates.append(stdlib)
+    base = Path(sys.base_prefix).resolve()
+    # Contained base installs (pyenv, standalone builds) may keep more than
+    # stdlib under base_prefix; broad host roots like / and /usr are dropped below.
+    if base != prefix and base.is_dir():
+        candidates.append(base)
+    eligible: list[Path] = []
+    for candidate in sorted(candidates, key=lambda path: (len(path.parts), str(path))):
+        if candidate in _BROAD_RUNTIME_ROOTS or candidate in eligible:
+            continue
+        eligible.append(candidate)
+    return tuple(eligible)
+
+
 def runtime_roots() -> tuple[Path, ...]:
     """Python prefixes and stdlib needed to start the interpreter. Never the host root.
 
@@ -125,23 +147,9 @@ def runtime_roots() -> tuple[Path, ...]:
     over mounting a broad ``sys.prefix`` / ``sys.base_prefix`` such as ``/usr``.
     Every candidate is filtered the same way, including system interpreters.
     """
-    import sysconfig
-
-    candidates = [Path(sys.prefix).resolve(), Path(sys.executable).resolve().parent]
-    stdlib = Path(sysconfig.get_path("stdlib")).resolve()
-    if stdlib.is_dir():
-        candidates.append(stdlib)
-    base = Path(sys.base_prefix).resolve()
-    prefix = Path(sys.prefix).resolve()
-    # Contained base installs (pyenv, standalone builds) may keep more than
-    # stdlib under base_prefix; the loop below still drops / and /usr.
-    if base != prefix and base.is_dir():
-        candidates.append(base)
     roots: list[Path] = []
-    for candidate in sorted(candidates, key=lambda path: (len(path.parts), str(path))):
-        if candidate in _BROAD_RUNTIME_ROOTS or any(
-            candidate == earlier or earlier in candidate.parents for earlier in roots
-        ):
+    for candidate in _runtime_candidates():
+        if any(earlier in candidate.parents for earlier in roots):
             continue
         roots.append(candidate)
     return tuple(roots)
@@ -249,7 +257,7 @@ def namespace_plan(
         record(path, "ro", directory=True)
     for path in runtime:
         record(path, "ro", directory=path.is_dir())
-    for root in runtime_roots():
+    for root in _runtime_candidates():
         record(root, "ro", directory=True)
     for extra in runtime_files():
         record(extra, "ro", directory=False)
