@@ -16,6 +16,10 @@ Verifies all six arms produced by ``run_omni_npu_pilot.py`` against the frozen
   start, an active concurrent ``/v1/videos/sync`` HTTP ``503`` probe strictly
   inside ``drain_window`` on the same host kernel boot, old-activation output on
   the in-flight request, and post-settle retry admitted under the new activation.
+- Every decoded MP4 (including in-flight and post-settle captures) is bound to
+  the SHA-256 recorded in its receipt before decoding; a missing or mismatched
+  digest rejects the bundle. Rollback acceptance requires valid sha256
+  ``code_hash`` receipts, so absent digests cannot pass vacuously.
 - Unqualified async ``POST /v1/videos`` returns ``404``; non-eager startup fails
   closed with ``restart_required``; recoverable target refusal keeps the service
   alive; unrecoverable drain timeout enters isolation (HTTP ``503``) until
@@ -25,7 +29,9 @@ Verifies all six arms produced by ``run_omni_npu_pilot.py`` against the frozen
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -50,6 +56,21 @@ REQUIRED_ARMS = (
 
 def _load_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+_SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
+
+
+def _is_sha256_hex(value: Any) -> bool:
+    return isinstance(value, str) and _SHA256_HEX.fullmatch(value) is not None
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _check_same_request_witness(
@@ -147,26 +168,89 @@ def audit_pilot_bundle(
     failures: list[str] = []
     checks: dict[str, Any] = {}
 
-    # 1. Cold-to-cold parity rule derivation (requires >= 2 valid T2VA cold runs).
-    def _resolve_mp4(arm_name: str, recorded_path: str | None, fallback_name: str) -> Path:
-        local_candidate = root / arm_name / fallback_name
-        if local_candidate.is_file():
-            return local_candidate
-        if recorded_path:
-            return Path(recorded_path)
-        return local_candidate
+    # 1. Bind every decoded media file to its recorded SHA-256 before decoding.
+    media_bindings = {
+        "cold-parent-1": (
+            cold1.get("mp4_path"),
+            "cold-parent-1.mp4",
+            cold1.get("mp4_sha256"),
+        ),
+        "cold-parent-2": (
+            cold2.get("mp4_path"),
+            "cold-parent-2.mp4",
+            cold2.get("mp4_sha256"),
+        ),
+        "cold-candidate": (
+            cold_cand.get("mp4_path"),
+            "cold-candidate.mp4",
+            cold_cand.get("mp4_sha256"),
+        ),
+        "hot.base": (hot["base"].get("mp4_path"), "hot_parent.mp4", hot["base"].get("mp4_sha256")),
+        "hot.noop": (hot["noop"].get("mp4_path"), "hot_noop.mp4", hot["noop"].get("mp4_sha256")),
+        "hot.after_noop_undo": (
+            hot["after_noop_undo"].get("mp4_path"),
+            "hot_after_noop_undo.mp4",
+            hot["after_noop_undo"].get("mp4_sha256"),
+        ),
+        "hot.visible": (
+            hot["visible"].get("mp4_path"),
+            "hot_visible.mp4",
+            hot["visible"].get("mp4_sha256"),
+        ),
+        "hot.restored": (
+            hot["restored"].get("mp4_path"),
+            "hot_restored.mp4",
+            hot["restored"].get("mp4_sha256"),
+        ),
+        "hot.inflight": (
+            hot["inflight_drain"].get("inflight_mp4_path"),
+            "inflight_old_activation.mp4",
+            hot["inflight_drain"].get("inflight_mp4_sha256"),
+        ),
+        "hot.post_settle": (
+            hot["inflight_drain"].get("post_settle_mp4_path"),
+            "post_settle_new_activation.mp4",
+            hot["inflight_drain"].get("post_settle_mp4_sha256"),
+        ),
+    }
+    media_issues: list[str] = []
+    media_paths: dict[str, Path] = {}
+    for label, (recorded_path, fallback_name, expected_sha) in media_bindings.items():
+        arm_dir, _, _filename = label.partition(".")
+        resolved = root / arm_dir / fallback_name
+        if not resolved.is_file() and recorded_path:
+            resolved = Path(recorded_path)
+        media_paths[label] = resolved
+        if not _is_sha256_hex(expected_sha):
+            media_issues.append(f"{label}: missing or invalid recorded sha256")
+        elif not resolved.is_file():
+            media_issues.append(f"{label}: media file not found at {resolved}")
+        else:
+            actual_sha = _sha256_file(resolved)
+            if actual_sha != expected_sha.lower():
+                media_issues.append(
+                    f"{label}: sha256 {actual_sha} does not match recorded {expected_sha}"
+                )
+    if media_issues:
+        return {
+            "verified": False,
+            "expected_on_path_calls": expected_calls,
+            "parity_rule": {},
+            "rollback_verdict": "unattributable",
+            "checks": {"media_digest_binding": False},
+            "comparisons": {},
+            "failures": media_issues,
+        }
 
-    m_cold1 = decoder(_resolve_mp4("cold-parent-1", cold1.get("mp4_path"), "cold-parent-1.mp4"))
-    m_cold2 = decoder(_resolve_mp4("cold-parent-2", cold2.get("mp4_path"), "cold-parent-2.mp4"))
-    m_cold_cand = decoder(
-        _resolve_mp4("cold-candidate", cold_cand.get("mp4_path"), "cold-candidate.mp4")
-    )
+    m_cold1 = decoder(media_paths["cold-parent-1"])
+    m_cold2 = decoder(media_paths["cold-parent-2"])
+    m_cold_cand = decoder(media_paths["cold-candidate"])
     rule = derive_parity_rule([m_cold1, m_cold2], require_video=True, require_audio=True)
 
     comparisons: dict[str, Any] = {}
 
-    def _compare(label: str, ref: DecodedMedia, arm_name: str, entry_path: str | None, name: str):
-        cand = decoder(_resolve_mp4(arm_name, entry_path, name))
+    def _compare(label: str, ref: DecodedMedia, media_key: str) -> bool:
+        cand = decoder(media_paths[media_key])
         metrics = compare_decoded_media(ref, cand, require_video=True, require_audio=True)
         ok, reasons = evaluate_parity(metrics, rule, require_video=True, require_audio=True)
         comparisons[label] = {
@@ -176,82 +260,35 @@ def audit_pilot_bundle(
         }
         return ok
 
-    cold_pair_ok = _compare(
-        "cold_parent_1_vs_2", m_cold1, "cold-parent-2", cold2.get("mp4_path"), "cold-parent-2.mp4"
-    )
-    hot_base_ok = _compare(
-        "hot_parent_vs_cold_parent",
-        m_cold1,
-        "hot",
-        hot["base"].get("mp4_path"),
-        "hot_parent.mp4",
-    )
-    noop_ok = _compare(
-        "hot_noop_vs_cold_parent",
-        m_cold1,
-        "hot",
-        hot["noop"].get("mp4_path"),
-        "hot_noop.mp4",
-    )
-    noop_undo_ok = _compare(
-        "hot_after_noop_undo_vs_cold_parent",
-        m_cold1,
-        "hot",
-        hot["after_noop_undo"].get("mp4_path"),
-        "hot_after_noop_undo.mp4",
-    )
+    cold_pair_ok = _compare("cold_parent_1_vs_2", m_cold1, "cold-parent-2")
+    hot_base_ok = _compare("hot_parent_vs_cold_parent", m_cold1, "hot.base")
+    noop_ok = _compare("hot_noop_vs_cold_parent", m_cold1, "hot.noop")
+    noop_undo_ok = _compare("hot_after_noop_undo_vs_cold_parent", m_cold1, "hot.after_noop_undo")
     control_ok = noop_ok and noop_undo_ok
 
-    hot_vis_ok = _compare(
-        "hot_visible_vs_cold_candidate",
-        m_cold_cand,
-        "hot",
-        hot["visible"].get("mp4_path"),
-        "hot_visible.mp4",
-    )
-    restored_raw_ok = _compare(
-        "hot_restored_vs_cold_parent",
-        m_cold1,
-        "hot",
-        hot["restored"].get("mp4_path"),
-        "hot_restored.mp4",
-    )
-    inflight_ok = _compare(
-        "inflight_old_vs_cold_parent",
-        m_cold1,
-        "hot",
-        hot["inflight_drain"].get("inflight_mp4_path"),
-        "inflight_old_activation.mp4",
-    )
-    post_settle_ok = _compare(
-        "post_settle_new_vs_cold_candidate",
-        m_cold_cand,
-        "hot",
-        hot["inflight_drain"].get("post_settle_mp4_path"),
-        "post_settle_new_activation.mp4",
-    )
+    hot_vis_ok = _compare("hot_visible_vs_cold_candidate", m_cold_cand, "hot.visible")
+    restored_raw_ok = _compare("hot_restored_vs_cold_parent", m_cold1, "hot.restored")
+    inflight_ok = _compare("inflight_old_vs_cold_parent", m_cold1, "hot.inflight")
+    post_settle_ok = _compare("post_settle_new_vs_cold_candidate", m_cold_cand, "hot.post_settle")
 
-    # Mandatory rollback attribution rule from #937:
-    # if the in-process no-op install -> uninstall control fails against cold-parent,
-    # the rolled-back arm is reported as "unattributable" rather than pass/fail.
-    rollback_verdict = (
-        "unattributable" if not control_ok else ("pass" if restored_raw_ok else "fail")
-    )
+    # Mandatory rollback attribution rule from #937: the no-op control and the
+    # restored code hash are both required before the rollback may be "pass".
+    # The verdict itself is finalized after the code hash check below.
 
     vis_vs_parent = compare_decoded_media(
         m_cold1,
-        decoder(_resolve_mp4("hot", hot["visible"].get("mp4_path"), "hot_visible.mp4")),
+        decoder(media_paths["hot.visible"]),
         require_video=True,
         require_audio=True,
     )
     vis_changed = (not vis_vs_parent.video_bit_exact) or (not vis_vs_parent.audio_bit_exact)
 
+    checks["media_digest_binding"] = True
     checks["cold_baseline_parity"] = cold_pair_ok
     checks["hot_parent_parity"] = hot_base_ok
     checks["noop_control_passed"] = control_ok
     checks["hot_visible_matches_cold_candidate"] = hot_vis_ok
     checks["visible_patch_changed_output"] = vis_changed
-    checks["rollback_verdict"] = rollback_verdict
     checks["inflight_old_matches_cold_parent"] = inflight_ok
     checks["post_settle_matches_cold_candidate"] = post_settle_ok
 
@@ -266,8 +303,6 @@ def audit_pilot_bundle(
     ):
         if not ok:
             failures.append(f"{label} failed")
-    if rollback_verdict != "pass":
-        failures.append(f"rollback_verdict={rollback_verdict!r} (expected 'pass')")
 
     # 2. Witness, effective eager, code_hash restoration, and same-request zero witness.
     witness_issues: list[str] = []
@@ -316,17 +351,43 @@ def audit_pilot_bundle(
         if not ok_w:
             witness_issues.extend(f"hot.{step_name}: {e}" for e in w_errs)
 
+    code_hashes_valid = all(
+        _is_sha256_hex(value)
+        for value in (
+            hot.get("parent_code_hash"),
+            hot.get("restored_code_hash"),
+            cold1.get("code_hash"),
+            cold2.get("code_hash"),
+            cold_cand.get("code_hash"),
+        )
+    )
     code_restored = (
-        hot.get("parent_code_hash") == hot.get("restored_code_hash")
+        code_hashes_valid
+        and cold2.get("code_hash") == cold1.get("code_hash")
+        and hot.get("parent_code_hash") == hot.get("restored_code_hash")
         and hot.get("parent_code_hash") == cold1.get("code_hash")
         and cold_cand.get("code_hash") != cold1.get("code_hash")
     )
+    checks["code_hashes_present"] = code_hashes_valid
     checks["witnesses_valid"] = len(witness_issues) == 0
     checks["code_hash_restored"] = code_restored
     if witness_issues:
         failures.extend(witness_issues)
+    if not code_hashes_valid:
+        failures.append("code_hash receipts missing or not sha256 digests")
     if not code_restored:
         failures.append("code_hash restoration or candidate code_hash divergence failed")
+
+    # Rollback is "pass" only when the media control and the restored code hash
+    # both hold; a failed no-op control stays "unattributable".
+    rollback_verdict = (
+        "unattributable"
+        if not control_ok
+        else ("pass" if restored_raw_ok and code_restored else "fail")
+    )
+    checks["rollback_verdict"] = rollback_verdict
+    if rollback_verdict != "pass":
+        failures.append(f"rollback_verdict={rollback_verdict!r} (expected 'pass')")
 
     # 3. Drain boundary, server admission order, 503 probe inside drain_window, same-host boot.
     dr = hot.get("inflight_drain") or {}
@@ -352,7 +413,9 @@ def audit_pilot_bundle(
         and isinstance(probe.get("sent_monotonic"), (int, float))
         and isinstance(probe.get("answered_monotonic"), (int, float))
         and srv_in < dw["started_monotonic"]
+        and dw["started_monotonic"] <= dw["leases_drained_monotonic"]
         and dw["started_monotonic"] <= probe["sent_monotonic"]
+        and probe["sent_monotonic"] <= probe["answered_monotonic"]
         and probe["answered_monotonic"] <= dw["settled_monotonic"]
         and dw["leases_drained_monotonic"] <= dw["settled_monotonic"]
         and srv_post >= dw["settled_monotonic"]

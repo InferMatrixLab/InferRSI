@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -19,6 +20,10 @@ ZERO = (
     "vllm_omni.diffusion.models.minimax_h3.scheduling_minimax_h3_euler_ancestral:"
     "MiniMaxH3EulerAncestralEta0SchedulerAdapter.step_denoising"
 )
+
+STUB_SHA = hashlib.sha256(b"stub").hexdigest()
+PARENT_HASH = "a" * 64
+CANDIDATE_HASH = "b" * 64
 
 
 def _media(px: int, sample: float) -> DecodedMedia:
@@ -93,9 +98,10 @@ def _write_bundle(root: Path) -> dict[Path, DecodedMedia]:
                     "zero_target": ZERO,
                     "host_clock": clock,
                     "startup": _startup(101),
-                    "code_hash": "parent-hash",
+                    "code_hash": PARENT_HASH,
                     "check_receipt": _check_receipt(101),
                     "mp4_path": p,
+                    "mp4_sha256": STUB_SHA,
                     "cleanup_ok": True,
                     "cleanup_proof": {"domain_empty": True},
                 }
@@ -112,9 +118,10 @@ def _write_bundle(root: Path) -> dict[Path, DecodedMedia]:
                 "zero_target": ZERO,
                 "host_clock": clock,
                 "startup": _startup(102),
-                "code_hash": "cand-hash",
+                "code_hash": CANDIDATE_HASH,
                 "check_receipt": _check_receipt(102),
                 "mp4_path": cand_p,
+                "mp4_sha256": STUB_SHA,
                 "cleanup_ok": True,
                 "cleanup_proof": {"domain_empty": True},
             }
@@ -129,27 +136,32 @@ def _write_bundle(root: Path) -> dict[Path, DecodedMedia]:
         "host_clock": clock,
         "startup": _startup(201),
         "async_videos_route_status": 404,
-        "parent_code_hash": "parent-hash",
-        "restored_code_hash": "parent-hash",
+        "parent_code_hash": PARENT_HASH,
+        "restored_code_hash": PARENT_HASH,
         "base": {
             "receipt": _check_receipt(201),
             "mp4_path": _put_mp4("hot", "hot_parent.mp4", parent_media),
+            "mp4_sha256": STUB_SHA,
         },
         "noop": {
             "receipt": _check_receipt(201),
             "mp4_path": _put_mp4("hot", "hot_noop.mp4", parent_media),
+            "mp4_sha256": STUB_SHA,
         },
         "after_noop_undo": {
             "receipt": _check_receipt(201),
             "mp4_path": _put_mp4("hot", "hot_after_noop_undo.mp4", parent_media),
+            "mp4_sha256": STUB_SHA,
         },
         "visible": {
             "receipt": _check_receipt(201),
             "mp4_path": _put_mp4("hot", "hot_visible.mp4", cand_media),
+            "mp4_sha256": STUB_SHA,
         },
         "restored": {
             "receipt": _check_receipt(201),
             "mp4_path": _put_mp4("hot", "hot_restored.mp4", parent_media),
+            "mp4_sha256": STUB_SHA,
         },
         "inflight_drain": {
             "host_clock": clock,
@@ -166,9 +178,11 @@ def _write_bundle(root: Path) -> dict[Path, DecodedMedia]:
             },
             "inflight_status": 200,
             "inflight_mp4_path": _put_mp4("hot", "inflight_old_activation.mp4", parent_media),
+            "inflight_mp4_sha256": STUB_SHA,
             "post_settle_server_admitted_monotonic": 120.3,
             "post_settle_status": 200,
             "post_settle_mp4_path": _put_mp4("hot", "post_settle_new_activation.mp4", cand_media),
+            "post_settle_mp4_sha256": STUB_SHA,
             "drain_install_receipt": {"code": "ok"},
             "drain_undo_receipt": {"code": "ok"},
         },
@@ -236,6 +250,77 @@ def test_audit_rejects_503_probe_outside_drain_window_or_different_boot(tmp_path
     doc["inflight_drain"]["probe_503"]["answered_monotonic"] = 121.0
     hot_path.write_text(json.dumps(doc), encoding="utf-8")
 
+    report = audit_pilot_bundle(tmp_path, decoder=lambda p: media_map[Path(p)])
+    assert report["verified"] is False
+    assert report["checks"]["inflight_drain_503_order"] is False
+
+
+def test_audit_rejects_mismatched_media_digest(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    (tmp_path / "hot" / "hot_visible.mp4").write_bytes(b"tampered")
+    report = audit_pilot_bundle(tmp_path, decoder=lambda p: media_map[Path(p)])
+    assert report["verified"] is False
+    assert report["checks"]["media_digest_binding"] is False
+    assert any("hot.visible" in failure and "sha256" in failure for failure in report["failures"])
+
+
+def test_audit_rejects_missing_digest_on_inflight_capture(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    doc["inflight_drain"].pop("inflight_mp4_sha256")
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+    report = audit_pilot_bundle(tmp_path, decoder=lambda p: media_map[Path(p)])
+    assert report["verified"] is False
+    assert any("hot.inflight" in failure for failure in report["failures"])
+
+
+def test_audit_rejects_vacuous_rollback_code_hashes(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    hot_doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    hot_doc.pop("parent_code_hash")
+    hot_doc.pop("restored_code_hash")
+    hot_path.write_text(json.dumps(hot_doc), encoding="utf-8")
+    for arm in ("cold-parent-1", "cold-parent-2"):
+        path = tmp_path / arm / "evidence.json"
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc.pop("code_hash")
+        path.write_text(json.dumps(doc), encoding="utf-8")
+    report = audit_pilot_bundle(tmp_path, decoder=lambda p: media_map[Path(p)])
+    assert report["verified"] is False
+    assert report["checks"]["code_hashes_present"] is False
+    assert report["rollback_verdict"] != "pass"
+
+
+def test_audit_rejects_second_cold_parent_code_hash_mismatch(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    path = tmp_path / "cold-parent-2" / "evidence.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["code_hash"] = "c" * 64
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    report = audit_pilot_bundle(tmp_path, decoder=lambda p: media_map[Path(p)])
+    assert report["verified"] is False
+    assert report["checks"]["code_hash_restored"] is False
+
+
+def test_audit_rejects_probe_answered_before_sent(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    doc["inflight_drain"]["probe_503"]["answered_monotonic"] = 105.05
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+    report = audit_pilot_bundle(tmp_path, decoder=lambda p: media_map[Path(p)])
+    assert report["verified"] is False
+    assert report["checks"]["inflight_drain_503_order"] is False
+
+
+def test_audit_rejects_leases_drained_before_drain_start(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    doc["inflight_drain"]["drain_window"]["leases_drained_monotonic"] = 104.0
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
     report = audit_pilot_bundle(tmp_path, decoder=lambda p: media_map[Path(p)])
     assert report["verified"] is False
     assert report["checks"]["inflight_drain_503_order"] is False
