@@ -73,7 +73,7 @@ def _instances(root, owner):
 
 
 def _added_fields(before, after):
-    """Keep all original statements in order; isolate new top-level self.field writes."""
+    """Require the original constructor as a prefix, followed by direct field writes."""
     if before.decorator_list or after.decorator_list:
         syntax.reject("instance repair requires a plain constructor")
     args = after.args.posonlyargs + after.args.args
@@ -97,32 +97,16 @@ def _added_fields(before, after):
         after.returns
     ):
         syntax.reject("incompatible constructor signature")
-    original = iter(before.body)
-    current = next(original, None)
+    original_length = len(before.body)
+    if len(after.body) <= original_length or any(
+        syntax.shape(original) != syntax.shape(candidate)
+        for original, candidate in zip(before.body, after.body)
+    ):
+        syntax.reject("append repaired fields after all original constructor statements")
+    if any(isinstance(node, ast.Return) for stmt in before.body for node in ast.walk(stmt)):
+        syntax.reject("a return can bypass the new constructor field")
     added = {}
-    may_return = False
-    for stmt in after.body:
-        if current is not None and syntax.shape(stmt) == syntax.shape(current):
-            if added:
-                writes = {
-                    id(node.value)
-                    for node in ast.walk(stmt)
-                    if isinstance(node, ast.Attribute)
-                    and isinstance(node.ctx, ast.Store)
-                    and isinstance(node.value, ast.Name)
-                    and node.value.id == receiver
-                }
-                if any(
-                    isinstance(node, ast.Name)
-                    and (node.id == receiver and id(node) not in writes or node.id == "super")
-                    for node in ast.walk(stmt)
-                ):
-                    syntax.reject("remaining constructor code may depend on newly installed fields")
-            may_return |= any(isinstance(node, ast.Return) for node in ast.walk(stmt))
-            current = next(original, None)
-            continue
-        if may_return:
-            syntax.reject("a return can bypass the new constructor field")
+    for stmt in after.body[original_length:]:
         target = (
             stmt.targets[0]
             if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
@@ -140,8 +124,6 @@ def _added_fields(before, after):
         ):
             syntax.reject("constructor repair only adds direct instance field assignments")
         added[target.attr] = stmt
-    if current is not None or not added:
-        syntax.reject("constructor repair must preserve all existing statements")
     new_targets = {
         id(stmt.targets[0] if isinstance(stmt, ast.Assign) else stmt.target)
         for stmt in added.values()

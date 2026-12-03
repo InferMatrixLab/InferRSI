@@ -73,10 +73,11 @@ A structural edit can opt a class into constructor migration with
 unconditional new assignments such as `self.enabled = False`,
 `self.scratch = []` and `self.shards = frozenset()` in a direct Python
 `__init__`. It creates a fresh default for each existing instance missing
-the field and preserves existing values. Original statements stay in order.
-Box refuses insertions before original code that may inspect the new state.
-Independent additions can follow the original initialization. New optional
-keyword-only arguments can supply fields in future constructors.
+the field and preserves existing values. Append these assignments after the
+complete original initialization so reads through existing aliases see the
+same fields on hot and newly constructed instances. A return that can skip the
+assignments requires restart. New optional keyword-only arguments can supply
+fields in future constructors.
 
 For a computed value or an existing reference, specify the binding for each
 live instance explicitly. The following example copies a per-layer flag,

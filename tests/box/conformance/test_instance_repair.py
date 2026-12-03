@@ -419,3 +419,47 @@ def test_metaclass_equality_is_unused_in_census_and_reversal(lab):
     assert box.uninstall()["code"] == "ok"
     assert all(vars(obj) == {"config": config} and obj.run(3) == 4 for obj in instances)
     assert compared == []
+
+
+@pytest.mark.parametrize(
+    "lab",
+    [
+        BASE.replace(
+            "self.config = config",
+            "self.config = config\n        layer = self\n"
+            '        self.route = getattr(layer, "enabled", False)',
+        ),
+        BASE.replace(
+            "self.config = config",
+            "self.config = config\n        state = vars(self)\n"
+            '        self.route = state.get("enabled", False)',
+        ),
+    ],
+    indirect=True,
+)
+def test_new_fields_follow_existing_constructor_alias_reads(lab):
+    box, _, mod, root, _ = lab
+    before = box.source(mod.__name__)["details"]["source"]
+    additions = {"Layer": {}}
+
+    def install(source):
+        return box.install(replace(patch(box, mod.__name__, source), repairs=additions))
+
+    initial_code = mod.Layer.__init__.__code__
+    early = before.replace(
+        "        self.route =", "        self.enabled = True\n        self.route ="
+    )
+    assert install(early)["code"] == "restart_required"
+    assert mod.Layer.__init__.__code__ is initial_code
+    assert all(vars(obj) == {"config": root["config"], "route": False} for obj in root["layers"])
+    assert box.check("run", 3)["details"]["output"] == 4
+
+    late = before.replace("\n    def run", "        self.enabled = True\n\n    def run")
+    assert install(late)["code"] == "ok"
+    fresh = mod.Layer(root["config"])
+    for obj in [*root["layers"], fresh]:
+        assert obj.route is False and obj.enabled is True
+    assert box.uninstall()["code"] == "ok"
+    assert all(
+        vars(obj) == {"config": root["config"], "route": False} for obj in [*root["layers"], fresh]
+    )
