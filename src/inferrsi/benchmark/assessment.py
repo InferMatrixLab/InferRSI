@@ -298,7 +298,12 @@ def _captured_candidate(prepared, record, reader):
         return None
     if item.get("expected_sha256") is not None and digest != item["expected_sha256"]:
         return None
-    if item.get("identity_status") in ("mismatched", "error"):
+    expected_status = (
+        "matched"
+        if expected is not None or item.get("expected_sha256") is not None
+        else "not_performed"
+    )
+    if item.get("identity_status") != expected_status:
         return None
     try:
         _timestamp(item["captured_at"])
