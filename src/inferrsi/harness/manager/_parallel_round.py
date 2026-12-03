@@ -1715,9 +1715,18 @@ def _close_round_holding_lock(
                     "reason": str(exc),
                     "kind": "budget",
                 }
-            evaluation = json.loads(
-                (run_dir / "evaluation.json").read_text(encoding="utf-8")
-            )
+            try:
+                evaluation = json.loads(
+                    (run_dir / "evaluation.json").read_text(encoding="utf-8")
+                )
+            except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+                return {
+                    "replica": replica,
+                    "run_dir": run_dir,
+                    "ready": False,
+                    "kind": "incomplete",
+                    "reason": f"replica evidence unreadable: {exc}",
+                }
             result = {
                 "replica": replica,
                 "run_dir": run_dir,
@@ -1743,9 +1752,17 @@ def _close_round_holding_lock(
                     reasons=evaluation.get("reasons"),
                 )
                 return result
-            replica_samples, replica_plan = _samples_from_replica_run(
-                run_dir, replica=replica, workload=workload, repeats=repeats
-            )
+            try:
+                replica_samples, replica_plan = _samples_from_replica_run(
+                    run_dir, replica=replica, workload=workload, repeats=repeats
+                )
+            except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+                result.update(
+                    ready=False,
+                    kind="incomplete",
+                    reason=f"replica evidence unreadable: {exc}",
+                )
+                return result
             result.update(
                 ready=True,
                 samples=replica_samples,
@@ -1766,7 +1783,18 @@ def _close_round_holding_lock(
                     for index in ready_indexes
                 }
                 for future in as_completed(futures):
-                    outcomes.append(future.result())
+                    index = futures[future]
+                    try:
+                        outcomes.append(future.result())
+                    except Exception as exc:  # noqa: BLE001 - keep other replicas usable
+                        outcomes.append(
+                            {
+                                "replica": f"g{index}",
+                                "ready": False,
+                                "kind": "incomplete",
+                                "reason": f"replica worker failed: {exc}",
+                            }
+                        )
 
         confinement_only = []
         for outcome in sorted(outcomes, key=lambda item: item["replica"]):

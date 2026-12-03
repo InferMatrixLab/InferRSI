@@ -2219,3 +2219,55 @@ def test_close_runs_ready_replica_groups_at_the_same_time(tmp_path):
     assert all(not (round_dir / "leases" / f"{device}.lease").exists() for device in ("0", "1"))
     assert len(starts) >= 2
     assert abs(starts[0] - starts[1]) < 0.35
+
+
+@requires_posix_round_storage
+def test_one_replica_with_unreadable_evidence_does_not_abort_the_other(tmp_path, monkeypatch):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(
+        _sum_spec(device_ids=["0", "1"], minimum_pairs=1),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    real_read = Path.read_text
+
+    def patched(self, *args, **kwargs):
+        if self.name == "evaluation.json" and "g1" in self.parts:
+            raise OSError("missing evaluation")
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", patched)
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["accepted"] is True
+    assert closed["pairs"] == 1
+    by_id = {item["id"]: item for item in closed["replicas"]}
+    assert by_id["g1"]["ready"] is False
+    assert "unreadable" in by_id["g1"]["reason"]
+    assert all(not (round_dir / "leases" / f"{device}.lease").exists() for device in ("0", "1"))
+
+    prepare(
+        _sum_spec(device_ids=["0", "1"], minimum_pairs=2),
+        incumbent,
+        tmp_path / "round-short",
+    )
+    # Second round: same missing evidence, but minimum_pairs requires both.
+    round_dir = tmp_path / "round-short"
+    work2 = tmp_path / "work2"
+    _sum_tree(work2, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work2, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["accepted"] is False
+    assert closed["retained"] is True
+    assert closed["pairs"] < 2
+    assert all(
+        not (round_dir / "leases" / f"{device}.lease").exists() for device in ("0", "1")
+    )
