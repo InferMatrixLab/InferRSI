@@ -18,9 +18,11 @@ def summarize_acceptance(records):
     accepted = proposed = steps = 0
     for record in records:
         counts = [
-            record[key]
+            record.get(key)
             for key in ("num_accepted_draft_tokens", "num_draft_tokens", "num_spec_steps")
         ]
+        if None in counts:
+            return None
         if any(type(count) is not int or count < 0 for count in counts):
             raise ValueError("invalid speculative decoding counters")
         n_accepted, n_proposed, n_steps = counts
@@ -47,8 +49,8 @@ def measure(args):
         or not all(isinstance(prompt, str) and prompt.strip() for prompt in prompts)
     ):
         raise ValueError("prompts must be a nonempty JSON array of nonempty strings")
-    if args.max_tokens < 2 or args.concurrency < 1:
-        raise ValueError("TPOT requires max-tokens >= 2 and concurrency >= 1")
+    if args.max_tokens < 1 or args.concurrency < 1:
+        raise ValueError("max-tokens and concurrency must be positive")
 
     sampling = dict(
         model=args.model,
@@ -67,24 +69,29 @@ def measure(args):
         )
         with urlopen(request, timeout=300) as response:
             result = json.load(response)
-        tokens = result["choices"][0]["token_ids"]
+        choice = result["choices"][0]
+        tokens = choice["token_ids"]
         if (
             not isinstance(tokens, list)
-            or len(tokens) != args.max_tokens
+            or len(tokens) > args.max_tokens
             or any(type(token) is not int for token in tokens)
         ):
-            raise ValueError("expected a full-length sequence of generated token IDs")
+            raise ValueError("expected generated token IDs within the requested token limit")
         metrics = result.get("metrics") or {}
         generation_ms = metrics.get("generation_time_ms")
-        if (
+        if len(tokens) > 1 and (
             type(generation_ms) not in (int, float)
             or not math.isfinite(generation_ms)
             or generation_ms < 0
         ):
             raise ValueError("missing or invalid generation_time_ms; enable per-request metrics")
         return {
+            "prompt_id": hashlib.sha256(prompt.encode()).hexdigest(),
             "token_ids": tokens,
-            "tpot_ms": generation_ms / (len(tokens) - 1),
+            "finish_reason": choice.get("finish_reason"),
+            "stop_reason": choice.get("stop_reason"),
+            "generation_time_ms": generation_ms,
+            "tpot_ms": generation_ms / (len(tokens) - 1) if len(tokens) > 1 else None,
             "speculative_decoding": metrics.get("speculative_decoding"),
         }
 
@@ -93,15 +100,23 @@ def measure(args):
         start = time.perf_counter()
         rows = list(pool.map(complete, prompts))
         elapsed = time.perf_counter() - start
+    valid_tpot = [row["tpot_ms"] for row in rows if row["tpot_ms"] is not None]
+    output_tokens = sum(len(row["token_ids"]) for row in rows)
     return {
         "protocol": {
             **sampling,
+            "model_revision": args.model_revision,
+            "tokenizer_revision": args.tokenizer_revision,
             "prompts_sha256": hashlib.sha256(prompt_bytes).hexdigest(),
             "concurrency": args.concurrency,
         },
         "metrics": {
-            "mean_tpot_ms": statistics.mean(row["tpot_ms"] for row in rows),
-            "output_tokens_per_second": sum(len(row["token_ids"]) for row in rows) / elapsed,
+            "mean_tpot_ms": statistics.mean(valid_tpot) if valid_tpot else None,
+            "tpot_valid_requests": len(valid_tpot),
+            "measured_requests": len(rows),
+            "output_tokens": output_tokens,
+            "elapsed_seconds": elapsed,
+            "output_tokens_per_second": output_tokens / elapsed,
         },
         "speculative_decoding": summarize_acceptance([row["speculative_decoding"] for row in rows]),
         "requests": rows,
@@ -114,6 +129,8 @@ def check_parity(reference, candidate):
     if not reference["requests"] or len(reference["requests"]) != len(candidate["requests"]):
         raise ValueError("missing requests or different request counts")
     for index, (left, right) in enumerate(zip(reference["requests"], candidate["requests"])):
+        if not left.get("prompt_id") or left["prompt_id"] != right.get("prompt_id"):
+            raise ValueError(f"request {index}: prompt ID missing or different")
         expected, actual = left["token_ids"], right["token_ids"]
         for position, (a, b) in enumerate(zip(expected, actual)):
             if a != b:
@@ -122,6 +139,11 @@ def check_parity(reference, candidate):
             raise ValueError(
                 f"request {index}, token {min(len(expected), len(actual))}: length mismatch"
             )
+        if not left.get("finish_reason") or not right.get("finish_reason"):
+            raise ValueError(f"request {index}: missing finish_reason")
+        for field in ("finish_reason", "stop_reason"):
+            if left.get(field) != right.get(field):
+                raise ValueError(f"request {index}: different {field}")
 
 
 def main():
@@ -130,6 +152,8 @@ def main():
     run = commands.add_parser("measure")
     run.add_argument("--base-url", default="http://127.0.0.1:8000/v1")
     run.add_argument("--model", required=True, help="served model name")
+    run.add_argument("--model-revision", required=True, help="pinned target revision")
+    run.add_argument("--tokenizer-revision", required=True, help="pinned tokenizer revision")
     run.add_argument("--prompts", type=Path, default=Path(__file__).with_name("prompts.json"))
     run.add_argument("--concurrency", type=int, default=1)
     run.add_argument("--max-tokens", type=int, default=64)
