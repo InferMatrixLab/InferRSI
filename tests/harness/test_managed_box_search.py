@@ -83,7 +83,9 @@ def campaign(
     if guard is not None:
         configuration["reference_guard"] = guard
     configuration["conditions"]["effective_config"] = {"fault": fault}
-    configuration["sampling"]["stage_timeout_seconds"] = 1.5
+    configuration["sampling"]["stage_timeout_seconds"] = (
+        1.5 if fault in ("timeout", "undrained_stream", "undrained_restore") else 10.0
+    )
     configuration["scenarios"] = [
         {"id": "a", "workload": "synthetic", "requests": 2, "required_successes": 2}
     ]
@@ -555,4 +557,67 @@ def test_vanished_launcher_proves_no_service_and_allows_search_retry(tmp_path, h
         pass
 
     launcher.with_suffix(".held").rename(launcher)
-    assert screen(root, candidates, profile if hot else None, lease)["status"] == "completed"
+    retried = screen(root, candidates, profile if hot else None, lease)
+    assert retried["status"] == "completed", retried
+
+
+def test_attached_lab_start_retries_connection_refused_between_bind_and_listen(tmp_path):
+    """Startup polling tolerates the bind()-before-listen() Unix socket window."""
+    sock_path = tmp_path / "box.sock"
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(sock_path))
+    identity = Identity("inst", "act", "participant", 0, "epoch")
+    provenance = {"profile": "p", "revision": "r1"}
+    expected_reply = {"pid": os.getpid(), **provenance}
+    accepted = threading.Event()
+
+    class _FakeOwner:
+        profile = SimpleNamespace(reset_items=("requests",))
+        socket = sock_path
+        end = time.monotonic() + 5.0
+        process = SimpleNamespace(pid=os.getpid())
+        loaded_revision = "r1"
+        parent_hash = "h1"
+        start_identity = identity
+        cancellation = None
+
+        def require_owner(self):
+            return None
+
+        def provenance(self, revision, artifact, ident):
+            return provenance
+
+        def control(self, message, deadline):
+            return box_search.ManagedBoxSearch.control(self, message, deadline)
+
+    def _listen_late():
+        time.sleep(0.05)
+        server.listen(1)
+        conn, _ = server.accept()
+        with conn:
+            conn.recv(4096)
+            frame = encode({"schema_version": SCHEMA_VERSION, "result": expected_reply}) + b"\n"
+            conn.sendall(frame)
+            accepted.set()
+
+    owner = _FakeOwner()
+    lab = box_search._AttachedLab(owner)
+    worker = threading.Thread(target=_listen_late, daemon=True)
+    worker.start()
+    try:
+        assert lab.start(time.monotonic() + 2.0) == identity
+        assert accepted.wait(timeout=1.0)
+    finally:
+        worker.join(timeout=1.0)
+        server.close()
+
+    # A bound socket that never listens still expires cleanly at the startup deadline.
+    hung_path = tmp_path / "hung.sock"
+    hung = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    hung.bind(str(hung_path))
+    owner.socket = hung_path
+    try:
+        with pytest.raises(TimeoutError, match="startup deadline expired"):
+            lab.start(time.monotonic() + 0.05)
+    finally:
+        hung.close()

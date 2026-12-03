@@ -140,7 +140,14 @@ class _AttachedLab:
         while time.monotonic() < min(deadline, self.owner.end):
             self.owner.require_owner()
             if self.owner.socket.is_socket():
-                startup = self.owner.control({"action": "startup"}, deadline)
+                try:
+                    startup = self.owner.control({"action": "startup"}, deadline)
+                except BoxSearchError as error:
+                    # bind() exposes the Unix socket path before listen() activates it.
+                    if isinstance(error.__cause__, ConnectionRefusedError):
+                        time.sleep(0.01)
+                        continue
+                    raise
                 if startup != {"pid": self.owner.process.pid, **self.owner.provenance(
                     self.owner.loaded_revision, self.owner.parent_hash, self.owner.start_identity
                 )}:
