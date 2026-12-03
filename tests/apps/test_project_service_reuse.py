@@ -3,11 +3,13 @@
 import copy
 import errno
 import json
+import os
 import shutil
 import stat
 import subprocess
 import sys
 import time
+import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
 from zipfile import ZipFile
@@ -1812,6 +1814,137 @@ def test_snapshot_batches_binary_and_empty_git_blobs(campaign):
     destination = repo.parent / "snapshot"
     executor.retain_service_revision(repo, destination, ["inputs", "inputs/c tail"], revision)
     assert {p.name: p.read_bytes() for p in (destination / "inputs").iterdir()} == blobs
+
+
+@pytest.mark.parametrize(
+    ("block_count", "source_mode", "restored_mode"),
+    [(16, 0o755, 0o555), (64, 0o644, 0o444)],
+    ids=["executable-16mib", "regular-64mib"],
+)
+def test_large_blob_restore_uses_bounded_python_memory(
+    campaign, block_count, source_mode, restored_mode,
+):
+    repo = campaign["repo"]
+    inputs = repo / "inputs"
+    inputs.mkdir()
+    large = inputs / "b binary"
+    block = bytes(range(256)) * 4096
+    with large.open("wb") as stream:
+        for _ in range(block_count):
+            stream.write(block)
+    large.chmod(source_mode)
+    (inputs / "a empty").touch()
+    (inputs / "c tail").write_bytes(b"\0\r\n")
+    subprocess.run(["git", "-C", str(repo), "add", "inputs"], check=True)
+    commit(repo)
+    revision = executor.service_revision(repo, ["inputs"])
+    size = large.stat().st_size
+    large.write_bytes(b"uncommitted worktree contents")
+
+    destination = repo.parent / "snapshot"
+    tracemalloc.start()
+    try:
+        executor.retain_service_revision(
+            repo, destination, ["inputs", "inputs/b binary"], revision, private_snapshot=True,
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak <= 1024 * 1024, f"Restoring {size} bytes allocated {peak} bytes on the Python heap"
+    restored = destination / "inputs"
+    assert sorted(path.name for path in restored.iterdir()) == ["a empty", "b binary", "c tail"]
+    assert (restored / "a empty").read_bytes() == b""
+    assert (restored / "c tail").read_bytes() == b"\0\r\n"
+    with (restored / "b binary").open("rb") as stream:
+        for _ in range(block_count):
+            assert stream.read(len(block)) == block
+        assert stream.read(1) == b""
+    if os.name == "posix":
+        assert stat.S_IMODE((restored / "b binary").stat().st_mode) == restored_mode
+        assert stat.S_IMODE((restored / "c tail").stat().st_mode) == 0o444
+
+
+@pytest.mark.parametrize("fold_names", [False, True], ids=["host-filesystem", "aliased-paths"])
+@pytest.mark.parametrize("large_first", [False, True], ids=["small-first", "large-first"])
+def test_snapshot_case_variant_blobs(campaign, monkeypatch, fold_names, large_first):
+    repo = campaign["repo"]
+    destination = repo.parent / "snapshot"
+    large = b"b" * (8 * 1024 * 1024 + 1)
+    first, second = (large, b"small") if large_first else (b"small", large)
+
+    # Construct a commit without checking out either name, including on case-insensitive hosts.
+    def git(*args, data=None):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "-c", "user.name=Fixture", "-c",
+             "user.email=fixture@example.invalid", *args], input=data,
+        ).strip()
+
+    tree = git("mktree", data=b"".join(
+        b"100644 blob " + git("hash-object", "-w", "--stdin", data=payload) + b"\t" + name + b"\n"
+        for name, payload in [(b"Model.bin", first), (b"model.bin", second)]
+    ))
+    revision = git("commit-tree", tree.decode("ascii"), "-m", "Case variants").decode("ascii")
+    if fold_names:
+        # Exercise no-clobber on case-sensitive CI as well as the native volume above.
+        safe_path = service_io.safe_path
+        monkeypatch.setattr(
+            service_io, "safe_path", lambda root, name: safe_path(root, name.lower())
+        )
+    marker = repo.parent / "CaseProbe"
+    marker.touch()
+    if fold_names or marker.with_name("caseprobe").exists():
+        with pytest.raises(FileExistsError):
+            executor.retain_service_revision(repo, destination, None, revision)
+        retained, = destination.iterdir()
+        assert retained.read_bytes() == first
+    else:
+        executor.retain_service_revision(repo, destination, None, revision)
+        assert (destination / "Model.bin").read_bytes() == first
+        assert (destination / "model.bin").read_bytes() == second
+
+
+@pytest.mark.parametrize(("failure", "error"), [
+    ("git", subprocess.CalledProcessError),
+    ("timeout", TimeoutError),
+    ("short", ValueError),
+    ("long", ValueError),
+])
+def test_large_blob_restore_discards_failed_output(campaign, monkeypatch, failure, error):
+    repo = campaign["repo"]
+    member = repo / "large.bin"
+    size = 8 * 1024 * 1024 + 1
+    with member.open("wb") as stream:
+        stream.truncate(size)
+    subprocess.run(["git", "-C", str(repo), "add", "large.bin"], check=True)
+    commit(repo)
+    revision = executor.service_revision(repo, ["large.bin"])
+    destination = repo.parent / "snapshot"
+    run = subprocess.run
+
+    def fail_after_write(argv, **options):
+        if "cat-file" not in argv:
+            return run(argv, **options)
+        assert "--no-replace-objects" in argv
+        assert options["env"]["GIT_CONFIG_NOSYSTEM"] == "1"
+        assert 0 < options["timeout"] <= 60
+        output = options["stdout"]
+        output.write(b"partial")
+        assert not (destination / "large.bin").exists()
+        if failure == "git":
+            raise subprocess.CalledProcessError(1, argv)
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(argv, options["timeout"])
+        output.truncate(size + 1 if failure == "long" else size - 1)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(subprocess, "run", fail_after_write)
+    with pytest.raises(error):
+        executor.retain_service_revision(
+            repo, destination, ["large.bin"], revision, private_snapshot=True,
+            deadline=time.monotonic() + 60,
+        )
+    assert list(destination.iterdir()) == []
 
 
 @pytest.mark.parametrize("attribute", ["export-ignore", "export-subst"])
