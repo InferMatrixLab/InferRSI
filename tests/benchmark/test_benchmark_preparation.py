@@ -249,6 +249,44 @@ def test_closed_prepared_shape_rejected_even_with_recomputed_identity(preparatio
         benchmark.encode(prepared)
 
 
+@pytest.mark.parametrize("created_at", [
+    "2026-01-01T00:00:00Z",
+    "2026-01-01T00:00:00.5Z",
+    "2026-01-01T00:00:00.12Z",
+    "2026-01-01T00:00:00.123Z",
+    "2026-01-01T00:00:00.1234Z",
+    "2026-01-01T00:00:00.123456Z",
+    "2026-01-01T00:00:00.123456789Z",
+])
+def test_prepared_accepts_valid_rfc3339_fractional_timestamps(preparation, created_at):
+    service, request, _, _, _, _, _ = preparation
+    prepared, protocol_bytes, _ = service.prepare(request)
+    prepared["created_at"] = created_at
+    encoded = benchmark.encode(prepared)
+    decoded = benchmark.decode(encoded)
+    assert decoded["created_at"] == created_at
+    benchmark.validate_prepared(decoded, protocol_bytes)
+
+
+@pytest.mark.parametrize("created_at", [
+    "2026-02-30T00:00:00.5Z",
+    "2026-01-01T23:59:60Z",
+    "2026-01-01T24:00:00Z",
+    "2026-01-01T00:00:00.Z",
+    "2026-01-01T00:00:00.1234567890Z",
+    "2026-01-01T00:00:00+00:00",
+    "2026-01-01 00:00:00Z",
+    "2026-01-01T00:00:00.\u0665Z",
+])
+def test_prepared_rejects_invalid_timestamps(preparation, created_at):
+    service, request, _, _, _, _, _ = preparation
+    prepared, protocol_bytes, _ = service.prepare(request)
+    prepared["created_at"] = created_at
+    with pytest.raises(benchmark.PreparationError, match="Invalid preparation timestamp.") as err:
+        benchmark.validate_prepared(prepared, protocol_bytes)
+    assert err.value.code == "InvalidRequest"
+
+
 def test_unsafe_location_is_rejected_by_the_encoder_itself(preparation):
     service, request, _, _, _, _, _ = preparation
     prepared, _, _ = service.prepare(request)
