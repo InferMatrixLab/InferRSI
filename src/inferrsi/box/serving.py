@@ -17,7 +17,6 @@ from .patch import PatchSpec, install_specs
 from .protocol import (
     MAX_MESSAGE_BYTES,
     MUTATIONS,
-    RESULT_CODES,
     SCHEMA_VERSION,
     BoxError,
     Command,
@@ -26,16 +25,10 @@ from .protocol import (
     encode,
     fields,
     identifier,
+    is_sha256,
     source_hash,
+    validate_receipt_header,
 )
-
-
-def _is_sha256(value: object) -> bool:
-    return (
-        isinstance(value, str)
-        and len(value) == 64
-        and all(character in "0123456789abcdef" for character in value)
-    )
 
 
 def exchange(path, message, deadline, cancellation=None):
@@ -201,62 +194,26 @@ class ServingAdmission:
             # An engine check must witness only its own request, even on a busy frontend.
             self._wait(lambda: self._active, command.deadline)
         try:
-            result = decode(self.endpoint.handle(wire))
+            raw = self.endpoint.handle(wire)
         except BaseException:
             with self._condition:
                 self._isolated = self._blocked = True
             raise
         with self._condition:
-            if (
-                result.get("operation") != command.operation
-                or result.get("operation_id") != command.operation_id
-                or result.get("transaction_id") != command.transaction_id
-            ):
-                self._fail_in_doubt("Box reply belonged to a different command")
             try:
-                identity = Identity.parse(result.get("identity"))
+                result, identity = validate_receipt_header(command, raw)
             except BoxError as error:
                 self._isolated = self._blocked = True
-                raise BoxError("in_doubt", "Box reply did not carry a valid identity") from error
+                raise BoxError("in_doubt", str(error)) from error
             if identity != self.endpoint.identity:
                 self._fail_in_doubt("Box reply and worker identity disagree")
-            phase, code, details = result.get("phase"), result.get("code"), result.get("details")
-            if not isinstance(details, dict):
-                self._fail_in_doubt("Box reply did not carry transaction details")
-            prior = command.expected
-            fresh_activation = (
-                identity.instance_id == prior.instance_id
-                and identity.lease_id == prior.lease_id
-                and identity.participant == prior.participant
-                and identity.generation == prior.generation + 1
-                and identity.activation_id != prior.activation_id
-            )
-            if command.operation in MUTATIONS:
-                if code == "ok":
-                    if phase != "committed" or not fresh_activation:
-                        self._fail_in_doubt("Box mutation did not prove a committed activation")
-                elif code == "rolled_back":
-                    if (
-                        phase != "rolled_back"
-                        or not fresh_activation
-                        or details.get("patch_stack") != self._stack
-                    ):
-                        self._fail_in_doubt("Box rollback did not prove the next activation")
-                elif code == "in_doubt":
-                    self._fail_in_doubt("Box mutation outcome is in doubt")
-                elif code not in RESULT_CODES or phase != "rejected" or identity != prior:
-                    self._fail_in_doubt("Box rejected mutation did not preserve activation")
-            else:
-                if code == "in_doubt":
-                    self._fail_in_doubt("Box observation outcome is in doubt")
-                if (
-                    code not in RESULT_CODES
-                    or code == "rolled_back"
-                    or phase not in ("observed", "rejected")
-                    or identity != prior
-                ):
-                    self._fail_in_doubt("Box observation changed the worker activation")
-            if command.operation in ("install", "uninstall") and code == "ok":
+            code, details = result["code"], result["details"]
+            if code == "in_doubt":
+                self._fail_in_doubt("Box command outcome is in doubt")
+            if command.operation in MUTATIONS and code == "rolled_back":
+                if details.get("patch_stack") != self._stack:
+                    self._fail_in_doubt("Box rollback did not preserve the patch stack")
+            elif command.operation in ("install", "uninstall") and code == "ok":
                 stack = details.get("patch_stack")
                 if not isinstance(stack, list) or not all(isinstance(item, str) for item in stack):
                     self._fail_in_doubt("Box mutation did not prove its patch stack")
@@ -270,7 +227,7 @@ class ServingAdmission:
                         or details.get("module") != install_patch.module
                         or not isinstance(sources, dict)
                         or not all(
-                            isinstance(name, str) and _is_sha256(digest)
+                            isinstance(name, str) and is_sha256(digest)
                             for name, digest in sources.items()
                         )
                         or sources.get(install_patch.module) != expected_sha
@@ -302,7 +259,7 @@ class ServingAdmission:
                     if sources is not None and (
                         not isinstance(sources, dict)
                         or not all(
-                            isinstance(name, str) and _is_sha256(digest)
+                            isinstance(name, str) and is_sha256(digest)
                             for name, digest in sources.items()
                         )
                     ):

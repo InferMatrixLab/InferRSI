@@ -343,8 +343,24 @@ def test_unknown_patch_after_uninstall_isolates_admission(tmp_path: Path):
             id="source-ok-in-doubt",
         ),
         pytest.param(
+            "source", "ok", "rejected", False, {"module": "mod_a"}, None,
+            id="source-ok-rejected",
+        ),
+        pytest.param(
             "source", "rolled_back", "rejected", False, {"module": "mod_a"}, None,
             id="source-rolled-back",
+        ),
+        pytest.param(
+            "install", "ok", "committed", True, None, {"deadline": 1.0},
+            id="install-mismatched-deadline",
+        ),
+        pytest.param(
+            "install", "ok", "committed", True, None, {"participants": ["other-worker"]},
+            id="install-mismatched-participants",
+        ),
+        pytest.param(
+            "install", "ok", "committed", True, None, {"unexpected": True},
+            id="install-extra-header-field",
         ),
         pytest.param(
             "install", "rolled_back", "rolled_back", True, {"patch_stack": ["patch-1"]}, None,
