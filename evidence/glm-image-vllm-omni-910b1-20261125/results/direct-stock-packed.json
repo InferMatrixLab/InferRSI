@@ -5,6 +5,16 @@
   "packed_s": 49.18542876833817,
   "latency_reduction_pct": 14.578488245457544,
   "speedup": 1.1706653036924544,
+  "stage_seconds_per_image": {
+    "autoregressive": {
+      "stock": 52.71318701194832,
+      "packed": 44.56217149988515
+    },
+    "diffusion": {
+      "stock": 4.856201411690563,
+      "packed": 4.612325961235911
+    }
+  },
   "trials": [
     {
       "arm": "01-stock",
