@@ -75,26 +75,22 @@ def _plan_key(receipt_plan, receipt):
 
 
 def _pair_key(sample):
-    """The pair a bad sample belongs to, when that pair can still be named."""
+    """The pair a bad sample belongs to, when the three fields have the frozen types."""
     if not isinstance(sample, dict):
         return None
-    needed = ("replica", "workload", "repetition")
-    if any(key not in sample for key in needed):
+    replica = sample.get("replica")
+    workload = sample.get("workload")
+    repetition = sample.get("repetition")
+    if type(replica) is not str or type(workload) is not str or type(repetition) is not int:
         return None
-    key = (sample["replica"], sample["workload"], sample["repetition"])
-    if not _hashable(key):
-        return None
-    return key
+    return (replica, workload, repetition)
 
 
 def _usable_sample(sample) -> bool:
     """A sample that cannot be keyed is dropped. It must not abort the close."""
-    if not isinstance(sample, dict):
+    if _pair_key(sample) is None:
         return False
-    needed = ("replica", "workload", "repetition", "side")
-    if any(key not in sample for key in needed):
-        return False
-    if any(not _hashable(sample[key]) for key in needed):
+    if sample.get("side") not in ("incumbent", "candidate"):
         return False
     receipt = sample.get("receipt")
     return not receipt or _hashable(receipt)

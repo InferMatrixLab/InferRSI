@@ -290,6 +290,42 @@ def test_an_unkeyable_row_beside_a_valid_arm_drops_that_pair():
     assert verdict["candidate"] == 70
 
 
+def test_a_side_outside_the_two_arms_drops_that_pair():
+    bad = _sample("lane", "Candidate", 120)
+    rows = [
+        _sample("lane", "incumbent", 100),
+        _sample("lane", "candidate", 80),
+    ]
+    verdicts = [
+        joint_verdict(list(order), minimum_pairs=1)
+        for order in itertools.permutations(rows + [bad])
+    ]
+    assert all(item["verdict"] == "retain" and item["pairs"] == 0 for item in verdicts)
+    assert all(item["dropped"][0]["reason"] == "unkeyable sample" for item in verdicts)
+    other = [
+        _sample("lane", "incumbent", 100, repetition=2),
+        _sample("lane", "candidate", 70, repetition=2),
+    ]
+    verdict = joint_verdict(rows + [bad] + other, minimum_pairs=1)
+    assert verdict["verdict"] == "promote"
+    assert verdict["pairs"] == 1
+    assert verdict["candidate"] == 70
+
+
+def test_mixed_key_types_do_not_abort():
+    rows = [
+        _sample("lane", "incumbent", 100),
+        _sample("lane", "candidate", 80),
+    ]
+    string_repetition = _sample("lane", "candidate", 120, repetition="2")
+    none_replica = _sample(None, "candidate", 120)
+    int_replica = _sample(1, "incumbent", 100)
+    for bad in (string_repetition, none_replica, int_replica):
+        verdict = joint_verdict(rows + [bad], minimum_pairs=1)
+        assert verdict["verdict"] == "retain"
+        assert verdict["pairs"] == 0
+
+
 def test_an_unattributable_row_drops_every_pair():
     rows = [
         _sample("lane", "incumbent", 100),
