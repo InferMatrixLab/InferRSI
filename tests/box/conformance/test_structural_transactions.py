@@ -1832,3 +1832,83 @@ def test_uninstall_checks_closure_held_through_a_declaration_container(setup, fa
         assert result["code"] == "ok" and "CALLBACKS" not in vars(module)
         if kept is not None:
             assert kept[0]() == 7
+
+
+def test_unloaded_package_from_import_enforces_allowed_import_policy(setup, tmp_path, monkeypatch):
+    module, _, endpoint, box = setup
+    suffix = uuid4().hex[:8]
+    pkg = f"allowed_pkg_{suffix}"
+    ns_pkg = f"ns_pkg_{suffix}"
+    rel_pkg = f"{module.__package__}.rel_sub"
+
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("PUBLIC = 7\n", encoding="utf-8")
+    (pkg_dir / "forbidden.py").write_text("SECRET = 99\n", encoding="utf-8")
+    sub_dir = pkg_dir / "sub"
+    sub_dir.mkdir()
+    (sub_dir / "__init__.py").write_text("SUB_PUBLIC = 11\n", encoding="utf-8")
+    (sub_dir / "forbidden.py").write_text("SUB_SECRET = 88\n", encoding="utf-8")
+    ns_sub_dir = pkg_dir / "ns_sub"
+    ns_sub_dir.mkdir()
+    (ns_sub_dir / "forbidden.py").write_text("NS_SUB_SECRET = 77\n", encoding="utf-8")
+
+    ns_dir = tmp_path / ns_pkg
+    ns_dir.mkdir()
+    (ns_dir / "forbidden.py").write_text("NS_SECRET = 66\n", encoding="utf-8")
+
+    rel_dir = Path(module.__file__).parent / "rel_sub"
+    rel_dir.mkdir()
+    (rel_dir / "__init__.py").write_text("REL_PUBLIC = 13\n", encoding="utf-8")
+    (rel_dir / "forbidden.py").write_text("REL_SECRET = 55\n", encoding="utf-8")
+
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    endpoint.log.allowed_import = {pkg, f"{pkg}.sub", f"{pkg}.ns_sub", ns_pkg, rel_pkg}.__contains__
+
+    try:
+        denied_cases = [
+            (f"from {pkg} import forbidden\n", (pkg, f"{pkg}.forbidden")),
+            (f"from {pkg}.sub import forbidden\n", (pkg, f"{pkg}.sub", f"{pkg}.sub.forbidden")),
+            (
+                f"from {pkg}.ns_sub import forbidden\n",
+                (pkg, f"{pkg}.ns_sub", f"{pkg}.ns_sub.forbidden"),
+            ),
+            (f"from {ns_pkg} import forbidden\n", (ns_pkg, f"{ns_pkg}.forbidden")),
+            ("from .rel_sub import forbidden\n", (rel_pkg, f"{rel_pkg}.forbidden")),
+        ]
+        for index, (stmt, unloaded) in enumerate(denied_cases):
+            candidate = patch(box, module.__name__, stmt + BASE, name=f"deny-{index}")
+            assert box.install(candidate)["code"] == "restart_required"
+            assert all(mod_name not in sys.modules for mod_name in unloaded)
+
+        ok_top = patch(
+            box,
+            module.__name__,
+            f"from {pkg} import PUBLIC\n" + BASE.replace("return x + G", "return x + PUBLIC"),
+            name="allow-top",
+        )
+        assert box.install(ok_top)["code"] == "ok" and module.value(1) == 8
+        assert box.uninstall()["code"] == "ok" and pkg not in sys.modules
+
+        ok_sub = patch(
+            box,
+            module.__name__,
+            f"from {pkg}.sub import SUB_PUBLIC\n"
+            + BASE.replace("return x + G", "return x + SUB_PUBLIC"),
+            name="allow-sub",
+        )
+        assert box.install(ok_sub)["code"] == "ok" and module.value(1) == 12
+        assert box.uninstall()["code"] == "ok" and f"{pkg}.sub" not in sys.modules
+    finally:
+        for key in list(sys.modules):
+            if (
+                key == pkg
+                or key.startswith(f"{pkg}.")
+                or key == ns_pkg
+                or key.startswith(f"{ns_pkg}.")
+                or key == rel_pkg
+                or key.startswith(f"{rel_pkg}.")
+            ):
+                sys.modules.pop(key, None)
+        importlib.invalidate_caches()

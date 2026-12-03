@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import pkgutil
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import cache, partial
 from graphlib import CycleError, TopologicalSorter
-from importlib.machinery import all_suffixes
+from importlib.machinery import PathFinder, all_suffixes
 from itertools import chain
 from pathlib import Path
 from time import monotonic
@@ -27,6 +29,89 @@ def _verify_contents(snapshots):
         identities = tuple if type(value) is list else frozenset
         if identities(map(id, value)) != identities(map(id, before)):
             raise BoxError("in_doubt", "native effects changed a live container")
+
+
+def _find_spec_in_paths(
+    fullname: str, locations: tuple[str, ...] | None
+) -> tuple[bool, tuple[str, ...] | None]:
+    namespace_path: list[str] = []
+    entries = sys.path if locations is None else locations
+    for entry in entries:
+        if not isinstance(entry, str):
+            continue
+        if entry == "":
+            try:
+                entry = os.getcwd()
+            except OSError:
+                continue
+        finder = pkgutil.get_importer(entry)
+        if finder is None or not hasattr(finder, "find_spec"):
+            continue
+        spec = finder.find_spec(fullname)
+        if spec is None:
+            continue
+        if spec.loader is not None:
+            sub_locs = spec.submodule_search_locations
+            return True, tuple(sub_locs) if sub_locs is not None else None
+        if spec.submodule_search_locations:
+            namespace_path.extend(spec.submodule_search_locations)
+    if namespace_path:
+        return True, tuple(namespace_path)
+    return False, None
+
+
+def _static_find_spec(
+    fullname: str, locations: tuple[str, ...] | None
+) -> tuple[bool, tuple[str, ...] | None]:
+    search = None if locations is None else list(locations)
+    for finder in sys.meta_path:
+        if finder is PathFinder:
+            found, sub_locs = _find_spec_in_paths(fullname, locations)
+            if found:
+                return True, sub_locs
+            continue
+        if not hasattr(finder, "find_spec"):
+            continue
+        try:
+            spec = finder.find_spec(fullname, search)
+        except ImportError:
+            return False, None
+        if spec is not None:
+            sub_locs = spec.submodule_search_locations
+            return True, tuple(sub_locs) if sub_locs is not None else None
+    return False, None
+
+
+def _package_search_locations(name: str) -> tuple[str, ...] | None:
+    locations: tuple[str, ...] | None = None
+    prefix = ""
+    for part in name.split("."):
+        prefix = f"{prefix}.{part}" if prefix else part
+        if prefix in sys.modules:
+            existing = sys.modules[prefix]
+            if not isinstance(existing, ModuleType):
+                return None
+            namespace = syntax.raw_namespace(existing)
+            if "__path__" not in namespace:
+                return None
+            paths = namespace["__path__"]
+            is_ns_path = (
+                type(paths).__module__ == "_frozen_importlib_external"
+                and type(paths).__name__ == "_NamespacePath"
+            )
+            if type(paths) not in (list, tuple) and not is_ns_path:
+                syntax.reject("parent import paths cannot be inspected statically")
+            items = tuple(paths)
+            if not all(isinstance(item, str) for item in items):
+                syntax.reject("parent import paths cannot be inspected statically")
+            locations = items
+            continue
+        _, locations = _static_find_spec(prefix, locations)
+        if locations is None:
+            return None
+        if not all(isinstance(item, str) for item in locations):
+            syntax.reject("parent import paths cannot be inspected statically")
+    return locations
 
 
 class RequestState(Protocol):
@@ -174,6 +259,7 @@ class TransactionLog:
 
     def _order_changes(self, changes, created):
         order = TopologicalSorter()
+        caches_invalidated = False
 
         def allowed(name):
             return (
@@ -190,12 +276,25 @@ class TransactionLog:
                 loaded = sys.modules.get(source)
                 namespace = syntax.raw_namespace(loaded) if loaded is not None else {}
                 exports = changes[source].plan.exports if source in changes else ()
+                locations = None
+                if loaded is None and source not in created and members and allowed(source):
+                    if not caches_invalidated:
+                        PathFinder.invalidate_caches()
+                        caches_invalidated = True
+                    locations = _package_search_locations(source)
                 for member in members:
                     child = f"{source}.{member}"
-                    if child in changes or (
-                        "__path__" in namespace
-                        and member not in namespace
-                        and member not in exports
+                    if (
+                        child in changes
+                        or (
+                            "__path__" in namespace
+                            and member not in namespace
+                            and member not in exports
+                        )
+                        or (
+                            locations is not None
+                            and _static_find_spec(child, locations)[0]
+                        )
                     ):
                         names.add(child)
             if any(not allowed(item) for item in names):
