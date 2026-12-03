@@ -977,34 +977,40 @@ def check_installed_indexer_compare(
         assert "Unknown knowledge backend" in bad_evo.stderr
         assert not bad_evo_out.exists()
 
-        # Copied dev case renamed as held-out must be rejected before creating output.
+        # Copied dev case renamed as held-out (both empty filters and explicit default kinds)
+        # must be rejected before creating output.
         dev_doc = json.loads(queries_file.read_text(encoding="utf-8"))
-        copied_case = dict(dev_doc["cases"][0])
-        copied_case["id"] = "copied_dev_as_heldout"
-        copied_case["split"] = "heldout"
-        copied_holdout_file = compare_root / "copied_holdout.json"
-        copied_holdout_file.write_text(
-            json.dumps({"schema_version": 1, "cases": [copied_case]}, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        overlap_out = compare_root / "evo-overlap-holdout"
-        overlap_evo = subprocess.run(
-            [
-                sys.executable, "-I", "-m", "inferrsi", "benchmarks", "indexer-evolve",
-                "--dev-queries", str(queries_file),
-                "--heldout-queries", str(copied_holdout_file),
-                "--space-file", str(evo_space_file),
-                "--output", str(overlap_out),
-                "--max-rounds", "1",
-            ],
-            cwd=compare_root, env=clean_env, capture_output=True, text=True,
-            encoding="utf-8", check=False,
-        )
-        assert overlap_evo.returncode == 2, (
-            overlap_evo.returncode, overlap_evo.stdout, overlap_evo.stderr,
-        )
-        assert "duplicates development case" in overlap_evo.stderr
-        assert not overlap_out.exists()
+        for variant, extra_filters in (
+            ("empty-filters", {}),
+            ("explicit-default-kinds", {"kinds": ["case", "skill", "record"]}),
+        ):
+            copied_case = dict(dev_doc["cases"][0])
+            copied_case["id"] = f"copied_dev_as_heldout_{variant}"
+            copied_case["split"] = "heldout"
+            copied_case["filters"] = {**(copied_case.get("filters") or {}), **extra_filters}
+            copied_holdout_file = compare_root / f"copied_holdout_{variant}.json"
+            copied_holdout_file.write_text(
+                json.dumps({"schema_version": 1, "cases": [copied_case]}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            overlap_out = compare_root / f"evo-overlap-{variant}"
+            overlap_evo = subprocess.run(
+                [
+                    sys.executable, "-I", "-m", "inferrsi", "benchmarks", "indexer-evolve",
+                    "--dev-queries", str(queries_file),
+                    "--heldout-queries", str(copied_holdout_file),
+                    "--space-file", str(evo_space_file),
+                    "--output", str(overlap_out),
+                    "--max-rounds", "1",
+                ],
+                cwd=compare_root, env=clean_env, capture_output=True, text=True,
+                encoding="utf-8", check=False,
+            )
+            assert overlap_evo.returncode == 2, (
+                variant, overlap_evo.returncode, overlap_evo.stdout, overlap_evo.stderr,
+            )
+            assert "duplicates development case" in overlap_evo.stderr
+            assert not overlap_out.exists()
 
         # Missing provider API key env var must fail preflight before creating output.
         missing_key_env = dict(clean_env)
@@ -1017,7 +1023,7 @@ def check_installed_indexer_compare(
                 "--space-file", str(evo_space_file),
                 "--output", str(missing_key_out),
                 "--mode", "provider",
-                "--provider-base-url", "http://127.0.0.1:9/v1",
+                "--provider-base-url", "https://127.0.0.1:9/v1",
                 "--model", "dummy-model",
                 "--api-key-env", "INFERRSI_CHECK_INSTALLED_MISSING_KEY",
                 "--max-rounds", "1",
@@ -1030,6 +1036,28 @@ def check_installed_indexer_compare(
         )
         assert "INFERRSI_CHECK_INSTALLED_MISSING_KEY" in missing_key_evo.stderr
         assert not missing_key_out.exists()
+
+        # Remote plaintext http:// provider endpoint must be refused before creating output.
+        plain_remote_out = compare_root / "evo-plain-remote"
+        plain_remote_evo = subprocess.run(
+            [
+                sys.executable, "-I", "-m", "inferrsi", "benchmarks", "indexer-evolve",
+                "--dev-queries", str(queries_file),
+                "--space-file", str(evo_space_file),
+                "--output", str(plain_remote_out),
+                "--mode", "provider",
+                "--provider-base-url", "http://example.invalid/v1",
+                "--model", "dummy-model",
+                "--max-rounds", "1",
+            ],
+            cwd=compare_root, env=missing_key_env, capture_output=True, text=True,
+            encoding="utf-8", check=False,
+        )
+        assert plain_remote_evo.returncode == 2, (
+            plain_remote_evo.returncode, plain_remote_evo.stdout, plain_remote_evo.stderr,
+        )
+        assert "must use https://" in plain_remote_evo.stderr
+        assert not plain_remote_out.exists()
 
 
 checkout = os.environ.get("INFERRSI_CHECKOUT_RESOURCES")

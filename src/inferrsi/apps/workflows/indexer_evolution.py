@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import math
 import os
+import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -30,6 +32,7 @@ from inferrsi.harness.manager.search.indexer_evolution import (
     collect_session_trace_evidence,
     validate_dev_session_dirs,
 )
+from inferrsi.knowledge.catalog import SCENARIO_ALIASES
 from inferrsi.knowledge.knowledge_find import installed_skill_root, load_corpus
 from inferrsi.knowledge.ranking_policy import (
     MANAGED_RANKING_POLICIES,
@@ -210,53 +213,97 @@ def _summarize_dev_baseline(report: Mapping) -> dict:
     }
 
 
+def _is_loopback_host(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def make_openai_compatible_provider(
     *,
     base_url: str,
     model: str,
-    api_key_env: str = "OPENAI_API_KEY",
+    api_key_env: str | None = None,
     timeout_seconds: float = 60.0,
     call_budget_units: float = 1.0,
 ) -> Callable[[str, Mapping, Mapping], Mapping | None]:
     """Create a real LLM Evolver submit callback reading credentials only at call time.
 
+    Remote endpoints must use ``https://`` (TLS); plaintext ``http://`` is restricted
+    to loopback development endpoints (``localhost``, ``127.0.0.1``, ``::1``) with an
+    explicit no-credential boundary (no ``api_key_env`` / ``Authorization`` header).
     Credentials are never persisted into prompts, receipts or state files.
     """
-    if not isinstance(base_url, str) or not base_url.startswith(("https://", "http://")):
-        raise ValueError("base_url must be an http(s) URL")
+    if not isinstance(base_url, str) or not base_url.strip():
+        raise ValueError("base_url must be a nonempty https:// or loopback http:// URL")
+    parsed = urllib.parse.urlsplit(base_url.strip())
+    if parsed.scheme not in ("https", "http") or not parsed.hostname:
+        raise ValueError("base_url must be a valid https:// or loopback http:// URL")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("base_url must not embed credentials in userinfo")
+    if parsed.query or parsed.fragment:
+        raise ValueError("base_url must not contain query parameters or fragments")
+    # Accessing parsed.port validates the port syntax at construction time.
+    _ = parsed.port
+    if parsed.scheme == "http":
+        if not _is_loopback_host(parsed.hostname):
+            raise ValueError(
+                "Remote provider base_url must use https://; plaintext http:// is only "
+                "permitted for unauthenticated loopback endpoints (localhost, 127.0.0.1, ::1)"
+            )
+        if api_key_env is not None:
+            raise ValueError(
+                "Plaintext loopback http:// endpoints cannot send Bearer credentials; "
+                "omit --api-key-env / api_key_env for an unauthenticated local endpoint "
+                "or use https://"
+            )
+        env_var: str | None = None
+    else:
+        resolved_env = "OPENAI_API_KEY" if api_key_env is None else api_key_env
+        if not isinstance(resolved_env, str) or not resolved_env.strip():
+            raise ValueError("api_key_env must be a nonempty environment variable name")
+        env_var = resolved_env.strip()
     if not isinstance(model, str) or not model.strip():
         raise ValueError("model must be a nonempty string")
-    if not isinstance(api_key_env, str) or not api_key_env.strip():
-        raise ValueError("api_key_env must be a nonempty environment variable name")
     if (
         type(call_budget_units) not in (int, float)
         or not math.isfinite(call_budget_units)
         or call_budget_units <= 0
     ):
         raise ValueError("call_budget_units must be finite and positive")
-    env_var = api_key_env.strip()
     fixed_units = float(call_budget_units)
 
-    endpoint = base_url.rstrip("/") + "/chat/completions"
+    endpoint = base_url.strip().rstrip("/") + "/chat/completions"
 
     def _preflight() -> None:
-        if not os.environ.get(env_var, ""):
+        if env_var is not None and not os.environ.get(env_var, ""):
             raise ValueError(
                 f"Missing required environment variable for Evolver API: {env_var}"
             )
 
     def _submit(job_id: str, handoff: Mapping, delivery_receipt: Mapping) -> Mapping | None:
-        api_key = os.environ.get(env_var, "")
-        if not api_key:
-            return {
-                "job_id": job_id,
-                "host": "openai_compatible",
-                "creation_outcome": "not_created",
-                "native_receipt": {
+        headers = {
+            "Content-Type": "application/json",
+            "X-InferRSI-Job-Id": job_id,
+        }
+        if env_var is not None:
+            api_key = os.environ.get(env_var, "")
+            if not api_key:
+                return {
                     "job_id": job_id,
-                    "error": f"Missing required environment variable for Evolver API: {env_var}",
-                },
-            }
+                    "host": "openai_compatible",
+                    "creation_outcome": "not_created",
+                    "native_receipt": {
+                        "job_id": job_id,
+                        "error": (
+                            f"Missing required environment variable for Evolver API: {env_var}"
+                        ),
+                    },
+                }
+            headers["Authorization"] = f"Bearer {api_key}"
         system_prompt = (
             "You are the InferRSI Indexer Evolver. Given the delivered verified development "
             "evidence and RankingSpace JSON, propose ONE weight change JSON object with exact "
@@ -276,11 +323,7 @@ def make_openai_compatible_provider(
         request = urllib.request.Request(
             endpoint,
             data=body,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {api_key}",
-                "X-InferRSI-Job-Id": job_id,
-            },
+            headers=headers,
             method="POST",
         )
         with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
@@ -421,8 +464,11 @@ def run_indexer_evolution(
             validate_disjoint_query_suites(
                 _resolve_suite_skill_labels(validated_dev_suite, aliases),
                 _resolve_suite_skill_labels(validated_holdout_suite, aliases),
+                scenario_aliases=SCENARIO_ALIASES,
             )
-        validate_disjoint_query_suites(validated_dev_suite, validated_holdout_suite)
+        validate_disjoint_query_suites(
+            validated_dev_suite, validated_holdout_suite, scenario_aliases=SCENARIO_ALIASES,
+        )
         heldout_corpora_sha256 = _snapshot_corpora_sha256(
             validated_holdout_suite,
             skill_root=skill_root,
@@ -571,6 +617,7 @@ def run_indexer_evolution(
             rerun_report,
             development_split=config["development_split"],
             require_zero_regressions=config["require_zero_regressions"],
+            require_corpora_metadata=True,
         )
 
     def _deterministic_propose(
@@ -762,8 +809,13 @@ def run_indexer_evolution(
         report["candidate_policy_file"] = "candidate_policy.json"
     if holdout_outcome is not None:
         report["selected_policy_file"] = "selected_policy.json"
-        report["holdout_summary"] = holdout_outcome["holdout_report"]["summary"]
-        report["holdout_delta"] = holdout_outcome["holdout_report"]["delta"]
+        holdout_report = holdout_outcome.get("holdout_report")
+        if isinstance(holdout_report, Mapping):
+            report["holdout_summary"] = holdout_report.get("summary")
+            report["holdout_delta"] = holdout_report.get("delta")
+        else:
+            report["holdout_summary"] = None
+            report["holdout_delta"] = None
     atomic_write_json(controller.root / "report.json", report)
     return report
 

@@ -831,12 +831,22 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         help="Select metrics for descriptive comparison; repeatable",
     )
     indexer_evolve.add_argument("--tolerance", type=float, default=0.0)
-    indexer_evolve.add_argument("--provider-base-url", help="OpenAI-compatible endpoint URL")
+    indexer_evolve.add_argument(
+        "--provider-base-url",
+        help=(
+            "OpenAI-compatible endpoint URL "
+            "(https:// required for remote hosts; plaintext http:// only for loopback endpoints)"
+        ),
+    )
     indexer_evolve.add_argument("--model", help="Explicit Evolver model ID")
     indexer_evolve.add_argument("--effort", help="Explicit Evolver effort label")
     indexer_evolve.add_argument(
-        "--api-key-env", default="OPENAI_API_KEY",
-        help="Environment variable name holding the provider API key (never persisted)",
+        "--api-key-env", default=None,
+        help=(
+            "Environment variable name holding the provider API key for https:// endpoints "
+            "(defaults to OPENAI_API_KEY on https://; disallowed on plaintext loopback http://; "
+            "never persisted)"
+        ),
     )
     _read_sources(indexer_evolve)
     indexer_evolve.add_argument(

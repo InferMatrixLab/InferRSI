@@ -691,7 +691,7 @@ def test_builtin_provider_enforces_fixed_call_cost_before_dispatch(tmp_path, mon
     monkeypatch.setenv("TEST_EVOLVER_KEY", "dummy-key")
     monkeypatch.setattr(urllib.request, "urlopen", _fail_if_called)
     adapter = make_openai_compatible_provider(
-        base_url="http://127.0.0.1:9999/v1",
+        base_url="https://127.0.0.1:9999/v1",
         model="mock-evolver",
         api_key_env="TEST_EVOLVER_KEY",
     )
@@ -998,34 +998,39 @@ def test_isolated_atomic_install_runs_indexer_evolve_and_refuses_bad_backend(tmp
     assert not bad_out.exists()
 
     # Copying a dev case into heldout (only changing id, split, or using checkout: alias) refuses.
-    copied_atomic_holdout = _write_json(
-        tmp_path / "copied_atomic_holdout.json",
-        {
-            "schema_version": 1,
-            "cases": [
-                {
-                    "id": "renamed-atomic-cite",
-                    "split": "heldout",
-                    "relevance": "cite check downstream pr",
-                    "limit": 5,
-                    "context_bytes": 262144,
-                    "relevant_ids": ["checkout:cite-check-downstream-pr"],
-                },
-            ],
-        },
-    )
-    overlap_out = tmp_path / "evo_atomic_overlap_never_created"
-    overlap_run = _run_isolated([
-        "benchmarks", "indexer-evolve",
-        "--dev-queries", str(queries_file),
-        "--heldout-queries", str(copied_atomic_holdout),
-        "--space-file", str(space_file),
-        "--output", str(overlap_out),
-        "--max-rounds", "1",
-    ])
-    assert overlap_run.returncode == 2
-    assert "duplicates development case" in overlap_run.stderr
-    assert not overlap_out.exists()
+    for variant, extra_filters in (
+        ("default", {}),
+        ("explicit_kinds", {"kinds": ["case", "skill", "record"]}),
+    ):
+        copied_atomic_holdout = _write_json(
+            tmp_path / f"copied_atomic_holdout_{variant}.json",
+            {
+                "schema_version": 1,
+                "cases": [
+                    {
+                        "id": f"renamed-atomic-cite-{variant}",
+                        "split": "heldout",
+                        "relevance": "cite check downstream pr",
+                        "limit": 5,
+                        "context_bytes": 262144,
+                        "filters": extra_filters,
+                        "relevant_ids": ["checkout:cite-check-downstream-pr"],
+                    },
+                ],
+            },
+        )
+        overlap_out = tmp_path / f"evo_atomic_overlap_{variant}"
+        overlap_run = _run_isolated([
+            "benchmarks", "indexer-evolve",
+            "--dev-queries", str(queries_file),
+            "--heldout-queries", str(copied_atomic_holdout),
+            "--space-file", str(space_file),
+            "--output", str(overlap_out),
+            "--max-rounds", "1",
+        ])
+        assert overlap_run.returncode == 2
+        assert "duplicates development case" in overlap_run.stderr
+        assert not overlap_out.exists()
 
     # Missing provider API key env var fails pre-dispatch with exit 2 and zero output directory.
     missing_key_out = tmp_path / "evo_atomic_missing_key_never_created"
@@ -1034,7 +1039,7 @@ def test_isolated_atomic_install_runs_indexer_evolve_and_refuses_bad_backend(tmp
         "--dev-queries", str(queries_file),
         "--space-file", str(space_file),
         "--mode", "provider",
-        "--provider-base-url", "http://127.0.0.1:9999/v1",
+        "--provider-base-url", "https://127.0.0.1:9999/v1",
         "--model", "mock-evolver",
         "--api-key-env", "INFERRSI_UNSET_EVOLVER_TEST_KEY",
         "--output", str(missing_key_out),
@@ -1057,27 +1062,39 @@ def test_cli_refuses_copied_dev02_holdout_and_missing_provider_key_with_zero_wri
     )
     dev_doc = json.loads(DEV_FIXTURE.read_text(encoding="utf-8"))
     dev02 = next(case for case in dev_doc["cases"] if case["id"] == "dev02")
-    copied_holdout = _write_json(
-        tmp_path / "copied_dev02_holdout.json",
-        {
-            "schema_version": 1,
-            "cases": [{**dev02, "id": "held-copy-dev02", "split": "heldout"}],
-        },
-    )
-    overlap_dir = tmp_path / "overlap_out"
-    with pytest.raises(SystemExit) as exc:
-        main([
-            "benchmarks", "indexer-evolve",
-            "--dev-queries", str(DEV_FIXTURE),
-            "--heldout-queries", str(copied_holdout),
-            "--space-file", str(space_file),
-            "--mode", "deterministic",
-            "--installed-library",
-            "--output", str(overlap_dir),
-        ])
-    assert exc.value.code == 2
-    assert "duplicates development case 'dev02'" in capsys.readouterr().err
-    assert not overlap_dir.exists()
+    # Both empty filters and explicit default kinds=["case", "skill", "record"] are rejected.
+    for variant, extra_filters in (
+        ("empty_filters", {}),
+        ("explicit_default_kinds", {"kinds": ["case", "skill", "record"]}),
+    ):
+        copied_holdout = _write_json(
+            tmp_path / f"copied_dev02_{variant}.json",
+            {
+                "schema_version": 1,
+                "cases": [
+                    {
+                        **dev02,
+                        "id": f"held-copy-dev02-{variant}",
+                        "split": "heldout",
+                        "filters": {**(dev02.get("filters") or {}), **extra_filters},
+                    },
+                ],
+            },
+        )
+        overlap_dir = tmp_path / f"overlap_out_{variant}"
+        with pytest.raises(SystemExit) as exc:
+            main([
+                "benchmarks", "indexer-evolve",
+                "--dev-queries", str(DEV_FIXTURE),
+                "--heldout-queries", str(copied_holdout),
+                "--space-file", str(space_file),
+                "--mode", "deterministic",
+                "--installed-library",
+                "--output", str(overlap_dir),
+            ])
+        assert exc.value.code == 2
+        assert "duplicates development case 'dev02'" in capsys.readouterr().err
+        assert not overlap_dir.exists()
 
     monkeypatch.delenv("INFERRSI_MISSING_API_KEY_ENV", raising=False)
     missing_key_dir = tmp_path / "missing_key_out"
@@ -1087,7 +1104,7 @@ def test_cli_refuses_copied_dev02_holdout_and_missing_provider_key_with_zero_wri
             "--dev-queries", str(DEV_FIXTURE),
             "--space-file", str(space_file),
             "--mode", "provider",
-            "--provider-base-url", "http://127.0.0.1:9999/v1",
+            "--provider-base-url", "https://127.0.0.1:9999/v1",
             "--model", "mock-evolver",
             "--api-key-env", "INFERRSI_MISSING_API_KEY_ENV",
             "--installed-library",
@@ -1099,10 +1116,107 @@ def test_cli_refuses_copied_dev02_holdout_and_missing_provider_key_with_zero_wri
 
     # Defense-in-depth: direct adapter call with missing key returns not_created (never raises).
     adapter = make_openai_compatible_provider(
-        base_url="http://127.0.0.1:9999/v1",
+        base_url="https://127.0.0.1:9999/v1",
         model="mock-evolver",
         api_key_env="INFERRSI_MISSING_API_KEY_ENV",
     )
     direct = adapter("job-direct-1", {"prompt": "test"}, {})
     assert direct["creation_outcome"] == "not_created"
     assert "INFERRSI_MISSING_API_KEY_ENV" in direct["native_receipt"]["error"]
+
+
+def test_provider_enforces_tls_for_remote_and_no_credentials_on_loopback_http(
+    tmp_path, monkeypatch, capsys,
+):
+    """Remote plaintext http:// is rejected; loopback http:// enforces a no-credential boundary."""
+    import io
+    import urllib.request
+
+    from inferrsi.apps.workflows.indexer_evolution import make_openai_compatible_provider
+
+    # 1. Remote plaintext HTTP endpoints (hostname, IP, wildcard) are refused at construction.
+    for bad_url in (
+        "http://api.example.invalid/v1",
+        "http://192.0.2.10:8000/v1",
+        "http://0.0.0.0:8000/v1",
+        "http://[::ffff:192.0.2.10]:8000/v1",
+    ):
+        with pytest.raises(ValueError, match="Remote provider base_url must use https://"):
+            make_openai_compatible_provider(base_url=bad_url, model="mock-evolver")
+
+    # Embedded userinfo credentials in URL are also refused.
+    with pytest.raises(ValueError, match="userinfo"):
+        make_openai_compatible_provider(
+            base_url="https://user:secret@api.example.invalid/v1", model="mock-evolver",
+        )
+
+    # 2. Plaintext loopback http:// rejects explicit api_key_env (no Bearer creds over plaintext).
+    for loop_url in (
+        "http://127.0.0.1:8000/v1",
+        "http://localhost:8000/v1",
+        "http://[::1]:8000/v1",
+    ):
+        with pytest.raises(ValueError, match="Plaintext loopback http://"):
+            make_openai_compatible_provider(
+                base_url=loop_url, model="mock-evolver", api_key_env="OPENAI_API_KEY",
+            )
+
+    # 3. CLI rejects remote plaintext http:// before writing any output directory.
+    space = RankingSpace(bounds={"applicability": (0.0, 6.0, 2.0)}, base=DEFAULT_RANKING_POLICY)
+    space_file = _write_json(
+        tmp_path / "space.json", {**space.document(), "space_sha256": space.digest()},
+    )
+    remote_http_out = tmp_path / "remote_http_out"
+    with pytest.raises(SystemExit) as exc:
+        main([
+            "benchmarks", "indexer-evolve",
+            "--dev-queries", str(DEV_FIXTURE),
+            "--space-file", str(space_file),
+            "--mode", "provider",
+            "--provider-base-url", "http://api.example.invalid/v1",
+            "--model", "mock-evolver",
+            "--installed-library",
+            "--output", str(remote_http_out),
+        ])
+    assert exc.value.code == 2
+    assert "must use https://" in capsys.readouterr().err
+    assert not remote_http_out.exists()
+
+    # 4. Unauthenticated loopback http:// sends NO Authorization header even if env var is set;
+    #    https:// sends Authorization: Bearer strictly over TLS.
+    captured_requests: list[urllib.request.Request] = []
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def _fake_urlopen(request, timeout=None):
+        captured_requests.append(request)
+        payload = json.dumps({
+            "id": "resp-mock",
+            "choices": [{"message": {"content": json.dumps({"candidate_id": "c1"})}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        }).encode("utf-8")
+        return _FakeResp(payload)
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only-placeholder")
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    local_adapter = make_openai_compatible_provider(
+        base_url="http://127.0.0.1:8000/v1", model="local-dev",
+    )
+    local_adapter.preflight()
+    local_adapter("job-local", {"prompt": "dev prompt"}, {})
+    assert len(captured_requests) == 1
+    assert captured_requests[0].get_header("Authorization") is None
+
+    tls_adapter = make_openai_compatible_provider(
+        base_url="https://api.example.invalid/v1", model="remote-tls",
+    )
+    tls_adapter.preflight()
+    tls_adapter("job-tls", {"prompt": "dev prompt"}, {})
+    assert len(captured_requests) == 2
+    assert captured_requests[1].get_header("Authorization") == "Bearer test-only-placeholder"

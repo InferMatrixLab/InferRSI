@@ -427,7 +427,8 @@ def _collect_one_session(
     )
     campaign_id = campaign_doc.get("campaign_id") if campaign_doc is not None else None
 
-    # Gather all retained knowledge captures (state.contexts + knowledge/*.json).
+    # Gather retained knowledge captures explicitly recorded in state["contexts"].
+    # Unreferenced knowledge/*.json files are never ingested.
     # Keep compact Find captures ahead of larger Read captures so query rankings
     # are not crowded out when Evolver context_bytes is tight.
     find_capture_entries: list[dict] = []
@@ -435,12 +436,19 @@ def _collect_one_session(
     capture_queries: list[dict] = []
     seen_paths: set[Path] = set()
 
-    def _register_capture(path: Path, expected_sha: str | None) -> None:
+    def _register_capture(path: Path, expected_sha: object) -> None:
         resolved = path.resolve()
         if resolved in seen_paths:
             return
         if not resolved.is_relative_to(session_root):
             raise ValueError(f"{tag}: knowledge capture escapes session directory")
+        has_valid_sha = isinstance(expected_sha, str) and bool(_SHA256_RE.fullmatch(expected_sha))
+        if not is_service_reuse:
+            # Standard sessions must bind every capture in state["contexts"] to a valid SHA-256.
+            if not has_valid_sha:
+                return
+        elif expected_sha is not None and not has_valid_sha:
+            return
         seen_paths.add(resolved)
         eid = f"{tag}:capture:{path.stem}"
         entry: dict = {
@@ -449,20 +457,36 @@ def _collect_one_session(
             "kind": "knowledge_capture",
             "path": resolved,
         }
-        if expected_sha is not None:
-            entry["expected_sha256"] = expected_sha
         is_find = False
         raw, _ = _read_bounded_regular(resolved, MAX_CONTEXT_CAPTURE_BYTES)
-        sha_matches = (
-            expected_sha is None
-            or (raw is not None and _sha256_bytes(raw) == expected_sha)
-        )
-        if raw is not None and sha_matches:
-            parsed, vstate, _ = _verify_any_capture(raw)
-            if parsed is not None and vstate == "verified":
-                capture_queries.append(_summarize_capture_query(parsed, eid))
-                retrieval = parsed.get("retrieval")
-                is_find = isinstance(retrieval, Mapping) and retrieval.get("entrypoint") == "find"
+        if has_valid_sha:
+            assert isinstance(expected_sha, str)
+            entry["expected_sha256"] = expected_sha
+            if raw is not None and _sha256_bytes(raw) == expected_sha:
+                parsed, vstate, _ = _verify_any_capture(raw)
+                if parsed is not None and vstate == "verified":
+                    capture_queries.append(_summarize_capture_query(parsed, eid))
+                    retrieval = parsed.get("retrieval")
+                    is_find = (
+                        isinstance(retrieval, Mapping) and retrieval.get("entrypoint") == "find"
+                    )
+        else:
+            # service_reuse omits sha256 by protocol (service_io.no_fingerprints); accept only
+            # verified service_knowledge_context files whose context_id matches the recorded stem.
+            if raw is not None:
+                parsed, vstate, cap_kind = _verify_any_capture(raw)
+                if (
+                    parsed is not None
+                    and vstate == "verified"
+                    and cap_kind == _SERVICE_CAPTURE_KIND
+                    and parsed.get("context_id") == path.stem
+                ):
+                    entry["expected_sha256"] = _sha256_bytes(raw)
+                    capture_queries.append(_summarize_capture_query(parsed, eid))
+                    retrieval = parsed.get("retrieval")
+                    is_find = (
+                        isinstance(retrieval, Mapping) and retrieval.get("entrypoint") == "find"
+                    )
         if is_find:
             find_capture_entries.append(entry)
         else:
@@ -471,10 +495,6 @@ def _collect_one_session(
     for ref in state.get("contexts", []):
         if isinstance(ref, Mapping) and isinstance(ref.get("path"), str):
             _register_capture(session_root / ref["path"], ref.get("sha256"))
-    knowledge_dir = session_root / "knowledge"
-    if knowledge_dir.is_dir() and not knowledge_dir.is_symlink():
-        for cap_path in sorted(knowledge_dir.glob("*.json")):
-            _register_capture(cap_path, None)
 
     best_raw = state.get("best") if isinstance(state.get("best"), Mapping) else {}
     timing = None

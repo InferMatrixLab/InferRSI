@@ -295,6 +295,19 @@ def test_check_rerun_agreement_enforces_frozen_policy_selected_metrics():
     assert bad_pol["decision"] == "retain_h0"
     assert bad_pol["reason"] == "rerun_policy_mismatch"
 
+    # Workflow strict mode rejects reports missing metadata.corpora.
+    missing_corpora = check_rerun_agreement(first, first, require_corpora_metadata=True)
+    assert missing_corpora["decision"] == "retain_h0"
+    assert missing_corpora["reason"] == "rerun_corpus_mismatch"
+    with_corpora = {
+        **first,
+        "metadata": {"corpora": {"default": {"corpus_sha256": "a" * 64}}},
+    }
+    strict_ok = check_rerun_agreement(
+        with_corpora, with_corpora, require_corpora_metadata=True,
+    )
+    assert strict_ok["decision"] == "freeze_for_holdout"
+
     # Per-case added forbidden hits/deliveries block promotion even with net-zero case deltas.
     added_forb = {
         **first,
@@ -414,3 +427,77 @@ def test_validate_disjoint_query_suites_rejects_renamed_duplicates_and_overlap()
         allowed_splits=("heldout",),
     )
     validate_disjoint_query_suites(dev, distinct)
+
+    # Empty filters vs explicit default kinds=["case", "skill", "record"] are equivalent.
+    dev_default_scope = validate_query_suite(
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "dev-empty-filters",
+                    "split": "development",
+                    "relevance": "P2pNccl KV transfer completion",
+                    "relevant_ids": ["inferrsi.cuda.skills.audit_afd_p2p_exchanges"],
+                },
+            ],
+        },
+        allowed_splits=("development",),
+    )
+    held_explicit_defaults = validate_query_suite(
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "held-explicit-defaults",
+                    "split": "heldout",
+                    "relevance": "P2pNccl KV transfer completion",
+                    "filters": {"kinds": ["case", "skill", "record"]},
+                    "relevant_ids": ["inferrsi.cuda.skills.audit_afd_p2p_exchanges"],
+                },
+            ],
+        },
+        allowed_splits=("heldout",),
+    )
+    with pytest.raises(ValueError, match="duplicates development case 'dev-empty-filters'"):
+        validate_disjoint_query_suites(dev_default_scope, held_explicit_defaults)
+
+    # Scenario aliases resolve to the same effective scope and are refused.
+    dev_scenario_alias = validate_query_suite(
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "dev-t2i",
+                    "split": "development",
+                    "relevance": "diffusion sampling latency",
+                    "filters": {"scenario": "diffusion.t2i"},
+                    "relevant_ids": ["inferrsi.common.skills.example"],
+                },
+            ],
+        },
+        allowed_splits=("development",),
+    )
+    held_scenario_canonical = validate_query_suite(
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "held-t2i",
+                    "split": "heldout",
+                    "relevance": "diffusion sampling latency",
+                    "filters": {
+                        "scenario": "diffusion.image_generation",
+                        "kinds": ["record", "case", "skill"],
+                    },
+                    "relevant_ids": ["inferrsi.common.skills.example"],
+                },
+            ],
+        },
+        allowed_splits=("heldout",),
+    )
+    with pytest.raises(ValueError, match="duplicates development case 'dev-t2i'"):
+        validate_disjoint_query_suites(
+            dev_scenario_alias,
+            held_scenario_canonical,
+            scenario_aliases={"diffusion.t2i": "diffusion.image_generation"},
+        )

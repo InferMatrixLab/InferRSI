@@ -53,40 +53,83 @@ def canonical_weight_key(weights: Mapping[str, float]) -> tuple[tuple[str, float
     return tuple((field, float(weights[field]) + 0.0) for field in sorted(WEIGHT_FIELDS))
 
 
-def _normalized_case_key(case: Mapping) -> tuple[str, tuple[tuple[str, object], ...]]:
+DEFAULT_CORPUS_KINDS = ("case", "record", "skill")
+
+
+def _effective_scope(
+    raw_scope: Mapping | None,
+    *,
+    scenario_aliases: Mapping[str, str] | None = None,
+) -> tuple[tuple[str, object], ...]:
+    normalized: dict[str, object] = {}
+    for key, val in (raw_scope or {}).items():
+        if val is None:
+            continue
+        if key == "kinds":
+            if isinstance(val, (list, tuple)):
+                normalized["kinds"] = tuple(sorted(str(item) for item in val))
+            else:
+                normalized["kinds"] = (str(val),)
+        elif key == "scenario" and scenario_aliases and isinstance(val, str):
+            normalized["scenario"] = scenario_aliases.get(val, val)
+        elif isinstance(val, (list, tuple)):
+            normalized[key] = tuple(sorted(val))
+        else:
+            normalized[key] = val
+    normalized.setdefault("kinds", DEFAULT_CORPUS_KINDS)
+    return tuple(sorted(normalized.items()))
+
+
+def _normalized_case_key(
+    case: Mapping,
+    *,
+    scenario_aliases: Mapping[str, str] | None = None,
+) -> tuple[str, tuple[tuple[str, object], ...]]:
     question = " ".join(str(case["question"]).casefold().split())
-    scope = tuple(
-        (key, tuple(sorted(val)) if isinstance(val, (list, tuple)) else val)
-        for key, val in sorted(case.get("scope", {}).items())
-    )
+    scope = _effective_scope(case.get("scope"), scenario_aliases=scenario_aliases)
     return question, scope
 
 
-def _normalized_case_fingerprint(case: Mapping) -> tuple:
-    question, scope = _normalized_case_key(case)
+def _normalized_case_fingerprint(
+    case: Mapping,
+    *,
+    scenario_aliases: Mapping[str, str] | None = None,
+) -> tuple:
+    question, scope = _normalized_case_key(case, scenario_aliases=scenario_aliases)
     relevant = tuple(sorted(case.get("relevant_ids", ())))
     forbidden = tuple(sorted(case.get("forbidden_ids", ())))
     return (question, scope, relevant, forbidden)
 
 
-def validate_disjoint_query_suites(dev_suite: Mapping, heldout_suite: Mapping) -> None:
+def validate_disjoint_query_suites(
+    dev_suite: Mapping,
+    heldout_suite: Mapping,
+    *,
+    scenario_aliases: Mapping[str, str] | None = None,
+) -> None:
     """Reject development/held-out case overlap before plan creation or search."""
     dev_ids = {case["id"] for case in dev_suite["cases"]}
-    dev_fps = {_normalized_case_fingerprint(case): case["id"] for case in dev_suite["cases"]}
-    dev_keys = {_normalized_case_key(case): case["id"] for case in dev_suite["cases"]}
+    dev_fps = {
+        _normalized_case_fingerprint(case, scenario_aliases=scenario_aliases): case["id"]
+        for case in dev_suite["cases"]
+    }
+    dev_keys = {
+        _normalized_case_key(case, scenario_aliases=scenario_aliases): case["id"]
+        for case in dev_suite["cases"]
+    }
     for case in heldout_suite["cases"]:
         cid = case["id"]
         if cid in dev_ids:
             raise ValueError(
                 f"Held-out case {cid!r} overlaps development case ID {cid!r}"
             )
-        fp = _normalized_case_fingerprint(case)
+        fp = _normalized_case_fingerprint(case, scenario_aliases=scenario_aliases)
         if fp in dev_fps:
             raise ValueError(
                 f"Held-out case {cid!r} duplicates development case {dev_fps[fp]!r} "
                 "(identical normalized query, scope, and judging labels)"
             )
-        key = _normalized_case_key(case)
+        key = _normalized_case_key(case, scenario_aliases=scenario_aliases)
         if key in dev_keys:
             raise ValueError(
                 f"Held-out case {cid!r} overlaps development case {dev_keys[key]!r} "
@@ -361,11 +404,12 @@ def check_rerun_agreement(
     *,
     development_split: str = "development",
     require_zero_regressions: bool = True,
+    require_corpora_metadata: bool = False,
 ) -> dict:
     """Require the mandatory rerun to confirm the development improvement on the same corpus."""
     dev_corpora = _corpora_digests(dev_report)
     rerun_corpora = _corpora_digests(rerun_report)
-    if dev_corpora is not None or rerun_corpora is not None:
+    if require_corpora_metadata or dev_corpora is not None or rerun_corpora is not None:
         if not dev_corpora or not rerun_corpora or dev_corpora != rerun_corpora:
             return {
                 "decision": "retain_h0",

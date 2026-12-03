@@ -1863,3 +1863,99 @@ def test_provider_preflight_failure_leaves_zero_dispatches_and_zero_reservations
     assert st["budget"]["evolver_calls_submitted"] == 0
     assert st["budget"]["reserved_units"] == pytest.approx(0.0)
     assert st["budget"]["active_reservations"] == {}
+
+
+def test_session_collector_ignores_unreferenced_knowledge_files_and_unbound_standard_refs(tmp_path):
+    """Unreferenced knowledge/*.json files and SHA-less standard refs never reach summaries."""
+    std = tmp_path / "std_session"
+    (std / "knowledge").mkdir(parents=True)
+    bound_path, bound_sha = _write_verified_capture(
+        std / "knowledge" / "bound.json", "bound", "legitimate bound context",
+    )
+    _write_verified_capture(
+        std / "knowledge" / "unreferenced.json", "unreferenced", "dropped unreferenced context",
+    )
+    _write_verified_capture(
+        std / "knowledge" / "unbound_ref.json", "unbound_ref", "ref missing sha256",
+    )
+    plan = {
+        "schema_version": 1,
+        "campaign_id": "std-bound-test",
+        "split": "development",
+    }
+    state = {
+        "schema_version": 1,
+        "plan_digest": _record_digest(plan),
+        "state": "completed",
+        "stop_reason": "round_limit_reached",
+        "best": {"kind": "candidate", "candidate_id": "c1", "score": 1.1},
+        "contexts": [
+            {"kind": "knowledge_search", "path": "knowledge/bound.json", "sha256": bound_sha},
+            {"kind": "knowledge_search", "path": "knowledge/unbound_ref.json"},
+        ],
+        "rounds": [],
+    }
+    (std / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    (std / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    entries = collect_session_trace_evidence([std], output_dir=tmp_path / "out_std")
+    evidence_ids = [e["evidence_id"] for e in entries]
+    assert evidence_ids == ["session_01:trace", "session_01:capture:bound"]
+    trace_doc = json.loads(entries[0]["path"].read_text(encoding="utf-8"))
+    assert [q["evidence_id"] for q in trace_doc["knowledge_queries"]] == [
+        "session_01:capture:bound",
+    ]
+
+    # Also verify unreferenced knowledge/*.json is ignored in service_reuse sessions.
+    svc = tmp_path / "svc_unreferenced"
+    (svc / "knowledge").mkdir(parents=True)
+    find_cap = {
+        "kind": "service_knowledge_context",
+        "context_id": "find-001",
+        "request": {"query": "legit find", "backend": "cuda", "limit": 5},
+        "selection": {"method": "find-lexical-v1", "ranking_policy": H0_RECEIPT},
+        "items": [{"id": "example.doc", "score": 10.0}],
+        "omissions": [],
+        "context_omissions": [],
+        "context_bytes_used": 0,
+        "contexts": [],
+        "retrieval": {"schema_version": 1, "entrypoint": "find", "display": {"matched": 1}},
+    }
+    rogue_cap = {**find_cap, "context_id": "rogue-999", "request": {"query": "rogue injected"}}
+    (svc / "knowledge" / "find-001.json").write_text(json.dumps(find_cap), encoding="utf-8")
+    (svc / "knowledge" / "rogue-999.json").write_text(json.dumps(rogue_cap), encoding="utf-8")
+    svc_plan = {
+        "schema_version": 3,
+        "evaluation_mode": "service_reuse",
+        "task": "project:example-engine",
+        "diagnosis_required": False,
+        "ranking_policy": H0_RECEIPT,
+        "evaluation_settings": {"protocol_id": "example-proto"},
+    }
+    svc_campaign = {
+        "campaign_id": "svc-bound-test",
+        "evaluation_mode": "service_reuse",
+        "protocol_id": "example-proto",
+        "diagnosis_required": False,
+        "ranking_policy": H0_RECEIPT,
+    }
+    svc_state = {
+        "schema_version": 2,
+        "protocol_id": "example-proto",
+        "state": "completed",
+        "rounds": [],
+        "attempts": [],
+        "contexts": [{"path": "knowledge/find-001.json", "kind": "knowledge_search", "round": 1}],
+    }
+    (svc / "plan.json").write_text(json.dumps(svc_plan), encoding="utf-8")
+    (svc / "campaign.json").write_text(json.dumps(svc_campaign), encoding="utf-8")
+    (svc / "state.json").write_text(json.dumps(svc_state), encoding="utf-8")
+
+    svc_entries = collect_session_trace_evidence([svc], output_dir=tmp_path / "out_svc")
+    assert [e["evidence_id"] for e in svc_entries] == [
+        "session_01:trace", "session_01:capture:find-001",
+    ]
+    svc_trace = json.loads(svc_entries[0]["path"].read_text(encoding="utf-8"))
+    assert [q["evidence_id"] for q in svc_trace["knowledge_queries"]] == [
+        "session_01:capture:find-001",
+    ]
