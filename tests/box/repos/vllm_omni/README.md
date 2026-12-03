@@ -59,9 +59,9 @@ export INFERRSI_PILOT_IMAGE="dxw/vllm-omni-npu:v0.34.0-recipe@sha256:..."
 export INFERRSI_PILOT_IMAGE_ID="$(docker inspect --format '{{.Id}}' "$CONTAINER")"
 ```
 
-Each arm records an `environment` block (Python, package versions, source
-revisions from `direct_url.json`, CANN version, image reference and ID, and the
-`model_index.json` SHA-256).
+Each arm records an `environment` block (Python, package versions, `vllm`,
+`vllm-ascend` and `vllm-omni` checkout revisions, CANN version, image reference
+and ID, and the `model_index.json` path and SHA-256).
 
 Inside the container (preserve CANN's `PYTHONPATH` entries for `tbe`):
 
@@ -71,9 +71,18 @@ python tests/box/repos/vllm_omni/run_omni_npu_pilot.py \
 
 python tests/box/repos/vllm_omni/audit_pilot.py \
   --root "$RUN_DIR" --output "$RUN_DIR/full_audit.json" \
-  --index-out "$RUN_DIR/receipt_index.json"
+  --results-dir "$RUN_DIR/results" \
+  --index-out "$RUN_DIR/receipt_index.json" \
+  --archive-id box-vllm-omni-910b1-937-v1 --expected-calls 8
 ```
 
 `receipt_index.json` lists every bundle file with its size and SHA-256 plus each
 arm's target, code hash, media digest, and environment, using paths relative to
-the run directory so the index can be shared without host paths.
+the run directory so the index can be shared without host paths. It covers every
+member except `full_audit.json` and the index itself, whose digest is recorded
+by the archive manifest.
+
+`--results-dir` writes `trials.jsonl` and `summary.json` from the receipts alone
+in the shape `tools/verify_evidence_archive.py --recomputed` compares, so a
+reviewer can replay the archive and reproduce both files. `--expected-calls`
+freezes the on-path witness count instead of deriving it from the arm under test.
