@@ -85,11 +85,18 @@ wheel, including the negative that the wheel carries no sealed generation
 alone.
 
 That is the honest boundary for this change: **the MUSA knowledge is not in the
-sealed atomic generation (`#745`).** A release whose `knowledge_mode` serves only
-that generation will not surface these records until the release staging inputs
-(`.github/release-knowledge/legacy-package`) include them. Nothing here claims
-otherwise, and the legacy count in the wheel check is not evidence about the
-atomic release.
+sealed atomic generation (`#745`).** `pyproject.toml` sets
+`knowledge_mode = "atomic"`, so a release build stages the generation described
+by the reviewed grant and asserts that the legacy `skill_library` is absent
+(`tests/repository/check_installed.py`, atomic branch). The consequence is
+concrete: these records and this skill are reachable from a source checkout and
+from a development wheel, **not from an atomic release**, until they are admitted
+to the generation as authored atoms.
+
+Nothing here claims otherwise, and the legacy count in the wheel check is not
+evidence about the atomic release. Admitting the knowledge is a separate change
+that needs the review and grant process the generation is built on; this backend
+change does not shortcut it.
 
 ## Bounds
 
