@@ -23,6 +23,7 @@ from inferrsi.harness.executor.serving import _attempt
 from inferrsi.harness.manager import _state as optimization
 from inferrsi.harness.records import service_io
 from tests.fixtures.campaign_intake import approved_start, preparation_arguments
+from tests.fixtures.diagnosis import diagnosis_steps
 from tests.fixtures.service_reuse import begin, call, commit, diagnose, rejected, settings, submit
 from tests.fixtures.service_reuse import campaign as campaign
 from tests.fixtures.service_reuse import no_fingerprints as no_fingerprints
@@ -54,7 +55,11 @@ def test_diagnosis_gate_applies_to_service_knowledge(campaign, tmp_path):
     assert "Record measured bottleneck evidence" in campaign["capsys"].readouterr().err
     evidence = tmp_path / "measurement.txt"
     evidence.write_text("Synthetic measurement: the service spends 4 ms in one operation.")
-    result = call(campaign, "diagnose", "--bottleneck", "Service operation", "--evidence", evidence)
+    steps = tmp_path / "steps.json"
+    steps.write_text(json.dumps(diagnosis_steps()), encoding="utf-8")
+    result = call(campaign, "diagnose", "--bottleneck", "Service operation", "--evidence", evidence,
+                  "--step-results", steps)
+    assert result["diagnosis"]["trace_paths"] == {}
     assert result["diagnosis"]["reference_epoch"] == 0
     assert call(campaign, "status")["diagnosis"] == result["diagnosis"]
     delivery = read_first_hit(campaign, "前缀缓存")
@@ -91,6 +96,19 @@ def test_diagnosis_gate_applies_to_service_knowledge(campaign, tmp_path):
 def events(campaign, attempt):
     path = campaign["root"] / attempt["path"] / "events.jsonl"
     return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_service_round_exports_its_diagnosis_trace(campaign, tmp_path):
+    begin(campaign)
+    steps = tmp_path / "steps.json"
+    steps.write_text(json.dumps(diagnosis_steps()), encoding="utf-8")
+    summary = tmp_path / "summary.txt"
+    summary.write_text("Measured host time", encoding="utf-8")
+    diagnosis = call(campaign, "diagnose", "--bottleneck", "Host", "--evidence", summary,
+                     "--step-results", steps)["diagnosis"]
+    submit(campaign, version="candidate", a=80, b=80)
+    trace, = json.loads((campaign["root"] / "diagnosis.trace.json").read_bytes())["traceEvents"]
+    assert trace["round"] == 1 and trace["diagnoses"][0]["diagnosis_id"] == diagnosis["id"]
 
 
 def guarded_start(campaign, *, max_age=300, max_rounds=7, legacy=False):

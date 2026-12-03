@@ -19,7 +19,7 @@ from inferrsi.harness import evaluator, executor, manager
 from inferrsi.harness.manager import _runtime, session_runtime_identity
 from inferrsi.harness.manager import _state as optimization
 from inferrsi.harness.manager._state import _locked
-from tests.fixtures.diagnosis import diagnosis_args
+from tests.fixtures.diagnosis import diagnosis_args, diagnosis_steps
 from tests.fixtures.session_process import kill_controller, target_python
 
 
@@ -74,6 +74,91 @@ def session(tmp_path, task, capsys):
 def diagnose(root, capsys):
     assert main(diagnosis_args(root, "benchmarks", "session")) == 0
     capsys.readouterr()
+
+
+def test_campaign_trace_contains_one_complete_object_per_round(session, capsys):
+    steps = diagnosis_steps()
+    source = session.parent / "steps.json"
+    args = [*diagnosis_args(session, "session"), "--step-results", str(source)]
+    state = session / "state.json"
+    assert "trace_paths" not in json.loads(state.read_bytes())["diagnoses"][0]
+    source.write_text(json.dumps(steps), encoding="utf-8")
+    assert main(args) == 0
+    first = json.loads(capsys.readouterr().out)["diagnosis"]
+    assert first == json.loads(state.read_bytes())["diagnoses"][-1]
+    assert first["step_results"] == steps and first["trace_paths"] == {}
+    assert not list(session.rglob("*.trace.json"))
+
+    submit(session, 2, capsys)
+    path = session / "diagnosis.trace.json"
+    original, = json.loads(path.read_bytes())["traceEvents"]
+    submit(session, 3, capsys)
+    steps[-1].update(status="recorded", result="TPOT unchanged in the control.")
+    source.write_text(json.dumps(steps), encoding="utf-8")
+    assert main(args) == 0
+    second = json.loads(capsys.readouterr().out)["diagnosis"]
+    submit(session, 4, capsys)
+
+    assert list(session.rglob("*.trace.json")) == [path]
+    bundle = json.loads(path.read_bytes())
+    assert bundle["schema_version"] == 4
+    groups = bundle["traceEvents"]
+    assert [group["round"] for group in groups] == [1, 2, 3]
+    assert groups[0] == original
+    _, d1, d2 = json.loads(state.read_bytes())["diagnoses"]
+    assert d1["trace_paths"] == {"1": path.name, "2": path.name}
+    assert d2["trace_paths"] == {"3": path.name}
+    for number, (trace, diagnosis) in enumerate(zip(groups, (first, first, second)), start=1):
+        assert trace["schema_version"] == 3 and trace["round"] == number
+        summary, = trace["diagnoses"]
+        assert summary == {"diagnosis_id": diagnosis["id"], "bottleneck": diagnosis["bottleneck"],
+                           "reference_epoch": diagnosis["reference_epoch"], "pid": 1}
+        events = trace["traceEvents"]
+        expected = diagnosis["step_results"]
+        assert [e["name"] for e in events] == [f"R{number} / {s['step']}" for s in expected]
+        assert [e["args"] for e in events] == [
+            {"step": i, "step_name": s["step"], "status": s["status"], "result": s["result"],
+             "diagnosis_id": diagnosis["id"], "round": number} for i, s in enumerate(expected, 1)
+        ]
+        assert all(e["ph"] == "i" and "dur" not in e for e in events)
+        assert {e["ts"] for e in events} == {round(diagnosis["recorded_at"] * 1_000_000)}
+
+
+def test_round_retries_busy_trace_after_state_commit(session, capsys, monkeypatch):
+    steps = session.parent / "steps.json"
+    steps.write_text(json.dumps(diagnosis_steps()), encoding="utf-8")
+    assert main([*diagnosis_args(session, "session"), "--step-results", str(steps)]) == 0
+    diagnosis_id = json.loads(capsys.readouterr().out)["diagnosis"]["id"]
+    submit(session, 2, capsys)
+    target = session / "diagnosis.trace.json"
+    original = target.read_bytes()
+    state_path = session / "state.json"
+    previous_ids = [d["id"] for d in json.loads(state_path.read_bytes())["diagnoses"]]
+    replacements = []
+    replace = Path.replace
+
+    def busy_once(source, destination):
+        if destination == target:
+            replacements.append(source)
+            if len(replacements) == 1:
+                committed = json.loads(state_path.read_bytes())
+                assert committed["pending"]["diagnosis_id"] == diagnosis_id
+                assert committed["pending"]["candidate_id"] == "candidate-002"
+                assert target.read_bytes() == original
+                raise PermissionError("trace is in use")
+        return replace(source, destination)
+
+    monkeypatch.setattr(Path, "replace", busy_once)
+    submit(session, 3, capsys)
+    assert len(replacements) == 2
+    state = json.loads(state_path.read_bytes())
+    assert [d["id"] for d in state["diagnoses"]] == previous_ids
+    assert [d["id"] for d in state["diagnoses"] if "step_results" in d] == [diagnosis_id]
+    groups = json.loads(target.read_bytes())["traceEvents"]
+    assert [g["round"] for g in groups] == [1, 2]
+    assert all([d["diagnosis_id"] for d in g["diagnoses"]] == [diagnosis_id] for g in groups)
+    assert all(len(g["traceEvents"]) == 7 for g in groups)
+    assert not (session / ".diagnosis.trace.pending").exists()
 
 
 def submit(root, factor, capsys, usage=None):

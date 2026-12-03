@@ -78,6 +78,7 @@ class DiagnoseSession(_Session):
     action: ClassVar[str] = "diagnose"
     bottleneck: str
     evidence: Path
+    step_results: Path | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

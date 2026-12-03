@@ -378,7 +378,9 @@ def run_session(
             raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
         indexer.resolve_frozen_ranking(plan, ranking_policy_for)
         if request.action == "diagnose":
-            return state.record_diagnosis(root, request.bottleneck, request.evidence)
+            return state.record_diagnosis(
+                root, request.bottleneck, request.evidence, request.step_results,
+            )
         return state.read_external_context(
             root, external_provider, search_ref=request.search_ref, locator=request.locator,
             page=request.page, external_provider_for=external_provider_for,
@@ -403,7 +405,8 @@ def run_session(
     if request.action == "status":
         return state.status(root)
     if request.action == "diagnose":
-        return state.record_diagnosis(root, request.bottleneck, request.evidence)
+        return state.record_diagnosis(root, request.bottleneck, request.evidence,
+                                      request.step_results)
     if request.action == "knowledge-select":
         if knowledge_reader is None or assemble_text is None:
             raise ValueError("A pinned knowledge reader and text assembler are required")
