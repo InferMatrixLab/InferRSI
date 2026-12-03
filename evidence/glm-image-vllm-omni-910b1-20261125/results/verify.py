@@ -122,9 +122,12 @@ if __name__ == "__main__":
     require(pins == load("incremental/validator/reference.json"), "Reference changed")
     packed = load("incremental/decision.json")
     shared_rows = managed_trials(
-        "shared", "results/trials.json", load("plan/runspec.json"), packed["baseline_snapshot_sha256"]
+        "shared", "results/trials.json", load("plan/runspec.json"),
+        packed["baseline_snapshot_sha256"]
     )
-    packed_rows = managed_trials("packed", "incremental/trials.json", packed, packed["candidate_sha256"])
+    packed_rows = managed_trials(
+        "packed", "incremental/trials.json", packed, packed["candidate_sha256"]
+    )
     check_cohorts(shared_rows, load("results/summary.json"), pins, False)
     inc = load("incremental/summary.json")
     check_cohorts(packed_rows, {r["cohort"]: r for r in inc}, pins, True)
