@@ -6,7 +6,8 @@ description: >-
   freezing the outer-round budget and globs, rejecting directions that name
   code outside a lane, re-dispatching a lane that does not edit, returning a
   boot-breaking key once, and measuring one copy of the stacked tree on every
-  device group that fits before deciding on one pooled median.
+  device group that fits. The joint gate uses complete same-replica pairs.
+  An unpaired pool of leftover samples is not a verdict.
 metadata:
   inferrsi: |
     {
@@ -39,7 +40,8 @@ metadata:
           "A lane starts the server or edits the measure script",
           "One unsettled lane refuses the whole round",
           "The stacked tree is measured on one device group while other groups that fit sit idle",
-          "Samples from the replicas are judged as separate verdicts instead of one pooled median",
+          "Samples from the replicas are judged as separate verdicts instead of one median of complete pairs",
+          "A candidate sample from one replica is pooled with an incumbent sample from another, so device speed is read as a speedup",
           "An extra outer round replaces a round that retained the incumbent"
         ],
         "refusal_point": "Refuse a direction whose named file or symbol is not inside that lane's glob. Refuse a glob that matches no file. Do not submit a boot-breaking edit or an unchanged tree. Do not open an extra outer round to replace a round that retained the base."
@@ -48,7 +50,7 @@ metadata:
         "Freeze the outer-round budget, the lane globs, the gate metric, and the boot-breaking keys before round 1.",
         "Reject a direction whose named file or symbol is not inside its glob, and re-dispatch once a lane that does not edit inside its glob.",
         "Send a boot-breaking edit back once in the same round; drop the lane if the key is still changed.",
-        "At joint close, run one copy of the stacked tree on every device group that fits, pool the samples, and decide on one median.",
+        "At joint close, run one copy of the stacked tree on every device group that fits. Keep a sample only with its same-replica, same-workload, same-repetition partner, and retain the incumbent when complete pairs fall below the frozen minimum.",
         "Count every closed round, whether the successor was promoted or the incumbent was retained."
       ],
       "limitations": [
@@ -125,13 +127,26 @@ Close stacks only the lanes that passed their own measurement. Copy that one
 stacked tree onto every device group the round can hold. A group is the device
 count one lane used. Three lanes that each took two devices, with six devices
 free, means three servers. Each server runs the same stacked tree against the
-incumbent, alternating the two sides. Pool every finished sample. The gate is
-one median of the pooled candidate samples compared with one median of the
-pooled incumbent samples. A replica that does not become ready is left out. If
-every replica fails, retain the incumbent and do not invent a joint number. A
-joint result that is not strictly faster retains the incumbent. Write the
-round record either way. When the number of closed rounds reaches the budget,
-stop.
+incumbent, alternating the two sides.
+
+A sample enters the gate only as one arm of a complete pair: the same replica,
+the same workload, and the same repetition, with both the incumbent and the
+candidate valid. If either arm is missing or invalid, drop that pair and
+record why. Do not fill the gap with a sample from another replica. The gate
+compares one median of the candidate arms with one median of the incumbent
+arms, and only those paired arms. Freeze the minimum number of complete pairs
+before round 1. Below that minimum, retain the incumbent and do not promote.
+
+The unpaired counterexample is a fast replica that keeps only a 10 ms
+candidate and a slow replica that keeps only a 100 ms incumbent. Pooling those
+leftovers says the candidate is faster. Both pairs are incomplete, so the gate
+retains the incumbent. `tests/harness/test_joint_pairs.py` is that case.
+
+A replica that does not become ready contributes no pairs. If every replica
+fails, or the remaining complete pairs are below the minimum, retain the
+incumbent and do not invent a joint number. A joint result that is not
+strictly faster retains the incumbent. Write the round record either way.
+When the number of closed rounds reaches the budget, stop.
 
 When only one device group fits, the close is that one server. That is the
 same rule with one replica.
