@@ -673,6 +673,11 @@ def main(
         supplied = vars(args).pop(SUPPLIED, ())
         task = _plan_run_task(command_parser(argument_parser, args.command), args, supplied)
     try:
+        if args.command == "video-quality":
+            from ..workflows.video_quality import command as video_quality_command
+
+            _print(video_quality_command(args))
+            return 0
         if args.command == "evaluate":
             from .evaluate import dispatch
 
