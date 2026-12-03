@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import importlib
+import sys
+from contextlib import nullcontext
+from time import monotonic
 from types import SimpleNamespace
 
 import pytest
@@ -12,13 +17,17 @@ from media_parity import (
     evaluate_parity,
 )
 
-from inferrsi.box.protocol import BoxError
+from inferrsi.box.patch import PatchSpec
+from inferrsi.box.protocol import BoxError, Command, Identity, decode, source_hash
 from inferrsi.box.repos.vllm_omni import (
     VllmOmniConfig,
     detect_diffusion_graph_mode,
     encode_multipart_form,
     validate_eager_diffusion_worker,
 )
+from inferrsi.box.repos.vllm_omni.admission import OmniBoxAdmissionMiddleware
+from inferrsi.box.repos.vllm_omni.engine_hook import SOCKET_ENV
+from inferrsi.box.repos.vllm_omni.worker import DiffusionWorkerService
 
 
 def _worker(**overrides):
@@ -317,3 +326,140 @@ def test_server_lab_domain_pid_validation_for_inline_host_vs_worker():
     assert lab._validate_readiness_pids(150, (150,)) is False
     assert lab._validate_readiness_pids(150, (200, 200)) is False
     assert lab._verify_diffusion_worker(_worker_boot(200), expected, rank=0) is True
+
+
+def test_omni_admission_middleware_closes_websockets_and_passes_lifespan(tmp_path, monkeypatch):
+    monkeypatch.setenv(SOCKET_ENV, str(tmp_path / "box.sock"))
+    reached: list[tuple[str, str]] = []
+
+    async def app(scope, receive, send):
+        reached.append((scope["type"], scope.get("path", "")))
+        if scope["type"] == "http":
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok"})
+
+    middleware = OmniBoxAdmissionMiddleware(app)
+    middleware.gate.initialize()
+
+    async def run_scope(scope: dict) -> list[dict]:
+        sent: list[dict] = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message: dict):
+            sent.append(message)
+
+        await middleware(scope, receive, send)
+        return sent
+
+    for transition in (
+        lambda: None,
+        lambda: middleware.gate.set_mode(b"closed"),
+        middleware.gate.isolate,
+    ):
+        transition()
+        reached.clear()
+        for ws_path in ("/v1/realtime", "/health"):
+            sent = asyncio.run(run_scope({"type": "websocket", "path": ws_path, "headers": []}))
+            assert sent == [{"type": "websocket.close", "code": 1008}]
+        assert reached == []
+
+        lifespan_sent = asyncio.run(run_scope({"type": "lifespan"}))
+        assert lifespan_sent == []
+        health_sent = asyncio.run(
+            run_scope({"type": "http", "method": "GET", "path": "/health", "headers": []})
+        )
+        assert health_sent[0]["status"] == 200
+        assert reached == [("lifespan", ""), ("http", "/health")]
+
+
+def test_diffusion_worker_enforces_allowed_targets_on_created_modules(tmp_path, monkeypatch):
+    pkg = "omni_policy_test_pkg"
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    (pkg_dir / "sched.py").write_text("def allowed_fn(x):\n    return x + 1\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    try:
+        importlib.invalidate_caches()
+        importlib.import_module(pkg)
+        importlib.import_module(f"{pkg}.sched")
+
+        cfg = VllmOmniConfig(
+            model="demo",
+            module_prefixes=(f"{pkg}.",),
+            allowed_targets=(f"{pkg}.sched:allowed_fn", f"{pkg}.created_ok:permitted_fn"),
+        )
+        backend = SimpleNamespace(
+            validate_worker=lambda worker, config: None,
+            device_context=lambda worker: nullcontext(),
+            synchronize=lambda worker: None,
+        )
+        identity = Identity("inst", "lease-1", "stage0-rank0", 0, "act-0")
+        service = DiffusionWorkerService(_worker(), backend, cfg, identity)
+
+        def install_cmd(tx_id: str, patch: PatchSpec) -> Command:
+            current = service.endpoint.identity
+            return Command("install", tx_id, tx_id, monotonic() + 30.0, current, patch.payload())
+
+        disallowed_create = PatchSpec(
+            patch_id="p-bad-create",
+            module=f"{pkg}.created_bad",
+            instance_id=identity.instance_id,
+            generation=identity.generation,
+            base_hash=None,
+            targets=(),
+            source="def forbidden():\n    return 42\n",
+            action="create",
+        )
+        bad_reply = service.prepare(install_cmd("tx-bad", disallowed_create))
+        assert "rejection" in bad_reply
+        bad_receipt = decode(bad_reply["rejection"])
+        assert bad_receipt["code"] == "restart_required"
+        assert bad_receipt["phase"] == "rejected"
+        assert "target" in bad_receipt["details"]["reason"]
+        assert f"{pkg}.created_bad" not in sys.modules
+
+        ok_source = "def permitted_fn(x):\n    return x + 2\n"
+        allowed_create = PatchSpec(
+            patch_id="p-ok-create",
+            module=f"{pkg}.created_ok",
+            instance_id=identity.instance_id,
+            generation=identity.generation,
+            base_hash=None,
+            targets=(),
+            source=ok_source,
+            action="create",
+        )
+        ok_cmd = install_cmd("tx-ok", allowed_create)
+        assert service.prepare(ok_cmd) == {"authorized": "tx-ok"}
+        commit_receipt = decode(service.group_commit(ok_cmd))
+        assert commit_receipt["code"] == "ok"
+        assert service.group_finalize(ok_cmd) is True
+        assert sys.modules[f"{pkg}.created_ok"].permitted_fn(5) == 7
+
+        current = service.endpoint.identity
+        disallowed_edit = PatchSpec(
+            patch_id="p-bad-edit",
+            module=f"{pkg}.created_ok",
+            instance_id=current.instance_id,
+            generation=current.generation,
+            base_hash=source_hash(ok_source),
+            targets=(),
+            source=ok_source + "\ndef extra_forbidden():\n    return 99\n",
+            action="edit",
+        )
+        edit_reply = service.prepare(install_cmd("tx-edit", disallowed_edit))
+        assert "rejection" in edit_reply
+        edit_receipt = decode(edit_reply["rejection"])
+        assert edit_receipt["code"] == "restart_required"
+        assert edit_receipt["phase"] == "rejected"
+        assert "target" in edit_receipt["details"]["reason"]
+        assert not hasattr(sys.modules[f"{pkg}.created_ok"], "extra_forbidden")
+    finally:
+        for name in list(sys.modules):
+            if name == pkg or name.startswith(f"{pkg}."):
+                sys.modules.pop(name, None)
+        importlib.invalidate_caches()

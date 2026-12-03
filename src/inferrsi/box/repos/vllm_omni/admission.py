@@ -46,10 +46,13 @@ class OmniBoxAdmissionMiddleware:
         root = scope.get("root_path", "").rstrip("/")
         if root and (path == root or path.startswith(root + "/")):
             path = path[len(root) :]
-        if scope_type != "http" or (
-            path in ALWAYS_OPEN and scope["method"] in {"GET", "HEAD"}
+        if scope_type not in {"http", "websocket"} or (
+            scope_type == "http" and path in ALWAYS_OPEN and scope["method"] in {"GET", "HEAD"}
         ):
             await self.app(scope, receive, send)
+            return
+        if scope_type == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
             return
         headers = scope["headers"]
         tokens = [value for name, value in headers if name == WINDOW_HEADER]
