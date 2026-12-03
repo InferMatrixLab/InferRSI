@@ -379,3 +379,21 @@ def test_recover_unstarted_skips_update_when_raced_before_write_transaction(cont
     assert result == real_read("campaign")
     assert result["revision"] == before["revision"] + 1
     assert result["operations"]["reserved"]["receipt"] == {"not_started": "blocked"}
+
+
+def test_identity_update_skips_sql_update_and_preserves_revision_for_next_cas(control):
+    before = control.read("campaign")
+    assert before["revision"] == 0
+    updates = _track_campaign_updates(control)
+    unchanged = control.update("campaign", before["revision"], lambda state: dict(state))
+    assert unchanged == before
+    assert unchanged["revision"] == 0
+    assert control.read("campaign") == before
+    assert updates() == 0
+    with pytest.raises(ValueError, match="Stale"):
+        control.update("campaign", before["revision"] + 1, lambda state: dict(state))
+    assert updates() == 0
+    mutated = control.update("campaign", before["revision"], lambda state: state | {"x": 1})
+    assert mutated["revision"] == 1
+    assert mutated["state"] == before["state"] | {"x": 1}
+    assert updates() == 1
