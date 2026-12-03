@@ -1,0 +1,196 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang scheduler, RadixCache and HiCache state ownership",
+    "summary": "Separate request state, physical KV slots, prefix-cache nodes and pending transfers when tuning chunked prefill, memory or speculation.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang source snapshot 16176278d0180f1a1a578e53e6eef432577876c2"
+      ],
+      "conditions": [
+        "Record prompt/output lengths, prefix reuse, arrivals, sampling, cache state and model state type.",
+        "Identify the selected plain RadixCache or UnifiedRadixCache and its allocator/component contracts."
+      ]
+    },
+    "limitations": [
+      "Full-attention assumptions do not automatically apply to SWA or Mamba components.",
+      "Fewer OOMs do not prove request-state correctness or improved service throughput.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.common.llm.runtime_radix_hicache.json",
+        "sha256": "92536f18ceba815208e7301a833769aa902b7f9f64999bea5e2ecad86fc9e205"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/mem_cache/radix_cache.py#L552-L616",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/mem_cache/unified_cache/components/README.md#L1-L121",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/managers/scheduler.py#L3766-L3835",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/mem_cache/radix_cache.py#L552-L616",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/mem_cache/unified_cache/components/README.md#L1-L121",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/managers/scheduler.py#L3766-L3835",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "sglang.common.llm.runtime_radix_hicache",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/sglang/sub-skills/sglang-runtime-memory/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:sglang.common.llm.runtime_radix_hicache.original",
+          "revision": "sha256:76b5fc233f9d94426416d8accf34eb45283bb48a1261031759a427685fdb83dc"
+        },
+        "identity": {
+          "ref": "package:sglang.common.llm.runtime_radix_hicache.original.identity",
+          "revision": "sha256:356f2dcf7d23c67bd067ce5c3305d4c7e290e7122110f2942fbb8e4c164669ae"
+        },
+        "status": {
+          "ref": "package:sglang.common.llm.runtime_radix_hicache.original.status",
+          "revision": "sha256:1713c7efa7ed725dbaec4ede5593e0dce9050e7fcff7c88d4cf9a4bbe598c580"
+        },
+        "summary": {
+          "ref": "package:sglang.common.llm.runtime_radix_hicache.original.summary",
+          "revision": "sha256:8db96e1689794a77882014c431074e01818e39b51c0bd68fd846dc6850aeaa0b"
+        },
+        "translation": {
+          "ref": "package:sglang.common.llm.runtime_radix_hicache.original.translation",
+          "revision": "sha256:5c4052c9d80c188b08703f8317205702caa0456f903f5c281b0bf993616e8cb1"
+        },
+        "identity-2": {
+          "ref": "package:sglang.common.llm.runtime_radix_hicache.original.identity-2",
+          "revision": "sha256:7bd1417caba4e7991d231534fbcf304caccaf4d39276f9e64475baa2f960fefe"
+        },
+        "sources": {
+          "ref": "package:sglang.common.llm.runtime_radix_hicache.original.sources",
+          "revision": "sha256:e8a654f8b7883521d1feaeaa7327bf13d2e54c2bdac6b41cd03de1e78088164d"
+        },
+        "skill-documents": {
+          "ref": "package:sglang.common.llm.runtime_radix_hicache.original.skill-documents",
+          "revision": "sha256:21d43aeb78003f8fc916af5ec0a0b93254bfd7bf3cbc29c6c4682fc4fb771352"
+        },
+        "scope": {
+          "ref": "package:sglang.common.llm.runtime_radix_hicache.original.scope",
+          "revision": "sha256:d4e3cc442427a9053929052a9b96c486870cfd2ca424c17b35a35766a3f7438c"
+        },
+        "actions": {
+          "ref": "package:sglang.common.llm.runtime_radix_hicache.original.actions",
+          "revision": "sha256:f44677a9c444d2ef43adbe38f4d44e74360cbf41a9f8bfc7351cdef99b181b2a",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "validation": {
+          "ref": "package:sglang.common.llm.runtime_radix_hicache.original.validation",
+          "revision": "sha256:c8fb2ff8b076520b69f42eaeb9364bd5a28fbe5484778ba3a35a42248fb54641"
+        },
+        "limits": {
+          "ref": "package:sglang.common.llm.runtime_radix_hicache.original.limits",
+          "revision": "sha256:c695b9bf358efb9fb396ea1315370fd77f2c6f6aca5b2d1339fc8ac182ae10b4"
+        },
+        "verification": {
+          "ref": "package:sglang.common.llm.runtime_radix_hicache.original.verification",
+          "revision": "sha256:0ad8a6e5cba21105a097aa52c18c2068aee1259a1639a99e4eb9200c743dd843"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.sglang.sglang-runtime-memory",
+          "revision": "sha256:bff8f68983e20e8b5c59fac17191eeca656815800219860acc619fd045a8a7b2"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary",
+            "identity-2",
+            "verification"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/sglang/sub-skills/sglang-runtime-memory/SKILL.md": "attachment-1"
+  }
+}

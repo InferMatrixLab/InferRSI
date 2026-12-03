@@ -14,6 +14,8 @@ def test_box_depends_only_on_itself_and_the_standard_library():
         allowed = sys.stdlib_module_names
         if relative[:2] == ("repos", "vllm_ascend"):
             allowed = allowed | {"torch", "vllm", "vllm_ascend"}
+        elif relative[:2] == ("repos", "vllm_omni"):
+            allowed = allowed | {"torch", "vllm", "vllm_ascend", "vllm_omni"}
         for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Import):
                 assert all(
@@ -40,6 +42,31 @@ def test_vllm_ascend_adapter_imports_without_engine_dependencies():
                 "assert hasattr(va, 'VllmAscendFrontend'); "
                 "assert hasattr(va, 'VllmAscendLab'); "
                 "assert not {'torch', 'torch_npu', 'vllm', 'vllm_ascend'}.intersection(sys.modules)"
+            ),
+        ],
+        env={"PYTHONPATH": str(source_root)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_vllm_omni_adapter_imports_without_engine_dependencies():
+    source_root = Path(__file__).resolve().parents[2] / "src"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                "import inferrsi.box.repos.vllm_omni as vo; "
+                "assert hasattr(vo, 'VllmOmniConfig'); "
+                "assert hasattr(vo, 'AscendDiffusionWorkerExtension'); "
+                "assert hasattr(vo, 'NativeOmniServeLab'); "
+                "assert hasattr(vo, 'OmniBoxAdmissionMiddleware'); "
+                "assert not {'torch', 'torch_npu', 'vllm', 'vllm_ascend', 'vllm_omni'}"
+                ".intersection(sys.modules)"
             ),
         ],
         env={"PYTHONPATH": str(source_root)},

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import py_compile
 import sqlite3
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from inferrsi.knowledge.knowledge_operations import (
     RevisionConflict,
 )
 from inferrsi.knowledge.knowledge_store import KnowledgeStore
+from inferrsi.knowledge.skill_catalog import is_bytecode_cache
 
 REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "src/inferrsi/knowledge/data/skill_library"
@@ -318,7 +320,7 @@ EXPORT_CHECK = """
 import sys
 from pathlib import Path
 
-from inferrsi.knowledge.knowledge_operations import Bundle
+from inferrsi.knowledge.knowledge_operations import Bundle, IdentityError
 from inferrsi.knowledge.knowledge_store import KnowledgeStore
 
 export = Path(sys.argv[1])
@@ -344,7 +346,18 @@ metadata = {
     "attribution": [],
     "required_resources": ["export-candidate/SKILL.md"],
 }
-store.create(Bundle(metadata, {"export-candidate/SKILL.md": b"Body"}, {}))
+content = {"export-candidate/SKILL.md": b"Body"}
+store.create(Bundle(metadata, content, {}))
+held = "ascend-operator-profiling"
+root = export / "src/inferrsi/knowledge/data/skill_library"
+assert not (root / "systems/platforms/ascend" / held / "SKILL.md").exists()
+reserved = "inferrsi.ascend.skills.ascend_operator_profiling"
+try:
+    store.create(Bundle({**metadata, "id": reserved}, content, {}))
+except IdentityError as exc:
+    assert exc.code == "collision" and "read-only package" in str(exc), exc
+else:
+    raise AssertionError("the exported package lost ownership of a registered Skill")
 assert store.identities() == ["export-candidate"]
 assert not any(path.suffix == ".sqlite3" for path in (export / "evidence").iterdir())
 """
@@ -397,17 +410,32 @@ def test_real_shared_resource_bundle_keeps_old_dependency_bytes(tmp_path):
         )
 
 
-def _digest(paths):
+def _digest(paths, *, base=REPO):
     digest = hashlib.sha256()
     for root in paths:
         files = sorted(p for p in root.rglob("*") if p.is_file()) if root.is_dir() else [root]
         for path in files:
-            # Parallel tests import evidence validators and can populate their bytecode caches.
-            if path.parent.name == "__pycache__" and ".pyc" in path.suffixes:
+            # Parallel tests import evidence validators and can generate bytecode here.
+            if is_bytecode_cache(path):
                 continue
-            digest.update(path.relative_to(REPO).as_posix().encode())
+            digest.update(path.relative_to(base).as_posix().encode())
             digest.update(path.read_bytes())
     return digest.hexdigest()
+
+
+def test_source_digest_ignores_import_bytecode(tmp_path):
+    evidence = tmp_path / "evidence"
+    evidence.mkdir()
+    validator = evidence / "validator.py"
+    validator.write_text("value = 1\n", encoding="utf-8")
+    before = _digest([evidence], base=tmp_path)
+
+    cache = evidence / "__pycache__" / f"validator.{sys.implementation.cache_tag}.pyc"
+    py_compile.compile(str(validator), cfile=str(cache), doraise=True)
+    assert _digest([evidence], base=tmp_path) == before
+
+    validator.write_text("value = 2\n", encoding="utf-8")
+    assert _digest([evidence], base=tmp_path) != before
 
 
 def test_operations_leave_sources_evidence_and_matrices_unchanged(tmp_path):

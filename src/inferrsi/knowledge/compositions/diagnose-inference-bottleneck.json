@@ -1,0 +1,163 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "diagnose-inference-bottleneck",
+    "kind": "skill",
+    "entrypoint": "playbooks/measurement/diagnose-inference-bottleneck/SKILL.md",
+    "title": "Attribute an inference latency, throughput or batch RTF limit to a measured dependency. Use when a profile shows a hotspot but its impact on the target metric is uncertain, or a candidate improves a local signal without moving the objective.",
+    "origin": [
+      "internal",
+      "external"
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "cd79716d97699e4b769844f133c280f21c5cc88e",
+        "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/SKILL.md",
+        "sha256": "19fd01f8183b1ae10c2cc4bf1d863f12b805354331f4a3fb7fda67e3f02d16d2"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/NVIDIA/TensorRT-LLM",
+        "commit": "99ad36e76be48ef92600ef42aa807ffd2842613e",
+        "paths": [
+          ".claude/skills/perf-host-analysis/scripts/detect_host_overhead.py"
+        ],
+        "revision_precision": "full"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/google/perfetto",
+        "commit": "33f1de9084ba039d52b20b88de8b83654aa3cbb7",
+        "paths": [
+          "plugins/perfetto/skills/perfetto/SKILL.md"
+        ],
+        "revision_precision": "full"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/amd/skills",
+        "commit": "8050a6148be114a7369958d775f9783849c4faf7",
+        "paths": [
+          "skills/tracelens-analysis-orchestrator/reference.md"
+        ],
+        "revision_precision": "full"
+      }
+    ],
+    "applicability": {
+      "scope": "Attribute a measured inference latency, throughput or ratio metric to a resource, stage or dependency under a frozen workload.",
+      "prerequisites": "A target metric and its measurement boundaries, plus profile events, queue samples or a measured constraint.",
+      "input_contract": "Protocol, observed metric, evidence with event identity and clock basis, and comparable control results when available.",
+      "produced_artifact": "A replayable evidence summary with attribution status, headroom assumptions, a falsifiable prediction and a next search action.",
+      "refusal_point": "Keep the cause unresolved if the target dependency, clock alignment, delivered work or intervention cannot be established."
+    },
+    "state": "candidate",
+    "limitations": [
+      "A trace overlap is descriptive. Confirm a mechanism under the target workload before crediting an end-to-end gain.",
+      "Checkout-only local skill; no automatic execution or promotion.",
+      "Only declared references are required; other cross-skill links are navigation.",
+      "Historical revisions require a matching checkout or a retained store."
+    ],
+    "attribution": [
+      {
+        "type": "git",
+        "url": "https://github.com/NVIDIA/TensorRT-LLM",
+        "commit": "99ad36e76be48ef92600ef42aa807ffd2842613e",
+        "paths": [
+          ".claude/skills/perf-host-analysis/scripts/detect_host_overhead.py"
+        ]
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/google/perfetto",
+        "commit": "33f1de9084ba039d52b20b88de8b83654aa3cbb7",
+        "paths": [
+          "plugins/perfetto/skills/perfetto/SKILL.md"
+        ]
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/amd/skills",
+        "commit": "8050a6148be114a7369958d775f9783849c4faf7",
+        "paths": [
+          "skills/tracelens-analysis-orchestrator/reference.md"
+        ]
+      }
+    ],
+    "empirical_validation": "not_run",
+    "required_resources": [
+      "playbooks/measurement/diagnose-inference-bottleneck/SKILL.md",
+      "playbooks/measurement/diagnose-inference-bottleneck/references/trace-evidence.md"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "navigation": {
+          "ref": "checkout:diagnose-inference-bottleneck.original.navigation",
+          "revision": "sha256:5b8db3c0d41ca0f4f9f4a99cce179b50e37605a2c66b80cf693d7e92648b0e4e"
+        },
+        "decision": {
+          "ref": "checkout:diagnose-inference-bottleneck.original.decision",
+          "revision": "sha256:1f9e9f8f107dfceca99cd5fa32d7b42ee85ec3c6ac9be8365a20025e2a501516"
+        },
+        "procedure": {
+          "ref": "checkout:diagnose-inference-bottleneck.original.procedure",
+          "revision": "sha256:c57e9a144a1c610166d67063e6e97e0e4ebe751728b248f9adeefd0807ede4c5",
+          "requires": [
+            "decision"
+          ]
+        },
+        "original": {
+          "ref": "checkout:diagnose-inference-bottleneck.original",
+          "revision": "sha256:e0a228c276c2be34b685a812ec11e87caa01d849569b30ed5f2d036307930d78"
+        },
+        "trace-evidence": {
+          "ref": "checkout:diagnose-inference-bottleneck.trace-evidence",
+          "revision": "sha256:dad9de27cf197772e08404e97485a80fb2992d07c0552c0b5ad2e3da7174fd68"
+        }
+      },
+      "routes": {
+        "navigation": {
+          "layer": "L0",
+          "required": [
+            "navigation"
+          ]
+        },
+        "decision": {
+          "layer": "L1",
+          "required": [
+            "decision"
+          ]
+        },
+        "procedure": {
+          "layer": "L2",
+          "required": [
+            "procedure",
+            "trace-evidence"
+          ]
+        },
+        "originals": {
+          "layer": "L3",
+          "required": [
+            "original",
+            "trace-evidence"
+          ]
+        }
+      },
+      "skill": {
+        "directory_entry": true
+      }
+    }
+  },
+  "directory_resources": {
+    "playbooks/measurement/diagnose-inference-bottleneck/SKILL.md": "original",
+    "playbooks/measurement/diagnose-inference-bottleneck/references/trace-evidence.md": "trace-evidence"
+  }
+}

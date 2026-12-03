@@ -95,6 +95,7 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
 def run_session(
     request: SessionRequest, *, ranking_policy_for, assess_packaged,
     task_source: Path | None = None,
+    knowledge_reader=None, assemble_text=None,
     external_knowledge=None, external_provider=None,
     external_project=None, external_provider_for=None, report_metadata=None,
     complete_project=None,
@@ -344,6 +345,8 @@ def run_session(
                         "status": "failed", "stage": "campaign", "message": message,
                     },
                 }
+        if request.action == "knowledge-select":
+            raise ValueError("Service-reuse sessions require their fingerprint-free capture format")
         if request.action == "knowledge-read":
             raise ValueError("External round knowledge requires a benchmark or AB/BA campaign")
         if getattr(request, "mechanism_file", None) is not None:
@@ -375,7 +378,9 @@ def run_session(
             raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
         indexer.resolve_frozen_ranking(plan, ranking_policy_for)
         if request.action == "diagnose":
-            return state.record_diagnosis(root, request.bottleneck, request.evidence)
+            return state.record_diagnosis(
+                root, request.bottleneck, request.evidence, request.step_results,
+            )
         return state.read_external_context(
             root, external_provider, search_ref=request.search_ref, locator=request.locator,
             page=request.page, external_provider_for=external_provider_for,
@@ -400,7 +405,16 @@ def run_session(
     if request.action == "status":
         return state.status(root)
     if request.action == "diagnose":
-        return state.record_diagnosis(root, request.bottleneck, request.evidence)
+        return state.record_diagnosis(root, request.bottleneck, request.evidence,
+                                      request.step_results)
+    if request.action == "knowledge-select":
+        if knowledge_reader is None or assemble_text is None:
+            raise ValueError("A pinned knowledge reader and text assembler are required")
+        return state.capture_selection(
+            root, knowledge_reader, assemble_text=assemble_text,
+            reference=request.reference, revision=request.revision, layer=request.layer,
+            max_bytes=request.max_bytes, context=request.context, finding=request.finding,
+        )
     if request.action == "knowledge-read":
         return state.read_external_context(
             root, external_provider, search_ref=request.search_ref, locator=request.locator,

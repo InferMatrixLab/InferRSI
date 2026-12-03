@@ -1,0 +1,271 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang scheduler, RadixCache and HiCache state ownership",
+    "summary": "Separate request state, physical KV slots, prefix-cache nodes and pending transfers when tuning chunked prefill, memory or speculation.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang source snapshot 16176278d0180f1a1a578e53e6eef432577876c2"
+      ],
+      "conditions": [
+        "Record prompt/output lengths, prefix reuse, arrivals, sampling, cache state and model state type.",
+        "Identify the selected plain RadixCache or UnifiedRadixCache and its allocator/component contracts."
+      ]
+    },
+    "limitations": [
+      "Full-attention assumptions do not automatically apply to SWA or Mamba components.",
+      "Fewer OOMs do not prove request-state correctness or improved service throughput.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.common.llm.runtime_radix_hicache.json",
+        "sha256": "92536f18ceba815208e7301a833769aa902b7f9f64999bea5e2ecad86fc9e205"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/mem_cache/radix_cache.py#L552-L616",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/mem_cache/unified_cache/components/README.md#L1-L121",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/managers/scheduler.py#L3766-L3835",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/mem_cache/radix_cache.py#L552-L616",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/mem_cache/unified_cache/components/README.md#L1-L121",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/managers/scheduler.py#L3766-L3835",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "sglang.common.llm.runtime_radix_hicache.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.common.llm.runtime_radix_hicache.json",
+        "byte_range": [
+          0,
+          3320
+        ],
+        "sha256": "92536f18ceba815208e7301a833769aa902b7f9f64999bea5e2ecad86fc9e205"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "path": "records/sglang.common.llm.runtime_radix_hicache.json"
+    }
+  },
+  "parts": {
+    "identity": {
+      "title": "SGLang scheduler, RadixCache and HiCache state ownership — schema_version, id, title, repo, backend, component, scenario",
+      "summary": "Separate request state, physical KV slots, prefix-cache nodes and pending transfers when tuning chunked prefill, memory or speculation.",
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario"
+      ],
+      "byte_range": [
+        4,
+        233
+      ],
+      "sha256": "436865a124fc97f65da0716dc02775908acad051e9cdaf8e797a7cae915255d5"
+    },
+    "status": {
+      "title": "SGLang scheduler, RadixCache and HiCache state ownership — status",
+      "summary": "Separate request state, physical KV slots, prefix-cache nodes and pending transfers when tuning chunked prefill, memory or speculation.",
+      "layer": "L1",
+      "pointers": [
+        "/status"
+      ],
+      "byte_range": [
+        237,
+        257
+      ],
+      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+    },
+    "summary": {
+      "title": "SGLang scheduler, RadixCache and HiCache state ownership — summary",
+      "summary": "Separate request state, physical KV slots, prefix-cache nodes and pending transfers when tuning chunked prefill, memory or speculation.",
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        261,
+        409
+      ],
+      "sha256": "a01c4a5d0b3e84c650b600393abf0fc95f6de9c67470ca6183469643c584af58"
+    },
+    "translation": {
+      "title": "SGLang scheduler, RadixCache and HiCache state ownership — translations",
+      "summary": "Separate request state, physical KV slots, prefix-cache nodes and pending transfers when tuning chunked prefill, memory or speculation.",
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        413,
+        669
+      ],
+      "sha256": "778fc350ff70a506194f21f96ae011fbc3f926cc0fddabc70fcb53df73a75fa4"
+    },
+    "identity-2": {
+      "title": "SGLang scheduler, RadixCache and HiCache state ownership — tags",
+      "summary": "Separate request state, physical KV slots, prefix-cache nodes and pending transfers when tuning chunked prefill, memory or speculation.",
+      "layer": "L0",
+      "pointers": [
+        "/tags"
+      ],
+      "byte_range": [
+        673,
+        794
+      ],
+      "sha256": "9fce70122a8f298f5402a51d8de6e085b2f2f6d21fd54a48e37c9cbfaa04a3ad"
+    },
+    "sources": {
+      "title": "SGLang scheduler, RadixCache and HiCache state ownership — sources",
+      "summary": "Separate request state, physical KV slots, prefix-cache nodes and pending transfers when tuning chunked prefill, memory or speculation.",
+      "layer": "L1",
+      "pointers": [
+        "/sources"
+      ],
+      "byte_range": [
+        798,
+        1682
+      ],
+      "sha256": "ae559d89fbd814bc63767935282c79c08519ef278717b94b54a9a82c44155d93"
+    },
+    "skill-documents": {
+      "title": "SGLang scheduler, RadixCache and HiCache state ownership — skill_documents",
+      "summary": "Separate request state, physical KV slots, prefix-cache nodes and pending transfers when tuning chunked prefill, memory or speculation.",
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        1686,
+        1806
+      ],
+      "sha256": "726e83b6a687c5991fa1d3783b6c153d231c4fc4c0218a77e910bab09db1e212"
+    },
+    "scope": {
+      "title": "SGLang scheduler, RadixCache and HiCache state ownership — applicability",
+      "summary": "Separate request state, physical KV slots, prefix-cache nodes and pending transfers when tuning chunked prefill, memory or speculation.",
+      "layer": "L1",
+      "pointers": [
+        "/applicability"
+      ],
+      "byte_range": [
+        1810,
+        2201
+      ],
+      "sha256": "6afe443242d35f78b3cb725849e63903d804af48faa97c7458b58eab4c67f40f"
+    },
+    "actions": {
+      "title": "SGLang scheduler, RadixCache and HiCache state ownership — recommendations",
+      "summary": "Separate request state, physical KV slots, prefix-cache nodes and pending transfers when tuning chunked prefill, memory or speculation.",
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2205,
+        2469
+      ],
+      "sha256": "00ce8e905c6791d1db5b09266902d6853713a1a725e36ca62296a7da4654cc73"
+    },
+    "validation": {
+      "title": "SGLang scheduler, RadixCache and HiCache state ownership — validation_plan",
+      "summary": "Separate request state, physical KV slots, prefix-cache nodes and pending transfers when tuning chunked prefill, memory or speculation.",
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        2473,
+        2714
+      ],
+      "sha256": "b181cb3801a0d1967c8f455ba2ffaa5a62c3a446cdae5d752f0730aed20bf2d5"
+    },
+    "limits": {
+      "title": "SGLang scheduler, RadixCache and HiCache state ownership — limitations",
+      "summary": "Separate request state, physical KV slots, prefix-cache nodes and pending transfers when tuning chunked prefill, memory or speculation.",
+      "layer": "L1",
+      "pointers": [
+        "/limitations"
+      ],
+      "byte_range": [
+        2718,
+        3228
+      ],
+      "sha256": "9bb34eeff4cf833782a88a0f1fd73886da14bf75106ad036cd07a920b48e5ee6"
+    },
+    "verification": {
+      "title": "SGLang scheduler, RadixCache and HiCache state ownership — verification",
+      "summary": "Separate request state, physical KV slots, prefix-cache nodes and pending transfers when tuning chunked prefill, memory or speculation.",
+      "layer": "L1",
+      "pointers": [
+        "/verification"
+      ],
+      "byte_range": [
+        3232,
+        3317
+      ],
+      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+    }
+  }
+}

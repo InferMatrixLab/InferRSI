@@ -24,6 +24,35 @@ for the selected round, in both layouts and in offline/live views:
 | Final selection | Caller-declared candidate/option choices, reasons, knowledge references and trace attempts. This is selection **to try**, not adoption after validation. |
 | Execution results | Every recorded candidate/run in the round, its verdict, quality, measured values and post-validation decision. Caller decisions remain separate from run records; disagreements are visible. Open the exact run for change and execution evidence. |
 
+Pass `--step-results steps.json` to `session diagnose` to record the seven
+results in session state. Once a submitted round uses a structured diagnosis,
+open `diagnosis.trace.json` at the campaign root. This schema v4 collection
+stores one object per submitted round in its outer `traceEvents` array, in
+numeric order. Each object is a standalone schema v3 Chrome trace. Its
+`round` identifies the round, `diagnoses[].bottleneck` gives the hypothesis,
+and `traceEvents[].args.result` holds each step's finding.
+
+Two rounds using the same diagnosis each contain the full seven steps. Within
+one round, retries contribute seven events per distinct diagnosis. A round
+without structured results has empty arrays. Campaigns using only summary
+evidence continue to record their diagnoses in `state.json`.
+
+If publication is interrupted, the next operation that acquires the session
+lock rebuilds the trace from the diagnoses and round bindings committed in
+`state.json`.
+
+For Perfetto, extract the complete object for the round you want. For example:
+
+```sh
+jq '.traceEvents[] | select(.round == 28)' diagnosis.trace.json > round-028.trace.json
+```
+
+Open the extracted file in Perfetto. Events from `R28 / objective` through
+`R28 / confirmation` are instant events at the time the diagnosis was recorded.
+Use the referenced profiler artifacts for measured durations.
+The [bottleneck procedure](../../../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/SKILL.md#7-confirm-with-a-new-measurement)
+shows the input format.
+
 For an older managed capture with no recorded retrieval round, the dashboard
 verifies the file's SHA-256 and matches its path, kind and digest against the
 references retained by each submission. Every matching round shows the snapshot,

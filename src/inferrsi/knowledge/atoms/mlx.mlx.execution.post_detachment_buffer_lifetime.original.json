@@ -1,0 +1,336 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "MLX buffers: graph detachment does not end in-flight storage ownership",
+    "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+    "applicability": {
+      "software": [
+        "ml-explore/mlx at bff10220c742907f0c68e55ff174aaea56f74e3d; later revisions require reinspection"
+      ],
+      "conditions": [
+        "Actual backend, streams, shapes/dtypes and evaluation boundary are recorded.",
+        "CPU, Metal and CUDA source paths are distinguished; discovery or catalog placement is not runtime qualification."
+      ]
+    },
+    "limitations": [
+      "This card establishes retention obligations, not allocator eviction, a universal reclamation threshold, zero-copy or memory savings.",
+      "Backend mechanisms are not interchangeable. No native lifetime, memory, model or service validation was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "mlx",
+    "backend": "mlx",
+    "scenario": "execution.buffer_lifetime",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/mlx.mlx.execution.post_detachment_buffer_lifetime.json",
+        "sha256": "5ab5884303691c795f50985bf9ab49fcce33cc633d73bc740e25af738086c81a"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/array.cpp#L114-L127",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-10-23",
+        "content_sha256": "1b00e14138d085ae990c2db3f97a8bf28315ea46218d7ee7f9bcade22977a643"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/transforms.cpp#L306-L315",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-10-23",
+        "content_sha256": "f37ce2b416a38e75fe26ed1762f1bb99bb0e0475d925051a5abb5040bd8e56da"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/backend/cpu/eval.cpp#L24-L51",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-10-23",
+        "content_sha256": "c672eb013f28f7ad41d2eca12fc3fca115d714ca2536d0b034aebb18c683718d"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/backend/metal/eval.cpp#L29-L68",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-10-23",
+        "content_sha256": "b03bd6c3aabda6f246a5d15ae21dc7e856d18f5af0d488c25e02e484718dce50"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/backend/cuda/eval.cpp#L43-L78",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-10-23",
+        "content_sha256": "b29e659d510fba268b0617bdc6ab899d76ff24d83561bc70611ee1f43585fafb"
+      }
+    ],
+    "attribution": "Copyright © 2023 Apple Inc. Source observations are paraphrased; no implementation code is copied.",
+    "id": "mlx.mlx.execution.post_detachment_buffer_lifetime.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/mlx.mlx.execution.post_detachment_buffer_lifetime.json",
+        "byte_range": [
+          0,
+          4671
+        ],
+        "sha256": "5ab5884303691c795f50985bf9ab49fcce33cc633d73bc740e25af738086c81a"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "path": "records/mlx.mlx.execution.post_detachment_buffer_lifetime.json"
+    }
+  },
+  "parts": {
+    "identity": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — schema_version, tier, repo, backend, component",
+      "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/tier",
+        "/repo",
+        "/backend",
+        "/component"
+      ],
+      "byte_range": [
+        4,
+        112
+      ],
+      "sha256": "07d3f5a4a0eed80831876705cf9bd2ac24555e63c9479373f37334a1bf42ef1b"
+    },
+    "status": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — status",
+      "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+      "layer": "L1",
+      "pointers": [
+        "/status"
+      ],
+      "byte_range": [
+        116,
+        136
+      ],
+      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+    },
+    "license": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — license",
+      "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+      "layer": "L1",
+      "pointers": [
+        "/license"
+      ],
+      "byte_range": [
+        140,
+        156
+      ],
+      "sha256": "5edff0d3404e97f7ff84b9b063c9e417abeb7f83e2fb88d3d3bbfc82d5f0ea63"
+    },
+    "attribution": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — attribution",
+      "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+      "layer": "L1",
+      "pointers": [
+        "/attribution"
+      ],
+      "byte_range": [
+        160,
+        276
+      ],
+      "sha256": "9d34e7d93014c46fbd474ef0f8f976cc9d19ee8244bb1a2a69fcb92e21bace7d"
+    },
+    "skill-documents": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — skill_documents",
+      "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        280,
+        406
+      ],
+      "sha256": "b6d59e9df32307959f8d1c94b9bc02d8f4614b59456fd9d2a11f3f5aa4664de7"
+    },
+    "verification": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — verification",
+      "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+      "layer": "L1",
+      "pointers": [
+        "/verification"
+      ],
+      "byte_range": [
+        410,
+        495
+      ],
+      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+    },
+    "identity-2": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — id, scenario, title",
+      "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+      "layer": "L0",
+      "pointers": [
+        "/id",
+        "/scenario",
+        "/title"
+      ],
+      "byte_range": [
+        499,
+        684
+      ],
+      "sha256": "42cfa25c0d8669f51ff98d1f9fffd566303dea239c3d62f4352bd2a59d5dd90c"
+    },
+    "summary": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — summary",
+      "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        688,
+        841
+      ],
+      "sha256": "31ce52dcb266898c0ab441a8870bd9d5799a4242367c20092724914cd0383f69"
+    },
+    "identity-3": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — tags",
+      "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+      "layer": "L0",
+      "pointers": [
+        "/tags"
+      ],
+      "byte_range": [
+        845,
+        925
+      ],
+      "sha256": "2726243fd64ba204a39b017dd615e6ad159ee12db3f9017f3c6145e31716f11f"
+    },
+    "sources": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — sources",
+      "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+      "layer": "L1",
+      "pointers": [
+        "/sources"
+      ],
+      "byte_range": [
+        929,
+        2899
+      ],
+      "sha256": "28c21851195df77b310bd79b6d147378b3dfc8e88c910900035cfa51fdb941fe"
+    },
+    "scope": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — applicability",
+      "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+      "layer": "L1",
+      "pointers": [
+        "/applicability"
+      ],
+      "byte_range": [
+        2903,
+        3288
+      ],
+      "sha256": "627e99c3fb653f3555bd5bc6db3353ffc556110a46401023f743263983e2c13f"
+    },
+    "claim-0": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — claims/0",
+      "summary": "array::detach clears primitive, input and sibling graph references. eval_impl marks arrays evaluated and detaches non-tracers after primitive dispatch.",
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        3308,
+        3526
+      ],
+      "sha256": "4d65058a6f4d5b8605abc51de4987afa9e5351c7eadf494c1a9324ae4f07eee9"
+    },
+    "claim-1": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — claims/1",
+      "summary": "The CPU dispatch captures buffers and temporaries; Metal commit/completion callbacks capture buffers; CUDA retains non-donated inputs and siblings as encoder temporaries. Donation and tracer handling are explicit and backend-specific.",
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        3532,
+        3833
+      ],
+      "sha256": "884b431990a434a83d811179fafd34eb2e90e68c89de25e96cf8edee2357cc59"
+    },
+    "transfer": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — downstream_impact",
+      "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+      "layer": "L1",
+      "pointers": [
+        "/downstream_impact"
+      ],
+      "byte_range": [
+        3841,
+        4001
+      ],
+      "sha256": "1dacd360533275405a8cd19b89936826e5efe1b041a889e3e880aee02f7a7ad9"
+    },
+    "actions": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — recommendations",
+      "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        4005,
+        4176
+      ],
+      "sha256": "83f033b327617fd620baeec6ee56f93128c47733f3525cd842c2af38f932e828"
+    },
+    "validation": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — validation_plan",
+      "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        4180,
+        4389
+      ],
+      "sha256": "2530f02922f84aff65ac5e053eb4740432d33f5478adaed7ba12dd25584adff9"
+    },
+    "limits": {
+      "title": "MLX buffers: graph detachment does not end in-flight storage ownership — limitations",
+      "summary": "Non-tracer graph references can detach after scheduling while backend-specific captures or temporaries retain buffers needed by queued work.",
+      "layer": "L1",
+      "pointers": [
+        "/limitations"
+      ],
+      "byte_range": [
+        4393,
+        4668
+      ],
+      "sha256": "ba4559da7f972f017fc6fb66e5ff1ee1f316a94470beb81e9ab5aa848c4f94f7"
+    }
+  }
+}

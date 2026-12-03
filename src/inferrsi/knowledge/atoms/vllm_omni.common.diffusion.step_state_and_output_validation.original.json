@@ -1,0 +1,309 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "vLLM-Omni diffusion step state and output/transport validation",
+    "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-project/vllm-omni source snapshot 52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "Abort acknowledgment/cleanup supplement only: vllm-project/vllm-omni source snapshot 18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e; not a compatibility range with the earlier guide"
+      ],
+      "conditions": [
+        "Identify the actual model protocol, runner capabilities, output fields and producer/consumer contracts.",
+        "Check supported execution-mode combinations in the pinned implementation rather than inferring them from method names."
+      ]
+    },
+    "limitations": [
+      "The engine output enum does not use video as a canonical value; video serving has a separate media contract.",
+      "The 18c3bd5 sources extend only abort/cleanup evidence; the earlier step/output guidance retains its original 52194f24 source pin. Neither revision was qualified on a device or service here.",
+      "CPU probes and mock transport checks do not certify schema resolution, full-engine execution or native DMA lifetimes.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm_omni",
+    "backend": "common",
+    "scenario": "diffusion.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.diffusion.step_state_and_output_validation.json",
+        "sha256": "f4e1d6bc4afc7a22d6b2de5969da4e675d1e96ff392399fda8c42a0bc8d2db74"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/omni_engine_base.py#L774-L838",
+        "type": "source",
+        "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
+        "accessed_at": "2026-10-22"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/orchestrator.py#L1791-L1854",
+        "type": "source",
+        "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
+        "accessed_at": "2026-10-22"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/stage_pool.py#L1402-L1459",
+        "type": "source",
+        "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
+        "accessed_at": "2026-10-22"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/diffusion/models/interface.py#L87-L153",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/diffusion/worker/diffusion_model_runner.py#L772-L813",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/outputs/output_modality.py#L15-L178",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/omni_engine_base.py#L774-L838",
+        "type": "source",
+        "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
+        "accessed_at": "2026-10-22"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/orchestrator.py#L1791-L1854",
+        "type": "source",
+        "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
+        "accessed_at": "2026-10-22"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e/vllm_omni/engine/stage_pool.py#L1402-L1459",
+        "type": "source",
+        "commit": "18c3bd5d2d4323bc7adca1ac3c465c4a53bbfb6e",
+        "accessed_at": "2026-10-22"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/diffusion/models/interface.py#L87-L153",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/diffusion/worker/diffusion_model_runner.py#L772-L813",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/outputs/output_modality.py#L15-L178",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "vllm_omni.common.diffusion.step_state_and_output_validation.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.diffusion.step_state_and_output_validation.json",
+        "byte_range": [
+          0,
+          5093
+        ],
+        "sha256": "f4e1d6bc4afc7a22d6b2de5969da4e675d1e96ff392399fda8c42a0bc8d2db74"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "path": "records/vllm_omni.common.diffusion.step_state_and_output_validation.json"
+    }
+  },
+  "parts": {
+    "identity": {
+      "title": "vLLM-Omni diffusion step state and output/transport validation — schema_version, id, title, repo, backend, component, scenario",
+      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario"
+      ],
+      "byte_range": [
+        4,
+        274
+      ],
+      "sha256": "a9689566581e071ec3028271cf4b8fa3f23050123a355803296ae0ac1d4f339f"
+    },
+    "status": {
+      "title": "vLLM-Omni diffusion step state and output/transport validation — status",
+      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
+      "layer": "L1",
+      "pointers": [
+        "/status"
+      ],
+      "byte_range": [
+        278,
+        298
+      ],
+      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+    },
+    "summary": {
+      "title": "vLLM-Omni diffusion step state and output/transport validation — summary",
+      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        302,
+        463
+      ],
+      "sha256": "7055d0ee69fc3ac6f7f4f0b9a5014b6591190f8e85882729216babe430a62e05"
+    },
+    "translation": {
+      "title": "vLLM-Omni diffusion step state and output/transport validation — translations",
+      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        467,
+        720
+      ],
+      "sha256": "963a2bb4a3cc09fd86cdc7d0d9e3ecb4e4a7f74b3bfe0f8e6736dfb0324b6d9e"
+    },
+    "identity-2": {
+      "title": "vLLM-Omni diffusion step state and output/transport validation — tags",
+      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
+      "layer": "L0",
+      "pointers": [
+        "/tags"
+      ],
+      "byte_range": [
+        724,
+        902
+      ],
+      "sha256": "8e2fa860d17aaed0b028fe6e7ec177bff5a4baf2471e8ee5dfbd222365592d36"
+    },
+    "sources": {
+      "title": "vLLM-Omni diffusion step state and output/transport validation — sources",
+      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
+      "layer": "L1",
+      "pointers": [
+        "/sources"
+      ],
+      "byte_range": [
+        906,
+        2624
+      ],
+      "sha256": "b617f75fafbcb802aa3d215026bbdb65c610437737c9b01a8591236fd8db1147"
+    },
+    "skill-documents": {
+      "title": "vLLM-Omni diffusion step state and output/transport validation — skill_documents",
+      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        2628,
+        2745
+      ],
+      "sha256": "10a00ec3e0d381bb8f0ade401d4f97ff9a3570283d2d2818e1db6f63ae6886be"
+    },
+    "scope": {
+      "title": "vLLM-Omni diffusion step state and output/transport validation — applicability",
+      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
+      "layer": "L1",
+      "pointers": [
+        "/applicability"
+      ],
+      "byte_range": [
+        2749,
+        3355
+      ],
+      "sha256": "dcac4877d94bb6de38b1810c60dcfcc475418024c726c4c5f303ab457410cb8b"
+    },
+    "actions": {
+      "title": "vLLM-Omni diffusion step state and output/transport validation — recommendations",
+      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        3359,
+        3916
+      ],
+      "sha256": "eac1242bc11b2dee2059abac3f371279b6fc37ba84291895a8b1b21a22a0a233"
+    },
+    "validation": {
+      "title": "vLLM-Omni diffusion step state and output/transport validation — validation_plan",
+      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        3920,
+        4226
+      ],
+      "sha256": "6db9fb83a8b59c845bbc40c7a56b4c3c455471b84e2c01b4543ded5f4ef4e3b9"
+    },
+    "limits": {
+      "title": "vLLM-Omni diffusion step state and output/transport validation — limitations",
+      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
+      "layer": "L1",
+      "pointers": [
+        "/limitations"
+      ],
+      "byte_range": [
+        4230,
+        5001
+      ],
+      "sha256": "2070fadc4d5a3ca4d7d98bf6c6b228f424f9181f106350a45bf3ce46cdf8bbe0"
+    },
+    "verification": {
+      "title": "vLLM-Omni diffusion step state and output/transport validation — verification",
+      "summary": "Preserve per-request RNG, latent/scheduler state, preparation/final decode, output accumulation and cancel/release ownership across execution modes.",
+      "layer": "L1",
+      "pointers": [
+        "/verification"
+      ],
+      "byte_range": [
+        5005,
+        5090
+      ],
+      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+    }
+  }
+}

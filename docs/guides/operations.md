@@ -173,11 +173,19 @@ inferrsi find "MiniMax-H3 component inventory on Apple Silicon"
 inferrsi find "MLX lazy evaluation and buffer lifetime"
 ```
 
-Open each selected hit using its returned read command. The h3.c audit links
-`references/minimax-h3-profile.json`. Read that resource at the same revision to
-get the model aliases, sourced component roles, full weight inventory link and
-worked example. For an unfamiliar model, establish those facts from its model
-card and selected checkpoint before estimating feasibility.
+Open each selected hit using its returned read command. For the H3 query, select
+the `package:inferrsi.research.minimax-h3-profile` hit. To read the original
+model profile, substitute the revision from that hit's read command below.
+
+```bash
+inferrsi read package:inferrsi.research.minimax-h3-profile \
+  --revision '<profile-revision>' --layer L3 \
+  --resource systems/engines/h3-c/audit-h3-runtime-residency/references/minimax-h3-profile.json
+```
+
+The profile includes model aliases, sourced component roles, the full weight
+inventory link and a worked example. For an unfamiliar model, establish those
+facts from its model card and selected checkpoint before estimating feasibility.
 [Model preparation procedure](../../src/inferrsi/knowledge/data/skill_library/workflows/research/inference-engine-research/references/model-aware-preparation.md) · [h3.c residency audit](../../src/inferrsi/knowledge/data/skill_library/systems/engines/h3-c/audit-h3-runtime-residency/SKILL.md)
 
 During a campaign, add `--session DIR` to each Find and follow its scoped read
@@ -377,6 +385,14 @@ the primary body needs no such bundle. For an exact-ID manual capture, use
 For either exact-ID assembly, `--relevance WORDS` guides optional file selection
 inside the specified bundles.
 See the [assembly rules](../knowledge-operations.md#ranked-discovery-and-budgeted-context).
+
+When bounded Collect assembles zero bytes, the CLI and verified archive view
+show the number of returned items and the empty delivery. The JSON response
+starts with `context_delivery`. If an evaluated item exceeded the budget, the
+retry hint gives the qualified ref and revision of the item with the smallest
+required byte budget. Retry that item alone with its source flags and set
+`--context-bytes` to the reported `required_bytes`. Empty archives carry an
+`empty_context` reference.
 
 #### Collect a pinned body and its L1 decision card
 

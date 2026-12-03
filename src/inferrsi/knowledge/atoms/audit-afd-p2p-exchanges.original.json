@@ -1,0 +1,139 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "audit-afd-p2p-exchanges.original",
+    "kind": "knowledge",
+    "entrypoint": "guide.md",
+    "title": "Audit CUDA P2pNccl Attention/FFN rank namespaces and per-stage, per-peer hidden-state ownership when uneven worker counts or a mismatched return slice make an AFD exchange ambiguous.",
+    "origin": [
+      "external"
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/afd-plugin/audit-afd-p2p-exchanges/SKILL.md",
+        "sha256": "2325744f75fcb60608da0715aee5a5fc6160cf8a672de18a379fa46ec394e022"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/vllm-project/afd-plugin",
+        "commit": "df8d6a0c403c3ca1b4ed9cf1687e7204908bebec",
+        "paths": [
+          "README.md",
+          "LICENSE",
+          "afd_plugin/config.py",
+          "afd_plugin/distributed/topology.py",
+          "afd_plugin/connectors/factory.py",
+          "afd_plugin/connectors/metadata.py",
+          "afd_plugin/connectors/gpu/p2p.py",
+          "afd_plugin/v1/worker/attention_metadata.py",
+          "afd_plugin/v1/worker/attention_model_runner_v2.py",
+          "afd_plugin/v1/worker/ffn_worker.py",
+          "afd_plugin/v1/worker/ffn_model_runner.py",
+          "afd_plugin/model_executor/models/deepseek_v2.py",
+          "afd_plugin/model_executor/models/forward_context.py",
+          "tests/unit/distributed/test_topology_partition.py"
+        ],
+        "readset": "references/source-notes.md",
+        "revision_precision": "full"
+      }
+    ],
+    "applicability": {
+      "scope": "Source-based CUDA P2pNccl rank/payload audit; selected eager dense-FFN path with compute_gate_on_attention=false. Repository identity afd_plugin; runtime/backend compatibility unverified.",
+      "prerequisites": "Access to the pinned source ledger and caller-level evidence for the selected eager dense FFN path with Attention-side gating disabled; any proposed cross-stream reuse needs an established communicator completion contract.",
+      "input_contract": "Plugin and dependency revisions, connector and role, A/F worker counts, DP/PCP/TP coordinates, worker/device ranks, subgroup roster, stage, per-peer token counts, payload shape/dtype/device, transfer context and returned slices.",
+      "produced_artifact": "A bounded rank-namespace and per-peer payload ownership ledger, the earliest evidenced mismatch or missing edge, and a proposed verification plan.",
+      "failure_modes": "Inferring data peers from control senders, accepting equal total row counts despite a peer permutation, or treating an even-split fallback or Python return as proof of ownership/completion can produce a wrong exchange diagnosis.",
+      "refusal_point": "Stop on A < F, invalid role ranks, duplicate/missing assignments or an unresolved rank namespace; return the conflicting callers and ledger entries without inventing ranks or attributing the fault to networking."
+    },
+    "state": "candidate",
+    "limitations": [
+      "Source-derived candidate; native exchange, model quality, backend compatibility, performance and agent efficacy not_run.",
+      "Selected Python readset is Apache-2.0; the retained MIT notice concerns excluded NPU async CAM implementation and adapted bindings.",
+      "No qualification of graph/DBO, remote-expert MoE, multi-host transport, complete token-count projection or underlying communicator completion semantics.",
+      "Checkout-only local skill; no automatic execution or promotion.",
+      "Only declared references are required; other cross-skill links are navigation.",
+      "Historical revisions require a matching checkout or a retained store."
+    ],
+    "attribution": [
+      {
+        "type": "git",
+        "url": "https://github.com/vllm-project/afd-plugin",
+        "commit": "df8d6a0c403c3ca1b4ed9cf1687e7204908bebec",
+        "paths": [
+          "README.md",
+          "LICENSE",
+          "afd_plugin/config.py",
+          "afd_plugin/distributed/topology.py",
+          "afd_plugin/connectors/factory.py",
+          "afd_plugin/connectors/metadata.py",
+          "afd_plugin/connectors/gpu/p2p.py",
+          "afd_plugin/v1/worker/attention_metadata.py",
+          "afd_plugin/v1/worker/attention_model_runner_v2.py",
+          "afd_plugin/v1/worker/ffn_worker.py",
+          "afd_plugin/v1/worker/ffn_model_runner.py",
+          "afd_plugin/model_executor/models/deepseek_v2.py",
+          "afd_plugin/model_executor/models/forward_context.py",
+          "tests/unit/distributed/test_topology_partition.py"
+        ],
+        "readset": "references/source-notes.md"
+      }
+    ],
+    "empirical_validation": "not_run",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/afd-plugin/audit-afd-p2p-exchanges/SKILL.md",
+        "byte_range": [
+          0,
+          11332
+        ],
+        "sha256": "2325744f75fcb60608da0715aee5a5fc6160cf8a672de18a379fa46ec394e022"
+      }
+    }
+  },
+  "content": {
+    "guide.md": {
+      "path": "engines/audit-afd-p2p-exchanges/original.md"
+    }
+  },
+  "parts": {
+    "navigation": {
+      "skill_section": "navigation",
+      "layer": "L0",
+      "byte_range": [
+        0,
+        230
+      ],
+      "sha256": "e255b011031dcdd1931720eb9f67c2a056e5612828927ea949f3fa1310c08e73"
+    },
+    "decision": {
+      "skill_section": "decision",
+      "layer": "L1",
+      "byte_range": [
+        0,
+        4351
+      ],
+      "sha256": "67bcc016a8137b543b9ca59e98ce310f00c48095f2e3c4635052596ae4d568ed"
+    },
+    "procedure": {
+      "skill_section": "procedure",
+      "layer": "L2",
+      "byte_range": [
+        4351,
+        11332
+      ],
+      "sha256": "219b56c7dc1ca3919ad7e5fe89a1164e86c45de2d3c3246342adab5d0e61f4a2"
+    }
+  }
+}

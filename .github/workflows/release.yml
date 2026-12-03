@@ -83,11 +83,11 @@ jobs:
             echo "::notice::No release due for this channel."
           fi
 
-  build:
+  validate:
     needs: plan
     if: needs.plan.outputs.release == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 60
     env:
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
       RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
@@ -109,18 +109,60 @@ jobs:
           git tag "$RELEASE_TAG" "$RELEASE_COMMIT"
       - name: Run CPU checks before release
         run: |
-          python -m pip install -e ".[dev]" build twine
+          python -m pip install -e ".[dev]"
           ruff check src tests tools plugins/workswarm
           pytest
           test -z "$(git status --porcelain)"
-      - name: Build and check distributables
+
+  build:
+    needs: [plan, validate]
+    if: needs.plan.outputs.release == 'true' && needs.validate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      generation: ${{ steps.stage.outputs.generation }}
+      distribution_artifact: ${{ steps.distributions.outputs.artifact-id }}
+    env:
+      RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+      RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+      # Multiple reserved tags can share a commit after failed publication.
+      SETUPTOOLS_SCM_PRETEND_VERSION_FOR_INFERRSI: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Validate source and create the local version tag
         shell: bash
         run: |
-          python -m build --outdir "$RUNNER_TEMP/release-dist"
+          [[ "$(git rev-parse HEAD)" == "$RELEASE_COMMIT" ]]
+          git tag "$RELEASE_TAG" "$RELEASE_COMMIT"
+      - name: Install release build dependencies
+        run: python -m pip install -e ".[skills]" build twine
+      - name: Prepare the exact release source and Knowledge generation
+        id: stage
+        shell: bash
+        run: |
+          python tools/stage_release_knowledge.py --commit "$RELEASE_COMMIT" \
+            --destination "$RUNNER_TEMP/release-source" >> "$GITHUB_OUTPUT"
+          test -z "$(git status --porcelain)"
+      - name: Build and check distributables
+        env:
+          RELEASE_SOURCE: ${{ steps.stage.outputs.source }}
+        shell: bash
+        run: |
+          python -m build "$RELEASE_SOURCE" --outdir "$RUNNER_TEMP/release-dist"
           python -m twine check "$RUNNER_TEMP"/release-dist/*.whl "$RUNNER_TEMP"/release-dist/*.tar.gz
           python tools/check_release.py sdist "$RUNNER_TEMP"/release-dist/*.tar.gz
           test -z "$(git status --porcelain)"
       - name: Check a clean wheel installation outside the checkout
+        env:
+          EXPECTED_GENERATION: ${{ steps.stage.outputs.generation }}
+          RELEASE_SOURCE: ${{ steps.stage.outputs.source }}
         shell: bash
         run: |
           python -m venv "$RUNNER_TEMP/wheel-env"
@@ -128,14 +170,23 @@ jobs:
           "$RUNNER_TEMP/wheel-env/bin/python" -m pip install "${wheels[0]}[skills]"
           cp tests/repository/check_installed.py tools/check_release.py "$RUNNER_TEMP/"
           cd "$RUNNER_TEMP"
-          env -u PYTHONPATH INFERRSI_CHECKOUT_RESOURCES="$GITHUB_WORKSPACE/src/inferrsi" INFERRSI_SESSION_LOCK_PROBE="$GITHUB_WORKSPACE/tests/harness/session_lock_probe.py" INFERRSI_PRE_CHANGE_SESSIONS="$GITHUB_WORKSPACE/tests/fixtures/optimization-session" "$RUNNER_TEMP/wheel-env/bin/python" -I check_installed.py
+          options=()
+          if [[ -n "$EXPECTED_GENERATION" ]]; then options+=(--atomic-generation "$EXPECTED_GENERATION"); fi
+          env -u PYTHONPATH \
+            INFERRSI_CHECKOUT_RESOURCES="$RELEASE_SOURCE/src/inferrsi" \
+            INFERRSI_SESSION_LOCK_PROBE="$GITHUB_WORKSPACE/tests/harness/session_lock_probe.py" \
+            INFERRSI_PRE_CHANGE_SESSIONS="$GITHUB_WORKSPACE/tests/fixtures/optimization-session" \
+            "$RUNNER_TEMP/wheel-env/bin/python" -I check_installed.py "${options[@]}"
           env -u PYTHONPATH "$RUNNER_TEMP/wheel-env/bin/python" -I check_release.py \
             installed --tag "$RELEASE_TAG"
       - name: Build and validate the installable host plugin ZIPs
+        env:
+          RELEASE_SOURCE: ${{ steps.stage.outputs.source }}
+          EXPECTED_GENERATION: ${{ steps.stage.outputs.generation }}
         shell: bash
         run: |
           for host in codex workswarm; do
-            python "tools/build_${host}_plugin.py" \
+            python "$RELEASE_SOURCE/tools/build_${host}_plugin.py" \
               --output "$RUNNER_TEMP/plugin-build/inferrsi-$host-plugin-$RELEASE_TAG" \
               --release-version "${RELEASE_TAG#v}"
             cp "$RUNNER_TEMP/plugin-build/inferrsi-$host-plugin-$RELEASE_TAG.zip" "$RUNNER_TEMP/release-dist/"
@@ -143,16 +194,69 @@ jobs:
               "$RUNNER_TEMP/release-dist/inferrsi-$host-plugin-$RELEASE_TAG.zip" \
               --tag "$RELEASE_TAG" --host "$host"
           done
+          options=()
+          if [[ -n "$EXPECTED_GENERATION" ]]; then options+=(--expected-generation "$EXPECTED_GENERATION"); fi
+          "$RUNNER_TEMP/wheel-env/bin/python" -I tools/check_release.py generation \
+            --source "$RELEASE_SOURCE/src/inferrsi/_atomic" \
+            --sdist "$RUNNER_TEMP"/release-dist/*.tar.gz \
+            --wheel "$RUNNER_TEMP"/release-dist/*.whl \
+            --codex "$RUNNER_TEMP/release-dist/inferrsi-codex-plugin-$RELEASE_TAG.zip" \
+            --workswarm "$RUNNER_TEMP/release-dist/inferrsi-workswarm-plugin-$RELEASE_TAG.zip" \
+            "${options[@]}"
           test -z "$(git status --porcelain)"
       - name: Generate checksums
         working-directory: ${{ runner.temp }}/release-dist
         run: sha256sum *.whl *.tar.gz *.zip > SHA256SUMS
       - uses: actions/upload-artifact@v4
+        id: distributions
         with:
           name: release-distributions
           path: ${{ runner.temp }}/release-dist/
           if-no-files-found: error
           retention-days: 7
+
+  windows-tasks:
+    needs: [plan, build]
+    if: >-
+      needs.plan.outputs.release == 'true' && needs.build.result == 'success' &&
+      needs.build.outputs.generation != ''
+    runs-on: windows-latest
+    timeout-minutes: 15
+    outputs:
+      wheel_sha256: ${{ steps.replay.outputs.wheel_sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-distributions
+          path: ${{ runner.temp }}/release-dist
+      - name: Replay the seven installed Task entries and router cards
+        id: replay
+        env:
+          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+          RELEASE_GENERATION: ${{ needs.build.outputs.generation }}
+          RELEASE_ARTIFACT_ID: ${{ needs.build.outputs.distribution_artifact }}
+        shell: pwsh
+        run: |
+          python -I tools/check_release_windows_tasks.py `
+            --commit "$env:RELEASE_COMMIT" `
+            --generation "$env:RELEASE_GENERATION" `
+            --artifact-id "$env:RELEASE_ARTIFACT_ID" `
+            --distributions "$env:RUNNER_TEMP/release-dist" `
+            --output "$env:RUNNER_TEMP/windows-task-replay.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-task-replay
+          path: ${{ runner.temp }}/windows-task-replay.json
+          if-no-files-found: error
+          retention-days: 30
 
   notes:
     needs: [plan, build]
@@ -210,10 +314,15 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: [plan, build, notes]
+    needs: [plan, build, windows-tasks, notes]
     if: >-
       always() && !cancelled() &&
       needs.plan.outputs.release == 'true' && needs.build.result == 'success' &&
+      ((needs.build.outputs.generation != '' && needs.windows-tasks.result == 'success') ||
+       (needs.build.outputs.generation == '' && needs.windows-tasks.result == 'skipped')) &&
+      (needs.build.outputs.generation == '' ||
+       vars.INFERRSI_ATOMIC_RELEASE_APPROVAL == 'automatic' ||
+       vars.INFERRSI_ATOMIC_RELEASE_APPROVAL == format('{0}@{1}', needs.plan.outputs.commit, needs.build.outputs.generation)) &&
       (github.event_name == 'schedule' || !inputs.dry_run)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -260,7 +369,20 @@ jobs:
           path: notes
       - name: Verify downloaded checksums
         working-directory: dist
-        run: sha256sum --check SHA256SUMS
+        env:
+          RELEASE_GENERATION: ${{ needs.build.outputs.generation }}
+          WINDOWS_WHEEL_SHA256: ${{ needs.windows-tasks.outputs.wheel_sha256 }}
+        shell: bash
+        run: |
+          sha256sum --check SHA256SUMS
+          if [[ -n "$RELEASE_GENERATION" ]]; then
+            [[ "$RELEASE_GENERATION" =~ ^sha256:[0-9a-f]{64}$ ]]
+            wheels=(*.whl)
+            [[ "${#wheels[@]}" == 1 && "$WINDOWS_WHEEL_SHA256" =~ ^[0-9a-f]{64}$ ]]
+            printf '%s  %s\n' "$WINDOWS_WHEEL_SHA256" "${wheels[0]}" | sha256sum --check -
+          else
+            [[ -z "$WINDOWS_WHEEL_SHA256" ]]
+          fi
       - name: Recheck source ancestry and release state before writing
         shell: bash
         run: |

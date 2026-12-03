@@ -1,0 +1,196 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "vLLM-Omni streaming audio, deployment and measurement boundaries",
+    "summary": "Resolve supported stage placement and backend settings, then measure first media packet and chunk continuity alongside complete output and quality.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "vllm-project/vllm-omni source snapshot 52194f24fa42e14d1c5e096f4bea4dc7f95cffa1"
+      ],
+      "conditions": [
+        "Start from the selected model supported default with compatible dependency versions.",
+        "Record the effective configuration after model/platform/YAML/CLI resolution and confirm active placement/backend in logs."
+      ]
+    },
+    "limitations": [
+      "Text token throughput alone does not describe audio latency, continuity or media quality.",
+      "Parser acceptance does not certify the selected stage/runtime/backend combination.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "vllm_omni",
+    "backend": "common",
+    "scenario": "audio.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.common.audio.streaming_serving_measurement.json",
+        "sha256": "c0fa74dca995748280ef053eae2159e1557c42a98502e631524b1c6d16000a69"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/deploy/qwen3_omni_moe.yaml#L1-L102",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/getting_started/quickstart.md#L1-L114",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/design/architecture_overview.md#L44-L59",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/vllm_omni/deploy/qwen3_omni_moe.yaml#L1-L102",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/getting_started/quickstart.md#L1-L114",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/vllm-project/vllm-omni/blob/52194f24fa42e14d1c5e096f4bea4dc7f95cffa1/docs/design/architecture_overview.md#L44-L59",
+        "type": "source",
+        "commit": "52194f24fa42e14d1c5e096f4bea4dc7f95cffa1",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "vllm_omni.common.audio.streaming_serving_measurement",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-serving/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original",
+          "revision": "sha256:f739127abf9c51c29ea301fda4edd95e57b09d521501fc51813460b48564aa80"
+        },
+        "identity": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.identity",
+          "revision": "sha256:ee442b4412c2f9aadab72a574fc8226475decee209a243b3d485f0e37842fb35"
+        },
+        "status": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.status",
+          "revision": "sha256:5e085cf9bfbcdc60c7e40dc90e9de798156aeefe40d3d84ac3c9551737e8bb6a"
+        },
+        "summary": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.summary",
+          "revision": "sha256:75c5489be9b1ec770733282b0520bce39ccbbee9ece4b5cdfeaa4c0f6832c988"
+        },
+        "translation": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.translation",
+          "revision": "sha256:834239ad01c75063995898ae488c862616b94ce1789dace3f4a72d410786cd98"
+        },
+        "identity-2": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.identity-2",
+          "revision": "sha256:5ca7226f6e31ed4e26dc8daeb37fc0fde03fba581727ba13483618cb08a459d6"
+        },
+        "sources": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.sources",
+          "revision": "sha256:671298348c7ac97b8bd357b74fc17ba2e61250cbc3f7cd00e092e29836d55912"
+        },
+        "skill-documents": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.skill-documents",
+          "revision": "sha256:585c9cd95478deafab817dc3e04b728d6d3f4aa5658f8cfbd3ca99c4caa4663a"
+        },
+        "scope": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.scope",
+          "revision": "sha256:2389c390202497d78e30298cdd2561b255b3cdf12df740a2806a46605c4417a1"
+        },
+        "actions": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.actions",
+          "revision": "sha256:426ae7ff25c5d042a9549d2e0709cd163d2161340791084ab2c7447625f7fe78",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "validation": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.validation",
+          "revision": "sha256:6e8c80b18d43847ca3acd3c2e87ec990cfa8616ad185527e1ed6737555f8e7a9"
+        },
+        "limits": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.limits",
+          "revision": "sha256:83f4ca8b57cc8abdc6fb114852eee01438d93047969fce747de2649775f2f9da"
+        },
+        "verification": {
+          "ref": "package:vllm_omni.common.audio.streaming_serving_measurement.original.verification",
+          "revision": "sha256:1a924cafa09f4cd37e77d185a67f1516d40b431623e3d3ebb96a158c9e60a980"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.vllm-omni.serving-guide.original",
+          "revision": "sha256:956d42d5db222f061d5231aeb34fce3a649550893a14ba6b0953f9e574f76e18"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary",
+            "identity-2",
+            "verification"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/vllm-omni/sub-skills/omni-serving/SKILL.md": "attachment-1"
+  }
+}

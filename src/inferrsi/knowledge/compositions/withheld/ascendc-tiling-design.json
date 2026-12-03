@@ -1,0 +1,112 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "ascendc-tiling-design",
+    "kind": "skill",
+    "entrypoint": "systems/platforms/ascend/ascendc-tiling-design/SKILL.md",
+    "title": "Design tiling for a custom AscendC operator: normalize the shape first (axis-collapse or flatten), answer the fullload-vs-split question for UB, apply the universal four-element template (multi-core split, UB split, buffer plan, branch matrix), and route per operator class (reduction, broadcast, elementwise, matmul, conversion) using algorithm-selection and chip-generation tables (DAV_2201 vs DAV_3510). Use when writing or restructuring an AscendC operator's tiling logic, before running any performance tuning campaign.\n",
+    "origin": [
+      "external"
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascendc-tiling-design/SKILL.md",
+        "sha256": "5d7afc6e33b5224c53dfca2f97a2e56c44d51216ab59c3ec6bf984511983ce8a"
+      },
+      {
+        "type": "git",
+        "repo": "https://gitcode.com/cann/cannbot-skills",
+        "commit": "ac5bbd2b4cf427d011874e11f8d1e8b1bef66eda",
+        "path": "ops/ascendc-tiling-design/SKILL.md",
+        "sha256": "a13a3b38114fb521626ef8e963cadda1fda445f8cb6cf1f3276211644e2ed6dd"
+      },
+      {
+        "type": "document",
+        "title": "CANN Open Software License Agreement Version 2.0",
+        "url": "https://github.com/hicann/cannbot-skills/blob/ac5bbd2b4cf427d011874e11f8d1e8b1bef66eda/LICENSE",
+        "sha256": "cb282ac2b66d7d6734c3fb354db792b28cf23ab29fbc16d5cfd8bd542bedeb1e"
+      }
+    ],
+    "applicability": {
+      "scope": "Design or restructure AscendC tiling for the covered reduction, broadcast and elementwise classes, plus the bounded mxfp8 fusion and small-channel transpose cases.",
+      "input_contract": "Operator class and semantics, normalized shapes/axes, dtype, target chip generation, valid/aligned lengths and intermediate-buffer requirements.",
+      "produced_artifact": "A multi-core split, UB chunk formula, buffer-size/total-usage plan and branch matrix with edge tests; these are design outputs, not benchmark results.",
+      "failure_modes": "Budgeting only inputs omits intermediate UB storage; mixing valid and aligned lengths or copy units corrupts boundaries, and choosing unsupported generation-specific primitives invalidates the design."
+    },
+    "state": "candidate",
+    "limitations": [
+      "Source-derived candidate; no local efficacy validation.",
+      "The frozen adaptation declares an unknown license. Its upstream license limits redistribution to its stated scope.",
+      "Checkout-only local skill; no automatic execution or promotion.",
+      "Only declared references are required; other cross-skill links are navigation.",
+      "Historical revisions require a matching checkout or a retained store."
+    ],
+    "attribution": [],
+    "empirical_validation": "not_run",
+    "required_resources": [
+      "systems/platforms/ascend/ascendc-tiling-design/SKILL.md"
+    ],
+    "composition": {
+      "when": {},
+      "license": "UNKNOWN",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": false
+      },
+      "nodes": {
+        "navigation": {
+          "ref": "checkout:ascendc-tiling-design.original.navigation",
+          "revision": "sha256:e745a30ef87799035a33a651effceeee8b43dbea5e91e8bdbb0a201886d754d3"
+        },
+        "decision": {
+          "ref": "checkout:ascendc-tiling-design.original.decision",
+          "revision": "sha256:2a9df6b3da2f69824f5ce194ba34b94267cd5c2b2affa309fbc21da09f28bf6f"
+        },
+        "procedure": {
+          "ref": "checkout:ascendc-tiling-design.original.procedure",
+          "revision": "sha256:cfecf8ba1b6044830eaf9ae4429fe550356b95e386112c46d9859541167deb68",
+          "requires": [
+            "decision"
+          ]
+        },
+        "original": {
+          "ref": "checkout:ascendc-tiling-design.original",
+          "revision": "sha256:9fe1216b4625e92c4bf74209b73c3bc6a240ba15b843eb065e8c85e55f93c73a"
+        }
+      },
+      "routes": {
+        "navigation": {
+          "layer": "L0",
+          "required": [
+            "navigation"
+          ]
+        },
+        "decision": {
+          "layer": "L1",
+          "required": [
+            "decision"
+          ]
+        },
+        "procedure": {
+          "layer": "L2",
+          "required": [
+            "procedure"
+          ]
+        },
+        "originals": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "directory_resources": {
+    "systems/platforms/ascend/ascendc-tiling-design/SKILL.md": "original"
+  }
+}

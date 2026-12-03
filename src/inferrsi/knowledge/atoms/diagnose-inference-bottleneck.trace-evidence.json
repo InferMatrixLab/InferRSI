@@ -1,0 +1,114 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "diagnose-inference-bottleneck.trace-evidence",
+    "kind": "knowledge",
+    "entrypoint": "trace-evidence.md",
+    "title": "Trace evidence and worked controls for inference bottleneck attribution",
+    "origin": [
+      "internal",
+      "external"
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "cd79716d97699e4b769844f133c280f21c5cc88e",
+        "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/references/trace-evidence.md",
+        "sha256": "8135413a96ddbb35a3bb01bd42f71aeb7ba5bcdaeda419e54778dcba1b4c335e"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/NVIDIA/TensorRT-LLM",
+        "commit": "99ad36e76be48ef92600ef42aa807ffd2842613e",
+        "paths": [
+          ".claude/skills/perf-host-analysis/scripts/detect_host_overhead.py"
+        ],
+        "revision_precision": "full"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/google/perfetto",
+        "commit": "33f1de9084ba039d52b20b88de8b83654aa3cbb7",
+        "paths": [
+          "plugins/perfetto/skills/perfetto/SKILL.md"
+        ],
+        "revision_precision": "full"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/amd/skills",
+        "commit": "8050a6148be114a7369958d775f9783849c4faf7",
+        "paths": [
+          "skills/tracelens-analysis-orchestrator/reference.md"
+        ],
+        "revision_precision": "full"
+      }
+    ],
+    "applicability": {
+      "scope": "Attribute a measured inference latency, throughput or ratio metric to a resource, stage or dependency under a frozen workload.",
+      "prerequisites": "A target metric and its measurement boundaries, plus profile events, queue samples or a measured constraint.",
+      "input_contract": "Protocol, observed metric, evidence with event identity and clock basis, and comparable control results when available.",
+      "produced_artifact": "A replayable evidence summary with attribution status, headroom assumptions, a falsifiable prediction and a next search action.",
+      "refusal_point": "Keep the cause unresolved if the target dependency, clock alignment, delivered work or intervention cannot be established."
+    },
+    "state": "candidate",
+    "limitations": [
+      "A trace overlap is descriptive. Confirm a mechanism under the target workload before crediting an end-to-end gain.",
+      "Checkout-only local skill; no automatic execution or promotion.",
+      "Only declared references are required; other cross-skill links are navigation.",
+      "Historical revisions require a matching checkout or a retained store."
+    ],
+    "attribution": [
+      {
+        "type": "git",
+        "url": "https://github.com/NVIDIA/TensorRT-LLM",
+        "commit": "99ad36e76be48ef92600ef42aa807ffd2842613e",
+        "paths": [
+          ".claude/skills/perf-host-analysis/scripts/detect_host_overhead.py"
+        ]
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/google/perfetto",
+        "commit": "33f1de9084ba039d52b20b88de8b83654aa3cbb7",
+        "paths": [
+          "plugins/perfetto/skills/perfetto/SKILL.md"
+        ]
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/amd/skills",
+        "commit": "8050a6148be114a7369958d775f9783849c4faf7",
+        "paths": [
+          "skills/tracelens-analysis-orchestrator/reference.md"
+        ]
+      }
+    ],
+    "empirical_validation": "not_run",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/references/trace-evidence.md",
+        "byte_range": [
+          0,
+          6708
+        ],
+        "sha256": "8135413a96ddbb35a3bb01bd42f71aeb7ba5bcdaeda419e54778dcba1b4c335e"
+      }
+    }
+  },
+  "content": {
+    "trace-evidence.md": {
+      "path": "playbooks/diagnose-inference-bottleneck/references/trace-evidence.md"
+    }
+  }
+}
