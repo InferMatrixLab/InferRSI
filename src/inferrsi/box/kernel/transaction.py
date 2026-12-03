@@ -68,6 +68,7 @@ class Checkpoint:
     container_mappings: tuple
     containers: tuple
     instances: tuple = ()
+    installed_repairs: tuple = ()
     journal: Journal = field(default_factory=Journal)
     closures: tuple = ()
 
@@ -82,7 +83,9 @@ class TransactionLog:
         create_module_policy=None,
         allowed_target=None,
         allowed_import=None,
+        repair_root=None,
     ):
+        self.repair_root = repair_root
         self.modules = modules
         self.state = state
         self.module_resolver = module_resolver
@@ -233,7 +236,7 @@ class TransactionLog:
                 name: Change(
                     module,
                     edits[name].source,
-                    module.prepare(edits[name], enrolled=enrolled),
+                    module.prepare(edits[name], enrolled=enrolled, repair_root=self.repair_root),
                     creates=name in created,
                     structural=not edits[name].targets,
                 )
@@ -346,6 +349,8 @@ class TransactionLog:
 
     def _restore(self, checkpoint):
         try:
+            for repair in checkpoint.installed_repairs:
+                repair.revert_new(Journal())
             self._restore_closures(checkpoint.closures, checkpoint, Journal())
         finally:
             checkpoint.journal.undo_to(0)
@@ -449,6 +454,9 @@ class TransactionLog:
             raise BoxError("deadline_exceeded", "command expired before mutation")
         try:
             if len(stack) > len(self.stack):
+                checkpoint.installed_repairs = tuple(
+                    repair for change in changes for repair, _ in change.plan.repairs.values()
+                )
                 for change in changes:
                     module = change.module
                     name = module.module.__name__
@@ -480,6 +488,13 @@ class TransactionLog:
                         partial(self._run_source, change=change, journal=journal),
                     )
                     journal.attr(module, "source", change.source)
+                counts = {
+                    f"{change.module.module.__name__}:{target}": repair.counts
+                    for change in changes
+                    for target, (repair, _) in change.plan.repairs.items()
+                }
+                if counts:
+                    details = {**details, "instance_repairs": counts}
                 stack[-1].undo = journal.commit_slice(mark)
             elif len(stack) < len(self.stack):
                 for entry in reversed(self.stack[len(stack) :]):
@@ -501,6 +516,9 @@ class TransactionLog:
                                 and isinstance(value, (list, dict, set, frozenset))
                             )
                     self._restore_closures(entry.closures, checkpoint, journal)
+                    for change in reversed(entry.changes):
+                        for repair, _ in change.plan.repairs.values():
+                            repair.revert_new(journal)
                     journal.revert(entry.undo)
                     if retired and any(
                         module.retains_definition(retired) for module in self.modules.values()

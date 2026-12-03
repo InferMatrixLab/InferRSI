@@ -29,6 +29,7 @@ from ..patch import PatchSpec, validate_source
 from ..protocol import MAX_SOURCE_BYTES, BoxError, source_hash
 from . import jit, syntax
 from .journal import MISSING, Journal
+from .repair import InstanceRepair
 from .witness import HIT_HOOK, ensure_hook, record_hit
 
 _UNSUPPORTED_FLAGS = inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR
@@ -619,11 +620,11 @@ def _module_origin(module: ModuleType, source_root: Path) -> Path:
     return path
 
 
-def _source_binding(module, name, path, parsed):
+def _source_binding(module, name, path, parsed, *, constructor=False):
     value = _resolve(module, name)
     function = _function(value)
     if (
-        name.rsplit(".", 1)[-1] in _FORBIDDEN_METHOD_NAMES
+        (not constructor and name.rsplit(".", 1)[-1] in _FORBIDDEN_METHOD_NAMES)
         or not isinstance(function, FunctionType)
         or function.__globals__ is not vars(module)
         or function.__code__.co_flags & _UNSUPPORTED_FLAGS
@@ -714,6 +715,7 @@ class SourcePlan:
     imports: dict = field(default_factory=dict)
     requested_imports: tuple = ()
     exports: set = field(default_factory=set)
+    repairs: dict = field(default_factory=dict)
     created_code: CodeType | None = None
     reversals: list = field(default_factory=list)
 
@@ -1268,7 +1270,7 @@ class ManagedModule:
             "bindings": {name: binding.describe() for name, binding in self.bindings.items()},
         }
 
-    def prepare(self, patch: PatchSpec, *, enrolled=()) -> SourcePlan:
+    def prepare(self, patch: PatchSpec, *, enrolled=(), repair_root=None) -> SourcePlan:
         creating = patch.action == "create"
         if not creating:
             self.verify()
@@ -1407,9 +1409,42 @@ class ManagedModule:
             top, _, member = target.partition(".")
             if not self.allow_target(target):
                 syntax.reject("target is outside the enrolled target policy")
-            if member in _FORBIDDEN_METHOD_NAMES and top not in plan.classes:
-                syntax.reject("constructors of existing classes require restart")
             binding = self.bindings.get(target)
+            if (
+                member == "__init__"
+                and top in patch.repairs
+                and before is not None
+                and after is not None
+            ):
+                if (
+                    binding is not None
+                    or not isinstance(before, ast.FunctionDef)
+                    or not isinstance(after, ast.FunctionDef)
+                ):
+                    syntax.reject(
+                        "constructor repair requires an unmodified synchronous constructor"
+                    )
+                value, function, _ = _source_binding(
+                    self.module, target, self.path, _source_parser(self.source), constructor=True
+                )
+                owner = _resolve(self.module, top)
+                if syntax.raw_namespace(owner).get(member) is not function:
+                    syntax.reject("constructor repair requires an enrolled direct method")
+                repair = InstanceRepair(
+                    owner,
+                    function,
+                    before,
+                    after,
+                    patch.repairs[top],
+                    repair_root,
+                    code=_code(compiled, _node(new, target)),
+                    declared=plan.exports,
+                )
+                repair.resolve()
+                binding = _Binding.from_function(target, function, function.__code__, value, None)
+                plan.repairs[target] = (repair, binding)
+            elif member in _FORBIDDEN_METHOD_NAMES and top not in plan.classes:
+                syntax.reject("constructors of existing classes require restart")
             if after is None:
                 if binding is None:
                     syntax.reject("removed definition is outside managed synchronous bindings")
@@ -1479,6 +1514,8 @@ class ManagedModule:
             )
             python[target] = path, canonical, stub, before
 
+        if patch.repairs.keys() != {name.partition(".")[0] for name in plan.repairs}:
+            syntax.reject("repair needs a changed constructor of a live source class")
         plan.removals = tuple(removals)
         missing = plan.deleted | {target for target in removals if "." not in target}
         if missing:
@@ -1493,11 +1530,16 @@ class ManagedModule:
                 syntax.reject("a surviving binding depends on a removed module global")
 
         if python:
+            for repair, _ in plan.repairs.values():
+                repair.instrument()
             paths = {target: entry[0] for target, entry in python.items()}
             live = _compile_witnesses(new, filename, self.module.__name__, paths)
             for target, (path, canonical, stub, before) in python.items():
                 replacement = live[target]
-                original = self.bindings[target].live_code if before is not None else None
+                previous = self.bindings.get(target)
+                if target in plan.repairs:
+                    previous = plan.repairs[target][1]
+                original = previous.live_code if before is not None else None
                 old_signatures = _nested_signatures(before) if before is not None else {}
                 new_signatures = _nested_signatures(path[-1])
                 pairs = tuple(
@@ -1592,6 +1634,13 @@ class ManagedModule:
 
     def apply(self, plan: SourcePlan, source, journal, run) -> None:
         namespace = vars(self.module)
+        for target, (repair, binding) in plan.repairs.items():
+            for obj, name, value in repair.resolve(applying=True):
+                repair.apply_field(journal, obj, name, value)
+            hook = repair.record
+            journal.mapping(namespace, repair.hook_name, hook)
+            journal.mapping(self._declarations, repair.hook_name, hook)
+            journal.mapping(self.bindings, target, binding)
         if plan.additions or self.ephemeral:
             filename = str(self.path)
             cache = (len(source), None, source.splitlines(keepends=True), filename)

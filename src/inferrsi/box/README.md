@@ -52,8 +52,8 @@ An unverifiable reversal isolates the participant until verified respawn.
   reference to a removed method
   must resolve to a callable fallback. Box also checks ordinary Python fallback
   signatures for unambiguous direct calls with fixed argument counts and names.
-  Constructor changes on existing classes, in-place JIT signature changes,
-  and unauthorized cold imports require a restart. JIT deletion requires the
+  General constructor changes, in-place JIT signature changes, and unauthorized cold
+  imports require a restart. JIT deletion requires the
   same caller and alias checks as Python definitions and clears launch hooks
   and caches.
   To switch a JIT signature in a live process, add a renamed kernel and update
@@ -65,6 +65,55 @@ An unverifiable reversal isolates the participant until verified respawn.
   opt in through an `Endpoint` `create_module_policy` callback returning the
   approved virtual source path. Native adapters derive that approval from
   their module allowlist or prefixes and source roots.
+
+### Live instance fields
+
+A structural edit can opt a class into constructor migration with
+`PatchSpec(..., targets=(), repairs={"Layer": {}})`. Box recognizes
+unconditional new assignments such as `self.enabled = False`,
+`self.scratch = []` and `self.shards = frozenset()` in a direct Python
+`__init__`. It creates a fresh default for each existing instance missing
+the field and preserves existing values. Original statements stay in order.
+Box refuses insertions before original code that may inspect the new state.
+Independent additions can follow the original initialization. New optional
+keyword-only arguments can supply fields in future constructors.
+
+For a computed value or an existing reference, specify the binding for each
+live instance explicitly. The following example copies a per-layer flag,
+rewires a group reference and initializes a scalar. New instances run the
+candidate constructor with their actual arguments. The Lab must select values
+equivalent to its candidate and admit computations whose only new effect is
+the declared field assignment.
+
+```python
+repairs = {
+    "Layer": {
+        "enabled": {"from": "instance.config.enabled"},
+        "group": {"from": "worker.model_runner.copy_group"},
+        "max_decode_tokens": {"value": 4},
+    }
+}
+```
+
+The Lab supplies its authoritative object tree through `Endpoint(repair_root=...)`.
+The vLLM worker adapter enrolls its model runner and vLLM config as
+`worker.model_runner` and `worker.vllm_config`. The root must reach every live
+instance it serves through direct Python attribute storage, plain container
+members, or Python slots. Each path reads ordinary dictionary keys or instance
+dictionary entries. Resolution repeats at commit and the installation receipt
+reports the matched instances and field writes under `instance_repairs`;
+multi-rank receipts carry the counts for each participant. Zero matches allow
+the constructor edit to serve future instances.
+
+The journal restores reference identity and removes newly introduced fields,
+including fields written on objects constructed during the patch. Replacing
+a managed binding or keeping new data in an automatic default makes reversal
+indeterminate. The initial profile supports weak-referenceable instances with
+ordinary attribute dictionaries, including plain fields on `torch.nn.Module`.
+Descriptors, live subclasses, custom field accessors, parameter/buffer/submodule
+registration, adding an inherited constructor, and overlapping edits to an
+already migrated constructor require restart. Tensor storage, graph capture
+and distributed communication need their own device validation.
 
 The Lab declares reset items, admits trusted candidate sources, and owns
 quiescence. During native construction and journal reversal, Box checks existing containers
