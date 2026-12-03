@@ -49,9 +49,9 @@ and only when that snapshot still matches the candidate fingerprint stored for
 one completed replica run. Metrics that clear the promote gate are not a
 finalized close yet: ``gate.json`` stays ``refused`` / ``finalized=false``
 until that snapshot binds. On promote success the full evidence bundle is
-written first, then ``close.json`` is the commit marker;
-``replay_joint_close_evidence`` requires that receipt, so a binding miss or a
-crash before the receipt cannot replay as promote.
+written first, then ``close.json`` is the commit marker and carries the
+evidence digest; ``replay_joint_close_evidence`` requires that matching
+receipt and an accepted close before it can return promote.
 Repository metadata is omitted, and a symlink is
 refused instead of followed. Any other completed verdict retains the incumbent
 and writes ``knowledge/joint-failure.json``. A build that started and exited
@@ -1138,6 +1138,17 @@ def decide_joint_close_from_evidence(
     return verdict
 
 
+def _joint_evidence_digest(evidence_dir: Path) -> str:
+    """Digest the measurement evidence files a close receipt must bind."""
+    digest = hashlib.sha256()
+    for name in ("replicas.json", "samples.json", "receipt-plan.json"):
+        raw = (evidence_dir / name).read_bytes()
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update(len(raw).to_bytes(8, "big"))
+        digest.update(raw)
+    return digest.hexdigest()
+
+
 def _write_joint_close_evidence(
     evidence_dir: Path,
     *,
@@ -1150,7 +1161,7 @@ def _write_joint_close_evidence(
     promotable: bool,
     status: str,
     reason: str | None = None,
-) -> None:
+) -> str:
     """Persist the joint evidence bundle. ``status`` is closed or refused."""
     evidence_dir.mkdir(parents=True, exist_ok=True)
     gate = {
@@ -1167,6 +1178,7 @@ def _write_joint_close_evidence(
     write_json(evidence_dir / "gate.json", gate)
     write_json(evidence_dir / "samples.json", samples)
     write_json(evidence_dir / "receipt-plan.json", receipt_plan)
+    return _joint_evidence_digest(evidence_dir)
 
 
 def replay_joint_close_evidence(evidence_dir: Path) -> dict:
@@ -1183,8 +1195,7 @@ def replay_joint_close_evidence(evidence_dir: Path) -> dict:
             "composition": JOINT_COMPOSITION,
             "reason": gate.get("reason") or "replica measurement incomplete",
         }
-    # close.json is the round's commit marker. A finalized gate alone (for
-    # example after a crash between gate write and finish) must not replay.
+    # close.json is the round's commit marker and must bind this evidence.
     close_path = evidence_dir.parent.parent / "close.json"
     if not close_path.is_file():
         return {
@@ -1192,7 +1203,22 @@ def replay_joint_close_evidence(evidence_dir: Path) -> dict:
             "composition": JOINT_COMPOSITION,
             "reason": "close receipt missing",
         }
-    return decide_joint_close_from_evidence(
+    try:
+        close = json.loads(close_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        return {
+            "status": "refused",
+            "composition": JOINT_COMPOSITION,
+            "reason": f"close receipt unreadable: {exc}",
+        }
+    evidence_digest = _joint_evidence_digest(evidence_dir)
+    if close.get("evidence_digest") != evidence_digest:
+        return {
+            "status": "refused",
+            "composition": JOINT_COMPOSITION,
+            "reason": "close receipt does not match evidence",
+        }
+    verdict = decide_joint_close_from_evidence(
         replicas=replicas,
         samples=samples,
         receipt_plan=receipt_plan,
@@ -1201,6 +1227,13 @@ def replay_joint_close_evidence(evidence_dir: Path) -> dict:
         min_improvement_pct=gate.get("min_improvement_pct", 0),
         promotable=bool(gate.get("promotable")),
     )
+    if verdict.get("verdict") == "promote" and close.get("accepted") is not True:
+        return {
+            "status": "refused",
+            "composition": JOINT_COMPOSITION,
+            "reason": "close receipt did not accept promote",
+        }
+    return verdict
 
 
 def _paired_improvement_pct(
@@ -2062,7 +2095,7 @@ def _close_round_holding_lock(
                     "replicas": replicas_meta,
                     "run_dir": str(evidence_dir),
                 }
-            _write_joint_close_evidence(
+            evidence_digest = _write_joint_close_evidence(
                 evidence_dir,
                 replicas=replicas_meta,
                 samples=gate_samples,
@@ -2094,6 +2127,7 @@ def _close_round_holding_lock(
                 dropped_pairs=[],
                 verdict="retain",
                 run_dir=str(evidence_dir),
+                evidence_digest=evidence_digest,
             )
 
         verdict = decide_joint_close_from_evidence(
@@ -2122,7 +2156,7 @@ def _close_round_holding_lock(
         if verdict["verdict"] != "promote":
             # Assess hard-rejects stay FAIL in the joint-failure note; the close
             # body still records retained/retain for the round outcome.
-            _write_joint_close_evidence(
+            evidence_digest = _write_joint_close_evidence(
                 evidence_dir, status="closed", **evidence_kwargs
             )
             failure_verdict = (
@@ -2154,6 +2188,7 @@ def _close_round_holding_lock(
                 incumbent=verdict.get("incumbent"),
                 candidate=verdict.get("candidate"),
                 run_dir=str(evidence_dir),
+                evidence_digest=evidence_digest,
             )
 
         # Metrics cleared promote, but gate stays refused until the measured
@@ -2207,7 +2242,9 @@ def _close_round_holding_lock(
         # Publish the full evidence bundle first, then commit close.json as
         # the round receipt. Replay still requires that receipt, so a crash
         # after the gate write cannot replay as promote.
-        _write_joint_close_evidence(evidence_dir, status="closed", **evidence_kwargs)
+        evidence_digest = _write_joint_close_evidence(
+            evidence_dir, status="closed", **evidence_kwargs
+        )
         return finish(
             accepted=True,
             retained=False,
@@ -2223,6 +2260,7 @@ def _close_round_holding_lock(
             improvement_pct=improvement,
             candidate=verdict["candidate"],
             incumbent=verdict["incumbent"],
+            evidence_digest=evidence_digest,
         )
     finally:
         for _device, lease in all_held:

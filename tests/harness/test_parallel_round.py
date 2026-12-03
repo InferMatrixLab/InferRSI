@@ -1992,7 +1992,13 @@ def test_replay_refuses_finalized_gate_without_close_receipt(tmp_path, monkeypat
     incumbent = tmp_path / "incumbent"
     _sum_tree(incumbent, "10", "10")
     round_dir = tmp_path / "round"
-    prepare(_sum_spec(), incumbent, round_dir)
+    prepare(
+        _sum_spec(
+            build=[sys.executable, "-c", "open('build-stamp','w').write('ok')"],
+        ),
+        incumbent,
+        round_dir,
+    )
     work = tmp_path / "work"
     _sum_tree(work, "8", "10")
     ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
@@ -2020,6 +2026,24 @@ def test_replay_refuses_finalized_gate_without_close_receipt(tmp_path, monkeypat
     assert replayed["status"] == "refused"
     assert replayed["reason"] == "close receipt missing"
     assert replayed.get("verdict") != "promote"
+    # Retry that retains without refreshing joint evidence must not replay promote.
+    real_run = parallel_round._run_confined
+
+    def boom_build(plan, stage, *args, **kwargs):
+        if stage == "build":
+            raise parallel_round.CommandFailed("build", 1)
+        return real_run(plan, stage, *args, **kwargs)
+
+    monkeypatch.setattr(parallel_round, "_run_confined", boom_build)
+    retained = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert retained["status"] == "closed"
+    assert retained["retained"] is True
+    assert retained.get("accepted") is not True
+    assert "evidence_digest" not in retained
+    stale = replay_joint_close_evidence(evidence)
+    assert stale["status"] == "refused"
+    assert stale["reason"] == "close receipt does not match evidence"
+    assert stale.get("verdict") != "promote"
 
 
 @requires_posix_round_storage
