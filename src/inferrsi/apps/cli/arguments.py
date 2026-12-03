@@ -23,6 +23,16 @@ from ...contracts import RunSpec
 from ...knowledge.catalog import BACKENDS, KNOWLEDGE_REPOS, KNOWLEDGE_SCOPES, REPO_TYPES
 from .task_input import FIELDS as TASK_FIELDS
 
+# Mirror benchmark.indexer_comparison.INDEXER_METRICS here so parser() stays free
+# of Benchmark imports during ordinary project-optimization CLI execution.
+_INDEXER_METRICS = (
+    "delivery_rate",
+    "hit_at_1",
+    "hit_at_k",
+    "mrr_at_k",
+    "complete_delivery_rate",
+)
+
 
 def _final_score(value: str) -> int | float:
     try:
@@ -689,6 +699,65 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     compare.add_argument("--session-id")
     compare.add_argument("--receipt", type=Path, help="Original host creation receipt for bind")
     compare.add_argument("--observation", type=Path, help="Native host observation JSON")
+    from ...knowledge.ranking_policy import MANAGED_RANKING_POLICIES
+
+    indexer_compare = actions.add_parser(
+        "indexer-compare",
+        help="Compare two Indexer ranking policies on CPU over a frozen query suite",
+        description=(
+            "Deterministic CPU retrieval and byte-budgeted delivery comparison between "
+            "a baseline and candidate RankingPolicy over a pinned Knowledge corpus and "
+            "frozen query suite. Reports descriptive offline retrieval metrics only; "
+            "establishes no optimization task gain or service-level PASS."
+        ),
+    )
+    indexer_compare.add_argument(
+        "--queries", type=Path, required=True,
+        help="Frozen schema v1 query suite JSON file",
+    )
+    baseline_rule = indexer_compare.add_mutually_exclusive_group()
+    baseline_rule.add_argument(
+        "--baseline", choices=tuple(MANAGED_RANKING_POLICIES), default="default",
+        help="Registered baseline ranking policy (default: default)",
+    )
+    baseline_rule.add_argument(
+        "--baseline-file", type=Path,
+        help="Baseline ranking configuration JSON file",
+    )
+    candidate_rule = indexer_compare.add_mutually_exclusive_group(required=True)
+    candidate_rule.add_argument(
+        "--candidate", choices=tuple(MANAGED_RANKING_POLICIES),
+        help="Registered candidate ranking policy",
+    )
+    candidate_rule.add_argument(
+        "--candidate-file", type=Path,
+        help="Candidate ranking configuration JSON file (unregistered id)",
+    )
+    indexer_compare.add_argument(
+        "--space-file", type=Path,
+        help="Optional frozen RankingSpace JSON; candidate weights must lie inside it",
+    )
+    indexer_compare.add_argument(
+        "--context-bytes", type=int,
+        help="Optional uniform context byte budget override across all cases in both arms",
+    )
+    indexer_compare.add_argument(
+        "--allowed-split", action="append", default=[],
+        help="Restrict allowed case split names (e.g. development); repeatable",
+    )
+    indexer_compare.add_argument(
+        "--metric", action="append", choices=_INDEXER_METRICS, default=[],
+        help="Select metrics for descriptive conclusion; repeatable",
+    )
+    indexer_compare.add_argument(
+        "--tolerance", type=float, default=0.0,
+        help="Finite nonnegative neutral band for descriptive conclusion (default: 0.0)",
+    )
+    _read_sources(indexer_compare)
+    indexer_compare.add_argument(
+        "--output", type=Path,
+        help="Write the JSON comparison report to a new file path",
+    )
     show = actions.add_parser("show")
     show.add_argument("task", help="Packaged engineering task name")
     run = actions.add_parser("run", help="Run the selected task's benchmark.py")
