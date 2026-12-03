@@ -169,13 +169,21 @@ included in session evidence verification. Hard links avoid duplicating media
 when available; otherwise retention copies files. Baseline cache storage and
 per-attempt audit retention can still be substantial.
 
+`observations.json` binds every raw scoring row to a frozen request ID and the
+raw result digest. The original scoring file and its path strings stay unchanged
+as provenance. Offline assessment checks those strings against the retained
+generation requests, then checks request-ID coverage; it reads media only at the
+frozen relative paths inside the supplied evidence directory. Both per-attempt
+`baseline-evidence` / `candidate-evidence` copies can therefore be assessed after
+relocation without access to the original execution or cache directories.
+
 Offline reassessment starts no worker, network request or device operation:
 
 ```bash
 inferrsi video-quality assess --protocol <frozen-protocol> \
   --baseline <retained-baseline-source> --candidate <retained-candidate-source> \
   --baseline-run <baseline-evidence-directory> \
-  --candidate-run <candidate-quality-directory> \
+  --candidate-run <candidate-evidence-directory> \
   --phase <search-or-final> --attempt <original-attempt-identity>
 ```
 

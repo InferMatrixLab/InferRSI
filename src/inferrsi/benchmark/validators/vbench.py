@@ -165,11 +165,56 @@ def aggregate(plan, results):
                                                      for name, value in results.items()}}
 
 
-def expected_dimension_media(plan, directory, dimension):
+def expected_dimension_requests(plan, dimension):
     requests = plan["requests"]
-    return Counter(str((directory / r["media"]).resolve())
+    return Counter(r["id"]
                    for entry in plan["metadata"] if dimension in entry["dimension"]
                    for r in requests if r["prompt"] == entry["prompt_en"])
+
+
+def canonical_observations(plan, directory, identity):
+    """Bind raw scorer rows to frozen request IDs without relocating raw output.
+
+    Generation requests retain their original output strings as provenance. We
+    compare those strings, never open them during assessment. Only relative media
+    files within the supplied evidence directory are read, so a retained copy can
+    be assessed without the original execution/cache directory or its host OS.
+    """
+    outputs, videos_by_prompt = {}, {}
+    for request in plan["requests"]:
+        payload = read(directory / ("generate-" + request["id"] + ".json"))
+        output = payload.get("output")
+        expected = {**request, "generation": plan["generation"], "identity": identity,
+                    "output": output}
+        if (payload != expected or not isinstance(output, str) or not output
+                or output in outputs):
+            raise ValueError("Invalid or duplicated retained generation request")
+        outputs[output] = request["id"]
+        videos_by_prompt.setdefault(request["prompt"], []).append(output)
+    expected_metadata = [{**entry, "video_list": videos_by_prompt[entry["prompt_en"]]}
+                         for entry in plan["metadata"]]
+    if read(directory / "metadata.json") != expected_metadata:
+        raise ValueError("Retained scoring metadata differs from the frozen generation requests")
+    raw_path = directory / "steps/score/result.json"
+    scored = read(raw_path)
+    if scored.get("identity") != identity or scored.get("media_contract_passed") is not True:
+        raise ValueError("Scorer identity or media integrity mismatch")
+    results = scored["dimensions"]
+    aggregate(plan, results)
+    dimensions = {}
+    for dimension in DIMENSIONS:
+        rows = results[dimension][1]
+        if not isinstance(rows, list):
+            raise ValueError("Invalid dimension observation list")
+        try:
+            ids = [outputs[row["video_path"]] for row in rows]
+        except (KeyError, TypeError) as error:
+            raise ValueError("Scoring observation has no matching frozen request") from error
+        if Counter(ids) != expected_dimension_requests(plan, dimension):
+            raise ValueError("Missing, duplicated or unexpected dimension observations")
+        dimensions[dimension] = ids
+    return {"schema_version": 1, "identity": identity, "raw_result_sha256": sha256(raw_path),
+            "dimensions": dimensions}
 
 
 def inspect_run(plan, directory, identity):
@@ -189,8 +234,9 @@ def inspect_run(plan, directory, identity):
             raise ValueError("Quality evidence changed")
     for request in plan["requests"]:
         media = request["media"]
-        if media not in expected_files:
-            raise ValueError("Missing target media")
+        if (media not in expected_files
+                or "generate-" + request["id"] + ".json" not in expected_files):
+            raise ValueError("Missing target media or generation request")
     stages = ["generate-" + r["id"] for r in plan["requests"]] + ["score"]
     for stage in stages:
         relative = "steps/" + stage + "/execution.json"
@@ -200,18 +246,15 @@ def inspect_run(plan, directory, identity):
                 or execution.get("cleanup_verified") is not True):
             raise ValueError("Incomplete or unconfirmed quality execution")
     results_path = "steps/score/result.json"
-    if results_path not in expected_files:
-        raise ValueError("Missing retained score")
+    required = (results_path, "metadata.json", "observations.json")
+    if any(name not in expected_files for name in required):
+        raise ValueError("Missing retained score, metadata or canonical observations")
     scored = read(directory / results_path)
     if scored.get("identity") != identity or scored.get("media_contract_passed") is not True:
         raise ValueError("Scorer identity or media integrity mismatch")
-    results = scored["dimensions"]
-    aggregate(plan, results)  # Validate the shape before traversing observation lists.
-    for dimension in DIMENSIONS:
-        actual = Counter(item["video_path"] for item in results[dimension][1])
-        if actual != expected_dimension_media(plan, directory, dimension):
-            raise ValueError("Missing, duplicated or unexpected dimension observations")
-    return aggregate(plan, results)
+    if read(directory / "observations.json") != canonical_observations(plan, directory, identity):
+        raise ValueError("Canonical observations disagree with retained raw scoring evidence")
+    return aggregate(plan, scored["dimensions"])
 
 
 def assess(plan, baseline_dir, candidate_dir, baseline_identity, candidate_identity):

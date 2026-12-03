@@ -77,6 +77,8 @@ def execute(plan, protocol, source, directory, binding, *, launch, deadline, pyt
             raise ValueError("Quality worker did not complete with confirmed cleanup")
         if source_identity(source) != binding["source_sha256"]:
             raise ValueError("Generation source changed during execution")
+    write_json(directory / "observations.json",
+               vbench.canonical_observations(plan, directory, binding))
     evidence = vbench.files_identity(directory)
     # Bind every media file, request, raw score and execution receipt before
     # publishing a completion; a crash before this commit is never a PASS.

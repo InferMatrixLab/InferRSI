@@ -255,6 +255,51 @@ def test_manual_baseline_side_rejects_different_candidate_before_launch(quality_
                  deadline=time.monotonic() + 5)
 
 
+@pytest.mark.parametrize("missing", [False, True])
+def test_retained_copies_assess_without_original_directories(quality_fixture, tmp_path,
+                                                            monkeypatch, missing):
+    result = run_fixture(quality_fixture)
+    protocol, _, _, cache, output = quality_fixture
+    plan = vbench.read(protocol / "quality.json")
+    # These are the exact per-attempt copies delivered by evaluate(), not a
+    # rewritten scorer fixture. Raw paths/hashes must remain unchanged.
+    baseline = output / "baseline-evidence"
+    candidate = output / "candidate-evidence"
+    assert vbench.inspect_run(plan, candidate, result["candidate_identity"]) == result["candidate"]
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    shutil.copytree(baseline, archive / "baseline")
+    shutil.copytree(candidate, archive / "candidate")
+    for source in (cache, output):
+        destination = source.with_name(source.name + "-unavailable")
+        assert source.resolve().is_relative_to(tmp_path.resolve())
+        assert destination.resolve().is_relative_to(tmp_path.resolve())
+        source.rename(destination)
+    candidate = archive / "candidate"
+    raw_path = candidate / "steps/score/result.json"
+    raw_hash = sha256(raw_path)
+    if missing:
+        scored = vbench.read(raw_path)
+        scored["dimensions"]["scene"][1].pop()
+        write_json(raw_path, scored)
+        observations = vbench.read(candidate / "observations.json")
+        observations["dimensions"]["scene"].pop()
+        observations["raw_result_sha256"] = sha256(raw_path)
+        write_json(candidate / "observations.json", observations)
+        manifest = vbench.read(candidate / "completed.json")
+        manifest["evidence"] = {name: sha256(candidate / name) for name in manifest["evidence"]}
+        write_json(candidate / "completed.json", manifest)
+    monkeypatch.setattr("subprocess.Popen",
+                        lambda *a, **k: pytest.fail("retained assessment launched a worker"))
+    assessment = vbench.assess(plan, archive / "baseline", candidate,
+                               result["baseline_identity"], result["candidate_identity"])
+    assert assessment["verdict"] == ("INCONCLUSIVE" if missing else "PASS")
+    if not missing:
+        assert sha256(raw_path) == raw_hash
+        assert sorted(vbench.read(candidate / "observations.json")["dimensions"]["scene"]) == [
+            request["id"] for request in plan["requests"]]
+
+
 def test_upstream_worker_receives_full_target_once_per_dimension(quality_fixture, monkeypatch):
     from inferrsi.benchmark.validators import vbench_worker
 
