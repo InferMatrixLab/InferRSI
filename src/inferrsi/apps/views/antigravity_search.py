@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 from collections import deque
 from pathlib import Path
 
 from inferrsi.harness.records.campaign_records import _identifier
 
-from .codex_tool_returns import _output_lines
+from .codex_tool_returns import _output_lines, _path
 
 _ANTIGRAVITY_STEP_TYPES = frozenset(("USER_INPUT", "PLANNER_RESPONSE", "GENERIC"))
 _EXIT_CODE_RE = re.compile(r"(?:^|\n)Command exited with code (-?\d+)\.")
@@ -78,7 +79,39 @@ def _is_truncated(row: dict, content: str) -> bool:
     )
 
 
-def _parse_run_command(call: dict, result_row: dict, corpus: Path) -> tuple[dict, bool] | None:
+def _trusted_cwd(args: dict, result_row: dict) -> str | None:
+    """Return an absolute working directory only when explicitly recorded in the transcript."""
+    for source in (args, result_row):
+        for key in ("Cwd", "cwd", "workdir", "WorkingDirectory"):
+            raw = _decode_arg_str(source.get(key))
+            resolved = _path(raw)
+            if resolved is not None:
+                return str(resolved)
+    return None
+
+
+def _all_file_operands_absolute(command_line: str) -> bool:
+    """Return True only when a simple command's non-option file operands are all absolute."""
+    try:
+        tokens = shlex.split(command_line)
+    except ValueError:
+        return False
+    if not tokens:
+        return False
+    tool = Path(tokens[0]).name
+    if tool not in ("cat", "sed", "nl", "rg"):
+        return False
+    operands = [tok for tok in tokens[1:] if tok and not tok.startswith("-")]
+    if tool == "sed" and len(operands) >= 2:
+        # Skip the sed script expression (e.g. "1,5p").
+        operands = operands[1:]
+    elif tool == "rg" and len(operands) >= 2:
+        # Skip the search pattern.
+        operands = operands[1:]
+    return bool(operands) and all(_path(tok) is not None for tok in operands)
+
+
+def _parse_run_command(call: dict, result_row: dict) -> tuple[dict, bool] | None:
     args = call.get("args")
     if not isinstance(args, dict):
         return None
@@ -95,11 +128,14 @@ def _parse_run_command(call: dict, result_row: dict, corpus: Path) -> tuple[dict
         output = ""
     else:
         output = content[marker_idx + len(_COMMAND_OUTPUT_MARKER):]
+    cwd = _trusted_cwd(args, result_row)
+    if cwd is None and _all_file_operands_absolute(command_line):
+        cwd = os.path.sep
     step_index = result_row.get("step_index")
     item = {
         "type": "CommandExecution",
         "id": f"ag-step-{step_index}",
-        "cwd": str(corpus),
+        "cwd": cwd,
         "command": ["/bin/bash", "-lc", command_line],
         "exit_code": exit_code,
         "aggregated_output": output,
@@ -107,7 +143,7 @@ def _parse_run_command(call: dict, result_row: dict, corpus: Path) -> tuple[dict
     return item, _is_truncated(result_row, content)
 
 
-def _parse_read_file(call: dict, result_row: dict, corpus: Path) -> tuple[dict, bool] | None:
+def _parse_read_file(call: dict, result_row: dict) -> tuple[dict, bool] | None:
     args = call.get("args")
     if not isinstance(args, dict):
         return None
@@ -134,11 +170,15 @@ def _parse_read_file(call: dict, result_row: dict, corpus: Path) -> tuple[dict, 
         argv = ["sed", "-n", f"{shown_start},{shown_end}p", path_str]
     else:
         argv = ["cat", path_str]
+    resolved_path = _path(path_str)
+    cwd = _trusted_cwd(args, result_row)
+    if cwd is None and resolved_path is not None:
+        cwd = str(resolved_path.parent)
     step_index = result_row.get("step_index")
     item = {
         "type": "CommandExecution",
         "id": f"ag-step-{step_index}",
-        "cwd": str(corpus),
+        "cwd": cwd,
         "command": argv,
         "exit_code": 0,
         "aggregated_output": body,
@@ -193,9 +233,9 @@ def read_window(trace: Path, lines: tuple[int, int], corpus: Path, *, archive=Fa
             tool_name = call.get("name")
             parsed = None
             if tool_name == "run_command":
-                parsed = _parse_run_command(call, row, corpus)
+                parsed = _parse_run_command(call, row)
             elif tool_name == "read_file":
-                parsed = _parse_read_file(call, row, corpus)
+                parsed = _parse_read_file(call, row)
             if parsed is None:
                 continue
             item, truncated = parsed

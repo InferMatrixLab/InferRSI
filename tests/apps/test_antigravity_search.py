@@ -157,3 +157,60 @@ def test_antigravity_truncated_output_is_marked_uncertain(tmp_path):
     assert events[0]["delivery"]["runtime_truncated"] is True
     assert uncertain == [3]
     assert any(detail["reason"] == "command_output_incomplete" for detail in details)
+
+
+def test_antigravity_relative_reads_without_trusted_cwd_do_not_attribute_to_corpus(tmp_path):
+    """Same-named files in workspace and corpus must not collide when cwd is absent."""
+    workspace = tmp_path / "workspace"
+    corpus = tmp_path / "knowledge"
+    workspace.mkdir()
+    corpus.mkdir()
+    (workspace / "note.md").write_text("workspace-only\n", encoding="utf-8")
+    (corpus / "note.md").write_text("corpus-only\n", encoding="utf-8")
+
+    trace = tmp_path / "transcript.jsonl"
+    _write_jsonl(
+        trace,
+        _user_input(0, "Read relative note.md"),
+        _planner(
+            1,
+            tool_calls=[
+                {"name": "read_file", "args": {"Path": json.dumps("note.md")}},
+                {"name": "run_command", "args": {"CommandLine": json.dumps("cat note.md")}},
+                {
+                    "name": "read_file",
+                    "args": {
+                        "Path": json.dumps("note.md"),
+                        "Cwd": json.dumps(str(workspace)),
+                    },
+                },
+            ],
+        ),
+        _generic(
+            2,
+            "Created At: 2026-12-03T04:00:02Z\n"
+            "Completed At: 2026-12-03T04:00:02Z\n"
+            "Showing lines 1-1 of 1\n"
+            "1: workspace-only\n",
+        ),
+        _generic(
+            3,
+            "Created At: 2026-12-03T04:00:02Z\n"
+            "Completed At: 2026-12-03T04:00:02Z\n"
+            "Command exited with code 0.\n\n"
+            "Command output:\n"
+            "workspace-only\n",
+        ),
+        _generic(
+            4,
+            "Created At: 2026-12-03T04:00:02Z\n"
+            "Completed At: 2026-12-03T04:00:02Z\n"
+            "Showing lines 1-1 of 1\n"
+            "1: workspace-only\n",
+        ),
+    )
+
+    _, events, _, uncertain, _ = read_window(trace, (1, 5), corpus, archive=True)
+
+    assert events == []
+    assert uncertain == [3, 4]
