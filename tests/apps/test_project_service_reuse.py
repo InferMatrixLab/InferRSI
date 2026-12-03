@@ -1816,16 +1816,23 @@ def test_snapshot_batches_binary_and_empty_git_blobs(campaign):
     assert {p.name: p.read_bytes() for p in (destination / "inputs").iterdir()} == blobs
 
 
-def test_large_blob_restore_uses_bounded_python_memory(campaign):
+@pytest.mark.parametrize(
+    ("block_count", "source_mode", "restored_mode"),
+    [(16, 0o755, 0o555), (64, 0o644, 0o444)],
+    ids=["executable-16mib", "regular-64mib"],
+)
+def test_large_blob_restore_uses_bounded_python_memory(
+    campaign, block_count, source_mode, restored_mode,
+):
     repo = campaign["repo"]
     inputs = repo / "inputs"
     inputs.mkdir()
     large = inputs / "b binary"
     block = bytes(range(256)) * 4096
     with large.open("wb") as stream:
-        for _ in range(16):
+        for _ in range(block_count):
             stream.write(block)
-    large.chmod(0o755)
+    large.chmod(source_mode)
     (inputs / "a empty").touch()
     (inputs / "c tail").write_bytes(b"\0\r\n")
     subprocess.run(["git", "-C", str(repo), "add", "inputs"], check=True)
@@ -1844,17 +1851,17 @@ def test_large_blob_restore_uses_bounded_python_memory(campaign):
     finally:
         tracemalloc.stop()
 
-    assert peak < size, f"Restoring {size} bytes allocated {peak} bytes on the Python heap"
+    assert peak <= 1024 * 1024, f"Restoring {size} bytes allocated {peak} bytes on the Python heap"
     restored = destination / "inputs"
     assert sorted(path.name for path in restored.iterdir()) == ["a empty", "b binary", "c tail"]
     assert (restored / "a empty").read_bytes() == b""
     assert (restored / "c tail").read_bytes() == b"\0\r\n"
     with (restored / "b binary").open("rb") as stream:
-        for _ in range(16):
+        for _ in range(block_count):
             assert stream.read(len(block)) == block
         assert stream.read(1) == b""
     if os.name == "posix":
-        assert stat.S_IMODE((restored / "b binary").stat().st_mode) == 0o555
+        assert stat.S_IMODE((restored / "b binary").stat().st_mode) == restored_mode
         assert stat.S_IMODE((restored / "c tail").stat().st_mode) == 0o444
 
 
