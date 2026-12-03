@@ -94,9 +94,12 @@ and no warmup are deliberate integration-test choices, not recommended benchmark
 sampling. Ignore any toy PASS as evidence about H3, GPU capacity or real service
 performance.
 
-`allow=false` is a toy functional precheck rejection. The checker requires no
-service receipt to exist after rejection. It is not a GPU admission policy or an
-account-quota API. Those remain adapter/host responsibilities.
+`allow=false` is a toy functional precheck rejection. The checker requires
+`FAIL` / `functional_check_rejected` and a service stage marked
+`skipped` / `precheck_rejected`, with no startup PID, start marker or service
+receipt, plus verified cleanup. A crashed precheck or a different prelaunch
+failure does not qualify as this rejection. GPU admission and account policy
+remain adapter/host responsibilities.
 
 ## Interruptions and host limits
 

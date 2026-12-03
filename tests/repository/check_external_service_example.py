@@ -56,6 +56,22 @@ def commit(project, **changes):
     )
 
 
+def assert_precheck_rejection(session):
+    assert not list(session.rglob("service.json"))
+    (execution,) = session.rglob("execution/execution.json")
+    record = json.loads(execution.read_text(encoding="utf-8"))
+    assert record["cleanup_verified"] is True, record
+    assert record["assessment"]["verdict"] == "FAIL", record
+    assert record["assessment"]["reason"] == "functional_check_rejected", record
+    (service,) = (step for step in record["steps"] if step["id"] == "service")
+    assert service["status"] == "skipped", service
+    assert service["reason"] == "precheck_rejected", service
+    assert service.get("pid") is None, service
+    assert service.get("process_group_id") is None, service
+    assert service.get("started_at") is None, service
+    assert service.get("owner_path") is None, service
+
+
 def verify(directory, example):
     # Copy the example outside the checkout before importing it.
     copied = directory / "example"
@@ -124,10 +140,7 @@ def verify(directory, example):
 
     rejected = start("rejected", allow=False)
     operation(BaselineSession(session=rejected / "session"))
-    assert not list((rejected / "session").rglob("service.json"))
-    (rejected_execution,) = (rejected / "session").rglob("execution/execution.json")
-    rejection = json.loads(rejected_execution.read_text(encoding="utf-8"))
-    assert rejection["cleanup_verified"] is True, rejection
+    assert_precheck_rejection(rejected / "session")
 
     cancelled = start("cancelled")
     seen = threading.Event()
