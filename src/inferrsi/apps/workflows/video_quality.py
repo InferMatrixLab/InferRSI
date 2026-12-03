@@ -10,7 +10,9 @@ from pathlib import Path
 
 def prepare(args):
     from ...benchmark.artifacts import write_json
-    from ...benchmark.validators import vbench, vbench_worker
+    from ...benchmark.validators import vbench, vbench_context, vbench_worker
+    from ...benchmark.video_quality import probe_context
+    from ...harness.executor.trials.external import execute_trial
 
     output = args.output.resolve()
     adapter, upstream = args.adapter.resolve(), args.vbench_root.resolve()
@@ -20,7 +22,7 @@ def prepare(args):
         raise ValueError("Adapter must supply generate.py and measure.py")
     profile = vbench.read(args.profile)
     expected = {"generation", "media_contract", "provenance", "device", "worker_timeout_seconds",
-                "assets"}
+                "assets", "scorer_cache"}
     if set(profile) != expected:
         raise ValueError("Profile must give exactly: " + ", ".join(sorted(expected)))
     if (not isinstance(profile["device"], str) or not profile["device"]
@@ -37,6 +39,11 @@ def prepare(args):
         provenance=profile["provenance"],
     )
     plan.update(device=profile["device"], worker_timeout_seconds=profile["worker_timeout_seconds"])
+    scorer_python = shutil.which(str(args.scorer_python))
+    if scorer_python is None:
+        raise ValueError("Scoring Python executable does not exist")
+    plan["scorer_python"] = str(Path(scorer_python).absolute())
+    plan["scorer_cache"] = vbench_context.cache_snapshot(profile["scorer_cache"])
     assets = profile["assets"]
     if not isinstance(assets, list) or not assets:
         raise ValueError("List the model and scorer weight/configuration assets to freeze")
@@ -69,6 +76,12 @@ def prepare(args):
             != plan["source_metadata_sha256"]
             or vbench.normalization(copied_scoring) != plan["scoring"]):
         raise ValueError("Metadata or scoring constants changed during preparation")
+    # The managed probe imports the actual scoring dependencies without generating
+    # media or loading scoring models. It is also retained in the frozen resources.
+    write_json(output / "quality.json", plan)
+    plan["scoring_context"] = probe_context(
+        plan, output, output / "qualification", launch=execute_trial,
+        deadline=time.monotonic() + plan["worker_timeout_seconds"])
     plan["resource_identity"] = vbench.protocol_resources_identity(output)
     write_json(output / "quality.json", plan)
     write_json(output / "resources.json", vbench.executable_files_identity(output))
@@ -144,6 +157,7 @@ def register(commands):
     for name in ("adapter", "vbench-root", "profile", "output"):
         freeze.add_argument("--" + name, type=Path, required=True)
     freeze.add_argument("--metadata", type=Path)
+    freeze.add_argument("--scorer-python", type=Path, default=Path(sys.executable))
     freeze.add_argument("--prompt-count", type=int, required=True)
     freeze.add_argument("--seed-count", type=int, default=1)
     freeze.add_argument("--first-seed", type=int, default=0)

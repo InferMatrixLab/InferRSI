@@ -3,9 +3,30 @@
 import os
 import shutil
 import sys
+import uuid
 
 from .artifacts import atomic_write_json, sha256, write_json
-from .validators import vbench
+from .validators import vbench, vbench_context
+
+
+def probe_context(plan, protocol, step, *, launch, deadline):
+    """Qualify the real scoring process before looking up any cached baseline."""
+    scratch = step / "scratch"
+    command = vbench_context.scorer_command(
+        protocol, ("--protocol", str(protocol), "--probe", "--result", "{result}"),
+        python=plan["scorer_python"], scratch=scratch)
+    record = launch(command, protocol, step, deadline, None,
+                    environment=vbench_context.worker_environment(plan, scratch),
+                    include_cleanup=True, launch_path=step.with_suffix(".launch.json"))
+    if (record.get("status") != "completed" or record.get("returncode") != 0
+            or record.get("cleanup_verified") is not True):
+        raise ValueError("Scoring context probe did not complete with confirmed cleanup")
+    context = vbench.read(step / "result.json")
+    if not isinstance(context, dict) or set(context) != {"runtime", "artifacts"}:
+        raise ValueError("Invalid actual scoring context probe")
+    if plan.get("scoring_context") is not None and context != plan["scoring_context"]:
+        raise ValueError("Actual scoring runtime/artifacts differ from the frozen context")
+    return context
 
 
 def source_identity(source):
@@ -55,8 +76,10 @@ def execute(plan, protocol, source, directory, binding, *, launch, deadline, pyt
         stages.append((stage, [python, str(protocol / "adapter/generate.py"),
                                "--candidate", str(source), "--request", str(request_path),
                                "--result", "{result}"]))
-    stages.append(("score", [python, str(protocol / "score.py"), "--protocol", str(protocol),
-                             "--run", str(directory), "--result", "{result}"]))
+    score_scratch = directory / "scorer-scratch"
+    stages.append(("score", vbench_context.scorer_command(
+        protocol, ("--protocol", str(protocol), "--run", str(directory), "--result", "{result}"),
+        python=plan["scorer_python"], scratch=score_scratch)))
     for stage, argv in stages:
         step = directory / "steps" / stage
         receipt = step / "execution.json"
@@ -70,7 +93,9 @@ def execute(plan, protocol, source, directory, binding, *, launch, deadline, pyt
             if source_identity(source) != binding["source_sha256"]:
                 raise ValueError("Generation source changed")
             record = launch(tuple(argv), protocol, step, deadline, None,
-                            environment=environment, include_cleanup=True,
+                            environment=(vbench_context.worker_environment(plan, score_scratch)
+                                         if stage == "score" else environment),
+                            include_cleanup=True,
                             launch_path=directory / ("launch-" + stage + ".json"))
         if (record.get("status") != "completed" or record.get("returncode") != 0
                 or record.get("cleanup_verified") is not True):
@@ -105,6 +130,9 @@ def evaluate(protocol, candidate, baseline, directory, cache, *, phase, attempt,
     if (phase == "baseline"
             and candidate_binding["source_sha256"] != baseline_binding["source_sha256"]):
         raise ValueError("A baseline-side quality check requires the same baseline source")
+    probe = directory / "context-probes" / uuid.uuid4().hex
+    probe_context(plan, protocol, probe,
+                  launch=launch, deadline=deadline)
     baseline_dir = cache / vbench.digest(baseline_binding)
     execute(plan, protocol, baseline, baseline_dir, baseline_binding,
             launch=launch, deadline=deadline, python=python)
@@ -123,7 +151,10 @@ def evaluate(protocol, candidate, baseline, directory, cache, *, phase, attempt,
     after.pop("resources.json", None)
     if after != resources:
         raise ValueError("Frozen video-quality protocol resources changed during execution")
-    retained = {}
+    retained = {"context-probes/" + probe.name + "/" + name: checksum
+                for name, checksum in vbench.files_identity(probe).items()}
+    retained["context-probes/" + probe.name + ".launch.json"] = sha256(
+        probe.with_suffix(".launch.json"))
     for label, source in (("baseline-evidence", baseline_dir),
                           ("candidate-evidence", candidate_dir)):
         completed = vbench.read(source / "completed.json")

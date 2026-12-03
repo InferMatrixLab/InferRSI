@@ -57,21 +57,47 @@ reuse the previous baseline cache. The profile must contain exactly:
   "provenance": {"model_revision": "<revision>", "scorer_environment": "<environment-id>"},
   "device": "cuda",
   "worker_timeout_seconds": 3600,
-  "assets": ["<absolute-model-weight-path>", "<absolute-scorer-weight-path>"]
+  "assets": ["<absolute-model-weight-path>"],
+  "scorer_cache": "<absolute-prepared-vbench-cache-directory>"
 }
 ```
 
 These media/timeout values illustrate a task profile, not repository acceptance
-defaults. List **all** external model/scorer weights and configuration files in
-`assets`; their byte digests are frozen and checked before and after evaluation,
-including cache reuse. The adapter does not discover undeclared dependencies or
-qualify device/software equivalence. Preinstall scorer dependencies, ffmpeg and
-ffprobe, and prepare upstream model caches. Upstream initialization can download
-missing models; it is executed only inside the managed scoring worker.
+defaults. List external generator weights and configuration files in `assets`;
+their byte digests are checked before and after evaluation, including cache reuse.
+The generator remains responsible for loading those declared inputs.
+
+`scorer_cache` must be a fully prepared classic VBench cache, including DINO's
+local code checkout, all scoring weights and any dependency model caches. Its
+files and execute bits are frozen. The worker supplies explicit local paths to
+every dimension, checks the actual imported VBench cache root, isolates HOME and
+derived caches, and blocks implicit downloads/fetch subprocesses. Missing files
+fail qualification; prepare dependencies and weights before freezing the protocol.
+An explicitly different `VBENCH_CACHE_DIR` is rejected before cache lookup.
+
+`prepare` runs a managed CPU qualification probe using `--scorer-python` (default:
+the current interpreter). The probe imports all scoring dimensions without
+generating media or loading their scoring models. It binds the actual interpreter,
+import search order, standard-library/dependency file trees (including imported
+editable-package roots), ffmpeg/ffprobe binaries and execution environment fields.
+The declared `scorer_environment` is provenance only. Scoring uses this frozen
+interpreter with isolated imports and a fresh bytecode prefix, independently of
+the generator's Python/PYTHONPATH. Materialize directory symlinks in the scoring
+environment and prepare any compiled extensions in advance.
+
+Every online evaluation launches a fresh managed context probe **before** checking
+the baseline cache. Scoring checks the context again before and after computing
+the dimensions, and retains it in the raw result. Changed dependencies, decoder
+binaries, cache paths, DINO code or weights require a newly prepared protocol and
+baseline. Context hashing reads full file contents and can be expensive for large
+environments/caches; it does not load or compare generated videos. It is an
+identity check, not a qualification of device/numerical equivalence or a security
+sandbox. Offline `assess` reads retained context and evidence only.
 
 ```bash
 inferrsi video-quality prepare \
   --adapter <adapter-directory> --vbench-root <vbench-checkout> \
+  --scorer-python <prepared-scoring-python> \
   --profile <profile.json> --output <quality-protocol-directory> \
   --prompt-count <x> --selection-seed <selection-seed> \
   --seed-count <s> --first-seed <first-seed> --max-loss-pct <loss-percent>

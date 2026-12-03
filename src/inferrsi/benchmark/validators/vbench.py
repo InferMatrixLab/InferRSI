@@ -28,7 +28,8 @@ VERSION = "vbench-fixed-target-v1"
 def evaluator_identity():
     root = Path(__file__).parents[1]
     return {name: sha256(root / name) for name in (
-        "validators/vbench.py", "validators/video.py", "video_quality.py",
+        "validators/vbench.py", "validators/vbench_context.py", "validators/video.py",
+        "video_quality.py",
     )}
 
 
@@ -214,8 +215,9 @@ def canonical_observations(plan, directory, identity):
     raw_path = directory / "steps/score/result.json"
     scored = read(raw_path)
     if (not isinstance(scored, dict) or scored.get("identity") != identity
-            or scored.get("media_contract_passed") is not True):
-        raise ValueError("Scorer identity or media integrity mismatch")
+            or scored.get("media_contract_passed") is not True
+            or scored.get("scoring_context") != plan["scoring_context"]):
+        raise ValueError("Scorer identity, actual scoring context or media integrity mismatch")
     results = scored["dimensions"]
     aggregate(plan, results)
     dimensions = {}

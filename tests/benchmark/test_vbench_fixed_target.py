@@ -12,7 +12,7 @@ import pytest
 
 from inferrsi.apps.workflows.video_quality import prepare
 from inferrsi.benchmark.artifacts import sha256, write_json
-from inferrsi.benchmark.validators import vbench
+from inferrsi.benchmark.validators import vbench, vbench_context, vbench_worker
 from inferrsi.benchmark.video_quality import evaluate, execute, identity
 from inferrsi.harness.executor.trials.external import execute_trial
 
@@ -76,7 +76,7 @@ def test_aggregate_keeps_group_weights_and_never_clamps():
 
 
 @pytest.fixture
-def quality_fixture(tmp_path):
+def quality_fixture(tmp_path, monkeypatch):
     upstream, adapter = tmp_path / "upstream", tmp_path / "adapter"
     (upstream / "vbench").mkdir(parents=True)
     (upstream / "vbench/__init__.py").write_text("# synthetic upstream\n")
@@ -99,40 +99,30 @@ def quality_fixture(tmp_path):
         "Path(sys.argv[2]).write_text(json.dumps({'metric':v['latency']}))\n")
     asset = tmp_path / "weights"
     asset.write_bytes(b"synthetic weights")
+    cache = tmp_path / "scorer-cache"
+    for relative in vbench_context.CACHE_FILES:
+        path = cache / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"synthetic scorer artifact")
+    config = upstream / "vbench/third_party/amt/cfgs/AMT-S.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text("# synthetic AMT configuration\n")
+    runtime = tmp_path / "runtime-dependency"
+    runtime.write_bytes(b"synthetic installed scorer dependency")
+    monkeypatch.setattr(vbench_worker, "__file__",
+                        str(Path(__file__).parents[1] / "fixtures/vbench_score.py"))
+    monkeypatch.delenv("VBENCH_CACHE_DIR", raising=False)
     profile = tmp_path / "profile.json"
     write_json(profile, {"generation": {"steps": 20, "layout": "batch1"},
                          "media_contract": make_plan()["media_contract"],
-                         "provenance": {"model": "synthetic fixture"}, "assets": [str(asset)],
+                         "provenance": {"model": "synthetic fixture",
+                                        "fixture_runtime": str(runtime)},
+                         "assets": [str(asset)], "scorer_cache": str(cache),
                          "device": "cpu", "worker_timeout_seconds": 40})
     protocol = tmp_path / "protocol"
     prepare(Namespace(output=protocol, adapter=adapter, vbench_root=upstream, profile=profile,
                       metadata=None, prompt_count=2, seed_count=1, first_seed=42,
-                      selection_seed=19, max_loss_pct=1))
-    # Replace the GPU worker with an explicitly frozen synthetic scorer. We test
-    # process execution/coverage here; this is not an upstream model/scorer run.
-    (protocol / "score.py").write_text(
-        "import argparse,json\nfrom pathlib import Path\n"
-        "p=argparse.ArgumentParser()\n"
-        "for n in ('protocol','run','result'): p.add_argument('--'+n,required=True)\n"
-        "a=p.parse_args(); run=Path(a.run)\n"
-        "plan=json.loads((Path(a.protocol)/'quality.json').read_text())\n"
-        "meta=json.loads((run/'metadata.json').read_text()); dimensions={}\n"
-        "for d in plan['scoring']['DIM_WEIGHT']:\n"
-        " name=d.replace(' ','_'); rows=[]\n"
-        " for m in meta:\n"
-        "  if name in m['dimension']:\n"
-        "   for video in m['video_list']:\n"
-        "    config=json.loads(Path(video).read_text()); score=config['quality']\n"
-        "    rows.append({'video_path':video,'video_results':score})\n"
-        " dimensions[name]=[sum(r['video_results'] for r in rows)/len(rows),rows]\n"
-        "Path(a.result).write_text(json.dumps({'identity':json.loads("
-        "(run/'identity.json').read_text()),'media_contract_passed':True,'dimensions':dimensions}))\n")
-    plan = vbench.read(protocol / "quality.json")
-    plan["resource_identity"] = vbench.protocol_resources_identity(protocol)
-    write_json(protocol / "quality.json", plan)
-    resources = vbench.executable_files_identity(protocol)
-    resources.pop("resources.json")
-    write_json(protocol / "resources.json", resources)
+                      selection_seed=19, max_loss_pct=1, scorer_python=Path(sys.executable)))
     baseline, candidate = tmp_path / "baseline", tmp_path / "candidate"
     for source, quality in ((baseline, 1), (candidate, 0.995)):
         source.mkdir()
@@ -156,8 +146,12 @@ def test_full_target_cache_resume_and_independent_final(quality_fixture, tmp_pat
     assert result["completed"] == {"videos": 2, "dimensions": 16}
     protocol, baseline, candidate, cache, output = quality_fixture
     receipts = {p: p.stat().st_mtime_ns for p in cache.rglob("execution.json")}
-    candidate_receipts = {p: p.stat().st_mtime_ns for p in output.rglob("execution.json")}
-    assert run_fixture(quality_fixture) == result
+    candidate_receipts = {p: p.stat().st_mtime_ns
+                          for p in (output / "candidate-quality").rglob("execution.json")}
+    resumed = run_fixture(quality_fixture)
+    assert {k: v for k, v in resumed.items() if k != "retained_evidence"} == {
+        k: v for k, v in result.items() if k != "retained_evidence"}
+    assert len(list((output / "context-probes").glob("*/result.json"))) == 2
     assert {p: p.stat().st_mtime_ns for p in candidate_receipts} == candidate_receipts
     final = run_fixture(quality_fixture, phase="final", attempt="final-1",
                         directory=tmp_path / "final")
@@ -365,8 +359,6 @@ def test_retained_copies_assess_without_original_directories(quality_fixture, tm
 
 
 def test_upstream_worker_receives_full_target_once_per_dimension(quality_fixture, monkeypatch):
-    from inferrsi.benchmark.validators import vbench_worker
-
     protocol, _, candidate, _, directory = quality_fixture
     directory.mkdir()
     plan = vbench.read(protocol / "quality.json")
@@ -374,6 +366,7 @@ def test_upstream_worker_receives_full_target_once_per_dimension(quality_fixture
     write_json(directory / "identity.json", binding)
     write_json(directory / "metadata.json", plan["metadata"])
     calls = []
+    bindings, _ = vbench_context.fixed_bindings(plan, protocol)
     upstream = types.ModuleType("vbench")
     for dimension in vbench.DIMENSIONS:
         module = types.ModuleType("vbench." + dimension)
@@ -382,6 +375,7 @@ def test_upstream_worker_receives_full_target_once_per_dimension(quality_fixture
             entries = vbench.read(metadata_path)
             assert len(entries) == plan["prompt_count"]
             assert device == "cpu"
+            assert submodules == bindings[dimension]
             calls.append(dimension)
             return 0.9, []
 
@@ -390,16 +384,114 @@ def test_upstream_worker_receives_full_target_once_per_dimension(quality_fixture
     distributed = types.ModuleType("vbench.distributed")
     distributed.get_world_size = lambda: 1
     utils = types.ModuleType("vbench.utils")
-    utils.init_submodules = lambda dimensions, **kwargs: dict.fromkeys(dimensions)
+    utils.__file__ = str(protocol / "scorer/vbench/utils.py")
+    utils.CACHE_DIR = plan["scorer_cache"]["path"]
+    utils.init_submodules = lambda *a, **k: pytest.fail("automatic artifact initialization")
+    upstream.utils = utils
     monkeypatch.setitem(sys.modules, "vbench", upstream)
     monkeypatch.setitem(sys.modules, "vbench.distributed", distributed)
     monkeypatch.setitem(sys.modules, "vbench.utils", utils)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(vbench_context, "runtime_identity",
+                        lambda *a: plan["scoring_context"]["runtime"])
     clip = types.SimpleNamespace(luma=types.SimpleNamespace(shape=(8, 8, 8)),
                                  fps="8/1", display_rotation=None)
     monkeypatch.setattr(vbench_worker, "load_clip", lambda *a: clip)
     scored = vbench_worker.score(protocol, directory)
     assert calls == list(vbench.DIMENSIONS)
     assert scored["identity"] == binding and scored["media_contract_passed"] is True
+    assert scored["scoring_context"] == plan["scoring_context"]
     distributed.get_world_size = lambda: 2
     with pytest.raises(ValueError, match="one scoring process"):
         vbench_worker.score(protocol, directory)
+
+
+@pytest.mark.parametrize("change", ["runtime", "artifact", "dino-code", "cache-selector"])
+def test_actual_context_drift_cannot_reuse_cached_baseline(quality_fixture, monkeypatch, change):
+    result = run_fixture(quality_fixture)
+    protocol, baseline, candidate, cache, directory = quality_fixture
+    plan = vbench.read(protocol / "quality.json")
+    old_receipts = {p: sha256(p) for root in (cache, directory / "candidate-quality")
+                    for p in root.rglob("execution.json")}
+    if change == "runtime":
+        Path(plan["provenance"]["fixture_runtime"]).write_bytes(b"changed installed dependency")
+    elif change == "cache-selector":
+        other = protocol.parent / "other-cache"
+        shutil.copytree(plan["scorer_cache"]["path"], other)
+        monkeypatch.setenv("VBENCH_CACHE_DIR", str(other))
+    else:
+        relative = ("dino_model/facebookresearch_dino_main/hubconf.py" if change == "dino-code"
+                    else "clip_model/ViT-B-32.pt")
+        (Path(plan["scorer_cache"]["path"]) / relative).write_bytes(b"changed actual scorer input")
+    # No protocol, candidate, declared model asset or baseline bytes changed.
+    assert vbench.read(protocol / "quality.json") == plan
+    assert sha256(plan["assets"][0]["path"]) == plan["assets"][0]["sha256"]
+    launches = []
+
+    def launch(argv, *args, **kwargs):
+        launches.append(argv)
+        return execute_trial(argv, *args, **kwargs)
+
+    with pytest.raises(ValueError, match="probe did not complete|differs from the frozen"):
+        evaluate(protocol, candidate, baseline, directory, cache, phase="search", attempt="round-1",
+                 launch=launch, deadline=time.monotonic() + 40)
+    assert all("--probe" in command for command in launches)
+    assert {p: sha256(p) for p in old_receipts} == old_receipts
+    # Offline reassessment uses the retained old context, never the live environment.
+    assessed = vbench.assess(plan, Path(result["baseline_evidence"]).parent,
+                             Path(result["candidate_evidence"]).parent,
+                             result["baseline_identity"], result["candidate_identity"])
+    assert assessed["verdict"] == "PASS"
+
+
+@pytest.mark.parametrize("editable", [False, True])
+def test_actual_runtime_identity_binds_dependency_and_interpreter_bytes(tmp_path, monkeypatch,
+                                                                       editable):
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    dependency = runtime / "installed.py"
+    dependency.write_bytes(b"version A")
+    python = tmp_path / "python"
+    python.write_bytes(b"interpreter A")
+    search = tmp_path / "empty-search" if editable else runtime
+    search.mkdir(exist_ok=True)
+    monkeypatch.setattr(sys, "path", [str(search), str(search / "missing.zip")])
+    monkeypatch.setattr(sys, "executable", str(python))
+    monkeypatch.setattr(vbench_context, "imported_paths", lambda: [runtime] if editable else [])
+    monkeypatch.setattr(vbench_context.shutil, "which", lambda name: None)
+    before = vbench_context.runtime_identity(tmp_path / "protocol", tmp_path / "cache")
+    dependency.write_bytes(b"version B")
+    after = vbench_context.runtime_identity(tmp_path / "protocol", tmp_path / "cache")
+    assert after != before and after["python"] == before["python"]
+    python.write_bytes(b"interpreter B")
+    assert vbench_context.runtime_identity(tmp_path / "protocol", tmp_path / "cache") != after
+
+
+def test_scorer_command_isolates_python_and_fixed_artifacts(quality_fixture):
+    result = run_fixture(quality_fixture)
+    plan = vbench.read(quality_fixture[0] / "quality.json")
+    step = Path(result["candidate_evidence"]).parent / "steps/score/execution.json"
+    execution = vbench.read(step)
+    # The receipt's actual command uses frozen scoring Python and isolated imports.
+    command = execution["argv"]
+    assert command[0] == plan["scorer_python"]
+    assert "-I" in command and "-B" in command
+
+
+def test_missing_fixed_artifact_fails_without_downloading(quality_fixture):
+    protocol = quality_fixture[0]
+    plan = vbench.read(protocol / "quality.json")
+    (Path(plan["scorer_cache"]["path"]) / vbench_context.CACHE_FILES[0]).unlink()
+    with pytest.raises(ValueError, match="missing artifacts"):
+        vbench_context.fixed_bindings(plan, protocol)
+
+
+def test_download_guard_allows_local_hostname_but_blocks_network_and_fetchers(monkeypatch):
+    guards = []
+    monkeypatch.setattr(sys, "addaudithook", guards.append)
+    vbench_context.block_implicit_downloads()
+    guards[0]("socket.gethostname", ())
+    for event, arguments in (("socket.connect", ()), ("urllib.Request", ()),
+                             ("subprocess.Popen", ("wget",))):
+        with pytest.raises(RuntimeError):
+            guards[0](event, arguments)
