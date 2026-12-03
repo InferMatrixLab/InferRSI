@@ -72,7 +72,55 @@ def _instances(root, owner):
             pending.append(state)
 
 
-def _added_fields(before, after):
+def _check_keyword_prefix(before, receiver, cls):
+    # A new parameter is present even when omitted by the caller. Calls and
+    # descriptors can inspect this frame, and **kwargs used to receive its name.
+    if before.args.kwarg or _setter(cls) is not None:
+        syntax.reject("new constructor keywords need ordinary unambiguous field storage")
+    arguments = {
+        arg.arg for arg in (*before.args.posonlyargs, *before.args.args, *before.args.kwonlyargs)
+    }
+    for stmt in before.body:
+        if isinstance(stmt, ast.Pass) or syntax.docstring([stmt]) is not None:
+            continue
+        target = (
+            stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 else None
+        )
+        if not (
+            isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == receiver
+            and not target.attr.startswith("__")
+            and all(target.attr not in syntax.raw_namespace(base) for base in _mro(cls))
+            and (
+                isinstance(stmt.value, ast.Constant)
+                or isinstance(stmt.value, ast.Name)
+                and stmt.value.id in arguments
+            )
+        ):
+            syntax.reject(
+                "new constructor keywords need a prefix of plain argument or literal stores"
+            )
+
+
+def added_keyword_stub(before, after):
+    """Evaluate only newly introduced defaults and annotations at commit."""
+    stub = copy(after)
+    count = len(before.args.kwonlyargs)
+    stub.args = ast.arguments(
+        posonlyargs=[],
+        args=[],
+        vararg=None,
+        kwonlyargs=after.args.kwonlyargs[count:],
+        kw_defaults=after.args.kw_defaults[count:],
+        kwarg=None,
+        defaults=[],
+    )
+    stub.returns = None
+    return stub
+
+
+def _added_fields(before, after, cls):
     """Require the original constructor as a prefix, followed by direct field writes."""
     if before.decorator_list or after.decorator_list:
         syntax.reject("instance repair requires a plain constructor")
@@ -92,6 +140,8 @@ def _added_fields(before, after):
     count = len(old.kwonlyargs)
     if any(item is None for item in new.kw_defaults[count:]):
         syntax.reject("new constructor parameters need defaults")
+    if new.kwonlyargs[count:]:
+        _check_keyword_prefix(before, receiver, cls)
     new.kwonlyargs, new.kw_defaults = new.kwonlyargs[:count], new.kw_defaults[:count]
     if syntax.shape(old) != syntax.shape(new) or syntax.shape(before.returns) != syntax.shape(
         after.returns
@@ -123,6 +173,11 @@ def _added_fields(before, after):
             or stmt.value is None
         ):
             syntax.reject("constructor repair only adds direct instance field assignments")
+        if any(
+            isinstance(node, (ast.NamedExpr, ast.Lambda, ast.comprehension))
+            for node in ast.walk(stmt)
+        ):
+            syntax.reject("a repaired field expression must preserve constructor local bindings")
         added[target.attr] = stmt
     new_targets = {
         id(stmt.targets[0] if isinstance(stmt, ast.Assign) else stmt.target)
@@ -242,7 +297,7 @@ class InstanceRepair:
         )
         if lookup is not object.__getattribute__:
             syntax.reject("custom instance field lookup requires restart")
-        self.receiver, self.statements = _added_fields(before, after)
+        self.receiver, self.statements = _added_fields(before, after, cls)
         if any(
             name in syntax.raw_namespace(base) for base in _mro(cls) for name in self.statements
         ):

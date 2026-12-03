@@ -76,8 +76,18 @@ unconditional new assignments such as `self.enabled = False`,
 the field and preserves existing values. Append these assignments after the
 complete original initialization so reads through existing aliases see the
 same fields on hot and newly constructed instances. A return that can skip the
-assignments requires restart. New optional keyword-only arguments can supply
-fields in future constructors.
+assignments requires restart. Appended expressions must preserve local bindings.
+
+A new optional keyword-only argument is supported when the original constructor
+only stores its arguments or literals into plain fields, with an ordinary
+setter and no `**kwargs`. This preserves old argument binding, including the
+identity of existing positional and keyword defaults. A constructor that calls
+helpers, uses descriptors, or otherwise inspects its frame can keep its
+signature and initialize a new field from existing input at the end. For
+example, set the limit in the configuration before constructing new layers
+and source the same limit from each existing layer's configuration in its
+repair. Replacing an enrolled field after construction enters `in_doubt`
+on uninstall if the original installed binding is no longer there.
 
 For a computed value or an existing reference, specify the binding for each
 live instance explicitly. The following example copies a per-layer flag,

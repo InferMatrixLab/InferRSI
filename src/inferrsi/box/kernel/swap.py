@@ -29,7 +29,7 @@ from ..patch import PatchSpec, validate_source
 from ..protocol import MAX_SOURCE_BYTES, BoxError, source_hash
 from . import jit, syntax
 from .journal import MISSING, Journal
-from .repair import InstanceRepair
+from .repair import InstanceRepair, added_keyword_stub
 from .witness import HIT_HOOK, ensure_hook, record_hit
 
 _UNSUPPORTED_FLAGS = inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR
@@ -1509,11 +1509,10 @@ class ManagedModule:
                     jit.prepare(binding.kernel, filename, patch.source, after),
                 )
                 continue
-            stub = (
-                _definition_unit(after, flags, filename, shell=shell, stub=True)
-                if changed_signature
-                else None
-            )
+            stub = None
+            if changed_signature:
+                stub_node = added_keyword_stub(before, after) if target in plan.repairs else after
+                stub = _definition_unit(stub_node, flags, filename, shell=shell, stub=True)
             python[target] = path, canonical, stub, before
 
         if patch.repairs.keys() != {name.partition(".")[0] for name in plan.repairs}:
@@ -1612,7 +1611,7 @@ class ManagedModule:
             )
         journal.mapping(self.bindings, name, binding)
 
-    def _apply_code(self, name, compiled, journal, run):
+    def _apply_code(self, name, compiled, journal, run, *, added_keywords=False):
         binding = self.bindings[name]
         if compiled.native is not None:
             scope = jit.record_change(
@@ -1627,7 +1626,17 @@ class ManagedModule:
             for reference, code in compiled.nested:
                 if (nested := reference()) is not None:
                     journal.attr(nested, "__code__", code)
-            if defaults is not None:
+            if defaults is not None and added_keywords:
+                for attr in ("__kwdefaults__", "__annotations__"):
+                    values = getattr(defaults, attr)
+                    if values:
+                        current = getattr(function, attr)
+                        if current is None:
+                            current = {}
+                            journal.attr(function, attr, current)
+                        for key, value in values.items():
+                            journal.mapping(current, key, value)
+            elif defaults is not None:
                 for attr in ("__defaults__", "__kwdefaults__", "__annotations__"):
                     journal.attr(function, attr, getattr(defaults, attr))
             journal.attr(function, "__doc__", compiled.canonical.co_consts[0])
@@ -1678,7 +1687,9 @@ class ManagedModule:
                 if code is None:
                     compiled = plan.codes[name]
                     if compiled.native is None:
-                        self._apply_code(name, compiled, journal, run)
+                        self._apply_code(
+                            name, compiled, journal, run, added_keywords=name in plan.repairs
+                        )
                     continue
                 self._run_definition(name, code, run, journal=journal)
             else:

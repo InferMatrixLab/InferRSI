@@ -463,3 +463,137 @@ def test_new_fields_follow_existing_constructor_alias_reads(lab):
     assert all(
         vars(obj) == {"config": root["config"], "route": False} for obj in [*root["layers"], fresh]
     )
+
+
+@pytest.mark.parametrize(
+    "lab",
+    [
+        BASE.replace("ROWS = 2", "ROWS = 2\nlimit = 8").replace(
+            "self.config = config", "self.config = config\n        self.route = limit"
+        ),
+        BASE.replace("ROWS = 2", "ROWS = 2\nlimit = 8").replace(
+            "self.config = config", "self.config = config\n        self.route = (lambda: limit)()"
+        ),
+        BASE.replace(
+            "self.config = config",
+            "self.config = config\n        self.route = locals().get('limit', 8)",
+        ),
+        BASE.replace("self, config):", "self, config, **options):").replace(
+            "self.config = config",
+            "self.config = config\n        self.route = options.get('limit', 8)",
+        ),
+    ],
+    indirect=True,
+)
+def test_new_keyword_must_preserve_original_bindings(lab):
+    box, _, mod, root, _ = lab
+    original = box.source(mod.__name__)["details"]["source"]
+    candidate_source = original.replace("self, config", "self, config, *, limit=2", 1)
+    candidate_source = candidate_source.replace(
+        "\n    def run", "        self.max_rows = limit\n\n    def run"
+    )
+    spec = replace(
+        patch(box, mod.__name__, candidate_source), repairs={"Layer": {"max_rows": {"value": 2}}}
+    )
+    code = mod.Layer.__init__.__code__
+    assert box.install(spec)["code"] == "restart_required"
+    assert mod.Layer.__init__.__code__ is code and not box.isolated
+    assert all(obj.route == 8 and not hasattr(obj, "max_rows") for obj in root["layers"])
+    assert box.check("run", 2)["details"]["output"] == 3
+
+
+@pytest.mark.parametrize(
+    "lab",
+    [
+        BASE.replace(
+            "class Layer:",
+            "calls = []\n\ndef initial():\n    calls.append(1)\n    return []\n\nclass Layer:",
+        )
+        .replace("self, config):", "self, config, history=initial(), *, routes=initial()):")
+        .replace(
+            "self.config = config",
+            "self.config = config\n        self.history = history\n        self.routes = routes",
+        )
+    ],
+    indirect=True,
+)
+def test_adding_keyword_preserves_existing_default_objects(lab):
+    box, _, mod, root, state = lab
+    ctor = mod.Layer.__init__
+    positional, keywords = ctor.__defaults__, ctor.__kwdefaults__
+    history, routes = positional[0], keywords["routes"]
+    history.append("old")
+    original = box.source(mod.__name__)["details"]["source"]
+    new = original.replace("routes=initial()):", "routes=initial(), limit: int=4):")
+    new = new.replace("\n    def run", "        self.max_rows = limit\n\n    def run")
+    spec = replace(patch(box, mod.__name__, new), repairs={"Layer": {"max_rows": {"value": 4}}})
+    state.fail = True
+    assert box.install(spec)["code"] == "rolled_back"
+    assert list(keywords) == ["routes"] and "limit" not in ctor.__annotations__
+    assert box.install(replace(spec, generation=box.identity.generation))["code"] == "ok"
+    born = mod.Layer(root["config"], limit=6)
+    assert born.max_rows == 6 and born.history is history and born.routes is routes
+    assert ctor.__defaults__ is positional and ctor.__kwdefaults__ is keywords
+    assert mod.calls == [1, 1]
+    assert box.uninstall()["code"] == "ok"
+    assert list(keywords) == ["routes"] and "limit" not in ctor.__annotations__
+    assert ctor.__defaults__ is positional and ctor.__kwdefaults__ is keywords
+
+
+@pytest.mark.parametrize("change_after_creation", [False, True])
+@pytest.mark.parametrize(
+    "lab",
+    [
+        BASE.replace(
+            "class Layer:", "def setup(layer):\n    layer.ready = True\n\nclass Layer:"
+        ).replace("self.config = config", "self.config = config\n        setup(self)")
+    ],
+    indirect=True,
+)
+def test_complex_constructor_uses_existing_config_with_renamed_kernel(lab, change_after_creation):
+    box, _, mod, root, _ = lab
+    root["config"]["rows"] = 4
+    original = box.source(mod.__name__)["details"]["source"]
+    new = (
+        original.replace(
+            "        setup(self)", "        setup(self)\n        self.max_rows = config['rows']"
+        ).replace("return kernel.run(x)", "return kernel_v2.run(x, self.max_rows)")
+        + "\n@jit\ndef kernel_v2(x, rows):\n    return x + rows\n"
+    )
+    spec = replace(
+        patch(box, mod.__name__, new),
+        repairs={"Layer": {"max_rows": {"from": "instance.config.rows"}}},
+    )
+    assert box.install(spec)["code"] == "ok"
+    assert box.check("run", 3)["details"]["output"] == 7
+    born = mod.Layer({"rows": 8})
+    assert born.ready and born.run(3) == 11
+    if change_after_creation:
+        born.max_rows = 9
+        assert box.uninstall()["code"] == "in_doubt" and box.isolated
+        assert born.max_rows == 9
+    else:
+        assert box.uninstall()["code"] == "ok"
+        assert all(not hasattr(obj, "max_rows") and obj.ready for obj in [*root["layers"], born])
+        assert born.run(3) == 4 and not hasattr(mod, "kernel_v2")
+
+
+@pytest.mark.parametrize("suffix", ["self.flag = (limit := 2)", "self.flag: (limit := 2) = True"])
+@pytest.mark.parametrize(
+    "lab",
+    [
+        BASE.replace("ROWS = 2", "ROWS = 2\nlimit = 8").replace(
+            "self.config = config", "self.config = config\n        self.route = limit"
+        )
+    ],
+    indirect=True,
+)
+def test_field_cannot_turn_an_original_global_into_a_local(lab, suffix):
+    box, _, mod, root, _ = lab
+    original = box.source(mod.__name__)["details"]["source"]
+    candidate_source = original.replace("\n    def run", "        " + suffix + "\n\n    def run")
+    spec = replace(
+        patch(box, mod.__name__, candidate_source), repairs={"Layer": {"flag": {"value": True}}}
+    )
+    assert box.install(spec)["code"] == "restart_required"
+    assert all(obj.route == 8 and not hasattr(obj, "flag") for obj in root["layers"])
