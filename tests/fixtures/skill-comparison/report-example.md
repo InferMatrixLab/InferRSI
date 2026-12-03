@@ -88,3 +88,5 @@ Candidate output and grading evidence for the regression:
   }
 }
 ```
+
+<!-- Temporary docs-only probe for the two Actions event policies. -->
