@@ -46,7 +46,10 @@ receipt. Zero readable trials stay refused so the round can retry. A FAIL
 assess on any replica retains the whole close even if trial collection then
 errors. Promotion copies only the files the snapshot verified,
 and only when that snapshot still matches the candidate fingerprint stored for
-one completed replica run. Repository metadata is omitted, and a symlink is
+one completed replica run. Metrics that clear the promote gate are not a
+finalized close yet: ``gate.json`` stays ``refused`` / ``finalized=false``
+until that snapshot binds, so a binding failure cannot replay as promote.
+Repository metadata is omitted, and a symlink is
 refused instead of followed. Any other completed verdict retains the incumbent
 and writes ``knowledge/joint-failure.json``. A build that started and exited
 non-zero closes the round as retained and keeps the exit code. A joint
@@ -2081,17 +2084,6 @@ def _close_round_holding_lock(
                 run_dir=str(evidence_dir),
             )
 
-        _write_joint_close_evidence(
-            evidence_dir,
-            replicas=replicas_meta,
-            samples=gate_samples,
-            receipt_plan=gate_plan,
-            minimum_pairs=minimum_pairs,
-            better=better,
-            min_improvement_pct=min_improvement_pct,
-            promotable=promotable,
-            status="closed",
-        )
         verdict = decide_joint_close_from_evidence(
             replicas=replicas_meta,
             samples=gate_samples,
@@ -2106,9 +2098,21 @@ def _close_round_holding_lock(
             improvement = _paired_improvement_pct(
                 verdict["incumbent"], verdict["candidate"], plan["metric"]["better"]
             )
+        evidence_kwargs = dict(
+            replicas=replicas_meta,
+            samples=gate_samples,
+            receipt_plan=gate_plan,
+            minimum_pairs=minimum_pairs,
+            better=better,
+            min_improvement_pct=min_improvement_pct,
+            promotable=promotable,
+        )
         if verdict["verdict"] != "promote":
             # Assess hard-rejects stay FAIL in the joint-failure note; the close
             # body still records retained/retain for the round outcome.
+            _write_joint_close_evidence(
+                evidence_dir, status="closed", **evidence_kwargs
+            )
             failure_verdict = (
                 "FAIL"
                 if verdict["reason"]
@@ -2140,17 +2144,24 @@ def _close_round_holding_lock(
                 run_dir=str(evidence_dir),
             )
 
+        # Metrics cleared promote, but gate stays refused until the measured
+        # snapshot binds. A binding miss must not replay as promote.
         if promote_run_dir is None:
+            reason = "no replica left a promotable snapshot"
+            _write_joint_close_evidence(
+                evidence_dir, status="refused", reason=reason, **evidence_kwargs
+            )
             return {
                 "status": "refused",
                 "composition": JOINT_COMPOSITION,
-                "reason": "no replica left a promotable snapshot",
+                "reason": reason,
                 "composed": composed,
                 "dropped": dropped,
                 "devices": devices_all,
                 "replicas": replicas_meta,
                 "pairs": verdict["pairs"],
                 "dropped_pairs": verdict["dropped"],
+                "run_dir": str(evidence_dir),
             }
         successor = round_dir / "successor"
         try:
@@ -2164,6 +2175,9 @@ def _close_round_holding_lock(
         except (OSError, ValueError, KeyError, TypeError) as exc:
             if successor.exists():
                 shutil.rmtree(successor)
+            _write_joint_close_evidence(
+                evidence_dir, status="refused", reason=str(exc), **evidence_kwargs
+            )
             return {
                 "status": "refused",
                 "composition": JOINT_COMPOSITION,
@@ -2174,10 +2188,11 @@ def _close_round_holding_lock(
                 "replicas": replicas_meta,
                 "pairs": verdict["pairs"],
                 "dropped_pairs": verdict["dropped"],
-                "run_dir": str(promote_run_dir),
+                "run_dir": str(evidence_dir),
                 "verdict": verdict["verdict"],
                 "improvement_pct": improvement,
             }
+        _write_joint_close_evidence(evidence_dir, status="closed", **evidence_kwargs)
         return finish(
             accepted=True,
             retained=False,

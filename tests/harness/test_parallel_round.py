@@ -1975,6 +1975,14 @@ def test_promotion_refuses_a_file_changed_after_measurement(tmp_path, monkeypatc
     assert refused["reason"] == "promoted tree does not match the measured snapshot"
     assert not (round_dir / "successor").exists()
     assert not (round_dir / "close.json").exists()
+    evidence = round_dir / "runs" / "joint-close"
+    gate = json.loads((evidence / "gate.json").read_text(encoding="utf-8"))
+    assert gate["status"] == "refused"
+    assert gate["finalized"] is False
+    assert "promoted tree does not match" in gate["reason"]
+    replayed = replay_joint_close_evidence(evidence)
+    assert replayed["status"] == "refused"
+    assert replayed.get("verdict") != "promote"
     joint = round_dir / "candidates" / "joint-close" / "knobs" / "a.txt"
     assert joint.read_text(encoding="utf-8") == "changed-after-measure"
 
