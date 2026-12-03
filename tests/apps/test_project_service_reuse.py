@@ -1817,6 +1817,67 @@ def test_snapshot_batches_binary_and_empty_git_blobs(campaign):
 
 
 @pytest.mark.parametrize(
+    ("suffix", "listings"), [("", 1), ("x" * 80, 2)], ids=["single-batch", "bounded-arguments"],
+)
+def test_snapshot_batches_tree_lookups_for_explicit_includes(
+    campaign, monkeypatch, suffix, listings,
+):
+    repo = campaign["repo"]
+    payloads = {f"inputs/part {i:03}{suffix}.bin": bytes([i]) * 4096 for i in range(126)}
+    payloads.update({"inputs/group/executable-é.bin": b"\0\r\n", "inputs/group/empty": b""})
+    executable = repo / "inputs/group/executable-é.bin"
+    for name, content in {**payloads, "inputs/group-other/undeclared": b"excluded"}.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    executable.chmod(0o755)
+    subprocess.run(["git", "-C", str(repo), "add", "inputs"], check=True)
+    subprocess.run(["git", "-C", str(repo), "update-index", "--chmod=+x", "--",
+                    executable.relative_to(repo).as_posix()], check=True)
+    commit(repo)
+    includes = [*reversed(payloads), "inputs/group", "inputs/group/empty"]
+    revision = executor.service_revision(repo, includes)
+    executable.write_bytes(b"uncommitted worktree bytes")
+
+    run = subprocess.run
+    commands = []
+
+    def count_restore(argv, **options):
+        commands.append(argv[4])
+        assert "--no-replace-objects" in argv
+        assert options["env"]["GIT_CONFIG_NOSYSTEM"] == "1"
+        assert 0 < options["timeout"] <= 60
+        return run(argv, **options)
+
+    monkeypatch.setattr(subprocess, "run", count_restore)
+    destination = repo.parent / "snapshot"
+    executor.retain_service_revision(
+        repo, destination, includes, revision,
+        private_snapshot=True, deadline=time.monotonic() + 60,
+    )
+    assert commands == ["ls-tree"] * listings + ["cat-file"]
+    assert {p.relative_to(destination).as_posix(): p.read_bytes()
+            for p in destination.rglob("*") if p.is_file()} == payloads
+    if os.name == "posix":
+        assert stat.S_IMODE((destination / executable.relative_to(repo)).stat().st_mode) == 0o555
+        assert stat.S_IMODE((destination / "inputs/group/empty").stat().st_mode) == 0o444
+
+
+def test_snapshot_preserves_git_literal_pathspecs(campaign):
+    repo = campaign["repo"]
+    (repo / "other.txt").write_bytes(b"selected")
+    subprocess.run(["git", "-C", str(repo), "add", "other.txt"], check=True)
+    commit(repo)
+    revision = executor.service_revision(repo, ["engine.py", "other.txt"])
+    destination = repo.parent / "snapshot"
+    executor.retain_service_revision(
+        repo, destination, ["engine.py", ":(literal)other.txt"], revision,
+    )
+    assert {p.name for p in destination.iterdir()} == {"engine.py", "other.txt"}
+    assert (destination / "other.txt").read_bytes() == b"selected"
+
+
+@pytest.mark.parametrize(
     ("block_count", "source_mode", "restored_mode"),
     [(16, 0o755, 0o555), (64, 0o644, 0o444)],
     ids=["executable-16mib", "regular-64mib"],
@@ -1865,9 +1926,11 @@ def test_large_blob_restore_uses_bounded_python_memory(
         assert stat.S_IMODE((restored / "c tail").stat().st_mode) == 0o444
 
 
+@pytest.mark.parametrize("includes", [None, ["model.bin", "Model.bin"]],
+                         ids=["tree-order", "include-order"])
 @pytest.mark.parametrize("fold_names", [False, True], ids=["host-filesystem", "aliased-paths"])
 @pytest.mark.parametrize("large_first", [False, True], ids=["small-first", "large-first"])
-def test_snapshot_case_variant_blobs(campaign, monkeypatch, fold_names, large_first):
+def test_snapshot_case_variant_blobs(campaign, monkeypatch, fold_names, large_first, includes):
     repo = campaign["repo"]
     destination = repo.parent / "snapshot"
     large = b"b" * (8 * 1024 * 1024 + 1)
@@ -1895,11 +1958,11 @@ def test_snapshot_case_variant_blobs(campaign, monkeypatch, fold_names, large_fi
     marker.touch()
     if fold_names or marker.with_name("caseprobe").exists():
         with pytest.raises(FileExistsError):
-            executor.retain_service_revision(repo, destination, None, revision)
+            executor.retain_service_revision(repo, destination, includes, revision)
         retained, = destination.iterdir()
-        assert retained.read_bytes() == first
+        assert retained.read_bytes() == (first if includes is None else second)
     else:
-        executor.retain_service_revision(repo, destination, None, revision)
+        executor.retain_service_revision(repo, destination, includes, revision)
         assert (destination / "Model.bin").read_bytes() == first
         assert (destination / "model.bin").read_bytes() == second
 
@@ -1971,7 +2034,8 @@ def test_execution_preserves_tree_inputs_despite_export_attributes(campaign, att
 
 
 @pytest.mark.parametrize("invalid", ["missing", "symlink"])
-def test_tree_snapshot_rejects_missing_or_special_declared_input(campaign, invalid):
+@pytest.mark.parametrize("valid", ["engine.py", "."])
+def test_tree_snapshot_rejects_missing_or_special_declared_input(campaign, invalid, valid):
     repo = campaign["repo"]
     if invalid == "symlink":
         (repo / invalid).symlink_to("engine.py")
@@ -1982,7 +2046,7 @@ def test_tree_snapshot_rejects_missing_or_special_declared_input(campaign, inval
     ).strip()
     destination = repo.parent / "snapshot"
     with pytest.raises(ValueError, match="missing|symbolic"):
-        executor.retain_service_revision(repo, destination, ["engine.py", invalid], revision)
+        executor.retain_service_revision(repo, destination, [valid, invalid], revision)
     assert not destination.exists()
 
 

@@ -206,7 +206,56 @@ def service_revision(source, includes):
     return commit
 
 
+_TREE_INCLUDE_BATCH_BYTES = 8 * 1024
 _BLOB_BATCH_BYTES = 8 * 1024 * 1024
+
+
+def _tree_include_batches(includes):
+    batch = []
+    size = 0
+    for name in includes or ["."]:
+        relative = Path(name)
+        if relative.is_absolute() or ".." in relative.parts:
+            raise ValueError("Candidate includes must be relative paths inside the project")
+        path = relative.as_posix()
+        # Git interprets colon-prefixed pathspecs. Let it resolve those individually.
+        magic = path.startswith(":")
+        cost = len(os.fsencode(path)) + 3  # Separators and possible argument quotes.
+        if batch and (magic or size + cost > _TREE_INCLUDE_BATCH_BYTES):
+            yield batch
+            batch, size = [], 0
+        if magic:
+            yield [path]
+        else:
+            batch.append(path)
+            size += cost
+    if batch:
+        yield batch
+
+
+def _tree_entries_by_include(listing, includes):
+    records = []
+    for entry in listing.rstrip(b"\0").split(b"\0") if listing else ():
+        metadata, path = entry.split(b"\t", 1)
+        records.append((os.fsdecode(path), metadata))
+    if len(includes) == 1:
+        yield records
+        return
+
+    # Git lists the union in tree order. Restore in declared include order so
+    # an existing path retains the same first file on case-insensitive volumes.
+    groups = {name: [] for name in includes}
+    root_group = groups.get(".")
+    for record in records:
+        path, _ = record
+        if root_group is not None:
+            root_group.append(record)
+        while path:
+            group = groups.get(path)
+            if group is not None:
+                group.append(record)
+            path = path.rpartition("/")[0]
+    yield from groups.values()
 
 
 def _blob_batches(entries):
@@ -260,22 +309,16 @@ def retain_service_revision(source, destination, includes, commit, *, deadline=N
             raise TimeoutError("Profiling timeout while restoring the recorded revision") from error
 
     entries = {}
-    for name in includes or ["."]:
-        relative = Path(name)
-        if relative.is_absolute() or ".." in relative.parts:
-            raise ValueError("Candidate includes must be relative paths inside the project")
-        listing = git(
-            "ls-tree", "-rlz", "--full-tree",
-            commit, "--", relative.as_posix(),
-        )
-        if not listing:
-            raise ValueError("Declared candidate files are missing from the retained commit")
-        for entry in listing.rstrip(b"\0").split(b"\0"):
-            metadata, path = entry.split(b"\t", 1)
-            mode, kind, oid, length = metadata.split()
-            if kind != b"blob" or mode not in (b"100644", b"100755"):
-                raise ValueError("Candidate tree contains symbolic or special files")
-            entries[os.fsdecode(path)] = int(mode, 8) & 0o555, oid, int(length)
+    for batch in _tree_include_batches(includes):
+        listing = git("ls-tree", "-rlz", "--full-tree", commit, "--", *batch)
+        for matches in _tree_entries_by_include(listing, batch):
+            if not matches:
+                raise ValueError("Declared candidate files are missing from the retained commit")
+            for path, metadata in matches:
+                mode, kind, oid, length = metadata.split()
+                if kind != b"blob" or mode not in (b"100644", b"100755"):
+                    raise ValueError("Candidate tree contains symbolic or special files")
+                entries[path] = int(mode, 8) & 0o555, oid, int(length)
     destination.mkdir()
     for batch in _blob_batches(entries):
         # The batcher gives each oversized blob its own batch.
