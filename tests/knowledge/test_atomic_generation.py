@@ -16,6 +16,7 @@ import pytest
 from inferrsi.apps.cli import atomic_knowledge, task_intake
 from inferrsi.apps.cli.intake_contract import IntakeError
 from inferrsi.knowledge import atomic_generation
+from inferrsi.knowledge.atomic.library import InstalledKnowledge
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import (
     PUBLIC_TASKS,
@@ -130,7 +131,7 @@ def test_store_reserves_the_installed_generation_and_explicit_checkout(
     marker = package / RELEASE_INTAKE_PIN
     marker.write_bytes((generation + "\n").encode("ascii"))
     monkeypatch.delenv(atomic_generation.GENERATION_SELECTOR, raising=False)
-    module = package / "knowledge/atomic_generation.py"
+    module = package / "knowledge/atomic/generation.py"
     monkeypatch.setattr(atomic_generation, "__file__", str(module))
     monkeypatch.setattr(knowledge_store, "files", lambda name: package)
 
@@ -181,7 +182,7 @@ def test_public_cli_follows_pinned_routes_without_a_legacy_source(
     write_json(path, spec)
     generation = build_release(author_root, tmp_path / "_atomic", permits=allow)
     monkeypatch.setattr(atomic_generation, "__file__", str(
-        tmp_path / "knowledge" / "atomic_generation.py",
+        tmp_path / "knowledge" / "atomic" / "generation.py",
     ))
     selector = atomic_generation.GENERATION_SELECTOR
     if release_default:
@@ -199,11 +200,12 @@ def test_public_cli_follows_pinned_routes_without_a_legacy_source(
 
     monkeypatch.setattr(commands, "_channels", channels)
 
-    def cli(arguments):
+    def cli(arguments, *, compact=True):
         assert commands.main(arguments) == 0
         output = capsys.readouterr().out
         result = json.loads(output)
-        assert output == json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n"
+        if compact:
+            assert output == json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n"
         return result
 
     def reject(arguments, message):
@@ -213,6 +215,26 @@ def test_public_cli_follows_pinned_routes_without_a_legacy_source(
         failure = capsys.readouterr()
         assert failure.out == ""
         assert message in failure.err
+
+    directory_args = ["knowledge", "navigation"]
+    directory = cli(directory_args, compact=False)
+    assert directory == InstalledKnowledge(InstalledGeneration(
+        tmp_path / "_atomic", expected=generation,
+    )).navigation()
+    assert directory["knowledge_generation"] == generation
+    assert directory["layer"] == "L0"
+    assert [task["name"] for task in directory["tasks"]] == sorted(PUBLIC_TASKS)
+    for task in directory["tasks"]:
+        name = task["name"]
+        assert task["enter_args"] == ["skills", "enter", name]
+        assert task["skill_path"] == f"skills/{name}/SKILL.md"
+        assert (tmp_path / "_atomic" / task["skill_path"]).is_file()
+    [group] = directory["materials"]
+    assert group["path"] == ["other"]
+    [material] = group["items"]
+    assert set(material) == {"kind", "ref", "revision", "title", "summary", "read_args"}
+    assert material["ref"] == "package:entry-analysis-example"
+    assert cli(material["read_args"])["receipt"]["status"] == "delivered"
 
     find_args = ["find", "analysis-example", "--kinds", "skill,record", "--limit", "1"]
     assert commands.main([*find_args, "--decision-cards", "--json"]) == 0
@@ -295,6 +317,7 @@ def test_public_cli_follows_pinned_routes_without_a_legacy_source(
     else:
         reject(external_args, "Pinned generation find only supports the installed catalog")
     monkeypatch.setenv(selector, "sha256:" + "0" * 64)
+    reject(directory_args, "Requested generation is unavailable")
     reject(follow, "Requested generation is unavailable")
 
 
@@ -464,7 +487,7 @@ def test_release_artifacts_include_every_file_from_the_sealed_generation(author_
 def test_intake_uses_packaged_release_pin_as_its_default(author_root, tmp_path, monkeypatch):
     package = tmp_path / "inferrsi"
     monkeypatch.setattr(
-        atomic_generation, "__file__", str(package / "knowledge/atomic_generation.py"),
+        atomic_generation, "__file__", str(package / "knowledge/atomic/generation.py"),
     )
     monkeypatch.delenv(atomic_generation.GENERATION_SELECTOR, raising=False)
     staged = package / "_atomic"

@@ -836,6 +836,11 @@ def main(
             from .atomic_knowledge import AtomicKnowledgeCLI
 
             atomic = AtomicKnowledgeCLI.for_request(bundled_seal)
+            if args.command == "knowledge" and args.knowledge_action == "navigation":
+                if atomic is None:
+                    raise ValueError("Knowledge navigation requires a sealed installed library")
+                _print(atomic.navigation())
+                return 0
             lookup_record = atomic.records.catalog_record if atomic is not None else get_knowledge
             catalog_records = atomic.records.catalog_records() if atomic is not None else None
         if args.command == "knowledge":
@@ -884,11 +889,11 @@ def main(
                 _print_find(result)
             return 0
         if args.command == "catalog-select":
+            from ...knowledge.atomic.catalog import open_catalog_selection
             from ...knowledge.catalog_selection import encoded
             from ..workflows.catalog_selection import (
                 complete_catalog_selection,
                 confirm_catalog_evidence,
-                open_catalog_selection,
                 prepare_catalog_selection,
             )
 
