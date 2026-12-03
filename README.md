@@ -1,5 +1,10 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/inferrsi-logo-dark.svg">
+  <img src="docs/assets/logo/inferrsi-logo-light.svg" width="140" alt="InferRSI logo: a cat cracks its RSI-loop whip at a smaller copy of itself, which cracks at a smaller one in turn">
+</picture>
+
 ![InferRSI — an agent app to onboard and optimize models. The outer loop improves the engine and the inner loop improves the optimizer.](docs/assets/inferrsi-banner.svg)
 
 [🚀 Quickstart](#quickstart) · [🔁 How It Works](#how-it-works) · [📊 Selected Results](#selected-results) · [📚 Docs](#documentation) · [🤝 Contributing](#contributing) · [👀 DeepWiki](https://deepwiki.com/InferMatrixLab/InferRSI) · [WeChat](docs/assets/WeChat.jpg)
