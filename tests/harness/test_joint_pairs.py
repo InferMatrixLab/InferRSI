@@ -171,6 +171,19 @@ def test_a_receipt_on_its_declared_binding_still_counts():
     assert verdict["pairs"] == 1
 
 
+def test_an_unhashable_cross_key_value_is_dropped():
+    rows = [
+        _sample("lane", "incumbent", 100, repetition=1, receipt="incumbent-1"),
+        _sample("lane", "incumbent", 70, repetition=2, receipt="incumbent-2"),
+        _sample("lane", "candidate", [80], repetition=1, receipt="candidate-1"),
+        _sample("lane", "candidate", {"ms": 80}, repetition=2, receipt="candidate-1"),
+    ]
+    verdict = joint_verdict(rows, minimum_pairs=1)
+    assert verdict["verdict"] == "retain"
+    assert verdict["pairs"] == 0
+    assert verdict["dropped"][0]["reason"] == "candidate invalid measurement"
+
+
 def test_exact_receipt_replay_counts_as_one_pair():
     samples = [
         _sample("lane", "incumbent", 100, receipt="incumbent-1"),

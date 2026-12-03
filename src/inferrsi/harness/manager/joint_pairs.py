@@ -44,6 +44,14 @@ def _declared_binding(sample: dict):
     return tuple(binding[key] for key in needed)
 
 
+def _hashable(value) -> bool:
+    try:
+        hash(value)
+    except TypeError:
+        return False
+    return True
+
+
 def _receipt_bindings(samples: list[dict]) -> tuple[dict, set]:
     """Keep a receipt only on its plan binding. An unbound cross-key claim is unusable."""
     grouped: dict[str, list] = {}
@@ -53,9 +61,21 @@ def _receipt_bindings(samples: list[dict]) -> tuple[dict, set]:
             grouped.setdefault(receipt, []).append(sample)
     frozen, conflicts = {}, set()
     for receipt, group in grouped.items():
-        bindings = {_binding(sample) for sample in group}
-        declared = {item for item in (_declared_binding(sample) for sample in group) if item}
+        raw_bindings = [_binding(sample) for sample in group]
+        declared_items = [item for item in (_declared_binding(sample) for sample in group) if item]
+        if any(not _hashable(item) for item in raw_bindings + declared_items):
+            conflicts.add(receipt)
+            continue
+        bindings = set(raw_bindings)
+        declared = set(declared_items)
         if len(bindings) == 1 and (not declared or declared == bindings):
+            continue
+        unhashable_measure = any(
+            not _hashable(sample.get("value")) or not _hashable(sample.get("ok"))
+            for sample in group
+        )
+        if unhashable_measure:
+            conflicts.add(receipt)
             continue
         measurements = {(sample.get("value"), sample.get("ok")) for sample in group}
         if len(measurements) != 1 or len(declared) != 1 or not declared <= bindings:
