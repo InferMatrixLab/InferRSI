@@ -137,14 +137,18 @@ class _AttachedLab:
         self.reset_items = owner.profile.reset_items
 
     def start(self, deadline):
+        saw_socket = False
+        last_refused = None
         while time.monotonic() < min(deadline, self.owner.end):
             self.owner.require_owner()
             if self.owner.socket.is_socket():
+                saw_socket = True
                 try:
                     startup = self.owner.control({"action": "startup"}, deadline)
                 except BoxSearchError as error:
                     # bind() exposes the Unix socket path before listen() activates it.
                     if isinstance(error.__cause__, ConnectionRefusedError):
+                        last_refused = error.__cause__
                         time.sleep(0.01)
                         continue
                     raise
@@ -154,7 +158,12 @@ class _AttachedLab:
                     raise BoxSearchError("Box readiness did not bind the loaded parent and owner")
                 return self.owner.start_identity
             time.sleep(0.01)
-        raise TimeoutError("Box service startup deadline expired")
+        if last_refused is not None:
+            raise TimeoutError(
+                "Box service startup deadline expired (socket refused connections)"
+            ) from last_refused
+        detail = "socket never appeared" if not saw_socket else "socket not ready"
+        raise TimeoutError(f"Box service startup deadline expired ({detail})")
 
     def exchange(self, data, deadline, cancellation):
         return encode(self.owner.control(

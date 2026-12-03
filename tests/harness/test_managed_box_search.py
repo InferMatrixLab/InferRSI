@@ -631,16 +631,28 @@ def test_attached_lab_start_retries_connection_refused_between_bind_and_listen(t
         worker.join(timeout=1.0)
         server.close()
 
-    # A bound socket that never listens still expires cleanly at the startup deadline.
+    # A bound socket that never listens expires with the last ConnectionRefusedError cause.
     hung_path = tmp_path / "hung.sock"
     hung = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     hung.bind(str(hung_path))
     owner.socket = hung_path
     try:
-        with pytest.raises(TimeoutError, match="startup deadline expired"):
+        with pytest.raises(
+            TimeoutError, match="startup deadline expired \\(socket refused connections\\)"
+        ) as exc:
             lab.start(time.monotonic() + 0.05)
+        assert isinstance(exc.value.__cause__, ConnectionRefusedError)
+
+        # A socket that never appears reports a distinct startup timeout diagnostic.
+        owner.socket = tmp_path / "missing.sock"
+        with pytest.raises(
+            TimeoutError, match="startup deadline expired \\(socket never appeared\\)"
+        ) as missing_exc:
+            lab.start(time.monotonic() + 0.03)
+        assert missing_exc.value.__cause__ is None
 
         # Non-ConnectionRefusedError control failures abort immediately without retrying.
+        owner.socket = hung_path
         owner.control_calls = 0
         owner.forced_error = BrokenPipeError("peer reset")
         with pytest.raises(box_search.BoxSearchError, match="control channel failed"):
