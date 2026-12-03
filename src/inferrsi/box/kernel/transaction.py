@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import pkgutil
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -31,8 +30,22 @@ def _verify_contents(snapshots):
             raise BoxError("in_doubt", "native effects changed a live container")
 
 
+def _path_finder(entry: str, finder_cache: dict[str, object]):
+    if entry in finder_cache:
+        return finder_cache[entry]
+    finder = None
+    for hook in sys.path_hooks:
+        try:
+            finder = hook(entry)
+            break
+        except ImportError:
+            continue
+    finder_cache[entry] = finder
+    return finder
+
+
 def _find_spec_in_paths(
-    fullname: str, locations: tuple[str, ...] | None
+    fullname: str, locations: tuple[str, ...] | None, finder_cache: dict[str, object]
 ) -> tuple[bool, tuple[str, ...] | None]:
     namespace_path: list[str] = []
     entries = sys.path if locations is None else locations
@@ -44,7 +57,7 @@ def _find_spec_in_paths(
                 entry = os.getcwd()
             except OSError:
                 continue
-        finder = pkgutil.get_importer(entry)
+        finder = _path_finder(entry, finder_cache)
         if finder is None or not hasattr(finder, "find_spec"):
             continue
         spec = finder.find_spec(fullname)
@@ -61,12 +74,12 @@ def _find_spec_in_paths(
 
 
 def _static_find_spec(
-    fullname: str, locations: tuple[str, ...] | None
+    fullname: str, locations: tuple[str, ...] | None, finder_cache: dict[str, object]
 ) -> tuple[bool, tuple[str, ...] | None]:
     search = None if locations is None else list(locations)
     for finder in sys.meta_path:
         if finder is PathFinder:
-            found, sub_locs = _find_spec_in_paths(fullname, locations)
+            found, sub_locs = _find_spec_in_paths(fullname, locations, finder_cache)
             if found:
                 return True, sub_locs
             continue
@@ -82,7 +95,9 @@ def _static_find_spec(
     return False, None
 
 
-def _package_search_locations(name: str) -> tuple[str, ...] | None:
+def _package_search_locations(
+    name: str, finder_cache: dict[str, object]
+) -> tuple[str, ...] | None:
     locations: tuple[str, ...] | None = None
     prefix = ""
     for part in name.split("."):
@@ -106,7 +121,7 @@ def _package_search_locations(name: str) -> tuple[str, ...] | None:
                 syntax.reject("parent import paths cannot be inspected statically")
             locations = items
             continue
-        _, locations = _static_find_spec(prefix, locations)
+        _, locations = _static_find_spec(prefix, locations, finder_cache)
         if locations is None:
             return None
         if not all(isinstance(item, str) for item in locations):
@@ -259,7 +274,7 @@ class TransactionLog:
 
     def _order_changes(self, changes, created):
         order = TopologicalSorter()
-        caches_invalidated = False
+        finder_cache: dict[str, object] = {}
 
         def allowed(name):
             return (
@@ -278,10 +293,7 @@ class TransactionLog:
                 exports = changes[source].plan.exports if source in changes else ()
                 locations = None
                 if loaded is None and source not in created and members and allowed(source):
-                    if not caches_invalidated:
-                        PathFinder.invalidate_caches()
-                        caches_invalidated = True
-                    locations = _package_search_locations(source)
+                    locations = _package_search_locations(source, finder_cache)
                 for member in members:
                     child = f"{source}.{member}"
                     if (
@@ -293,7 +305,7 @@ class TransactionLog:
                         )
                         or (
                             locations is not None
-                            and _static_find_spec(child, locations)[0]
+                            and _static_find_spec(child, locations, finder_cache)[0]
                         )
                     ):
                         names.add(child)
