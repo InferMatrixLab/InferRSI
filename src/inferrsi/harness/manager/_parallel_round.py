@@ -75,10 +75,6 @@ from inferrsi.harness.executor.confinement import (
 from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
 from inferrsi.harness.records.artifact_primitives import digest
 
-from .joint_pairs import joint_verdict
-
-JOINT_COMPOSITION = "joint-replica-pairs"
-
 from ._round_budget import (
     Binding,
     BudgetError,
@@ -93,7 +89,9 @@ from ._round_budget import (
     seconds_remaining,
 )
 from ._runner import run_experiment as run_experiment_loop
+from .joint_pairs import joint_verdict
 
+JOINT_COMPOSITION = "joint-replica-pairs"
 _TERMINAL = frozenset({"measured", "rejected", "unsettled", "failed"})
 
 
