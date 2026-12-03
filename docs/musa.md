@@ -69,9 +69,27 @@ Commands are executed as `argv` (no shell). Wrap pipelines in a script and pass
   `diffusion.image_generation`, `diffusion.video_generation`, `audio.tts`. Build
   from the MUSA Omni image so the pinned dependency set is part of the record.
 
-Knowledge: `skill_library/records/` for the three `vllm_musa.*` records and
-`systems/engines/vllm-musa/` for the operating procedure
-([`SKILL.md`](../src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-musa/SKILL.md)).
+### What ships, and where it is searchable
+
+The backend and the repository pack ship as code: `apps/host/platforms/musa.py`
+and `resources/repo_packs/vllm_musa.json` (the eighth entry of `REPO_TYPES`).
+
+The knowledge is separate. The three `vllm_musa.*` records and the operating
+procedure ([`SKILL.md`](../src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-musa/SKILL.md))
+live in the packaged legacy library — `knowledge/data/skill_library/records/` and
+`knowledge/data/skill_library/systems/engines/vllm-musa/`. A default install with
+no checkout resolves them through `find`, `collect`, `read` and `skills show`;
+`tests/repository/check_installed.py` asserts exactly that against the built
+wheel, including the negative that the wheel carries no sealed generation
+(`inferrsi/_atomic` is absent), so those records are served by the legacy tree
+alone.
+
+That is the honest boundary for this change: **the MUSA knowledge is not in the
+sealed atomic generation (`#745`).** A release whose `knowledge_mode` serves only
+that generation will not surface these records until the release staging inputs
+(`.github/release-knowledge/legacy-package`) include them. Nothing here claims
+otherwise, and the legacy count in the wheel check is not evidence about the
+atomic release.
 
 ## Bounds
 
