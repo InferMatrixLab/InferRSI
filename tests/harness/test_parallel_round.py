@@ -2486,3 +2486,95 @@ def test_close_refuses_pass_assess_without_readable_trials(tmp_path, monkeypatch
     again = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
     assert again["status"] == "closed"
     assert again["accepted"] is True
+
+
+ULP_JOINT_BENCH = (
+    "import json, os, sys\n"
+    "from pathlib import Path\n"
+    "path = Path(sys.argv[1])\n"
+    "value = float(Path('knobs/a.txt').read_text())\n"
+    "if 'joint-close' in path.parts:\n"
+    "    device = (os.environ.get('CUDA_VISIBLE_DEVICES') or '').split(',')[0]\n"
+    "    side = path.parts[-3]\n"
+    "    table = {\n"
+    "        ('0', 'baseline'): 1.0000000000000004,\n"
+    "        ('0', 'candidate'): 1.0000000000000002,\n"
+    "        ('1', 'baseline'): 1.0000000000000007,\n"
+    "        ('1', 'candidate'): 1.0000000000000004,\n"
+    "    }\n"
+    "    value = table[(device, side)]\n"
+    "body = {'metrics': {'latency_ms': value}, 'synthetic': True}\n"
+    "path.write_text(json.dumps(body))\n"
+)
+
+HUGE_JOINT_BENCH = (
+    "import json, os, sys\n"
+    "from pathlib import Path\n"
+    "path = Path(sys.argv[1])\n"
+    "value = float(Path('knobs/a.txt').read_text())\n"
+    "if 'joint-close' in path.parts:\n"
+    "    side = path.parts[-3]\n"
+    "    value = 1.7e308 if side == 'baseline' else 1.6e308\n"
+    "body = {'metrics': {'latency_ms': value}, 'synthetic': True}\n"
+    "path.write_text(json.dumps(body))\n"
+)
+
+
+@requires_posix_round_storage
+def test_close_promotes_when_float_medians_would_round_equal(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    (incumbent / "bench.py").write_text(ULP_JOINT_BENCH, encoding="utf-8")
+    round_dir = tmp_path / "round"
+    prepare(
+        _one_lane(
+            device_ids=["0", "1"],
+            minimum_pairs=2,
+            env={"CUDA_VISIBLE_DEVICES": "{device}"},
+        ),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    (work / "bench.py").write_text(ULP_JOINT_BENCH, encoding="utf-8")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["status"] == "closed"
+    assert closed["accepted"] is True
+    assert closed["pairs"] == 2
+    assert (round_dir / "close.json").exists()
+
+
+@requires_posix_round_storage
+def test_close_promotes_huge_finite_pairs_without_json_inf(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    (incumbent / "bench.py").write_text(HUGE_JOINT_BENCH, encoding="utf-8")
+    round_dir = tmp_path / "round"
+    prepare(
+        _one_lane(
+            device_ids=["0", "1"],
+            minimum_pairs=2,
+            env={"CUDA_VISIBLE_DEVICES": "{device}"},
+        ),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    (work / "bench.py").write_text(HUGE_JOINT_BENCH, encoding="utf-8")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["status"] == "closed"
+    assert closed["accepted"] is True
+    assert closed["pairs"] == 2
+    assert closed["incumbent"] == 1.7e308
+    assert closed["candidate"] == 1.6e308
+    body = json.loads((round_dir / "close.json").read_text(encoding="utf-8"))
+    assert body["incumbent"] == 1.7e308
+    assert body["candidate"] == 1.6e308

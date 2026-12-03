@@ -8,14 +8,35 @@ frozen minimum retains the incumbent.
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 
 
-def _median(values: list[float]) -> float:
+def _median(values: list):
+    """Even-count medians keep exact order. Float averages do not sum in binary float."""
     ordered = sorted(values)
     mid = len(ordered) // 2
     if len(ordered) % 2:
         return ordered[mid]
-    return (ordered[mid - 1] + ordered[mid]) / 2
+    left, right = ordered[mid - 1], ordered[mid]
+    return (Fraction(left) + Fraction(right)) / 2
+
+
+def _reported_median(value):
+    """JSON-safe finite median for records. Comparison still uses the exact value."""
+    if isinstance(value, Fraction):
+        try:
+            reported = float(value)
+        except OverflowError:
+            return None
+        return reported if math.isfinite(reported) else None
+    if type(value) is int:
+        return value
+    if type(value) is float:
+        try:
+            return value if math.isfinite(value) else None
+        except OverflowError:
+            return None
+    return None
 
 
 def _invalid_measurement(sample: dict) -> bool:
@@ -267,8 +288,8 @@ def joint_verdict(
     return {
         "verdict": "promote" if improved else "retain",
         "reason": "complete pairs" if improved else "not strictly better",
-        "incumbent": incumbent,
-        "candidate": candidate,
+        "incumbent": _reported_median(incumbent),
+        "candidate": _reported_median(candidate),
         "pairs": len(pairs),
         "dropped": dropped,
     }

@@ -1097,12 +1097,26 @@ def _paired_improvement_pct(
     incumbent: float, candidate: float, better: str
 ) -> float | None:
     """Percent gain from the paired medians. Not the lane-receipt helper below."""
-    if incumbent == 0 or not math.isfinite(incumbent) or not math.isfinite(candidate):
+    if (
+        type(incumbent) not in (int, float)
+        or type(candidate) not in (int, float)
+        or isinstance(incumbent, bool)
+        or isinstance(candidate, bool)
+        or incumbent == 0
+    ):
+        return None
+    try:
+        if not math.isfinite(incumbent) or not math.isfinite(candidate):
+            return None
+    except OverflowError:
         return None
     change = (candidate - incumbent) / incumbent * 100
     if better == "lower":
         change *= -1
-    return change if math.isfinite(change) else None
+    try:
+        return change if math.isfinite(change) else None
+    except OverflowError:
+        return None
 
 
 def serve_parallel_ticket(

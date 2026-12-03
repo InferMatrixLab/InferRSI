@@ -1,6 +1,7 @@
 """CPU fixture for the joint-close pairing rule. The numbers are not measurements."""
 
 import itertools
+import json
 
 from inferrsi.harness.manager.joint_pairs import joint_verdict
 
@@ -316,6 +317,37 @@ def test_an_overflowing_integer_measurement_drops_the_pair():
     assert verdict["verdict"] == "retain"
     assert verdict["pairs"] == 0
     assert verdict["dropped"][0]["reason"] == "candidate invalid measurement"
+
+
+def test_even_float_medians_keep_order_without_binary_sum():
+    near_one = joint_verdict(
+        [
+            _sample("g0", "incumbent", 1.0000000000000004),
+            _sample("g0", "candidate", 1.0000000000000002),
+            _sample("g1", "incumbent", 1.0000000000000007),
+            _sample("g1", "candidate", 1.0000000000000004),
+        ],
+        minimum_pairs=2,
+    )
+    assert near_one["verdict"] == "promote"
+    assert near_one["pairs"] == 2
+    assert near_one["incumbent"] == 1.0000000000000004
+    assert near_one["candidate"] == 1.0000000000000004
+
+    huge = joint_verdict(
+        [
+            _sample("g0", "incumbent", 1.7e308),
+            _sample("g0", "candidate", 1.6e308),
+            _sample("g1", "incumbent", 1.7e308),
+            _sample("g1", "candidate", 1.6e308),
+        ],
+        minimum_pairs=2,
+    )
+    assert huge["verdict"] == "promote"
+    assert huge["pairs"] == 2
+    assert huge["incumbent"] == 1.7e308
+    assert huge["candidate"] == 1.6e308
+    json.dumps({"incumbent": huge["incumbent"], "candidate": huge["candidate"]})
 
 
 def test_boolean_and_infinite_measurements_do_not_promote():
