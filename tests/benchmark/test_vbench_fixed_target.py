@@ -6,6 +6,7 @@ import shutil
 import sys
 import time
 import types
+import venv
 from argparse import Namespace
 from pathlib import Path
 
@@ -477,6 +478,41 @@ def test_scorer_command_isolates_python_and_fixed_artifacts(quality_fixture):
     command = execution["argv"]
     assert command[0] == plan["scorer_python"]
     assert "-I" in command and "-B" in command
+
+
+def test_separate_scorer_environment_is_not_shadowed_by_generator_install(tmp_path, monkeypatch):
+    generator = tmp_path / "generator-site"
+    package = generator / "inferrsi"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("# controlled InferRSI package\n")
+    (generator / "scoring_dependency.py").write_text("origin = 'generator'\n")
+    monkeypatch.setattr(vbench_context, "__file__",
+                        str(package / "benchmark/validators/vbench_context.py"))
+    scorer_env = tmp_path / "scorer-env"
+    venv.EnvBuilder(with_pip=False).create(scorer_env)
+    if os.name == "nt":
+        python, packages = scorer_env / "Scripts/python.exe", scorer_env / "Lib/site-packages"
+    else:
+        python = scorer_env / "bin/python"
+        packages = scorer_env / f"lib/python{sys.version_info.major}.{sys.version_info.minor}"
+        packages /= "site-packages"
+    (packages / "scoring_dependency.py").write_text("origin = 'scorer'\n")
+    protocol = tmp_path / "protocol"
+    protocol.mkdir()
+    (protocol / "score.py").write_text(
+        "import inferrsi,json,scoring_dependency,sys\nfrom pathlib import Path\n"
+        "Path(sys.argv[-1]).write_text(json.dumps({'dependency':scoring_dependency.origin,"
+        "'inferrsi_file':inferrsi.__file__,'search_path':sys.path}))\n")
+    step = tmp_path / "step"
+    command = vbench_context.scorer_command(protocol, ("--result", "{result}"),
+                                            python=str(python), scratch=tmp_path / "scratch")
+    receipt = execute_trial(command, protocol, step, time.monotonic() + 30, None,
+                            include_cleanup=True)
+    assert receipt["returncode"] == 0 and receipt["cleanup_verified"] is True
+    result = vbench.read(step / "result.json")
+    assert result["dependency"] == "scorer"
+    assert Path(result["inferrsi_file"]) == package / "__init__.py"
+    assert generator.resolve() not in {Path(p).resolve() for p in result["search_path"]}
 
 
 def test_missing_fixed_artifact_fails_without_downloading(quality_fixture):

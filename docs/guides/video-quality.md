@@ -86,7 +86,10 @@ import search order, standard-library/dependency file trees (including imported
 editable-package roots), ffmpeg/ffprobe binaries and execution environment fields.
 The declared `scorer_environment` is provenance only. Scoring uses this frozen
 interpreter with isolated imports and a fresh bytecode prefix, independently of
-the generator's Python/PYTHONPATH. Materialize directory symlinks in the scoring
+the generator's Python/PYTHONPATH. The bootstrap loads only the trusted InferRSI
+package by its package path; it never adds the caller's install root/site-packages
+to the scorer's module search path. Other dependencies resolve in the scorer's
+own environment. Materialize directory symlinks in the scoring
 environment and prepare any compiled extensions in advance.
 
 Every online evaluation launches a fresh managed context probe **before** checking

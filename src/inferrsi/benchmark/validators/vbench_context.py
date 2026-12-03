@@ -9,8 +9,17 @@ from pathlib import Path
 from ..artifacts import sha256
 from . import vbench
 
-BOOTSTRAP = ("import runpy,sys; sys.path.insert(0,sys.argv[1]); "
-             "entry=sys.argv[2]; sys.argv=sys.argv[2:]; runpy.run_path(entry,run_name='__main__')")
+BOOTSTRAP = """import importlib.util, runpy, sys
+package = sys.argv[1]
+spec = importlib.util.spec_from_file_location(
+    'inferrsi', package + '/__init__.py', submodule_search_locations=[package])
+module = importlib.util.module_from_spec(spec)
+sys.modules['inferrsi'] = module
+spec.loader.exec_module(module)
+entry = sys.argv[2]
+sys.argv = sys.argv[2:]
+runpy.run_path(entry, run_name='__main__')
+"""
 CACHE_FILES = (
     "clip_model/ViT-B-32.pt", "clip_model/ViT-L-14.pt",
     "umt_model/l16_ptk710_ftk710_ftk400_f16_res224.pth", "amt_model/amt-s.pth",
@@ -25,7 +34,7 @@ CACHE_FILES = (
 
 def scorer_command(protocol, arguments, *, python, scratch):
     return (python, "-I", "-B", "-X", "pycache_prefix=" + str(scratch / "pycache"), "-c",
-            BOOTSTRAP, str(Path(__file__).resolve().parents[3]), str(protocol / "score.py"),
+            BOOTSTRAP, str(Path(__file__).resolve().parents[2]), str(protocol / "score.py"),
             *arguments)
 
 
