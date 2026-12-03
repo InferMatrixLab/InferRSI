@@ -1539,6 +1539,75 @@ def test_construction_with_an_in_place_global_change_requires_respawn(setup, rai
     assert box.uninstall()["code"] == "in_doubt"
 
 
+@pytest.mark.parametrize("presorted", [False, True])
+def test_failed_construction_that_reorders_a_live_dict_requires_respawn(setup, presorted):
+    module, _, _, box = setup
+    columns = {"height": 2, "width": 1} if presorted else {"width": 1, "height": 2}
+    module.COLUMNS = columns
+    before = list(columns)
+
+    def sort_then_fail():
+        ordered = dict(sorted(columns.items()))
+        columns.clear()
+        columns.update(ordered)
+        return 1 // 0
+
+    module.sort_then_fail = sort_then_fail
+    result = box.install(patch(box, module.__name__, BASE + "\nCANDIDATE = sort_then_fail()\n"))
+    assert module.COLUMNS is columns and "CANDIDATE" not in vars(module)
+    if presorted:
+        assert result["code"] == "rolled_back" and not box.isolated and list(columns) == before
+    else:
+        assert result["code"] == "in_doubt" and box.isolated
+        assert list(columns) == ["height", "width"]
+
+
+@pytest.mark.parametrize("held", ["global", "container", "attribute"])
+def test_failed_construction_that_mutates_a_live_object_requires_respawn(setup, held):
+    module, _, _, box = setup
+
+    class Opaque:
+        def __init__(self):
+            self.value = 0
+
+    opaque = Opaque()
+    if held == "global":
+        module.opaque = opaque
+    elif held == "container":
+        module.HOLDERS = {"opaque": [opaque]}
+    else:
+        module.holder = Opaque()
+        module.holder.inner = opaque
+
+    def mutate_then_fail():
+        opaque.value = 42
+        raise RuntimeError("construction failed")
+
+    module.mutate_then_fail = mutate_then_fail
+    result = box.install(patch(box, module.__name__, BASE + "\nCANDIDATE = mutate_then_fail()\n"))
+    assert result["code"] == "in_doubt" and box.isolated and opaque.value == 42
+
+
+def test_failed_construction_that_leaves_a_live_object_unchanged_rolls_back(setup):
+    module, _, _, box = setup
+
+    class Opaque:
+        def __init__(self):
+            self.value = 0
+
+    module.opaque = opaque = Opaque()
+
+    def touch_then_fail():
+        opaque.value = 42
+        opaque.value = 0
+        raise RuntimeError("construction failed")
+
+    module.touch_then_fail = touch_then_fail
+    result = box.install(patch(box, module.__name__, BASE + "\nCANDIDATE = touch_then_fail()\n"))
+    assert result["code"] == "rolled_back" and not box.isolated and opaque.value == 0
+    assert box.install(patch(box, module.__name__, BASE.replace("G = 2", "G = 5")))["code"] == "ok"
+
+
 def test_failed_cold_import_reverses_loaded_parent_package(setup):
     module, _, endpoint, box = setup
     package = Path(module.__file__).parent / "cold_package"

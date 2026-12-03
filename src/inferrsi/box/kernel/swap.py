@@ -1512,12 +1512,7 @@ class ManagedModule:
                     if b is not None
                 )
                 plans = plan.codes if before is not None else plan.additions
-                plans[target] = CompiledCode(
-                    canonical,
-                    replacement,
-                    stub=stub,
-                    nested=nested,
-                )
+                plans[target] = CompiledCode(canonical, replacement, stub=stub, nested=nested)
         return plan
 
     def retains_definition(self, identities, *, defining_slot=None):

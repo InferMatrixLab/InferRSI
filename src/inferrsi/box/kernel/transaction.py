@@ -18,14 +18,8 @@ from uuid import uuid4, uuid5
 from ..patch import PatchSpec, install_summary
 from ..protocol import BoxError, source_hash
 from . import jit, syntax
-from .journal import MISSING, Journal, walk_containers
-from .swap import (
-    ManagedModule,
-    SourcePlan,
-    _has_alias,
-    _resolve,
-    validate_method_removals,
-)
+from .journal import MISSING, Journal, same_mapping, walk_containers
+from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_method_removals
 
 
 def _verify_contents(snapshots):
@@ -73,6 +67,7 @@ class Checkpoint:
     registry: dict | None
     container_mappings: tuple
     containers: tuple
+    instances: tuple = ()
     journal: Journal = field(default_factory=Journal)
     closures: tuple = ()
 
@@ -308,10 +303,8 @@ class TransactionLog:
         try:
             registry = jit.registry()
             namespaces = self._namespaces(changes)
-            spaces = (sys.modules, *namespaces)
-            if registry is not None:
-                spaces = (*spaces, registry)
-            containers = ()
+            spaces = (sys.modules, *namespaces, *(() if registry is None else (registry,)))
+            containers, instances = (), []
             if any(change.structural for change in changes):
                 visible = (
                     value
@@ -320,9 +313,10 @@ class TransactionLog:
                     if key != "__builtins__"
                 )
                 retained = (entry.before for installed in self.stack for entry in installed.undo)
+                # Failed construction must also leave live objects' attribute dicts intact.
                 containers = tuple(
                     value
-                    for value, _ in walk_containers(chain(visible, retained))
+                    for value, _ in walk_containers(chain(visible, retained), instances=instances)
                     if type(value) in (dict, list, set)
                 )
             return Checkpoint(
@@ -333,6 +327,7 @@ class TransactionLog:
                 registry,
                 tuple((value, value.copy()) for value in containers if type(value) is dict),
                 tuple((value, tuple(value)) for value in containers if type(value) is not dict),
+                instances,
             )
         except Exception as exc:
             raise BoxError("in_doubt", "could not record request state before mutation") from exc
@@ -357,13 +352,16 @@ class TransactionLog:
         self.state.restore(checkpoint.state)
         self.stack = checkpoint.stack
         self.verify(quiescent=True)
-        checkpoint.journal.verify_mappings((*checkpoint.mappings, *checkpoint.container_mappings))
+        checkpoint.journal.verify_mappings(checkpoint.mappings)
+        checkpoint.journal.verify_mappings(checkpoint.container_mappings, ordered=True)
         if (
             sys.modules is not checkpoint.mappings[0][0]
             or jit.registry() is not checkpoint.registry
         ):
             raise BoxError("in_doubt", "untracked bindings survived reversal")
         _verify_contents(checkpoint.containers)
+        if not all(same_mapping(state, before) for state, before in checkpoint.instances):
+            raise BoxError("in_doubt", "native effects changed live object attributes")
         if self.state.snapshot() != checkpoint.state:
             raise BoxError("in_doubt", "request state reversal did not verify")
 
@@ -509,7 +507,7 @@ class TransactionLog:
                         raise BoxError("in_doubt", "retired definitions escaped the transaction")
                     if exports and _has_alias(exports):
                         raise BoxError("in_doubt", "created module exports escaped the transaction")
-            journal.verify_mappings(checkpoint.container_mappings)
+            journal.verify_mappings(checkpoint.container_mappings, ordered=True)
             _verify_contents(checkpoint.containers)
             reset_items = list(self.state.reset())
             if tuple(reset_items) != self.state.reset_items:
@@ -529,8 +527,7 @@ class TransactionLog:
                 if isinstance(exc, BoxError) and exc.code == "in_doubt":
                     raise exc
                 proof = self._reverse_proof(
-                    checkpoint,
-                    exc.code if isinstance(exc, BoxError) else "mutation failed",
+                    checkpoint, exc.code if isinstance(exc, BoxError) else "mutation failed"
                 )
             except BaseException as restore_exc:
                 raise BoxError("in_doubt", "could not verify reversal") from restore_exc

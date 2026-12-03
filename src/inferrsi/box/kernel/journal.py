@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from itertools import chain
 from operator import is_
 from sys import getrefcount
-from types import FunctionType
+from types import FunctionType, GetSetDescriptorType
 
 from ..protocol import BoxError
 from .syntax import raw_namespace
@@ -41,7 +41,15 @@ def same_mapping(first, second):
     )
 
 
-def walk_containers(roots, *, defaults=None):
+def instance_dict(value):
+    """Return an instance's plain attribute dict without running user descriptors."""
+    kind = type(value)
+    getter = next((c.__dict__["__dict__"] for c in kind.__mro__ if "__dict__" in c.__dict__), None)
+    state = getter.__get__(value, kind) if type(getter) is GetSetDescriptorType else None
+    return state if type(state) is dict else None
+
+
+def walk_containers(roots, *, defaults=None, instances=None):
     pending, seen = list(roots), set()
     while pending:
         value = pending.pop()
@@ -52,6 +60,9 @@ def walk_containers(roots, *, defaults=None):
         kind = type(value)
         if kind is FunctionType and defaults is not None:
             pending.extend(defaults(value))
+        if instances is not None and (state := instance_dict(value)) is not None:
+            instances.append((state, state.copy()))
+            pending.extend(state.values())
         if kind in (dict, tuple, list, set, frozenset):
             children = tuple(chain.from_iterable(value.items())) if kind is dict else value
             yield value, children
@@ -181,14 +192,8 @@ class Journal:
             self._entries.pop()
 
     def revert(self, entries):
-        for entry in reversed(entries):
-            self.change(
-                entry.read,
-                entry.write,
-                lambda: self._undo(entry),
-                same=entry.same,
-                slot=entry.slot,
-            )
+        for e in reversed(entries):
+            self.change(e.read, e.write, lambda: self._undo(e), same=e.same, slot=e.slot)
 
     def owned_references(self, retained, snapshots, containers):
         entries = {id(entry): entry for entry in chain(retained, self._entries)}.values()
@@ -207,9 +212,10 @@ class Journal:
             counts.update(map(id, before))
         return OwnedReferences(roots, counts, slots)
 
-    def verify_mappings(self, snapshots):
+    def verify_mappings(self, snapshots, *, ordered=False):
         """Project owned writes onto checkpoint bindings, including inverse writes."""
         expected = {id(space): before.copy() for space, before in snapshots}
+        written = set()
         for entry in self._entries:
             if slot := entry.slot:
                 if (values := expected.get(id(slot.owner))) is not None:
@@ -217,5 +223,9 @@ class Journal:
                     if values.get(key, MISSING) is not entry.before:
                         raise BoxError("in_doubt", "a binding changed before a journaled write")
                     _put(values, key, entry.after)
+                    written.add(id(slot.owner))
         if any(not same_mapping(space, expected[id(space)]) for space, _ in snapshots):
             raise BoxError("in_doubt", "mutation made unjournaled binding changes")
+        # Callers observe dict order, so an unjournaled reorder is not a restore either.
+        if ordered and any(id(s) not in written and [*s] != [*b] for s, b in snapshots):
+            raise BoxError("in_doubt", "mutation reordered a live dict")

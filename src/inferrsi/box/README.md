@@ -64,11 +64,13 @@ An unverifiable reversal isolates the participant until verified respawn.
 
 The Lab declares reset items, admits trusted candidate sources, and owns
 quiescence. During native construction and journal reversal, Box checks existing containers
-reachable through built-in containers in managed namespaces. The profile's
-`RequestState` snapshots, restores, and resets the state it owns. A clean
-rollback describes verified journal bindings and enrolled request state.
-The Lab admits candidates whose construction respects that scope, including
-their access to custom objects and external resources.
+reachable through built-in containers in managed namespaces, including dict key order.
+A failed construction also checks the attribute dicts of live objects reachable from
+managed namespaces. The profile's `RequestState` snapshots, restores, and resets the
+state it owns. A clean `rolled_back` receipt requires all of these checks; any other
+observed change returns `in_doubt` and isolates the Box until a verified respawn.
+Effects Box cannot observe, such as files, devices, or objects reachable only through
+C extensions, remain the responsibility of the Lab's candidate admission.
 
 Python witnesses count AST-inserted hits and keep the canonical `code_hash`. Native
 JIT witnesses report launches and compiled cache entries. The JIT rebuild runs
