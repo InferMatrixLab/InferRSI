@@ -14,6 +14,10 @@ the patch stack. The Harness supplies lifecycle and cleanup when it owns a
 service. A Lab can route `check` through its engine's workload path and return
 the same receipt with actual participant witnesses.
 
+## Architecture
+
+![InferRSI Box architecture. The controller uses the Lab to exchange commands and receipts with the worker over versioned local JSON. The worker endpoint dispatches patch transactions and collects execution witnesses. Optional engine adapters route native workloads.](../../../docs/assets/box-architecture-zh-CN.png)
+
 The five operations are available through `inferrsi.box.control.Box`.
 
 | Operation | Behavior |
