@@ -6,7 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from inferrsi.apps.workflows.knowledge import prepare_catalog_selection, select_catalog_evidence
+from inferrsi.apps.workflows.catalog_selection import (
+    prepare_catalog_selection,
+    select_catalog_evidence,
+)
 from inferrsi.knowledge.catalog_selection import (
     CatalogSelection,
     SelectionError,
@@ -65,7 +68,7 @@ def test_explicit_checkout_does_not_require_legacy_package_records(tmp_path, mon
 
 
 def test_catalog_l1_uses_remaining_selected_bytes(tmp_path):
-    from inferrsi.apps.workflows.knowledge import confirm_catalog_evidence
+    from inferrsi.apps.workflows.catalog_selection import confirm_catalog_evidence
     from inferrsi.knowledge.catalog_selection import encoded
 
     note = "仅限固定输入"
@@ -451,6 +454,24 @@ def test_selection_validation_and_empty(catalog):
         )
 
 
+def test_plain_selection_requires_matching_explicit_revision(catalog):
+    scope = {"kinds": ("skill",)}
+    snapshot = catalog.snapshot(**scope)
+    alpha, beta = snapshot["cards"]
+    with pytest.raises(SelectionError) as error:
+        catalog.complete(
+            snapshot["snapshot_id"], [selection(alpha["ref"], revision=beta["revision"])],
+            **scope,
+        )
+    assert error.value.code == "revision_mismatch"
+    result = catalog.complete(
+        snapshot["snapshot_id"], [selection(alpha["ref"], revision=alpha["revision"])],
+        expansion_depth=0, **scope,
+    )
+    delivered, = result["contexts"]
+    assert delivered["revision"] == alpha["revision"]
+
+
 def test_stale_required_resource_and_selection(catalog):
     dependency = catalog.skill_root / "alpha" / "required.md"
     dependency.write_text("first")
@@ -809,6 +830,28 @@ def test_model_seam_and_budget_fallback(catalog):
     assert "prompt" not in result
 
 
+def test_cli_and_apps_reject_selection_from_another_scope(catalog, tmp_path, capsys):
+    from inferrsi.apps.cli import main
+
+    earlier = catalog.snapshot(kinds=("skill", "record"))
+    answer = {"snapshot_id": earlier["snapshot_id"], "selections": [selection("checkout:alpha")]}
+    with pytest.raises(SelectionError) as error:
+        select_catalog_evidence(
+            catalog, "alpha", lambda _prompt: answer, model="fixture-selector",
+            token_budget=1000000, kinds=("skill",),
+        )
+    assert error.value.code == "stale_snapshot"
+
+    path = tmp_path / "answer.json"
+    path.write_text(json.dumps(answer), encoding="utf-8")
+    with pytest.raises(SystemExit) as cli_error:
+        main(["catalog-select", "alpha", "--kinds", "skill", "--skill-root",
+              str(catalog.skill_root), "--selection", str(path)])
+    assert cli_error.value.code == 2
+    output = capsys.readouterr()
+    assert not output.out and str(error.value) in output.err
+
+
 def test_budget_fallback_ranks_the_prepared_documents_once(catalog, monkeypatch):
     from unittest.mock import Mock
 
@@ -854,7 +897,7 @@ def test_per_entry_l1_preserves_default_delivery(catalog, entrypoint, tmp_path_f
     from inferrsi.apps.cli import main
     from inferrsi.knowledge.catalog_selection import encoded
 
-    monkeypatch.setattr("time.perf_counter", lambda: 0.0)
+    monkeypatch.setattr("inferrsi.apps.workflows.catalog_selection.perf_counter", lambda: 0.0)
     monkeypatch.setattr("inferrsi.knowledge.catalog_selection.perf_counter", lambda: 0.0)
 
     answer = tmp_path_factory.mktemp("selector") / "answer.json"
@@ -1003,7 +1046,7 @@ def test_record_declared_skill_link_reads_complete_resources():
 
 
 def test_post_read_assessment_rejects_invented_quotes(catalog):
-    from inferrsi.apps.workflows.knowledge import confirm_catalog_evidence
+    from inferrsi.apps.workflows.catalog_selection import confirm_catalog_evidence
 
     snapshot = catalog.snapshot()
     result = catalog.complete(snapshot["snapshot_id"], [selection("checkout:alpha")])

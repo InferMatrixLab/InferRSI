@@ -557,6 +557,7 @@
       "docs/guides/operations.md",
       "src/inferrsi/apps/cli/__init__.py",
       "src/inferrsi/apps/workflows/campaign.py",
+      "src/inferrsi/apps/workflows/catalog_selection.py",
       "src/inferrsi/apps/workflows/session_knowledge.py",
       "tests/apps/test_apps_context_provider.py",
       "tests/apps/test_apps_knowledge.py",
@@ -566,7 +567,6 @@
       "tests/knowledge/test_atomic_casebooks.py",
       "tests/knowledge/test_atomic_mlc_llm_directory.py",
       "tests/knowledge/test_atomic_records.py",
-      "tests/knowledge/test_catalog_selection.py",
       "tools/evaluate_indexer.py"
     ],
     "status": "retired",

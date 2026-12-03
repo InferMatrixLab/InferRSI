@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps import cli
-from inferrsi.apps.workflows import knowledge as knowledge_workflow
+from inferrsi.apps.workflows import catalog_selection
 from inferrsi.knowledge import atomic_generation, knowledge_find
 from inferrsi.knowledge.atomic_generation import SEAL, digest
 from inferrsi.knowledge.atomic_reader import AtomicReader
@@ -81,9 +81,9 @@ def test_catalog_defaults_use_installed_discovery(installed_selection, monkeypat
     def legacy_reader(*_args, **_kwargs):
         pytest.fail("Apps must use the installed catalog for its default source")
 
-    monkeypatch.setattr(knowledge_workflow, "knowledge_reader", legacy_reader)
+    monkeypatch.setattr(catalog_selection, "knowledge_reader", legacy_reader)
     monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", generation)
-    prepared = knowledge_workflow.prepare_catalog_selection(
+    prepared = catalog_selection.prepare_catalog_selection(
         None, "analysis-example", token_budget=262144,
     )
     assert prepared["status"] == installed["status"] == "selection_required"

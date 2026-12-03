@@ -656,20 +656,20 @@ class CatalogSelection:
         compare_conditions({}, conditions)
         prepared = self._checked(snapshot_id, scope)
         snapshot, bundles, readers = prepared.snapshot, prepared.bundles, prepared.readers
-        cards = {c["ref"]: c for c in snapshot["cards"]}
+        cards_by_ref = {c["ref"]: c for c in snapshot["cards"]}
         if not isinstance(selections, list):
             raise ValueError("selections must be a list")
-        selected = {}
-        decision_requests = {}
+        selections_by_ref = {}
+        l1_requests_by_ref = {}
         for selection in selections:
             if not isinstance(selection, dict):
                 raise ValueError("Each selection must be an object")
             ref = selection.get("ref")
-            if not isinstance(ref, str) or ref not in cards:
+            if not isinstance(ref, str) or ref not in cards_by_ref:
                 raise SelectionError(
                     "outside_snapshot", "Select a qualified ref from this snapshot"
                 )
-            if ref in selected:
+            if ref in selections_by_ref:
                 raise SelectionError("duplicate_identity", f"Repeated selection: {ref}")
             if not isinstance(selection.get("reason"), str) or not selection["reason"].strip():
                 raise ValueError("Each selection needs a reason")
@@ -677,42 +677,45 @@ class CatalogSelection:
                 not isinstance(q, str) for q in selection["questions"]
             ):
                 raise ValueError("Each selection needs a questions list (possibly empty)")
+            if "revision" in selection and selection["revision"] != cards_by_ref[ref]["revision"]:
+                raise SelectionError("revision_mismatch", f"Revision outside catalog: {ref}")
             compare_conditions({}, conditions, purpose=selection.get("purpose", "conclusion"))
             if "layer" in selection or "finding" in selection:
                 if selection.get("layer") != "L1":
                     raise ValueError("Select layer L1 to request a decision card")
-                if cards[ref]["kind"] == "case":
+                if cards_by_ref[ref]["kind"] == "case":
                     if not isinstance(selection.get("finding"), str) or not selection["finding"]:
                         raise ValueError("A Case L1 selection needs an original finding selector")
                 elif "finding" in selection:
                     raise ValueError("Only Case L1 selections take a finding selector")
-                if "revision" in selection and selection["revision"] != cards[ref]["revision"]:
-                    raise SelectionError("revision_mismatch", f"Revision outside catalog: {ref}")
-                decision_requests[ref] = selection
-            selected[ref] = selection
+                l1_requests_by_ref[ref] = selection
+            selections_by_ref[ref] = selection
         priorities = validate_priority_questions(priority_questions)
         queue = deque()
         seen = set()
         decision_bundles = {}
-        contexts, judgments, omissions, paths = [], [], [], []
-        used = optional_used = optional_count = 0
+        delivered_contexts, judgments, omissions, paths = [], [], [], []
+        context_bytes_used = expansion_bytes_used = expansion_items_used = 0
 
         def read_entry(ref, depth, via):
-            nonlocal used, optional_used, optional_count
-            card = cards[ref]
+            nonlocal context_bytes_used, expansion_bytes_used, expansion_items_used
+            card = cards_by_ref[ref]
             identity = (ref, card["revision"])
             if identity in seen:
                 paths.append({"ref": ref, "via": via, "stop": "cycle_or_duplicate"})
                 return None
             seen.add(identity)
-            if depth and optional_count >= expansion_items:
+            if depth and expansion_items_used >= expansion_items:
                 paths.append({"ref": ref, "via": via, "stop": "item_budget"})
                 return None
             if ref not in bundles:
                 omissions.append({"ref": ref, "scope": "entry", "reason": "unreadable",
                                   "detail": card["unreadable"]})
                 return None
-            available = context_bytes - used if not depth else expansion_bytes - optional_used
+            available = (
+                context_bytes - context_bytes_used if not depth
+                else expansion_bytes - expansion_bytes_used
+            )
             reader = readers[ref]
             resolved = reader.read_resolved(ref, revision=card["revision"])
             context, omission = self._context(
@@ -726,18 +729,18 @@ class CatalogSelection:
                                   "revision": card["revision"], "via": via})
                 paths.append({"ref": ref, "via": via, "stop": "context_unavailable"})
                 return None
-            if ref in decision_requests:
+            if ref in l1_requests_by_ref:
                 if (context["ref"], context["revision"]) != identity or resolved[0] != ref:
                     raise SelectionError("revision_mismatch", f"Delivery does not match {ref}")
                 decision_bundles[ref] = resolved
             amount = context["content_bytes"]
             if depth:
-                optional_used += amount
-                optional_count += 1
+                expansion_bytes_used += amount
+                expansion_items_used += 1
             else:
-                used += amount
-            contexts.append(context)
-            selection = selected.get(ref, {})
+                context_bytes_used += amount
+            delivered_contexts.append(context)
+            selection = selections_by_ref.get(ref, {})
             judgment = compare_conditions(
                 card["conditions"],
                 conditions,
@@ -769,8 +772,8 @@ class CatalogSelection:
         linked = deque()
 
         def expand(ref, depth, context, judgment):
-            nonlocal optional_used, optional_count
-            card = cards[ref]
+            nonlocal expansion_bytes_used, expansion_items_used
+            card = cards_by_ref[ref]
             if not snapshot["references"][ref]:
                 paths.append({"ref": ref, "stop": "no_explicit_references"})
             for edge in snapshot["references"][ref]:
@@ -790,13 +793,13 @@ class CatalogSelection:
                     if path in delivered_paths:
                         paths.append({"via": trail, "stop": "reader_resource_delivered"})
                         continue
-                    if depth >= expansion_depth or optional_count >= expansion_items:
+                    if depth >= expansion_depth or expansion_items_used >= expansion_items:
                         paths.append({"via": trail, "stop": "depth_or_item_budget"})
                         continue
                     try:
                         extra, omission = self._reference_context(
                             readers[ref], ref, path, card["revision"],
-                            expansion_bytes - optional_used, delivered_paths=delivered_paths,
+                            expansion_bytes - expansion_bytes_used, delivered_paths=delivered_paths,
                         )
                     except RevisionConflict:
                         raise
@@ -809,8 +812,8 @@ class CatalogSelection:
                                           "via": trail})
                         continue
                     amount = extra["content_bytes"]
-                    optional_used += amount
-                    optional_count += 1
+                    expansion_bytes_used += amount
+                    expansion_items_used += 1
                     context["resources"].extend(extra["resources"])
                     context["content_bytes"] += amount
                     judgment["evidence_resources"].extend(r["path"] for r in extra["resources"])
@@ -829,34 +832,42 @@ class CatalogSelection:
                 else:
                     paths.append({"via": trail, "stop": edge["kind"]})
 
-        plan = {}
+        read_order_trace = {}
         if priorities:
-            pending = set(selected)
-            covered = set()
+            pending = set(selections_by_ref)
+            delivered_questions = set()
             direct = []
-            attempted = []
+            attempted_read_order = []
 
-            def rank(ref):
-                new = set(selected[ref]["questions"]) - covered
-                first = next((i for i, q in enumerate(priorities) if q in new), len(priorities))
-                return first, -len(new), ref
+            def direct_read_priority(ref):
+                new_questions = set(selections_by_ref[ref]["questions"]) - delivered_questions
+                first_priority_index = next(
+                    (i for i, q in enumerate(priorities) if q in new_questions),
+                    len(priorities),
+                )
+                return first_priority_index, -len(new_questions), ref
 
             while pending:
-                ref = min(pending, key=rank)
+                ref = min(pending, key=direct_read_priority)
                 pending.remove(ref)
-                attempted.append(ref)
+                attempted_read_order.append(ref)
                 pair = read_entry(ref, 0, None)
                 if pair:
-                    covered.update(selected[ref]["questions"])
+                    delivered_questions.update(selections_by_ref[ref]["questions"])
                     direct.append((ref, pair))
-            plan = {"priority_questions": priorities, "direct_read_order": attempted,
-                    "questions_without_delivery": [q for q in priorities if q not in covered]}
+            read_order_trace = {
+                "priority_questions": priorities,
+                "direct_read_order": attempted_read_order,
+                "questions_without_delivery": [
+                    q for q in priorities if q not in delivered_questions
+                ],
+            }
             for ref, pair in direct:
                 expand(ref, 0, *pair)
             while linked:
                 expand(*linked.popleft())
         else:
-            queue.extend((ref, 0, None) for ref in selected)
+            queue.extend((ref, 0, None) for ref in selections_by_ref)
         while queue:
             ref, depth, via = queue.popleft()
             pair = read_entry(ref, depth, via)
@@ -864,22 +875,23 @@ class CatalogSelection:
                 expand(ref, depth, *pair)
 
         decision_output, decision_assembly = {}, {}
-        if decision_requests:
+        if l1_requests_by_ref:
             results, missed, charged = _selected_decisions(
-                decision_requests, cards, decision_bundles, context_bytes - used,
+                l1_requests_by_ref, cards_by_ref, decision_bundles,
+                context_bytes - context_bytes_used,
                 self._decision_card,
             )
             decision_output["decision_cards"] = results
             omissions.extend(missed)
             decision_assembly["decision_card_bytes"] = charged
-            used += charged
+            context_bytes_used += charged
         # Detect mutations during assembly as well as before it; return no stale payload.
         self._checked(snapshot_id, scope)
         trace = observation(
             entrypoint="catalog-select",
             request={"conditions": conditions},
             selection={"method": METHOD, "snapshot_id": snapshot_id,
-                       "selections": selections, **plan},
+                       "selections": selections, **read_order_trace},
             items=[
                 {
                     "ref": c["ref"],
@@ -888,25 +900,25 @@ class CatalogSelection:
                     "agent_read": "unknown",
                     "adopted": "unknown",
                 }
-                for c in contexts
+                for c in delivered_contexts
             ],
             counts={
-                "candidates": len(cards),
-                "selected": len(selected),
-                "delivered": len(contexts),
+                "candidates": len(cards_by_ref),
+                "selected": len(selections_by_ref),
+                "delivered": len(delivered_contexts),
             },
             assembly={
                 "paths": paths,
                 "omissions": omissions,
-                "content_bytes": used,
-                "expansion_bytes": optional_used,
+                "content_bytes": context_bytes_used,
+                "expansion_bytes": expansion_bytes_used,
                 **decision_assembly,
                 "elapsed_seconds": perf_counter() - started,
             },
         )
         return {
             "snapshot_id": snapshot_id,
-            "contexts": contexts,
+            "contexts": delivered_contexts,
             **decision_output,
             "judgments": judgments,
             "omissions": omissions,

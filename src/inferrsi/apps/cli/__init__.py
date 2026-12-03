@@ -880,8 +880,12 @@ def main(
             return 0
         if args.command == "catalog-select":
             from ...knowledge.catalog_selection import encoded
-            from ..catalog_selection import open_catalog_selection
-            from ..workflows.knowledge import confirm_catalog_evidence, prepare_catalog_selection
+            from ..workflows.catalog_selection import (
+                complete_catalog_selection,
+                confirm_catalog_evidence,
+                open_catalog_selection,
+                prepare_catalog_selection,
+            )
 
             catalog = open_catalog_selection(
                 skill_root=args.skill_root, store_root=args.store, bundled_seal=bundled_seal,
@@ -906,11 +910,8 @@ def main(
             )
             if args.selection and prepared["status"] != "fallback":
                 selection = json.loads(args.selection.read_text(encoding="utf-8"))
-                if (not isinstance(selection, dict)
-                        or not {"snapshot_id", "selections"} <= selection.keys()):
-                    raise ValueError("Selection requires snapshot_id and selections")
-                result = catalog.complete(
-                    selection["snapshot_id"], selection["selections"], conditions=conditions,
+                result = complete_catalog_selection(
+                    catalog, prepared, selection, conditions=conditions,
                     context_bytes=args.context_bytes, expansion_depth=args.expansion_depth,
                     expansion_items=args.expansion_items, expansion_bytes=args.expansion_bytes,
                     priority_questions=args.priority_question, **scope,

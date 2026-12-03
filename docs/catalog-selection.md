@@ -6,14 +6,102 @@ Find command are unchanged. Knowledge builds and validates views; the current
 Agent or an application callback makes the selection. No model service, model
 credentials or autonomous Harness search is introduced.
 
+## One Knowledge API
+
+CLI and Apps call two operations on the same source-bound `CatalogSelection`.
+
+1. `snapshot(kinds=..., backend=...)` returns `snapshot_id`, the effective `scope`
+   and a card for each eligible entry. Cards carry a qualified `ref`, kind and
+   source revision when available. The Agent chooses from those cards. Full and
+   short prompt projections use the same snapshot ID and contain the same refs.
+2. `complete(snapshot_id, selections, **scope_and_options)` reopens the same
+   source with the same `kinds` and `backend`. Each selection supplies `ref`,
+   `reason` and `questions`, with optional `purpose`, `revision` and L1 request.
+   Knowledge returns pinned `contexts`, any requested `decision_cards`,
+   `judgments`, `omissions` and the `retrieval` trace. Selected bodies get first
+   claim on `context_bytes`. L1 uses the remainder. Explicit reference expansion
+   uses `expansion_bytes`.
+
+Knowledge checks the snapshot before and after assembly. `stale_snapshot`
+requires a fresh catalog and selection. `outside_snapshot`, `duplicate_identity`
+and a mismatched explicit `revision` fail completion for both body and L1 reads.
+A valid selection that exceeds a delivery budget records an omission with its pin.
+An empty selection is valid.
+
+### Source wiring
+
+`knowledge/catalog_selection.py` owns the snapshot, pins and delivery.
+`apps/workflows/catalog_selection.py` binds the reader through
+`open_catalog_selection` for both entry points and checks both selection replies
+against the prepared snapshot before calling `complete`. It uses the same verified
+installed generation as public Find by default and resolves explicit checkout
+and read-only store inputs through the shared reader. The snapshot ID binds
+the source, scope and entry revisions. Apps owns prompt token accounting and
+the selector callback and passes the Agent's task conditions to `complete`.
+If the chosen projection of the complete directory exceeds the input budget,
+Apps returns an explicit Find fallback over the same scoped snapshot.
+
+### Harness handoff
+
+The proposed first slice moves existing session Find and Read execution and
+delivery checks from Manager into `harness/indexer`. Manager owns the entry
+point, ticket binding, lock, receipt writes and ledger. Apps supplies the bound
+Knowledge operations, following the current session reader wiring.
+See [RFC #924](https://github.com/InferMatrixLab/InferRSI/issues/924).
+
+When a session opts into catalog selection, Apps supplies the same `snapshot`
+and `complete` operations to Indexer with the session's frozen source and scope.
+Manager binds the prepared snapshot to the current round and diagnosis/reference
+epoch and supplies the delivery allowance. The Agent selects between requests.
+Indexer checks the returned snapshot, pins and delivery against the request.
+Manager rechecks the current binding and reserve before storing the receipt and
+settles each ticket once. An over-budget directory in a session uses the session's
+frozen Find policy on the same source and filters.
+
+### Dashboard receipt
+
+Reuse the session capture reference with its round, relative path and SHA-256.
+Keep the service-reuse payload in its existing fingerprint-free format. Map
+selected refs and pinned versions, including omitted selections, to the receipt
+items consumed by the dashboard. Carry the catalog snapshot ID, counts and
+distinct body, L1 and expansion accounting in the retrieval observation. When
+Find runs as a fallback, keep its actual observation and the fallback reason.
+
+Project the receipt in **Round decisions → Retrieval results**. Show how many
+cards were considered, which entries were selected, and what was delivered or
+omitted. Use the existing display redaction and treat Agent use as unknown until
+it is explicitly reported. Standalone CLI and Apps results can be attached to a
+round through the existing evidence archive.
+
+### Acceptance
+
+Compare CLI and Apps against the same installed wheel. Check the same snapshot
+and pins, default body delivery, optional L1 at the exact budget and one byte
+short, independent reference accounting, and rejection of changed snapshots and
+cross-reader revisions. Fix the timing and model metadata in the default-delivery
+fixtures and compare each entry point's complete serialized output against its
+pre-L1 baseline. See [#636](https://github.com/InferMatrixLab/InferRSI/issues/636).
+
+For #924's first slice, replay frozen Find and Read requests and compare result
+order, delivered bytes, refusals, receipts and ledger changes, including
+`service_reuse`. Manager rejects a stale response before writing either the
+receipt or the ledger. Replaying a committed ticket returns its recorded delivery
+with a single ledger charge for the ticket.
+
+For managed catalog selection, replay a completed selection, a budget omission
+and a Find fallback. Verify the same round, pins and delivery status in the
+persisted receipt and dashboard snapshot. A stale ticket leaves no new capture,
+and replay of a committed ticket leaves one dashboard entry.
+
 ```bash
-inferrsi catalog-select 'Describe the task' --tokenizer o200k_base \
-  --token-budget 128000 > catalog.json
+inferrsi catalog-select 'Describe the task' --projection short > catalog.json
 # Read every card in prompt.catalog.cards; write the Agent response to selected.json.
-inferrsi catalog-select 'Describe the task' --tokenizer o200k_base \
-  --token-budget 128000 --selection selected.json > evidence.json
+inferrsi catalog-select 'Describe the task' --projection short \
+  --selection selected.json > evidence.json
 ```
 
+Short cards reduce prompt size while retaining every candidate. Set
+`--token-budget` to the host's context limit.
 The optional `--tokenizer` requires `tiktoken`. Without it, the byte count of the
 complete compact JSON model input is used as a conservative token estimate, one
 UTF-8 byte per token. `--reserved-tokens` reserves conversation/output capacity;
@@ -37,7 +125,7 @@ To read the timing method first when a single expansion must serve a TTS regress
 include these options on **both** CLI calls above:
 
 ```bash
---projection short --priority-question 'Which events define first audio?' \
+--priority-question 'Which events define first audio?' \
   --priority-question 'How should complete audio quality be compared?'
 ```
 
@@ -69,7 +157,8 @@ An Agent response has this shape (copy the exact snapshot and qualified refs):
 ```
 
 Empty selections are valid. Every selected ref must appear in that snapshot;
-unqualified, outside-snapshot and duplicate identities fail. Refresh and reselect
+unqualified, outside-snapshot and duplicate identities fail. An optional
+`revision` must match the selected card. Refresh and reselect
 after `stale_snapshot`; there is no silent substitution. Source content and file
 membership are checked before reads and again after assembly, including dependency
 changes. Within one `CatalogSelection` instance, an unchanged prepared snapshot
@@ -92,9 +181,8 @@ Snapshots are content identities, not an authorization credential.
 Add `"layer": "L1"` to a selection to request the decision view of its original
 Skill or Record. For a Case, also supply a `finding` selector for its original
 `case.json`, such as `"case.json#/findings/0"` or `"id:<unique-author-id>"`.
-You can supply `revision` from the selected catalog entry to check the pin
-explicitly. Both the CLI and the Apps `select_catalog_evidence` callback accept
-`layer` per entry. Other entries in the same response keep the default delivery.
+Both the CLI and the Apps `select_catalog_evidence` callback accept `layer` per
+entry. Other entries in the same response keep the default delivery.
 
 ```json
 {"ref": "checkout:case.admission-drain-occupancy", "reason": "Check the decode occupancy interval",
@@ -133,8 +221,7 @@ resource path. Card text alone cannot confirm a quote.
 Python uses the same implementation:
 
 ```python
-from inferrsi.apps.catalog_selection import open_catalog_selection
-from inferrsi.apps.workflows.knowledge import select_catalog_evidence
+from inferrsi.apps.workflows.catalog_selection import open_catalog_selection, select_catalog_evidence
 
 result = select_catalog_evidence(
     open_catalog_selection(), "Describe the task", current_agent_selector,
@@ -244,7 +331,7 @@ an independently frozen evaluation establishes it. Default-entry promotion is
 separate from implementing this mode.
 
 After reading the returned sources, call
-`inferrsi.apps.workflows.knowledge.confirm_catalog_evidence(result, assessments)` or add an
+`inferrsi.apps.workflows.catalog_selection.confirm_catalog_evidence(result, assessments)` or add an
 `assessments` array to the selection JSON and submit it again. Each assessment
 contains `ref`, `revision`, `path`, an exact `quote`, the specific `claim`,
 `verdict`, `reason`, `missing` (string list), and `validation_step`. The interface
@@ -256,8 +343,12 @@ use this function after its source-reading turn.
 The CLI emits the preparation as compact sorted JSON and counts that exact
 transport, including its accounting envelope. Reformatting the prompt, adding
 chat framing or other history requires a corresponding host-side allowance.
-Record `skill_documents` declarations are expanded as explicit resources. Linked
-procedures include their owner files, declared references/readsets/notices and ancestor
-licenses atomically; cross-owner Markdown navigation does not become required.
-A missing declared resource or unsupported version query stops
-that resource expansion with an explicit reason.
+Record `skill_documents` declarations are expanded as explicit resources.
+Checkout deliveries include the linked procedure's owner files, declared
+references, readsets, notices and ancestor licenses. Installed deliveries use
+the resource closure of the selected sealed composition. For example, the
+vLLM-Omni streaming measurement Record grants its linked `SKILL.md`. The
+serving cookbook linked by that Skill is outside the Record's declared closure.
+An increased depth follows the same declared edges. When a claim depends on an
+undelivered resource, report the gap in the evidence. A missing declared resource
+or unsupported version query stops that expansion with an explicit reason.
