@@ -583,10 +583,29 @@ def test_isolated_atomic_install_compares_shared_generation_and_replays(tmp_path
 
     from inferrsi.knowledge.atomic_build import build_generation
     from inferrsi.knowledge.atomic_generation import RELEASE_INTAKE_PIN
+    from inferrsi.knowledge.catalog import packaged_skill_id
+    from inferrsi.knowledge.knowledge_operations import Bundle
+    from tests.knowledge.test_atomic_casebooks import ATOMS, canonical
     from tests.knowledge.test_atomic_reader import allow
-    from tests.knowledge.test_atomic_workflows import RELEASE, workflow_sources
+    from tests.knowledge.test_atomic_workflows import LIBRARY, RELEASE, workflow_sources
 
-    author, pinned = workflow_sources(tmp_path, ("cite-check-downstream-pr", "claim-contract"))
+    skill_names = ("cite-check-downstream-pr", "claim-contract")
+    author, pinned = workflow_sources(tmp_path, skill_names)
+    selector = ATOMS / "skill-library.v0-3-4.index.json"
+    registry_atom = json.loads(selector.read_bytes())
+    filename, resource = next(iter(registry_atom["content"].items()))
+    raw_registry = (ATOMS / resource["path"]).read_bytes()
+    shutil.copy2(selector, author / "atoms" / selector.name)
+    registry_payload = author / "atoms" / resource["path"]
+    registry_payload.parent.mkdir(parents=True, exist_ok=True)
+    registry_payload.write_bytes(raw_registry)
+    (pinned / LIBRARY / "skill-index.json").parent.mkdir(parents=True, exist_ok=True)
+    (pinned / LIBRARY / "skill-index.json").write_bytes(raw_registry)
+    index_bundle = Bundle(registry_atom["metadata"], {filename: raw_registry}, {})
+    (author / "skill-registry.json").write_bytes(canonical({
+        "ref": "package:" + index_bundle.metadata["id"], "revision": index_bundle.revision,
+    }))
+    subset_skills = json.loads(raw_registry)["skills"]
     staged_atomic = tmp_path / "staged-atomic"
     generation = build_generation(
         author,
@@ -614,6 +633,12 @@ def test_isolated_atomic_install_compares_shared_generation_and_replays(tmp_path
     assert not (pkg_dst / "knowledge/data/skill_library").exists()
     assert not (pkg_dst / "knowledge/skill-registry.json").exists()
 
+    cite_stable = packaged_skill_id(
+        "cite-check-downstream-pr", subset_skills["cite-check-downstream-pr"]["backend"],
+    )
+    claim_stable = packaged_skill_id(
+        "claim-contract", subset_skills["claim-contract"]["backend"],
+    )
     queries_file = _write_json(
         tmp_path / "atomic_queries.json",
         {
@@ -621,12 +646,23 @@ def test_isolated_atomic_install_compares_shared_generation_and_replays(tmp_path
             "label_scope": "isolated atomic generation comparison",
             "cases": [
                 {
-                    "id": "atomic-cite",
+                    "id": "atomic-unqualified-stable",
                     "split": "development",
-                    "relevance": "cite check downstream pr",
+                    "relevance": "cite check downstream pr claim contract",
                     "limit": 5,
                     "context_bytes": 262144,
-                    "relevant_ids": ["checkout:cite-check-downstream-pr"],
+                    "relevant_ids": [cite_stable],
+                    "forbidden_ids": [claim_stable],
+                    "required_resource_suffixes": ["/cite-check-downstream-pr/SKILL.md"],
+                },
+                {
+                    "id": "atomic-explicit-package-strict",
+                    "split": "development",
+                    "relevance": "cite check downstream pr claim contract",
+                    "limit": 5,
+                    "context_bytes": 262144,
+                    "relevant_ids": [f"package:{cite_stable}"],
+                    "forbidden_ids": [f"package:{claim_stable}"],
                     "required_resource_suffixes": ["/cite-check-downstream-pr/SKILL.md"],
                 },
             ],
@@ -680,6 +716,26 @@ def test_isolated_atomic_install_compares_shared_generation_and_replays(tmp_path
     assert default_report["metadata"]["corpora"]["default"]["knowledge_generation"] == generation
     assert default_report["metadata"]["corpora"]["default"]["sources"] == ["installed"]
 
+    unqualified = next(
+        c for c in default_report["cases"] if c["id"] == "atomic-unqualified-stable"
+    )
+    explicit_pkg = next(
+        c for c in default_report["cases"] if c["id"] == "atomic-explicit-package-strict"
+    )
+    for arm in ("baseline", "candidate"):
+        # Unqualified stable Skill ID resolves to the registered checkout ref for both + and -.
+        assert unqualified[arm]["hit_at_1"] is True
+        assert unqualified[arm]["delivered_relevant"] is True
+        assert unqualified[arm]["complete_delivery"] is True
+        assert unqualified[arm]["forbidden_hits"] == ["checkout:claim-contract"]
+        assert unqualified[arm]["forbidden_delivered"] == ["checkout:claim-contract"]
+        # Explicit package: prefix stays strict and never matches checkout: refs.
+        assert explicit_pkg[arm]["hit_at_k"] is False
+        assert explicit_pkg[arm]["delivered_relevant"] is False
+        assert explicit_pkg[arm]["complete_delivery"] is False
+        assert explicit_pkg[arm]["forbidden_hits"] == []
+        assert explicit_pkg[arm]["forbidden_delivered"] == []
+
     # Verify both baseline and candidate replay bindings reproduce against the installed corpus.
     replay_probe = (
         "import json, sys\n"
@@ -699,30 +755,28 @@ def test_isolated_atomic_install_compares_shared_generation_and_replays(tmp_path
         "assert corpus_digest(corpus) == raw_digest\n"
         "assert report['metadata']['corpora']['default']['corpus_sha256'] == raw_digest\n"
         "reader = _InstalledGenerationReader(atomic)\n"
-        "case = report['cases'][0]\n"
-        "for arm in ('baseline', 'candidate'):\n"
-        "    arm_data = case[arm]\n"
-        "    assert arm_data['hit_at_1'] is True\n"
-        "    assert arm_data['complete_delivery'] is True\n"
-        "    binding = arm_data['replay_binding']\n"
-        "    assert binding['corpus_sha256'] == raw_digest\n"
-        "    replayed = verify_replay(\n"
-        "        binding,\n"
-        "        {\n"
-        "            'items': arm_data['ranked_items'],\n"
-        "            'delivered': arm_data['delivered_refs'],\n"
-        "            'omitted': arm_data['omitted_refs'],\n"
-        "        },\n"
-        "        corpus,\n"
-        "        pack=lambda hits, pol, budget, b=binding: reader.pack_find_hits(\n"
-        "            hits, cue=b['query'], limit=b['limit'],\n"
-        "            context_bytes=budget, ranking_policy=pol,\n"
-        "        ),\n"
-        "    )\n"
-        "    assert replayed['state'] == 'reproduced', (arm, replayed)\n"
-        "    assert replayed['mismatches'] == []\n"
-        "    assert replayed['replayed']['corpus_matches'] is True\n"
-        "    assert replayed['replayed']['scoring_matches'] is True\n"
+        "for case in report['cases']:\n"
+        "    for arm in ('baseline', 'candidate'):\n"
+        "        arm_data = case[arm]\n"
+        "        binding = arm_data['replay_binding']\n"
+        "        assert binding['corpus_sha256'] == raw_digest\n"
+        "        replayed = verify_replay(\n"
+        "            binding,\n"
+        "            {\n"
+        "                'items': arm_data['ranked_items'],\n"
+        "                'delivered': arm_data['delivered_refs'],\n"
+        "                'omitted': arm_data['omitted_refs'],\n"
+        "            },\n"
+        "            corpus,\n"
+        "            pack=lambda hits, pol, budget, b=binding: reader.pack_find_hits(\n"
+        "                hits, cue=b['query'], limit=b['limit'],\n"
+        "                context_bytes=budget, ranking_policy=pol,\n"
+        "            ),\n"
+        "        )\n"
+        "        assert replayed['state'] == 'reproduced', (case['id'], arm, replayed)\n"
+        "        assert replayed['mismatches'] == []\n"
+        "        assert replayed['replayed']['corpus_matches'] is True\n"
+        "        assert replayed['replayed']['scoring_matches'] is True\n"
     )
     saved_report = _write_json(tmp_path / "saved_atomic_report.json", default_report)
     replayed = subprocess.run(
@@ -735,6 +789,70 @@ def test_isolated_atomic_install_compares_shared_generation_and_replays(tmp_path
         check=False,
     )
     assert replayed.returncode == 0, replayed.stderr
+
+    # Overlap between an unqualified stable Skill ID and its registered checkout ref is refused.
+    overlap_queries = _write_json(
+        tmp_path / "overlap_queries.json",
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "alias-overlap",
+                    "split": "development",
+                    "relevance": "cite check downstream pr",
+                    "relevant_ids": [cite_stable],
+                    "forbidden_ids": ["checkout:cite-check-downstream-pr"],
+                },
+            ],
+        },
+    )
+    overlap_out = tmp_path / "overlap_never_written.json"
+    refused_overlap = _run_isolated([
+        "benchmarks", "indexer-compare",
+        "--queries", str(overlap_queries),
+        "--candidate", "default",
+        "--output", str(overlap_out),
+    ])
+    assert refused_overlap.returncode == 2
+    assert "overlap" in refused_overlap.stderr
+    assert not overlap_out.exists()
+
+    # Unknown/typo backend is refused identically in both legacy and atomic installs.
+    bad_backend_queries = _write_json(
+        tmp_path / "bad_backend_queries.json",
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "typo-backend",
+                    "split": "development",
+                    "relevance": "cite check downstream pr",
+                    "filters": {"backend": "cdua", "kinds": ["skill"]},
+                    "relevant_ids": [cite_stable],
+                },
+            ],
+        },
+    )
+    bad_backend_out = tmp_path / "bad_backend_never_written.json"
+    refused_atomic_backend = _run_isolated([
+        "benchmarks", "indexer-compare",
+        "--queries", str(bad_backend_queries),
+        "--candidate", "default",
+        "--output", str(bad_backend_out),
+    ])
+    assert refused_atomic_backend.returncode == 2
+    assert "Unknown knowledge backend" in refused_atomic_backend.stderr
+    assert not bad_backend_out.exists()
+
+    with pytest.raises(ValueError, match="Unknown knowledge backend"):
+        compare_indexer_policies(
+            queries_path=bad_backend_queries,
+            baseline_name="default",
+            candidate_name="default",
+            installed_library=True,
+            output_path=bad_backend_out,
+        )
+    assert not bad_backend_out.exists()
 
     # Explicit --skill-root still works inside an atomic install without legacy skill_library.
     custom_corpus = REPO_ROOT / "tests/fixtures/indexer/ranking-corpus"

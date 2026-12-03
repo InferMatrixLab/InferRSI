@@ -13,10 +13,12 @@ from inferrsi.benchmark.indexer_comparison import (
     DEFAULT_COMPARISON_POLICY,
     compare_arms,
     matches_any_label,
+    matches_label,
     validate_comparison_policy,
     validate_query_suite,
 )
 from inferrsi.knowledge._skill_selection import candidate_contexts
+from inferrsi.knowledge.catalog import BACKENDS, KNOWLEDGE_SCOPES, packaged_skill_id
 from inferrsi.knowledge.knowledge_find import find, installed_skill_root, load_corpus
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from inferrsi.knowledge.ranking_policy import (
@@ -185,6 +187,82 @@ def _scope_label(key: tuple[tuple[str, object], ...]) -> str:
         f"{name}={'|'.join(value) if isinstance(value, tuple) else value}"
         for name, value in key
     )
+
+
+_EXPLICIT_AUTHORITY_PREFIXES = ("package:", "checkout:", "store:")
+
+
+def _validate_suite_scopes(suite: Mapping) -> None:
+    """Validate case scope filters against registered Knowledge vocabularies."""
+    for case in suite["cases"]:
+        scope = case["scope"]
+        backend = scope.get("backend")
+        if backend is not None and backend not in BACKENDS:
+            raise ValueError(
+                f"Unknown knowledge backend {backend!r}. Choose one of {', '.join(BACKENDS)}."
+            )
+        tier = scope.get("tier")
+        if tier is not None and tier not in KNOWLEDGE_SCOPES:
+            raise ValueError(f"Unknown knowledge tier: {tier}")
+
+
+def _installed_skill_aliases(atomic) -> dict[str, str]:
+    """Map unqualified stable Skill IDs to their registered refs in one generation."""
+    aliases: dict[str, str] = {}
+    for ref, entry in atomic.catalog.items():
+        registration = entry.get("skill_registration")
+        if not isinstance(registration, Mapping):
+            continue
+        name = registration.get("name")
+        backend = registration.get("backend")
+        if not isinstance(name, str) or not isinstance(backend, str):
+            continue
+        stable_id = packaged_skill_id(name, backend)
+        if f"package:{stable_id}" in atomic.catalog:
+            continue
+        existing = aliases.get(stable_id)
+        if existing is not None and existing != ref:
+            raise ValueError(
+                f"Ambiguous installed skill registration for {stable_id}: {existing}, {ref}"
+            )
+        aliases[stable_id] = ref
+    return aliases
+
+
+def _resolve_unqualified_labels(labels: list[str], aliases: Mapping[str, str]) -> list[str]:
+    resolved: list[str] = []
+    for label in labels:
+        mapped = (
+            label
+            if label.startswith(_EXPLICIT_AUTHORITY_PREFIXES)
+            else aliases.get(label, label)
+        )
+        if mapped not in resolved:
+            resolved.append(mapped)
+    return resolved
+
+
+def _resolve_suite_skill_labels(suite: Mapping, aliases: Mapping[str, str]) -> dict:
+    """Resolve unqualified stable Skill IDs from the installed generation's registrations."""
+    if not aliases:
+        return dict(suite)
+    resolved_cases: list[dict] = []
+    for case in suite["cases"]:
+        relevant = _resolve_unqualified_labels(case["relevant_ids"], aliases)
+        forbidden = _resolve_unqualified_labels(case["forbidden_ids"], aliases)
+        for rel in relevant:
+            for forb in forbidden:
+                if matches_label(rel, forb) or matches_label(forb, rel):
+                    raise ValueError(
+                        f"{case['id']}: relevant_ids and forbidden_ids overlap after "
+                        "resolving installed skill IDs"
+                    )
+        resolved_cases.append({
+            **case,
+            "relevant_ids": relevant,
+            "forbidden_ids": forbidden,
+        })
+    return {**suite, "cases": resolved_cases}
 
 
 class _InstalledGenerationReader:
@@ -434,6 +512,7 @@ def compare_indexer_policies(
         assert query_suite is not None
         raw_suite = dict(query_suite)
     suite = validate_query_suite(raw_suite, allowed_splits=allowed_splits)
+    _validate_suite_scopes(suite)
 
     if context_bytes_override is not None:
         suite = {
@@ -494,9 +573,11 @@ def compare_indexer_policies(
 
     corpora = {}
     corpora_meta = {}
+    scoring_suite = suite
     if atomic is not None:
+        scoring_suite = _resolve_suite_skill_labels(suite, _installed_skill_aliases(atomic))
         reader = _InstalledGenerationReader(atomic)
-        for case in suite["cases"]:
+        for case in scoring_suite["cases"]:
             key = _scope_key(case["scope"])
             if key not in corpora:
                 corpus = _load_installed_corpus(atomic, case["scope"])
@@ -525,7 +606,7 @@ def compare_indexer_policies(
         reader = KnowledgeReader(
             skill_root=reader_root, store=store, include_package=include_package,
         )
-        for case in suite["cases"]:
+        for case in scoring_suite["cases"]:
             key = _scope_key(case["scope"])
             if key not in corpora:
                 kwargs = {
@@ -543,10 +624,10 @@ def compare_indexer_policies(
                 }
 
     base_obs, base_ranked, base_delivered = _evaluate_arm(
-        suite["cases"], base_policy, corpora, reader,
+        scoring_suite["cases"], base_policy, corpora, reader,
     )
     cand_obs, cand_ranked, cand_delivered = _evaluate_arm(
-        suite["cases"], cand_policy, corpora, reader,
+        scoring_suite["cases"], cand_policy, corpora, reader,
     )
 
     diffs = {
@@ -556,7 +637,7 @@ def compare_indexer_policies(
                 base_delivered[case["id"]], cand_delivered[case["id"]],
             ),
         }
-        for case in suite["cases"]
+        for case in scoring_suite["cases"]
     }
 
     metadata = {
@@ -574,7 +655,7 @@ def compare_indexer_policies(
         metadata["ranking_space"] = space_meta
 
     result = compare_arms(
-        suite,
+        scoring_suite,
         base_obs,
         cand_obs,
         policy=validated_policy,
