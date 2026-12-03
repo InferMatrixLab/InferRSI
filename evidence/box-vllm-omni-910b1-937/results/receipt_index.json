@@ -231,8 +231,8 @@
     },
     {
       "path": "audit_pilot.py",
-      "sha256": "bb28d066654e9a6668f653c710d01e6910d7a99d237750743b7cc685cb41e733",
-      "size": 35100
+      "sha256": "96aecf0d1effe68451865b5fae3d1909e8924cb43a00e589df0770e4e720e1c9",
+      "size": 38086
     },
     {
       "path": "cold-candidate/arm.stderr.log",
@@ -416,8 +416,8 @@
     },
     {
       "path": "results/trials.jsonl",
-      "sha256": "161bdd6aa211f93a0e395737deb820f4e15458c3bee129aad9deea7a3c18ba8d",
-      "size": 1664
+      "sha256": "65e21d5da62708dd1b72a549452be265a9c0f992433833081f20d8fd3ddbf491",
+      "size": 1550
     }
   ],
   "run": "box-vllm-omni-910b1-937"

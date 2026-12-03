@@ -51,6 +51,7 @@ def _check_receipt(
     pid: int = 201,
     activation: str,
     generation: int,
+    instance_id: str = "inst-hot",
     request_id: str,
     output_request_id: str,
     output_sha: str,
@@ -58,7 +59,11 @@ def _check_receipt(
     return {
         "code": "ok",
         "operation": "check",
-        "identity": {"activation_id": activation, "generation": generation},
+        "identity": {
+            "activation_id": activation,
+            "generation": generation,
+            "instance_id": instance_id,
+        },
         "details": {
             "stage_id": stage,
             "request_id": request_id,
@@ -97,11 +102,22 @@ def _output_request_id(name: str) -> str:
     return "video_sync-" + hashlib.sha256(name.encode()).hexdigest()[:16]
 
 
-def _operation_receipt(operation: str, activation: str, generation: int, code_hash: str) -> dict:
+def _operation_receipt(
+    operation: str,
+    activation: str,
+    generation: int,
+    code_hash: str,
+    *,
+    instance_id: str = "inst-hot",
+) -> dict:
     return {
         "code": "ok",
         "operation": operation,
-        "identity": {"activation_id": activation, "generation": generation},
+        "identity": {
+            "activation_id": activation,
+            "generation": generation,
+            "instance_id": instance_id,
+        },
         "details": {"bindings": {MODULE: {FUNC: {"code_hash": code_hash}}}},
     }
 
@@ -149,6 +165,7 @@ def _write_bundle(root: Path) -> dict[Path, DecodedMedia]:
             "check_receipt": _check_receipt(
                 activation=f"act-{arm}",
                 generation=0,
+                instance_id=f"inst-{arm}",
                 request_id=f"req-{arm}",
                 output_request_id=_output_request_id(arm),
                 output_sha=sha,
@@ -497,3 +514,31 @@ def test_audit_rejects_participant_witness_count_mismatch(tmp_path: Path):
     assert report["verified"] is False
     assert report["checks"]["check_receipt_binding"] is False
     assert any("participant" in failure and "calls" in failure for failure in report["failures"])
+
+
+def test_audit_rejects_state_reset_from_another_instance(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    doc["state_reset"]["identity"]["instance_id"] = "inst-cold-parent-1"
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["check_receipt_binding"] is False
+    assert any("state_reset" in failure for failure in report["failures"])
+
+
+def test_replay_trials_keep_per_arm_results(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    fault_path = tmp_path / "fault-isolation" / "evidence.json"
+    doc = json.loads(fault_path.read_text(encoding="utf-8"))
+    doc["isolated_public_http_status"] = 200
+    fault_path.write_text(json.dumps(doc), encoding="utf-8")
+
+    report = _audit(tmp_path, media_map)
+    out = tmp_path / "replay" / "results"
+    write_replay_results(tmp_path, report, out, "box-vllm-omni-910b1-937-v1")
+    rows = {r["id"]: r for r in map(json.loads, (out / "trials.jsonl").read_text().splitlines())}
+    assert rows["fault-isolation"]["status"] == "fail"
+    assert sum(row["status"] == "pass" for row in rows.values()) == 5
+    assert rows["cold-parent-1"]["status"] == "pass"

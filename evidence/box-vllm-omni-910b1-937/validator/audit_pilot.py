@@ -169,6 +169,8 @@ def _operation_binding(
     label: str,
     expected_operation: str,
     expected_activation: str | None,
+    expected_instance: str | None = None,
+    expected_generation: int | None = None,
 ) -> list[str]:
     if not isinstance(receipt, dict):
         return [f"{label}: missing {expected_operation} receipt"]
@@ -179,11 +181,18 @@ def _operation_binding(
         issues.append(
             f"{label}: operation={receipt.get('operation')!r} != {expected_operation!r}"
         )
-    activation, _generation = _activation(receipt)
+    activation, generation = _activation(receipt)
     if activation is None:
         issues.append(f"{label}: {expected_operation} receipt has no activation identity")
     elif expected_activation is not None and activation != expected_activation:
         issues.append(f"{label}: {expected_operation} does not match the checked activation")
+    instance = (receipt.get("identity") or {}).get("instance_id")
+    if expected_instance is not None and instance != expected_instance:
+        issues.append(f"{label}: {expected_operation} ran in a different instance")
+    if expected_generation is not None and generation != expected_generation:
+        issues.append(
+            f"{label}: {expected_operation} generation={generation!r} != {expected_generation!r}"
+        )
     return issues
 
 
@@ -417,21 +426,54 @@ def audit_pilot_bundle(
     elif hot_activations != sorted(hot_activations):
         binding_issues.append("hot: check activations are not monotonic across phases")
 
-    for label, receipt, operation, activation_key in (
-        ("hot.noop_install", hot.get("noop_install"), "install", "hot.noop"),
-        ("hot.noop_uninstall", hot.get("noop_uninstall"), "uninstall", "hot.after_noop_undo"),
-        ("hot.visible_install", hot.get("visible_install"), "install", "hot.visible"),
-        ("hot.visible_uninstall", hot.get("visible_uninstall"), "uninstall", "hot.restored"),
-        ("hot.state_reset", hot.get("state_reset"), "reset_state", None),
-    ):
+    hot_instance = (hot["base"]["receipt"].get("identity") or {}).get("instance_id")
+    visible_generation = activations["hot.visible"][1]
+    operations = (
+        ("hot.noop_install", hot.get("noop_install"), "install", "hot.noop", hot_instance, None),
+        (
+            "hot.noop_uninstall",
+            hot.get("noop_uninstall"),
+            "uninstall",
+            "hot.after_noop_undo",
+            hot_instance,
+            None,
+        ),
+        (
+            "hot.visible_install",
+            hot.get("visible_install"),
+            "install",
+            "hot.visible",
+            hot_instance,
+            None,
+        ),
+        ("hot.visible_uninstall", hot.get("visible_uninstall"), "uninstall", "hot.restored",
+         hot_instance, None),
+        (
+            "hot.state_reset",
+            hot.get("state_reset"),
+            "reset_state",
+            None,
+            hot_instance,
+            visible_generation + 1 if visible_generation is not None else None,
+        ),
+    )
+    for label, receipt, operation, activation_key, instance, generation in operations:
+        expected_activation = (
+            activations[activation_key][0] if activation_key is not None else None
+        )
+        expected_generation = (
+            activations[activation_key][1]
+            if activation_key is not None and generation is None
+            else generation
+        )
         binding_issues.extend(
             _operation_binding(
                 receipt,
                 label=label,
                 expected_operation=operation,
-                expected_activation=activations.get(activation_key, (None, None))[0]
-                if activation_key
-                else None,
+                expected_activation=expected_activation,
+                expected_instance=instance,
+                expected_generation=expected_generation,
             )
         )
 
@@ -748,20 +790,57 @@ LIMITS = (
 )
 
 
+def _arm_result(
+    arm: str, doc: dict[str, Any], report: dict[str, Any]
+) -> tuple[bool, list[str]]:
+    """Derive one arm's own verdict; the cross-arm verdict stays in the summary."""
+    failures = report["failures"]
+    cleanup = (doc.get("cleanup_proof") or {}).get("domain_empty") is True
+    if arm == "graph-refusal":
+        ok = doc.get("refused_code") == "restart_required" and cleanup
+        return ok, [f for f in failures if "graph_refusal" in f]
+    if arm == "fault-isolation":
+        ok = (
+            doc.get("isolated_after_timeout") is True
+            and doc.get("isolated_public_http_status") == 503
+            and (doc.get("cleanup_before_respawn") or {}).get("domain_empty") is True
+            and (doc.get("respawn_receipt") or {}).get("code") == "ok"
+            and (doc.get("post_respawn_models") or {}).get("code") == "ok"
+            and doc.get("cleanup_ok") is True
+            and cleanup
+        )
+        return ok, [f for f in failures if "fault_isolation" in f or "domain_empty" in f]
+    if arm == "hot":
+        reasons = [
+            f
+            for f in failures
+            if f.startswith("hot")
+            or "rollback" in f
+            or "code_hash" in f
+            or "witness" in f
+        ]
+        ok = report["rollback_verdict"] == "pass" and not reasons
+        return ok, reasons
+    reasons = [
+        f
+        for f in failures
+        if arm in f or ("cold_baseline_parity" in f and arm.startswith("cold-parent"))
+    ]
+    ok = (doc.get("check_receipt") or {}).get("code") == "ok" and cleanup and not reasons
+    return ok, reasons
+
+
 def _replay_rows(root: Path, report: dict[str, Any], archive_id: str) -> list[dict[str, Any]]:
     rows = []
     for arm in REQUIRED_ARMS:
         doc = _load_json(root / arm / "evidence.json")
         worker = (doc.get("startup") or {}).get("worker") or {}
+        ok, reasons = _arm_result(arm, doc, report)
         rows.append(
             {
                 "id": arm,
-                "status": "pass" if report["verified"] else "fail",
-                "conclusion": (
-                    "audit_pilot_bundle verified"
-                    if report["verified"]
-                    else "audit_pilot_bundle failed"
-                ),
+                "status": "pass" if ok else "fail",
+                "conclusion": "verified" if ok else "; ".join(reasons[:2]) or "arm checks failed",
                 "artifact_id": archive_id,
                 "source_record": f"{arm}/evidence.json",
                 "configuration": {
