@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run with npu run --gpus 2 -- bash plan/replay.sh inside the documented environment.
 set -euo pipefail
 : "${ASCEND_RT_VISIBLE_DEVICES:?Reserve two devices with npu run}"
 : "${GLM_RSI_WORKSPACE:?Set an absolute directory for the retained experiment}"

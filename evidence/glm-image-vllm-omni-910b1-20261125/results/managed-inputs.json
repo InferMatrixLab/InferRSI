@@ -1,0 +1,14 @@
+{
+  "shared": {
+    "trials": "results/trials.json",
+    "trials_sha256": "188b502099bd6c6bd533789c8544f422406906a06664162d8ce2f4b4dbc1ee5e",
+    "receipt": "results/input-pins-shared.json",
+    "receipt_sha256": "9228b28cf21e5e5d2a891c121052e0841e1f0c956284b568b2792ea566ff03e6"
+  },
+  "packed": {
+    "trials": "incremental/trials.json",
+    "trials_sha256": "ac2132674e0457e3e1bbf9ff23c56cb14bf3d07684786ab08a38f9503bf89121",
+    "receipt": "results/input-pins-packed.json",
+    "receipt_sha256": "db5ed25e770efa394cda64c7d749f313acf0c280d75d433b5216657142e07241"
+  }
+}
