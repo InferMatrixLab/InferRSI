@@ -562,14 +562,16 @@ def test_vanished_launcher_proves_no_service_and_allows_search_retry(tmp_path, h
 
 
 def test_attached_lab_start_retries_connection_refused_between_bind_and_listen(tmp_path):
-    """Startup polling tolerates the bind()-before-listen() Unix socket window."""
+    """Startup polling tolerates bind()-before-listen() but fails fast on owner/protocol errors."""
     sock_path = tmp_path / "box.sock"
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(str(sock_path))
     identity = Identity("inst", "act", "participant", 0, "epoch")
     provenance = {"profile": "p", "revision": "r1"}
     expected_reply = {"pid": os.getpid(), **provenance}
+    refused = threading.Event()
     accepted = threading.Event()
+    refused_count = 0
 
     class _FakeOwner:
         profile = SimpleNamespace(reset_items=("requests",))
@@ -580,18 +582,35 @@ def test_attached_lab_start_retries_connection_refused_between_bind_and_listen(t
         parent_hash = "h1"
         start_identity = identity
         cancellation = None
+        owner_lost = False
+        forced_error = None
+        control_calls = 0
 
         def require_owner(self):
-            return None
+            if self.owner_lost:
+                raise box_search.BoxSearchError("managed Box process owner was lost")
 
         def provenance(self, revision, artifact, ident):
             return provenance
 
         def control(self, message, deadline):
-            return box_search.ManagedBoxSearch.control(self, message, deadline)
+            nonlocal refused_count
+            self.control_calls += 1
+            if self.forced_error is not None:
+                raise box_search.BoxSearchError("managed Box control channel failed") from (
+                    self.forced_error
+                )
+            try:
+                return box_search.ManagedBoxSearch.control(self, message, deadline)
+            except box_search.BoxSearchError as error:
+                if isinstance(error.__cause__, ConnectionRefusedError):
+                    refused_count += 1
+                    refused.set()
+                raise
 
-    def _listen_late():
-        time.sleep(0.05)
+    def _listen_after_refusal():
+        if not refused.wait(timeout=2.0):
+            return
         server.listen(1)
         conn, _ = server.accept()
         with conn:
@@ -602,11 +621,12 @@ def test_attached_lab_start_retries_connection_refused_between_bind_and_listen(t
 
     owner = _FakeOwner()
     lab = box_search._AttachedLab(owner)
-    worker = threading.Thread(target=_listen_late, daemon=True)
+    worker = threading.Thread(target=_listen_after_refusal, daemon=True)
     worker.start()
     try:
         assert lab.start(time.monotonic() + 2.0) == identity
         assert accepted.wait(timeout=1.0)
+        assert refused_count >= 1
     finally:
         worker.join(timeout=1.0)
         server.close()
@@ -619,5 +639,20 @@ def test_attached_lab_start_retries_connection_refused_between_bind_and_listen(t
     try:
         with pytest.raises(TimeoutError, match="startup deadline expired"):
             lab.start(time.monotonic() + 0.05)
+
+        # Non-ConnectionRefusedError control failures abort immediately without retrying.
+        owner.control_calls = 0
+        owner.forced_error = BrokenPipeError("peer reset")
+        with pytest.raises(box_search.BoxSearchError, match="control channel failed"):
+            lab.start(time.monotonic() + 2.0)
+        assert owner.control_calls == 1
+
+        # Lost process owner aborts immediately on require_owner() without calling control().
+        owner.forced_error = None
+        owner.control_calls = 0
+        owner.owner_lost = True
+        with pytest.raises(box_search.BoxSearchError, match="owner was lost"):
+            lab.start(time.monotonic() + 2.0)
+        assert owner.control_calls == 0
     finally:
         hung.close()
