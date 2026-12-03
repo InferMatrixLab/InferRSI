@@ -1147,13 +1147,24 @@ class IndexerEvolutionController:
         ):
             raise ValueError("Durable holdout claim does not match frozen plan and candidate")
         gate = result_doc.get("gate") if isinstance(result_doc, Mapping) else None
+        is_eval_error = (
+            isinstance(gate, Mapping)
+            and gate.get("decision") == "retain_h0"
+            and gate.get("reason") == "holdout_evaluation_error"
+        )
+        holdout_report = (
+            result_doc.get("holdout_report") if isinstance(result_doc, Mapping) else None
+        )
+        valid_report = isinstance(holdout_report, Mapping) or (
+            is_eval_error and holdout_report is None
+        )
         if (
             not isinstance(result_doc, Mapping)
             or result_doc.get("schema_version") != SCHEMA_VERSION
             or result_doc.get("claim") != claim
             or not isinstance(gate, Mapping)
             or gate.get("decision") not in ("accept_h1", "retain_h0")
-            or not isinstance(result_doc.get("holdout_report"), Mapping)
+            or not valid_report
         ):
             raise ValueError("Durable holdout result does not match original claim and plan")
         expected_selected = (
@@ -1715,6 +1726,9 @@ class IndexerEvolutionController:
             else:
                 if provider_submit_fn is None:
                     raise ValueError("provider_submit_fn is required in provider mode")
+                preflight = getattr(provider_submit_fn, "preflight", None)
+                if callable(preflight):
+                    preflight()
                 job_dir = self.root / "evolver_jobs" / f"round_{round_index:03d}"
                 job_workspace = job_dir / "workspace"
                 job_workspace.mkdir(parents=True, exist_ok=True)
@@ -1948,8 +1962,38 @@ class IndexerEvolutionController:
             state["budget"]["holdout_evaluations"] += 1
             self._save_state(state)
 
-            holdout_report = evaluate_holdout_fn(frozen["candidate_receipt"])
-            gate = gate_holdout_fn(holdout_report)
+            try:
+                holdout_report = evaluate_holdout_fn(frozen["candidate_receipt"])
+                gate = gate_holdout_fn(holdout_report)
+            except Exception as exc:
+                failure_gate = {
+                    "decision": "retain_h0",
+                    "reason": "holdout_evaluation_error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "scope": "cpu_retrieval_only",
+                    "inference": "descriptive_only",
+                    "limitation": (
+                        "Single-use held-out claim was consumed before evaluation failed; "
+                        "H0 is retained and the gate cannot be re-run."
+                    ),
+                }
+                state["holdout_decision"] = failure_gate
+                state["selected_rule"] = plan["h0_receipt"]
+                state["status"] = "completed_h0_retained"
+                state["stop_reason"] = "holdout_evaluation_error"
+                failure_doc = {
+                    "schema_version": SCHEMA_VERSION,
+                    "claim": claim,
+                    "gate": failure_gate,
+                    "holdout_report": None,
+                    "selected_rule": state["selected_rule"],
+                }
+                durable_write_json(self._holdout_result_path, failure_doc, exclusive=True)
+                durable_write_json(
+                    self._selected_policy_path, state["selected_rule"], exclusive=True,
+                )
+                self._save_state(state)
+                raise
             accepted = gate["decision"] == "accept_h1"
             state["holdout_decision"] = gate
             if accepted:

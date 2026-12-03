@@ -53,6 +53,47 @@ def canonical_weight_key(weights: Mapping[str, float]) -> tuple[tuple[str, float
     return tuple((field, float(weights[field]) + 0.0) for field in sorted(WEIGHT_FIELDS))
 
 
+def _normalized_case_key(case: Mapping) -> tuple[str, tuple[tuple[str, object], ...]]:
+    question = " ".join(str(case["question"]).casefold().split())
+    scope = tuple(
+        (key, tuple(sorted(val)) if isinstance(val, (list, tuple)) else val)
+        for key, val in sorted(case.get("scope", {}).items())
+    )
+    return question, scope
+
+
+def _normalized_case_fingerprint(case: Mapping) -> tuple:
+    question, scope = _normalized_case_key(case)
+    relevant = tuple(sorted(case.get("relevant_ids", ())))
+    forbidden = tuple(sorted(case.get("forbidden_ids", ())))
+    return (question, scope, relevant, forbidden)
+
+
+def validate_disjoint_query_suites(dev_suite: Mapping, heldout_suite: Mapping) -> None:
+    """Reject development/held-out case overlap before plan creation or search."""
+    dev_ids = {case["id"] for case in dev_suite["cases"]}
+    dev_fps = {_normalized_case_fingerprint(case): case["id"] for case in dev_suite["cases"]}
+    dev_keys = {_normalized_case_key(case): case["id"] for case in dev_suite["cases"]}
+    for case in heldout_suite["cases"]:
+        cid = case["id"]
+        if cid in dev_ids:
+            raise ValueError(
+                f"Held-out case {cid!r} overlaps development case ID {cid!r}"
+            )
+        fp = _normalized_case_fingerprint(case)
+        if fp in dev_fps:
+            raise ValueError(
+                f"Held-out case {cid!r} duplicates development case {dev_fps[fp]!r} "
+                "(identical normalized query, scope, and judging labels)"
+            )
+        key = _normalized_case_key(case)
+        if key in dev_keys:
+            raise ValueError(
+                f"Held-out case {cid!r} overlaps development case {dev_keys[key]!r} "
+                "(identical normalized query and scope)"
+            )
+
+
 def validate_evolution_config(config: Mapping) -> dict:
     """Validate frozen P1 evolution bounds without embedding numeric acceptance gates."""
     if not isinstance(config, Mapping):

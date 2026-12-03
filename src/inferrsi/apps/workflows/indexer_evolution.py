@@ -21,6 +21,7 @@ from inferrsi.benchmark.indexer_evolution import (
     evaluate_holdout_gate,
     propose_deterministic_weights,
     select_development_candidate,
+    validate_disjoint_query_suites,
     validate_evolution_config,
     validate_proposal_envelope,
 )
@@ -43,9 +44,11 @@ from .indexer_comparison import (
     MAX_SUITE_BYTES,
     _include_legacy_catalog,
     _installed_atomic_generation,
+    _installed_skill_aliases,
     _load_installed_corpus,
     _read_json_object,
     _resolve_policy,
+    _resolve_suite_skill_labels,
     _scope_key,
     _scope_label,
     _space_from_document,
@@ -223,22 +226,37 @@ def make_openai_compatible_provider(
         raise ValueError("base_url must be an http(s) URL")
     if not isinstance(model, str) or not model.strip():
         raise ValueError("model must be a nonempty string")
+    if not isinstance(api_key_env, str) or not api_key_env.strip():
+        raise ValueError("api_key_env must be a nonempty environment variable name")
     if (
         type(call_budget_units) not in (int, float)
         or not math.isfinite(call_budget_units)
         or call_budget_units <= 0
     ):
         raise ValueError("call_budget_units must be finite and positive")
+    env_var = api_key_env.strip()
     fixed_units = float(call_budget_units)
 
     endpoint = base_url.rstrip("/") + "/chat/completions"
 
-    def _submit(job_id: str, handoff: Mapping, delivery_receipt: Mapping) -> Mapping | None:
-        api_key = os.environ.get(api_key_env, "")
-        if not api_key:
+    def _preflight() -> None:
+        if not os.environ.get(env_var, ""):
             raise ValueError(
-                f"Missing required environment variable for Evolver API: {api_key_env}"
+                f"Missing required environment variable for Evolver API: {env_var}"
             )
+
+    def _submit(job_id: str, handoff: Mapping, delivery_receipt: Mapping) -> Mapping | None:
+        api_key = os.environ.get(env_var, "")
+        if not api_key:
+            return {
+                "job_id": job_id,
+                "host": "openai_compatible",
+                "creation_outcome": "not_created",
+                "native_receipt": {
+                    "job_id": job_id,
+                    "error": f"Missing required environment variable for Evolver API: {env_var}",
+                },
+            }
         system_prompt = (
             "You are the InferRSI Indexer Evolver. Given the delivered verified development "
             "evidence and RankingSpace JSON, propose ONE weight change JSON object with exact "
@@ -290,6 +308,7 @@ def make_openai_compatible_provider(
         }
 
     _submit.call_budget_units = fixed_units  # type: ignore[attr-defined]
+    _submit.preflight = _preflight  # type: ignore[attr-defined]
     return _submit
 
 
@@ -350,6 +369,13 @@ def run_indexer_evolution(
     if dev_sessions:
         validate_dev_session_dirs(dev_sessions, heldout_split=config["heldout_split"])
 
+    if evolver_mode == "provider":
+        if provider_submit_fn is None:
+            raise ValueError("provider_submit_fn is required in provider mode")
+        preflight = getattr(provider_submit_fn, "preflight", None)
+        if callable(preflight):
+            preflight()
+
     atomic = _resolve_evolution_atomic_source(
         skill_root=skill_root,
         installed_library=installed_library,
@@ -390,6 +416,13 @@ def run_indexer_evolution(
         validated_holdout_suite = validate_query_suite(
             pinned_holdout_suite, allowed_splits=(config["heldout_split"],),
         )
+        if atomic is not None:
+            aliases = _installed_skill_aliases(atomic)
+            validate_disjoint_query_suites(
+                _resolve_suite_skill_labels(validated_dev_suite, aliases),
+                _resolve_suite_skill_labels(validated_holdout_suite, aliases),
+            )
+        validate_disjoint_query_suites(validated_dev_suite, validated_holdout_suite)
         heldout_corpora_sha256 = _snapshot_corpora_sha256(
             validated_holdout_suite,
             skill_root=skill_root,

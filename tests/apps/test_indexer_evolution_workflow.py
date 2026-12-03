@@ -30,7 +30,7 @@ def test_cli_deterministic_evolution_runs_end_to_end_on_dev_fixture(tmp_path, ca
     space_file = _write_json(
         tmp_path / "space.json", {**space.document(), "space_sha256": space.digest()},
     )
-    # Synthetic heldout suite in tmp_path so repo heldout.json remains sealed.
+    # Distinct synthetic heldout suite in tmp_path so repo heldout.json remains sealed.
     synthetic_holdout = _write_json(
         tmp_path / "synthetic_holdout.json",
         {
@@ -40,10 +40,10 @@ def test_cli_deterministic_evolution_runs_end_to_end_on_dev_fixture(tmp_path, ca
                 {
                     "id": "synth-h1",
                     "split": "heldout",
-                    "relevance": "P2pNccl KV transfer completion",
+                    "relevance": "select diagnose ascend",
                     "limit": 5,
                     "context_bytes": 262144,
-                    "relevant_ids": ["inferrsi.cuda.skills.audit_afd_p2p_exchanges"],
+                    "relevant_ids": ["inferrsi.ascend.skills.ascend_distributed_parallel"],
                 },
             ],
         },
@@ -635,6 +635,20 @@ def test_workflow_pins_corpus_snapshot_and_rejects_midrun_corpus_mutation(tmp_pa
             bravo2.write_text(json.dumps(doc), encoding="utf-8")
         return res
 
+    distinct_holdout_suite = {
+        "schema_version": 1,
+        "cases": [
+            {
+                "id": "holdout-distinct-1",
+                "split": "heldout",
+                "query": "qxrankprobe alpha",
+                "filters": {"kind": "case"},
+                "limit": 2,
+                "context_bytes": 4096,
+                "relevant_ids": ["case.qxrankprobe"],
+            },
+        ],
+    }
     monkeypatch.setattr(wf_mod, "compare_indexer_policies", _mutate_after_rerun)
     out_holdout = tmp_path / "evo_corpus_holdout_tamper"
     with pytest.raises(
@@ -643,7 +657,7 @@ def test_workflow_pins_corpus_snapshot_and_rejects_midrun_corpus_mutation(tmp_pa
         run_indexer_evolution(
             output_dir=out_holdout,
             dev_query_suite=_ranking_corpus_suite("development"),
-            heldout_query_suite=_ranking_corpus_suite("heldout"),
+            heldout_query_suite=distinct_holdout_suite,
             baseline_name="default",
             space=space,
             evolution_config={
@@ -982,3 +996,113 @@ def test_isolated_atomic_install_runs_indexer_evolve_and_refuses_bad_backend(tmp
             installed_library=True,
         )
     assert not bad_out.exists()
+
+    # Copying a dev case into heldout (only changing id, split, or using checkout: alias) refuses.
+    copied_atomic_holdout = _write_json(
+        tmp_path / "copied_atomic_holdout.json",
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "renamed-atomic-cite",
+                    "split": "heldout",
+                    "relevance": "cite check downstream pr",
+                    "limit": 5,
+                    "context_bytes": 262144,
+                    "relevant_ids": ["checkout:cite-check-downstream-pr"],
+                },
+            ],
+        },
+    )
+    overlap_out = tmp_path / "evo_atomic_overlap_never_created"
+    overlap_run = _run_isolated([
+        "benchmarks", "indexer-evolve",
+        "--dev-queries", str(queries_file),
+        "--heldout-queries", str(copied_atomic_holdout),
+        "--space-file", str(space_file),
+        "--output", str(overlap_out),
+        "--max-rounds", "1",
+    ])
+    assert overlap_run.returncode == 2
+    assert "duplicates development case" in overlap_run.stderr
+    assert not overlap_out.exists()
+
+    # Missing provider API key env var fails pre-dispatch with exit 2 and zero output directory.
+    missing_key_out = tmp_path / "evo_atomic_missing_key_never_created"
+    missing_key_run = _run_isolated([
+        "benchmarks", "indexer-evolve",
+        "--dev-queries", str(queries_file),
+        "--space-file", str(space_file),
+        "--mode", "provider",
+        "--provider-base-url", "http://127.0.0.1:9999/v1",
+        "--model", "mock-evolver",
+        "--api-key-env", "INFERRSI_UNSET_EVOLVER_TEST_KEY",
+        "--output", str(missing_key_out),
+        "--max-rounds", "1",
+    ])
+    assert missing_key_run.returncode == 2
+    assert "INFERRSI_UNSET_EVOLVER_TEST_KEY" in missing_key_run.stderr
+    assert not missing_key_out.exists()
+
+
+def test_cli_refuses_copied_dev02_holdout_and_missing_provider_key_with_zero_writes(
+    tmp_path, monkeypatch, capsys,
+):
+    """Renaming dev02 into heldout or omitting provider API key fails before plan/dispatch."""
+    from inferrsi.apps.workflows.indexer_evolution import make_openai_compatible_provider
+
+    space = RankingSpace(bounds={"applicability": (0.0, 6.0, 2.0)}, base=DEFAULT_RANKING_POLICY)
+    space_file = _write_json(
+        tmp_path / "space.json", {**space.document(), "space_sha256": space.digest()},
+    )
+    dev_doc = json.loads(DEV_FIXTURE.read_text(encoding="utf-8"))
+    dev02 = next(case for case in dev_doc["cases"] if case["id"] == "dev02")
+    copied_holdout = _write_json(
+        tmp_path / "copied_dev02_holdout.json",
+        {
+            "schema_version": 1,
+            "cases": [{**dev02, "id": "held-copy-dev02", "split": "heldout"}],
+        },
+    )
+    overlap_dir = tmp_path / "overlap_out"
+    with pytest.raises(SystemExit) as exc:
+        main([
+            "benchmarks", "indexer-evolve",
+            "--dev-queries", str(DEV_FIXTURE),
+            "--heldout-queries", str(copied_holdout),
+            "--space-file", str(space_file),
+            "--mode", "deterministic",
+            "--installed-library",
+            "--output", str(overlap_dir),
+        ])
+    assert exc.value.code == 2
+    assert "duplicates development case 'dev02'" in capsys.readouterr().err
+    assert not overlap_dir.exists()
+
+    monkeypatch.delenv("INFERRSI_MISSING_API_KEY_ENV", raising=False)
+    missing_key_dir = tmp_path / "missing_key_out"
+    with pytest.raises(SystemExit) as exc2:
+        main([
+            "benchmarks", "indexer-evolve",
+            "--dev-queries", str(DEV_FIXTURE),
+            "--space-file", str(space_file),
+            "--mode", "provider",
+            "--provider-base-url", "http://127.0.0.1:9999/v1",
+            "--model", "mock-evolver",
+            "--api-key-env", "INFERRSI_MISSING_API_KEY_ENV",
+            "--installed-library",
+            "--output", str(missing_key_dir),
+        ])
+    assert exc2.value.code == 2
+    assert "INFERRSI_MISSING_API_KEY_ENV" in capsys.readouterr().err
+    assert not missing_key_dir.exists()
+
+    # Defense-in-depth: direct adapter call with missing key returns not_created (never raises).
+    adapter = make_openai_compatible_provider(
+        base_url="http://127.0.0.1:9999/v1",
+        model="mock-evolver",
+        api_key_env="INFERRSI_MISSING_API_KEY_ENV",
+    )
+    direct = adapter("job-direct-1", {"prompt": "test"}, {})
+    assert direct["creation_outcome"] == "not_created"
+    assert "INFERRSI_MISSING_API_KEY_ENV" in direct["native_receipt"]["error"]

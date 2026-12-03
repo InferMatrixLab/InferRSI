@@ -319,3 +319,98 @@ def test_check_rerun_agreement_enforces_frozen_policy_selected_metrics():
     )
     assert drift["decision"] == "retain_h0"
     assert drift["reason"] == "rerun_metric_mismatch:forbidden_hits_removed"
+
+
+def test_validate_disjoint_query_suites_rejects_renamed_duplicates_and_overlap():
+    from inferrsi.benchmark.indexer_comparison import validate_query_suite
+    from inferrsi.benchmark.indexer_evolution import validate_disjoint_query_suites
+
+    dev = validate_query_suite(
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "dev02",
+                    "split": "development",
+                    "relevance": "P2pNccl KV transfer completion",
+                    "filters": {"backend": "cuda", "kinds": ["skill", "record"]},
+                    "relevant_ids": ["inferrsi.cuda.skills.audit_afd_p2p_exchanges"],
+                    "forbidden_ids": ["f1", "f2"],
+                },
+            ],
+        },
+        allowed_splits=("development",),
+    )
+    # Exact copy with only id, split, casing, whitespace and list order changed is refused.
+    copied = validate_query_suite(
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "held-renamed",
+                    "split": "heldout",
+                    "relevance": "  p2pnccl   kv   transfer completion ",
+                    "filters": {"backend": "cuda", "kinds": ["record", "skill"]},
+                    "relevant_ids": ["inferrsi.cuda.skills.audit_afd_p2p_exchanges"],
+                    "forbidden_ids": ["f2", "f1"],
+                },
+            ],
+        },
+        allowed_splits=("heldout",),
+    )
+    with pytest.raises(ValueError, match="duplicates development case 'dev02'"):
+        validate_disjoint_query_suites(dev, copied)
+
+    # Same normalized query & scope with altered labels is also refused.
+    same_query = validate_query_suite(
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "held-relabeled",
+                    "split": "heldout",
+                    "relevance": "P2pNccl KV transfer completion",
+                    "filters": {"backend": "cuda", "kinds": ["skill", "record"]},
+                    "relevant_ids": ["other.skill.id"],
+                },
+            ],
+        },
+        allowed_splits=("heldout",),
+    )
+    with pytest.raises(ValueError, match="overlaps development case 'dev02'"):
+        validate_disjoint_query_suites(dev, same_query)
+
+    # Same case ID across splits is refused even with a different query.
+    same_id = validate_query_suite(
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "dev02",
+                    "split": "heldout",
+                    "relevance": "completely distinct heldout query",
+                    "relevant_ids": ["other.skill.id"],
+                },
+            ],
+        },
+        allowed_splits=("heldout",),
+    )
+    with pytest.raises(ValueError, match="overlaps development case ID 'dev02'"):
+        validate_disjoint_query_suites(dev, same_id)
+
+    # Genuinely distinct held-out case passes.
+    distinct = validate_query_suite(
+        {
+            "schema_version": 1,
+            "cases": [
+                {
+                    "id": "held-01",
+                    "split": "heldout",
+                    "relevance": "select diagnose ascend",
+                    "relevant_ids": ["inferrsi.ascend.skills.ascend_distributed_parallel"],
+                },
+            ],
+        },
+        allowed_splits=("heldout",),
+    )
+    validate_disjoint_query_suites(dev, distinct)

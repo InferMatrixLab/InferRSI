@@ -1752,3 +1752,114 @@ def test_frozen_candidate_crash_recovery_restores_exact_budget_idempotently(
         assert rec_1["budget"][key] == normal_budget[key], f"mismatch on {key}"
     # Repeated status() calls must be strictly idempotent (zero double-charging).
     assert rec_2["budget"] == rec_1["budget"]
+
+
+def test_holdout_evaluator_error_terminalizes_h0_and_keeps_claim_consumed(tmp_path):
+    """If holdout evaluation raises after claim, state terminalizes cleanly to H0 retained."""
+    ev_dir = tmp_path / "ev"
+    ev_dir.mkdir()
+    cap, cap_sha = _write_verified_capture(ev_dir / "cap1.json", "cap1", "dev evidence")
+    config = validate_evolution_config({
+        "max_rounds": 2,
+        "total_budget_units": 5.0,
+        "call_reservation_units": 1.0,
+        "context_bytes": 65536,
+    })
+    ctrl = IndexerEvolutionController.prepare(
+        tmp_path / "evo_holdout_err",
+        config=config,
+        h0_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+        evolver_mode="deterministic",
+    )
+    ctrl.run_round(
+        evidence_inputs=[{
+            "evidence_id": "cap1", "split": "development", "kind": "knowledge_capture",
+            "path": cap, "expected_sha256": cap_sha,
+        }],
+        validate_proposal_fn=_validate_prop,
+        build_candidate_fn=_build_cand,
+        evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
+        select_dev_fn=lambda rep: select_development_candidate(rep),
+        check_rerun_fn=lambda d, r: check_rerun_agreement(d, r),
+        deterministic_propose_fn=(
+            lambda ridx, deliv, parent: _proposal_for("cand-holdout-err", 4.0, "cap1", cap_sha)
+        ),
+    )
+    assert ctrl.status()["status"] == "ready_for_holdout"
+
+    with pytest.raises(RuntimeError, match="simulated evaluator I/O failure"):
+        ctrl.run_holdout_gate(
+            evaluate_holdout_fn=lambda _cand: (_ for _ in ()).throw(
+                RuntimeError("simulated evaluator I/O failure")
+            ),
+            gate_holdout_fn=lambda rep: evaluate_holdout_gate(rep),
+        )
+
+    # Reopened controller reconciles cleanly to terminal H0 retained; claim stays consumed.
+    reopened = IndexerEvolutionController(tmp_path / "evo_holdout_err")
+    st = reopened.status()
+    assert st["holdout_claimed"] is True
+    assert st["status"] == "completed_h0_retained"
+    assert st["stop_reason"] == "holdout_evaluation_error"
+    assert st["selected_rule"] == H0_RECEIPT
+    assert st["holdout_decision"]["decision"] == "retain_h0"
+    assert st["holdout_decision"]["reason"] == "holdout_evaluation_error"
+    assert (tmp_path / "evo_holdout_err" / "holdout_result.json").is_file()
+    assert json.loads(
+        (tmp_path / "evo_holdout_err" / "selected_policy.json").read_text(encoding="utf-8")
+    ) == H0_RECEIPT
+
+    # Single-use gate still refuses re-running after claim consumption.
+    with pytest.raises(ValueError, match="single-use and has already been claimed"):
+        reopened.run_holdout_gate(
+            evaluate_holdout_fn=lambda _cand: _make_report("heldout", "improved"),
+            gate_holdout_fn=lambda rep: evaluate_holdout_gate(rep),
+        )
+
+
+def test_provider_preflight_failure_leaves_zero_dispatches_and_zero_reservations(tmp_path):
+    """A provider adapter whose preflight fails never reserves budget or increments dispatches."""
+    ev_dir = tmp_path / "ev"
+    ev_dir.mkdir()
+    cap, cap_sha = _write_verified_capture(ev_dir / "cap1.json", "cap1", "dev evidence")
+    config = validate_evolution_config({
+        "max_rounds": 2,
+        "total_budget_units": 5.0,
+        "call_reservation_units": 1.0,
+        "context_bytes": 65536,
+    })
+    ctrl = IndexerEvolutionController.prepare(
+        tmp_path / "evo_preflight",
+        config=config,
+        h0_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+        evolver_mode="provider",
+    )
+
+    def _never_called(job_id, handoff, delivery):
+        raise AssertionError("submit should never run when preflight fails")
+
+    def _bad_preflight():
+        raise ValueError("Missing required environment variable for Evolver API: TEST_MISSING_KEY")
+
+    _never_called.preflight = _bad_preflight  # type: ignore[attr-defined]
+    with pytest.raises(ValueError, match="TEST_MISSING_KEY"):
+        ctrl.run_round(
+            evidence_inputs=[{
+                "evidence_id": "cap1", "split": "development", "kind": "knowledge_capture",
+                "path": cap, "expected_sha256": cap_sha,
+            }],
+            validate_proposal_fn=_validate_prop,
+            build_candidate_fn=_build_cand,
+            evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
+            select_dev_fn=lambda rep: select_development_candidate(rep),
+            check_rerun_fn=lambda d, r: check_rerun_agreement(d, r),
+            provider_submit_fn=_never_called,
+        )
+    st = ctrl.status()
+    assert st["budget"]["evolver_calls_submitted"] == 0
+    assert st["budget"]["reserved_units"] == pytest.approx(0.0)
+    assert st["budget"]["active_reservations"] == {}
