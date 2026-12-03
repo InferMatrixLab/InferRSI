@@ -31,6 +31,10 @@ optional expert parallelism in eager mode. Use the declared worker count
 and visible devices together. Data, pipeline, and context parallel sizes must
 be one. Dynamic expert load balancing requires a separate profile.
 
+To use speculative decoding, pass the engine's `speculative_config` through
+`VllmAscendConfig.engine_args`. vLLM-Ascend validates the method and its runtime
+requirements. The Box profile's topology and graph checks still apply.
+
 Use `box.source(module, role="core")` and `PatchSpec(..., role="core")` to
 update EngineCore Python code. The default role is `"worker"`. A single
 `CompoundPatchSpec(patch_id, edits=(...))` commits several module edits

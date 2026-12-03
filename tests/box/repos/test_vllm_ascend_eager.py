@@ -327,6 +327,9 @@ def _build_stack(tmp_path: Path, monkeypatch, *, pkg: str | None = None, **confi
         def verify_profile():
             validate_eager_worker(worker, ascend_config=ascend_cfg, visible_device_count=1)
 
+        worker.vllm_config.speculative_config = config.effective_engine_args().get(
+            "speculative_config"
+        )
         service = _WorkerService(
             worker,
             npu,
@@ -951,8 +954,13 @@ def test_observed_env_vs_opt_in_strict_checks(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_five_operations_repeatable_and_multi_token_witness(tmp_path, monkeypatch):
-    lab, _, runner_mod, _, _ = _build_stack(tmp_path, monkeypatch)
+@pytest.mark.parametrize(
+    "engine_args",
+    [{}, {"speculative_config": {"method": "mtp", "num_speculative_tokens": 1}}],
+    ids=["standard", "speculative"],
+)
+def test_five_operations_repeatable_and_multi_token_witness(tmp_path, monkeypatch, engine_args):
+    lab, _, runner_mod, _, _ = _build_stack(tmp_path, monkeypatch, engine_args=engine_args)
     box = Box(lab)
     try:
         base_src = _ok(box.source(runner_mod))
@@ -1275,7 +1283,6 @@ def test_graph_and_unsupported_topology_refused():
         lambda w, a: setattr(w.vllm_config.parallel_config, "prefill_context_parallel_size", 2),
         lambda w, a: setattr(w.vllm_config.parallel_config, "decode_context_parallel_size", 2),
         lambda w, a: setattr(w.vllm_config.parallel_config, "enable_expert_parallel", True),
-        lambda w, a: setattr(w.vllm_config, "speculative_config", NS()),
         lambda w, a: setattr(w.vllm_config, "kv_transfer_config", NS()),
         lambda w, a: setattr(w.model_runner, "is_pooling_model", True),
     ]
