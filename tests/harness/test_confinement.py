@@ -726,9 +726,11 @@ def test_unshare_enforces_nested_ro_under_rw_and_rw_under_ro(tmp_path):
     work = tmp_path / "work"
     frozen = work / "frozen"
     frozen.mkdir(parents=True)
+    (frozen / "seed.txt").write_text("frozen-seed", encoding="utf-8")
     script_ro_under_rw = (
         "import errno\n"
         "from pathlib import Path\n"
+        f"assert Path({str(frozen / 'seed.txt')!r}).read_text(encoding='utf-8') == 'frozen-seed'\n"
         f"Path({str(work / 'ok.txt')!r}).write_text('ok', encoding='utf-8')\n"
         "try:\n"
         f"    Path({str(frozen / 'blocked.txt')!r}).write_text('no', encoding='utf-8')\n"
@@ -751,9 +753,11 @@ def test_unshare_enforces_nested_ro_under_rw_and_rw_under_ro(tmp_path):
     root = tmp_path / "root"
     trial = root / "trial"
     trial.mkdir(parents=True)
+    (root / "seed.txt").write_text("root-seed", encoding="utf-8")
     script_rw_under_ro = (
         "import errno\n"
         "from pathlib import Path\n"
+        f"assert Path({str(root / 'seed.txt')!r}).read_text(encoding='utf-8') == 'root-seed'\n"
         f"Path({str(trial / 'ok.txt')!r}).write_text('ok', encoding='utf-8')\n"
         "try:\n"
         f"    Path({str(root / 'blocked.txt')!r}).write_text('no', encoding='utf-8')\n"
@@ -772,3 +776,95 @@ def test_unshare_enforces_nested_ro_under_rw_and_rw_under_ro(tmp_path):
     assert second["status"] == "completed", second
     assert (trial / "ok.txt").read_text(encoding="utf-8") == "ok"
     assert not (root / "blocked.txt").exists()
+
+
+def test_unshare_conflicting_mount_modes_fails_before_spawning_candidate(tmp_path, monkeypatch):
+    work = (tmp_path / "work").resolve()
+    work.mkdir()
+    marker = work / "ran.txt"
+    spawned = []
+
+    def unexpected_popen(*args, **kwargs):
+        spawned.append((args, kwargs))
+        raise AssertionError("unshare should not spawn on conflicting mount modes")
+
+    monkeypatch.setattr(confinement.subprocess, "Popen", unexpected_popen)
+    script = (
+        f"from pathlib import Path; Path({str(marker)!r}).write_text('ran', encoding='utf-8')"
+    )
+    with pytest.raises(ConfinementUnavailable, match="conflicting mount modes"):
+        UnshareBackend().run(
+            (sys.executable, "-c", script),
+            work,
+            (work,),
+            (work,),
+            time.monotonic() + 30,
+        )
+    assert spawned == []
+    assert not marker.exists()
+
+
+def test_enter_namespace_mount_failure_exits_before_arming_or_exec(tmp_path, monkeypatch):
+    root = (tmp_path / "workspace").resolve()
+    frozen = root / "frozen"
+    frozen.mkdir(parents=True)
+    marker = tmp_path / "marker.ran"
+    plan = namespace_plan((root,), (frozen,))
+    config = tmp_path / "config.json"
+    config.write_text(
+        json.dumps(
+            {
+                **plan,
+                "argv": ["/bin/true"],
+                "cwd": str(root),
+                "result_marker": str(marker),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    jail = (tmp_path / "jail").resolve()
+    jail.mkdir()
+    frozen_target = str(jail.joinpath(*frozen.parts[1:]))
+    exec_calls: list[tuple] = []
+
+    def fake_run(argv, **kwargs):
+        del kwargs
+        if argv == ["mount", "-o", "remount,bind,ro", frozen_target]:
+            return subprocess.CompletedProcess(argv, 1, "", "remount ro denied")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(confinement.subprocess, "run", fake_run)
+    monkeypatch.setattr(confinement.tempfile, "mkdtemp", lambda prefix="": str(jail))
+    monkeypatch.setattr(
+        confinement.os,
+        "chroot",
+        lambda _jail: (_ for _ in ()).throw(AssertionError("chroot reached after mount failure")),
+    )
+    monkeypatch.setattr(confinement.os, "execvpe", lambda *args: exec_calls.append(args))
+
+    with pytest.raises(SystemExit, match="remount ro denied"):
+        confinement.enter_namespace(str(config))
+
+    assert exec_calls == []
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(not namespaces_available(), reason="user namespaces are unavailable")
+def test_unshare_mount_init_failure_does_not_execute_candidate(tmp_path):
+    work = (tmp_path / "work").resolve()
+    work.mkdir()
+    missing = (tmp_path / "missing").resolve()
+    marker = work / "ran.txt"
+    script = (
+        f"from pathlib import Path; Path({str(marker)!r}).write_text('ran', encoding='utf-8')"
+    )
+    with pytest.raises(ConfinementUnavailable):
+        UnshareBackend().run(
+            (sys.executable, "-c", script),
+            work,
+            (work,),
+            (missing,),
+            time.monotonic() + 30,
+        )
+    assert not marker.exists()
