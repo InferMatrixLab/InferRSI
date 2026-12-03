@@ -4,7 +4,7 @@ Generated from the registry, SKILL.md frontmatter and the two maintained
 matrices. **Do not edit by hand**; regenerate after any registry, skill,
 matrix or frozen-plan change.
 
-- Input digest: `sha256:fc5ce5eec0fcde47f11e914676db1540fa2c7fb589e3bfea993b0bdc54186b03`
+- Input digest: `sha256:d465d43410299765e18cbd9a7ffe11e5810cfed1d06e93dd7694df98cb3dec8a`
 - Regenerate: `python tools/build_skill_coverage.py`
 - Verify without writing: `python tools/build_skill_coverage.py --check`
 
@@ -33,17 +33,17 @@ matrix: every field is copied from an owner that already maintains it.
 
 | Measure | Value |
 |---|---|
-| Registered skill ids | 90 |
-| By category | casebooks 2, playbooks 19, systems 53, tasks 8, workflows 8 |
-| By backend | ascend 16, common 69, cuda 5 |
+| Registered skill ids | 91 |
+| By category | casebooks 2, playbooks 20, systems 53, tasks 8, workflows 8 |
+| By backend | ascend 16, common 70, cuda 5 |
 | Recorded on a numbered SearchSpace resource layer | 53 |
 | Recorded only in a supplementary guidance table (†) | 21 |
-| Resource layers explicitly not applicable | 15 |
+| Resource layers explicitly not applicable | 16 |
 | Conflicting resource-layer declarations | 0 |
 | Recorded on two or more resource layers | 25 |
 | Recorded in the Reference Matrix | 74 |
 | Selected by a frozen evaluation plan | 2 |
-| `SKILL.md` documents in the library | 153 |
+| `SKILL.md` documents in the library | 154 |
 | Unregistered documents (excluded from every count above) | 63 |
 
 A complete inventory is not a coverage claim. Every registered row below
@@ -57,7 +57,7 @@ optimization is fully covered or that any procedure has measured benefit.
 | [ascend-optimization-casebook](../src/inferrsi/knowledge/data/skill_library/casebooks/ascend/ascend-optimization-casebook/SKILL.md) | ascend | Casebook of NPU optimization cases for Ascend inference systems: symptom → diagnosis → action → evidence records for ... | Find source-derived prior cases for an already classified Ascend inference bottleneck ... | input_contract, produced_artifact, refusal_point<br>2 advice | 1 Accelerator · Optimize / Verify | 1 · Systems sources (Ascend/MindIE-SD @ 8481d39) | candidate · not_run · 0 readset(s) | no-eval |
 | [inference-optimization-casebook](../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/SKILL.md) | common | How to structure and use a casebook of past optimization decisions as a decision-support tool. Extracts the casebook ... | Structuring and querying a casebook of past optimization decisions as decision support ... | failure_modes, input_contract, produced_artifact, refusal_point<br>4 advice | 1 Accelerator · Optimize | 1 · Systems sources (NVIDIA/TensorRT-LLM @ f33e0e5fd) | candidate · not_run · 0 readset(s) | no-eval |
 
-## Registered: Engineering playbooks (19)
+## Registered: Engineering playbooks (20)
 
 | Skill | Backend | Declared task | Applicability | Conditions | SearchSpace layer / stage | Reference Matrix | State | Gaps |
 |---|---|---|---|---|---|---|---|---|
@@ -74,6 +74,7 @@ optimization is fully covered or that any procedure has measured benefit.
 | [kernel-writing-guide](../src/inferrsi/knowledge/data/skill_library/playbooks/optimization/kernel-writing-guide/SKILL.md) | common | Decision guide for writing custom inference kernels: when to write one, which framework to choose (Triton, CuTe DSL ... | Deciding whether to write a custom inference kernel, routing a kernel pattern to Triton ... | failure_modes, input_contract, produced_artifact, refusal_point<br>6 advice | 1 Accelerator · Optimize / Diagnose / Configure / Verify | 1 · Systems sources (Dao-AILab/causal-conv1d @ `cd81f0413cad2fc1e6f17e785ac39f59aae690cd` ...)<br>1 · Systems sources (NVIDIA/TensorRT-LLM @ f33e0e5fd)<br>1 · Systems sources (huggingface/transformers @ `0dad7b822255a0ae261ec45ae937371e859ffd1a` ...)<br>1 · Systems sources (mindspore-ai/akg @ `5aa15f3fe4d856eb60cd3b27447e04f5f1fb4dff` ...)<br>1 · Systems sources (sgl-project/sglang @ `16176278d0180f1a1a578e53e6eef432577876c2` ...)<br>1 · Systems sources (vllm-project/vllm @ `537a79f0fc5ba564d2bef43d54915b2f80f9f77d` (root ...) | candidate · not_run · 7 readset(s) | no-eval |
 | [model-sol-analysis](../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/model-sol-analysis/SKILL.md) | common | Walk a whole model to per-phase (prefill, decode) speed-of-light figures under a declared parallel layout - anchored ... | Model-level prefill and decode speed-of-light analysis for decoder-only (optionally ... | failure_modes, input_contract, produced_artifact, refusal_point<br>5 advice | 1 Accelerator · Diagnose / Verify<br>4 Network · Diagnose / Verify | 2 · Methodology and corpus references (shenh10/HuggingArch @ `e69d20a028e5b17524aa48b53bddf8b9aad5d15b` ...) | candidate · not_run · 6 readset(s) | no-eval |
 | [optimization-search-policy](../src/inferrsi/knowledge/data/skill_library/playbooks/planning/optimization-search-policy/SKILL.md) | common | Policy for how an optimization agent should select, order, and stop optimization experiments. Covers candidate ... | Selecting, ordering and stopping optimization experiments: candidate generation ... | failure_modes, input_contract, produced_artifact, refusal_point<br>5 advice | 1 Accelerator · Optimize | 2 · Methodology and corpus references (JiusiServe/vllm-evolve @ 43cc82c)<br>2 · Methodology and corpus references (RRSI — arXiv 2609.24972v3)<br>2 · Methodology and corpus references (arXiv 2608.01867 (CRISP))<br>2 · Methodology and corpus references (microsoft/SkillOpt @ 343db22) | candidate · not_run · 9 readset(s) | no-eval |
+| [parallel-round-campaign](../src/inferrsi/knowledge/data/skill_library/playbooks/planning/parallel-round-campaign/SKILL.md) | common | Use when one optimization campaign splits a single model tree into disjoint lanes and then accepts or retains that ... | A fixed number of outer rounds over disjoint lanes. Joint close stacks the passing lanes ... | failure_modes, input_contract, produced_artifact, refusal_point<br>5 advice | N/A: The procedure governs how a declared lane campaign is assigned and counted. It does not choose a hardware resource layer. | — | candidate · not_run · 0 readset(s) | no-Reference-Matrix-row, no-eval |
 | [performance-ceiling-analysis](../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/SKILL.md) | common | Estimate optimization headroom before modifying an inference system. Produces a three-level ceiling model (analytical ... | inference serving systems (LLM, diffusion, audio) | 2 advice | 1 Accelerator · Diagnose / Verify<br>5 OS · Configure | 1 · Systems sources (FlexGen — [ICML 2023 / PMLR 202:31094–31116](https://proceedings.mlr.p ...)<br>1 · Systems sources (Mooncake — FAST '25 proceedings, pp. 155-170)<br>1 · Systems sources (NVIDIA/TensorRT-LLM @ f33e0e5fd)<br>1 · Systems sources (ebugger/Empirical-Roofline-Toolkit @ 0771fa9)<br>1 · Systems sources (hahnyuan/LLM-Viewer @ 1893e4b)<br>2 · Methodology and corpus references ([shenh10/HuggingArch](https://github.com/shenh10/HuggingArch/tree/facb ...)<br>2 · Methodology and corpus references (shenh10/HuggingArch @ `e69d20a028e5b17524aa48b53bddf8b9aad5d15b` ...)<br>Ascend service, operator, scheduler and quantization sources ([xLLM 0.12.0 @ `90f6f13ea3d94334d4b5bd73d9fb23fc66bef1e4`](https://git ...) | candidate · not_run · 21 readset(s) | no-eval |
 | [plan-activation-residency](../src/inferrsi/knowledge/data/skill_library/playbooks/planning/plan-activation-residency/SKILL.md) | common | Propose training activation and gradient memory reductions by distinguishing lifetime reordering, address packing and ... | Proposing training activation and gradient memory reductions when pressure appears to ... | failure_modes, input_contract, produced_artifact, refusal_point<br>3 advice | 1 Accelerator · Diagnose / Optimize / Verify | 1 · Systems sources (Checkmate — [1910.02653v3](https://arxiv.org/abs/1910.02653v3)) | candidate · not_run · 1 readset(s) | no-eval |
 | [training-input-pipeline](../src/inferrsi/knowledge/data/skill_library/playbooks/optimization/training-input-pipeline/SKILL.md) | common | Diagnose training input stalls and choose bounded queue, shard-cache and cache-ownership changes from DALI, Mosaic ... | Diagnosing training input stalls and choosing bounded queue, shard-cache and ... | failure_modes, input_contract, produced_artifact, refusal_point<br>4 advice | 1 Accelerator · Observe / Configure / Optimize<br>2 RAM/Host · Observe / Diagnose / Configure / Optimize<br>3 SSD · Diagnose / Configure / Optimize<br>4 Network · Configure / Optimize<br>5 OS · Configure / Optimize | 1 · Systems sources (B1 / NVIDIA DALI @ `6fe47c48d3b0ca335f5e1afd3c77c750b2c7e041` ...)<br>1 · Systems sources (B2 / Mosaic Streaming @ `d99bf9c7cdf2dd4ed62a4960ed35270b93337a5f` ...)<br>1 · Systems sources (B3 / FFCV @ `3a12966b3afe3a81733a732e633317d747bfaac7` ...) | candidate · not_run · 1 readset(s) | no-eval |
@@ -240,7 +241,7 @@ an entrypoint routes to procedures below it rather than adding one.
 
 ## Integrity checks
 
-- Registered ids resolve to an existing `SKILL.md`: 90 of 90.
+- Registered ids resolve to an existing `SKILL.md`: 91 of 91.
 - Duplicate ids or paths: none; `skill_catalog` rejects them before this view is built.
 - Skill links in the two matrices that do not resolve: 0.
 
@@ -250,9 +251,9 @@ an entrypoint routes to procedures below it rather than adding one.
 |---|---|
 | `no-SearchSpace-layer` | 1: husky |
 | `conflicting-SearchSpace-layer` | 0: — |
-| `no-Reference-Matrix-row` | 16: ascend-video-diffusion-optimization, audit-fixed-workload-claim, cite-check-downstream-pr, claim-contract, competitor-scan, draft-acceptance-issue, inference-task-router, rsi-evidence, task-accuracy, task-day-0, task-debug, task-derived-engine, task-independent-engine, task-performance, task-version-alignment, video-diffusion-optimization |
+| `no-Reference-Matrix-row` | 17: ascend-video-diffusion-optimization, audit-fixed-workload-claim, cite-check-downstream-pr, claim-contract, competitor-scan, draft-acceptance-issue, inference-task-router, parallel-round-campaign, rsi-evidence, task-accuracy, task-day-0, task-debug, task-derived-engine, task-independent-engine, task-performance, task-version-alignment, video-diffusion-optimization |
 | `no-applicability` | 0: — |
-| `no-eval` | 88: as listed in the Gaps column above |
+| `no-eval` | 89: as listed in the Gaps column above |
 
 These are inventory gaps, not efficacy results. Missing layer mappings stay
 unknown unless the owner records a reasoned N/A. N/A is not coverage;

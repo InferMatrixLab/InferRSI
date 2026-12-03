@@ -942,6 +942,15 @@
       "references/llama-numa-thread-readset.md": "748b254b3b043a5ddb0f480eb4a566854d27eedd7b111499863e9bf0a5a6951e"
     }
   },
+  "parallel-round-campaign": {
+    "header": {
+      "name": "parallel-round-campaign",
+      "description": "Use when one optimization campaign splits a single model tree into disjoint lanes and then accepts or retains that shared base as a whole. Freeze the outer-round budget, one non-overlapping glob per lane, the gate metric, and the keys that stop the service from becoming ready before the first round. A direction has to name a file and a symbol that exist inside its glob. A lane that does not change a source file inside that glob is sent back once in the same round; a hypothesis note is not an edit, and the lane does not start the server or edit the measure script. A change to a boot-breaking key comes back once and is not scored as a speedup. Joint close stacks only the lanes that passed their own measurement, copies that one tree onto every device group that fits, and runs the same incumbent-versus-candidate comparison on each copy. Pool the finished samples and decide on one median. Leave out a replica that does not become ready; if every replica fails, keep the incumbent. One device group is the same rule with a single server. Promoting a successor and retaining the incumbent both consume one round of the fixed budget. Do not open an extra round to replace a round that kept the base."
+    },
+    "files": {
+      "SKILL.md": "be1f3ae66395afa297106c14e048173c1becc1743c3faab780d1d0d5bd9b88f8"
+    }
+  },
   "performance-ceiling-analysis": {
     "header": {
       "name": "performance-ceiling-analysis",
@@ -1218,7 +1227,7 @@
       "description": "Use when a correct inference baseline misses a latency, throughput, memory or cost target. Compare compatible changes under the user's workload and quality gate."
     },
     "files": {
-      "SKILL.md": "73a3df020feb505d93c93bcf6c4f75137647c70d3158c18d232846ec72346b2b",
+      "SKILL.md": "a9679c07cd1358a96ef80451815b996022b803380fac76f2eb4331c016fe290c",
       "intake.json": "4f5c00ceb11d48fcdf576efb8eb94c2da11123d0bac25f69b28d38e729349210"
     }
   },

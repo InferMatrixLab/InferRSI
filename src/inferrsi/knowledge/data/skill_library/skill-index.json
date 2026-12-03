@@ -257,6 +257,10 @@
       "path": "systems/platforms/host/os-process-placement",
       "backend": "common"
     },
+    "parallel-round-campaign": {
+      "path": "playbooks/planning/parallel-round-campaign",
+      "backend": "common"
+    },
     "performance-ceiling-analysis": {
       "path": "playbooks/measurement/performance-ceiling-analysis",
       "backend": "common"
