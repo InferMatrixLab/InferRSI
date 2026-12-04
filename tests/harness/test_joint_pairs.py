@@ -2,10 +2,16 @@
 
 import itertools
 import json
-
-import pytest
+from fractions import Fraction
 
 from inferrsi.harness.manager.joint_pairs import joint_verdict
+
+
+def _near_one_gain():
+    """One float rounding of the gain from the four binary samples."""
+    incumbent = sum(Fraction(value) for value in (1.0000000000000004, 1.0000000000000007)) / 2
+    candidate = sum(Fraction(value) for value in (1.0000000000000002, 1.0000000000000004)) / 2
+    return float((incumbent - candidate) / incumbent * 100)
 
 
 def _sample(replica, side, value, repetition=1, workload="clip", ok=True, receipt=None):
@@ -362,8 +368,7 @@ def test_even_float_medians_keep_order_without_binary_sum():
     assert near_one["pairs"] == 2
     assert near_one["incumbent"] == 1.0000000000000004
     assert near_one["candidate"] == 1.0000000000000004
-    assert near_one["improvement_pct"] == pytest.approx(2.4999999999999985e-14)
-    assert near_one["improvement_pct"] > 0
+    assert near_one["improvement_pct"] == _near_one_gain()
 
     huge = joint_verdict(
         [

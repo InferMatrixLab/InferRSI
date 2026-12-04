@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -2951,8 +2952,14 @@ def test_close_promotes_when_float_medians_would_round_equal(tmp_path):
     assert closed["status"] == "closed"
     assert closed["accepted"] is True
     assert closed["pairs"] == 2
-    assert closed["improvement_pct"] == pytest.approx(2.4999999999999985e-14)
-    assert closed["improvement_pct"] > 0
+    incumbent_median = sum(
+        Fraction(value) for value in (1.0000000000000004, 1.0000000000000007)
+    ) / 2
+    candidate_median = sum(
+        Fraction(value) for value in (1.0000000000000002, 1.0000000000000004)
+    ) / 2
+    expected_gain = float((incumbent_median - candidate_median) / incumbent_median * 100)
+    assert closed["improvement_pct"] == expected_gain
     body = json.loads((round_dir / "close.json").read_text(encoding="utf-8"))
     assert body["improvement_pct"] == closed["improvement_pct"]
     assert (round_dir / "close.json").exists()
