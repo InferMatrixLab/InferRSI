@@ -65,8 +65,11 @@ python -m inferrsi.benchmark.validators.veriserve validate-pair \
 
 `observe` returns zero when a valid observation was retained, including an
 observed property rejection or missing capture. Execution failures return 2.
-`validate-pair` returns 2 for an unreadable, stale, or substituted receipt. Its
-pair document keeps `property_results` separate from the campaign verdict.
+`validate-pair` returns 2 for an unreadable, stale, or substituted receipt. Both
+arms must use the same `require_engine` scope: mixed observation settings set
+`scope_matched=false` and are not a valid pair even if each receipt is valid
+independently. The pair document keeps `property_results` separate from the
+campaign verdict.
 
 ## Existing runner integration
 

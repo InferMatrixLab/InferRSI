@@ -588,6 +588,7 @@ def validate_receipt(receipt, trace, *, timeout_seconds=30):
         "observation": fresh["observation"],
         "observer": fresh["observer"],
         "input": fresh["input"],
+        "scope": fresh["scope"],
     }
 
 
@@ -623,11 +624,20 @@ def validate_pair(
             }
             continue
         sides[label] = validate_receipt(receipt, trace, timeout_seconds=timeout_seconds)
-    valid = all(side["valid"] for side in sides.values())
+    scope_values = [side.get("scope", {}).get("require_engine") for side in sides.values()]
+    scope_matched = all(type(value) is bool for value in scope_values) and len(
+        set(scope_values)
+    ) == 1
+    valid = all(side["valid"] for side in sides.values()) and scope_matched
     return {
         "schema": PAIR_SCHEMA,
         "status": "completed" if valid else "failed",
         "receipts_valid": valid,
+        "scope_matched": scope_matched,
+        "require_engine": scope_values[0] if scope_matched else None,
+        "reason": (
+            None if scope_matched else "require_engine differs between baseline and candidate"
+        ),
         "property_results": {
             label: side.get("property_result", "INCONCLUSIVE") for label, side in sides.items()
         },
