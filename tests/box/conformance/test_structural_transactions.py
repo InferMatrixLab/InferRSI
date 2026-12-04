@@ -13,6 +13,8 @@ import pytest
 
 from inferrsi.box.control import Box
 from inferrsi.box.endpoint import Endpoint
+from inferrsi.box.kernel.jit import JitSnapshot
+from inferrsi.box.kernel.journal import Journal
 from inferrsi.box.kernel.swap import ManagedModule, discover_targets
 from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
 from inferrsi.box.protocol import BoxError, Command, Identity, decode
@@ -1616,6 +1618,14 @@ def test_checkpoint_sampling_runs_no_metaclass_hooks(setup):
                 reads.append(name)
             return super().__getattribute__(name)
 
+        def __eq__(cls, other):
+            reads.append("__eq__")
+            return super().__eq__(other)
+
+        def __hash__(cls):
+            reads.append("__hash__")
+            return super().__hash__()
+
     class Config(metaclass=Recording):
         def __init__(self):
             self.size = 1
@@ -1624,6 +1634,72 @@ def test_checkpoint_sampling_runs_no_metaclass_hooks(setup):
     reads.clear()
     result = box.install(patch(box, module.__name__, BASE + "\nUNRELATED = 7\n"))
     assert result["code"] == "ok" and module.UNRELATED == 7 and reads == []
+
+
+def test_successful_construction_that_changes_a_live_object_requires_respawn(setup):
+    module, _, _, box = setup
+
+    class Opaque:
+        def __init__(self):
+            self.value = 0
+
+    module.opaque = opaque = Opaque()
+
+    def mutate():
+        opaque.value = 42
+        return 1
+
+    module.mutate = mutate
+    result = box.install(patch(box, module.__name__, BASE + "\nCANDIDATE = mutate()\n"))
+    assert result["code"] == "in_doubt" and box.isolated
+
+
+@pytest.mark.parametrize("conflict", [None, "before", "after", "replaced_dict"])
+def test_commit_verifies_journaled_live_bindings(setup, monkeypatch, conflict):
+    module, _, _, box = setup
+
+    class Opaque:
+        pass
+
+    module.opaque = opaque = Opaque()
+    first, intermediate, final = [], [], []
+    opaque.value = first
+    original_apply = ManagedModule.apply
+
+    def apply(self, plan, source, journal, run):
+        original_apply(self, plan, source, journal, run)
+        if conflict == "before":
+            opaque.value = []
+        journal.attr(opaque, "value", intermediate)
+        journal.mapping(vars(opaque), "value", final)
+        if conflict == "after":
+            opaque.value = []  # Equal by value, but not the journal's final object.
+        if conflict == "replaced_dict":
+            opaque.__dict__ = vars(opaque).copy()
+
+    monkeypatch.setattr(ManagedModule, "apply", apply)
+    result = box.install(patch(box, module.__name__, BASE + "\nCANDIDATE = 1\n"))
+    if conflict is None:
+        assert result["code"] == "ok" and not box.isolated and opaque.value is final
+    else:
+        assert result["code"] == "in_doubt" and box.isolated
+
+
+def test_verify_live_retains_the_jit_snapshot_exemption():
+    class Opaque:
+        pass
+
+    owned, ordinary = Opaque(), Opaque()
+    owned.value = ordinary.value = 0
+    instances = [(obj, vars(obj), vars(obj).copy()) for obj in (owned, ordinary)]
+    snapshot = JitSnapshot(owned, None, (), ((owned, vars(owned).copy()),), ())
+    journal = Journal()
+    journal.change(lambda: snapshot, lambda _: None, lambda: setattr(owned, "value", 1))
+    journal.verify_live((), instances, JitSnapshot)
+
+    ordinary.value = 1
+    with pytest.raises(BoxError, match="live object attributes"):
+        journal.verify_live((), instances, JitSnapshot)
 
 
 def test_failed_construction_that_leaves_a_live_object_unchanged_rolls_back(setup):
