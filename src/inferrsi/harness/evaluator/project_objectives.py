@@ -133,6 +133,7 @@ def review_targets(path: Path | None, context: dict, objectives: list[dict]) -> 
 
 def review_one_shot_targets(path, frozen, *, baseline, device_scope, comparison,
                             python, evaluation_prefix):
+    """Assess the proposed gain against calibration for this frozen one-shot workload."""
     settings = frozen["evaluation_settings"]
     context = {key: settings[key] for key in (
         "scope", "decision", "measure_command", "quality_command", "quality_benchmark",

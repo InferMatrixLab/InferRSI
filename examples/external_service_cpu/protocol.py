@@ -25,6 +25,7 @@ def compute(config):
         return (n - 1) * n * (2 * n - 1) // 6
     raise ValueError("Unknown example algorithm")
 
+
 def main():
     phase, candidate, repository, request_file, receipt, result = sys.argv[1:]
     candidate, repository, request_file, receipt, result = map(
