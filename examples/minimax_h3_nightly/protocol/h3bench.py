@@ -113,7 +113,13 @@ def serve_argv(python, project, root, port):
 def start_server(python, project, root, port, log_path, timeout_s=1800):
     env = os.environ.copy()
     env["PYTHONPATH"] = str(project)
-    env.setdefault("HOME", str(Path(log_path).parent))
+    # Caches must live somewhere this process can write. A shared account often has an
+    # unreadable $HOME/.cache, which breaks flashinfer and diffusers at import time.
+    home = Path(env.get("H3_SERVER_HOME") or Path(log_path).parent / "home")
+    home.mkdir(parents=True, exist_ok=True)
+    env["HOME"] = str(home)
+    env["XDG_CACHE_HOME"] = str(home / ".cache")
+    env.setdefault("FLASHINFER_WORKSPACE_DIR", str(home / "flashinfer"))
     argv, effective = serve_argv(python, project, root, port)
     handle = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen(argv, stdout=handle, stderr=subprocess.STDOUT,
