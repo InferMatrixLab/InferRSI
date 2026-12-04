@@ -60,7 +60,15 @@ def _launch(
             TARGET,
             f"{MODULE}:core_value",
             *((f"{MODULE}:render_kernel",) if use_jit else ()),
-            *((f"{MODULE}:structural_helper",) if structural else ()),
+            *(
+                (
+                    f"{MODULE}:structural_helper",
+                    f"{MODULE}:TokenLayer.__init__",
+                    f"{MODULE}:TokenLayer.adjust",
+                )
+                if structural
+                else ()
+            ),
         ),
         env={"BOX_FIXTURE_USE_JIT": "1"} if use_jit else {},
     )

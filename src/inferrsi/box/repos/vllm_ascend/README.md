@@ -31,6 +31,10 @@ optional expert parallelism in eager mode. Use the declared worker count
 and visible devices together. Data, pipeline, and context parallel sizes must
 be one. Dynamic expert load balancing requires a separate profile.
 
+To use speculative decoding, pass the engine's `speculative_config` through
+`VllmAscendConfig.engine_args`. vLLM-Ascend validates the method and its runtime
+requirements. The Box profile's topology and graph checks still apply.
+
 Use `box.source(module, role="core")` and `PatchSpec(..., role="core")` to
 update EngineCore Python code. The default role is `"worker"`. A single
 `CompoundPatchSpec(patch_id, edits=(...))` commits several module edits
@@ -91,7 +95,7 @@ restores their JIT state and cached binaries.
 | --- | --- | --- |
 | `config.py` | `VllmAscendConfig` | Passes through `engine_args` over single-NPU eager `mp` defaults; supports V1/V2 runners, optional `enable_prefix_caching`, `module_prefixes`, and opt-in `allowed_modules` / `allowed_targets` / `source_roots` / `expected_versions`. |
 | `graph_engine.py` | `AscendGraphEngine` | Binds plain V2 FULL decode graph capture, replay and graph parameter transfer to Box. |
-| `graphs.py` | `detect_graph_mode`, `validate_eager_worker` | Returns `restart_required` when any graph/compilation mode (`cudagraph_mode`, `compilation_config`, `xlite`, `npugraph_ex`, active graph caches) or unsupported topology is active; admits pure eager (`enforce_eager=True`, or explicit `NONE` compilation/cudagraph modes with graph features disabled). |
+| `graphs.py` | `detect_graph_mode`, `validate_eager_worker` | Enforces the eager graph, compilation, and topology guards. Both eager and ACLGraph admit a standalone `enable_npugraph_ex` declaration under compilation mode `NONE` and reject `enable_static_kernel` because it can change worker shutdown. |
 | `backend.py` | `AscendDeviceBackend` | Supplies Ascend device validation and synchronization to the shared vLLM worker. |
 | `worker.py` | `AscendWorkerExtension` | Sole `--worker-extension-cls`, exposing unified mode-agnostic `box_*` RPC methods (`box_boot`, `box_prepare`, `box_cancel_prepare`, `box_exchange`, `box_arm`, `box_abort_arm`, `box_finish`) with dynamic module resolution and AST witness windows. |
 | `runtime.py` | `VllmAscendFrontend` | Private `AsyncLLM` frontend supporting generic `check("generate", ...)` (`prompt` / `prompts`, optional `sampling_params`, optional `observe_targets`) and `check("tokenize", ...)`, conditional `reset_prefix_cache()`, and two-tier error isolation. |

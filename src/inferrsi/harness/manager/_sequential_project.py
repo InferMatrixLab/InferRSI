@@ -20,6 +20,7 @@ from ..records.artifact_primitives import digest, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
 from ..records.service_io import safe_path
 from . import _attempt_recovery as attempt_recovery
+from . import _diagnosis_trace as diagnosis_trace
 from . import _static_round as static_round
 
 
@@ -756,7 +757,7 @@ def _attempt(root, plan, state, request, kind, *, deadline, previous):
             pending["reference_block_reason"] = guard_reason
     static_round.begin(root, plan, pending, deadline)
     state["pending"] = pending
-    durable_write_json(root / "state.json", state)
+    diagnosis_trace.save_state(root, state, durable_write_json)
     if static_round.has_check(pending):
         static_round.retain_record(root, pending)
         return _status(root, plan, state)

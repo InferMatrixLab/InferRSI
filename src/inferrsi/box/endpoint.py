@@ -38,6 +38,8 @@ class Endpoint:
         module_resolver: Callable[[str], ManagedModule] | None = None,
         create_module_policy=None,
         allowed_target=None,
+        allowed_import=None,
+        repair_root=None,
         observe_check: Callable[[Command, dict], dict] | None = None,
     ):
         if not modules and module_resolver is None and create_module_policy is None:
@@ -51,6 +53,8 @@ class Endpoint:
             module_resolver=module_resolver,
             create_module_policy=create_module_policy,
             allowed_target=allowed_target,
+            allowed_import=allowed_import,
+            repair_root=repair_root,
         )
         self._lock = Lock()
         self._journal: dict[str, tuple[bytes, bytes]] = {}

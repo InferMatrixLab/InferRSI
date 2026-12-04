@@ -247,7 +247,7 @@ def test_public_intake_uses_the_selected_schema(generation, monkeypatch, tmp_pat
     legacy = task_intake.load_spec(name)
     # Bind the real installed selector to this test's sealed artifact and reject legacy access.
     monkeypatch.setattr(atomic_generation, "__file__",
-                        str(skills.parents[1] / "knowledge/atomic_generation.py"))
+                        str(skills.parents[1] / "knowledge/atomic/generation.py"))
 
     def legacy_lookup(task):
         pytest.fail(f"Pinned intake tried the legacy schema for {task}")

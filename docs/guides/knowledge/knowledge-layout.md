@@ -4,27 +4,42 @@ The diagrams and counts record the layout migration in [#516](https://github.com
 
 To reproduce the #516 search comparison, use the baseline and candidate checkouts from that migration on the same machine. The [search comparison](../../../tools/compare_find_layouts.py) checks ordered results across both trees and times the end-to-end CLI. The [task queries and acceptance criteria](../../../tests/fixtures/find/layout-queries.json) define the workload.
 
-## Atomic candidate for domain authors and Apps
+## Atomic library for domain authors and Apps
 
-The shared candidate accepts JSON descriptors for atoms and compositions. An
-author works under `src/inferrsi/knowledge/atoms/` or `compositions/`. For a
+The atomic library accepts JSON descriptors for atoms and compositions. Pin
+existing bodies from `src/inferrsi/knowledge/data/skill_library/` in `atoms/`.
+Use `compositions/` to select and order the pinned atoms. For a
 clean build, pass that Knowledge root and a separate, new installation directory
-to `inferrsi.knowledge.atomic_build.build_generation(source, target, permits=...,
+to `inferrsi.knowledge.atomic.build.build_generation(source, target, permits=...,
 source_roots=...)`. Supply physical source snapshots keyed by the exact Git commit
 or, for a content-addressed source, the complete file SHA-256. Use the original
 source paths within each snapshot. A release wheel can be staged under the
 corresponding repository paths after verifying its release digest.
-The existing wheel and plugin continue to load the published library during
-candidate review.
+The installed wheel and plugin load the sealed library published with their release.
 
 Each descriptor carries normalized Bundle `metadata`, optional in-bundle
-`dependencies`, and a `content` mapping. A resource is either `{"text": "..."}`
-or `{"path": "inputs/file"}` relative to its descriptor directory. The default
-authority is `package`. An explicit `authority` preserves a different source's
-identity and requires its own grants. A navigation composition can omit its
+`dependencies`, and a `content` mapping. An Atom resource can use
+`{"source_span": true}` to derive its bytes from the pinned source and range in
+`metadata.atom.source_span`. Independently authored resources can use
+`{"text": "..."}` or `{"path": "inputs/file"}` relative to the descriptor.
+The default authority is `package`. An explicit `authority` preserves a different
+source's identity and requires its own grants. A navigation composition can omit its
 entrypoint and content. The builder derives its navigation record. A Case
 provides the original `case.json` so a finding can be reopened by stable ID or
 by its JSON pointer at the requested revision.
+
+To update an Atom backed by InferRSI Git history, land the source edit on `main`
+first. The release builder requires the pinned commit to be an ancestor of the
+release commit. A squash merge gives the source edit a new commit SHA.
+
+Open the Atom update from `main` and use the landed commit and the file's
+SHA-256 in the selected `metadata.sources` entry. Set the half-open byte range
+and slice SHA-256 in `metadata.atom.source_span`. For a full file use `[0, size]`
+in bytes and the same digest for the file and the slice. Refresh any composition
+pins and publication grant that reference the new Bundle revision. In a clean
+worktree at a simulated squash onto the current `main`, run
+`python tools/stage_release_knowledge.py --commit <squash-sha> --destination <new-dir>`.
+Existing revisions resolve to their original bytes in sealed snapshots.
 
 For a Case backed by released files, `case_resources` maps each public resource
 name to a pinned L3 node. The builder derives the entrypoint and required

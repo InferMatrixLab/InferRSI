@@ -4,7 +4,7 @@ from pathlib import Path
 
 from inferrsi import __version__
 from inferrsi.harness.records import campaign_records, knowledge_capture
-from inferrsi.knowledge.atomic_reader import AtomicReader, GroupDelivery, PinnedSource
+from inferrsi.knowledge.atomic.reader import AtomicReader, GroupDelivery, PinnedSource
 from inferrsi.knowledge.context_projection import assemble_context_text, context_item
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader, read_page, resolve_resource_key
 from inferrsi.knowledge.knowledge_store import KnowledgeStore

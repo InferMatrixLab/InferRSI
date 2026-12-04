@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import json
 import sys
-from argparse import Namespace
 from dataclasses import replace
 from typing import Any
 
-from ...knowledge.atomic_generation import InstalledGeneration
-from ...knowledge.atomic_reader import AtomicReader, GroupDelivery
-from ...knowledge.decision_cards import DecisionSource
-from ...knowledge.knowledge_find import Document, _findings, _flatten, _source_url, launcher
+from ..decision_cards import DecisionSource
+from ..knowledge_find import Document, _findings, _flatten, _source_url, launcher
+from .generation import InstalledGeneration
+from .reader import AtomicReader, GroupDelivery
+from .request import PinnedRead
 
 
 def _project(
@@ -164,25 +164,27 @@ class InstalledFindings:
                 }
         return view
 
-    def read(self, args: Namespace) -> dict[str, Any]:
-        ref = args.id
-        revision = args.revision
-        if args.layer != "L1":
-            return self._read_material(args)
+    def read(self, request: PinnedRead) -> dict[str, Any]:
+        ref = request.ref
+        revision = request.revision
+        if request.layer != "L1":
+            return self._read_material(request)
         if (
-            args.finding is None
-            or args.resource is not None
-            or args.material
-            or args.omit_resources
+            request.finding is None
+            or request.resource is not None
+            or request.material
+            or request.omit_resources
         ):
             raise ValueError("A finding card requires --layer L1 and --finding")
-        selection = self._finding(ref, revision, args.finding)
+        selection = self._finding(ref, revision, request.finding)
         if not selection.bodies:
             return self._read_view(selection.receipt)
         source = self._source(ref, revision)
         if source is None:
             return self._read_view(self._refused_projection(selection.receipt))
-        projected = _project(source, selection, max_bytes=args.max_bytes, compact=args.compact)
+        projected = _project(
+            source, selection, max_bytes=request.max_bytes, compact=request.compact,
+        )
         receipt = {
             "selection": selection.receipt["selection"],
             "status": projected["status"],
@@ -237,17 +239,17 @@ class InstalledFindings:
             "delivered": [],
         }
 
-    def _read_material(self, args: Namespace) -> dict[str, Any]:
+    def _read_material(self, request: PinnedRead) -> dict[str, Any]:
         if (
-            args.finding is not None or args.compact or not args.omit_resources
-            or args.resource is None
+            request.finding is not None or request.compact or not request.omit_resources
+            or request.resource is None
         ):
             raise ValueError(
                 "A finding material read requires --omit-resources and an exact --resource"
             )
-        ref = args.id
-        revision = args.revision
-        delivery = self._resource(ref, revision, args.resource, max_bytes=args.max_bytes)
+        ref = request.ref
+        revision = request.revision
+        delivery = self._resource(ref, revision, request.resource, max_bytes=request.max_bytes)
         if not delivery.bodies:
             return self._read_view(delivery.receipt)
         source = self._source(ref, revision)
@@ -258,6 +260,6 @@ class InstalledFindings:
             "entrypoint": source.body,
         "dependencies": {},
             "content": delivery.bodies[0].decode("utf-8"),
-            "content_resource": args.resource,
+            "content_resource": request.resource,
             **self._read_view(delivery.receipt),
         }

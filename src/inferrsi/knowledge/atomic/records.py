@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import json
 import sys
-from argparse import Namespace
 from collections.abc import Iterator
 
-from ...knowledge.atomic_generation import InstalledGeneration
-from ...knowledge.atomic_reader import AtomicReader, GroupDelivery
-from ...knowledge.catalog import _scoped_records
-from ...knowledge.decision_cards import DecisionSource
-from ...knowledge.knowledge_find import Document, launcher, load_documents
-from ...knowledge.knowledge_operations import Bundle, _json, _sources
+from ..catalog import _scoped_records
+from ..decision_cards import DecisionSource
+from ..knowledge_find import Document, launcher, load_documents
+from ..knowledge_operations import Bundle, _json, _sources
+from .generation import InstalledGeneration
+from .reader import AtomicReader, GroupDelivery
+from .request import PinnedRead
 
 
 class InstalledRecords:
@@ -159,33 +159,33 @@ class InstalledRecords:
                 }
         return view
 
-    def read(self, args: Namespace) -> dict:
-        ref, revision = args.id, args.revision
-        if args.layer == "L1":
-            return self._decision(args)
-        if args.compact or args.finding is not None or args.max_bytes is not None:
+    def read(self, request: PinnedRead) -> dict:
+        ref, revision = request.ref, request.revision
+        if request.layer == "L1":
+            return self._decision(request)
+        if request.compact or request.finding is not None or request.max_bytes is not None:
             raise ValueError("--compact, --finding and --max-bytes require --layer L1")
         record = self._material(ref, revision)
         if record is None:
             raise ValueError(f"Revision unavailable in this snapshot: {ref} at {revision}")
         documents = record.get("skill_documents") or {}
         required = sorted({"record.json", *documents.values()})
-        if args.resource is not None and args.resource not in required:
-            raise ValueError(f"Resource not found in {ref}: {args.resource}")
+        if request.resource is not None and request.resource not in required:
+            raise ValueError(f"Resource not found in {ref}: {request.resource}")
         material = _json(record)
         content = {"record.json": material}
-        if documents and not args.omit_resources:
+        if documents and not request.omit_resources:
             # Authorize the entire ordered group before projecting its inventory.
             delivery = self._selection(ref, revision, "L3")
             if delivery.receipt["status"] != "delivered":
                 raise ValueError(f"Installed Record resources denied: {ref}")
             content.update(zip(required, delivery.bodies, strict=True))
             content["record.json"] = material
-        elif args.resource in documents.values():
-            delivery = self._selection(ref, revision, "L3", resource=args.resource)
+        elif request.resource in documents.values():
+            delivery = self._selection(ref, revision, "L3", resource=request.resource)
             if delivery.receipt["status"] != "delivered":
-                raise ValueError(f"Installed Record resource denied: {ref} {args.resource}")
-            (content[args.resource],) = delivery.bodies
+                raise ValueError(f"Installed Record resource denied: {ref} {request.resource}")
+            (content[request.resource],) = delivery.bodies
         metadata = {
             "id": record["id"],
             "kind": "knowledge",
@@ -210,24 +210,24 @@ class InstalledRecords:
             "required_resources": sorted(content),
         }
         bundle = Bundle(metadata, content, {})
-        view = bundle.view(material=args.material and args.resource is None)
+        view = bundle.view(material=request.material and request.resource is None)
         view["revision"] = revision
-        if args.resource is not None:
-            view["content"] = bundle.content[args.resource].decode("utf-8")
-            view["content_resource"] = args.resource
-        if args.omit_resources:
+        if request.resource is not None:
+            view["content"] = bundle.content[request.resource].decode("utf-8")
+            view["content_resource"] = request.resource
+        if request.omit_resources:
             view.pop("resources", None)
             view.pop("required_resources", None)
         view["ref"] = ref
         return view
 
-    def _decision(self, args: Namespace) -> dict:
-        ref, revision = args.id, args.revision
-        if args.material or args.resource is not None or args.omit_resources:
+    def _decision(self, request: PinnedRead) -> dict:
+        ref, revision = request.ref, request.revision
+        if request.material or request.resource is not None or request.omit_resources:
             raise ValueError(
                 "--layer L1 cannot be combined with --material, --resource or --omit-resources"
             )
-        if args.finding is not None:
+        if request.finding is not None:
             raise ValueError("--finding applies to case selections")
         if revision != self.source.compositions[ref]["revision"]:
             return {
@@ -239,9 +239,9 @@ class InstalledRecords:
         source = self.decision_source(ref, revision)
         if source is None:
             raise ValueError(f"Installed Record decision denied: {ref}")
-        result = source.project(finding=None, max_bytes=args.max_bytes, compact=args.compact)
+        result = source.project(finding=None, max_bytes=request.max_bytes, compact=request.compact)
         read_args = ["read", ref, "--revision", revision]
-        if args.installed_library:
+        if request.installed_library:
             read_args.append("--installed-library")
         if "full_read" in result:
             result["full_read_args"] = [*read_args, "--layer", "L1"]

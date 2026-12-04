@@ -48,6 +48,10 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
         raise ValueError("Choose valid project evaluation settings")
     comparison = comparison or ("abba" if mode == "abba" else "reference_then_candidate")
     managed = request.evaluation_config is not None
+    if request.quality_order not in ("before_performance", "after_performance"):
+        raise ValueError("Choose a supported quality order")
+    if request.quality_order == "after_performance" and (comparison != "abba" or managed):
+        raise ValueError("Quality after performance currently requires one-shot AB/BA")
     if comparison == "abba" and managed:
         if mode == "abba":
             raise ValueError("AB/BA does not accept --evaluation-config")
@@ -243,6 +247,8 @@ def run_session(
                 "require_explanation")}
             specification.update(measure_command=shlex.split(request.measure_command),
                                  quality_command=shlex.split(request.quality_command))
+            if request.quality_order != "before_performance":
+                specification["quality_order"] = request.quality_order
             if guard is not None:
                 specification["cumulative_regression_limit"] = request.cumulative_regression_limit
             settings = prepare_project(root / "frozen", request.protocol.resolve(),
@@ -354,7 +360,8 @@ def run_session(
         if getattr(request, "alternative", None) is not None or getattr(
                 request, "selection_reason", None) is not None:
             raise ValueError("Round decision declarations require a benchmark or AB/BA campaign")
-        if getattr(request, "knowledge_ref", None) is not None:
+        if (getattr(request, "knowledge_ref", None) is not None
+                and request.action != "round"):
             raise ValueError("Round knowledge references require a benchmark or AB/BA campaign")
         result = state.service_command(root, request, ranking_policy_for=ranking_policy_for)
         if request.action in ("round", "recover"):
@@ -378,7 +385,9 @@ def run_session(
             raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
         indexer.resolve_frozen_ranking(plan, ranking_policy_for)
         if request.action == "diagnose":
-            return state.record_diagnosis(root, request.bottleneck, request.evidence)
+            return state.record_diagnosis(
+                root, request.bottleneck, request.evidence, request.step_results,
+            )
         return state.read_external_context(
             root, external_provider, search_ref=request.search_ref, locator=request.locator,
             page=request.page, external_provider_for=external_provider_for,
@@ -403,7 +412,8 @@ def run_session(
     if request.action == "status":
         return state.status(root)
     if request.action == "diagnose":
-        return state.record_diagnosis(root, request.bottleneck, request.evidence)
+        return state.record_diagnosis(root, request.bottleneck, request.evidence,
+                                      request.step_results)
     if request.action == "knowledge-select":
         if knowledge_reader is None or assemble_text is None:
             raise ValueError("A pinned knowledge reader and text assembler are required")
