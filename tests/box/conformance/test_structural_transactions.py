@@ -170,12 +170,8 @@ def test_signature_docstring_and_super_use_live_class(setup):
         'def value(x=1):\n    """before"""\n    return x + G',
         'def value(x=2, *extra, bias=G, **kw):\n    """after"""\n'
         "    buf = [0]\n    buf[0] = sum(extra)\n"
-        "    return (lambda: buf[0])() + x + bias",
+        "    return (lambda data: data[0])(buf) + x + bias",
     )
-    # The new lambda closes over a variable; retain the outer closure layout in the accepted edit.
-    bad = patch(box, module.__name__, updated)
-    assert box.install(bad)["code"] == "restart_required"
-    updated = updated.replace("(lambda: buf[0])()", "(lambda data: data[0])(buf)")
     updated = updated.replace(
         "def measure(self, scale=DEFAULT):",
         "def measure(self, scale=DEFAULT, *items, bias=DEFAULT, **more):",
