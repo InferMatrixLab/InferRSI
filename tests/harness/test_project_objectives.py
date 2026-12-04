@@ -2,6 +2,7 @@
 
 import copy
 import json
+from math import nextafter
 
 import pytest
 
@@ -210,6 +211,30 @@ def test_final_min_improvement_requires_finite_nonnegative_percentage(invalid):
     config["objectives"][1]["final_min_improvement_pct"] = invalid
     with pytest.raises(ValueError):
         validate_service_settings(config)
+
+
+@pytest.mark.parametrize(("candidate", "passed"), [
+    (0.3057, True), (nextafter(0.3057, 1.0), False), (0.3058, False),
+])
+def test_service_relative_targets_include_the_exact_decimal_boundary(candidate, passed):
+    metric = objective()
+    plan = {"evaluation_settings": {"ranking": ["a"], "objectives": [metric]}}
+    attempt = {"role": "final", "initial": {"measurements": {"values": {"a": 1.019}}}}
+    measured = {"values": {"a": candidate}}
+    target = {"target_kind": "relative_improvement_pct", "target_value": 70}
+    primary = evaluator.service_trial_gate(
+        {**plan, "performance_target": target}, attempt, measured
+    )
+    assert primary["passed"] is passed
+    search = evaluator.service_trial_gate(
+        {**plan, "candidate_min_improvement_pct": 70}, {**attempt, "role": "candidate"}, measured
+    )
+    assert search["passed"] is passed
+
+    metric["final_min_improvement_pct"] = 70
+    gate = evaluator.service_trial_gate(plan, attempt, measured)
+    assert gate["passed"] is passed
+    assert gate["final_targets"]["a"]["passed"] is passed
 
 
 def test_final_min_improvement_uses_refreshed_reference_and_each_direction():

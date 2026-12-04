@@ -3,6 +3,7 @@
 import json
 import math
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from statistics import median
 
@@ -57,7 +58,11 @@ def meets_target(target, *, baseline, candidate, direction):
     change = (candidate - baseline) / abs(baseline) * 100
     if not math.isfinite(change):
         return None
-    return (change if direction == "maximize" else -change) >= target["target_value"]
+    # Compare the recorded decimal numbers exactly, including at the target boundary.
+    reference = Fraction(str(baseline))
+    gain = Fraction(str(candidate)) - reference
+    signed_gain = gain if direction == "maximize" else -gain
+    return signed_gain * 100 >= abs(reference) * Fraction(str(target["target_value"]))
 
 
 def validate_quality_unit(value) -> None:
