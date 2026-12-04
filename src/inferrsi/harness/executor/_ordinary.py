@@ -52,7 +52,7 @@ def execute_ordinary(root, directory, plan, deadline):
 
 
 def _project_execute(root, directory, plan, deadline):
-    from inferrsi.harness.evaluator import inspect_project_step, project_steps
+    from inferrsi.harness.evaluator import assess_project, inspect_project_step, project_steps
     from inferrsi.harness.executor.candidates import identity, members, retain
     from inferrsi.harness.records.atomic_json import atomic_write_json
 
@@ -71,6 +71,16 @@ def _project_execute(root, directory, plan, deadline):
     started = time.monotonic()
     end = started + min(plan["evaluation_timeout_seconds"], max(0, deadline - time.time()))
     for step in project_steps(plan["evaluation_settings"]):
+        if (step["phase"] == "quality" and step["side"] == "baseline"
+                and plan["evaluation_settings"].get("quality_order") == "after_performance"):
+            performance = assess_project(
+                directory, plan["evaluation_settings"], record, performance_only=True,
+                final_target=(plan.get("performance_target")
+                              if directory.parent == root / "final" else None),
+            )
+            if performance["verdict"] != "PASS":
+                record["quality_skipped"] = "performance_not_passed"
+                break
         source = baseline if step["side"] == "baseline" else candidate
         execution = _project_step(root, output, plan, end, step, source, baseline)
         record["steps"].append({"id": step["id"], **execution})
@@ -94,7 +104,11 @@ def _project_step(root, output, plan, end, step, source, baseline, *, sequential
     from inferrsi.harness.executor.trials.external import execute_trial
 
     values = {"candidate": str(source), "baseline": str(baseline),
-              "protocol": str(root / "frozen/protocol"), "python": plan["python"]}
+              "protocol": str(root / "frozen/protocol"), "python": plan["python"],
+              "session": str(root), "attempt_dir": str(output.parent),
+              "side": step.get("side", "baseline"),
+              "evaluation_phase": ("final" if output.parent.parent == root / "final"
+                                   else "search")}
     if sequential:
         values["attempt_dir"] = str(output.parent)
     command = []

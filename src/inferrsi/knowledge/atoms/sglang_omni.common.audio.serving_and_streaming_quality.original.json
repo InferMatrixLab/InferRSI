@@ -1,0 +1,271 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang-Omni serving recipes and streaming audio measurements",
+    "summary": "Resolve the model-specific config and endpoint, then compare first audio, chunk gaps, duration/RTF, errors and quality under controlled load.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang-omni source snapshot 2cfb3b67becb437b70751defe37e63d3af4eedb0"
+      ],
+      "conditions": [
+        "Choose a supported model recipe, endpoint, reference audio and matching checkpoint/config class.",
+        "Retain platform dependencies, resolved config/diff/provenance and per-process memory budgets."
+      ]
+    },
+    "limitations": [
+      "Config resolution can import optional model dependencies or require cached/network metadata; it is not a dependency-free smoke test.",
+      "Chunking and asynchronous decode options are model-specific, with no universal latency gain.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang_omni",
+    "backend": "common",
+    "scenario": "audio.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.audio.serving_and_streaming_quality.json",
+        "sha256": "e06b632e61cc6d6ba8ee06cc1d647a8dce75913aa38f3720ca63e9533f22aa87"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_omni_streaming_ttft.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_tts_seedtts.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_bench.md",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_omni_streaming_ttft.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/benchmarks/eval/benchmark_tts_seedtts.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_bench.md",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "sglang_omni.common.audio.serving_and_streaming_quality.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.audio.serving_and_streaming_quality.json",
+        "byte_range": [
+          0,
+          3443
+        ],
+        "sha256": "e06b632e61cc6d6ba8ee06cc1d647a8dce75913aa38f3720ca63e9533f22aa87"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "path": "records/sglang_omni.common.audio.serving_and_streaming_quality.json"
+    }
+  },
+  "parts": {
+    "identity": {
+      "title": "SGLang-Omni serving recipes and streaming audio measurements — schema_version, id, title, repo, backend, component, scenario",
+      "summary": "Resolve the model-specific config and endpoint, then compare first audio, chunk gaps, duration/RTF, errors and quality under controlled load.",
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario"
+      ],
+      "byte_range": [
+        4,
+        261
+      ],
+      "sha256": "5d97762b0fb239d9d430563f261d1e069fa9dd72ccd7cc74d3a6cef3932d2f98"
+    },
+    "status": {
+      "title": "SGLang-Omni serving recipes and streaming audio measurements — status",
+      "summary": "Resolve the model-specific config and endpoint, then compare first audio, chunk gaps, duration/RTF, errors and quality under controlled load.",
+      "layer": "L1",
+      "pointers": [
+        "/status"
+      ],
+      "byte_range": [
+        265,
+        285
+      ],
+      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+    },
+    "summary": {
+      "title": "SGLang-Omni serving recipes and streaming audio measurements — summary",
+      "summary": "Resolve the model-specific config and endpoint, then compare first audio, chunk gaps, duration/RTF, errors and quality under controlled load.",
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        289,
+        443
+      ],
+      "sha256": "f03ed6c9355dc39d9f122afc5bca92d4e99f3e0ab86a82aeaf326545b75cf298"
+    },
+    "translation": {
+      "title": "SGLang-Omni serving recipes and streaming audio measurements — translations",
+      "summary": "Resolve the model-specific config and endpoint, then compare first audio, chunk gaps, duration/RTF, errors and quality under controlled load.",
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        447,
+        691
+      ],
+      "sha256": "8fbcd0e536017254ca3f834f6f9506e70e5c688b597e5043ff887cfe2a802a81"
+    },
+    "identity-2": {
+      "title": "SGLang-Omni serving recipes and streaming audio measurements — tags",
+      "summary": "Resolve the model-specific config and endpoint, then compare first audio, chunk gaps, duration/RTF, errors and quality under controlled load.",
+      "layer": "L0",
+      "pointers": [
+        "/tags"
+      ],
+      "byte_range": [
+        695,
+        795
+      ],
+      "sha256": "b78e7ffcd4375ea8bd797f527bca4d078b97f2a6b7f30322d8f69112c25fd17b"
+    },
+    "sources": {
+      "title": "SGLang-Omni serving recipes and streaming audio measurements — sources",
+      "summary": "Resolve the model-specific config and endpoint, then compare first audio, chunk gaps, duration/RTF, errors and quality under controlled load.",
+      "layer": "L1",
+      "pointers": [
+        "/sources"
+      ],
+      "byte_range": [
+        799,
+        1650
+      ],
+      "sha256": "177d8caa630013a8525f116235f1da5555a095f831ea16546f6ac3360361be8f"
+    },
+    "skill-documents": {
+      "title": "SGLang-Omni serving recipes and streaming audio measurements — skill_documents",
+      "summary": "Resolve the model-specific config and endpoint, then compare first audio, chunk gaps, duration/RTF, errors and quality under controlled load.",
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        1654,
+        1777
+      ],
+      "sha256": "7bfa276b397c555bb38d266165e7278859e24e9ac337b0757e9efb1bcc836f6d"
+    },
+    "scope": {
+      "title": "SGLang-Omni serving recipes and streaming audio measurements — applicability",
+      "summary": "Resolve the model-specific config and endpoint, then compare first audio, chunk gaps, duration/RTF, errors and quality under controlled load.",
+      "layer": "L1",
+      "pointers": [
+        "/applicability"
+      ],
+      "byte_range": [
+        1781,
+        2171
+      ],
+      "sha256": "cf7e8a41d70e297357f024f60716e72265eee899137d1dc2b80d3ed205479b6a"
+    },
+    "actions": {
+      "title": "SGLang-Omni serving recipes and streaming audio measurements — recommendations",
+      "summary": "Resolve the model-specific config and endpoint, then compare first audio, chunk gaps, duration/RTF, errors and quality under controlled load.",
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2175,
+        2487
+      ],
+      "sha256": "574944342bd1d5a4b44621846e2bdbadef2108d14597d914c2418de64ecaf5a5"
+    },
+    "validation": {
+      "title": "SGLang-Omni serving recipes and streaming audio measurements — validation_plan",
+      "summary": "Resolve the model-specific config and endpoint, then compare first audio, chunk gaps, duration/RTF, errors and quality under controlled load.",
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        2491,
+        2775
+      ],
+      "sha256": "f141bffba975ad1e874bc199beb00379d546f53eb7f30ae6864d41be636b3056"
+    },
+    "limits": {
+      "title": "SGLang-Omni serving recipes and streaming audio measurements — limitations",
+      "summary": "Resolve the model-specific config and endpoint, then compare first audio, chunk gaps, duration/RTF, errors and quality under controlled load.",
+      "layer": "L1",
+      "pointers": [
+        "/limitations"
+      ],
+      "byte_range": [
+        2779,
+        3351
+      ],
+      "sha256": "3c287ba5b95e61508245000d2f3a998a6fd339c78749ed6650cf9b2561e23a4a"
+    },
+    "verification": {
+      "title": "SGLang-Omni serving recipes and streaming audio measurements — verification",
+      "summary": "Resolve the model-specific config and endpoint, then compare first audio, chunk gaps, duration/RTF, errors and quality under controlled load.",
+      "layer": "L1",
+      "pointers": [
+        "/verification"
+      ],
+      "byte_range": [
+        3355,
+        3440
+      ],
+      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+    }
+  }
+}

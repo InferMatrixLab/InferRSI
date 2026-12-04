@@ -19,7 +19,7 @@ from inferrsi.harness import evaluator, executor, manager
 from inferrsi.harness.manager import _runtime, session_runtime_identity
 from inferrsi.harness.manager import _state as optimization
 from inferrsi.harness.manager._state import _locked
-from tests.fixtures.diagnosis import diagnosis_args
+from tests.fixtures.diagnosis import diagnosis_args, diagnosis_steps
 from tests.fixtures.session_process import kill_controller, target_python
 
 
@@ -74,6 +74,91 @@ def session(tmp_path, task, capsys):
 def diagnose(root, capsys):
     assert main(diagnosis_args(root, "benchmarks", "session")) == 0
     capsys.readouterr()
+
+
+def test_campaign_trace_contains_one_complete_object_per_round(session, capsys):
+    steps = diagnosis_steps()
+    source = session.parent / "steps.json"
+    args = [*diagnosis_args(session, "session"), "--step-results", str(source)]
+    state = session / "state.json"
+    assert "trace_paths" not in json.loads(state.read_bytes())["diagnoses"][0]
+    source.write_text(json.dumps(steps), encoding="utf-8")
+    assert main(args) == 0
+    first = json.loads(capsys.readouterr().out)["diagnosis"]
+    assert first == json.loads(state.read_bytes())["diagnoses"][-1]
+    assert first["step_results"] == steps and first["trace_paths"] == {}
+    assert not list(session.rglob("*.trace.json"))
+
+    submit(session, 2, capsys)
+    path = session / "diagnosis.trace.json"
+    original, = json.loads(path.read_bytes())["traceEvents"]
+    submit(session, 3, capsys)
+    steps[-1].update(status="recorded", result="TPOT unchanged in the control.")
+    source.write_text(json.dumps(steps), encoding="utf-8")
+    assert main(args) == 0
+    second = json.loads(capsys.readouterr().out)["diagnosis"]
+    submit(session, 4, capsys)
+
+    assert list(session.rglob("*.trace.json")) == [path]
+    bundle = json.loads(path.read_bytes())
+    assert bundle["schema_version"] == 4
+    groups = bundle["traceEvents"]
+    assert [group["round"] for group in groups] == [1, 2, 3]
+    assert groups[0] == original
+    _, d1, d2 = json.loads(state.read_bytes())["diagnoses"]
+    assert d1["trace_paths"] == {"1": path.name, "2": path.name}
+    assert d2["trace_paths"] == {"3": path.name}
+    for number, (trace, diagnosis) in enumerate(zip(groups, (first, first, second)), start=1):
+        assert trace["schema_version"] == 3 and trace["round"] == number
+        summary, = trace["diagnoses"]
+        assert summary == {"diagnosis_id": diagnosis["id"], "bottleneck": diagnosis["bottleneck"],
+                           "reference_epoch": diagnosis["reference_epoch"], "pid": 1}
+        events = trace["traceEvents"]
+        expected = diagnosis["step_results"]
+        assert [e["name"] for e in events] == [f"R{number} / {s['step']}" for s in expected]
+        assert [e["args"] for e in events] == [
+            {"step": i, "step_name": s["step"], "status": s["status"], "result": s["result"],
+             "diagnosis_id": diagnosis["id"], "round": number} for i, s in enumerate(expected, 1)
+        ]
+        assert all(e["ph"] == "i" and "dur" not in e for e in events)
+        assert {e["ts"] for e in events} == {round(diagnosis["recorded_at"] * 1_000_000)}
+
+
+def test_round_retries_busy_trace_after_state_commit(session, capsys, monkeypatch):
+    steps = session.parent / "steps.json"
+    steps.write_text(json.dumps(diagnosis_steps()), encoding="utf-8")
+    assert main([*diagnosis_args(session, "session"), "--step-results", str(steps)]) == 0
+    diagnosis_id = json.loads(capsys.readouterr().out)["diagnosis"]["id"]
+    submit(session, 2, capsys)
+    target = session / "diagnosis.trace.json"
+    original = target.read_bytes()
+    state_path = session / "state.json"
+    previous_ids = [d["id"] for d in json.loads(state_path.read_bytes())["diagnoses"]]
+    replacements = []
+    replace = Path.replace
+
+    def busy_once(source, destination):
+        if destination == target:
+            replacements.append(source)
+            if len(replacements) == 1:
+                committed = json.loads(state_path.read_bytes())
+                assert committed["pending"]["diagnosis_id"] == diagnosis_id
+                assert committed["pending"]["candidate_id"] == "candidate-002"
+                assert target.read_bytes() == original
+                raise PermissionError("trace is in use")
+        return replace(source, destination)
+
+    monkeypatch.setattr(Path, "replace", busy_once)
+    submit(session, 3, capsys)
+    assert len(replacements) == 2
+    state = json.loads(state_path.read_bytes())
+    assert [d["id"] for d in state["diagnoses"]] == previous_ids
+    assert [d["id"] for d in state["diagnoses"] if "step_results" in d] == [diagnosis_id]
+    groups = json.loads(target.read_bytes())["traceEvents"]
+    assert [g["round"] for g in groups] == [1, 2]
+    assert all([d["diagnosis_id"] for d in g["diagnoses"]] == [diagnosis_id] for g in groups)
+    assert all(len(g["traceEvents"]) == 7 for g in groups)
+    assert not (session / ".diagnosis.trace.pending").exists()
 
 
 def submit(root, factor, capsys, usage=None):
@@ -1196,6 +1281,42 @@ def test_round_cites_the_cuda_skill_read_and_rejects_the_search(session, capsys)
     _, state, _ = optimization.read_session_records(session)
     completed, = state["rounds"]
     assert completed["knowledge_refs"] == [citation]
+
+
+def test_round_rejects_new_empty_context_in_both_reference_forms(session, capsys):
+    archive = session.parent / "archive"
+    campaign_id = json.loads((session / "campaign.json").read_bytes())["campaign_id"]
+    assert main(["evidence", "init", "--directory", str(archive), "--id", campaign_id]) == 0
+    capsys.readouterr()
+    ref = "package:inferrsi.common.skills.inference_benchmark_design"
+    assert main(["collect", "--archive", str(archive), "--capture-id", "empty",
+                 "--id", ref, "--context-bytes", "1"]) == 0
+    empty = json.loads(capsys.readouterr().out)["reference"]
+    assert empty["kind"] == "empty_context"
+    receipt = session / empty["path"]
+    receipt.parent.mkdir(exist_ok=True)
+    capture = json.loads((archive / empty["path"]).read_bytes())
+    assert capture["context_bytes_used"] == 0 and capture["items"][0]["ref"] == ref
+
+    plan, state = optimization._load(session)
+    binding = optimization._knowledge_request(plan, state, action="read").binding
+    # Give the fixture the managed round's binding so admission reaches the citation gate.
+    capture["diagnosis_binding"] = binding
+    capture["request"]["ranking_policy"] = plan["ranking_policy"]
+    raw = (json.dumps(capture, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    receipt.write_bytes(raw)
+    state_file = session / "state.json"
+    state["contexts"].append({**empty, "sha256": hashlib.sha256(raw).hexdigest(),
+                              "diagnosis_id": binding["diagnosis_id"]})
+    before = json.dumps(state).encode("utf-8")
+    state_file.write_bytes(before)
+    args = round_arguments(session, 2)
+    for citation in (empty["path"], f"{empty['path']}#{ref}"):
+        with pytest.raises(SystemExit) as error:
+            main([*args, "--knowledge-ref", citation])
+        assert error.value.code == 2
+        assert "Cite a delivered context" in capsys.readouterr().err
+    assert state_file.read_bytes() == before and receipt.read_bytes() == raw
 
 
 def test_legacy_retrieval_is_linked_only_by_matching_submission_snapshots(session, capsys):
@@ -2540,3 +2661,127 @@ def test_static_history_survives_rule_upgrade_without_changing_frozen_plans(
             )
             assert (root / "plan.json").read_bytes() == plan
             assert audit_path.read_bytes() == audit
+
+
+def test_pinned_case_finding_matches_ordinary_read_and_registers_only_returned_bytes(
+    session, capsys, tmp_path,
+):
+    from inferrsi.apps.workflows import campaign, knowledge
+    from inferrsi.harness.records.knowledge_capture import resource_bytes
+    from inferrsi.knowledge.knowledge_store import KnowledgeStore
+    from tests.fixtures.atomic_composition import case_fixture
+
+    store_root = tmp_path / "atomic-store"
+    store_root.mkdir()
+    store = KnowledgeStore(store_root, skill_root=None)
+    pin, expected = case_fixture(store)
+    reader = store.reader()
+
+    def permits(pin, op):
+        return op in ("read", "retain")
+
+    for index, selector in ((0, "id:target"), (1, "case.json#/findings/1")):
+        assert main(["read", pin.ref, "--store", str(store_root), "--layer", "L1",
+                     "--revision", pin.revision, "--finding", selector]) == 0
+        old_card = json.loads(capsys.readouterr().out)["card"]
+        assert old_card["atom"]["selector"] == selector
+        for layer in ("L0", "L1", "L2", "L3"):
+            atom_pin, body = expected[index, layer]
+            request = dict(revision=pin.revision, layer=layer, max_bytes=len(body),
+                           context={}, finding=f"case.json#/findings/{index}")
+            ordinary = knowledge.read_selection(reader, pin.ref, permits=permits, **request)
+            assert ordinary.bodies == (body,)
+            result = campaign.capture_selection(session, reader, pin.ref, permits=permits,
+                                                **request)
+            record, reference = result["context"], result["reference"]
+            assert reference["kind"] == "delivered_context"
+            assert record["diagnosis_binding"]["diagnosis_id"]
+            assert record["selection"] == ordinary.receipt
+            assert record["selection"]["selection"]["canonical_finding"] == selector
+            assert record["items"] == [{"ref": atom_pin.ref, "revision": atom_pin.revision}]
+            resource, = record["contexts"][0]["resources"]
+            assert resource_bytes(resource) == body
+            if layer == "L1":
+                assert json.loads(body) == old_card["declared"]["finding"]
+            if layer == "L3":
+                assert resource["content_encoding"] == "base64"
+            assert record["context_bytes_used"] == len(body)
+            raw = (session / reference["path"]).read_bytes()
+            assert hashlib.sha256(raw).hexdigest() == reference["sha256"]
+            assert campaign.verify_capture(raw) == (record, "verified")
+            record["selection"]["delivered"][0]["ref"] = "store:sibling"
+            assert campaign.verify_capture(json.dumps(record).encode())[1] == (
+                "atomic_receipt_mismatch"
+            )
+    state = json.loads((session / "state.json").read_text(encoding="utf-8"))
+    assert len(state["contexts"]) == 8
+    optimization.status(session)
+
+
+def test_required_selection_refusals_remain_uncitable_in_the_running_session(session, tmp_path):
+    from inferrsi.apps.workflows import campaign, knowledge
+    from inferrsi.knowledge.knowledge_store import KnowledgeStore
+    from tests.fixtures.atomic_composition import case_fixture
+
+    store = KnowledgeStore(tmp_path, skill_root=None)
+    pin, expected = case_fixture(store)
+    atom, body = expected[0, "L1"]
+    for reason in ("over_budget", "permission_denied", "unavailable_revision", "not_applicable"):
+        request = dict(revision="sha256:" + "0" * 64 if reason == "unavailable_revision"
+                       else pin.revision, layer="L1", context={},
+                       max_bytes=len(body) - (reason == "over_budget"),
+                       finding="id:missing" if reason == "not_applicable" else "id:target")
+
+        def permits(selected, op):
+            return reason != "permission_denied" or selected != atom or op != "retain"
+
+        if reason == "permission_denied":
+            ordinary = knowledge.read_selection(store.reader(), pin.ref, permits=permits, **request)
+            assert ordinary.bodies == (body,)
+        result = campaign.capture_selection(session, store.reader(), pin.ref, permits=permits,
+                                            **request)
+        record, ref = result["context"], result["reference"]
+        assert ref["kind"] == "knowledge_refusal"
+        assert record["selection"]["status"] == reason
+        assert record["selection"]["delivered"] == record["contexts"] == record["items"] == []
+        assert record["context_bytes_used"] == 0 and record["assembled_text"] == ""
+        state = json.loads((session / "state.json").read_text(encoding="utf-8"))
+        assert state["contexts"][-1]["path"] == ref["path"]
+        with pytest.raises(ValueError, match="Cite a delivered context"):
+            optimization._validate_knowledge_refs(session, state["contexts"], [ref["path"]])
+        optimization.status(session)
+
+
+@pytest.mark.parametrize("damage", ["bytes", "selection", "count", "span"])
+def test_managed_reader_rejects_mismatched_receipt_before_writing(tmp_path, damage):
+    from types import SimpleNamespace
+
+    from inferrsi.harness.records.atomic_capture import retain_selection
+    from inferrsi.knowledge.atomic_reader import AtomicReader, GroupDelivery
+    from inferrsi.knowledge.knowledge_store import KnowledgeStore
+    from tests.fixtures.atomic_composition import case_fixture
+
+    store = KnowledgeStore(tmp_path, skill_root=None)
+    pin, _ = case_fixture(store)
+    reader = AtomicReader(store.reader(), permits=lambda pin, op: True)
+    request = dict(revision=pin.revision, layer="L1", finding="id:target",
+                   max_bytes=1024, context={})
+    valid = reader.read_selection(pin.ref, **request)
+    receipt = valid.receipt
+    if damage == "bytes":
+        receipt["delivered"][0]["sha256"] = "0" * 64
+    elif damage == "selection":
+        receipt["selection"]["revision"] = "sha256:" + "0" * 64
+    elif damage == "span":
+        receipt["delivered"][0]["source_byte_range"][1] += 1
+    else:
+        receipt["delivered"].clear()
+    root = tmp_path / "managed"
+    root.mkdir()
+    (root / "campaign.json").write_text('{"campaign_id":"test"}', encoding="utf-8")
+    forged = SimpleNamespace(read_selection=lambda *args, **kwargs:
+                             GroupDelivery(valid.bodies, receipt))
+    with pytest.raises(ValueError):
+        retain_selection(root, reader=forged, context_id="example", reference=pin.ref,
+                         assemble_text=lambda contexts: "", **request)
+    assert [p.name for p in root.iterdir()] == ["campaign.json"]

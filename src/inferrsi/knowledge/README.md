@@ -1,37 +1,30 @@
 # Knowledge
 
-Knowledge maintains the packaged skill library and provides retrieval of
-skills, cases, and records. Apps supplies the reader to callers and workflows.
-Benchmark owns assessment of the results those workflows produce.
+Browse the sealed snapshot with `inferrsi knowledge navigation`. For source
+builds, use `inferrsi knowledge list`. The host loads a Task procedure with
+`inferrsi skills enter <task-id>`. For a supporting question, use `find` and
+follow the hit's `read` command with its source and revision.
 
-## Entry points
+[`data/skill_library/`](data/skill_library/README.md) groups authored material by use.
 
-- [`knowledge_find.py`](knowledge_find.py) exposes `find` for ranked discovery.
-- [`knowledge_operations.py`](knowledge_operations.py) exposes
-  `KnowledgeReader.collect` for context, `read` for bundles, and `resource` for
-  files at a pinned revision.
-- [`RankingPolicy`](ranking_policy.py) supplies field weights to Find and
-  Collect. For example, pass `ranking_policy=RankingPolicy("trial", {"applicability": 3})`
-  to compare results against the default on the same library. Collect records
-  its version and effective weights in `retrieval.selection.ranking_policy` when
-  it ranks matches or selects skill sections by relevance. Explicit item IDs
-  keep caller order even when section selection uses these weights.
-  Inspect `contexts` and `context_omissions` to see which material fit the budget.
-- [`knowledge_store.py`](knowledge_store.py) exposes `KnowledgeStore.create` and
-  `update` for an authorized writable store. The packaged library is authored
-  in the repository.
+- [`tasks/`](data/skill_library/tasks/) owns seven primary procedures and the
+  legacy `inference-task-router` for older references.
+- `systems/` documents platforms, frameworks and engines. `playbooks/` offers
+  reusable engineering methods. `workflows/` documents multi-step practices such
+  as research and library maintenance.
+- `casebooks/` holds prior experiments with their outcomes. `records/` holds
+  individual structured findings. `config/`, `skill-index.json` and `_compiled/`
+  support search, registration and builds.
 
-## Author and use knowledge
+At the Knowledge package root, `atoms/` defines versioned content and
+`compositions/` assembles it. The installed snapshot provides the L0 directory,
+optional L1 decision cards, L2 bodies and L3 resources. Installed Task
+`SKILL.md` files live under `_atomic/skills/`.
 
-Follow the [skill library guide](data/skill_library/README.md) and
-[record guide](data/skill_library/records/README.md) for repository contributions.
-Resolve ambiguous names with source-qualified references and pin the revision
-when reading a resource. Use a record's applicability and evidence when
-deciding whether to reuse it.
+[`atomic/`](atomic/) owns snapshot building, installation and revision-pinned
+delivery. CLI and Apps workflows share [`open_catalog_selection`](atomic/catalog.py).
+Ranking and writable-store operations are shared across knowledge sources.
 
-See [library organization](../../../docs/knowledge-base.md),
-[read operations](../../../docs/knowledge-operations.md), and the
-[writable store contract](../../../docs/knowledge-store.md). The
-[discovery](../../../tests/knowledge/test_knowledge_find.py),
-[reader](../../../tests/knowledge/test_knowledge_operations.py), and
-[store](../../../tests/knowledge/test_knowledge_store.py) tests cover these interfaces.
+See the [directory and Task mapping](../../../docs/guides/knowledge/knowledge-layout.md),
+[reader operations](../../../docs/knowledge-operations.md) and
+[writable-store contract](../../../docs/knowledge-store.md).

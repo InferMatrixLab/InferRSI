@@ -7,7 +7,9 @@ import shutil
 import subprocess
 import threading
 import time
+from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -422,8 +424,7 @@ def test_l1_compile_fail_private_sentinel_isolation_and_l0_timeout_stages(
     sess = tmp_path / "bench-l1"
     _start_benchmark_cli(
         task, sess, capsys,
-        ["--candidate-pre-check", "l1", "--candidate-target-path", "kernels/reduce.cpp",
-         "--static-check-timeout-seconds", "0.5", "--l1-probe-timeout-seconds", "1.0"],
+        ["--candidate-pre-check", "l1", "--candidate-target-path", "kernels/reduce.cpp"],
     )
 
     # 1) Compile error at L1 -> FAIL with exact diagnostic, 0 downstream calls, no private leak.
@@ -652,7 +653,7 @@ def test_l1_probe_timeout_missing_assets_cleanup_and_recovery_service_and_ordina
 ):
     # Service-reuse path: L1 enabled, R3 classified file hits missing_assets -> INCONCLUSIVE -> DS!
     _setup_service_classified_r3(campaign)
-    campaign["start"] += ["--candidate-pre-check", "l1", "--l1-probe-timeout-seconds", "0.5"]
+    campaign["start"] += ["--candidate-pre-check", "l1"]
     begin(campaign)
     root = campaign["root"]
     repo = campaign["repo"]
@@ -754,6 +755,8 @@ def test_l1_probe_timeout_missing_assets_cleanup_and_recovery_service_and_ordina
         pending_ds = call(
             campaign, "round", "--candidate", repo, "--hypothesis", "ds accepted before sync"
         )["pending"]
+    assert pending_ds["pre_check"]["verdict"] == "INCONCLUSIVE"
+    assert pending_ds["pre_check"]["downstream_status"] == "下游评测进行中"
     assert len(ds_dispatches) == 1
     rep_ds_path = root / pending_ds["path"] / "pre_check_report.json"
     rep_ds_bytes = rep_ds_path.read_bytes()
@@ -769,6 +772,79 @@ def test_l1_probe_timeout_missing_assets_cleanup_and_recovery_service_and_ordina
     assert rep_ds_path.read_bytes() == rep_ds_bytes
     assert call(campaign, "recover")["latest_observation"] == rec_ds["latest_observation"]
     assert rep_ds_path.read_bytes() == rep_ds_bytes
+
+
+def test_live_l1_worker_lock_defers_downstream_until_timeout_receipt_releases(
+    campaign, monkeypatch  # noqa: F811
+):
+    _setup_service_classified_r3(campaign)
+    campaign["start"] += ["--candidate-pre-check", "l1", "--l1-probe-timeout-seconds", "5"]
+    begin(campaign)
+    repo = campaign["repo"]
+    (repo / "models/layer.py").write_text(
+        "CONFIG = {'version': 'r3-live-l1-lock', 'a': 70, 'b': 70, 'quality': 1}\n",
+        encoding="utf-8",
+    )
+    captured: dict[str, object] = {}
+    ds_dispatches: list[str] = []
+    with ExitStack() as stack:
+        def hold_live_l1_lock(root_dir, pending, l1_deadline, eval_deadline):
+            directory = root_dir / pending["path"]
+            stack.enter_context(file_lock(directory / _l1_worker.LOCK))
+            captured.update(
+                directory=directory,
+                attempt_id=pending["attempt_id"],
+                snapshot_id=pending["pre_check"]["snapshot_id"],
+                l1_deadline=l1_deadline,
+            )
+            return "running", None
+
+        with monkeypatch.context() as hook:
+            hook.setattr(_l1_worker, "dispatch", hold_live_l1_lock)
+            hook.setattr(
+                _round_worker, "dispatch",
+                lambda *a: ds_dispatches.append("ds") or "running",
+            )
+            pending_view = call(
+                campaign, "round", "--candidate", repo, "--hypothesis", "live l1 lock"
+            )
+            assert pending_view["pending"]["pre_check"]["verdict"] == "waiting"
+            assert pending_view["pending"]["pre_check"]["pre_check_status"] == "预检进行中"
+            assert pending_view["pending"]["pre_check"]["downstream_status"] == "未开始"
+            assert not ds_dispatches
+            hook.setattr(_l1_worker, "dispatch", lambda *a: pytest.fail("Must not rerun L1"))
+            hook.setattr(
+                _l1_worker, "time", SimpleNamespace(time=lambda: captured["l1_deadline"] + 0.01)
+            )
+            still_waiting = call(campaign, "recover")
+            assert still_waiting["pending"]["pre_check"]["verdict"] == "waiting"
+            assert not ds_dispatches
+
+    atomic_write_json(captured["directory"] / _l1_worker.FINISHED, {
+        "attempt_id": captured["attempt_id"],
+        "snapshot_id": captured["snapshot_id"],
+        "status": _l1_worker.TIMEOUT,
+        "cleanup_verified": True,
+        "finished_at": captured["l1_deadline"] + 0.01,
+        "evidence": {"status": "timeout", "cleanup_verified": True},
+    })
+    orig_ds = _round_worker.dispatch
+    with monkeypatch.context() as hook:
+        hook.setattr(
+            _static_round, "scan_handoff", lambda *a, **kw: pytest.fail("Must not rerun L0")
+        )
+        hook.setattr(_l1_worker, "dispatch", lambda *a: pytest.fail("Must not rerun L1"))
+        hook.setattr(
+            _round_worker, "dispatch",
+            lambda *a: ds_dispatches.append("ds") or orig_ds(*a),
+        )
+        recovered = call(campaign, "recover")
+    assert len(ds_dispatches) == 1
+    obs = recovered["latest_observation"]
+    assert obs["pre_check"]["verdict"] == "timeout"
+    assert obs["pre_check"]["pre_check_status"] == "预检超时"
+    assert obs["pre_check"]["downstream_status"] == "下游评测通过"
+    assert obs["assessment"]["verdict"] == "PASS"
 
 
 def test_ordinary_l1_probe_timeout_outer_cutoff_and_uncommitted_report_guard(

@@ -154,7 +154,7 @@ def test_structural_fingerprints_and_partial_commit_undo(tmp_path):
             source = (
                 body
                 + """\n
-STRUCTURAL_TABLE = dict({("z", 1), ("b", 2), ("k", 3)})
+STRUCTURAL_TABLE = dict(zip(("z", "b", "k"), range(3)))
 
 def structural_helper(value, choices=STRUCTURAL_TABLE):
     return value + len(choices)
@@ -190,5 +190,40 @@ def structural_helper(value, choices=STRUCTURAL_TABLE):
         assert box.install(patch("undo-loss"))["code"] == "in_doubt"
         assert box.source(MODULE)["code"] == "in_doubt"
         assert _status(lab, "/tokenize", {"prompt": "closed"}) == 503
+    finally:
+        assert box.close()
+
+
+def test_partial_rank_instance_repairs_reverse_in_the_worker(tmp_path):
+    lab, box = _launch(tmp_path, "Cuda", drain="step_gap", ranks=2, structural=True)
+    try:
+
+        def repair(name):
+            worker = _patch(box, name)
+            base = _assert_ok(box.source(MODULE))["source"]
+            source = base.replace(
+                "self.base_offset = 0", "self.base_offset = 0\n        self.extra = 5"
+            ).replace(
+                "return token + self.base_offset", "return token + self.base_offset + self.extra"
+            )
+            return replace(worker, source=source, targets=(), repairs={"TokenLayer": {}})
+
+        before = _assert_ok(box.source(MODULE))["structure_hash"]
+        fault = box.install(repair("commit-fault"))
+        assert fault["code"] == "rolled_back", fault
+        assert _assert_ok(box.source(MODULE))["structure_hash"] == before
+        _visible(lab, [1, 2])
+        installed = _assert_ok(box.install(repair("installed")))
+        assert set(installed["participants"]) == {"core", "workers/rank0", "workers/rank1"}
+        for rank in range(2):
+            assert installed["participants"][f"workers/rank{rank}"]["instance_repairs"] == {
+                f"{MODULE}:TokenLayer.__init__": {"instances": 1, "field_writes": 1},
+            }
+        _visible(lab, [6, 7])
+        assert box.uninstall(operation_id="uninstall-fault")["code"] == "rolled_back"
+        _visible(lab, [6, 7])
+        _assert_ok(box.uninstall())
+        _visible(lab, [1, 2])
+        assert _assert_ok(box.source(MODULE))["structure_hash"] == before
     finally:
         assert box.close()

@@ -66,6 +66,7 @@ class StartProjectSession(_StartSession):
     warmups: int | None = None
     decision: Literal["point", "paired"] = "point"
     require_explanation: bool = False
+    quality_order: Literal["before_performance", "after_performance"] = "before_performance"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -78,6 +79,28 @@ class DiagnoseSession(_Session):
     action: ClassVar[str] = "diagnose"
     bottleneck: str
     evidence: Path
+    step_results: Path | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class QuerySessionKnowledge(_Session):
+    action: ClassVar[str] = "knowledge"
+    query: str
+    context_bytes: int
+    relevance_method: str | None = None
+    scenario: str | None = None
+    limit: int = 5
+
+
+@dataclass(frozen=True, kw_only=True)
+class SelectSessionKnowledge(_Session):
+    action: ClassVar[str] = "knowledge-select"
+    reference: str
+    revision: str
+    layer: str
+    max_bytes: int
+    context: Mapping[str, str]
+    finding: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -165,7 +188,7 @@ class ResumeSession(_Session):
 
 SessionRequest = (
     StartProjectSession | StartBenchmarkSession | SessionStatus | DiagnoseSession
-    | ReadSessionKnowledge | BaselineSession | EvaluateSessionRound
+    | ReadSessionKnowledge | SelectSessionKnowledge | BaselineSession | EvaluateSessionRound
     | FinalizeSession | RecoverSession | ProfileSession | RefreshSessionReferences | ResumeSession
     | ScreenServiceCandidates
 )

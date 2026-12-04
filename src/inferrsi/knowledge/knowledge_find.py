@@ -204,6 +204,7 @@ class Document:
     stored_bundle: Bundle | None = None
     store_args: tuple[str, ...] = ()
     package_record: dict | None = None
+    backend_locator: str = "backend"
 
     def unverified(self) -> bool:
         return self.locally_verified is False or any(
@@ -480,18 +481,19 @@ def _body_source(path: Path, *, captured: bytes | None = None) -> tuple[str, byt
         return "", None
 
 
-def _skill_description(body: str) -> str:
+def _skill_header(body: str) -> tuple[str, str | None]:
     from .skill_catalog import _frontmatter
 
     try:
-        description = _frontmatter(BytesIO(body.encode("utf-8"))).get("description")
+        header = _frontmatter(BytesIO(body.encode("utf-8")))
     except ValueError:
         # Keep simple descriptions searchable in base installs. The reader
         # reports missing PyYAML or invalid frontmatter for a returned hit.
         frontmatter = body.split("\n---", 1)[0] if body.startswith("---\n") else ""
         match = re.search(r"^description:[ \t]*(.+)$", frontmatter, re.MULTILINE)
-        return match.group(1).strip().strip("'\"") if match else ""
-    return description.strip() if isinstance(description, str) else ""
+        return (match.group(1).strip().strip("'\"") if match else ""), None
+    description = header.get("description")
+    return (description.strip() if isinstance(description, str) else ""), header.get("backend")
 
 
 def _skill_documents(
@@ -526,10 +528,11 @@ def _skill_documents(
         except ValueError:
             # Malformed structured data is neither evidence nor instruction text.
             continue
+        embedded = metadata is not None
         has_sidecar = (
             (directory / "metadata.json").exists() if source is None else source.sidecar_present
         )
-        if metadata is not None and has_sidecar:
+        if embedded and has_sidecar:
             continue
         raw_sidecar = None
         try:
@@ -546,7 +549,17 @@ def _skill_documents(
         # an orientation page as evidence also changes IDF for every owner.
         if metadata.get("discovery_role") == "task-entry":
             continue
-        description = _skill_description(body)
+        description, header_backend = _skill_header(body)
+        backend_locator = f"skill-index.json#skills.{name}.backend"
+        if backend is None:
+            declared = metadata.get("backend", header_backend)
+            backend = declared if declared in (*BACKENDS, "common") else None
+            if "backend" not in metadata:
+                backend_locator = "SKILL.md#backend"
+            elif embedded:
+                backend_locator = "SKILL.md#metadata.inferrsi.backend"
+            else:
+                backend_locator = "metadata.json#backend"
         applicability = metadata.get("applicability", {})
         scope = applicability.get("scope") if isinstance(applicability, dict) else applicability
         documents.append(Document(
@@ -562,6 +575,7 @@ def _skill_documents(
             source_url=_source_url(metadata),
             source_location=source_location,
             backend=backend,
+            backend_locator=backend_locator,
             fields={
                 "title": name.replace("-", " "),
                 "summary": description,
@@ -754,7 +768,7 @@ def load_corpus(
     unavailable_store_revisions: list[str] | None = None,
     include_package: bool = True,
 ) -> Corpus:
-    """Rank within the requested sources, optionally using only an explicit checkout and store."""
+    """Apply the caller's source and workload scope before computing ranking weights."""
     from .catalog import SCENARIO_ALIASES, knowledge_records
     from .knowledge_operations import UnavailableRevision, _store_document
 
@@ -766,26 +780,25 @@ def load_corpus(
             raise ValueError("SearchSpace coordinate and Find corpus require the same Skill root")
         skill_root = searchspace_index.skill_root
     catalog_scope = any(value is not None for value in (repo, tier, scenario))
-    local_kinds = kinds
-    if not include_package:
-        if catalog_scope:
-            raise ValueError("Package catalog filters (--repo-type, --tier, --scenario) "
-                             "require the installed package catalog")
-        local_kinds = tuple(kind for kind in kinds if kind != "record") if skill_root else ()
-    custom = include_package and skill_root is not None and (
-        Path(skill_root).resolve() != installed_skill_root()
-    )
-    supplement = custom and not catalog_scope and searchspace_index is None and (
-        "skill" in kinds and "record" in kinds
+    if catalog_scope and not include_package:
+        raise ValueError("Package catalog filters require the installed legacy catalog")
+    custom = skill_root is not None and Path(skill_root).resolve() != installed_skill_root()
+    supplement = (
+        include_package and custom and not catalog_scope and searchspace_index is None
+        and "skill" in kinds and "record" in kinds
     )
     if catalog_scope and (custom or store is not None):
         raise ValueError("Package catalog filters (--repo-type, --tier, --scenario) cannot "
                          "select a custom --skill-root or --store")
     records = ({r["id"]: r for r in knowledge_records()}
                if include_package and (catalog_scope or supplement or store) else {})
+    local_kinds = kinds if include_package else (
+        tuple(kind for kind in kinds if kind != "record") if skill_root is not None else ()
+    )
     documents = load_documents(
-        None if catalog_scope else skill_root, kinds=local_kinds,
-        _searchspace_index=searchspace_index, records=records.values() if records else None,
+        None if catalog_scope else skill_root,
+        kinds=local_kinds, _searchspace_index=searchspace_index,
+        records=records.values() if records else None,
     )
     sources = ["package"] if "record" in local_kinds else []
     if "case" in local_kinds or "skill" in local_kinds:
@@ -859,8 +872,7 @@ def _aliases() -> tuple[tuple[str, tuple[str, ...]], ...]:
     differently -- a caller asking about "startup" should reach a finding that
     says "initialization". Both expand one way, at query time only.
     """
-    config = files("inferrsi").joinpath("knowledge", "data", "skill_library", "config")
-    path = config.joinpath("query_aliases.json")
+    path = files("inferrsi.knowledge").joinpath("data", "ranking", "query_aliases.json")
     record = json.loads(path.read_text(encoding="utf-8"))
     if record.get("schema_version") != 1:
         raise ValueError("Query alias map requires schema_version 1")
@@ -1036,17 +1048,23 @@ def _decision_links(
     if preview is None:
         return _DECISION_SOURCE_UNAVAILABLE if document.qualified else "missing qualified reference"
     source = DecisionSource.from_bundle(preview.args[1], preview.bundle, preview.view)
-    # Checkout bundles cover the Skill directory. Its registration lives in the root.
-    if source.kind == "skill" and query_backend and source.ref.startswith("checkout:"):
-        registration = skill_registrations(document.root).get(document.identity)
-        if registration is None or (
-            registration[0] / "SKILL.md" != document.root / document.path
-            or _backend_weight(registration[1], query_backend)
-            != _backend_weight(document.backend, query_backend)
-        ):
-            return "Skill registration changed after ranking; repeat Find"
     if not document.ranked_sources and document.stored_bundle is None:
         return "Source changed after ranking; repeat Find"
+
+    if query_backend and source.kind == "skill" and source.ref.startswith("checkout:"):
+        registration = skill_registrations(document.root).get(document.identity)
+        if registration is None or registration[0] / "SKILL.md" != document.root / document.path:
+            return "Skill registration changed after ranking; repeat Find"
+        backend = registration[1]
+        if backend is None:
+            # Flat checkouts declare the backend in the verified Skill resources.
+            if "backend" in source.record:
+                backend = source.record["backend"]
+            else:
+                _, backend = _skill_header(preview.bundle.content[source.body].decode("utf-8"))
+        ranked_weight = _backend_weight(document.backend, query_backend)
+        if _backend_weight(backend, query_backend) != ranked_weight:
+            return "Skill registration changed after ranking; repeat Find"
 
     def link(selector: str | None = None) -> dict:
         projection = source.project(finding=selector)
@@ -1117,6 +1135,7 @@ def find(
     external_timeout: float = 8.0,
     searchspace_coordinate: SearchspaceCoordinate | None = None,
     show_searchspace_coordinates: bool = False,
+    render: Callable[[Document, float, list[str], bool], dict] | None = None,
 ) -> dict:
     """Find local matches, optionally annotating them from the verified ranking source.
 
@@ -1153,38 +1172,41 @@ def find(
     readers: dict = {}
     for value, _, position, detail in scored:
         document = corpus.documents[position]
-        mismatch = None
-        try:
-            preview = _read_preview(document, readers, pin_material, corpus.include_package)
-            if preview is not None and document.ranked_sources:
-                mismatch = _ranked_source_mismatch(document, preview)
-                if mismatch:
-                    preview = None
-            unreadable = mismatch
-        except (ValueError, KeyError, OSError, TypeError) as exc:
-            preview, unreadable = None, str(exc) or type(exc).__name__
-        view = document.view(
-            score=value, query_tokens=query_tokens, read_args=preview.args if preview else (),
-            unreadable=unreadable,
-        )
-        if preview is None and unreadable_hits is not None:
-            unreadable_hits.append(view)
-            continue
-        if preview:
-            view["next_read_content_bytes"] = preview.size
-            if corpus.include_package and document.package_record is not None:
-                view.update(id=document.package_record["id"], authority="package")
-            if pin_material:
-                view.update(preview.session_pin())
-        if decision_cards:
+        if render is not None:
+            view = render(document, value, query_tokens, decision_cards)
+        else:
+            mismatch = None
             try:
-                reason = mismatch or _decision_links(
-                    view, document, preview, query_tokens, query_backend,
-                )
-            except (ValueError, KeyError, OSError, TypeError):
-                reason = _DECISION_SOURCE_UNAVAILABLE
-            if reason is not None:
-                view["decision_card"] = {"status": "unavailable", "reason": reason}
+                preview = _read_preview(document, readers, pin_material, corpus.include_package)
+                if preview is not None and document.ranked_sources:
+                    mismatch = _ranked_source_mismatch(document, preview)
+                    if mismatch:
+                        preview = None
+                unreadable = mismatch
+            except (ValueError, KeyError, OSError, TypeError) as exc:
+                preview, unreadable = None, str(exc) or type(exc).__name__
+            view = document.view(
+                score=value, query_tokens=query_tokens, read_args=preview.args if preview else (),
+                unreadable=unreadable,
+            )
+            if preview is None and unreadable_hits is not None:
+                unreadable_hits.append(view)
+                continue
+            if preview:
+                view["next_read_content_bytes"] = preview.size
+                if corpus.include_package and document.package_record is not None:
+                    view.update(id=document.package_record["id"], authority="package")
+                if pin_material:
+                    view.update(preview.session_pin())
+            if decision_cards:
+                try:
+                    reason = mismatch or _decision_links(
+                        view, document, preview, query_tokens, query_backend,
+                    )
+                except (ValueError, KeyError, OSError, TypeError):
+                    reason = _DECISION_SOURCE_UNAVAILABLE
+                if reason is not None:
+                    view["decision_card"] = {"status": "unavailable", "reason": reason}
         if explain:
             view["matched"] = detail
         if show_searchspace_coordinates and index is not None:

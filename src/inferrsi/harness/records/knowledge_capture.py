@@ -12,6 +12,7 @@ against the managed session's frozen policy.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -29,12 +30,42 @@ CAPTURE_KIND = "inferrsi.knowledge_context"
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 
 
+def empty_collect_summary(items: list[dict], omissions: list[dict]) -> dict:
+    """Describe a bounded Collect that assembled no content."""
+    summary = {
+        "state": "empty_context" if items else "no_match",
+        "items_returned": len(items),
+        "contexts_delivered": 0,
+        "context_bytes": 0,
+    }
+    revisions = {item["ref"]: item["revision"] for item in items
+                 if isinstance(item.get("ref"), str)
+                 and isinstance(item.get("revision"), str) and item["revision"]}
+    candidates = []
+    for omission in omissions:
+        ref = omission.get("ref")
+        required = omission.get("required_bytes")
+        if (omission.get("reason") == "context_limit" and type(required) is int
+                and required > 0 and isinstance(ref, str) and ref in revisions):
+            candidates.append((required, ref))
+    if candidates:
+        required, ref = min(candidates)
+        summary["retry"] = {"ref": ref, "revision": revisions[ref], "required_bytes": required}
+    return summary
+
+
 def collect_envelope(document: dict, path: str, digest: str) -> dict:
     """Expose the retained reference and the exact context in a single Collect response."""
-    return {
-        "reference": {"path": path, "sha256": digest, "kind": "delivered_context"},
+    empty = (document.get("retrieval") or {}).get("receipt_kind") == "empty_context"
+    envelope = {
+        "reference": {"path": path, "sha256": digest,
+                      "kind": "empty_context" if empty else "delivered_context"},
         "context": document,
     }
+    if empty:
+        summary = empty_collect_summary(document["items"], document["context_omissions"])
+        return {"context_delivery": summary, **envelope}
+    return envelope
 
 
 def read_retained(root, reference):
@@ -208,6 +239,15 @@ def store_capture(root: Path, document: dict, *,
     return target, digest
 
 
+def resource_bytes(resource: dict) -> bytes:
+    encoding = resource.get("content_encoding", "utf-8")
+    if encoding == "utf-8":
+        return resource["content"].encode("utf-8")
+    if encoding == "base64":
+        return base64.b64decode(resource["content"], validate=True)
+    raise ValueError("Unknown captured resource encoding")
+
+
 def valid_content_range(bounds, content):
     """A returned interval describes exactly these bytes of the pinned UTF-8 view."""
     fields = ("start", "end", "total_bytes", "first_line")
@@ -263,7 +303,7 @@ def verify_capture(raw: bytes) -> tuple[dict | None, str]:
                 if not all(isinstance(resource.get(key), str)
                            for key in ("path", "sha256", "content")):
                     return None, "invalid_format"
-                actual = hashlib.sha256(resource["content"].encode("utf-8")).hexdigest()
+                actual = hashlib.sha256(resource_bytes(resource)).hexdigest()
                 if resource["sha256"].lower() != actual:
                     return None, "resource_hash_mismatch"
                 if "content_range" in resource and not valid_content_range(
@@ -283,7 +323,7 @@ def verify_capture(raw: bytes) -> tuple[dict | None, str]:
                 labels += [omission["path"], omission["reason"]]
             for label in labels:
                 label.encode("utf-8")
-    except (KeyError, TypeError, AttributeError, UnicodeError):
+    except (KeyError, TypeError, AttributeError, ValueError):
         return None, "invalid_format"
     try:
         digest = hashlib.sha256(document["assembled_text"].encode("utf-8")).hexdigest()

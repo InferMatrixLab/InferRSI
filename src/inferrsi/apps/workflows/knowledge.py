@@ -4,6 +4,7 @@ from pathlib import Path
 
 from inferrsi import __version__
 from inferrsi.harness.records import campaign_records, knowledge_capture
+from inferrsi.knowledge.atomic.reader import AtomicReader, GroupDelivery, PinnedSource
 from inferrsi.knowledge.context_projection import assemble_context_text, context_item
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader, read_page, resolve_resource_key
 from inferrsi.knowledge.knowledge_store import KnowledgeStore
@@ -39,6 +40,7 @@ def open_knowledge_store(
 
 def knowledge_reader(
     *, skill_root: Path | None = None, store_root: Path | None = None,
+    include_package: bool = True,
 ) -> KnowledgeReader:
     """Select a Knowledge reader without enabling store writes."""
     store = (
@@ -46,7 +48,7 @@ def knowledge_reader(
         if store_root is not None
         else None
     )
-    return KnowledgeReader(skill_root=skill_root, store=store)
+    return KnowledgeReader(skill_root=skill_root, store=store, include_package=include_package)
 
 
 def read(
@@ -136,7 +138,14 @@ def collect_archive(
     result = reader.collect(
         context_bytes=65536 if context_bytes is None else context_bytes, **options,
     )
-    result["retrieval"]["receipt_kind"] = "delivered_context"
+    result["retrieval"]["receipt_kind"] = (
+        "empty_context" if result["context_bytes"] == 0 else "delivered_context"
+    )
     document = prepare_retrieval(manifest, context_id, result, None, None, None)
     path, digest = knowledge_capture.store_capture(root, document)
     return knowledge_capture.collect_envelope(document, path.relative_to(root).as_posix(), digest)
+
+
+def read_selection(source: PinnedSource, reference: str, *, permits, **request) -> GroupDelivery:
+    """Ordinary Apps read of a fixed composition using this project's grants."""
+    return AtomicReader(source, permits=permits).read_selection(reference, **request)

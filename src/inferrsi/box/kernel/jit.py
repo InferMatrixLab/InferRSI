@@ -15,6 +15,7 @@ from textwrap import dedent
 from types import FunctionType, ModuleType
 
 from ..protocol import BoxError
+from .journal import MISSING
 from .witness import record_hit
 
 _REQUIRED = (
@@ -73,9 +74,11 @@ def _scan(extras):
             if key in seen:
                 continue
             seen.add(key)
-            if cls not in types:
-                types[cls] = _can_wrap(cls)
-            if not types[cls]:
+            class_id = id(cls)
+            if class_id not in types:
+                # Keep the class alive for this census without hashing or comparing it.
+                types[class_id] = (cls, _can_wrap(cls))
+            if not types[class_id][1]:
                 continue
             kernel, wrappers = unwrap(value)
             if kernel is not None:
@@ -174,16 +177,6 @@ def discover_callers(value):
     )
 
 
-def merge_scopes(first, second):
-    def unique(items):
-        return tuple({id(item): item for item in items}.values())
-
-    return JitScope(
-        unique((*first.kernels, *second.kernels)),
-        unique((*first.tuners, *second.tuners)),
-    )
-
-
 def _site_key(key, kernel):
     return f"{key}#launch:{id(kernel)}"
 
@@ -248,7 +241,6 @@ def compilation_proof(scope, key, counts):
 
 
 _TEXT_FIELDS = ("raw_src", "starting_line_number", "def_file_line_number")
-_MISSING = object()
 
 
 def _source_values(kernel):
@@ -277,12 +269,12 @@ def _set_source(kernel, text, attributes):
 
 @contextmanager
 def _source_cache(filename, source):
-    previous = linecache.cache.get(filename, _MISSING)
+    previous = linecache.cache.get(filename, MISSING)
     linecache.cache[filename] = (len(source), None, source.splitlines(keepends=True), filename)
     try:
         yield
     finally:
-        if previous is _MISSING:
+        if previous is MISSING:
             linecache.cache.pop(filename, None)
         else:
             linecache.cache[filename] = previous
@@ -323,13 +315,12 @@ def prepare(kernel, filename, source, node):
 class JitSnapshot:
     kernel: object
     scope: JitScope
-    active_scope: JitScope | None
     text: tuple
     attributes: tuple
     hooks: tuple
 
     @classmethod
-    def take(cls, kernel, scope, active_scope):
+    def take(cls, kernel, scope):
         attributes = tuple(
             (item, {name: getattr(item, name) for name in names if hasattr(item, name)})
             for item, names in (
@@ -340,7 +331,6 @@ class JitSnapshot:
         return cls(
             kernel,
             scope,
-            active_scope,
             _source_values(kernel),
             attributes,
             tuple(tuple(item.pre_run_hooks) for item in scope.kernels),
@@ -375,6 +365,8 @@ def _same_hooks(first, second):
 def enroll_new(scope, kernel, key):
     # A later launch populates the owned cache, independently of the undo snapshot.
     _clear_caches(kernel)
+    for tuner in scope.tuners:
+        tuner.cache = {}
     arm(scope, key)
 
 
@@ -389,3 +381,49 @@ def same_source(first, second):
             for (a, x), (b, y) in zip(first.attributes, second.attributes, strict=True)
         )
     )
+
+
+def record_change(journal, binding, apply):
+    scope = discover_callers(binding.value)
+    journal.change(
+        lambda: JitSnapshot.take(binding.kernel, scope),
+        JitSnapshot.restore,
+        lambda: apply(scope),
+        same=same_source,
+    )
+    return scope
+
+
+def registry():
+    runtime = sys.modules.get("triton.runtime.jit")
+    return vars(runtime).get("_triton_jit_function_registry") if runtime is not None else None
+
+
+def record_registrations(journal, registered, before, namespace, additions):
+    if registered is None:
+        return
+    for target, compiled in additions.items():
+        key = f"{namespace['__name__']}:{target}"
+        value = registered.get(key, MISSING)
+        old = before.get(key, MISSING)
+        function = getattr(value, "fn", None)
+        if (
+            value is not old
+            and isinstance(function, FunctionType)
+            and function.__globals__ is namespace
+            and function.__code__ == compiled.canonical
+        ):
+            journal.record_mapping(registered, key, old)
+
+
+def retire(journal, binding):
+    def detach(scope):
+        disarm(scope, binding.witness_key)
+        _clear_caches(binding.kernel)
+        for tuner in scope.tuners:
+            tuner.cache = {}
+
+    record_change(journal, binding, detach)
+    registered = registry()
+    if registered is not None and registered.get(binding.witness_key) is binding.kernel:
+        journal.mapping(registered, binding.witness_key, MISSING)

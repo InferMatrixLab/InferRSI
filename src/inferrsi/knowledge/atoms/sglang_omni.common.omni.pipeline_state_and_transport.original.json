@@ -1,0 +1,271 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang-Omni stage DAG, process replicas and transport lifetime",
+    "summary": "Map normal, fan-in, streaming and terminal edges separately while preserving request identity, abort state and sender-buffer ownership.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang-omni source snapshot 2cfb3b67becb437b70751defe37e63d3af4eedb0"
+      ],
+      "conditions": [
+        "Resolve the exact PipelineConfig, model variant, process placement and device topology.",
+        "Annotate scheduler, process replica, TP ranks, tensor device and state owner per stage."
+      ]
+    },
+    "limitations": [
+      "This revision has no generic public transport selector and no supported OmniScheduler.event_loop_overlap toggle.",
+      "Stage-list order need not equal execution order; transport implementation files do not imply selectable production support.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang_omni",
+    "backend": "common",
+    "scenario": "omni.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.omni.pipeline_state_and_transport.json",
+        "sha256": "f91c05821a0f0db079b5d00a13761e972311c4752c82ea510a49e304a410af71"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/config/schema.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/comm/router.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/omni_scheduler.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/config/schema.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/comm/router.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/omni_scheduler.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "sglang_omni.common.omni.pipeline_state_and_transport.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.omni.pipeline_state_and_transport.json",
+        "byte_range": [
+          0,
+          3407
+        ],
+        "sha256": "f91c05821a0f0db079b5d00a13761e972311c4752c82ea510a49e304a410af71"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "path": "records/sglang_omni.common.omni.pipeline_state_and_transport.json"
+    }
+  },
+  "parts": {
+    "identity": {
+      "title": "SGLang-Omni stage DAG, process replicas and transport lifetime — schema_version, id, title, repo, backend, component, scenario",
+      "summary": "Map normal, fan-in, streaming and terminal edges separately while preserving request identity, abort state and sender-buffer ownership.",
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario"
+      ],
+      "byte_range": [
+        4,
+        259
+      ],
+      "sha256": "88a66c6409009165e4f0464fc38453264b362f87c9db3e906ee5299336060911"
+    },
+    "status": {
+      "title": "SGLang-Omni stage DAG, process replicas and transport lifetime — status",
+      "summary": "Map normal, fan-in, streaming and terminal edges separately while preserving request identity, abort state and sender-buffer ownership.",
+      "layer": "L1",
+      "pointers": [
+        "/status"
+      ],
+      "byte_range": [
+        263,
+        283
+      ],
+      "sha256": "b21ac18c36179b9bc0eddc7210340ea040687001d41b6a69fe825ffda8d1c271"
+    },
+    "summary": {
+      "title": "SGLang-Omni stage DAG, process replicas and transport lifetime — summary",
+      "summary": "Map normal, fan-in, streaming and terminal edges separately while preserving request identity, abort state and sender-buffer ownership.",
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        287,
+        435
+      ],
+      "sha256": "c252f1744bb5071859e412e2cad8161f1d39b0ba0c70e2a60cb29e46144a86a8"
+    },
+    "translation": {
+      "title": "SGLang-Omni stage DAG, process replicas and transport lifetime — translations",
+      "summary": "Map normal, fan-in, streaming and terminal edges separately while preserving request identity, abort state and sender-buffer ownership.",
+      "layer": "L2",
+      "pointers": [
+        "/translations"
+      ],
+      "byte_range": [
+        439,
+        692
+      ],
+      "sha256": "69e736e958b7017bdc9093ced5688a77d7f906b4f2e8cad750c318279e9afa97"
+    },
+    "identity-2": {
+      "title": "SGLang-Omni stage DAG, process replicas and transport lifetime — tags",
+      "summary": "Map normal, fan-in, streaming and terminal edges separately while preserving request identity, abort state and sender-buffer ownership.",
+      "layer": "L0",
+      "pointers": [
+        "/tags"
+      ],
+      "byte_range": [
+        696,
+        802
+      ],
+      "sha256": "b097b06920eb4867817a9007623d2f581978a8ef185f531652a13c2a112c5e82"
+    },
+    "sources": {
+      "title": "SGLang-Omni stage DAG, process replicas and transport lifetime — sources",
+      "summary": "Map normal, fan-in, streaming and terminal edges separately while preserving request identity, abort state and sender-buffer ownership.",
+      "layer": "L1",
+      "pointers": [
+        "/sources"
+      ],
+      "byte_range": [
+        806,
+        1626
+      ],
+      "sha256": "27868c5d860d9d02a69fb8b71fe4c46d9636c791bd619041c0c225aa48100175"
+    },
+    "skill-documents": {
+      "title": "SGLang-Omni stage DAG, process replicas and transport lifetime — skill_documents",
+      "summary": "Map normal, fan-in, streaming and terminal edges separately while preserving request identity, abort state and sender-buffer ownership.",
+      "layer": "L1",
+      "pointers": [
+        "/skill_documents"
+      ],
+      "byte_range": [
+        1630,
+        1758
+      ],
+      "sha256": "a7e9eb90671ff35a8835a73047ad01895d280a4ad9153acdeb261c6597d5c5a9"
+    },
+    "scope": {
+      "title": "SGLang-Omni stage DAG, process replicas and transport lifetime — applicability",
+      "summary": "Map normal, fan-in, streaming and terminal edges separately while preserving request identity, abort state and sender-buffer ownership.",
+      "layer": "L1",
+      "pointers": [
+        "/applicability"
+      ],
+      "byte_range": [
+        1762,
+        2137
+      ],
+      "sha256": "dcc60c7bcca8dad02dc2c9749109e24d2a81ce923a3bf66bab82bda8f8b45f6a"
+    },
+    "actions": {
+      "title": "SGLang-Omni stage DAG, process replicas and transport lifetime — recommendations",
+      "summary": "Map normal, fan-in, streaming and terminal edges separately while preserving request identity, abort state and sender-buffer ownership.",
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        2141,
+        2481
+      ],
+      "sha256": "137b82992122467eecb661ee720bca862a25e007ecc6799dbc7e729469fae2d7"
+    },
+    "validation": {
+      "title": "SGLang-Omni stage DAG, process replicas and transport lifetime — validation_plan",
+      "summary": "Map normal, fan-in, streaming and terminal edges separately while preserving request identity, abort state and sender-buffer ownership.",
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        2485,
+        2728
+      ],
+      "sha256": "0277af4c3d3720e168ade82f862a718959ca474018de96bc738483ed65f76e7d"
+    },
+    "limits": {
+      "title": "SGLang-Omni stage DAG, process replicas and transport lifetime — limitations",
+      "summary": "Map normal, fan-in, streaming and terminal edges separately while preserving request identity, abort state and sender-buffer ownership.",
+      "layer": "L1",
+      "pointers": [
+        "/limitations"
+      ],
+      "byte_range": [
+        2732,
+        3315
+      ],
+      "sha256": "c6d0b79b7bca0a94577a8d242f3a09471ead159752f26667dfbf4e702c73be7a"
+    },
+    "verification": {
+      "title": "SGLang-Omni stage DAG, process replicas and transport lifetime — verification",
+      "summary": "Map normal, fan-in, streaming and terminal edges separately while preserving request identity, abort state and sender-buffer ownership.",
+      "layer": "L1",
+      "pointers": [
+        "/verification"
+      ],
+      "byte_range": [
+        3319,
+        3404
+      ],
+      "sha256": "16325f7e31b05a11aa233963dac3666797deeeb2fb75c86bf9b048b6c936c9bc"
+    }
+  }
+}

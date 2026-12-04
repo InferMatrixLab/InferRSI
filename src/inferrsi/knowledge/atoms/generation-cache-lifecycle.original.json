@@ -1,0 +1,128 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "generation-cache-lifecycle.original",
+    "kind": "knowledge",
+    "entrypoint": "guide.md",
+    "title": "Trace MLX-LM prefill, generation batching, prompt-cache reuse and cooperative stopping when request state, cache rows or retained prefixes become inconsistent.",
+    "origin": [
+      "external"
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/mlx-lm/generation-cache-lifecycle/SKILL.md",
+        "sha256": "d1a1c3c88e1a84d612aa04138de136e3495e62e91245d962bf0c9b6789359858"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/ml-explore/mlx-lm",
+        "commit": "ab7f7048dc341ced2d84b1887eeb17d60b0d1b02",
+        "paths": [
+          "mlx_lm/generate.py",
+          "mlx_lm/models/cache.py",
+          "mlx_lm/server.py",
+          "tests/test_generate.py",
+          "tests/test_prompt_cache.py",
+          "LICENSE",
+          "pyproject.toml",
+          "mlx_lm/cache_prompt.py",
+          ".github/workflows/pull_request.yml"
+        ],
+        "readset": "references/source-map.md",
+        "revision_precision": "full"
+      }
+    ],
+    "applicability": {
+      "scope": "MLX-LM generation, batch-row and prefix-cache diagnosis; model/backend/runtime compatibility requires separate qualification.",
+      "prerequisites": "Access to the independently pinned MLX-LM generation/cache contracts and the selected entry path; model, backend and runtime compatibility is separately established for any native claim.",
+      "input_contract": "MLX-LM/MLX revisions and builds, backend/device, model/tokenizer/adapter/draft identities, entry point, tokenized prompts, cache classes, batching/prefill limits, per-request sampling/processors/stops, seed and KV quantization; failure traces include UIDs, stages, lengths, terminal reason and next-request result.",
+      "produced_artifact": "An entry-path decision, UID/stage/cache-row table, prefix identity and cache-class assumptions, terminal/cleanup trace and actual evidence status with a targeted verification plan.",
+      "failure_modes": "Ignoring server batching gates, filtering only some per-request row state, reusing a text-only prefix key or treating a stop flag as immediate MLX work cancellation can corrupt lifecycle reasoning.",
+      "refusal_point": "Stop at the first unsupported contract or missing required fixture/backend; retain a targeted plan without inferring paged allocation, radix sharing or instantaneous prefill interruption."
+    },
+    "state": "candidate",
+    "limitations": [
+      "Source-derived candidate; no local native-backend, model, service or efficacy validation.",
+      "Static content checks do not promote this candidate or establish installed API conformance.",
+      "Checkout-only local skill; no automatic execution or promotion.",
+      "Only declared references are required; other cross-skill links are navigation.",
+      "Historical revisions require a matching checkout or a retained store."
+    ],
+    "attribution": [
+      {
+        "type": "git",
+        "url": "https://github.com/ml-explore/mlx-lm",
+        "commit": "ab7f7048dc341ced2d84b1887eeb17d60b0d1b02",
+        "paths": [
+          "mlx_lm/generate.py",
+          "mlx_lm/models/cache.py",
+          "mlx_lm/server.py",
+          "tests/test_generate.py",
+          "tests/test_prompt_cache.py",
+          "LICENSE",
+          "pyproject.toml",
+          "mlx_lm/cache_prompt.py",
+          ".github/workflows/pull_request.yml"
+        ],
+        "readset": "references/source-map.md"
+      }
+    ],
+    "empirical_validation": "not_run",
+    "atom": {
+      "when": {},
+      "license": "MIT",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/mlx-lm/generation-cache-lifecycle/SKILL.md",
+        "byte_range": [
+          0,
+          7017
+        ],
+        "sha256": "d1a1c3c88e1a84d612aa04138de136e3495e62e91245d962bf0c9b6789359858"
+      }
+    }
+  },
+  "content": {
+    "guide.md": {
+      "path": "engines/generation-cache-lifecycle/original.md"
+    }
+  },
+  "parts": {
+    "navigation": {
+      "skill_section": "navigation",
+      "layer": "L0",
+      "byte_range": [
+        0,
+        210
+      ],
+      "sha256": "5f8f4bd0c2477d8a12413acfe05957af97051e2fd9bb6b93d5711ae7a386ddb1"
+    },
+    "decision": {
+      "skill_section": "decision",
+      "layer": "L1",
+      "byte_range": [
+        0,
+        3443
+      ],
+      "sha256": "c480848aa05f21dc67cb5643ac5719af9c1ba452d14bc1d75944f55180cc18e0"
+    },
+    "procedure": {
+      "skill_section": "procedure",
+      "layer": "L2",
+      "byte_range": [
+        3443,
+        7017
+      ],
+      "sha256": "108a5a19260a45334eb315d910572190d6e7c4bed919e12d63797dab270cb2ee"
+    }
+  }
+}

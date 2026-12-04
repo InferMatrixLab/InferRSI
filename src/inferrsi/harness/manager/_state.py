@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from inferrsi import __version__
 
 from .. import analyzer, evaluator, indexer
+from ..analyzer.diagnosis_trace import read_step_results
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import reference_guard
 from ..executor import TaskProtocolError, candidates
@@ -24,6 +25,7 @@ from ..records.atomic_json import atomic_write_json, durable_write_json
 from ..records.evidence import bounded_record_bytes, sanitized_text
 from ..records.usage import normalize_usage, usage_totals
 from . import _attempt_recovery as attempt_recovery
+from . import _diagnosis_trace as diagnosis_trace
 from . import _l1_manifest
 from . import _l1_worker as l1_worker
 from . import _service_stages as stages
@@ -35,8 +37,11 @@ _PRECHECK_INTEGRITY_ERRORS = {
 }
 
 
+@contextmanager
 def _locked(root):
-    return file_lock(root / ".session.lock")
+    with file_lock(root / ".session.lock"):
+        diagnosis_trace.recover(root)
+        yield
 
 
 @contextmanager
@@ -454,7 +459,7 @@ def _diagnosis_reference(plan, state):
     return {}
 
 
-def _retain_diagnosis(root, plan, state, bottleneck, evidence):
+def _retain_diagnosis(root, plan, state, bottleneck, evidence, step_results):
     if plan.get("schema_version") == 4 and state["initial_reference"] is None:
         raise ValueError("Complete the initial baseline before diagnosing the project")
     deadline = (_service_deadline(state) if plan.get("evaluation_mode") == "service_reuse"
@@ -467,15 +472,18 @@ def _retain_diagnosis(root, plan, state, bottleneck, evidence):
     draft = analyzer.diagnosis_draft(bottleneck, evidence)
     diagnosis = {"id": "diagnosis-" + uuid.uuid4().hex, **draft,
                  "reference_epoch": state.get("reference_epoch"), "recorded_at": time.time()}
+    if step_results is not None:
+        diagnosis.update(trace_paths={}, step_results=read_step_results(step_results))
     state.setdefault("diagnoses", []).append(diagnosis)
-    atomic_write_json(root / "state.json", state)
+    diagnosis_trace.save_state(root, state, atomic_write_json)
     return {"diagnosis": diagnosis}
 
 
-def record_diagnosis(root: Path, bottleneck: str, evidence: Path) -> dict:
+def record_diagnosis(root: Path, bottleneck: str, evidence: Path,
+                     step_results: Path | None = None) -> dict:
     with _locked(root):
         plan, state = _load(root)
-        return _retain_diagnosis(root, plan, state, bottleneck, evidence)
+        return _retain_diagnosis(root, plan, state, bottleneck, evidence, step_results)
 
 
 def _knowledge_round(plan, state):
@@ -584,7 +592,7 @@ def _open_knowledge_search(root, campaign, state, step, location):
 
 
 def _find_scoped(reader, campaign, plan, state, step, policy, options, *,
-                 assemble_context, external_provider_for, context_id, retained_source):
+                 assemble_context, external_provider_for, context_id, retained_source, sealed):
     query = options["query"]
     backend = options["backend"] or campaign.get("backend")
     settings = plan.get("external_knowledge")
@@ -596,13 +604,17 @@ def _find_scoped(reader, campaign, plan, state, step, policy, options, *,
         if step[0] is None:
             raise ValueError("Round budget consumed, run independent final evaluation")
         query = sanitized_text(query, "", limit=None)
-    result = reader.find(
-        query, kinds=tuple(k.strip() for k in options["kinds"].split(",") if k.strip()),
+    find_options = dict(
+        kinds=tuple(k.strip() for k in options["kinds"].split(",") if k.strip()),
         backend=backend, repo=options["repo"], tier=options["tier"], scenario=options["scenario"],
         revisions=options["revisions"],
         limit=options["limit"], explain=options["explain"], ranking_policy=policy,
-        retained_source=retained_source, pin_material=True,
     )
+    if sealed is None:
+        result = reader.find(query, **find_options, retained_source=retained_source,
+                             pin_material=True)
+    else:
+        result = sealed.find_scoped(query, **find_options)
     indexer.check_find_return(plan, result, query=query, limit=options["limit"])
     request = {
         "query": query, "relevance": query, "relevance_method": "find-lexical-v1",
@@ -614,6 +626,9 @@ def _find_scoped(reader, campaign, plan, state, step, policy, options, *,
         request["external_source"] = "none"
     if options["revisions"]:
         request["revisions"] = options["revisions"]
+    if sealed is not None:
+        request["knowledge_generation"] = sealed.generation
+        result["knowledge_generation"] = sealed.generation
     items = [{key: hit[key] for key in _HIT if key in hit} for hit in result["items"]]
     for item in items:
         item["ref"] = item.get("material_ref") or f"{item['authority']}:{item['id']}"
@@ -644,7 +659,7 @@ def _find_scoped(reader, campaign, plan, state, step, policy, options, *,
 
 
 def _read_scoped(root, reader, campaign, plan, state, step, options, *,
-                 assemble_context, context_id):
+                 assemble_context, context_id, sealed_source_for):
     location = options["search_ref"]
     search = _open_knowledge_search(root, campaign, state, step, location)
     hit = next((row for row in search["items"] if row.get("material_ref") == options["ref"]), None)
@@ -654,6 +669,30 @@ def _read_scoped(root, reader, campaign, plan, state, step, options, *,
     for flag in ("--skill-root", "--store", "--installed-library"):
         if (flag in material_args) != (flag in options["source_flags"]):
             raise ValueError("Use the source arguments returned by the original Find")
+    generation = search["request"].get("knowledge_generation")
+    if generation is not None:
+        sealed = sealed_source_for() if sealed_source_for is not None else None
+        if sealed is None or sealed.generation != generation:
+            raise ValueError("Use the original Find generation for this session Read")
+        if (options["byte_range"] is not None or options.get("material")
+                or options.get("omit_resources")):
+            raise ValueError(
+                "Sealed session Read accepts --layer, --resource, --finding and --max-bytes"
+            )
+        resource = options["resource"]
+        layer = options.get("layer") or ("L3" if resource is not None else "L0")
+        budget = options.get("max_bytes")
+        if budget is None:
+            budget = knowledge_capture.MAX_CONTEXT_CAPTURE_BYTES
+        return indexer.pinned_delivery(
+            root, plan, context_id=context_id, binding=step[1] if step else None,
+            reader=sealed.retaining_reader(), assemble_text=assemble_context,
+            reference=hit["ref"], revision=hit["revision"], layer=layer, resource=resource,
+            finding=options.get("finding"), max_bytes=budget, context={}, search_ref=location,
+            knowledge_generation=generation,
+        )
+    if any(options.get(key) is not None for key in ("layer", "finding", "max_bytes")):
+        raise ValueError("Session Find supports a pinned body or --resource read")
     retained_source = None
     if campaign.get("evaluation_mode") == "service_reuse":
         snapshot = f"knowledge/sources/{search['context_id']}"
@@ -700,7 +739,7 @@ def _read_scoped(root, reader, campaign, plan, state, step, options, *,
 
 def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                         default_policy, ranking_policy_for, assemble_context,
-                        external_provider_for) -> dict:
+                        external_provider_for, sealed_source_for=None) -> dict:
     """Run a Find or pinned Read and register its actual receipts under the session lock."""
     from ._runtime import session_runtime_identity
 
@@ -713,6 +752,7 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
     with _locked(root), ExitStack() as scratch:
         plan, state, step, policy = {}, None, None, default_policy
         retained_source = None
+        sealed = None
         if campaign.get("managed_optimization"):
             plan, state = _load(root)
             service = plan.get("evaluation_mode") == "service_reuse"
@@ -735,17 +775,20 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                 retained_source = Path(scratch.enter_context(
                     TemporaryDirectory(prefix=".find-", dir=root)
                 )) / context_id
+            if not service and action == "find" and sealed_source_for is not None:
+                sealed = sealed_source_for()
         external = None
         if action == "find":
             delivery, external = _find_scoped(
                 reader, campaign, plan, state, step, policy, options, context_id=context_id,
                 assemble_context=assemble_context, external_provider_for=external_provider_for,
-                retained_source=retained_source,
+                retained_source=retained_source, sealed=sealed,
             )
         else:
             delivery = _read_scoped(
                 root, reader, campaign, plan, state, step, options,
                 assemble_context=assemble_context, context_id=context_id,
+                sealed_source_for=sealed_source_for,
             )
         if state is None:
             knowledge_capture.store_capture(root, delivery["context"])
@@ -804,11 +847,16 @@ def _commit_knowledge(root, ticket, delivery, *, external_search=None, retained_
     retained = {**reference, "round": ticket.round_number}
     if ticket.diagnosis_id is not None:
         retained["diagnosis_id"] = ticket.diagnosis_id
-    if context["retrieval"]["entrypoint"] == "read":
-        retained["search_ref"] = context["request"]["search_ref"]
+    request = context["request"]
+    if (context.get("retrieval", {}).get("entrypoint") == "read"
+            or (request.get("mode") == "pinned_selection" and "search_ref" in request)):
+        retained["search_ref"] = request["search_ref"]
+    service_mode = plan.get("evaluation_mode") == "service_reuse"
     if "stage_id" in state:
         retained.update(reference_epoch=ticket.reference_epoch, stage_id=state["stage_id"])
-    service_mode = plan.get("evaluation_mode") == "service_reuse"
+    elif service_mode:
+        # Prove a later round citation against the epoch that delivered the material.
+        retained["reference_epoch"] = ticket.reference_epoch
     if service_mode:
         service_io.no_fingerprints(context)
         path = service_io.safe_path(root, reference["path"])
@@ -853,6 +901,22 @@ def _commit_knowledge(root, ticket, delivery, *, external_search=None, retained_
                     "task_source": plan["task_source"]}
     atomic_write_json(root / "state.json", state)
     return delivery
+
+
+def capture_selection(root: Path, reader, *, assemble_text, **request) -> dict:
+    """Commit an explicit Reader selection against the active round and diagnosis."""
+    with _locked(root):
+        plan, state = _load(root)
+        if plan.get("evaluation_mode") == "service_reuse":
+            raise ValueError("Service-reuse sessions require their fingerprint-free capture format")
+        ticket = _knowledge_request(
+            plan, state, action="select", round_number=_knowledge_round(plan, state),
+        )
+        delivery = indexer.pinned_delivery(
+            root, plan, context_id=ticket.context_id, binding=ticket.binding, reader=reader,
+            assemble_text=assemble_text, **request,
+        )
+        return _commit_knowledge(root, ticket, delivery)
 
 
 def read_external_context(root: Path, provider, *, search_ref, locator, page,
@@ -914,6 +978,61 @@ def _validate_knowledge_refs(root, contexts, refs):
                 or capture["request"].get("search_ref") != reference["search_ref"]
             ):
                 raise ValueError("Cite a scoped Read receipt; legacy captures are audit-only")
+
+
+def _validate_service_round_refs(root, state, refs):
+    """Accept only local Read receipts of this session and reference epoch.
+
+    The registered context path is the whole same-session check: another
+    session's receipt, an unknown path or a traversal attempt never resolves.
+    """
+    if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
+        raise ValueError("Knowledge references must be a list of delivered references")
+    if len(set(refs)) != len(refs):
+        raise ValueError("Cite unique delivered knowledge references")
+    registered = {entry["path"]: entry for entry in state["contexts"]}
+    searches = {entry["path"] for entry in state["contexts"]
+                if entry.get("kind") == "knowledge_search"}
+    epoch = state.get("reference_epoch")
+    for ref in refs:
+        path, separator, item = ref.partition("#")
+        reference = registered.get(path)
+        if reference is None:
+            raise ValueError("Cite a Read receipt retained by this service-reuse session")
+        if reference.get("kind") != "delivered_context":
+            raise ValueError("Cite a local Read receipt, not a Find or external result")
+        search_ref = reference.get("search_ref")
+        if not isinstance(search_ref, str) or search_ref not in searches:
+            raise ValueError("Cite a local Read receipt retained from a registered Find")
+        if reference.get("reference_epoch") != epoch:
+            raise ValueError(
+                "Cite a Read receipt from the current reference epoch; "
+                "read the material again after refreshing references"
+            )
+        if "stage_id" in state and reference.get("stage_id") != state["stage_id"]:
+            raise ValueError("Cite a Read receipt from the current evaluation stage")
+        capture = service_io.read(service_io.safe_path(root, path))
+        retrieval, request = capture.get("retrieval"), capture.get("request")
+        if (
+            not isinstance(retrieval, dict) or retrieval.get("entrypoint") != "read"
+            or not isinstance(request, dict) or request.get("search_ref") != search_ref
+        ):
+            raise ValueError("Cite a scoped Read receipt from this service-reuse session")
+        contexts = capture.get("contexts")
+        if not isinstance(contexts, list) or not any(
+            isinstance(entry, dict)
+            and any(
+                isinstance(resource, dict) and resource.get("content")
+                for resource in entry.get("resources") or ()
+            )
+            for entry in contexts
+        ):
+            raise ValueError("Cite a Read receipt that delivered resources")
+        if separator and not any(
+            isinstance(entry, dict) and entry.get("ref") == item for entry in contexts
+        ):
+            raise ValueError("Cite an item delivered by this Read receipt")
+    return list(refs)
 
 
 def _usage_record(source, *, fingerprint=True):
@@ -1860,7 +1979,7 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
         state["pending"] = pending
         if final:
             state["stop_reason"] = reason or "fixed_round_budget_completed"
-        durable_write_json(root / "state.json", state)
+        diagnosis_trace.save_state(root, state, durable_write_json)
         if static_round.has_check(pending):
             static_round.retain_record(root, pending)
             return status(root)
@@ -2227,6 +2346,15 @@ def _service_load(root, plan, state, *, read_only=False, observed_contexts=None)
             raise ValueError("Retained attempt and control record disagree")
         if attempt["kind"] == "round":
             _check_activity_diagnosis(plan, diagnoses, attempt)
+        if attempt.get("knowledge_refs"):
+            submitted = {ref["path"]: ref for ref in attempt.get("contexts", ())}
+            known = {context["path"]: context for context in state["contexts"]}
+            for citation in attempt["knowledge_refs"]:
+                path = citation.partition("#")[0]
+                if path not in submitted or submitted[path] != known.get(path):
+                    raise ValueError(
+                        "Cited knowledge receipt is absent from the attempt snapshot"
+                    )
     for attempt in state.get("unrun_attempts", ()):
         if not service_observations.matches_control(root, attempt):
             raise ValueError("Retained static-only attempt and control record disagree")
@@ -3163,6 +3291,8 @@ def _service_status_with_rounds(root, plan, state):
             "attempt_id": attempt["attempt_id"],
             "verdict": attempt["assessment"]["verdict"],
             "profiling": _service_profiling(root, attempt),
+            **({"knowledge_refs": attempt["knowledge_refs"]}
+               if attempt.get("knowledge_refs") else {}),
         }
         for number, attempt in latest_by_round.items()
     ]
@@ -3267,7 +3397,8 @@ def service_command(root, request, *, ranking_policy_for=None):
         if action == "final" and state.get("terminal_inconclusive"):
             return _service_status(root, plan, state)
         if action == "diagnose":
-            return _retain_diagnosis(root, plan, state, request.bottleneck, request.evidence)
+            return _retain_diagnosis(root, plan, state, request.bottleneck, request.evidence,
+                                     request.step_results)
         if action == "recover":
             if static_round.enabled(plan):
                 static_round.reap_abandoned(root)
@@ -3393,6 +3524,13 @@ def service_command(root, request, *, ranking_policy_for=None):
         }.get(action)
         if kind is None:
             raise ValueError("Unknown service campaign action")
+        submitted_refs = getattr(request, "knowledge_ref", None)
+        if submitted_refs is not None and action != "round":
+            raise ValueError("Round knowledge references require a benchmark or AB/BA campaign")
+        refs = (
+            _validate_service_round_refs(root, state, submitted_refs)
+            if submitted_refs is not None else None
+        )
         initial, parent = state["initial_reference"], state["comparison_parent"]
         admission = None
         transition = None
@@ -3588,6 +3726,8 @@ def service_command(root, request, *, ranking_policy_for=None):
             "contexts": list(state["contexts"]),
             "admission_failure": admission,
         }
+        if refs is not None:
+            pending["knowledge_refs"] = refs
         pending.update(stages.binding(state, plan))
         if "stage_id" in state:
             pending["contexts"] = [c for c in state["contexts"]
@@ -3652,11 +3792,10 @@ def service_command(root, request, *, ranking_policy_for=None):
         state["pending"] = pending
         static_round.begin(root, plan, pending, _service_deadline(state) - reserve,
                            snapshot_id=snapshot_id)
+        writer = durable_write_json if static_round.has_check(pending) else atomic_write_json
+        diagnosis_trace.save_state(root, state, writer)
         if static_round.has_check(pending):
-            durable_write_json(root / "state.json", state)
             static_round.retain_record(root, pending)
-        else:
-            atomic_write_json(root / "state.json", state)
         if transition or (continuation and "stage_id" in state):
             atomic_write_json(root / "summary.json", _service_summary(root, plan, state))
         if static_round.has_check(pending):

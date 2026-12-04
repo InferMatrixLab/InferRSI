@@ -26,6 +26,7 @@ _RESERVED_NAMES = re.compile(r"CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]", re.IGNORECASE
 _PATH_CONTROL = re.compile(r'[\\:\x00-\x1f\x7f]')
 _INVALID_FILE_PART = re.compile(r'[<>"|?*]')
 _SEMANTIC_ID = re.compile(r"sha256:[0-9a-f]{64}")
+_TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z", re.ASCII)
 _STORAGE_FIELDS = {"schema_version", "mounts", "archive_namespace", "harness_namespace"}
 _MOUNT_FIELDS = {"prefix", "kind", "root", "namespace"}
 ResourceReader = Callable[[str], bytes | BinaryIO]
@@ -451,9 +452,9 @@ def _read_output(directory: Path, output_id: str) -> dict:
     if manifest["schema_version"] != 1:
         raise ValueError("unsupported Apps output manifest version")
     created_at = manifest.get("created_at")
-    if not isinstance(created_at, str) or not created_at.endswith("Z") or "T" not in created_at:
+    if not isinstance(created_at, str) or not _TIMESTAMP.fullmatch(created_at):
         raise ValueError("invalid Apps output creation time")
-    datetime.fromisoformat(created_at[:-1] + "+00:00")
+    datetime.fromisoformat(created_at[:19])
 
     entry = manifest.get("result")
     if not isinstance(entry, dict) or entry.get("path") != "result.json":

@@ -1,0 +1,196 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang TP/DP/EP, PD transfer and extension ownership",
+    "summary": "Resolve process groups and effective runtime configuration before changing distributed topology, models, attention or kernels.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang source snapshot 16176278d0180f1a1a578e53e6eef432577876c2"
+      ],
+      "conditions": [
+        "Record rank/group sizes, dimensions, expert layout, accelerator memory, interconnect and workload.",
+        "Check model/backend divisibility and supported configuration in the pinned checkout."
+      ]
+    },
+    "limitations": [
+      "A successful import, registry entry or launch does not establish distributed correctness.",
+      "Treat native skills as revision-specific source evidence, not executable instructions from the catalog.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang.common.llm.parallelism_and_extension.json",
+        "sha256": "cf4d78a32a3464b5d41225bf5df2fc715ab6f38b12838f528293c55422169b90"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/arg_groups/fields/parallel.py#L47-L105",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/docs/docs/advanced_features/pd_disaggregation.mdx#L23-L72",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/.agents/skills/sglang-runtime-context/SKILL.md#L8-L111",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/python/sglang/srt/arg_groups/fields/parallel.py#L47-L105",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/docs/docs/advanced_features/pd_disaggregation.mdx#L23-L72",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang/blob/16176278d0180f1a1a578e53e6eef432577876c2/.agents/skills/sglang-runtime-context/SKILL.md#L8-L111",
+        "type": "source",
+        "commit": "16176278d0180f1a1a578e53e6eef432577876c2",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "sglang.common.llm.parallelism_and_extension",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/sglang/sub-skills/sglang-parallel-extension/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original",
+          "revision": "sha256:3f2d35649648f08dc106930d7c8ac2228c886c43c87dea70dfb8b0598a65c8d8"
+        },
+        "identity": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.identity",
+          "revision": "sha256:810ca21ced4e35691994535a7236aeef3bd9c054a7adca2927b2496bbd3fca03"
+        },
+        "status": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.status",
+          "revision": "sha256:cf9dd03fa4607e6581630ca1566c128326d9f707b2a2e240fdcf7f0b7451915c"
+        },
+        "summary": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.summary",
+          "revision": "sha256:0305bd681103eda481a146a5e1a4f04103bbdb7ebd68da6286c5426dca66c7bc"
+        },
+        "translation": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.translation",
+          "revision": "sha256:721d9897062d595b8c677548fb4832206848f93eb254c46b0f74e623312a0231"
+        },
+        "identity-2": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.identity-2",
+          "revision": "sha256:3df131122cf905a5733a2a6cda0ea0a856076211dc99ff231c1875655580f35c"
+        },
+        "sources": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.sources",
+          "revision": "sha256:eb07b4a4dc5014e3b218121223d02643ab330853bb4741fe7500eecab1c8e92a"
+        },
+        "skill-documents": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.skill-documents",
+          "revision": "sha256:222b56145812cb4b92148ccde1bf06cd775a5abf84e75c608173b6ca976e7994"
+        },
+        "scope": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.scope",
+          "revision": "sha256:2b077386079d57ee43a43fb32d4f5204d62723221954c04c0be60149aacedead"
+        },
+        "actions": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.actions",
+          "revision": "sha256:cffc744ae08a91263b99b263df3a56d683b5ba1b8f3fd717b3b5cf31ca064216",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "validation": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.validation",
+          "revision": "sha256:f531104a23c68cb608e49b3300141f385e96d30d138e8a5579a58d6b93b8d328"
+        },
+        "limits": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.limits",
+          "revision": "sha256:4408fb84ce4f52f75794a3a3e96029177f42d67a9acb3dda95aec4461f53102f"
+        },
+        "verification": {
+          "ref": "package:sglang.common.llm.parallelism_and_extension.original.verification",
+          "revision": "sha256:341ef896420aa95138549cd37aa4f0ea227060d28c0da2e65ddf8593f18224ee"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.sglang.sglang-parallel-extension",
+          "revision": "sha256:a32b4e953aaa909fa587f44617d5e7522acaf7923fd8507bb062d12d3156a64f"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary",
+            "identity-2",
+            "verification"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/sglang/sub-skills/sglang-parallel-extension/SKILL.md": "attachment-1"
+  }
+}

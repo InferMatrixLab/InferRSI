@@ -1,0 +1,226 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "MLX evaluation: distinguish graph construction, submission and readable completion",
+    "summary": "At the pinned implementation, creating an array graph and marking it evaluated do not alone establish host-readable completion; eval and array waits provide separate completion boundaries.",
+    "applicability": {
+      "software": [
+        "ml-explore/mlx at bff10220c742907f0c68e55ff174aaea56f74e3d; later revisions require reinspection"
+      ],
+      "conditions": [
+        "Actual backend, streams, shapes/dtypes and evaluation boundary are recorded.",
+        "CPU, Metal and CUDA source paths are distinguished; discovery or catalog placement is not runtime qualification."
+      ]
+    },
+    "limitations": [
+      "This card addresses read readiness, not cross-stream dependency wiring, allocator policy or model performance.",
+      "Source map originally inspected 2026-10-21; these bounded implementation ranges were rechecked 2026-10-23. No MLX backend test or performance measurement was run."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "mlx",
+    "backend": "mlx",
+    "scenario": "execution.evaluation_completion",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/mlx.mlx.execution.evaluation_completion.json",
+        "sha256": "905b19439dc967c22e21253bab17180f60d05dd456a2dfe2aeb34da5de51b878"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/array.cpp#L19-L39",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-10-23",
+        "content_sha256": "1b00e14138d085ae990c2db3f97a8bf28315ea46218d7ee7f9bcade22977a643"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/array.cpp#L129-L158",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-10-23",
+        "content_sha256": "1b00e14138d085ae990c2db3f97a8bf28315ea46218d7ee7f9bcade22977a643"
+      },
+      {
+        "type": "source_code",
+        "url": "https://github.com/ml-explore/mlx/blob/bff10220c742907f0c68e55ff174aaea56f74e3d/mlx/transforms.cpp#L367-L395",
+        "commit": "bff10220c742907f0c68e55ff174aaea56f74e3d",
+        "accessed_at": "2026-10-21",
+        "rechecked_at": "2026-10-23",
+        "content_sha256": "f37ce2b416a38e75fe26ed1762f1bb99bb0e0475d925051a5abb5040bd8e56da"
+      }
+    ],
+    "attribution": "Copyright © 2023 Apple Inc. Source observations are paraphrased; no implementation code is copied.",
+    "id": "mlx.mlx.execution.evaluation_completion",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original",
+          "revision": "sha256:4b008bb24217c1914423d615e3b1467b515f9e26155c901e7c75166a4e82662a"
+        },
+        "identity": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.identity",
+          "revision": "sha256:c231c8192c96f0a74218fac49d856b515ed2dfea23e9b11a7b1b736f08c0eae5"
+        },
+        "status": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.status",
+          "revision": "sha256:eaa3b7ec7181c49c7b99a0563f4b113daad9c2535767f7031df48e5c9ccc2a5d"
+        },
+        "license": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.license",
+          "revision": "sha256:af9e816c27e403533eead162cdcca9ccfe5aae9abb52c37593b82ae549a15684"
+        },
+        "attribution": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.attribution",
+          "revision": "sha256:99adf87e5f8e361e90c72c822b2350d09e82b0c80e29c1463f9e4842c701600d"
+        },
+        "skill-documents": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.skill-documents",
+          "revision": "sha256:827e6989dfd183bd3e85855e451609ad8efe8e39547080783978dab4d6abf8b7"
+        },
+        "verification": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.verification",
+          "revision": "sha256:b121dcd4ac99a6661f4e41b4ff943cf279e24e77329f71c4f1d8c2a210d8d266"
+        },
+        "identity-2": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.identity-2",
+          "revision": "sha256:9c209370bcca8791a9dafea5288b6f5fec2aa17e0a4a4a34c4f3d4703a5dbc9d"
+        },
+        "summary": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.summary",
+          "revision": "sha256:bcd289e30d102027e5e9da152216984900c86ed9bf5f15964e08152fc7288eab"
+        },
+        "identity-3": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.identity-3",
+          "revision": "sha256:d8c8da376bcb4d1882640347572c815404e0234917bf57b5c6723e089385bc33"
+        },
+        "sources": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.sources",
+          "revision": "sha256:7efba5449c15d91130940f6f4f4212e0b516851f43c6e19b74d664359a68e908"
+        },
+        "scope": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.scope",
+          "revision": "sha256:dd23caa1b328975e6ba9ca8be07f59cd1977f22e7adeaf948042b54c54b8d2b7"
+        },
+        "claim-0": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.claim-0",
+          "revision": "sha256:feeea3083dd6f842d8e77a9de9ae29330b9082db1cfea1f4b9561d6dc9290aec",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "claim-1": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.claim-1",
+          "revision": "sha256:5bde2edc2be109c4ff90a10584b317b109d69da12adcd38f9d65e7540e85ba79",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "transfer": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.transfer",
+          "revision": "sha256:5adea6d2be4e2b30c94a09522a6bf9e6f43f6cc50e1f0e77e83ed77eb2239ddc",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "actions": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.actions",
+          "revision": "sha256:85ba4c8df43005acaec938f51c4c52fb3ddc85622366f92476ce767165991dd0",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "validation": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.validation",
+          "revision": "sha256:c6570a063df4a08f22f2e3f1b3d1d839c894422e0f16d5943bc36ebcc56a3c6d"
+        },
+        "limits": {
+          "ref": "package:mlx.mlx.execution.evaluation_completion.original.limits",
+          "revision": "sha256:1be80a1460cbf27b4cd0a160346bcd2182f9f3079d224e4ff5a59ebae9e9f93b"
+        },
+        "attachment-1": {
+          "ref": "checkout:lazy-evaluation-stream-lifetimes.original",
+          "revision": "sha256:4f4b37b88eaa8720f203ca3c8e087b4a7314b530b2dd7df79c5c97e3ae37192f"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "verification",
+            "identity-2",
+            "summary",
+            "identity-3"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "attribution",
+            "summary",
+            "claim-0",
+            "claim-1",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/frameworks/mlx/lazy-evaluation-stream-lifetimes/SKILL.md": "attachment-1"
+  }
+}

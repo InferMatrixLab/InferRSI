@@ -1,0 +1,51 @@
+{
+  "metadata": {
+    "id": "task-day-0-intake-schema",
+    "kind": "knowledge",
+    "entrypoint": "body.json",
+    "title": "Task intake schema",
+    "state": "candidate",
+    "applicability": {
+      "scope": "New model support in an existing inference engine.",
+      "input_contract": "Actual hardware, model, engine, script and flags, benchmark, acceptance criteria, current diagnosis, permitted changes and budget.",
+      "produced_artifact": "Per-stage parity report, supported-feature matrix, end-to-end output and replayable regression fixture.",
+      "refusal_point": "Record missing evidence or an exhausted search budget and identify the smallest discriminating test before declaring success."
+    },
+    "limitations": [],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "7626c58f8158986770f0515888572ebb550d1751",
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-day-0/intake.json",
+        "sha256": "c36c31867d0c62bceeb120591450bfd8e9dda158da44aea427479498b05e7731"
+      }
+    ],
+    "attribution": "InferRSI contributors",
+    "empirical_validation": "not_run",
+    "atom": {
+      "layer": "L3",
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-day-0/intake.json",
+        "byte_range": [
+          0,
+          2186
+        ],
+        "sha256": "c36c31867d0c62bceeb120591450bfd8e9dda158da44aea427479498b05e7731"
+      }
+    }
+  },
+  "content": {
+    "body.json": {
+      "text": "{\n  \"schema_version\": 1,\n  \"task\": \"task-day-0\",\n  \"description\": \"Collect a reproducible day-zero target, then the reference evidence needed to check it. These fields stay in the intake record and summary because task-input/v1 does not represent them.\",\n  \"fields\": [\n    {\n      \"path\": \"day0.checkpoint\",\n      \"maps_to\": \"day0-spec\",\n      \"batch\": 1,\n      \"type\": \"text\",\n      \"question\": \"Which checkpoint and revision must the target engine load, and where are its weights?\",\n      \"required_before\": [\"device_execution\"]\n    },\n    {\n      \"path\": \"day0.tokenizer_or_processor\",\n      \"maps_to\": \"day0-spec\",\n      \"batch\": 1,\n      \"type\": \"text\",\n      \"question\": \"Which tokenizer or modality processor, including its revision, goes with those weights?\",\n      \"required_before\": [\"device_execution\"]\n    },\n    {\n      \"path\": \"day0.target_engine_and_device\",\n      \"maps_to\": \"day0-spec\",\n      \"batch\": 1,\n      \"type\": \"text\",\n      \"question\": \"Which engine revision, backend and device must run the first supported revision?\",\n      \"required_before\": [\"device_execution\"]\n    },\n    {\n      \"path\": \"day0.first_scope\",\n      \"maps_to\": \"day0-spec\",\n      \"batch\": 1,\n      \"type\": \"text\",\n      \"question\": \"Which modalities and features must work in the first delivery?\",\n      \"required_before\": [\"device_execution\"]\n    },\n    {\n      \"path\": \"day0.reference_implementation\",\n      \"maps_to\": \"day0-spec\",\n      \"batch\": 2,\n      \"type\": \"text\",\n      \"question\": \"Which implementation and revision supply the expected outputs for comparison?\",\n      \"required_before\": [\"device_execution\"]\n    },\n    {\n      \"path\": \"day0.replayable_inputs\",\n      \"maps_to\": \"day0-spec\",\n      \"batch\": 2,\n      \"type\": \"text\",\n      \"question\": \"Which fixed requests or fixtures let the reference and target replay the same inputs?\",\n      \"required_before\": [\"device_execution\"]\n    },\n    {\n      \"path\": \"day0.consistency_criteria\",\n      \"maps_to\": \"day0-spec\",\n      \"batch\": 2,\n      \"type\": \"text\",\n      \"question\": \"What outputs or tolerances must match at each stage before the target counts as supported?\",\n      \"required_before\": [\"device_execution\"]\n    }\n  ]\n}\n"
+    }
+  }
+}

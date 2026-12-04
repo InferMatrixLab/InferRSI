@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
 from contextlib import closing
+from functools import cached_property
 from importlib.resources import files
 from pathlib import Path
 
+from . import _source_snapshot
+from .atomic.generation import InstalledGeneration
+from .catalog import COMPILED, knowledge_records, packaged_skill_id
 from .knowledge_operations import (
     AUTHORITIES,
     IDENTITY,
@@ -96,6 +101,34 @@ class KnowledgeStore:
         # an empty value records a package-only store.
         return str(self.skill_root) if self.skill_root is not None else ""
 
+    @cached_property
+    def _installed_owners(self) -> dict[str, list[str]]:
+        generation = InstalledGeneration.from_package(release_default=True)
+        if generation is not None:
+            owners: dict[str, list[str]] = {}
+            for reference in generation.catalog:
+                authority, _, identity = reference.partition(":")
+                owners.setdefault(identity, []).append(authority)
+            return owners
+
+        # A source archive can withhold a registered Skill's body and still reserve its ID.
+        root = files("inferrsi").joinpath("knowledge", "data", "skill_library")
+        snapshot = json.loads(root.joinpath(COMPILED, _source_snapshot.MANIFEST).read_bytes())
+        _, expected = _source_snapshot._snapshot(snapshot)
+        raw = root.joinpath("skill-index.json").read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected:
+            raise ValueError("Skill registry disagrees with its pinned snapshot")
+        registry = json.loads(raw)
+        if registry.get("schema_version") != 1 or not isinstance(registry.get("skills"), dict):
+            raise ValueError("Invalid packaged skill registry")
+        ids = {record["id"] for record in knowledge_records(include_skill_views=False)}
+        for name, registration in registry["skills"].items():
+            identity = packaged_skill_id(name, registration["backend"])
+            if identity in ids:
+                raise ValueError(f"Duplicate knowledge ID: {identity}")
+            ids.add(identity)
+        return {identity: ["package"] for identity in ids}
+
     def _verify_reserved_skill_root(self) -> None:
         # Stores created before reservation recording have no meta row and stay usable.
         with closing(self._connect()) as connection:
@@ -182,7 +215,9 @@ class KnowledgeStore:
         except UnicodeDecodeError as exc:
             raise ValueError("Bundle entrypoint must be UTF-8 text") from exc
         self._lineage(bundle.metadata)
-        owners = self.adapters.owners().get(identity)
+        owners = list(self._installed_owners.get(identity, ()))
+        if identity in self.adapters._checkout_identities() and "checkout" not in owners:
+            owners.append("checkout")
         if owners:
             raise IdentityError(
                 "collision",
