@@ -126,7 +126,7 @@ def _pair_key(sample):
 
 
 def _usable_sample(sample) -> bool:
-    """A sample that cannot be keyed is dropped. It must not abort the close."""
+    """A sample that cannot be keyed is dropped; it must not abort the close."""
     if _pair_key(sample) is None:
         return False
     if sample.get("side") not in ("incumbent", "candidate"):
