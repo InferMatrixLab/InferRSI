@@ -37,12 +37,13 @@ def write_review(path, context, measurements, targets):
     return str(path)
 
 
-def service_review(root, conditions, revision, config, protocol):
+def service_review(root, conditions, revision, config, protocol, *, attainable_value=90):
     objectives = [obj for obj in config["objectives"] if obj["gain"]]
     measurements = {
         obj["id"]: {
             **calibration(obj["unit"], obj["direction"]),
-            "metric": obj["key"], "baseline_samples": [100, 100], "attainable_value": 90,
+            "metric": obj["key"], "baseline_samples": [100, 100],
+            "attainable_value": attainable_value,
             "aggregate": obj["aggregate"], "scenario": obj["scenario"],
             "threshold_type": obj["threshold_type"],
         }

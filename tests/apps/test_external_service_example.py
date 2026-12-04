@@ -5,12 +5,23 @@ from pathlib import Path
 
 import pytest
 
+from inferrsi.harness.executor import service_revision
+from tests.fixtures.target_review import service_review
 from tests.repository import check_external_service_example as checker
+
+
+def functional_calibration(root, protocol):
+    config = json.loads((root / "evaluation.json").read_text(encoding="utf-8"))
+    revision = service_revision(root / "project", ["config.json"])
+    return Path(service_review(
+        root / "session", config["conditions"], revision, config, protocol, attainable_value=25,
+    ))
 
 
 def test_external_service_walkthrough(tmp_path):
     example = Path(__file__).resolve().parents[2] / "examples/external_service_cpu"
-    assert checker.verify(tmp_path, example)["cancelled_owned_cleanup_verified"] is True
+    result = checker.verify(tmp_path, example, calibrate=functional_calibration)
+    assert result["cancelled_owned_cleanup_verified"] is True
 
 
 def test_precheck_crash_does_not_pass_as_functional_rejection(tmp_path, monkeypatch):
@@ -32,7 +43,7 @@ def test_precheck_crash_does_not_pass_as_functional_rejection(tmp_path, monkeypa
     monkeypatch.setattr(checker, "commit", break_precheck)
     example = Path(__file__).resolve().parents[2] / "examples/external_service_cpu"
     with pytest.raises(AssertionError):
-        checker.verify(tmp_path, example)
+        checker.verify(tmp_path, example, calibrate=functional_calibration)
     session = tmp_path / "rejected/session"
     (execution,) = session.rglob("execution/execution.json")
     record = json.loads(execution.read_text(encoding="utf-8"))

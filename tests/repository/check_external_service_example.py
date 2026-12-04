@@ -72,13 +72,15 @@ def assert_precheck_rejection(session):
     assert service.get("owner_path") is None, service
 
 
-def verify(directory, example):
+def verify(directory, example, *, calibrate=None):
     # Copy the example outside the checkout before importing it.
     copied = directory / "example"
     shutil.copytree(example, copied)
     spec = importlib.util.spec_from_file_location("prepare_cpu_example", copied / "prepare.py")
     setup = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(setup)
+    if calibrate is None:
+        calibrate = setup.calibrate
 
     def start(name, **config):
         root = setup.prepare(directory / name, with_calibration=False)
@@ -92,7 +94,7 @@ def verify(directory, example):
                 repo=root / "project",
                 include=["config.json"],
                 protocol=moved,
-                target_review=setup.calibrate(root, moved),
+                target_review=calibrate(root, moved),
                 instructions=root / "TASK.md",
                 evaluation_config=root / "evaluation.json",
                 rounds=2,
