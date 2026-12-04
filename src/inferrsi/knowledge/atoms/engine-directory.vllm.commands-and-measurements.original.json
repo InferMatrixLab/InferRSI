@@ -63,7 +63,7 @@
   },
   "content": {
     "commands-and-measurements.md": {
-      "path": "engines/vllm/sub-skills/operation-performance/references/commands-and-measurements.md"
+      "source_span": true
     }
   }
 }

@@ -63,7 +63,7 @@
   },
   "content": {
     "validation.md": {
-      "path": "engines/strata/sub-skills/validate-engine/references/validation.md"
+      "source_span": true
     }
   }
 }

@@ -63,7 +63,7 @@
   },
   "content": {
     "change-boundaries-and-validation.md": {
-      "path": "engines/vllm/sub-skills/extend-validate/references/change-boundaries-and-validation.md"
+      "source_span": true
     }
   }
 }

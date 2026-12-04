@@ -182,7 +182,7 @@
   },
   "content": {
     "source-identity.json": {
-      "path": "engines/vllm-metal/references-source-identity.json"
+      "source_span": true
     }
   }
 }

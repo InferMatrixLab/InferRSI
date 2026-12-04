@@ -63,7 +63,7 @@
   },
   "content": {
     "abort-acknowledgment.md": {
-      "path": "engines/vllm-omni/sub-skills/omni-validation/references/abort-acknowledgment.md"
+      "source_span": true
     }
   }
 }

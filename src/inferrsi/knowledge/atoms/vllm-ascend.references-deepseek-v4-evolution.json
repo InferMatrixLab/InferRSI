@@ -236,7 +236,7 @@
   },
   "content": {
     "deepseek-v4-evolution.md": {
-      "path": "engines/vllm-ascend/references-deepseek-v4-evolution.md"
+      "source_span": true
     }
   }
 }

@@ -182,7 +182,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/vllm-metal/sub-skills-cache-lifecycle-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }
