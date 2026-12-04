@@ -88,8 +88,9 @@ baseline; the driver prints it before starting the session.
    harness-level repetitions, `measure.py` must accept a single-run mode.
 3. **Environment passthrough.** `H3_MODEL_ROOT`, `H3_STATE_DIR`, `H3_PYTHON` must reach the
    measurement process. If the harness scrubs the environment, pass them as argv instead.
-4. **`reference` argument.** `quality.py` accepts `--reference` but currently compares
-   against the frozen video in `protocol/reference/`; it does not use `{baseline}`.
+4. **`reference` argument.** `quality.py` uses `--reference` only when it names an existing
+   file; the harness normally passes a baseline directory, so the frozen video in
+   `protocol/reference/` is used instead.
 
 ## Box (hot-patching) — why it is not used here
 

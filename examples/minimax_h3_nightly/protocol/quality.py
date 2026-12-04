@@ -10,9 +10,14 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
-import h3bench
+# The protocol scripts sit beside their helper. -I (isolated mode) does not add the
+# script directory to sys.path, so bind it explicitly and keep isolated runs working.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import h3bench  # noqa: E402
 
 PSNR_RE = re.compile(r"average:([0-9.]+|inf)")
 SSIM_RE = re.compile(r"All:([0-9.]+)")
@@ -39,6 +44,9 @@ def main():
     parser.add_argument("--port", type=int, default=int(os.environ.get("H3_PORT", "19701")))
     parser.add_argument("--state-dir", default=os.environ.get("H3_STATE_DIR", ""))
     parser.add_argument("--tier", default=os.environ.get("H3_QUALITY_TIER", "strict"))
+    parser.add_argument("--reference", default=None,
+                        help="baseline path from the harness; an existing file replaces the "
+                             "frozen reference video, a directory keeps the frozen one")
     parser.add_argument("--health-timeout", type=int, default=1800)
     args = parser.parse_args()
 
@@ -47,6 +55,8 @@ def main():
         h3bench.fail(f"unknown quality tier '{args.tier}'; have {sorted(policy['tiers'])}")
     tier = policy["tiers"][args.tier]
     reference_mp4 = h3bench.PROTOCOL / policy["reference_video"]
+    if args.reference and Path(args.reference).is_file():
+        reference_mp4 = Path(args.reference)
     if not reference_mp4.is_file():
         h3bench.fail(f"missing retained reference video {reference_mp4}")
 

@@ -9,9 +9,14 @@ Exit codes: 0 = completed (including a recorded candidate failure), 1 = infrastr
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 
-import h3bench
+# The protocol scripts sit beside their helper. -I (isolated mode) does not add the
+# script directory to sys.path, so bind it explicitly and keep isolated runs working.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import h3bench  # noqa: E402
 
 
 def main():
