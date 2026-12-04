@@ -155,6 +155,18 @@ def test_service_session_keeps_knowledge_read_refused(campaign):
     )
 
 
+def test_round_help_names_both_citation_modes(capsys):
+    with pytest.raises(SystemExit) as result:
+        main(["session", "round", "--help"])
+    assert result.value.code == 0
+    text = " ".join(capsys.readouterr().out.split())
+    assert "A one-shot benchmark or AB/BA round accepts a path, path#item-ref or CANNBot" in text
+    assert (
+        "a service-reuse round accepts only a local Read receipt from this session and "
+        "the current reference epoch" in text
+    )
+
+
 def synthetic_session(tmp_path):
     root = tmp_path / "campaign"
     (root / "knowledge").mkdir(parents=True)
