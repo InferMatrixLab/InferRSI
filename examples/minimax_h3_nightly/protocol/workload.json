@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "model": "MiniMaxAI/MiniMax-H3",
+  "request": {
+    "prompt": "At night, while their owner sleeps in a bedroom, three cats march in loudly playing tiny brass instruments, then abruptly file out.",
+    "seed": 1101,
+    "width": 1344,
+    "height": 768,
+    "aspect_ratio": "16:9",
+    "flow_shift": 12,
+    "audio_flow_shift": 3.0,
+    "task": "t2va"
+  },
+  "scenarios": [
+    {"id": "8step", "steps": 8, "duration": 8.7, "num_frames": 209, "fps": 24, "quality": null},
+    {"id": "50step", "steps": 50, "duration": 5.0, "num_frames": null, "fps": null, "quality": "lossless"}
+  ],
+  "serve_defaults": {
+    "num-gpus": "4",
+    "usp": "4",
+    "ring": "1",
+    "text-encoder-tp-size": "4",
+    "vae-patch-parallel-size": "4",
+    "vae-parallel-mode": "tile",
+    "vae-use-tiling": "1"
+  },
+  "notes": {
+    "scenarios": "Replace or extend this list for another H3 workload; measure.py and quality.py read it, no code change.",
+    "serve_defaults": "Baseline launch flags. A candidate may override the whitelisted subset through <candidate>/.h3-serve.json."
+  }
+}

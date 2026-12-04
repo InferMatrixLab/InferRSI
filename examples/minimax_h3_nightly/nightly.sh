@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# MiniMax-H3 nightly e2e optimization driver.
+# MiniMax-H3 nightly e2e optimization driver (general scaffold).
 #
-# Stage 1 (implemented): take the campaign lock, compute tonight's threshold from the
-#   record of accepted results, and start one project session. The session prints the next
-#   action; an operator or an agent continues from there.
+# Stage 1 (implemented): take the campaign lock, derive tonight's threshold and per-scenario
+#   caps from the accepted-result record, and start one project session.
 # Stage 2 (placeholder): run a headless coding agent that drives start -> round -> final.
 #   Set H3_AGENT_CMD to enable; it is intentionally unset here.
 #
@@ -16,23 +15,27 @@
 #   H3_MODEL_ROOT     model snapshot directory
 # Optional:
 #   H3_ROUNDS (6), H3_MAX_MINUTES (180), H3_EVAL_TIMEOUT (1200)
-#   H3_QUALITY_TIER (strict), H3_BASE_IMPROVEMENT (5), H3_NIGHTLY_GROWTH (5)
+#   H3_QUALITY_TIER (strict), H3_IMPROVEMENT (5)
 #   H3_AGENT_CMD (unset)
+#
+# state.json shape (written after an accepted night):
+#   {"best": {"8step": 0.94, "50step": 0.97}}   normalized against protocol/reference.json
 
 set -euo pipefail
 
-: "${H3_REPO:?}" "${H3_PROJECT:?}" "${H3_CAMPAIGN_ROOT:?}" "${H3_PROTOCOL:?}"
-: "${H3_PYTHON:?}" "${H3_MODEL_ROOT:?}"
+: "${H3_REPO:?set H3_REPO}" "${H3_PROJECT:?set H3_PROJECT}"
+: "${H3_CAMPAIGN_ROOT:?set H3_CAMPAIGN_ROOT}" "${H3_PROTOCOL:?set H3_PROTOCOL}"
+: "${H3_PYTHON:?set H3_PYTHON}" "${H3_MODEL_ROOT:?set H3_MODEL_ROOT}"
 
 ROUNDS=${H3_ROUNDS:-6}
 MAX_MINUTES=${H3_MAX_MINUTES:-180}
 EVAL_TIMEOUT=${H3_EVAL_TIMEOUT:-1200}
 QUALITY_TIER=${H3_QUALITY_TIER:-strict}
-BASE_IMPROVEMENT=${H3_BASE_IMPROVEMENT:-5}
-NIGHTLY_GROWTH=${H3_NIGHTLY_GROWTH:-5}
+IMPROVEMENT=${H3_IMPROVEMENT:-5}
 
 mkdir -p "$H3_CAMPAIGN_ROOT"
 STATE="$H3_CAMPAIGN_ROOT/state.json"
+CAPS="$H3_CAMPAIGN_ROOT/caps.json"
 STAMP=$(date +%Y%m%d-%H%M)
 SESSION="$H3_CAMPAIGN_ROOT/session-$STAMP"
 LOG="$H3_CAMPAIGN_ROOT/nightly-$STAMP.log"
@@ -44,32 +47,28 @@ if ! flock -n 9; then
   exit 75
 fi
 
-# Tonight's threshold: base improvement on the first night, then continue growing from
-# the best accepted gate_ratio. baseline ratio is 1.0 by construction.
-read -r TARGET_PCT LAST_RATIO < <("$H3_PYTHON" - "$STATE" "$BASE_IMPROVEMENT" "$NIGHTLY_GROWTH" <<'PY'
+# Caps are the incumbent's per-scenario normalized values; 1.0 before any accepted night.
+# The metric refuses a scenario that regresses past its cap, so the joint threshold alone
+# cannot hide one shape getting slower.
+"$H3_PYTHON" - "$STATE" "$CAPS" <<'PY'
 import json, sys
-state_path, base, growth = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
+state_path, caps_path = sys.argv[1], sys.argv[2]
 try:
-    state = json.load(open(state_path, encoding="utf-8"))
+    best = json.load(open(state_path, encoding="utf-8")).get("best") or {}
 except FileNotFoundError:
-    state = {}
-best = state.get("best_gate_ratio")
-if best is None:
-    print(f"{base:.3f} 1.000000")
-else:
-    best = float(best)
-    target = best * (1 - growth / 100)
-    print(f"{(1 - target) * 100:.3f} {best:.6f}")
+    best = {}
+json.dump({name: float(value) for name, value in best.items()},
+          open(caps_path, "w", encoding="utf-8"), indent=2)
+print("caps:", best or "first night, all 1.0")
 PY
-)
 
-echo "[$(date '+%F %T')] target=${TARGET_PCT}% (best ratio ${LAST_RATIO}), quality tier ${QUALITY_TIER}" | tee -a "$LOG"
+echo "[$(date '+%F %T')] threshold=${IMPROVEMENT}% vs incumbent, tier ${QUALITY_TIER}" | tee -a "$LOG"
 
-MEASURE="\"{python}\" \"{protocol}/measure.py\" --project \"{candidate}\" --result \"{result}\" --model-root $H3_MODEL_ROOT"
+MEASURE="\"{python}\" \"{protocol}/measure.py\" --project \"{candidate}\" --result \"{result}\" --model-root $H3_MODEL_ROOT --caps $CAPS"
 QUALITY="\"{python}\" \"{protocol}/quality.py\" --project \"{candidate}\" --reference \"{baseline}\" --result \"{result}\" --model-root $H3_MODEL_ROOT --tier $QUALITY_TIER"
 
 run_session() {
-  H3_QUALITY_TIER="$QUALITY_TIER" "$H3_PYTHON" -m inferrsi session start project \
+  "$H3_PYTHON" -m inferrsi session start project \
     --repo "$H3_PROJECT" \
     --include src/inferrsi \
     --protocol "$H3_PROTOCOL" \
@@ -78,9 +77,9 @@ run_session() {
     --quality-command "$QUALITY" \
     --metric-key gate_ratio --metric-unit ratio --direction minimize \
     --quality-key passed \
-    --quality-benchmark minimax-h3-t2va-1344x768-8step-209f-20261204 \
-    --scope "4 GPU, 8step/209f and 50step/124f, client e2e" \
-    --min-improvement-pct "$TARGET_PCT" \
+    --quality-benchmark "$("$H3_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["dataset"])' "$H3_PROTOCOL/quality-policy.json")" \
+    --scope "4 GPU, every scenario in workload.json, client e2e" \
+    --min-improvement-pct "$IMPROVEMENT" \
     --warmups 0 --repetitions 1 --decision point --round-mode up_to \
     --rounds "$ROUNDS" --max-minutes "$MAX_MINUTES" \
     --evaluation-timeout-seconds "$EVAL_TIMEOUT" \
@@ -100,6 +99,6 @@ else
   run_session 2>&1 | tee -a "$LOG"
 fi
 
-# Record the accepted ratio for tomorrow. The session's final record names the number;
-# until an automated reader exists, the operator updates state.json after a PASS.
+# After a PASS, record the accepted normalized values so tomorrow's caps tighten:
+#   {"best": {"8step": <e2e/reference>, "50step": <e2e/reference>}}
 echo "[$(date '+%F %T')] nightly finished; session at $SESSION" | tee -a "$LOG"

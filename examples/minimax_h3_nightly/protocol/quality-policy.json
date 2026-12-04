@@ -1,14 +1,17 @@
 {
-  "dataset": "minimax-h3-t2va-1344x768-8step-209f-20261204",
-  "reference_video": "reference/8step_run1.mp4",
+  "dataset": "minimax-h3-t2va-8step-209f-20261204",
+  "reference_videos": {
+    "8step": "reference/8step_run1.mp4"
+  },
   "tiers": {
     "strict":      {"psnr_db": 40.0, "ssim": 0.99, "require_deterministic": true},
     "parity":      {"psnr_db": 30.0, "ssim": 0.90, "require_deterministic": true},
     "determinism": {"psnr_db": 0.0,  "ssim": 0.0,  "require_deterministic": true}
   },
   "notes": {
+    "reference_videos": "One retained video per scenario id in workload.json; the quality check compares only the --scenario one.",
     "strict": "true lossless: a reordering or fusion must not move pixels",
-    "parity": "allows a different parallel layout; measured S0-vs-S1 style agreement is about 31 dB",
+    "parity": "allows a different parallel layout; cross-layout agreement measures around 31 dB",
     "determinism": "only same-seed repeatability is required; fidelity is reported, not gated"
   }
 }

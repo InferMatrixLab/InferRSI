@@ -44,6 +44,8 @@ def main():
     parser.add_argument("--port", type=int, default=int(os.environ.get("H3_PORT", "19701")))
     parser.add_argument("--state-dir", default=os.environ.get("H3_STATE_DIR", ""))
     parser.add_argument("--tier", default=os.environ.get("H3_QUALITY_TIER", "strict"))
+    parser.add_argument("--scenario", default=h3bench.scenario_ids()[0],
+                        help="workload scenario whose reference video is compared")
     parser.add_argument("--reference", default=None,
                         help="baseline path from the harness; an existing file replaces the "
                              "frozen reference video, a directory keeps the frozen one")
@@ -54,7 +56,10 @@ def main():
     if args.tier not in policy["tiers"]:
         h3bench.fail(f"unknown quality tier '{args.tier}'; have {sorted(policy['tiers'])}")
     tier = policy["tiers"][args.tier]
-    reference_mp4 = h3bench.PROTOCOL / policy["reference_video"]
+    videos = policy["reference_videos"]
+    if args.scenario not in videos:
+        h3bench.fail(f"quality-policy.json has no reference video for '{args.scenario}'")
+    reference_mp4 = h3bench.PROTOCOL / videos[args.scenario]
     if args.reference and Path(args.reference).is_file():
         reference_mp4 = Path(args.reference)
     if not reference_mp4.is_file():
@@ -74,7 +79,7 @@ def main():
         runs = []
         for index in (1, 2):
             record = h3bench.run_scenario_once(
-                args.python, "8step", args.port, state / "mp4", f"quality{index}")
+                args.python, args.scenario, args.port, state / "mp4", f"quality{index}")
             if record.get("failure") == "client_failed":
                 h3bench.fail(f"quality run {index} failed with {record.get('returncode')}")
             if record.get("failure"):

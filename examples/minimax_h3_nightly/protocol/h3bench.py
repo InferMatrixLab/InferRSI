@@ -1,4 +1,8 @@
-"""Shared helpers for the MiniMax-H3 nightly protocol: server lifecycle and client runs."""
+"""Shared helpers for the MiniMax-H3 nightly protocol: server lifecycle and client runs.
+
+Everything specific to one workload instance lives in ``workload.json``. This module only
+knows the contract: a request shape per scenario, launch flags, and one client invocation.
+"""
 
 import json
 import os
@@ -12,32 +16,30 @@ from pathlib import Path
 
 PROTOCOL = Path(__file__).resolve().parent
 CLIENT = PROTOCOL / "client_bench.py"
+WORKLOAD = PROTOCOL / "workload.json"
 
-# Frozen request shapes. Both scenarios reuse one server process.
-SCENARIOS = {
-    "8step": {"steps": 8, "duration": 8.7, "num_frames": 209, "fps": 24, "quality": None},
-    "50step": {"steps": 50, "duration": 5.0, "num_frames": None, "fps": None,
-               "quality": "lossless"},
-}
+_WORKLOAD = json.loads(WORKLOAD.read_text(encoding="utf-8"))
+REQUEST = _WORKLOAD["request"]
+SCENARIOS = {item["id"]: item for item in _WORKLOAD["scenarios"]}
+DEFAULT_SERVE = dict(_WORKLOAD["serve_defaults"])
 
-# Baseline launch arguments, measured on the reference build. A candidate may override a
-# whitelisted subset through <candidate>/.h3-serve.json; every result records the effective set.
-DEFAULT_SERVE = {
-    "num-gpus": "4",
-    "usp": "4",
-    "ring": "1",
-    "text-encoder-tp-size": "4",
-    "vae-patch-parallel-size": "4",
-    "vae-parallel-mode": "tile",
-    "vae-use-tiling": "1",
-}
-
+# A candidate may override these launch flags through <candidate>/.h3-serve.json.
 WHITELIST = set(DEFAULT_SERVE) | {"tensor-parallel-size", "enforce-eager"}
 FLAG_KEYS = {"enforce-eager", "vae-use-tiling"}
 
 
 def log(message):
     print(f"[{time.strftime('%T')}] {message}", flush=True)
+
+
+def scenario_ids():
+    return list(SCENARIOS)
+
+
+def scenario(name):
+    if name not in SCENARIOS:
+        raise SystemExit(f"unknown scenario '{name}'; workload.json declares {scenario_ids()}")
+    return SCENARIOS[name]
 
 
 def model_root(explicit=None):
@@ -51,7 +53,7 @@ def model_root(explicit=None):
 
 
 def serve_argv(python, project, root, port):
-    """Compose the frozen serve command; candidate overrides are validated, never merged loosely."""
+    """Compose the serve command; candidate overrides are validated, never merged loosely."""
     args = dict(DEFAULT_SERVE)
     override = Path(project) / ".h3-serve.json"
     if override.is_file():
@@ -119,31 +121,48 @@ def stop_server(proc):
         pass
 
 
-def run_scenario(python, name, port, out_dir, tag):
-    """Invoke the frozen client once per scenario; it performs 1 warmup + 3 timed runs."""
-    spec = SCENARIOS[name]
-    result_json = Path(out_dir) / f"{tag}_{name}.json"
+def _client_argv(python, name, port, out_dir, tag, *, warmups, runs):
+    spec = scenario(name)
     argv = [python, str(CLIENT), "--framework", "omni", "--port", str(port),
             "--out-dir", str(out_dir), "--tag", f"{tag}_{name}",
             "--steps", str(spec["steps"]), "--duration", str(spec["duration"]),
-            "--warmups", "1", "--runs", "3", "--timeout", "3600",
-            "--result-json", str(result_json)]
-    if spec["num_frames"] is not None:
+            "--prompt", REQUEST["prompt"], "--seed", str(REQUEST["seed"]),
+            "--width", str(REQUEST["width"]), "--height", str(REQUEST["height"]),
+            "--aspect-ratio", REQUEST["aspect_ratio"],
+            "--flow-shift", str(REQUEST["flow_shift"]),
+            "--audio-flow-shift", str(REQUEST["audio_flow_shift"]),
+            "--warmups", str(warmups), "--runs", str(runs), "--timeout", "3600",
+            "--result-json", str(Path(out_dir) / f"{tag}_{name}.json")]
+    if spec.get("num_frames") is not None:
         argv.extend(["--num-frames", str(spec["num_frames"]), "--fps", str(spec["fps"])])
-    if spec["quality"] is not None:
+    if spec.get("quality") is not None:
         argv.extend(["--quality", spec["quality"]])
+    return argv
+
+
+def _invoke(argv, result_json):
     proc = subprocess.run(argv, capture_output=True, text=True)
     record = {"argv": argv, "returncode": proc.returncode,
               "stdout_tail": proc.stdout[-2000:], "stderr_tail": proc.stderr[-2000:]}
     if proc.returncode != 0:
         record["failure"] = ("candidate_failure" if proc.returncode in (2, 3)
                              else "client_failed")
+        return record, None
+    return record, json.loads(Path(result_json).read_text(encoding="utf-8"))
+
+
+def run_scenario(python, name, port, out_dir, tag):
+    """Invoke the frozen client once per scenario; 1 warmup + 3 timed runs."""
+    out_dir = Path(out_dir)
+    result_json = out_dir / f"{tag}_{name}.json"
+    record, document = _invoke(_client_argv(python, name, port, out_dir, tag,
+                                            warmups=1, runs=3), result_json)
+    if document is None:
         return record
-    document = json.loads(result_json.read_text(encoding="utf-8"))
     summary = document.get("summary") or {}
     record.update(median_s=summary.get("median_e2e_s"), mean_s=summary.get("mean_e2e_s"),
                   samples_s=summary.get("e2e_list_s"), result_json=str(result_json),
-                  mp4_run1=str(Path(out_dir) / f"{tag}_{name}_run1.mp4"))
+                  mp4_run1=str(out_dir / f"{tag}_{name}_run1.mp4"))
     if record["median_s"] is None:
         record["failure"] = "candidate_failure"
     return record
@@ -151,27 +170,13 @@ def run_scenario(python, name, port, out_dir, tag):
 
 def run_scenario_once(python, name, port, out_dir, tag):
     """One request without warmup, used by the quality check."""
-    spec = SCENARIOS[name]
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     result_json = out_dir / f"{tag}_{name}.json"
-    argv = [python, str(CLIENT), "--framework", "omni", "--port", str(port),
-            "--out-dir", str(out_dir), "--tag", f"{tag}_{name}",
-            "--steps", str(spec["steps"]), "--duration", str(spec["duration"]),
-            "--warmups", "0", "--runs", "1", "--timeout", "3600",
-            "--result-json", str(result_json)]
-    if spec["num_frames"] is not None:
-        argv.extend(["--num-frames", str(spec["num_frames"]), "--fps", str(spec["fps"])])
-    if spec["quality"] is not None:
-        argv.extend(["--quality", spec["quality"]])
-    proc = subprocess.run(argv, capture_output=True, text=True)
-    record = {"argv": argv, "returncode": proc.returncode,
-              "stderr_tail": proc.stderr[-1000:]}
-    if proc.returncode != 0:
-        record["failure"] = ("candidate_failure" if proc.returncode in (2, 3)
-                             else "client_failed")
+    record, document = _invoke(_client_argv(python, name, port, out_dir, tag,
+                                            warmups=0, runs=1), result_json)
+    if document is None:
         return record
-    document = json.loads(result_json.read_text(encoding="utf-8"))
     samples = [run.get("e2e_s") for run in document.get("runs", [])]
     record.update(samples_s=samples, mp4_run1=str(out_dir / f"{tag}_{name}_run1.mp4"))
     return record

@@ -1,9 +1,11 @@
 {
-  "e2e_8step_s": null,
-  "e2e_50step_s": null,
+  "e2e": {
+    "8step": null,
+    "50step": null
+  },
   "measured_at": null,
   "host": null,
   "gpus": null,
   "build": null,
-  "note": "Fill by running measure.py against the frozen vllm-omni main tree once on the CI machine, then rename to reference.json."
+  "note": "Produced by setup_reference.sh on the target machine; keys must match workload.json scenario ids."
 }

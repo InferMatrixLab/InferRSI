@@ -1,8 +1,10 @@
-"""Frozen measurement: one server, both scenarios, one gating ratio.
+"""Frozen measurement: one server, every workload scenario, one gating ratio.
 
 Writes {result} with:
-  gate_ratio   max(e2e_8step / ref_8step, e2e_50step / ref_50step)   (minimize)
-  e2e_8step_s, e2e_50step_s  medians of 3 timed runs each
+  gate_ratio   max( max_i(r_i), max_i(r_i / cap_i) ),  r_i = e2e_i / reference_i   (minimize)
+  e2e_<id>_s   median of 3 timed runs per scenario, plus the normalized values
+The first term drives the ladder; the second forbids a single scenario from regressing
+past its incumbent cap. With cap_i = 1.0 the second term is inert.
 Exit codes: 0 = completed (including a recorded candidate failure), 1 = infrastructure.
 """
 
@@ -19,6 +21,33 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import h3bench  # noqa: E402
 
 
+def load_reference():
+    path = h3bench.PROTOCOL / "reference.json"
+    if not path.is_file():
+        h3bench.fail(f"missing {path}; measure the reference build first")
+    document = json.loads(path.read_text(encoding="utf-8"))
+    table = document.get("e2e") or {}
+    missing = [name for name in h3bench.scenario_ids()
+               if not isinstance(table.get(name), (int, float)) or table[name] <= 0]
+    if missing:
+        h3bench.fail(f"reference.json needs positive e2e values for {missing}")
+    return {name: table[name] for name in h3bench.scenario_ids()}
+
+
+def load_caps(path):
+    """Per-scenario incumbent caps as normalized ratios; absent file means no cap."""
+    if not path:
+        return {name: 1.0 for name in h3bench.scenario_ids()}
+    document = json.loads(Path(path).read_text(encoding="utf-8"))
+    caps = {}
+    for name in h3bench.scenario_ids():
+        value = document.get(name, 1.0)
+        if not isinstance(value, (int, float)) or value <= 0:
+            h3bench.fail(f"cap for '{name}' must be a positive number")
+        caps[name] = float(value)
+    return caps
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--project", required=True)
@@ -27,31 +56,27 @@ def main():
     parser.add_argument("--model-root")
     parser.add_argument("--port", type=int, default=int(os.environ.get("H3_PORT", "19700")))
     parser.add_argument("--state-dir", default=os.environ.get("H3_STATE_DIR", ""))
+    parser.add_argument("--caps", default=os.environ.get("H3_CAPS", ""),
+                        help="JSON of per-scenario incumbent ratios; 1.0 when absent")
     parser.add_argument("--health-timeout", type=int, default=1800)
     args = parser.parse_args()
 
-    reference_path = h3bench.PROTOCOL / "reference.json"
-    if not reference_path.is_file():
-        h3bench.fail(f"missing {reference_path}; measure the reference build first")
-    reference = json.loads(reference_path.read_text(encoding="utf-8"))
-    ref = {"8step": reference.get("e2e_8step_s"), "50step": reference.get("e2e_50step_s")}
-    if not all(isinstance(v, (int, float)) and v > 0 for v in ref.values()):
-        h3bench.fail("reference.json needs positive e2e_8step_s and e2e_50step_s")
-
+    reference = load_reference()
+    caps = load_caps(args.caps)
     root = h3bench.model_root(args.model_root)
     state = Path(args.state_dir or Path(args.result).parent / "state")
     state.mkdir(parents=True, exist_ok=True)
 
     server = None
-    document = {"scenarios": {}, "reference": ref, "model_root": str(root),
-                "project": str(Path(args.project).resolve())}
+    document = {"reference": reference, "caps": caps, "model_root": str(root),
+                "project": str(Path(args.project).resolve()), "scenarios": {}}
     try:
         server, effective = h3bench.start_server(
             args.python, Path(args.project), root, args.port,
             state / "server.log", timeout_s=args.health_timeout)
         document["serve_args"] = effective
 
-        for name in ("8step", "50step"):
+        for name in h3bench.scenario_ids():
             document["scenarios"][name] = h3bench.run_scenario(
                 args.python, name, args.port, state / "mp4", "candidate")
             record = document["scenarios"][name]
@@ -69,9 +94,11 @@ def main():
             })
             return 0
 
-        ratios = {n: document["scenarios"][n]["median_s"] / ref[n] for n in ref}
+        ratios = {n: document["scenarios"][n]["median_s"] / reference[n]
+                  for n in reference}
         document["normalized"] = ratios
-        document["gate_ratio"] = max(ratios.values())
+        document["over_cap"] = {n: ratios[n] / caps[n] for n in ratios}
+        document["gate_ratio"] = max(list(ratios.values()) + list(document["over_cap"].values()))
         h3bench.write_result(args.result, document)
         return 0
     finally:

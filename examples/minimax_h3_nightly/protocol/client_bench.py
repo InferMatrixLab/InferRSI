@@ -69,8 +69,17 @@ def run_omni_request(
     fps: int | None,
     quality: str | None,
     timeout: int,
+    *,
+    prompt: str = PROMPT,
+    seed: int = 1101,
+    width: int = 1344,
+    height: int = 768,
+    aspect_ratio: str = "16:9",
+    flow_shift: float = 12.0,
+    audio_flow_shift: float = 3.0,
+    task: str = "t2va",
 ) -> dict:
-    extra_params = {"task": "t2va", "audio_flow_shift": 3.0}
+    extra_params = {"task": task, "audio_flow_shift": audio_flow_shift}
     if duration is not None:
         extra_params["duration"] = duration
     cmd = [
@@ -84,19 +93,19 @@ def run_omni_request(
         "POST",
         f"http://127.0.0.1:{port}/v1/videos/sync",
         "-F",
-        f"prompt={PROMPT}",
+        f"prompt={prompt}",
         "-F",
-        "width=1344",
+        f"width={width}",
         "-F",
-        "height=768",
+        f"height={height}",
         "-F",
-        "aspect_ratio=16:9",
+        f"aspect_ratio={aspect_ratio}",
         "-F",
         f"num_inference_steps={steps}",
         "-F",
-        "flow_shift=12",
+        f"flow_shift={flow_shift}",
         "-F",
-        "seed=1101",
+        f"seed={seed}",
         "-F",
         f"extra_params={json.dumps(extra_params)}",
         "-o",
@@ -270,6 +279,13 @@ def main():
     p.add_argument("--fps", type=int, default=None)
     p.add_argument("--quality", type=str, default=None)
     p.add_argument("--model-name", type=str, default="MiniMaxAI/MiniMax-H3")
+    p.add_argument("--prompt", default=PROMPT)
+    p.add_argument("--seed", type=int, default=1101)
+    p.add_argument("--width", type=int, default=1344)
+    p.add_argument("--height", type=int, default=768)
+    p.add_argument("--aspect-ratio", default="16:9")
+    p.add_argument("--flow-shift", type=float, default=12.0)
+    p.add_argument("--audio-flow-shift", type=float, default=3.0)
     p.add_argument("--warmups", type=int, default=1)
     p.add_argument("--runs", type=int, default=3)
     p.add_argument("--timeout", type=int, default=1800)
@@ -305,6 +321,13 @@ def main():
                 fps=args.fps,
                 quality=args.quality,
                 timeout=args.timeout,
+                prompt=args.prompt,
+                seed=args.seed,
+                width=args.width,
+                height=args.height,
+                aspect_ratio=args.aspect_ratio,
+                flow_shift=args.flow_shift,
+                audio_flow_shift=args.audio_flow_shift,
             )
         else:
             rec = run_sglang_request(
@@ -315,6 +338,13 @@ def main():
                 model_name=args.model_name,
                 quality=args.quality,
                 timeout=args.timeout,
+                prompt=args.prompt,
+                seed=args.seed,
+                width=args.width,
+                height=args.height,
+                aspect_ratio=args.aspect_ratio,
+                flow_shift=args.flow_shift,
+                audio_flow_shift=args.audio_flow_shift,
             )
         ok = bool(rec.get("mp4", {}).get("valid_decode"))
         now_s = time.strftime("%T")
