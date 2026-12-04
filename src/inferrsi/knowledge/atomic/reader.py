@@ -73,14 +73,9 @@ def _restriction(declaration: dict, actions: set[str], context: Mapping[str, str
     return None
 
 
-def atom_material(bundle: Bundle, view: dict) -> tuple[bytes, dict]:
-    """Recover and verify the authored byte span, including a binary attachment."""
-    atom = view["atom"]
-    resource = safe_path(atom.get("resource", view["entrypoint"]))
-    if resource not in bundle.content:
-        raise ValueError("Atom resource is missing from the pinned Bundle")
-    body = bundle.content[resource]
-    span = atom["source_span"]
+def atom_source_span(view: dict) -> tuple[dict, str, int, int]:
+    """Resolve the declared immutable file and its byte range."""
+    span = view["atom"]["source_span"]
     index = span["source_index"]
     if type(index) is not int or not 0 <= index < len(view["sources"]):
         raise ValueError("Atom source_span must select a declared source")
@@ -93,8 +88,22 @@ def atom_material(bundle: Bundle, view: dict) -> tuple[bytes, dict]:
     elif not isinstance(snapshot, str) or not _DIGEST.fullmatch(snapshot):
         raise ValueError("An atom needs an immutable source snapshot")
     start, end = span["byte_range"]
-    if type(start) is not int or type(end) is not int or start < 0 or end - start != len(body):
+    if type(start) is not int or type(end) is not int or not 0 <= start <= end:
         raise ValueError("Source range must cover the exact bytes of the atom")
+    return source, safe_path(span["path"]), start, end
+
+
+def atom_material(bundle: Bundle, view: dict) -> tuple[bytes, dict]:
+    """Recover and verify the authored byte span, including a binary attachment."""
+    atom = view["atom"]
+    resource = safe_path(atom.get("resource", view["entrypoint"]))
+    if resource not in bundle.content:
+        raise ValueError("Atom resource is missing from the pinned Bundle")
+    body = bundle.content[resource]
+    source, path, start, end = atom_source_span(view)
+    if end - start != len(body):
+        raise ValueError("Source range must cover the exact bytes of the atom")
+    span = atom["source_span"]
     digest = hashlib.sha256(body).hexdigest()
     if span["sha256"] != digest or view["resources"][resource] != digest:
         raise ValueError("Atom does not match the declared source digest")
@@ -102,7 +111,7 @@ def atom_material(bundle: Bundle, view: dict) -> tuple[bytes, dict]:
         raise ValueError("Invalid atom disclosure layer")
     return body, {
         "resource": resource,
-        "layer": atom["layer"], "source": dict(source), "source_path": safe_path(span["path"]),
+        "layer": atom["layer"], "source": dict(source), "source_path": path,
         "source_byte_range": [start, end], "source_sha256": span["sha256"],
         "sha256": digest, "bytes": len(body),
     }

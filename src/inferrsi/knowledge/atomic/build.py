@@ -23,7 +23,7 @@ from .generation import (
 )
 from .json import matches_span, member_spans
 from .knowledge_operations import IDENTITY, Bundle, _json, case_required_resources, safe_path
-from .reader import atom_material, permits_operations
+from .reader import atom_material, atom_source_span, permits_operations
 from .skill_catalog import _frontmatter_parts, _skill_name, _unique_fields
 from .skill_directory import directory_dependencies, export_directory_skill, skill_spans
 from .source_catalog import BACKENDS, packaged_skill_id
@@ -329,6 +329,9 @@ def _authored(directory, path, field, descriptor, material, roots) -> tuple[Atom
         safe_path(name)
         if isinstance(value, dict) and value.keys() == {"path"}:
             content[name] = owned_path(directory, value["path"]).read_bytes()
+        elif (field == "atom" and isinstance(value, dict)
+              and value.keys() == {"source_span"} and value["source_span"] is True):
+            content[name] = _source_span_content(metadata, name, roots)
         elif (field == "composition" and metadata["kind"] == "knowledge"
               and name == metadata.get("entrypoint") == "record.json"
               and isinstance(value, dict) and value.keys() == {"record_node"}):
@@ -338,7 +341,7 @@ def _authored(directory, path, field, descriptor, material, roots) -> tuple[Atom
               and isinstance(value["text"], str)):
             content[name] = value["text"].encode()
         else:
-            raise ValueError(f"Expected one text or relative path for {name} in {path.name}")
+            raise ValueError(f"Invalid content binding for {name} in {path.name}")
     if "legacy_package_resources" in descriptor:
         if (field != "composition" or metadata["kind"] != "knowledge"
                 or descriptor.get("authority", "package") != "package" or resource_aliases):
@@ -431,28 +434,47 @@ def _host_skill(bundle: Bundle, nodes: dict, material: dict) -> tuple[str, dict[
     return name, output
 
 
-def _verify_source(body: bytes, record: dict, roots: Mapping[str, Path]) -> bool:
-    source, path = record["source"], record["source_path"]
+def _pinned_source(source: dict, path: str, roots: Mapping[str, Path], *,
+                   embedded_digest: str | None = None) -> bytes | None:
     snapshot = source.get("sha256")
     if not isinstance(snapshot, str) or not re.fullmatch(r"[0-9a-f]{64}", snapshot):
         raise ValueError(f"Missing complete source file digest for {path}")
     if source.get("path", path) != path:
         raise ValueError(f"Atom path differs from its pinned source path: {path}")
-    start, end = record["source_byte_range"]
     key = source.get("commit", snapshot)
     if key not in roots:
-        if "commit" not in source and start == 0 and snapshot == record["sha256"]:
-            return False
+        if "commit" not in source and snapshot == embedded_digest:
+            return None
         raise ValueError(f"Missing pinned source root for {key} at {path}")
     original = owned_path(roots[key], path).read_bytes()
     if digest(original) != snapshot:
         raise ValueError(f"Complete pinned source file differs at {path}")
+    return original
+
+
+def _source_span_content(metadata: dict, resource: str, roots: Mapping[str, Path]) -> bytes:
+    if resource != metadata["atom"].get("resource", metadata.get("entrypoint")):
+        raise ValueError("Only the declared Atom resource can use a source span binding")
+    source, path, start, end = atom_source_span(metadata)
+    original = _pinned_source(source, path, roots)
+    if original is None or end > len(original):
+        raise ValueError(f"Atom source range exceeds the pinned file at {path} [{start}, {end})")
+    return original[start:end]
+
+
+def _verify_source(body: bytes, record: dict, roots: Mapping[str, Path]) -> bool:
+    path = record["source_path"]
+    start, end = record["source_byte_range"]
+    embedded_digest = record["sha256"] if start == 0 else None
+    original = _pinned_source(record["source"], path, roots, embedded_digest=embedded_digest)
+    if original is None:
+        return False
     if end > len(original) or original[start:end] != body:
         raise ValueError(f"Atom bytes differ from pinned source range at {path} [{start}, {end})")
     return True
 
 
-def _authored_inputs(directory: Path, field: str, material: dict, roots=None):
+def _authored_inputs(directory: Path, field: str, material: dict, roots: Mapping[str, Path]):
     for path in sorted(directory.glob("*.json")):
         if not re.fullmatch(IDENTITY, path.stem):
             raise ValueError(f"Invalid descriptor filename: {path.name}")
