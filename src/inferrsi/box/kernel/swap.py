@@ -1689,7 +1689,9 @@ class ManagedModule:
                         constructed = _code(class_units[top], path)
                     construction_nested = tuple(
                         (a, b)
-                        for a, b in _nested_pairs(constructed, replacement)
+                        for a, b, _ in _nested_pairs(
+                            constructed, replacement, new_signatures, new_signatures
+                        )
                         if a is not None and b is not None
                     )
                     plan.reversals.extend(
