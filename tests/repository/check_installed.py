@@ -789,7 +789,7 @@ def check_legacy_knowledge(checkout):
         **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
         **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
     }
-    assert len(inventory) == 783, f"installed resource count is {len(inventory)}, expected 783"
+    assert len(inventory) == 793, f"installed resource count is {len(inventory)}, expected 793"
     assert (
         "knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/"
         "references/sm90-sm100-operator-sol.json"
