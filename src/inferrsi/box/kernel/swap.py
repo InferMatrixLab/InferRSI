@@ -42,6 +42,7 @@ from .repair import InstanceRepair, added_keyword_stub
 from .witness import HIT_HOOK, ensure_hook, record_hit
 
 _UNSUPPORTED_FLAGS = inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR
+_NOFREE = getattr(inspect, "CO_NOFREE", 0)
 _FORBIDDEN_METHOD_NAMES = frozenset({"__init__", "__new__", "__post_init__"})
 _LEGACY_GLOBALS = (MISSING, vars, globals, locals, exec, eval, setattr, delattr)
 _FUTURES = sum(getattr(__future__, name).compiler_flag for name in __future__.all_feature_names)
@@ -1572,7 +1573,7 @@ class ManagedModule:
                 changed_signature
                 or syntax.docstring(before.body) != syntax.docstring(after.body)
                 or syntax.legacy_body_changes(before, after)
-                or canonical.co_flags != binding.canonical_code.co_flags
+                or (canonical.co_flags ^ binding.canonical_code.co_flags) & ~_NOFREE
                 or _global_writes(canonical)
                 or any(
                     binding.globals.get(key, MISSING) is forbidden
