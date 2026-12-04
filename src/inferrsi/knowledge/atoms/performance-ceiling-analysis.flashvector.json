@@ -57,7 +57,7 @@
   },
   "content": {
     "flashvector.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/papers-20261015/references/flashvector.md"
+      "source_span": true
     }
   }
 }

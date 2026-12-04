@@ -86,7 +86,7 @@
   },
   "content": {
     "flexgen-offload-feasibility.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/flexgen-offload-feasibility.md"
+      "source_span": true
     }
   }
 }

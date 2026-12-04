@@ -45,7 +45,7 @@
   },
   "content": {
     "platform-guide.md": {
-      "path": "platforms/snapshots/v0.3.4-platform-guide.md"
+      "source_span": true
     }
   }
 }

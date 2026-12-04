@@ -203,7 +203,7 @@
   },
   "content": {
     "source-manifest.json": {
-      "path": "frameworks/torch-npu/references-source-manifest.json"
+      "source_span": true
     }
   }
 }

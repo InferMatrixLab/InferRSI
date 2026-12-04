@@ -63,7 +63,7 @@
   },
   "content": {
     "serving.md": {
-      "path": "engines/vllm-omni/sub-skills/omni-serving/references/serving.md"
+      "source_span": true
     }
   }
 }

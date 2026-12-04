@@ -108,7 +108,7 @@
   },
   "content": {
     "trace-evidence.md": {
-      "path": "playbooks/diagnose-inference-bottleneck/references/trace-evidence.md"
+      "source_span": true
     }
   }
 }

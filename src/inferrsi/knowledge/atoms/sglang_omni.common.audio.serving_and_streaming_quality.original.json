@@ -101,7 +101,7 @@
   },
   "content": {
     "record.json": {
-      "path": "records/sglang_omni.common.audio.serving_and_streaming_quality.json"
+      "source_span": true
     }
   },
   "parts": {

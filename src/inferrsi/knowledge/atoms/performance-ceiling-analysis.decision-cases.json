@@ -57,7 +57,7 @@
   },
   "content": {
     "decision-cases.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/papers-20261015/cases/decision-cases.md"
+      "source_span": true
     }
   }
 }

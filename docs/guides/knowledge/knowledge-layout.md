@@ -51,7 +51,8 @@ L0 opens the Case's navigation, L2 its guide, and L3 both complete originals.
 The [Case migration tests](../../../tests/knowledge/test_atomic_casebooks.py)
 replay the released Reader's decision cards through the installed public refs.
 
-A self-contained Record keeps its released JSON bytes under `atoms/records/`.
+A self-contained Record derives its released JSON bytes from a pinned file under
+`data/skill_library/records/`.
 Its L3 descriptor can declare named `parts`, each with a layer, source JSON
 pointers, a half-open byte range and a digest. The builder seals each part as
 an individually addressable atom using the original source and grants. The

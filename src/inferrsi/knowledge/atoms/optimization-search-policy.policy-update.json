@@ -74,7 +74,7 @@
   },
   "content": {
     "optimization-search-policy.md": {
-      "path": "playbooks/optimization-search-policy/references/papers-20261015/updates/optimization-search-policy.md"
+      "source_span": true
     }
   }
 }

@@ -220,7 +220,7 @@
   },
   "content": {
     "export_contract.py": {
-      "path": "frameworks/pytorch/sub-skills-compiler-and-export-scripts-export-contract.py.txt"
+      "source_span": true
     }
   }
 }

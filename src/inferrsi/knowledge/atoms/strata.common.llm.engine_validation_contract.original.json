@@ -101,7 +101,7 @@
   },
   "content": {
     "record.json": {
-      "path": "records/strata.common.llm.engine_validation_contract.json"
+      "source_span": true
     }
   },
   "parts": {

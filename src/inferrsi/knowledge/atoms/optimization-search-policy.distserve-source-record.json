@@ -94,7 +94,7 @@
   },
   "content": {
     "source-record.json": {
-      "path": "playbooks/optimization-search-policy/references/distserve-phase-placement/source-record.json"
+      "source_span": true
     }
   }
 }

@@ -99,7 +99,7 @@
   },
   "content": {
     "xllm-pd-handoff.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/xllm-pd-handoff.md"
+      "source_span": true
     }
   }
 }

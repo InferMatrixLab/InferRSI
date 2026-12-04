@@ -182,7 +182,7 @@
   },
   "content": {
     "native-contracts.md": {
-      "path": "engines/local-dream/references-native-contracts.md"
+      "source_span": true
     }
   }
 }

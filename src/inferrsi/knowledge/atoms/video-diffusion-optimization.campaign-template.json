@@ -59,7 +59,7 @@
   },
   "content": {
     "campaign.template.json": {
-      "path": "playbooks/video-diffusion-optimization/assets/campaign.template.json"
+      "source_span": true
     }
   }
 }

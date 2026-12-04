@@ -66,7 +66,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "workflows/claim-contract.md"
+      "source_span": true
     }
   },
   "parts": {

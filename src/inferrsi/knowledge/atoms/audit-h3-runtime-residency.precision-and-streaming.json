@@ -205,7 +205,7 @@
   },
   "content": {
     "precision-and-streaming.md": {
-      "path": "engines/h3-c/audit-h3-runtime-residency/references/precision-and-streaming.md"
+      "source_span": true
     }
   }
 }

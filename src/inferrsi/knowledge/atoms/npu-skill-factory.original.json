@@ -142,7 +142,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "workflows/npu-skill-factory.md"
+      "source_span": true
     }
   },
   "parts": {

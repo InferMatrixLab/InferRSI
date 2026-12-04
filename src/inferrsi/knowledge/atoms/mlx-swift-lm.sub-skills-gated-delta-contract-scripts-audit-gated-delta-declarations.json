@@ -175,7 +175,7 @@
   },
   "content": {
     "audit_gated_delta_declarations.py": {
-      "path": "engines/mlx-swift-lm/sub-skills-gated-delta-contract-scripts-audit-gated-delta-declarations.py.txt"
+      "source_span": true
     }
   }
 }

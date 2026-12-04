@@ -187,7 +187,7 @@
   },
   "content": {
     "request_template.py": {
-      "path": "engines/lily/sub-skills-serving-cache-scripts-request-template.py.txt"
+      "source_span": true
     }
   }
 }

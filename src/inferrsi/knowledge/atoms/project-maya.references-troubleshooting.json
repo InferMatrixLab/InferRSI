@@ -271,7 +271,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/project-maya/references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

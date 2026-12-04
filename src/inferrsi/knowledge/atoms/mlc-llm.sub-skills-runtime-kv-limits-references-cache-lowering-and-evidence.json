@@ -177,7 +177,7 @@
   },
   "content": {
     "cache-lowering-and-evidence.md": {
-      "path": "engines/mlc-llm/sub-skills-runtime-kv-limits-references-cache-lowering-and-evidence.md"
+      "source_span": true
     }
   }
 }

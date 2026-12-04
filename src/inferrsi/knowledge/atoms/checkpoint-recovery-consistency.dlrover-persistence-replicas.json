@@ -69,7 +69,7 @@
   },
   "content": {
     "dlrover-persistence-replicas.md": {
-      "path": "playbooks/checkpoint-recovery-consistency/references/dlrover-persistence-replicas.md"
+      "source_span": true
     }
   }
 }

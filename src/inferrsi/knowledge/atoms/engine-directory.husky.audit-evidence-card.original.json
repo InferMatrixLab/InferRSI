@@ -49,7 +49,7 @@
   },
   "content": {
     "audit_evidence_card.py": {
-      "path": "engines/husky/scripts/audit_evidence_card.py"
+      "source_span": true
     }
   }
 }

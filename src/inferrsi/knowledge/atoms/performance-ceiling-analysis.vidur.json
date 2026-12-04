@@ -57,7 +57,7 @@
   },
   "content": {
     "vidur.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/papers-20261015/references/vidur.md"
+      "source_span": true
     }
   }
 }

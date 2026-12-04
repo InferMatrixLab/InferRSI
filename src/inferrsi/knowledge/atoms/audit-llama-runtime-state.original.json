@@ -114,7 +114,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "engines/audit-llama-runtime-state.md"
+      "source_span": true
     }
   },
   "parts": {

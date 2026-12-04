@@ -189,7 +189,7 @@
   },
   "content": {
     "upstream-license.md": {
-      "path": "engines/local-dream/references-upstream-license.md"
+      "source_span": true
     }
   }
 }

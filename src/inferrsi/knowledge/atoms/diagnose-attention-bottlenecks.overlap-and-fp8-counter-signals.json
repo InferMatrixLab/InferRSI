@@ -59,7 +59,7 @@
   },
   "content": {
     "overlap-and-fp8-counter-signals.md": {
-      "path": "platforms/diagnose-attention-bottlenecks/references/papers-20261015/cases/overlap-and-fp8-counter-signals.md"
+      "source_span": true
     }
   }
 }

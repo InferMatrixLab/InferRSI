@@ -62,7 +62,7 @@
   },
   "content": {
     "admission-drain-occupancy.md": {
-      "path": "casebooks/admission-drain-occupancy.md"
+      "source_span": true
     }
   }
 }

@@ -177,7 +177,7 @@
   },
   "content": {
     "modules-and-streams.md": {
-      "path": "engines/mlc-llm/sub-skills-metal-build-runtime-references-modules-and-streams.md"
+      "source_span": true
     }
   }
 }

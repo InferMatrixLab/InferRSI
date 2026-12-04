@@ -236,7 +236,7 @@
   },
   "content": {
     "dspark-pd.md": {
-      "path": "engines/vllm-ascend/references-dspark-pd.md"
+      "source_span": true
     }
   }
 }

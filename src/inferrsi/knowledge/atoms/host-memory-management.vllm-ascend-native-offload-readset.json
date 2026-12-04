@@ -92,7 +92,7 @@
   },
   "content": {
     "vllm-ascend-native-offload-readset.json": {
-      "path": "platforms/host-memory-management/references/vllm-ascend-native-offload-readset.json"
+      "source_span": true
     }
   }
 }

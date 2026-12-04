@@ -63,7 +63,7 @@
   },
   "content": {
     "LICENSE": {
-      "path": "engines/strata/LICENSE"
+      "source_span": true
     }
   }
 }

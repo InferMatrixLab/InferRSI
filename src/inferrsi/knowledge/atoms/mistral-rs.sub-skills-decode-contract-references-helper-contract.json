@@ -154,7 +154,7 @@
   },
   "content": {
     "helper-contract.md": {
-      "path": "engines/mistral-rs/sub-skills-decode-contract-references-helper-contract.md"
+      "source_span": true
     }
   }
 }

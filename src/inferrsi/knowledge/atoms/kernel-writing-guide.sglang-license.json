@@ -152,7 +152,7 @@
   },
   "content": {
     "sglang-LICENSE.md": {
-      "path": "playbooks/kernel-writing-guide/references/licenses/sglang-LICENSE.md"
+      "source_span": true
     }
   }
 }

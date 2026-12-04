@@ -49,7 +49,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/husky/references/troubleshooting.md"
+      "source_span": true
     }
   }
 }

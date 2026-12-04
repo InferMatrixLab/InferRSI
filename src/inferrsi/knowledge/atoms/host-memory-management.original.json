@@ -158,7 +158,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "platforms/host-memory-management.md"
+      "source_span": true
     }
   },
   "parts": {

@@ -172,7 +172,7 @@
   },
   "content": {
     "hf-qwen35-gdn-binding.md": {
-      "path": "playbooks/kernel-writing-guide/references/hf-qwen35-gdn-binding.md"
+      "source_span": true
     }
   }
 }

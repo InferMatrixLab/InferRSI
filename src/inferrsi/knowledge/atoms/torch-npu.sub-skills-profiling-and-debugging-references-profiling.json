@@ -203,7 +203,7 @@
   },
   "content": {
     "profiling.md": {
-      "path": "frameworks/torch-npu/sub-skills-profiling-and-debugging-references-profiling.md"
+      "source_span": true
     }
   }
 }

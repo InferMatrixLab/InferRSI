@@ -110,7 +110,7 @@
   },
   "content": {
     "llama-loading-readset.md": {
-      "path": "playbooks/weight-loading-optimization/references/llama-loading-readset.md"
+      "source_span": true
     }
   }
 }

@@ -109,7 +109,7 @@
   },
   "content": {
     "record.json": {
-      "path": "records/qwen3_tts_engine.ascend.audio.codec_constants_and_state.json"
+      "source_span": true
     }
   },
   "parts": {

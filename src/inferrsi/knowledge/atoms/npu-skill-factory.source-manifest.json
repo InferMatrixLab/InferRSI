@@ -90,7 +90,7 @@
   },
   "content": {
     "source-manifest.json": {
-      "path": "workflows/npu-skill-factory/references/papers-20261015/references/source-manifest.json"
+      "source_span": true
     }
   }
 }

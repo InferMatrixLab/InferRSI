@@ -57,7 +57,7 @@
   },
   "content": {
     "bounds-predictions-and-decisions.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/papers-20261015/knowledge/bounds-predictions-and-decisions.md"
+      "source_span": true
     }
   }
 }

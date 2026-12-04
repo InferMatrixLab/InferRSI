@@ -94,7 +94,7 @@
   },
   "content": {
     "README.md": {
-      "path": "playbooks/optimization-search-policy/references/distserve-phase-placement/README.md"
+      "source_span": true
     }
   }
 }

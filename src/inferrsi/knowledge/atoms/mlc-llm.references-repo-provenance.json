@@ -177,7 +177,7 @@
   },
   "content": {
     "repo-provenance.md": {
-      "path": "engines/mlc-llm/references-repo-provenance.md"
+      "source_span": true
     }
   }
 }

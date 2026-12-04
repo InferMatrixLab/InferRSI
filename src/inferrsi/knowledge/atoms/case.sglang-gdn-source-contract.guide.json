@@ -88,7 +88,7 @@
   },
   "content": {
     "sglang-gdn-source-contract.md": {
-      "path": "playbooks/kernel-writing-guide/cases/sglang-gdn-source-contract.md"
+      "source_span": true
     }
   }
 }

@@ -79,7 +79,7 @@
   },
   "content": {
     "decision-cases.md": {
-      "path": "workflows/rsi-evidence/references/loopx-goal-governance/decision-cases.md"
+      "source_span": true
     }
   }
 }

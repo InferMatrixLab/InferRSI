@@ -220,7 +220,7 @@
   },
   "content": {
     "tiny_training.py": {
-      "path": "frameworks/pytorch/sub-skills-training-and-data-scripts-tiny-training.py.txt"
+      "source_span": true
     }
   }
 }

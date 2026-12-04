@@ -203,7 +203,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "frameworks/torch-npu/sub-skills-distributed-and-hccl-skill.md"
+      "source_span": true
     }
   }
 }

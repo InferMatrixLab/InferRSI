@@ -9,6 +9,7 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -28,15 +29,9 @@ RELEASE = json.loads((FIXTURES / "playbook-domain-v0.3.4.json").read_bytes())["r
 COMPOSITIONS = ATOMS.parent / "compositions"
 
 
-def stage_atom(author, release, logical, pin):
+def stage_atom(author, release, pin):
     descriptor = ATOMS / (pin["ref"].removeprefix("checkout:") + ".json")
-    shutil.copyfile(descriptor, author / "atoms" / descriptor.name)
-    (resource,) = json.loads(descriptor.read_bytes())["content"].values()
-    raw = (ATOMS / resource["path"]).read_bytes()
-    for dest in (author / "atoms" / resource["path"], release / LIBRARY / logical):
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(raw)
-    return digest(raw)
+    return digest(stage_library_atom(descriptor, author, release))
 
 
 def dense_sources(root):
@@ -47,7 +42,7 @@ def dense_sources(root):
     shutil.copyfile(COMPOSITIONS / path.name, path)
     spec = json.loads(path.read_bytes())
     nodes = spec["metadata"]["composition"]["nodes"]
-    hashes = {logical: stage_atom(author, release, logical, nodes[node])
+    hashes = {logical: stage_atom(author, release, nodes[node])
               for logical, node in spec["directory_resources"].items()}
     assert hashes == RELEASE["required_resources"]
     return author, release, path, spec
@@ -134,7 +129,7 @@ def test_compiler_rejects_changed_cross_directory_contract(tmp_path, change, err
         target = json.loads((COMPOSITIONS / "npu-skill-factory.json").read_bytes())
         node = target["directory_resources"][link["path"]]
         pin = target["metadata"]["composition"]["nodes"][node]
-        assert stage_atom(author, release, link["path"], pin) == link["sha256"]
+        assert stage_atom(author, release, pin) == link["sha256"]
         bindings[link["path"]] = "navigation-target"
         composition["nodes"]["navigation-target"] = pin
         originals.append("navigation-target")

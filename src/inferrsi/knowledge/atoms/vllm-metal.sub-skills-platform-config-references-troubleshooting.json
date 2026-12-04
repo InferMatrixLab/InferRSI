@@ -182,7 +182,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/vllm-metal/sub-skills-platform-config-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

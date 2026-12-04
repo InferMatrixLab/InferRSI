@@ -194,7 +194,7 @@
   },
   "content": {
     "NOTICE.md": {
-      "path": "engines/lily/notice.md"
+      "source_span": true
     }
   }
 }

@@ -90,7 +90,7 @@
   },
   "content": {
     "trace2skill.md": {
-      "path": "workflows/npu-skill-factory/references/papers-20261015/references/trace2skill.md"
+      "source_span": true
     }
   }
 }

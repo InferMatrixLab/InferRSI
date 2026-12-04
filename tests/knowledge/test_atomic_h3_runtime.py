@@ -12,6 +12,7 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration, filesystem_root
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     RELEASE_COMMIT,
@@ -46,13 +47,8 @@ def h3(tmp_path_factory):
     checksums = {}
     for logical, node in paths.items():
         descriptor = ATOMS / f"{NAME}.{node}.json"
-        shutil.copyfile(descriptor, authored / "atoms" / descriptor.name)
-        (content,) = json.loads(descriptor.read_bytes())["content"].values()
-        raw = (ATOMS / content["path"]).read_bytes()
+        raw = stage_library_atom(descriptor, authored, release)
         checksums[logical] = digest(raw)
-        for dest in (authored / "atoms" / content["path"], release / LIBRARY / logical):
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(raw)
     assert len(checksums) == 10 and digest(canonical(checksums)) == RESOURCE_DIGEST
     target = root / "installed"
     generation = build_generation(

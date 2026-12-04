@@ -100,7 +100,7 @@
   },
   "content": {
     "validation.md": {
-      "path": "engines/deepinfer/budget-speculative-verification/validation.md"
+      "source_span": true
     }
   }
 }

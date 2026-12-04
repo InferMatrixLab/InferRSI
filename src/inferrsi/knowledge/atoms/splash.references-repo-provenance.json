@@ -210,7 +210,7 @@
   },
   "content": {
     "repo-provenance.md": {
-      "path": "engines/splash/references-repo-provenance.md"
+      "source_span": true
     }
   }
 }

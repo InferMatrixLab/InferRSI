@@ -177,7 +177,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "engines/mlc-llm/sub-skills-metal-build-runtime-skill.md"
+      "source_span": true
     }
   }
 }

@@ -57,7 +57,7 @@
   },
   "content": {
     "procedure.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/papers-20261015/redirect-cross-layer-optimization/procedure.md"
+      "source_span": true
     }
   }
 }

@@ -177,7 +177,7 @@
   },
   "content": {
     "audit_artifact_declarations.py": {
-      "path": "engines/mlc-llm/sub-skills-artifact-contract-scripts-audit-artifact-declarations.py.txt"
+      "source_span": true
     }
   }
 }

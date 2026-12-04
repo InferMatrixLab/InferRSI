@@ -7,6 +7,7 @@ from inferrsi.knowledge.atomic_generation import InstalledGeneration, filesystem
 from inferrsi.knowledge.atomic_reader import AtomicReader
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -130,17 +131,10 @@ def test_installed_sglang_preserves_checkout_and_original_package_resources(tmp_
     shutil.copytree(RELEASE_ROOT, pinned)
     originals = {}
     for logical, record in FIXTURE["files"].items():
-        body = (ATOMS / record["body"]).read_bytes()
+        body = stage_library_atom(ATOMS / record["descriptor"], author, pinned)
         assert len(body) == record["bytes"]
         assert digest(body) == record["sha256"]
         originals[logical] = body
-        source = pinned / LIBRARY / logical
-        source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_bytes(body)
-        target = author / "atoms" / record["body"]
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(body)
-        shutil.copyfile(ATOMS / record["descriptor"], author / "atoms" / record["descriptor"])
 
     filename = f"{NAME}.json"
     shutil.copyfile(ATOMS.parent / "compositions" / filename, author / "compositions" / filename)
