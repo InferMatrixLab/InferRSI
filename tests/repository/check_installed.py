@@ -1123,6 +1123,65 @@ if atomic_release:
     material = json.loads(read)
     assert material["status"] == "delivered" and material["revision"] == item["revision"]
     assert material["knowledge_generation"] == expected and material["receipt"] == item["receipt"]
+    ceiling_ref = "checkout:performance-ceiling-analysis"
+    ceiling_collect = json.loads(subprocess.check_output(
+        [*argv, "collect", "--id", ceiling_ref, "--limit", "1", "--json"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert ceiling_collect["knowledge_generation"] == expected
+    (ceiling_item,) = ceiling_collect["items"]
+    assert ceiling_item["ref"] == ceiling_ref
+    ceiling_rev = ceiling_item["revision"]
+    ceiling_prefix = "playbooks/measurement/performance-ceiling-analysis/"
+    ceiling_materials = {}
+    for rel in (
+        "scripts/roofline.py",
+        "references/roofline-contract.md",
+        "references/sm90-sm100-operator-sol.json",
+    ):
+        resource_path = ceiling_prefix + rel
+        res_payload = json.loads(subprocess.check_output(
+            [*argv, "read", ceiling_ref, "--revision", ceiling_rev,
+             "--layer", "L3", "--resource", resource_path],
+            env=env, text=True, encoding="utf-8",
+        ))
+        assert res_payload["status"] == "delivered"
+        assert res_payload["revision"] == ceiling_rev
+        assert res_payload["knowledge_generation"] == expected
+        assert res_payload["content_resource"] == resource_path
+        (delivered_row,) = res_payload["receipt"]["delivered"]
+        assert delivered_row["source_range_verification"] == "verified_at_build"
+        assert delivered_row["source"]["sha256"] == hashlib.sha256(
+            res_payload["content"].encode("utf-8")
+        ).hexdigest()
+        ceiling_materials[rel] = res_payload["content"]
+    assert "operator_sol_gap" in ceiling_materials["references/roofline-contract.md"]
+    atomic_roofline_ns = {}
+    exec(compile(ceiling_materials["scripts/roofline.py"], "roofline.py", "exec"),
+         atomic_roofline_ns)
+    atomic_sol_cases = json.loads(
+        ceiling_materials["references/sm90-sm100-operator-sol.json"]
+    )["cases"]
+    sm90_atomic = atomic_sol_cases["sm90_h200_fp8_gemm_prefill"]
+    sm100_atomic = atomic_sol_cases["sm100_b200_nvfp4_decode_gemv"]
+    assert atomic_roofline_ns["operator_sol_gap"](
+        sm90_atomic["workload"], sm90_atomic["hardware"], sm90_atomic["observation"]
+    )["analysis_status"] == "COMPUTED"
+    assert atomic_roofline_ns["operator_sol_gap"](
+        sm100_atomic["workload"], sm100_atomic["hardware"], sm100_atomic["observation"]
+    )["analysis_status"] == "COMPUTED"
+    atomic_mismatch = atomic_roofline_ns["operator_sol_gap"](
+        sm90_atomic["workload"], sm90_atomic["hardware"], sm100_atomic["observation"]
+    )
+    assert atomic_mismatch["analysis_status"] == "INSUFFICIENT_EVIDENCE"
+    assert atomic_mismatch["sol_utilization_ratio"] is None
+    stale_ceiling = json.loads(subprocess.check_output(
+        [*argv, "read", ceiling_ref, "--revision", "sha256:" + "0" * 64,
+         "--layer", "L3", "--resource", ceiling_prefix + "scripts/roofline.py"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert stale_ceiling["status"] == "unavailable_revision"
+    assert "content" not in stale_ceiling
     check_installed_indexer_compare(checkout, expected_generation=expected)
     inventory = {
         **_inventory(package / "knowledge/data", "knowledge/data"),
