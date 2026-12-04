@@ -15,6 +15,17 @@ of a prewritten candidate. Repeated `--task` replaces the default task set.
 Each execution Agent chooses changes from feedback, completes the exact round
 budget, and independently retests its selected code with `session final`.
 
+To compare two frozen Indexer ranking policies instead (`candidate` vs
+`baseline`, with Knowledge enabled in both arms), pass `--focus indexer` with
+`--candidate-ranking-policy` or `--candidate-ranking-policy-file`, optional
+`--baseline-ranking-policy` / `--baseline-ranking-policy-file` (default
+`default`), and optional `--evolution-report` to record Evolver search overhead
+separately. Every selected task must declare `knowledge_delivery` in its
+manifest (for packaged tasks, pass `--task qwen21-denoise-npu`;
+`moe-forward-npu` and `qwen3-tts-npu` are refused at `prepare`). See the
+[Indexer evolution guide](../guides/indexer-evolution.md#paired-end-to-end-comparison-benchmarks-compare---focus-indexer)
+for schemas, CLI examples, and integrity checks.
+
 ## Resolve and freeze configuration
 
 CLI values override `.inferrsi/benchmarks.json` in the current workspace, then
