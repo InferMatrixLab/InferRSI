@@ -3,6 +3,8 @@
 import itertools
 import json
 
+import pytest
+
 from inferrsi.harness.manager.joint_pairs import joint_verdict
 
 
@@ -360,6 +362,8 @@ def test_even_float_medians_keep_order_without_binary_sum():
     assert near_one["pairs"] == 2
     assert near_one["incumbent"] == 1.0000000000000004
     assert near_one["candidate"] == 1.0000000000000004
+    assert near_one["improvement_pct"] == pytest.approx(2.4999999999999985e-14)
+    assert near_one["improvement_pct"] > 0
 
     huge = joint_verdict(
         [

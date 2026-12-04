@@ -1301,32 +1301,6 @@ def replay_joint_close_evidence(evidence_dir: Path) -> dict:
     return verdict
 
 
-def _paired_improvement_pct(
-    incumbent: float, candidate: float, better: str
-) -> float | None:
-    """Percent gain from the paired medians. Not the lane-receipt helper below."""
-    if (
-        type(incumbent) not in (int, float)
-        or type(candidate) not in (int, float)
-        or isinstance(incumbent, bool)
-        or isinstance(candidate, bool)
-        or incumbent == 0
-    ):
-        return None
-    try:
-        if not math.isfinite(incumbent) or not math.isfinite(candidate):
-            return None
-    except OverflowError:
-        return None
-    change = (candidate - incumbent) / incumbent * 100
-    if better == "lower":
-        change *= -1
-    try:
-        return change if math.isfinite(change) else None
-    except OverflowError:
-        return None
-
-
 def serve_parallel_ticket(
     round_dir: Path,
     ticket: str,
@@ -2204,11 +2178,9 @@ def _close_round_holding_lock(
             min_improvement_pct=min_improvement_pct,
             promotable=promotable,
         )
-        improvement = None
-        if "incumbent" in verdict and "candidate" in verdict:
-            improvement = _paired_improvement_pct(
-                verdict["incumbent"], verdict["candidate"], plan["metric"]["better"]
-            )
+        # The gate compared exact medians. The receipt keeps that percent,
+        # already rounded once, instead of recomputing it from display floats.
+        improvement = verdict.get("improvement_pct")
         evidence_kwargs = dict(
             replicas=replicas_meta,
             samples=gate_samples,

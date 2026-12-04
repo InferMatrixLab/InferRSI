@@ -2782,6 +2782,27 @@ ULP_JOINT_BENCH = (
     "path.write_text(json.dumps(body))\n"
 )
 
+SUBNORMAL_JOINT_BENCH = (
+    "import json, os, sys\n"
+    "from pathlib import Path\n"
+    "path = Path(sys.argv[1])\n"
+    "value = float(Path('knobs/a.txt').read_text())\n"
+    "if 'joint-close' in path.parts:\n"
+    "    device = (os.environ.get('CUDA_VISIBLE_DEVICES') or '').split(',')[0]\n"
+    "    side = path.parts[-3]\n"
+    "    ulp = float.fromhex('0x1p-1074')\n"
+    "    table = {\n"
+    "        ('0', 'baseline'): 2 * ulp,\n"
+    "        ('0', 'candidate'): 1 * ulp,\n"
+    "        ('1', 'baseline'): 3 * ulp,\n"
+    "        ('1', 'candidate'): 2 * ulp,\n"
+    "    }\n"
+    "    value = table[(device, side)]\n"
+    "body = {'metrics': {'latency_ms': value}, 'synthetic': True}\n"
+    "path.write_text(json.dumps(body))\n"
+)
+
+
 HUGE_JOINT_BENCH = (
     "import json, os, sys\n"
     "from pathlib import Path\n"
@@ -2911,6 +2932,11 @@ def test_close_promotes_when_float_medians_would_round_equal(tmp_path):
             device_ids=["0", "1"],
             minimum_pairs=2,
             env={"CUDA_VISIBLE_DEVICES": "{device}"},
+            metric={
+                "name": "latency_ms",
+                "better": "lower",
+                "min_improvement_pct": 1e-14,
+            },
         ),
         incumbent,
         round_dir,
@@ -2925,7 +2951,45 @@ def test_close_promotes_when_float_medians_would_round_equal(tmp_path):
     assert closed["status"] == "closed"
     assert closed["accepted"] is True
     assert closed["pairs"] == 2
+    assert closed["improvement_pct"] == pytest.approx(2.4999999999999985e-14)
+    assert closed["improvement_pct"] > 0
+    body = json.loads((round_dir / "close.json").read_text(encoding="utf-8"))
+    assert body["improvement_pct"] == closed["improvement_pct"]
     assert (round_dir / "close.json").exists()
+
+
+@requires_posix_round_storage
+def test_close_records_exact_gain_when_subnormal_medians_round_together(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    (incumbent / "bench.py").write_text(SUBNORMAL_JOINT_BENCH, encoding="utf-8")
+    round_dir = tmp_path / "round"
+    prepare(
+        _one_lane(
+            device_ids=["0", "1"],
+            minimum_pairs=2,
+            env={"CUDA_VISIBLE_DEVICES": "{device}"},
+            metric={
+                "name": "latency_ms",
+                "better": "lower",
+                "min_improvement_pct": 20,
+            },
+        ),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    (work / "bench.py").write_text(SUBNORMAL_JOINT_BENCH, encoding="utf-8")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["status"] == "closed"
+    assert closed["accepted"] is True
+    assert closed["improvement_pct"] == 40
+    body = json.loads((round_dir / "close.json").read_text(encoding="utf-8"))
+    assert body["improvement_pct"] == 40
 
 
 @requires_posix_round_storage

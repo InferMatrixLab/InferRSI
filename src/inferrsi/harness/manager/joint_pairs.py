@@ -21,6 +21,17 @@ def _median(values: list):
     return (Fraction(left) + Fraction(right)) / 2
 
 
+def _reported_pct(change):
+    """One JSON rounding of an exact percent. Comparison still uses the Fraction."""
+    if change is None:
+        return None
+    try:
+        reported = float(change)
+    except OverflowError:
+        return None
+    return reported if math.isfinite(reported) else None
+
+
 def _reported_median(value):
     """JSON-safe finite median for records. Comparison still uses the exact value."""
     if isinstance(value, Fraction):
@@ -309,9 +320,11 @@ def joint_verdict(
     incumbent = _median([item["incumbent"] for item in pairs])
     candidate = _median([item["candidate"] for item in pairs])
     improved = candidate < incumbent if better == "lower" else candidate > incumbent
+    change = _exact_improvement_pct(incumbent, candidate, better)
     reported = {
         "incumbent": _reported_median(incumbent),
         "candidate": _reported_median(candidate),
+        "improvement_pct": _reported_pct(change),
         "pairs": len(pairs),
         "dropped": dropped,
     }
@@ -321,7 +334,6 @@ def joint_verdict(
             "reason": "not strictly better",
             **reported,
         }
-    change = _exact_improvement_pct(incumbent, candidate, better)
     threshold = Fraction(min_improvement_pct)
     if change is None or change < threshold:
         return {
