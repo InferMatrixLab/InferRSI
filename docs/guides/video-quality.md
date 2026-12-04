@@ -289,18 +289,37 @@ step; synthetic fixtures are not model acceptance evidence.
 Without `--full-target`, the opt-in protocol performs these steps:
 
 1. Generate and score the complete immutable baseline, or verify its cache.
-2. Spend an attempt-specific risk allocation in the session ledger and freeze a
+2. Qualify the scorer using those retained baseline videos: compare full results
+   with the online scope layout and a different batch size with reversed metadata
+   and video order. Compare every bounded request count, exact-only dimension
+   score and the reconstructed original total. Cache the raw qualification evidence
+   under the protocol, scorer context and complete baseline-media identity.
+3. Spend an attempt-specific risk allocation in the session ledger and freeze a
    fresh random permutation, after the candidate source is fixed.
-3. Generate the requests needed to measure every exact-only dimension completely.
+4. Generate the requests needed to measure every exact-only dimension completely.
    Score those dimensions once using all their original metadata and reducers.
-4. Generate one complete batch from the remaining random order, score its
+5. Generate one complete batch from the remaining random order, score its
    applicable dimensions and update the total-loss confidence sequence.
-5. PASS when the interval's upper endpoint is at most the frozen allowed loss;
+6. PASS when the interval's upper endpoint is at most the frozen allowed loss;
    FAIL when its lower endpoint exceeds that loss. Otherwise dispatch the next
    batch. Missing/failed workers, broken evidence, unknown cleanup or an exhausted
    time budget give INCONCLUSIVE. They are never skipped and replaced by later cases.
-6. If all requests are needed, run the original complete scorer and use its exact
-   verdict, including equality at the threshold. A full run may do extra scoring.
+7. If all requests are generated, bypass the final batch scorer and run the original
+   complete scorer once, using its exact verdict including threshold equality.
+   Earlier batch scoring remains additional work when the run reaches exhaustion.
+
+Qualification generates no additional videos. A demonstrated count/score mismatch
+stops further qualification scoring, disables statistical admission, and the candidate
+uses complete generation/scoring
+without a statistical risk allocation. Missing, interrupted, changed or unconfirmed
+qualification evidence gives INCONCLUSIVE; it never authorizes an early PASS.
+Successful qualification scores the retained corpus with both variants and can be
+expensive. Later candidates/final reuse it only under the identical frozen baseline
+and scorer identities. This is empirical qualification on that corpus, not proof
+of batch invariance for every possible future video. Source auditing and the fixed
+potential-score assumption remain explicit.
+This repeated scoring of retained media is scorer-qualification evidence; it does
+not count as independent A/A generation, candidate completion or final execution.
 
 An early decision prevents dispatch of the remaining generator requests. The
 receipt distinguishes generated count, statistical prefix length and requests
@@ -373,7 +392,8 @@ journals or unconfirmed launches fail closed. Recovery does not reshuffle, retry
 unknown processes or reset risk by changing the baseline cache. Deliberately
 deleting an entire session is outside this accounting mechanism's threat model.
 
-Early completion retains every observed video's generation request, raw batch
+Early completion retains the raw scorer qualification, every observed video's
+generation request, raw batch
 scores, scope metadata, worker receipts, random order and immutable allocation.
 `video-quality assess` independently recomputes the original stopping decision
 from those files, without dispatching missing work. The retained copies support

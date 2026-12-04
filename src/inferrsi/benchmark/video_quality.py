@@ -148,8 +148,14 @@ def evaluate(protocol, candidate, baseline, directory, cache, *, phase, attempt,
     else:
         candidate_dir = directory / "candidate-quality"
         if "sequential" in plan and not force_full:
+            from . import video_quality_qualification as qualification
+            from .validators.vbench_sequential import layout
             from .video_quality_sequential import execute_sequential
 
+            if layout(plan)[2]:
+                qualified, _ = qualification.qualify(
+                    plan, protocol, baseline, baseline_dir, cache, launch=launch, deadline=deadline)
+                qualification.retain(qualified, candidate_dir / "scorer-qualification")
             execute_sequential(plan, protocol, candidate, candidate_dir, candidate_binding,
                                baseline_dir, allocate_risk=allocate_risk,
                                launch=launch, deadline=deadline, python=python)
@@ -158,6 +164,11 @@ def evaluate(protocol, candidate, baseline, directory, cache, *, phase, attempt,
                     launch=launch, deadline=deadline, python=python)
     assessment = vbench.assess(plan, baseline_dir, candidate_dir,
                               baseline_binding, candidate_binding)
+    if (candidate_dir / "scorer-qualification/completed.json").is_file():
+        from . import video_quality_qualification as qualification
+
+        assessment["scorer_batching_qualification"] = qualification.inspect(
+            plan, baseline_dir, candidate_dir / "scorer-qualification")
     check_assets(plan)
     after = vbench.executable_files_identity(protocol)
     after.pop("resources.json", None)

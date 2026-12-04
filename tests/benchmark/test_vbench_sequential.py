@@ -196,7 +196,7 @@ def test_full_result_replay_agrees_and_does_not_claim_real_savings(incremental, 
 def test_near_boundary_runs_full_original_scorer(incremental, tmp_path, monkeypatch):
     from inferrsi.benchmark.confidence_sequence import FiniteBettingCS
 
-    _, _, _, candidate, workers, _, run = incremental
+    plan, _, _, candidate, workers, _, run = incremental
     original_interval = FiniteBettingCS.interval
 
     def interval_before_exhaustion(self):
@@ -211,6 +211,11 @@ def test_near_boundary_runs_full_original_scorer(incremental, tmp_path, monkeypa
     assert result["verdict"] == "FAIL"
     assert result["assessment_basis"] == "full_target_measurement"
     assert workers.scored[-1] == "score"
+    assert workers.scored.count("score") == 2  # Baseline once, candidate exact once.
+    _, _, remaining = seq.layout(plan)
+    last = len(seq.blocks(plan, remaining)) - 1
+    assert f"score-batch-{last:06d}" not in workers.scored
+    assert sum(source == "candidate" for source, _ in workers.generated) == 65
     assert len(list((tmp_path / "r1/candidate-quality/media").glob("*/*.mp4"))) == 65
 
 
@@ -340,3 +345,77 @@ def test_only_complete_frozen_prefix_is_consumed(incremental):
     with pytest.raises(ValueError, match="contiguous prefix"):
         engine.add(wrong, {"scene": [1, []]}, {"scene": {order[1]: seq.rational(1)}})
     assert engine.seen == set(mandatory)
+
+
+@pytest.mark.parametrize("mismatch", ["counts", "exact_score"])
+def test_unqualified_scorer_falls_back_to_full_without_spending_risk(
+        incremental, monkeypatch, mismatch):
+    plan, _, _, _, workers, ledger, run = incremental
+    original = SyntheticWorkers.__call__
+
+    def order_sensitive(self, argv, protocol, step, deadline, _, **kwargs):
+        record = original(self, argv, protocol, step, deadline, _, **kwargs)
+        if step.name.startswith("qualify-"):
+            raw = vbench.read(step / "result.json")
+            if mismatch == "counts" and "scene" in raw["dimensions"]:
+                score = raw["dimensions"]["scene"]
+                score[1][0]["success_frame_count"] -= 1
+                score[1][0]["video_results"] -= 1 / 16
+                score[0] = sum(row["video_results"] for row in score[1]) / len(score[1])
+            if mismatch == "exact_score" and "imaging_quality" in raw["dimensions"]:
+                raw["dimensions"]["imaging_quality"][0] -= .001
+            write_json(step / "result.json", raw)
+        return record
+
+    monkeypatch.setattr(SyntheticWorkers, "__call__", order_sensitive)
+    result = run()
+    assert result["verdict"] == "PASS"
+    assert result["assessment_basis"] == "full_target_measurement"
+    assert result["scorer_batching_qualification"]["qualified"] is False
+    assert not ledger.exists()
+    qualification_calls = [stage for stage in workers.scored if stage.startswith("qualify-")]
+    assert len(qualification_calls) == (2 if mismatch == "counts" else 1)
+    assert not any(stage.startswith("score-batch-") for stage in workers.scored)
+    assert sum(source == "candidate" for source, _ in workers.generated) == len(plan["requests"])
+
+
+def test_scorer_qualification_is_cached_for_the_same_retained_baseline(incremental):
+    _, _, _, _, workers, _, run = incremental
+    assert run()["scorer_batching_qualification"]["qualified"] is True
+    qualified_stages = [stage for stage in workers.scored if stage.startswith("qualify-")]
+    assert qualified_stages
+    assert run(attempt="r2")["verdict"] == "PASS"
+    assert [stage for stage in workers.scored if stage.startswith("qualify-")] == qualified_stages
+
+
+def test_qualification_unknown_launch_prevents_candidate_dispatch(incremental):
+    _, _, _, _, workers, ledger, run = incremental
+    workers.interrupt_at = "qualify-000001"
+    with pytest.raises(ValueError, match="synthetic interruption"):
+        run()
+    workers.interrupt_at = None
+    with pytest.raises(ValueError, match="Unconfirmed quality launch"):
+        run()
+    assert not ledger.exists()
+    assert not any(source == "candidate" for source, _ in workers.generated)
+
+
+@pytest.mark.parametrize("change", ["missing", "other_baseline"])
+def test_partial_admission_requires_bound_qualification_evidence(incremental, tmp_path, change):
+    plan, _, _, _, _, _, run = incremental
+    result = run()
+    directory = tmp_path / "r1/candidate-quality"
+    certificate = directory / "scorer-qualification/completed.json"
+    manifest = vbench.read(directory / "completed.json")
+    if change == "missing":
+        certificate.unlink()
+        manifest["evidence"].pop("scorer-qualification/completed.json")
+    else:
+        record = vbench.read(certificate)
+        record["identity"]["baseline_evidence_sha256"] = "different synthetic corpus"
+        write_json(certificate, record)
+        manifest["evidence"]["scorer-qualification/completed.json"] = sha256(certificate)
+    write_json(directory / "completed.json", manifest)
+    assert vbench.assess(plan, tmp_path / "r1/baseline-evidence", directory,
+                         result["baseline_identity"], result["candidate_identity"])[
+                             "verdict"] == "INCONCLUSIVE"

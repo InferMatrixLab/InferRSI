@@ -31,6 +31,7 @@ def evaluator_identity():
         "validators/vbench.py", "validators/vbench_context.py", "validators/video.py",
         "video_quality.py",
         "confidence_sequence.py", "validators/vbench_sequential.py", "video_quality_sequential.py",
+        "video_quality_qualification.py",
     )}
 
 

@@ -24,6 +24,8 @@ delivers Knowledge context where the workflow calls for it.
   replay, bounded count adapters and generation-saving statistical stopping.
   [`confidence_sequence.py`](confidence_sequence.py) owns the pure finite-population
   statistical engine; Harness owns persistent whole-session risk accounting.
+  [`video_quality_qualification.py`](video_quality_qualification.py) checks scoped
+  scoring against retained complete baseline results before statistical admission.
 - [`indexer_comparison.py`](indexer_comparison.py) holds pure CPU comparison
   and descriptive scoring rules for two Indexer `RankingPolicy` arms over
   normalized retrieval/delivery facts (`inferrsi benchmarks indexer-compare`).

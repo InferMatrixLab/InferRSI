@@ -100,6 +100,16 @@ def execute_sequential(plan, protocol, source, directory, binding, baseline_dir,
         execute(plan, protocol, source, directory, binding, launch=launch,
                 deadline=deadline, python=python)
         return
+    from . import video_quality_qualification as qualification
+
+    directory.mkdir(parents=True, exist_ok=True)
+    _frozen(directory / "identity.json", binding)
+    certificate = directory / "scorer-qualification"
+    if not (certificate / "completed.json").is_file() or not qualification.inspect(
+            plan, baseline_dir, certificate)["qualified"]:
+        execute(plan, protocol, source, directory, binding, launch=launch,
+                deadline=deadline, python=python)
+        return
     if allocate_risk is None:
         raise ValueError("Sequential execution requires a persistent session risk allocator")
     directory.mkdir(parents=True, exist_ok=True)
@@ -155,6 +165,8 @@ def execute_sequential(plan, protocol, source, directory, binding, baseline_dir,
                       [python, str(protocol / "adapter/generate.py"), "--candidate", str(source),
                        "--request", str(path), "--result", "{result}"],
                       protocol=protocol, launch=launch, deadline=deadline, environment=environment)
+        if len(engine.seen) + len(scope["request_ids"]) == len(plan["requests"]):
+            break  # The last batch needs the exact scorer only; preserve its deadline budget.
         scope_path = directory / "scopes" / f"{index:06d}.json"
         _frozen(scope_path, scope)
         by_prompt = {}
@@ -179,8 +191,6 @@ def execute_sequential(plan, protocol, source, directory, binding, baseline_dir,
                   environment=vbench_context.worker_environment(plan, scratch))
         scores, values = observe_block(plan, directory, binding, scope, index)
         engine.add(scope, scores, values)
-        if len(engine.seen) == len(plan["requests"]):
-            break  # Full coverage uses the exact scorer even if a CS has become empty.
         result = engine.result()
         # At exhaustion the original full scorer is the exact oracle, including
         # equality at the gate and dimensions not supported by the count adapter.
@@ -203,6 +213,11 @@ def assess_sequential(plan, baseline_dir, directory, baseline_binding, binding):
                 or binding["protocol_sha256"] != vbench.digest(plan)):
             raise ValueError("Sequential evaluator/protocol identity changed")
         vbench.inspect_run(plan, baseline_dir, baseline_binding)
+        from . import video_quality_qualification as qualification
+
+        qualified = qualification.inspect(plan, baseline_dir, directory / "scorer-qualification")
+        if not qualified["qualified"]:
+            raise ValueError("Statistical admission requires retained scorer batch qualification")
         completion = vbench.read(directory / "completed.json")
         if (not isinstance(completion, dict) or completion["identity"] != binding
                 or completion["mode"] != "sequential"):
@@ -232,7 +247,7 @@ def assess_sequential(plan, baseline_dir, directory, baseline_binding, binding):
         if type(count) is not int or not 1 <= count <= len(schedule):
             raise ValueError("Invalid sequential completed prefix")
         required = {"identity.json", "risk-allocation.json", "random-order.json",
-                    "execution-plan.json"}
+                    "execution-plan.json", "scorer-qualification/completed.json"}
         for index, scope in enumerate(schedule[:count]):
             required.update({f"scopes/{index:06d}.json", f"scopes/{index:06d}.metadata.json",
                              f"steps/score-batch-{index:06d}/execution.json",
@@ -251,6 +266,7 @@ def assess_sequential(plan, baseline_dir, directory, baseline_binding, binding):
             raise ValueError("Sequential completion lacks matching complete stopping evidence")
         return {**result, **actual, "baseline_identity": baseline_binding,
                 "candidate_identity": binding,
+                "scorer_batching_qualification": qualified,
                 "reason": "time_uniform_relative_loss_gate"}
     except (OSError, ValueError, KeyError, TypeError, ArithmeticError) as error:
         return {**result, "reason": "incomplete_or_invalid_quality_evidence", "detail": str(error)}
