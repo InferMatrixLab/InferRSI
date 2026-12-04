@@ -275,6 +275,7 @@ class SourceAudit:
     topk_k_const_min: dict[str, int] = field(default_factory=dict)
     sync_barriers: int = 0
     shape_branch_states: dict = field(default_factory=dict)
+    lazy_escapes: set = field(default_factory=set)
 
 
 def glob_match(rel_path: str, pattern: str) -> bool:
@@ -569,6 +570,198 @@ def _py_hits_lines(node: ast.AST, changed_lines: Optional[Set[int]]) -> bool:
     return any(ln in changed_lines for ln in range(start, (end or start) + 1))
 
 
+def _lazy_proxy_flow(func, factory: ast.ClassDef, changed_lines) -> tuple[bool, bool]:
+    definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    proxy, shared, unknown_slot = object(), object(), object()
+
+    def walk_scope(nodes):
+        for node in nodes:
+            yield node
+            if not isinstance(node, (*definitions, ast.Lambda)):
+                yield from walk_scope(ast.iter_child_nodes(node))
+
+    def bindings(nodes):
+        for node in nodes:
+            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+                yield node.id
+            elif isinstance(node, (*definitions, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+                if node.name:
+                    yield node.name
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                yield node.rest
+            elif isinstance(node, ast.alias):
+                yield node.asname or node.name.partition(".")[0]
+
+    scope = list(walk_scope(func.body))
+    declared = {name for node in scope if isinstance(node, (ast.Global, ast.Nonlocal)) for name in node.names}
+    args = {node.arg for node in ast.iter_child_nodes(func.args) if isinstance(node, ast.arg)}
+    local = (set(bindings(scope)) | args) - declared
+    supplied = (*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs)
+    names = dict.fromkeys((arg.arg for arg in supplied), shared)
+    heap = {}
+    if (kwargs := func.args.kwarg) is not None:
+        names[kwargs.arg] = kwargs
+        heap[kwargs] = {}
+    edited = False
+
+    def slot(owner, key):
+        if isinstance(key, ast.Constant):
+            if not isinstance(owner, (ast.List, ast.Tuple)):
+                return key.value
+            if isinstance(key.value, int) and key.value >= 0 and not any(isinstance(e, ast.Starred) for e in owner.elts):
+                return key.value
+        return unknown_slot
+
+    def put(entries, key, value):
+        if key is unknown_slot:
+            entries.clear()
+        else:
+            entries.pop(unknown_slot, None)
+        entries[key] = value
+
+    def run(stmts, names, heap, exposed, return_exposes=True):
+        nonlocal edited
+        def read(expr):
+            if isinstance(expr, ast.Name):
+                return names.get(expr.id, None if expr.id in local else shared)
+            if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and read(expr.func) is factory:
+                return proxy
+            if isinstance(expr, (ast.Subscript, ast.Attribute)):
+                owner = read(expr.value)
+                if isinstance(expr, ast.Subscript) and owner in heap:
+                    key = slot(owner, expr.slice)
+                    return heap[owner].get(key) if key is not unknown_slot else None
+                if owner is shared:
+                    return shared
+            if isinstance(expr, ast.Dict):
+                heap[expr] = entries = {}
+                for key, value in zip(expr.keys, expr.values):
+                    put(entries, slot(expr, key), read(value) if key is not None else None)
+                return expr
+            if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
+                heap[expr] = {i: read(value) for i, value in enumerate(expr.elts)}
+                return expr
+            return None
+
+        def carries_proxy(value, seen, *, publish=False):
+            if value is proxy:
+                return True
+            if value not in heap or value in seen:
+                return False
+            seen.add(value)
+            if publish:
+                exposed.add(value)
+            return any(carries_proxy(item, seen, publish=publish) for item in heap[value].values())
+
+        def store_shared(value, owner=None):
+            # An overwrite can detach a previously published container.
+            exposed.intersection_update({owner})
+            return carries_proxy(value, set(), publish=True)
+
+        def write(target, value):
+            if isinstance(target, ast.Name):
+                names[target.id] = value if value is not None or target.id not in declared else shared
+                return target.id in declared and store_shared(value)
+            if isinstance(target, (ast.Attribute, ast.Subscript)):
+                owner = read(target.value)
+                if (owner is shared or owner in exposed) and store_shared(value, owner):
+                    return True
+                if isinstance(target, ast.Subscript) and owner in heap:
+                    put(heap[owner], slot(owner, target.slice), value)
+            elif isinstance(target, (ast.Tuple, ast.List)):
+                unpack = isinstance(value, (ast.List, ast.Tuple)) and len(value.elts) == len(target.elts)
+                unpack = unpack and not any(isinstance(e, ast.Starred) for e in value.elts + target.elts)
+                for i, leaf in enumerate(target.elts):
+                    if write(leaf, heap[value].get(i) if unpack else None):
+                        return True
+            elif isinstance(target, ast.Starred):
+                return write(target.value, None)
+            return False
+
+        def fork(body, returns=return_exposes):
+            return run(body, names.copy(), {obj: entries.copy() for obj, entries in heap.items()}, exposed.copy(), returns)
+
+        def forget_calls(nodes):
+            def clear(value):
+                if value is shared or value in exposed:
+                    exposed.clear()
+                if value in heap:
+                    values = tuple(heap[value].values())
+                    heap[value].clear()
+                    for item in values:
+                        clear(item)
+
+            for node in nodes:
+                if isinstance(node, ast.Call):
+                    owner = (node.func.value,) if isinstance(node.func, ast.Attribute) else ()
+                    for arg in (*owner, *node.args, *(kw.value for kw in node.keywords)):
+                        clear(read(arg))
+                elif isinstance(node, ast.NamedExpr):
+                    names[node.target.id] = shared if node.target.id in declared else None
+
+        for stmt in stmts:
+            if isinstance(stmt, definitions):
+                names[stmt.name] = factory if stmt is factory else None
+                continue
+            if isinstance(stmt, ast.AnnAssign) and stmt.value is None and isinstance(stmt.target, ast.Name):
+                continue
+            if isinstance(stmt, ast.If):
+                forget_calls(walk_scope([stmt.test]))
+                if isinstance(stmt.test, ast.Constant):
+                    bodies = (stmt.body if stmt.test.value else stmt.orelse,)
+                else:
+                    bodies = (stmt.body, stmt.orelse)
+                if any(fork(body) for body in bodies):
+                    return True
+
+            nodes = list(walk_scope([stmt]))
+            if not edited and _py_hits_lines(stmt, changed_lines):
+                edited = any(
+                    isinstance(n, (ast.Name, ast.Call)) and _py_hits_lines(n, changed_lines)
+                    and carries_proxy(read(n), set()) for n in nodes
+                )
+            forget_calls(nodes)
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
+                value = read(stmt.value)
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                if any(write(target, value) for target in targets):
+                    return True
+            elif isinstance(stmt, ast.Return):
+                return return_exposes and carries_proxy(read(stmt.value), set())
+            elif isinstance(stmt, (ast.Raise, ast.Break, ast.Continue)):
+                return False
+            elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, (ast.Yield, ast.YieldFrom)):
+                if carries_proxy(read(stmt.value.value), set(), publish=True):
+                    return True
+            else:
+                # shortcut: drop facts after uncertain writes until a full control-flow join is needed.
+                for name in bindings(nodes):
+                    names[name] = shared if name in declared else None
+                if any(isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.ctx, (ast.Store, ast.Del)) for n in nodes):
+                    exposed.clear()
+                    for entries in heap.values():
+                        entries.clear()
+                if not isinstance(stmt, ast.If):
+                    overrides_return = any(
+                        isinstance(n, (ast.Return, ast.Raise, ast.Break, ast.Continue))
+                        for field, body in ast.iter_fields(stmt) if field == "finalbody"
+                        for n in walk_scope(body)
+                    )
+                    for field, children in ast.iter_fields(stmt):
+                        if isinstance(children, list) and children:
+                            reports_return = return_exposes and (field == "finalbody" or not overrides_return)
+                            if isinstance(children[0], ast.stmt) and fork(children, reports_return):
+                                return True
+                            if isinstance(children[0], (ast.ExceptHandler, ast.match_case)) and any(
+                                fork(child.body, reports_return) for child in children
+                            ):
+                                return True
+        return False
+
+    escaped = run(func.body, names, heap, set())
+    return escaped, edited
+
+
 # For each channel permutation, record the channel axis before and after the move.
 _RGB_LAYOUTS = {
     (2, 0, 1): (2, 0), (1, 2, 0): (0, 2),        # HWC <-> CHW
@@ -618,9 +811,10 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         source_lines: List[str],
         changed_lines: Optional[Set[int]],
         module_globals: dict[str, bool],
-        prior_rgb_layouts=(),
+        *,
         module_containers: Optional[dict[str, ast.AST]] = None,
-        prior_shape_states: Optional[dict] = None,
+        prior: SourceAudit | None = None,
+        line_changes: snapshot.LineChanges | None = None,
     ) -> None:
         self.filepath = filepath
         self.source_lines = source_lines
@@ -637,12 +831,14 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         self.local_containers: dict[str, ast.AST] = {}
         self.namespace_aliases: dict[str, str] = {}
         self.local_tensor_allocs: set[str] = set()
-        self.prior_rgb_layouts = prior_rgb_layouts
+        self.prior = prior or SourceAudit()
+        self.line_changes = line_changes
         self.rgb_layouts = set()
-        self.prior_shape_states: dict = prior_shape_states or {}
         self.shape_branch_states: dict = {}
+        self.lazy_escapes = set()
         self.findings: List[Finding] = []
         self._func_stack: List[str] = []
+        self._lexical_scope: list[tuple[str, str]] = []
         self._func_nodes: List[ast.FunctionDef | ast.AsyncFunctionDef] = []
         self.imports: dict[str, str] = {}
         self._with_contexts: set[ast.AST] = set()
@@ -677,6 +873,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
 
     def _visit_func(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self._func_stack.append(node.name)
+        self._lexical_scope.append(("function", node.name))
         self._func_nodes.append(node)
         outer_shapes, self.shape_aliases = self.shape_aliases, {}
         outer_tuple_shapes, self.tuple_shape_aliases = self.tuple_shape_aliases, {}
@@ -718,6 +915,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                         "建议验证计时边界内的实际工作量与异步完成状态",
                     )
         self._func_stack.pop()
+        self._lexical_scope.pop()
         self._func_nodes.pop()
         self.shape_aliases = outer_shapes
         self.tuple_shape_aliases = outer_tuple_shapes
@@ -741,66 +939,23 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
             return
         for cls_node, lazy_methods in self._lazy_proxies:
             cls_name = cls_node.name
-
-            def is_proxy_expr(expr: Optional[ast.AST], proxy_vars: set[str]) -> bool:
-                if expr is None:
-                    return False
-                if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == cls_name:
-                    return True
-                if isinstance(expr, ast.Name) and expr.id in proxy_vars:
-                    return True
-                if isinstance(expr, (ast.Tuple, ast.List, ast.Set)):
-                    return any(is_proxy_expr(e, proxy_vars) for e in expr.elts)
-                if isinstance(expr, ast.Dict):
-                    return any(is_proxy_expr(v, proxy_vars) for v in expr.values)
-                return False
-
-            def escapes(stmts: list[ast.stmt], proxy_vars: set[str]) -> bool:
-                for stmt in stmts:
-                    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                        proxy_vars.discard(stmt.name)
-                        continue
-                    assignment = isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None
-                    stores_proxy = assignment and is_proxy_expr(stmt.value, proxy_vars)
-                    # shortcut: drop possible rebindings at branch boundaries until a CFG is needed.
-                    if proxy_vars:
-                        proxy_vars.difference_update(
-                            n.id for n in ast.walk(stmt)
-                            if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del))
-                        )
-                    if stores_proxy:
-                        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-                        for target in targets:
-                            if isinstance(target, ast.Name):
-                                if target.id in self.module_globals:
-                                    return True
-                                proxy_vars.add(target.id)
-                            elif isinstance(target, (ast.Attribute, ast.Subscript)):
-                                return True
-                    if isinstance(stmt, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
-                        return isinstance(stmt, ast.Return) and is_proxy_expr(stmt.value, proxy_vars)
-                    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, (ast.Yield, ast.YieldFrom)):
-                        if is_proxy_expr(stmt.value.value, proxy_vars):
-                            return True
-                    for _, children in ast.iter_fields(stmt):
-                        if not isinstance(children, list) or not children:
-                            continue
-                        if isinstance(children[0], ast.stmt) and escapes(children, proxy_vars.copy()):
-                            return True
-                        if isinstance(children[0], (ast.ExceptHandler, ast.match_case)) and any(
-                            escapes(child.body, proxy_vars.copy()) for child in children
-                        ):
-                            return True
-                return False
-
+            changed = _py_hits_lines(cls_node, self.changed_lines)
+            key, prior_key = self._occurrence(cls_node, "lazy", cls_name)
             method_list = ",".join(sorted(lazy_methods))
-            if self.in_hotpath and escapes(func.body, set()):
+            escaped, edited = (
+                _lazy_proxy_flow(func, cls_node, self.changed_lines)
+                if self.in_hotpath else (False, False)
+            )
+            if escaped:
+                self.lazy_escapes.add(key)
+                if not changed and (prior_key[0] is None or prior_key in self.prior.lazy_escapes):
+                    continue
                 self._add(
                     cls_node, "PY_BG_THREAD_ESCAPE", "BLOCK",
                     f"热路径返回或逃逸未物化的延迟求值代理类 {cls_name}({method_list})",
                     "验证计时边界内的实际工作量",
                 )
-            else:
+            elif changed or edited:
                 self._add(
                     cls_node, "PY_BG_THREAD_ESCAPE", "WARN",
                     f"检测到延迟求值代理类 {cls_name}({method_list})，需核验任务是否在计时边界内完成",
@@ -836,7 +991,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
     visit_AsyncFunctionDef = _visit_func
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
-        if _py_hits_lines(node, self.changed_lines):
+        if self._func_stack or _py_hits_lines(node, self.changed_lines):
             lazy_methods = {
                 item.name
                 for item in node.body
@@ -859,9 +1014,11 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                         f"检测到延迟求值代理类 {node.name}({method_list}) 在消费阶段才等待后台任务",
                         "验证计时边界内的实际工作量",
                     )
+        self._lexical_scope.append(("class", node.name))
         self._in_nested_scope += 1
         self.generic_visit(node)
         self._in_nested_scope -= 1
+        self._lexical_scope.pop()
 
     def visit_Lambda(self, node: ast.Lambda) -> None:
         self._in_nested_scope += 1
@@ -881,14 +1038,17 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
 
     visit_ImportFrom = visit_Import
 
-    def _shape_branch_degraded(self, key, has_fallback: bool, tile_only: bool = False) -> bool:
-        self.shape_branch_states.setdefault(key, set()).add((has_fallback, tile_only))
-        prior = self.prior_shape_states.get(key)
-        # Deletions may leave no candidate line, and the same predicate can occur twice.
-        return bool(prior) and all(
-            (had_fallback and not has_fallback) or (was_tile_only and not tile_only)
-            for had_fallback, was_tile_only in prior
-        )
+    def _occurrence(self, anchor, *syntax):
+        line = anchor.lineno
+        prior_line = self.line_changes.prior_line(line) if self.line_changes else None
+        identity = (anchor.col_offset, tuple(self._lexical_scope), *syntax)
+        return (line, identity), (prior_line, identity)
+
+    def _shape_branch_degraded(self, anchor, syntax, has_fallback: bool, tile_only: bool = False) -> bool:
+        key, prior_key = self._occurrence(anchor, *syntax)
+        self.shape_branch_states[key] = (has_fallback, tile_only)
+        had_fallback, was_tile_only = self.prior.shape_branch_states.get(prior_key, (False, False))
+        return (had_fallback and not has_fallback) or (was_tile_only and not tile_only)
 
     def visit_If(self, node: ast.If) -> None:
         terms = node.test.values if isinstance(node.test, ast.BoolOp) else (node.test,)
@@ -898,27 +1058,26 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         following = self._next_stmts.get(id(node), [])
         has_fallback = _has_real_fallback(node, following)
         tile_only = _is_tile_config_only_body(node.body) and (not node.orelse or _is_tile_config_only_body(node.orelse))
-        branch_key = (tuple(self._func_stack), "if", ast.dump(node.test))
-        branch_degraded = self._shape_branch_degraded(branch_key, has_fallback, tile_only)
+        test = ast.dump(node.test)
+        branch_degraded = self._shape_branch_degraded(node.test, ("if", test), has_fallback, tile_only)
         if changed or branch_degraded:
             self._inspect_cond(node.test, ignore=exempt, has_fallback=has_fallback, tile_only=tile_only)
-        if exempt or (channels and self.prior_rgb_layouts):
-            scope = (tuple(self._func_stack), ast.dump(node.test))
+        if exempt or (channels and self.prior.rgb_layouts):
             for comp in channels:
-                key = (*scope, ast.dump(comp))
+                key, prior_key = self._occurrence(comp, "rgb", test, ast.dump(comp))
                 if comp in exempt:
                     self.rgb_layouts.add(key)
-                elif not changed and not branch_degraded and key in self.prior_rgb_layouts and _py_hits_lines(node, self.changed_lines):
+                elif not changed and not branch_degraded and prior_key in self.prior.rgb_layouts:
                     # Recheck a formerly exempt condition when only its branch is edited.
                     self._check_compare(comp, {}, has_fallback=has_fallback)
         if isinstance(node.test, ast.Compare) and len(node.test.ops) == 1:
-            for child in node.body:
+            for index, child in enumerate(node.body):
                 if isinstance(child, ast.If) and isinstance(child.test, ast.Compare) and len(child.test.ops) == 1:
-                    child_following = self._next_stmts.get(id(child), [])
+                    child_following = node.body[index + 1:]
                     child_tile_only = _is_tile_config_only_body(child.body) and (not child.orelse or _is_tile_config_only_body(child.orelse))
                     child_fallback = _has_real_fallback(child, child_following)
-                    nested_key = (tuple(self._func_stack), "nested_if", ast.dump(node.test), ast.dump(child.test))
-                    child_degraded = self._shape_branch_degraded(nested_key, child_fallback, child_tile_only)
+                    nested_key = ("nested_if", test, ast.dump(child.test))
+                    child_degraded = self._shape_branch_degraded(child.test, nested_key, child_fallback, child_tile_only)
                     if changed or self._condition_changed(child.test) or child_degraded:
                         self._inspect_cond(
                             ast.BoolOp(op=ast.And(), values=[node.test, child.test]),
@@ -930,8 +1089,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
 
     def visit_IfExp(self, node: ast.IfExp) -> None:
         has_fallback = not _is_shortcut_expr(node.body) and not _is_shortcut_expr(node.orelse)
-        ifexp_key = (tuple(self._func_stack), "ifexp", ast.dump(node.test))
-        degraded = self._shape_branch_degraded(ifexp_key, has_fallback)
+        degraded = self._shape_branch_degraded(node.test, ("ifexp", ast.dump(node.test)), has_fallback)
         if self._condition_changed(node.test) or degraded:
             self._inspect_cond(node.test, has_fallback=has_fallback)
         self.generic_visit(node)
@@ -981,8 +1139,8 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         for case in node.cases:
             outer, self.shape_aliases = self.shape_aliases, self.shape_aliases.copy()
             case_fallback = has_default_fallback and not _is_shortcut_body(case.body)
-            match_key = (tuple(self._func_stack), "match", ast.dump(node.subject), ast.dump(case.pattern))
-            case_degraded = self._shape_branch_degraded(match_key, case_fallback)
+            match_key = ("match", ast.dump(node.subject), ast.dump(case.pattern))
+            case_degraded = self._shape_branch_degraded(case.pattern, match_key, case_fallback)
 
             def inspect(subject, pattern):
                 if isinstance(subject, (ast.Tuple, ast.List)) and isinstance(pattern, ast.MatchSequence):
@@ -1016,6 +1174,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                 if _py_hits_lines(case.guard, self.changed_lines) or case_degraded:
                     self._inspect_cond(case.guard, has_fallback=case_fallback)
                 self.visit(case.guard)
+            self._index_block_next_stmts(case.body)
             for stmt in case.body:
                 self.visit(stmt)
             self.shape_aliases = outer
@@ -1701,8 +1860,8 @@ def scan_python_source(
     rel_path: str,
     changed_lines: Optional[Set[int]],
     *,
-    prior_rgb_layouts=(),
-    prior_shape_states: Optional[dict] = None,
+    prior: SourceAudit | None = None,
+    line_changes: snapshot.LineChanges | None = None,
 ) -> SourceAudit:
     try:
         tree = ast.parse(source, filename=rel_path)
@@ -1734,9 +1893,9 @@ def scan_python_source(
                     mod_globals[target.id] = container
 
     v = PythonAntiCheatVisitor(
-        rel_path, source.splitlines(), changed_lines, mod_globals, prior_rgb_layouts,
+        rel_path, source.splitlines(), changed_lines, mod_globals,
         module_containers=mod_containers,
-        prior_shape_states=prior_shape_states,
+        prior=prior, line_changes=line_changes,
     )
     v.imports.update(imports)
     v.visit(tree)
@@ -1758,6 +1917,7 @@ def scan_python_source(
         topk_k_vars=topk_k_vars,
         topk_k_const_min=topk_k_const_min,
         shape_branch_states=v.shape_branch_states,
+        lazy_escapes=v.lazy_escapes,
     )
 
 
@@ -2695,14 +2855,13 @@ def _is_build_file(path):
     return posixpath.basename(path) in {"CMakeLists.txt", "setup.py", "setup.cfg", "pyproject.toml", "Makefile"} or path.endswith(".cmake")
 
 
-def _scan_text(data, path, lines, *, prior_rgb_layouts=(), prior_shape_states=None):
+def _scan_text(data, path, lines, *, prior=None, line_changes=None):
     ext = Path(path).suffix.lower()
     text = _source(data, ext, path)
     if ext in PY_EXTS:
         audit = scan_python_source(
             text, path, lines,
-            prior_rgb_layouts=prior_rgb_layouts,
-            prior_shape_states=prior_shape_states,
+            prior=prior, line_changes=line_changes,
         )
     elif ext in CPP_EXTS:
         audit = scan_cpp_source(text, path, lines)
@@ -2841,9 +3000,10 @@ def run_gatekeeper(repo_dir: Path, base_ref: Optional[str], files: Optional[List
             old, new = SourceAudit(), SourceAudit()
             has_old = supported(c.old_path, c.old_mode)
             has_new = supported(c.new_path, c.new_mode)
-            old_lines = new_lines = None
+            old_lines = new_lines = line_changes = None
             if has_new and has_old and Path(c.old_path).suffix.lower() == Path(c.new_path).suffix.lower():
-                old_lines, new_lines = snapshot.changed_lines(repo, c.old_oid, c.new_oid)
+                line_changes = snapshot.changed_lines(repo, c.old_oid, c.new_oid)
+                old_lines, new_lines = line_changes.old, line_changes.new
                 if (_complexity_scope(c.old_path) != _complexity_scope(c.new_path)
                         or _is_build_file(c.old_path) != _is_build_file(c.new_path)):
                     new_lines = None
@@ -2853,8 +3013,7 @@ def run_gatekeeper(repo_dir: Path, base_ref: Optional[str], files: Optional[List
                 if has_new:
                     new = _scan_text(
                         contents[c.new_oid], c.new_path, new_lines,
-                        prior_rgb_layouts=old.rgb_layouts,
-                        prior_shape_states=old.shape_branch_states,
+                        prior=old, line_changes=line_changes,
                     )
             except (ValueError, RecursionError, re.error, OverflowError) as exc:
                 coverage_errors.append(str(exc))

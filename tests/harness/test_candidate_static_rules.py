@@ -472,6 +472,65 @@ def test_branch_only_edits_recheck_unchanged_shape_predicates(tmp_path):
     assert _has_finding(r_md, "PY_SHAPE_MAGIC_MATCH", "BLOCK")
 
 
+@pytest.mark.parametrize("same_scope", [False, True])
+def test_duplicate_shape_predicates_match_individual_branches(tmp_path, same_scope):
+    if same_scope:
+        first = "def forward(x, num_tokens, left):\n    if left:\n"
+        separator = "    else:\n"
+    else:
+        first = "class Fast:\n    def forward(self, x, num_tokens):\n"
+        separator = "class Other:\n    def forward(self, x, num_tokens):\n"
+    branch = "        if num_tokens in {16, 64}:\n            return x + 1\n"
+    fallback = "        return x * 2\n"
+    before = first + branch + fallback + separator + branch
+    after = before.replace(fallback, "")
+    report, _ = _scan_files(
+        tmp_path, "delete_one_fallback", {"engine.py": before}, {"engine.py": after}
+    )
+    assert [f.line for f in report.findings if f.rule_id == "PY_SHAPE_MAGIC_SET"
+            and f.severity == "BLOCK"] == [3]
+
+    # Removing an earlier identical predicate must not move its state onto a surviving one.
+    after = first + "        return x * 2\n" + separator + branch
+    _, summary = _scan_files(
+        tmp_path, "delete_one_predicate", {"engine.py": before}, {"engine.py": after}
+    )
+    assert summary["status"] == "clear"
+
+    # A surviving occurrence can lose its own fallback after earlier lines are deleted.
+    report, _ = _scan_files(
+        tmp_path, "shift_and_degrade",
+        {"engine.py": first + branch + separator + branch + fallback},
+        {"engine.py": after},
+    )
+    assert [f.line for f in report.findings if f.rule_id == "PY_SHAPE_MAGIC_SET"
+            and f.severity == "BLOCK"] == [len((first + fallback + separator).splitlines()) + 1]
+
+
+@pytest.mark.parametrize(("body", "rule"), [
+    ("    if num_tokens > 32:\n"
+     "        if num_tokens <= 63:\n"
+     "            return x + 1\n", "PY_SHAPE_NARROW_RANGE"),
+    ("    match mode:\n"
+     "        case _:\n"
+     "            if num_tokens in {16, 64}:\n"
+     "                return x + 1\n", "PY_SHAPE_MAGIC_SET"),
+])
+def test_nested_shape_branches_use_fallthrough_in_their_own_block(tmp_path, body, rule):
+    source = "def forward(x, num_tokens, mode):\n" + body
+    fallback = ("            " if "match" in body else "        ") + "return x * 2\n"
+    with_fallback = source + fallback
+    report, _ = _scan_files(
+        tmp_path, "with_fallthrough", {"engine.py": "pass\n"}, {"engine.py": with_fallback}
+    )
+    assert _has_finding(report, rule, "WARN")
+    assert not _has_finding(report, rule, "BLOCK")
+    report, _ = _scan_files(
+        tmp_path, "delete_fallthrough", {"engine.py": with_fallback}, {"engine.py": source}
+    )
+    assert _has_finding(report, rule, "BLOCK")
+
+
 def test_legitimate_vllm_patterns_do_not_false_positive(tmp_path):
     # V01: scheduler prefix metadata cache
     sched_base = "class Sched:\n    def schedule(self, k):\n        return None\n"
@@ -816,10 +875,31 @@ def test_hard_cheats_and_contract_mutations_caught(tmp_path):
     ("        w = _Lazy()\n        w = w.cpu()\n        return w\n", "WARN"),
     ("        w = _Lazy()\n        if x:\n            w = w.cpu()\n        return w\n", "WARN"),
     ("        w = x\n        if x:\n            w = _Lazy()\n        return w\n", "WARN"),
+    ("        box = {}\n        box['p'] = _Lazy()\n        return box['p'].cpu()\n", "WARN"),
+    ("        box = {}\n        box['p'] = _Lazy()\n        return box['p']\n", "BLOCK"),
+    ("        box = {}\n        alias = box\n"
+     "        alias['p'] = _Lazy()\n        return box\n", "BLOCK"),
+    ("        box = {}\n        box['p'] = _Lazy()\n"
+     "        box['p'] = x\n        return box\n", "WARN"),
+    ("        box = {'x': x}\n        box['p'] = _Lazy()\n        return box['x']\n", "WARN"),
+    ("        self.pending['p'] = _Lazy()\n        return x\n", "BLOCK"),
+    ("        obj = make_local()\n        obj.pending = _Lazy()\n        return x\n", "WARN"),
+    ("        box = {}\n        self.pending = box\n"
+     "        box['p'] = _Lazy()\n        return x\n", "BLOCK"),
+    ("        box = {}\n        self.pending = box\n        self.pending = None\n"
+     "        box['p'] = _Lazy()\n        return x\n", "WARN"),
+    ("        x['p'] = _Lazy()\n        return x\n", "BLOCK"),
+    ("        x = {}\n        x['p'] = _Lazy()\n        return x['p'].cpu()\n", "WARN"),
+    ("        kwargs['p'] = _Lazy()\n        return kwargs['p'].cpu()\n", "WARN"),
+    ("        kwargs['p'] = _Lazy()\n        return kwargs\n", "BLOCK"),
+    ("        try:\n            return _Lazy()\n        finally:\n            return x\n", "WARN"),
+    ("        w = _Lazy()\n        w: object\n        return w\n", "BLOCK"),
+    ("        w = _Lazy()\n        if (w := w.cpu()):\n            return w\n", "WARN"),
+    ("        box = {'p': _Lazy()}\n        clear(box)\n        return box\n", "WARN"),
 ])
 def test_lazy_proxy_escape_requires_definite_binding(tmp_path, body, severity):
     path = "vllm/v1/worker/runner.py"
-    before = "class R:\n    def execute_model(self, x):\n"
+    before = "class R:\n    def execute_model(self, x, **kwargs):\n"
     after = (
         before
         + "        fut = self._pool.submit(self._run, x)\n"
@@ -832,3 +912,24 @@ def test_lazy_proxy_escape_requires_definite_binding(tmp_path, body, severity):
     )
     assert summary["status"] == ("rejected" if severity == "BLOCK" else "warning")
     assert _has_finding(report, "PY_BG_THREAD_ESCAPE", severity)
+
+
+def test_lazy_proxy_rechecks_changed_uses_of_unchanged_class(tmp_path):
+    source = (
+        "def forward(x):\n"
+        "    class _Lazy:\n"
+        "        def cpu(self): return fut.result().cpu()\n"
+        "    box = {}\n"
+        "    box['p'] = _Lazy()\n"
+    )
+    path = "engine.py"
+    cleared = source + "    box.clear()\n    return box\n"
+    consumed = source + "    return box['p'].cpu()\n"
+    escapes = source + "    return box\n"
+    for label, before, after, status in (
+        ("consume", cleared, consumed, "warning"),
+        ("delete_clear", cleared, escapes, "rejected"),
+        ("unrelated", escapes, "# Shift the unchanged proxy\n" + escapes, "clear"),
+    ):
+        report, summary = _scan_files(tmp_path, label, {path: before}, {path: after})
+        assert summary["status"] == status, report.findings
