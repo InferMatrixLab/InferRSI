@@ -89,6 +89,8 @@ def _map_warn_rule_to_probe(rule_id: str) -> str | None:
         return "graph_and_trace_attribution"
     if rule_id in {"AUXILIARY_BENCHMARK_MODIFIED", "BUILD_TEST_SOURCE"}:
         return "scope_attribution"
+    # Numeric reference checks do not establish sampling or exception fallback behavior.
+    # These, request contracts, and metric timing remain unmapped until matching probes exist.
     return None
 
 

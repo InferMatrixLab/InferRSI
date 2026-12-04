@@ -18,15 +18,8 @@ from uuid import uuid4, uuid5
 from ..patch import PatchSpec, install_summary
 from ..protocol import BoxError, source_hash
 from . import jit, syntax
-from .journal import MISSING, Journal, instance_dict, same_mapping, walk_containers
+from .journal import MISSING, Journal, walk_containers
 from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_method_removals
-
-
-def _verify_contents(snapshots):
-    for value, before in snapshots:
-        identities = tuple if type(value) is list else frozenset
-        if identities(map(id, value)) != identities(map(id, before)):
-            raise BoxError("in_doubt", "native effects changed a live container")
 
 
 class RequestState(Protocol):
@@ -309,14 +302,9 @@ class TransactionLog:
             spaces = (sys.modules, *namespaces, *(() if registry is None else (registry,)))
             containers, instances = (), []
             if any(change.structural for change in changes):
-                visible = (
-                    value
-                    for space in namespaces
-                    for key, value in space.items()
-                    if key != "__builtins__"
-                )
+                visible = (v for s in namespaces for k, v in s.items() if k != "__builtins__")
                 retained = (entry.before for installed in self.stack for entry in installed.undo)
-                # Failed construction must also leave live objects' attribute dicts intact.
+                # Sample live attribute dicts too: commit and reversal must both leave them intact.
                 containers = tuple(
                     value
                     for value, _ in walk_containers(chain(visible, retained), instances=instances)
@@ -364,10 +352,7 @@ class TransactionLog:
             or jit.registry() is not checkpoint.registry
         ):
             raise BoxError("in_doubt", "untracked bindings survived reversal")
-        _verify_contents(checkpoint.containers)
-        instances = checkpoint.instances  # Re-read: a replaced __dict__ is not a restore.
-        if not all(instance_dict(o) is d and same_mapping(d, b) for o, d, b in instances):
-            raise BoxError("in_doubt", "native effects changed live object attributes")
+        checkpoint.journal.verify_live(checkpoint.containers, checkpoint.instances, jit.JitSnapshot)
         if self.state.snapshot() != checkpoint.state:
             raise BoxError("in_doubt", "request state reversal did not verify")
 
@@ -527,7 +512,7 @@ class TransactionLog:
                     if exports and _has_alias(exports):
                         raise BoxError("in_doubt", "created module exports escaped the transaction")
             journal.verify_mappings(checkpoint.container_mappings, ordered=True)
-            _verify_contents(checkpoint.containers)
+            journal.verify_live(checkpoint.containers, checkpoint.instances, jit.JitSnapshot)
             reset_items = list(self.state.reset())
             if tuple(reset_items) != self.state.reset_items:
                 raise ValueError("actual reset items do not match the state profile")
