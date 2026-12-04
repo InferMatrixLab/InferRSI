@@ -2598,6 +2598,7 @@ def test_concurrent_native_terminal_state_conflicts_with_settlement(tmp_path, mo
     with pytest.raises(ValueError, match="conflicts with"):
         ctrl1.reconcile_uncertain_calls(reconcile_fn=_reconcile_after_barrier)
     t1.join(timeout=5.0)
+    assert not t1.is_alive()
     assert errors1 == []
     assert not settle1.exists()
     assert agent_session_status(job1)["state"] == "failed"
@@ -2606,17 +2607,39 @@ def test_concurrent_native_terminal_state_conflicts_with_settlement(tmp_path, mo
     assert st1["budget"]["reserved_units"] == pytest.approx(6.0)
     assert st1["budget"]["spent_units"] == pytest.approx(0.0)
 
-    ctrl2, jid2, job2, ws2, settle2 = _drop_round(tmp_path / "race_after_publish")
+    win1 = ctrl1.reconcile_uncertain_calls(
+        reconcile_fn=lambda jid: {
+            "job_id": jid,
+            "session_id": "sess-race-1",
+            "state": "failed",
+            "budget_units_used": 1.5,
+            "usage": {"input_tokens": 120, "output_tokens": 30},
+        },
+    )
+    assert win1["reconciled"][0]["status"] == "reconciled"
+    assert win1["reconciled"][0]["terminal_state"] == "failed"
+    assert win1["state"]["status"] == "running"
+    assert win1["state"]["budget"]["spent_units"] == pytest.approx(1.5)
+    assert win1["state"]["budget"]["reserved_units"] == pytest.approx(0.0)
+    assert win1["state"]["budget"]["uncertain_calls"] == []
+    assert win1["state"]["budget"]["evolver_calls_reconciled"] == 1
+    assert json.loads(settle1.read_text(encoding="utf-8"))["native_committed"] is True
+    assert ctrl1.reconcile_uncertain_calls(reconcile_fn=None)["reconciled"] == []
+
+    ctrl2, jid2, job2, ws2, settle2 = _drop_round(tmp_path / "race_locked_across_native_commit")
     start2 = threading.Barrier(2)
     done2 = threading.Event()
-    errors2: list[BaseException] = []
+    lock_errors2: list[OSError] = []
+    unexpected2: list[BaseException] = []
 
-    def _writer_after_publish():
+    def _contend_after_publish():
         try:
             start2.wait(timeout=5.0)
             _record_native_terminal(job2, ws2, jid2, "sess-race-2", "failed")
+        except OSError as exc:
+            lock_errors2.append(exc)
         except BaseException as exc:
-            errors2.append(exc)
+            unexpected2.append(exc)
         finally:
             done2.set()
 
@@ -2628,82 +2651,163 @@ def test_concurrent_native_terminal_state_conflicts_with_settlement(tmp_path, mo
         return orig_complete(job_dir, job_id, settlement_doc)
 
     monkeypatch.setattr(ctrl2, "_complete_native_session_from_settlement", _gated_complete)
-    t2 = threading.Thread(target=_writer_after_publish)
+    t2 = threading.Thread(target=_contend_after_publish)
     t2.start()
-    with pytest.raises(ValueError, match="conflicts with"):
-        ctrl2.reconcile_uncertain_calls(
+    rec2 = ctrl2.reconcile_uncertain_calls(
+        reconcile_fn=lambda jid: {
+            "job_id": jid,
+            "session_id": "sess-race-2",
+            "state": "completed",
+            "budget_units_used": 2.0,
+            "usage": {"input_tokens": 300, "output_tokens": 120},
+            "proposal": _proposal_for("cand-r2", 5.0, "cap1", cap_sha),
+        },
+    )
+    t2.join(timeout=5.0)
+    assert not t2.is_alive()
+    assert unexpected2 == []
+    assert len(lock_errors2) == 1
+    assert rec2["reconciled"][0]["status"] == "reconciled"
+    assert agent_session_status(job2)["state"] == "completed"
+    assert rec2["state"]["budget"]["spent_units"] == pytest.approx(2.0)
+    assert rec2["state"]["budget"]["reserved_units"] == pytest.approx(0.0)
+    assert json.loads(settle2.read_text(encoding="utf-8"))["native_committed"] is True
+
+    ctrl3, jid3, job3, ws3, settle3 = _drop_round(tmp_path / "post_crash_native_winner")
+    monkeypatch.setattr(
+        ctrl3,
+        "_complete_native_session_from_settlement",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("crash before native commit")),
+    )
+    with pytest.raises(RuntimeError, match="crash before native commit"):
+        ctrl3.reconcile_uncertain_calls(
             reconcile_fn=lambda jid: {
                 "job_id": jid,
-                "session_id": "sess-race-2",
+                "session_id": "sess-race-3",
                 "state": "completed",
                 "budget_units_used": 2.0,
                 "usage": {"input_tokens": 300, "output_tokens": 120},
-                "proposal": _proposal_for("cand-r2", 5.0, "cap1", cap_sha),
+                "proposal": _proposal_for("cand-r3", 5.0, "cap1", cap_sha),
             },
         )
-    t2.join(timeout=5.0)
-    assert errors2 == []
-    assert settle2.is_file()
-    assert agent_session_status(job2)["state"] == "failed"
-    st2 = ctrl2.status()
-    assert st2["budget"]["reserved_units"] == pytest.approx(6.0)
-    assert st2["budget"]["spent_units"] == pytest.approx(0.0)
-    assert st2["budget"]["evolver_calls_reconciled"] == 0
+    assert settle3.is_file()
+    assert json.loads(settle3.read_text(encoding="utf-8"))["native_committed"] is False
+    _record_native_terminal(job3, ws3, jid3, "sess-race-3", "failed")
+    assert agent_session_status(job3)["state"] == "failed"
 
-    reopened2 = IndexerEvolutionController(tmp_path / "race_after_publish")
+    reopened3 = IndexerEvolutionController(tmp_path / "post_crash_native_winner")
     with pytest.raises(ValueError, match="conflicts with"):
-        reopened2.reconcile_uncertain_calls(reconcile_fn=None)
+        reopened3.reconcile_uncertain_calls(reconcile_fn=None)
+    with pytest.raises(ValueError, match="conflicts with"):
+        reopened3.reconcile_uncertain_calls(
+            reconcile_fn=lambda jid: {
+                "job_id": jid,
+                "session_id": "sess-race-3",
+                "state": "completed",
+                "budget_units_used": 2.0,
+            },
+        )
+    st3_before = reopened3.status()
+    assert st3_before["budget"]["reserved_units"] == pytest.approx(6.0)
+    assert st3_before["budget"]["spent_units"] == pytest.approx(0.0)
+    assert st3_before["budget"]["evolver_calls_reconciled"] == 0
 
-    ctrl3, jid3, job3, ws3, settle3 = _drop_round(tmp_path / "race_during_lock")
-    start3 = threading.Barrier(2)
-    done3 = threading.Event()
-    lock_errors3: list[OSError] = []
-    unexpected3: list[BaseException] = []
+    settled3 = reopened3.reconcile_uncertain_calls(
+        reconcile_fn=lambda jid: {
+            "job_id": jid,
+            "session_id": "sess-race-3",
+            "state": "failed",
+            "budget_units_used": 1.25,
+            "usage": {"input_tokens": 150, "output_tokens": 40},
+        },
+    )
+    assert settled3["reconciled"][0]["status"] == "reconciled"
+    assert settled3["reconciled"][0]["terminal_state"] == "failed"
+    assert settled3["state"]["status"] == "running"
+    assert settled3["state"]["budget"]["spent_units"] == pytest.approx(1.25)
+    assert settled3["state"]["budget"]["reserved_units"] == pytest.approx(0.0)
+    assert settled3["state"]["budget"]["uncertain_calls"] == []
+    assert settled3["state"]["budget"]["evolver_calls_reconciled"] == 1
+    doc3 = json.loads(settle3.read_text(encoding="utf-8"))
+    assert doc3["native_committed"] is True
+    assert doc3["terminal_state"] == "failed"
+    assert "supersedes_uncommitted_settlement_sha256" in doc3
+    assert reopened3.reconcile_uncertain_calls(reconcile_fn=None)["reconciled"] == []
 
-    def _contend_during_lock():
+    ctrl4, jid4, job4, ws4, settle4 = _drop_round(tmp_path / "race_during_publish_lock")
+    start4 = threading.Barrier(2)
+    done4 = threading.Event()
+    lock_errors4: list[OSError] = []
+    unexpected4: list[BaseException] = []
+
+    def _contend_during_publish():
         try:
-            start3.wait(timeout=5.0)
-            cr_path = ws3 / "contend_cr.json"
-            atomic_write_json(cr_path, {"job_id": jid3, "session_id": "sess-other"})
+            start4.wait(timeout=5.0)
+            cr_path = ws4 / "contend_cr.json"
+            atomic_write_json(cr_path, {"job_id": jid4, "session_id": "sess-other"})
             bind_agent_session(
-                job3, host="evolver_provider", session_id="sess-other", receipt=cr_path,
+                job4, host="evolver_provider", session_id="sess-other", receipt=cr_path,
             )
         except OSError as exc:
-            lock_errors3.append(exc)
+            lock_errors4.append(exc)
         except BaseException as exc:
-            unexpected3.append(exc)
+            unexpected4.append(exc)
         finally:
-            done3.set()
+            done4.set()
 
     orig_durable = mod.durable_write_json
 
     def _gated_durable(path, value, *, exclusive=False):
-        if Path(path).resolve() == settle3.resolve():
-            start3.wait(timeout=5.0)
-            assert done3.wait(timeout=5.0)
+        if exclusive and Path(path).resolve() == settle4.resolve():
+            start4.wait(timeout=5.0)
+            assert done4.wait(timeout=5.0)
         return orig_durable(path, value, exclusive=exclusive)
 
     monkeypatch.setattr(mod, "durable_write_json", _gated_durable)
-    t3 = threading.Thread(target=_contend_during_lock)
-    t3.start()
-    rec3 = ctrl3.reconcile_uncertain_calls(
+    t4 = threading.Thread(target=_contend_during_publish)
+    t4.start()
+    rec4 = ctrl4.reconcile_uncertain_calls(
         reconcile_fn=lambda jid: {
             "job_id": jid,
-            "session_id": "sess-race-3",
+            "session_id": "sess-race-4",
             "state": "completed",
             "budget_units_used": 2.0,
             "usage": {"input_tokens": 300, "output_tokens": 120},
-            "proposal": _proposal_for("cand-r3", 5.0, "cap1", cap_sha),
+            "proposal": _proposal_for("cand-r4", 5.0, "cap1", cap_sha),
         },
     )
-    t3.join(timeout=5.0)
-    assert not t3.is_alive()
-    assert unexpected3 == []
-    assert len(lock_errors3) == 1
-    assert rec3["reconciled"][0]["status"] == "reconciled"
-    assert agent_session_status(job3)["state"] == "completed"
-    assert rec3["state"]["budget"]["spent_units"] == pytest.approx(2.0)
-    assert rec3["state"]["budget"]["reserved_units"] == pytest.approx(0.0)
+    t4.join(timeout=5.0)
+    assert not t4.is_alive()
+    assert unexpected4 == []
+    assert len(lock_errors4) == 1
+    assert rec4["reconciled"][0]["status"] == "reconciled"
+    assert agent_session_status(job4)["state"] == "completed"
+    assert rec4["state"]["budget"]["spent_units"] == pytest.approx(2.0)
+    assert rec4["state"]["budget"]["reserved_units"] == pytest.approx(0.0)
+
+    ctrl5, jid5, job5, ws5, settle5 = _drop_round(tmp_path / "committed_conflict_stays_immutable")
+    _record_native_terminal(job5, ws5, jid5, "sess-race-5", "failed")
+    atomic_write_json(settle5, {
+        "schema_version": 1,
+        "job_id": jid5,
+        "status": "reconciled",
+        "terminal_state": "completed",
+        "charged_units": 2.0,
+        "usage": None,
+        "host": "evolver_provider",
+        "session_id": "sess-race-5",
+        "host_id": None,
+        "native_committed": True,
+    })
+    with pytest.raises(ValueError, match="conflicts with"):
+        ctrl5.reconcile_uncertain_calls(
+            reconcile_fn=lambda jid: {
+                "job_id": jid,
+                "session_id": "sess-race-5",
+                "state": "failed",
+                "budget_units_used": 1.0,
+            },
+        )
 
 
 def test_same_terminal_state_replay_settles_once(tmp_path):

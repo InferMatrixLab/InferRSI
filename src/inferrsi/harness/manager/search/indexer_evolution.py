@@ -26,17 +26,19 @@ from ...records.atomic_json import atomic_write_json, durable_write_json
 from ...records.evidence import sanitized_text
 from ...records.knowledge_capture import MAX_CONTEXT_CAPTURE_BYTES, verify_capture
 from ...records.optimization_trace import read_optimization_trace
-from ...records.usage import normalize_usage
 from .._agent_sessions import (
     AGENT_TERMINAL_STATES,
     MAX_EXPORT_BYTES,
     OBSERVED_STATES,
+    agent_session_lock,
     agent_session_status,
     bind_agent_session,
     dispatch_agent_session,
     prepare_agent_session,
     record_agent_session,
+    validate_session_usage,
 )
+from .._agent_sessions import _text as _agent_text
 
 SCHEMA_VERSION = 1
 HELDOUT_SPLIT = "heldout"
@@ -78,16 +80,7 @@ def _finite_nonneg(value: object) -> bool:
 
 
 def _validate_bounded_text(value: object, name: str) -> str:
-    if not isinstance(value, str) or len(value) > 16384:
-        raise ValueError(f"{name} must be a nonempty bounded string")
-    normalized = value.strip()
-    if not normalized:
-        raise ValueError(f"{name} must be a nonempty bounded string")
-    try:
-        normalized.encode("utf-8")
-    except UnicodeEncodeError as exc:
-        raise ValueError(f"{name} must be valid UTF-8") from exc
-    return normalized
+    return _agent_text(value, name).strip()
 
 
 def _validate_json_value(value: object, *, label: str) -> bytes:
@@ -129,20 +122,23 @@ def _validate_receipt_dict(value: object, *, default: dict, label: str) -> dict:
 
 
 def _validate_session_usage(usage: object) -> dict[str, int] | None:
-    if usage is None:
-        return None
-    if not isinstance(usage, Mapping):
-        raise ValueError("Usage must be a valid session_total with input and output tokens")
-    normalized = normalize_usage(dict(usage))
+    return validate_session_usage(usage)
+
+
+def _settlement_matches(existing: Mapping, candidate: Mapping) -> bool:
     if (
-        not normalized
-        or normalized.get("input_tokens") is None
-        or normalized.get("output_tokens") is None
-        or any(item is None for item in normalized.values())
-        or normalized.get("cached_input_tokens", 0) > normalized["input_tokens"]
+        existing["status"] != candidate["status"]
+        or existing.get("terminal_state") != candidate.get("terminal_state")
+        or float(existing["charged_units"]) != float(candidate["charged_units"])
+        or existing.get("host") != candidate.get("host")
     ):
-        raise ValueError("Usage must be a valid session_total with input and output tokens")
-    return normalized
+        return False
+    if candidate["status"] == "reconciled":
+        return (
+            existing.get("session_id") == candidate.get("session_id")
+            and existing.get("host_id") == candidate.get("host_id")
+        )
+    return True
 
 
 def _validate_native_session_for_settlement(
@@ -1531,6 +1527,8 @@ class IndexerEvolutionController:
             )
         ):
             raise ValueError(f"Corrupt or mismatched durable settlement receipt for {job_id}")
+        if "native_committed" in doc and type(doc["native_committed"]) is not bool:
+            raise ValueError(f"Corrupt or mismatched durable settlement receipt for {job_id}")
         _validate_session_usage(doc.get("usage"))
         return dict(doc)
 
@@ -1641,6 +1639,63 @@ class IndexerEvolutionController:
             atomic_write_json(obs_path, obs_doc)
             record_agent_session(job_dir, observation=obs_path, artifacts=artifacts)
 
+    @staticmethod
+    def _settlement_conflicts_with_native(
+        job_dir: Path, job_id: str, job_status: Mapping, settlement_doc: Mapping,
+    ) -> bool:
+        try:
+            _validate_native_session_for_settlement(job_dir, job_id, job_status, settlement_doc)
+        except ValueError:
+            return True
+        return False
+
+    def _publish_and_complete_settlement(
+        self,
+        job_dir: Path,
+        job_id: str,
+        settlement_doc: dict,
+        budget: Mapping,
+    ) -> dict:
+        """Validate, publish settlement, and commit native terminal state under one lock."""
+        settlement_path = self._settlement_path(job_dir)
+        settled_ids = budget.get("settled_job_ids", ())
+        with agent_session_lock(job_dir):
+            job_status = agent_session_status(job_dir)
+            _validate_native_session_for_settlement(job_dir, job_id, job_status, settlement_doc)
+            if not settlement_path.exists():
+                durable_write_json(settlement_path, settlement_doc, exclusive=True)
+                active_doc = settlement_doc
+            else:
+                existing = self._load_settlement_receipt(job_dir, job_id)
+                if existing is None:
+                    raise ValueError(f"Conflicting durable settlement receipt for {job_id}")
+                if _settlement_matches(existing, settlement_doc):
+                    _validate_native_session_for_settlement(job_dir, job_id, job_status, existing)
+                    active_doc = existing
+                elif (
+                    existing.get("native_committed") is False
+                    and job_status["state"] in AGENT_TERMINAL_STATES
+                    and job_id not in settled_ids
+                    and self._settlement_conflicts_with_native(
+                        job_dir, job_id, job_status, existing,
+                    )
+                ):
+                    superseded = {
+                        **settlement_doc,
+                        "supersedes_uncommitted_settlement_sha256": sha256(settlement_path),
+                    }
+                    durable_write_json(settlement_path, superseded, exclusive=False)
+                    active_doc = superseded
+                else:
+                    raise ValueError(f"Conflicting durable settlement receipt for {job_id}")
+
+            self._complete_native_session_from_settlement(job_dir, job_id, active_doc)
+            if not active_doc.get("native_committed"):
+                committed = {**active_doc, "native_committed": True}
+                durable_write_json(settlement_path, committed, exclusive=False)
+                active_doc = committed
+        return active_doc
+
     def _reconcile_pending_jobs(
         self,
         plan: dict,
@@ -1655,12 +1710,49 @@ class IndexerEvolutionController:
         for job_id in list(budget["active_reservations"]):
             reservation = budget["active_reservations"][job_id]
             job_dir = Path(reservation["job_dir"])
-            job_status = agent_session_status(job_dir)
             receipt = self._load_settlement_receipt(job_dir, job_id)
             if receipt is not None:
-                # Complete native session (even if still dispatching/running) and settle once
-                # directly from the durable receipt without requiring a provider re-query.
-                self._complete_native_session_from_settlement(job_dir, job_id, receipt)
+                # Complete native session under .session.lock and settle once directly from the
+                # durable receipt; if an uncommitted intent lost a post-crash race to a legal
+                # native terminal observation, allow a matching reply to supersede it once.
+                conflict_exc: ValueError | None = None
+                can_supersede = False
+                with agent_session_lock(job_dir):
+                    job_status = agent_session_status(job_dir)
+                    try:
+                        _validate_native_session_for_settlement(
+                            job_dir, job_id, job_status, receipt,
+                        )
+                    except ValueError as exc:
+                        conflict_exc = exc
+                        can_supersede = (
+                            receipt.get("native_committed") is False
+                            and job_status["state"] in AGENT_TERMINAL_STATES
+                            and job_id not in settled_ids
+                        )
+                    else:
+                        self._complete_native_session_from_settlement(job_dir, job_id, receipt)
+                        if not receipt.get("native_committed"):
+                            receipt = {**receipt, "native_committed": True}
+                            durable_write_json(
+                                self._settlement_path(job_dir), receipt, exclusive=False,
+                            )
+                if conflict_exc is not None:
+                    if not can_supersede or reconcile_fn is None:
+                        raise conflict_exc
+                    reply = reconcile_fn(job_id)
+                    if reply is None:
+                        raise conflict_exc
+                    outcome = self._apply_provider_reply(
+                        job_dir, job_id, reservation, reply, budget,
+                    )
+                    reconciled.append({"job_id": job_id, **outcome})
+                    for rnd in state["rounds"]:
+                        if rnd.get("job_id") == job_id:
+                            rnd["reconciliation"] = outcome
+                            if outcome["status"] == "reconciled":
+                                rnd["proposal_raw"] = outcome.get("proposal")
+                    continue
                 self._apply_settlement_to_budget(budget, job_id, receipt)
                 outcome = {
                     "status": receipt["status"],
@@ -1677,6 +1769,7 @@ class IndexerEvolutionController:
                             rnd["proposal_raw"] = outcome.get("proposal")
                 continue
 
+            job_status = agent_session_status(job_dir)
             if job_status["state"] in AGENT_TERMINAL_STATES:
                 if job_id in settled_ids:
                     budget["active_reservations"].pop(job_id, None)
@@ -1757,8 +1850,6 @@ class IndexerEvolutionController:
                 f"Provider reply job_id {reply['job_id']!r} does not match dispatched {job_id!r}"
             )
         reserved_units = float(reservation["units"])
-        settlement_path = self._settlement_path(job_dir)
-        session_lock_path = job_dir.resolve() / ".session.lock"
 
         if reply.get("creation_outcome") == "not_created":
             if "state" in reply and reply["state"] != "failed":
@@ -1798,25 +1889,11 @@ class IndexerEvolutionController:
                 "proposal": None,
                 "host": host,
                 "native_receipt": native_receipt,
+                "native_committed": False,
             }
-            # Validate native session compatibility and publish durable settlement under the
-            # native session lock so concurrent ``agents record`` cannot race in between.
-            with file_lock(session_lock_path):
-                job_status = agent_session_status(job_dir, read_only=True)
-                _validate_native_session_for_settlement(job_dir, job_id, job_status, settlement_doc)
-                if not settlement_path.exists():
-                    durable_write_json(settlement_path, settlement_doc, exclusive=True)
-                else:
-                    existing = self._load_settlement_receipt(job_dir, job_id)
-                    if (
-                        existing is None
-                        or existing["status"] != "not_created"
-                        or existing.get("host") != host
-                    ):
-                        raise ValueError(f"Conflicting durable settlement receipt for {job_id}")
-                    _validate_native_session_for_settlement(job_dir, job_id, job_status, existing)
-                    settlement_doc = existing
-            self._complete_native_session_from_settlement(job_dir, job_id, settlement_doc)
+            settlement_doc = self._publish_and_complete_settlement(
+                job_dir, job_id, settlement_doc, budget,
+            )
             self._apply_settlement_to_budget(budget, job_id, settlement_doc)
             return {"status": "not_created", "charged_units": 0.0}
 
@@ -1883,31 +1960,11 @@ class IndexerEvolutionController:
             "host_id": host_id,
             "creation_receipt": creation_receipt,
             "native_receipt": native_receipt,
+            "native_committed": False,
         }
-        # Persist durable settlement under the native session lock BEFORE binding/recording
-        # _agent_sessions so concurrent native observations cannot race with publication and
-        # any crash at any write boundary settles once on recovery.
-        with file_lock(session_lock_path):
-            job_status = agent_session_status(job_dir, read_only=True)
-            _validate_native_session_for_settlement(job_dir, job_id, job_status, settlement_doc)
-            if not settlement_path.exists():
-                durable_write_json(settlement_path, settlement_doc, exclusive=True)
-            else:
-                existing = self._load_settlement_receipt(job_dir, job_id)
-                if (
-                    existing is None
-                    or existing["status"] != "reconciled"
-                    or existing.get("terminal_state") != terminal_state
-                    or float(existing["charged_units"]) != charged
-                    or existing.get("host") != host
-                    or existing.get("session_id") != session_id
-                    or existing.get("host_id") != host_id
-                ):
-                    raise ValueError(f"Conflicting durable settlement receipt for {job_id}")
-                _validate_native_session_for_settlement(job_dir, job_id, job_status, existing)
-                settlement_doc = existing
-
-        self._complete_native_session_from_settlement(job_dir, job_id, settlement_doc)
+        settlement_doc = self._publish_and_complete_settlement(
+            job_dir, job_id, settlement_doc, budget,
+        )
         self._apply_settlement_to_budget(budget, job_id, settlement_doc)
         return {
             "status": "reconciled",
