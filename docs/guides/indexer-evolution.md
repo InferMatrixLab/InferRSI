@@ -25,13 +25,13 @@ flowchart LR
     E -.-> G
 ```
 
-| Capability | Entry point | Effect class | Purpose |
-| --- | --- | --- | --- |
-| Candidate rule freezing | `inferrsi session start ... --ranking-policy-file` | Local session records | Freeze an unregistered candidate ranking configuration by value and resume without registry lookup |
-| Exact ranking replay | `inferrsi.knowledge.ranking_replay` (Python) | Read-only | Reproduce `Find` ranking, delivered, and omitted order from a frozen receipt and pinned corpus digest |
-| Offline CPU comparison (P1-S1) | `inferrsi benchmarks indexer-compare` | Read-only (optional new JSON `--output`) | Deterministic CPU retrieval and byte-budgeted delivery comparison between two ranking policies |
-| Bounded evolution loop (P1-S2) | `inferrsi benchmarks indexer-evolve` | Local evolution records (`--output`) | Evolve only the six `RankingPolicy` weights inside a frozen `RankingSpace`, with verified delivery boundaries, rerun checks, and an optional single-use held-out gate |
-| Paired E2E comparison (P1-S3) | `inferrsi benchmarks compare --focus indexer` | Local experiment records / native host handoff | Keep Knowledge enabled in both arms, swap only H0 vs H1 ranking policies, and record Evolver search overhead separately |
+| Capability | Entry point | Inputs → outputs | Consumes held-out claim? | Task / service `PASS`? |
+| --- | --- | --- | :---: | :---: |
+| Offline CPU comparison (P1-S1) | `inferrsi benchmarks indexer-compare` | Query suite JSON + two policies (+ optional `RankingSpace`) → JSON report on stdout / new `--output` | No | **No** (descriptive offline retrieval only) |
+| Bounded evolution loop (P1-S2) | `inferrsi benchmarks indexer-evolve` | Dev query suite + `RankingSpace` (+ optional `--dev-session`, `--heldout-queries`) → `--output` dir (`plan.json`, `state.json`, `deliveries/`, `candidate_policy.json`, optional `selected_policy.json`, `report.json`) | **Yes**, once, only when `--heldout-queries` is supplied (`holdout_claim.json`) | **No** (descriptive offline retrieval only) |
+| Candidate rule freezing | `inferrsi session start ... --ranking-policy-file` | Frozen unregistered policy JSON → session records (`plan.json`, Search/Read receipts); inspect/resume with `session status` | No | **No** (freezes rule only; task outcome comes from session evaluation) |
+| Paired E2E comparison (P1-S3) | `inferrsi benchmarks compare --focus indexer` | Config profile + task(s) with `knowledge_delivery` + H0/H1 policies (+ optional `--evolution-report`) → experiment dir + JSON/MD/HTML reports | No | Paired descriptive task comparison only; formal `PASS` requires acceptance issue + frozen gates |
+| Exact ranking replay | `inferrsi.knowledge.ranking_replay` (Python) | Replay binding (`replay_binding`) + retained output + pinned `Corpus` (+ `pack` for delivery) → `reproduced` / `differs` / `corpus_changed` / `scoring_changed` | No | **No** (audit reproducibility check only) |
 
 **Evidence and claim boundaries:**
 
@@ -42,16 +42,18 @@ flowchart LR
 - The evolution loop edits **only the six declared `RankingPolicy` weights**.
   It never modifies code, knowledge document bodies, scorers, tie-breaks, or
   evaluators.
-- Formal pilot runs, live held-out claims, and public numbers require a
-  separate acceptance issue opened before candidate search (per
+- Formal pilot runs, live held-out claims, and public numbers remain **open**
+  until a separate acceptance issue is opened before candidate search (per
   [`#867`](https://github.com/InferMatrixLab/InferRSI/issues/867) and
-  [`#460`](https://github.com/InferMatrixLab/InferRSI/issues/460)), pinning
+  [`#460`](https://github.com/InferMatrixLab/InferRSI/issues/460)). This guide
+  lists those required pins without deciding them or running any pilot:
   `<baseline_sha>`, `<candidate_sha>`, concrete `RankingSpace` bounds and step
-  sizes, the frozen query/label artifact path and schema, who may assign
-  labels, how `none` is kept distinct from a `kind` label when optional
-  external `kind`/restraint annotations are used, the Evolver provider, pilot
-  tasks, device budget, numeric gates, and the accountable acceptance owner,
-  plus a complete `evidence/<campaign-id>/` tree. See
+  sizes (no repository default exists), the frozen query/label artifact path
+  and schema, who may assign labels, how `none` is kept distinct from a `kind`
+  label when optional external `kind`/restraint annotations are used, delivery
+  receipts as the primary P1a development-feedback metric, the Evolver
+  provider, pilot tasks, device budget, numeric gates, and the accountable
+  acceptance owner, plus a complete `evidence/<campaign-id>/` tree. See
   [contributing](../contributing.md#evidence-and-claims).
 - Merged software slices do not close or formally accept their tracking issues
   ([`#764`](https://github.com/InferMatrixLab/InferRSI/issues/764),
@@ -249,15 +251,17 @@ inferrsi benchmarks indexer-compare \
 Supported metrics (`INDEXER_METRICS` in
 [`src/inferrsi/benchmark/indexer_comparison.py`](../../src/inferrsi/benchmark/indexer_comparison.py)):
 
-1. `delivery_rate` *(default; primary P1a delivery signal)* — fraction of known positives actually delivered into context within `context_bytes` (backed by delivery receipts)
+1. `delivery_rate` *(default; open P1a primary delivery pin in `#867`)* — fraction of known positives actually delivered into context within `context_bytes` (backed by delivery receipts)
 2. `hit_at_1` *(default)* — Top-1 hit rate
 3. `hit_at_k` *(default)* — Top-`limit` hit rate
 4. `mrr_at_k` *(default)* — Top-`limit` mean reciprocal rank
 5. `complete_delivery_rate` *(optional)* — fraction passing full delivery completeness verification
 
-Treat `delivery_rate` (actual delivery receipts under the byte budget) as the
-primary offline development-feedback metric; `hit_at_1`, `hit_at_k`, and
-`mrr_at_k` alone do not confirm that a hit survived context packing. Any
+Per [`#867`](https://github.com/InferMatrixLab/InferRSI/issues/867), making
+delivery receipts (`delivery_rate` under the byte budget) the primary P1a
+development-feedback metric is an open pin to freeze in the pilot acceptance
+issue; `hit_at_1`, `hit_at_k`, and `mrr_at_k` alone do not confirm that a hit
+survived context packing. Any
 increase or decrease in `forbidden_ids` hits or deliveries also affects
 conclusion polarity. `conclusion.kind` reports one of `improved`, `no_change`,
 `regressed`, `tradeoff`, or `insufficient_evidence`. Top-level report fields
@@ -444,8 +448,12 @@ Built-in controls:
 ## Single-session candidate trial (`--ranking-policy-file`)
 
 Freeze any unregistered candidate policy JSON into a managed session without
-modifying `MANAGED_RANKING_POLICIES` (see [rule slots](rule-slots.md) for
-ordinary vs `service_reuse` freezing shapes):
+modifying `MANAGED_RANKING_POLICIES` (for example `my-candidate.json`,
+`evo-llm-run/candidate_policy.json`, or `evo-llm-run/selected_policy.json`
+**only after verifying `holdout_decision["decision"] == "accept_h1"`**, since
+`retain_h0` writes `H0` into `selected_policy.json`). Does not consume a
+held-out claim and does not establish a task or service `PASS`. See
+[rule slots](rule-slots.md) for ordinary vs `service_reuse` freezing shapes:
 
 ```bash
 # Project optimization session (requires --repo, --include, --protocol, --instructions)
@@ -459,7 +467,11 @@ inferrsi session start project \
   --max-minutes 30 \
   --evaluation-timeout-seconds 300 \
   --knowledge on \
-  --ranking-policy-file evo-llm-run/selected_policy.json
+  --ranking-policy-file <accepted-h1-policy.json>
+
+# Inspect / resume the existing session: resolves the frozen candidate by value
+# from plan.json (ranking_policy_source: "configuration") with no registry lookup
+inferrsi session status --session ./my-session
 
 # Packaged benchmark task session
 inferrsi session start benchmark qwen21-denoise-npu \
@@ -470,7 +482,7 @@ inferrsi session start benchmark qwen21-denoise-npu \
   --evaluation-timeout-seconds 1200 \
   --evaluation-args "--pairs 2 --samples 3 --warmups 1" \
   --knowledge on \
-  --ranking-policy-file evo-llm-run/selected_policy.json
+  --ranking-policy-file <accepted-h1-policy.json>
 ```
 
 ## Paired end-to-end comparison (`benchmarks compare --focus indexer`)
@@ -482,13 +494,39 @@ frozen ranking policy. See
 [benchmark comparison](../benchmarks/benchmark-comparison.md) for the full
 native host handoff protocol.
 
+**Check the held-out gate before treating `selected_policy.json` as H1:**
+- **`accept_h1` (`report["holdout_decision"]["decision"] == "accept_h1"`):**
+  `selected_policy.json` holds the accepted candidate `H1`; proceed with the
+  paired `H1` vs `H0` comparison below.
+- **`retain_h0` (`report["holdout_decision"]["decision"] == "retain_h0"`):**
+  `selected_policy.json` holds **`H0`**, not `H1`. **Stop at `H0`** — do not
+  present `selected_policy.json` as an `H1` arm (and note that passing a file
+  whose `id` reuses a registered name such as `default` to
+  `--candidate-ranking-policy-file` is rejected by `_verify_registered_identity`).
+  If you intentionally run an `H0`-vs-`H0` sanity diagnostic, label it
+  explicitly as an **A/A diagnostic** (passing `--candidate-ranking-policy <h0>`
+  for a registered baseline) rather than an `H0`/`H1` comparison.
+- **No `--heldout-queries` supplied:** `selected_policy.json` is not written;
+  `candidate_policy.json` holds the development-selected candidate `H1` (note
+  that `--evolution-report` still checks `selected_rule` equality against the
+  supplied candidate policy).
+
 **Packaged task requirement:** every selected task must declare
 `knowledge_delivery` in its `task.json`. Currently `qwen21-denoise-npu`
 declares it; `moe-forward-npu` and `qwen3-tts-npu` do not and are refused at
 `prepare` with zero writes.
 
 ```bash
-# 1. Prepare and freeze the paired plan
+# 0. Verify accept_h1 before running a paired H1 vs H0 comparison
+python3 -c '
+import json, sys
+r = json.load(open("evo-llm-run/report.json"))
+d = (r.get("holdout_decision") or {}).get("decision")
+if d != "accept_h1":
+    sys.exit(f"Stop at H0 (holdout_decision={d!r}); do not run selected_policy.json as H1.")
+'
+
+# 1. Prepare and freeze the paired H1 vs H0 plan (only when step 0 verified accept_h1)
 inferrsi benchmarks compare \
   --focus indexer \
   --action prepare \
@@ -595,7 +633,7 @@ print(check["state"], check["mismatches"], diff)
 ## End-to-end quickstart
 
 ```bash
-# 1. Baseline CPU retrieval check
+# 1. Baseline CPU retrieval check (read-only; no held-out claim; not a task/service PASS)
 inferrsi benchmarks indexer-compare \
   --queries tests/fixtures/indexer/development.json \
   --baseline default \
@@ -603,7 +641,8 @@ inferrsi benchmarks indexer-compare \
   --allowed-split development \
   --installed-library
 
-# 2. Bounded CPU evolution (replace --mode deterministic with --mode provider for an LLM)
+# 2. Bounded CPU evolution (consumes the single-use held-out claim when --heldout-queries is set;
+#    replace --mode deterministic with --mode provider for an LLM; not a task/service PASS)
 inferrsi benchmarks indexer-evolve \
   --mode deterministic \
   --dev-queries tests/fixtures/indexer/development.json \
@@ -614,11 +653,16 @@ inferrsi benchmarks indexer-evolve \
   --installed-library \
   --output evo-run
 
-# 3. Inspect gate decision (accept_h1 or retain_h0)
-python3 -c 'import json; r=json.load(open("evo-run/report.json")); print(r["status"], r["stop_reason"], r["holdout_decision"])'
-
-# 4. If accepted, prepare a paired E2E comparison on a task declaring knowledge_delivery
-inferrsi benchmarks compare \
+# 3. Inspect gate decision and proceed to H1 vs H0 compare ONLY on accept_h1
+#    (on retain_h0, selected_policy.json holds H0: stop at H0; label any H0/H0 check as A/A)
+python3 -c '
+import json, sys
+r = json.load(open("evo-run/report.json"))
+decision = (r.get("holdout_decision") or {}).get("decision")
+print(r["status"], r["stop_reason"], decision)
+if decision != "accept_h1":
+    sys.exit(1)
+' && inferrsi benchmarks compare \
   --focus indexer \
   --action prepare \
   --config <bench-profile.json> \
