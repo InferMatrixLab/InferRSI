@@ -559,6 +559,29 @@ def check_legacy_knowledge(checkout):
     ]
     assert len(musa_skill) == 1, [row["id"] for row in search_knowledge(
         repo="inferrsi", backend="musa", limit=100)]
+    # Exercise the operations the docs name, not just the lookup helpers: collect
+    # packs the records from the installed library, skills show prints the skill,
+    # and read returns the body of one of the three record ids.
+    collected = io.StringIO()
+    with contextlib.redirect_stdout(collected):
+        assert main([
+            "collect", "--repo-type", "vllm_musa", "--backend", "musa",
+            "--limit", "3", "--json",
+        ]) == 0
+    musa_collected = json.loads(collected.getvalue())
+    assert {item["id"] for item in musa_collected["items"]} == {
+        "vllm_musa.musa.diffusion.omni_image_porting",
+        "vllm_musa.musa.llm.physical_device_identity",
+        "vllm_musa.musa.llm.torchada_dispatch_boundary",
+    }, [item["id"] for item in musa_collected["items"]]
+    shown = io.StringIO()
+    with contextlib.redirect_stdout(shown):
+        assert main(["skills", "show", "vllm-musa"]) == 0
+    assert json.loads(shown.getvalue())["name"] == "vllm-musa"
+    record_bundle = KnowledgeReader().read(
+        "package:vllm_musa.musa.llm.physical_device_identity"
+    )
+    assert b"physical" in record_bundle.content["record.json"].lower()
     musa_bundle = KnowledgeReader().read("package:inferrsi.musa.skills.vllm_musa")
     assert musa_bundle.metadata["skill_documents"] == {
         "original": "data/skill_library/systems/engines/vllm-musa/SKILL.md"
