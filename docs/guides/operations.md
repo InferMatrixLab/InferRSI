@@ -17,6 +17,10 @@ Effect classes used below:
 - **Report-generating** — writes an HTML report into the caller-selected run directory.
 - **Experiment-executing** — runs caller-supplied commands under the experiment contract.
 
+Offline `inferrsi profile summarize` and `inferrsi profile compare` replay
+retained diagnostic evidence and can produce a draft for `session diagnose`.
+See the [profiler contract](profiler.md).
+
 ## Intent map
 
 Use `find "<question>"` to look up inference knowledge. Run the `read_args`

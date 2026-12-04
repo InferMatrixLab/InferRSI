@@ -15,6 +15,7 @@ from .optimization_log import read_regular
 from .profile_timeline import chrome_trace_overview, publish_immutable_profile_artifact
 
 MAX_RAW_BYTES = 64 << 20
+MAX_PLANNED_RAW_BYTES = 256 << 20
 
 
 class DecoderVersion(str, Enum):
@@ -23,6 +24,17 @@ class DecoderVersion(str, Enum):
     CHROME_JSON = "chrome-trace-json-v1"
     CHROME_GZIP = "chrome-trace-gzip-v1"
     KINETO_SUMMARY = "kineto-summary-v1"
+    KINETO_DIRECTORY = "kineto-dir-tar-v1"
+    NSYS = "nsys-sqlite-v1"
+    MSPROF = "msprof-tar-v1"
+    TORCH_NPU = "torch-npu-trace-v1"
+
+
+def raw_limit(version):
+    if version in (DecoderVersion.CHROME_JSON, DecoderVersion.CHROME_GZIP,
+                   DecoderVersion.KINETO_SUMMARY):
+        return MAX_RAW_BYTES
+    return MAX_PLANNED_RAW_BYTES
 
 
 def _identifier(value: str) -> None:
@@ -118,9 +130,9 @@ def _receipt_bytes(receipt: ProfileReceipt) -> bytes:
     ).encode()
 
 
-def _verified_raw(path: Path, digest: str) -> bytes:
-    raw = read_regular(path, MAX_RAW_BYTES)
-    if not raw or len(raw) > MAX_RAW_BYTES or hashlib.sha256(raw).hexdigest() != digest:
+def _verified_raw(path: Path, digest: str, limit: int) -> bytes:
+    raw = read_regular(path, limit)
+    if not raw or len(raw) > limit or hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("raw profile does not match its receipt")
     return raw
 
@@ -139,6 +151,7 @@ def retain_profile(
     receipt: ProfileReceipt,
     *,
     decode: Callable[[bytes, ProfileReceipt], dict] = decode_profile_trace,
+    max_raw_bytes: int = MAX_PLANNED_RAW_BYTES,
 ) -> None:
     """Publish verified raw bytes, then commit the immutable capture binding."""
     directory = _directory(root)
@@ -158,7 +171,8 @@ def retain_profile(
             or _utc(prior.capture_ended_at) > _utc(receipt.capture_started_at)
         ):
             raise ValueError("profile recapture does not match the prior capture lineage")
-    raw = _verified_raw(source, receipt.raw_sha256)
+    limit = min(max_raw_bytes, raw_limit(receipt.decoder_version))
+    raw = _verified_raw(source, receipt.raw_sha256, limit)
     decode(raw, receipt)
     directory.mkdir(exist_ok=True)
     publish_immutable_profile_artifact(directory / f"{receipt.raw_sha256}.raw", raw)
@@ -171,7 +185,8 @@ def read_retained_profile(root: Path, receipt: ProfileReceipt) -> bytes:
     recorded = read_regular(_receipt_path(directory, receipt.capture_id), 16384)
     if recorded != _receipt_bytes(receipt):
         raise ValueError("retained profile identity does not match its receipt")
-    return _verified_raw(directory / f"{receipt.raw_sha256}.raw", receipt.raw_sha256)
+    return _verified_raw(directory / f"{receipt.raw_sha256}.raw", receipt.raw_sha256,
+                         raw_limit(receipt.decoder_version))
 
 
 def load_profile_receipt(root: Path, capture_id: str) -> ProfileReceipt:

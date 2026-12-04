@@ -3,9 +3,11 @@
 import math
 
 FLOAT_DTYPES = {
-    "float64", "float32", "tf32", "float16", "bfloat16", "float8_e4m3fn", "float8_e5m2",
+    "float64", "float32", "tf32", "float16", "bfloat16",
+    "float8_e4m3fn", "float8_e5m2", "float4_e2m1fn",
 }
 OP_FIELDS = ("dtype", "accumulator_dtype", "op_class", "sparsity", "fma_flops")
+OBSERVATION_BINDING_FIELDS = ("workload_id", "hardware_id", "resource_scope", "boundary")
 
 
 def _copy_json(value):
@@ -196,5 +198,91 @@ def analyze(workload, hardware):
             "No achievable utilization, speedup, quality, goal acceptance or E2E claim follows.",
             "Queueing, launch, synchronization and communication are not modeled.",
             "Changing algorithm, caching, sparsity or traffic changes this conditional model.",
+        ],
+    }
+
+
+def operator_sol_gap(workload, hardware, observation):
+    """Compare one bound operator runtime against its conditional Roofline floor.
+
+    Pure JSON arithmetic over supplied counts and observation facts. Requires exact
+    workload_id, hardware_id, resource_scope and boundary matches between workload
+    and observation. Missing or mismatched evidence returns INSUFFICIENT_EVIDENCE
+    with null comparison metrics; malformed inputs raise ValueError. Applies a
+    single conditional-floor comparison (flag, never clamp): below-floor runtimes
+    retain computed utilization and emit a re-audit flag rather than a verdict.
+    """
+    observation = _mapping(_copy_json(observation), "observation")
+    roofline = analyze(workload, hardware)
+    unknowns = list(roofline["unknowns"])
+    checked_workload = roofline["inputs"]["workload"]
+
+    for key in OBSERVATION_BINDING_FIELDS:
+        observed_binding = _text(observation, key, "observation", unknowns)
+        if observed_binding is not None and observed_binding != checked_workload.get(key):
+            unknowns.append(f"observation.{key}: differs from workload")
+
+    runtime_s, _, runtime_kind = _fact(observation, "runtime", "s", "observation", unknowns)
+    if runtime_kind is not None and runtime_kind not in ("measured", "synthetic"):
+        unknowns.append("observation.runtime.source.kind: requires measured or synthetic runtime")
+
+    label = observation.get("label")
+    if label is not None and (type(label) is not str or not label.strip()):
+        raise ValueError("observation.label must be nonempty text or null")
+
+    sol_utilization = runtime_gap = headroom_ratio = None
+    achieved_compute = achieved_bandwidth = None
+    exceeds_floor = None
+    flags = []
+
+    if not unknowns:
+        floor_s = roofline["conditional_runtime_floor_s"]
+        work = checked_workload["work"]["value"]
+        traffic = checked_workload["traffic"]["value"]
+        sol_utilization = _finite(floor_s / runtime_s, "SOL utilization ratio")
+        runtime_gap = runtime_s - floor_s
+        if not math.isfinite(runtime_gap):
+            raise ValueError("Derived runtime gap is outside the finite numeric range")
+        exceeds_floor = runtime_s < floor_s
+        headroom_ratio = 0.0 if exceeds_floor else (runtime_gap / runtime_s)
+        achieved_compute = _finite(work / runtime_s, "achieved compute")
+        achieved_bandwidth = _finite(traffic / runtime_s, "achieved bandwidth")
+        if exceeds_floor:
+            flags.append(
+                "observed_runtime_below_conditional_floor: re-audit work/traffic counts, "
+                "sustained clock, cache residency or algorithmic equivalence"
+            )
+
+    return {
+        "analysis_status": "INSUFFICIENT_EVIDENCE" if unknowns else "COMPUTED",
+        "evidence_basis": roofline["evidence_basis"],
+        "observation_basis": runtime_kind,
+        "label": label,
+        "conditional_runtime_floor_s": roofline["conditional_runtime_floor_s"],
+        "observed_runtime_s": runtime_s,
+        "runtime_gap_s": runtime_gap,
+        "sol_utilization_ratio": sol_utilization,
+        "removable_headroom_ratio": headroom_ratio,
+        "exceeds_conditional_floor": exceeds_floor,
+        "achieved_compute_flop_per_s": achieved_compute,
+        "achieved_bandwidth_byte_per_s": achieved_bandwidth,
+        "analytical_limiting_factor": roofline["analytical_limiting_factor"],
+        "arithmetic_intensity_flop_per_byte": roofline["arithmetic_intensity_flop_per_byte"],
+        "ridge_flop_per_byte": roofline["ridge_flop_per_byte"],
+        "flags": flags,
+        "assumptions": list(roofline["assumptions"]),
+        "unknowns": unknowns,
+        "roofline": roofline,
+        "inputs": {
+            "workload": checked_workload,
+            "hardware": roofline["inputs"]["hardware"],
+            "observation": observation,
+        },
+        "limits": [
+            *roofline["limits"],
+            "SOL utilization and headroom describe this single isolated operator boundary only; "
+            "they do not predict achievable kernel speedup or E2E serving improvement.",
+            "An observed time below the conditional floor flags a count, clock or cache-tier "
+            "discrepancy for re-audit and neither clamps utilization nor rejects a campaign.",
         ],
     }
