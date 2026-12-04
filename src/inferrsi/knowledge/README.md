@@ -16,8 +16,9 @@ follow the hit's `read` command with its source and revision.
   individual structured findings. `config/`, `skill-index.json` and `_compiled/`
   support search, registration and builds.
 
-At the Knowledge package root, `atoms/` defines versioned content and
-`compositions/` assembles it. The installed snapshot provides the L0 directory,
+`atoms/` pins versioned content and `compositions/` assembles it. Edit source
+files in `data/skill_library/`. The build derives pinned excerpts from them.
+The installed snapshot provides the L0 directory,
 optional L1 decision cards, L2 bodies and L3 resources. Installed Task
 `SKILL.md` files live under `_atomic/skills/`.
 
