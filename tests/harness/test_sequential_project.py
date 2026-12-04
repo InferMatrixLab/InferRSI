@@ -770,3 +770,57 @@ def test_abba_final_rejects_retry_options(one_shot):
     c.submit("B", 12)
     with pytest.raises(ValueError, match="retry operations"):
         c.run(manager.FinalizeSession, retry_of="attempt-1", reason="Not supported in AB/BA")
+
+
+def test_post_final_refresh_final_keeps_min_improvement_gate(one_shot):
+    """After a post-final refresh, final must still beat the refreshed initial reference."""
+    c = one_shot
+    c.start({"max_age_seconds": 120, "short_check": _short_check()}, rounds=1, round_mode="exact")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 15)
+    c.offset.write_text("2")
+    c.guard_metric.write_text('{"status":"completed","metric":12,"unit":"ms"}')
+    c.run(manager.FinalizeSession)
+    refreshed = c.run(manager.RefreshSessionReferences, drift=True, reason="Re-measure after drift")
+    assert refreshed["initial_reference"]["score"] == 12
+
+    c.offset.write_text("-2.95")  # 12.05 against the refreshed 12 is below the 1% gate
+    done = c.run(manager.FinalizeSession)
+    final = done["final"]
+    assert final["parent"]["attempt_id"] == refreshed["initial_reference"]["attempt_id"]
+    assert final["assessment"]["verdict"] == "FAIL"
+    assert final["assessment"]["reason"] == "performance_gate_not_met"
+    _, _, summary = manager.read_session_records(c.root)
+    assert summary["optimization_speedup"] is None
+
+
+@pytest.mark.parametrize("round_mode", ["exact", "up_to"])
+def test_post_final_refresh_exemption_is_single_use(one_shot, round_mode):
+    """A second final drift cannot reuse the post-final refresh exemption."""
+    c = one_shot
+    rounds = 1 if round_mode == "exact" else 5
+    c.start({"max_age_seconds": 120, "short_check": _short_check()},
+            rounds=rounds, round_mode=round_mode)
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 15)
+    c.offset.write_text("2")
+    c.guard_metric.write_text('{"status":"completed","metric":12,"unit":"ms"}')
+    c.run(manager.FinalizeSession, reason="Stop after one round")
+    first = c.run(manager.RefreshSessionReferences, drift=True, reason="First post-final refresh")
+    assert not first["requires_current_conditions_acceptance"]
+
+    c.guard_metric.write_text('{"status":"completed","metric":20,"unit":"ms"}')
+    blocked = c.run(manager.FinalizeSession, reason="Stop after one round")
+    assert blocked["reference_block_reason"] == "reference_drift_exceeded"
+    if round_mode == "exact":
+        with pytest.raises(ValueError, match="remaining round"):
+            c.run(manager.RefreshSessionReferences, drift=True, reason="Second refresh")
+        ended = c.run(manager.FinalizeSession, end_search=True, reason="Drift persists")
+        assert ended["terminal_inconclusive"] == "reference_drift_exceeded"
+    else:
+        second = c.run(manager.RefreshSessionReferences, drift=True, reason="Second refresh")
+        assert second["requires_current_conditions_acceptance"]
+        assert not second["can_finalize"]
+    manager.read_session_records(c.root)

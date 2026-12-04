@@ -409,18 +409,29 @@ def _guard_epoch(plan, record, rounds):
 
 
 def _post_final_refresh_attempt(attempts):
-    """Return the blocked INCONCLUSIVE final attempt if refresh is recovering it, else None."""
+    """Return the reference-blocked final a refresh may recover, else None.
+
+    Only the first accepted refresh after the last round gets this exemption, so a spent
+    round budget cannot cycle through further refreshes and final retries.
+    """
+    blocked = None
     for item in reversed(attempts):
-        if item["kind"] == "refresh" and item["assessment"]["verdict"] == "INCONCLUSIVE":
+        kind, assessment = item["kind"], item["assessment"]
+        if kind == "round":
+            break
+        if kind == "refresh":
+            if assessment["verdict"] == "PASS":
+                return None
             continue
-        if (
-            item["kind"] == "final"
-            and item["assessment"]["verdict"] == "INCONCLUSIVE"
-            and item["assessment"]["reason"] in REFERENCE_BLOCK_REASONS
-        ):
-            return item
-        return None
-    return None
+        if blocked is None:
+            if (
+                kind != "final"
+                or assessment["verdict"] != "INCONCLUSIVE"
+                or assessment["reason"] not in REFERENCE_BLOCK_REASONS
+            ):
+                return None
+            blocked = item
+    return blocked
 
 
 def _verify_selection(plan, state):
@@ -743,6 +754,10 @@ def _attempt(root, plan, state, request, kind, *, deadline, previous):
         source = safe_path(root, selected["path"])
         candidate_id = selected["candidate_id"]
         parent = selected.get("parent_reference_at_acceptance")
+        if parent is None and selected["kind"] == "candidate":
+            # A post-final refresh re-measured the selected candidate as the parent, so gate
+            # the final against the refreshed initial reference instead of skipping the gate.
+            parent = initial
         usage = request.usage_export
         reason = (
             request.reason
