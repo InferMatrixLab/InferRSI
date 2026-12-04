@@ -1272,3 +1272,289 @@ def test_provider_enforces_tls_for_remote_and_no_credentials_on_loopback_http(
     assert captured_requests[0].host == "127.0.0.1:8000"
     assert captured_requests[0].selector == "/v1/chat/completions"
     assert captured_requests[0].get_header("Authorization") is None
+
+
+def _loopback_provider_server(respond):
+    import contextlib
+    import http.server
+    import threading
+
+    @contextlib.contextmanager
+    def _serve():
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                req_doc = json.loads(self.rfile.read(length).decode("utf-8"))
+                body = json.dumps(respond(req_doc)).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{port}/v1"
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5.0)
+
+    return _serve()
+
+
+def test_openai_compatible_provider_settles_malformed_content_and_continues_rounds(tmp_path):
+    """Fenced non-JSON content settles billing and rejects the round without blocking round 2."""
+    from inferrsi.apps.workflows.indexer_evolution import make_openai_compatible_provider
+
+    corpus = _copy_ranking_corpus(tmp_path)
+    space = RankingSpace(bounds={"applicability": (0.0, 6.0, 1.0)}, base=DEFAULT_RANKING_POLICY)
+    calls: list[dict] = []
+
+    def _respond(req_doc: dict):
+        calls.append(req_doc)
+        if len(calls) == 1:
+            return {
+                "id": "chatcmpl-round-1",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": '```json\n{"candidate_id": "cand-r1"}\n```',
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 512, "completion_tokens": 64},
+            }
+        context = json.loads(req_doc["messages"][1]["content"])
+        parent = context["parent_rule"]
+        first_ev = context["evidence"][0]
+        proposal = {
+            "parent_rule_id": parent["id"],
+            "parent_config_sha256": parent["config_sha256"],
+            "candidate_id": "cand-r2",
+            "weight_overrides": {"applicability": 6.0},
+            "hypothesis": "Raise applicability weight after round 1 parse rejection.",
+            "cited_evidence": [
+                {"evidence_id": first_ev["evidence_id"], "sha256": first_ev["sha256"]},
+            ],
+            "applicability": "ranking-corpus development queries",
+        }
+        return {
+            "id": "chatcmpl-round-2",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": json.dumps(proposal)},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 600, "completion_tokens": 80},
+        }
+
+    out_dir = tmp_path / "evo_malformed_then_valid"
+    with _loopback_provider_server(_respond) as base_url:
+        provider = make_openai_compatible_provider(
+            base_url=base_url, model="test-model", timeout_seconds=10.0,
+        )
+        report = run_indexer_evolution(
+            output_dir=out_dir,
+            dev_query_suite=_ranking_corpus_suite("development"),
+            baseline_name="default",
+            space=space,
+            evolution_config={
+                "max_rounds": 3,
+                "total_budget_units": 3.0,
+                "call_reservation_units": 1.0,
+                "context_bytes": 65536,
+            },
+            evolver_mode="provider",
+            provider_submit_fn=provider,
+            skill_root=corpus,
+        )
+
+    assert len(calls) == 2
+    assert report["status"] == "ready_for_holdout"
+    assert len(report["rounds"]) == 2
+    r0, r1 = report["rounds"]
+    assert r0["outcome"] == "rejected_proposal"
+    assert "provider_error" not in r0
+    assert r0["settlement"]["status"] == "reconciled"
+    assert r0["settlement"]["usage"] == {"input_tokens": 512, "output_tokens": 64}
+    assert r1["outcome"] == "frozen_for_holdout"
+    assert r1["proposal"]["candidate_id"] == "cand-r2"
+    assert r1["settlement"]["usage"] == {"input_tokens": 600, "output_tokens": 80}
+
+    s1 = json.loads(
+        (out_dir / "evolver_jobs/round_001/settlement.json").read_text(encoding="utf-8")
+    )
+    s2 = json.loads(
+        (out_dir / "evolver_jobs/round_002/settlement.json").read_text(encoding="utf-8")
+    )
+    assert s1["session_id"] == "chatcmpl-round-1"
+    assert s1["native_receipt"]["proposal_parse_error"] == "JSONDecodeError"
+    assert s2["session_id"] == "chatcmpl-round-2"
+    assert "proposal_parse_error" not in s2["native_receipt"]
+
+    budget = report["budget"]
+    assert budget["spent_units"] == pytest.approx(2.0)
+    assert budget["reserved_units"] == pytest.approx(0.0)
+    assert budget["uncertain_calls"] == []
+    assert budget["usage_tokens_known"] is True
+    assert budget["total_input_tokens"] == 1112
+    assert budget["total_output_tokens"] == 144
+
+
+def test_openai_compatible_provider_handles_malformed_shapes_and_non_object_bodies(tmp_path):
+    """Null, array, empty choices, overflow float, deep nesting, and bad IDs settle cleanly."""
+    from inferrsi.apps.workflows.indexer_evolution import make_openai_compatible_provider
+
+    corpus = _copy_ranking_corpus(tmp_path)
+    space = RankingSpace(bounds={"applicability": (0.0, 6.0, 1.0)}, base=DEFAULT_RANKING_POLICY)
+    responses = [
+        {
+            "id": "chatcmpl-null",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": None, "refusal": "policy"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+        },
+        {
+            "id": "chatcmpl-array",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "[1, 2]"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 110, "completion_tokens": 12},
+        },
+        {
+            "id": "chatcmpl-empty",
+            "choices": [],
+            "usage": {"prompt_tokens": 120, "completion_tokens": 0},
+        },
+        {
+            "id": "x" * 20000,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": '{"weight_overrides": {"applicability": 1e500}}',
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 130, "completion_tokens": 15},
+        },
+        {
+            "id": {"nested": "bad"},
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": "[" * 2000 + "]" * 2000,
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 140, "completion_tokens": 18},
+        },
+        ["not-a-json-object"],
+    ]
+    call_index = {"n": 0}
+
+    def _respond(_req_doc: dict):
+        payload = responses[call_index["n"]]
+        call_index["n"] += 1
+        return payload
+
+    out_dir = tmp_path / "evo_malformed_shapes"
+    blocked_dir = tmp_path / "evo_non_object_body"
+    with _loopback_provider_server(_respond) as base_url:
+        provider = make_openai_compatible_provider(
+            base_url=base_url, model="test-model", timeout_seconds=10.0,
+        )
+        report = run_indexer_evolution(
+            output_dir=out_dir,
+            dev_query_suite=_ranking_corpus_suite("development"),
+            baseline_name="default",
+            space=space,
+            evolution_config={
+                "max_rounds": 5,
+                "total_budget_units": 5.0,
+                "call_reservation_units": 1.0,
+                "context_bytes": 65536,
+            },
+            evolver_mode="provider",
+            provider_submit_fn=provider,
+            skill_root=corpus,
+        )
+        blocked_report = run_indexer_evolution(
+            output_dir=blocked_dir,
+            dev_query_suite=_ranking_corpus_suite("development"),
+            baseline_name="default",
+            space=space,
+            evolution_config={
+                "max_rounds": 2,
+                "total_budget_units": 2.0,
+                "call_reservation_units": 1.0,
+                "context_bytes": 65536,
+            },
+            evolver_mode="provider",
+            provider_submit_fn=provider,
+            skill_root=corpus,
+        )
+
+    assert call_index["n"] == 6
+    assert report["status"] == "completed_h0_retained"
+    assert report["stop_reason"] == "max_rounds_exhausted"
+    assert [rnd["outcome"] for rnd in report["rounds"]] == ["rejected_proposal"] * 5
+    assert all("provider_error" not in rnd for rnd in report["rounds"])
+
+    expected_receipts = [
+        ("chatcmpl-null", "TypeError"),
+        ("chatcmpl-array", None),
+        ("chatcmpl-empty", "IndexError"),
+        (None, "ValueError"),
+        (None, "RecursionError"),
+    ]
+    for idx, (expected_sid, expected_err) in enumerate(expected_receipts, start=1):
+        settlement = json.loads(
+            (out_dir / f"evolver_jobs/round_{idx:03d}/settlement.json").read_text(encoding="utf-8")
+        )
+        if expected_sid is not None:
+            assert settlement["session_id"] == expected_sid
+        else:
+            assert settlement["session_id"].startswith("llm-")
+        assert settlement["native_receipt"].get("proposal_parse_error") == expected_err
+
+    budget = report["budget"]
+    assert budget["spent_units"] == pytest.approx(5.0)
+    assert budget["reserved_units"] == pytest.approx(0.0)
+    assert budget["uncertain_calls"] == []
+    assert budget["usage_tokens_known"] is True
+    assert budget["total_input_tokens"] == 600
+    assert budget["total_output_tokens"] == 55
+
+    assert blocked_report["status"] == "blocked"
+    assert blocked_report["stop_reason"] == "provider_response_lost"
+    assert blocked_report["rounds"][0]["outcome"] == "interrupted_uncertain"
+    assert blocked_report["rounds"][0]["provider_error"] == "ValueError"
+    assert blocked_report["budget"]["reserved_units"] == pytest.approx(1.0)
+    assert len(blocked_report["budget"]["uncertain_calls"]) == 1
