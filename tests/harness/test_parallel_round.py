@@ -39,6 +39,7 @@ from inferrsi.harness.manager._parallel_round import (
     _ticket_metadata_path,
     _tree_digest,
     hold_devices,
+    hold_replica_groups,
     materialize,
     replay_joint_close_evidence,
 )
@@ -263,6 +264,29 @@ except LeaseError as error:
         leases = DeviceLease(tmp_path / "leases")
         with acquire(leases, "cpu-0"), acquire(leases, "cpu-1"):
             pass
+
+    def test_hold_replica_groups_releases_earlier_groups_on_a_later_lock_error(
+        self, tmp_path, monkeypatch
+    ):
+        devices = ["cpu-0", "cpu-1", "cpu-2", "cpu-3"]
+        acquire = DeviceLease.acquire
+        failure = PermissionError("cannot open the fourth device lock")
+
+        def fail_on_fourth(leases, device):
+            if device == devices[3]:
+                raise failure
+            return acquire(leases, device)
+
+        monkeypatch.setattr(DeviceLease, "acquire", fail_on_fourth)
+        with pytest.raises(PermissionError) as raised:
+            hold_replica_groups(tmp_path, {"device_ids": devices}, 2)
+
+        assert raised.value is failure
+        monkeypatch.undo()
+        leases = DeviceLease(tmp_path / "leases")
+        held = [leases.acquire(device) for device in devices]
+        for lock in held:
+            lock.release()
 
     def test_leases_reject_invalid_path_segments(self, tmp_path):
         lease = DeviceLease(tmp_path)

@@ -1048,13 +1048,30 @@ def hold_devices(round_dir: Path, plan: dict, count: int) -> list[tuple[str, obj
 def hold_replica_groups(
     round_dir: Path, plan: dict, group_size: int
 ) -> list[list[tuple[str, object]]]:
-    """Hold every free group of ``group_size`` devices. Tail leftovers stay free."""
+    """Hold every free group of ``group_size`` devices. Tail leftovers stay free.
+
+    Ownership of every complete group stays on a rollback stack until this
+    returns. ``hold_devices`` only unwinds the group it is collecting, so an
+    I/O error on a later lock must release the groups already stored here
+    before the exception leaves. Otherwise the caller's handler keeps those
+    handles alive and a retry sees them as busy.
+    """
     groups: list[list[tuple[str, object]]] = []
-    while True:
-        held = hold_devices(round_dir, plan, group_size)
-        if held is None:
-            return groups
-        groups.append(held)
+    with ExitStack() as rollback:
+        try:
+            while True:
+                held = hold_devices(round_dir, plan, group_size)
+                if held is None:
+                    break
+                for _device, lease in held:
+                    rollback.callback(lease.release)
+                groups.append(held)
+        except BaseException:
+            with suppress(Exception):
+                rollback.close()
+            raise
+        rollback.pop_all()
+    return groups
 
 
 def _sample_receipt(replica: str, workload: str, repetition: int, side: str) -> str:
