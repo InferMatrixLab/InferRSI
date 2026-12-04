@@ -486,6 +486,22 @@ def _is_shortcut_index_base(expr: Optional[ast.AST], shortcut_name=None) -> bool
     return _is_shortcut_expr(expr, shortcut_name)
 
 
+def _is_shortcut_index(expr: Optional[ast.AST], shortcut_name) -> bool:
+    if expr is None or isinstance(expr, ast.Constant):
+        return True
+    if isinstance(expr, ast.Name):
+        return shortcut_name is None or shortcut_name(expr)
+    if isinstance(expr, ast.Attribute):
+        return _is_shortcut_index(expr.value, shortcut_name)
+    if isinstance(expr, ast.Subscript):
+        return _is_shortcut_index(expr.value, shortcut_name) and _is_shortcut_index(expr.slice, shortcut_name)
+    if isinstance(expr, (ast.Tuple, ast.List)):
+        return all(_is_shortcut_index(item, shortcut_name) for item in expr.elts)
+    if isinstance(expr, ast.Slice):
+        return all(_is_shortcut_index(part, shortcut_name) for part in (expr.lower, expr.upper, expr.step))
+    return _py_int_const(expr) is not None
+
+
 def _is_shortcut_expr(expr: Optional[ast.AST], shortcut_name=None) -> bool:
     if expr is None:
         return True
@@ -494,7 +510,7 @@ def _is_shortcut_expr(expr: Optional[ast.AST], shortcut_name=None) -> bool:
     if isinstance(expr, ast.Name):
         return shortcut_name is None or shortcut_name(expr)
     if isinstance(expr, ast.Subscript):
-        return _is_shortcut_index_base(expr.value, shortcut_name)
+        return _is_shortcut_index_base(expr.value, shortcut_name) and _is_shortcut_index(expr.slice, shortcut_name)
     if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name) and expr.value.id in {"self", "cls"}:
         return shortcut_name is None or shortcut_name(expr.value)
     if isinstance(expr, ast.Call):

@@ -477,10 +477,14 @@ def test_branch_only_edits_recheck_unchanged_shape_predicates(tmp_path):
     ("fast(x).outputs[0]", "WARN"),
     ("(fast(x), x)[0]", "WARN"),
     ("{0: [fast(x)]}[0][0]", "WARN"),
+    ("x[fast(x)]", "WARN"),
+    ("x[:, :fast(x)]", "WARN"),
     ("(0, 1)[0]", "BLOCK"),
     ("({0: [1]},)[0]", "BLOCK"),
     ("{0: 1}[0]", "BLOCK"),
     ("x[0]", "BLOCK"),
+    ("x[:, -1]", "BLOCK"),
+    ("x[num_tokens]", "BLOCK"),
     ("self.cache.outputs[16][0]", "BLOCK"),
     ("torch.zeros(1)[0]", "BLOCK"),
 ])
@@ -499,6 +503,7 @@ def test_shape_specialization_checks_the_indexed_value(tmp_path, result, severit
 
 @pytest.mark.parametrize(("setup", "severity"), [
     ("        out = general(x)\n", "WARN"),
+    ("        index = general(x)\n        out = x[index]\n", "WARN"),
     ("        out = general(x)\n        out = x\n", "BLOCK"),
     ("        out = x\n        out = general(x)\n", "WARN"),
     ("        out = x\n", "BLOCK"),
