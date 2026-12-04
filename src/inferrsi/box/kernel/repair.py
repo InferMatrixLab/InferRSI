@@ -413,6 +413,8 @@ class InstanceRepair:
 
     def record(self, obj, name, value):
         # The constructor's following STORE_ATTR uses native field semantics.
+        if type(obj) is not self.owner:
+            syntax.reject("repair of a class with live derived instances requires restart")
         state = _state(obj, name, value, self.module_type)
         history = self._history(obj, state, None)
         self._remember(history.constructed, state, name, value)
@@ -423,6 +425,8 @@ class InstanceRepair:
             obj = weak()
             if obj is None:
                 continue
+            if type(obj) is not self.owner:
+                raise BoxError("in_doubt", "repaired instance changed its class")
             state = _instance_dict(obj)
             history = history_ref()
             if (

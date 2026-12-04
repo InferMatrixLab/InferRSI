@@ -14,7 +14,7 @@ import pytest
 from inferrsi.box.control import Box
 from inferrsi.box.endpoint import Endpoint
 from inferrsi.box.kernel.swap import ManagedModule, discover_targets
-from inferrsi.box.protocol import Identity, decode
+from inferrsi.box.protocol import BoxError, Identity, decode
 from tests.box.conformance.test_structural_transactions import LocalLab, State, command, patch
 from tests.box.vllm_common.fake_jit import FakeJit
 
@@ -597,3 +597,58 @@ def test_field_cannot_turn_an_original_global_into_a_local(lab, suffix):
     )
     assert box.install(spec)["code"] == "restart_required"
     assert all(obj.route == 8 and not hasattr(obj, "flag") for obj in root["layers"])
+
+
+def test_derived_instance_constructed_during_repair_is_rejected_cleanly(lab):
+    box, _, mod, root, _ = lab
+    config = root["config"]
+    hook_name = "__inferrsi_box_repair___init___Layer__"
+    assert box.install(candidate(box, mod))["code"] == "ok"
+
+    class PlainDerived(mod.Layer):
+        pass
+
+    with pytest.raises(BoxError) as plain_exc:
+        PlainDerived(config)
+    assert plain_exc.value.code == "restart_required"
+
+    captured = []
+
+    class CustomDerived(mod.Layer):
+        def __init__(self, cfg):
+            object.__setattr__(self, "registry", {})
+            captured.append(self)
+            super().__init__(cfg)
+
+        def __setattr__(self, attr, value):
+            self.registry[attr] = value
+            object.__setattr__(self, attr, value)
+
+    with pytest.raises(BoxError) as custom_exc:
+        CustomDerived(config)
+    assert custom_exc.value.code == "restart_required"
+    derived = captured[0]
+    assert derived.registry == {"config": config}
+    assert hook_name not in vars(derived)
+    assert all(
+        field not in vars(derived)
+        for field in ("enabled", "group", "max_decode_tokens", "scratch", "shards")
+    )
+
+    fresh = mod.Layer(config, max_decode_tokens=8)
+    assert fresh.run(5) == 13
+    assert box.uninstall()["code"] == "ok" and not box.isolated
+    assert vars(fresh) == {"config": config}
+
+
+def test_repaired_instance_reassigned_to_derived_class_isolates_on_uninstall(lab):
+    box, _, mod, root, _ = lab
+    config = root["config"]
+    assert box.install(candidate(box, mod))["code"] == "ok"
+
+    class Derived(mod.Layer):
+        pass
+
+    fresh = mod.Layer(config)
+    fresh.__class__ = Derived
+    assert box.uninstall()["code"] == "in_doubt" and box.isolated
