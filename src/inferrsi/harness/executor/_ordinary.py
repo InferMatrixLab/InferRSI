@@ -194,7 +194,7 @@ def execute_project_single_side(root, directory, plan, deadline, pending):
     end = started + min(plan["evaluation_timeout_seconds"], max(0, deadline - time.time()))
     guard_reason = pending.get("reference_block_reason")
     check = plan["comparison"]["reference_guard"].get("short_check")
-    if not guard_reason and check is not None and kind != "final":
+    if not guard_reason and check is not None:
         observation = execute_short_reference_check(
             root, directory, plan, end, check=check, anchor=pending.get("short_check_anchor"),
         )

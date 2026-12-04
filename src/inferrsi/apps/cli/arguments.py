@@ -339,6 +339,12 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                 stage.add_argument("--end-search", action="store_true",
                                    help="Close a blocked or unqualified sequential search "
                                         "as INCONCLUSIVE")
+                stage.add_argument(
+                    "--retry-of", help="Explicitly rerun this failed attempt in full"
+                )
+                stage.add_argument(
+                    "--repair-reason", help="Investigation and repair before a new attempt"
+                )
             stage.add_argument("--reason", help="Why the caller stopped an up-to-budget search")
         if name == "recover":
             stage.add_argument("--cancel-static-check", metavar="REASON",
