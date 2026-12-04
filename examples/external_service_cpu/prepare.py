@@ -5,6 +5,7 @@ import json
 import runpy
 import shutil
 import subprocess
+import time
 import timeit
 from pathlib import Path
 from statistics import median
@@ -22,7 +23,7 @@ def calibrate(root, protocol):
     assert compute(config) == compute(faster)
 
     def samples(variant):
-        timer = timeit.Timer(lambda: compute(variant))
+        timer = timeit.Timer(lambda: compute(variant), timer=time.thread_time)
         return [median(timer.repeat(repeat=5, number=32)) / 32 for _ in range(3)]
 
     baseline, candidate = samples(config), samples(faster)
@@ -43,7 +44,10 @@ def calibrate(root, protocol):
         method="calibrated_projection",
         baseline_samples=baseline,
         attainable_value=median(candidate),
-        calibration_evidence="Local median compute times for the loop and formula on this CPU.",
+        calibration_evidence=(
+            "Per-thread CPU time projects compute latency while scheduled. "
+            "The service independently measures wall time, including descheduling."
+        ),
     )
     receipt = {
         "context": context,
