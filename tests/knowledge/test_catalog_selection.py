@@ -1467,7 +1467,7 @@ def test_installed_catalog_non_projectable_l1_over_budget_maps_to_projection_una
     card = next(c for c in snap["cards"] if c["ref"] == "package:entry-demo-entry")
     req = [selection(card["ref"], layer="L1")]
 
-    for budget in (card["read_bytes"] + 1, card["read_bytes"] + 10_000):
+    for budget in (card["read_bytes"], card["read_bytes"] + 1, card["read_bytes"] + 10_000):
         delivered = cat.complete(
             snap["snapshot_id"], req, context_bytes=budget, expansion_depth=0
         )
@@ -1585,6 +1585,17 @@ def test_installed_catalog_legacy_package_l1_over_budget_reports_card_bytes(tmp_
     )
     assert l2_over["status"] == "over_budget" and "card_bytes" not in l2_over
 
+    l3_ok = atomic.read(
+        PinnedRead(
+            ref=legacy_ref,
+            revision=legacy_rev,
+            layer="L3",
+            max_bytes=16,
+            installed_library=True,
+        )
+    )
+    assert l3_ok["status"] == "delivered" and l3_ok["bodies"] == [{"text": "{}"}]
+
     results, omissions, charged = _selected_decisions(
         {legacy_ref: selection(legacy_ref, layer="L1")},
         {legacy_ref: {"revision": legacy_rev}},
@@ -1613,5 +1624,26 @@ def test_installed_catalog_legacy_package_l1_over_budget_reports_card_bytes(tmp_
             "reason": "over_budget",
             "available_bytes": card_size - 1,
             "required_bytes": card_size,
+        }
+    ]
+
+    exact_results, exact_omissions, exact_charged = _selected_decisions(
+        {legacy_ref: selection(legacy_ref, layer="L1")},
+        {legacy_ref: {"revision": legacy_rev}},
+        {legacy_ref: object()},
+        card_size,
+        cat._decision_card,
+    )
+    assert exact_charged == card_size
+    assert exact_omissions == []
+    assert exact_results == [
+        {
+            "ref": legacy_ref,
+            "revision": legacy_rev,
+            "status": "partial",
+            "card_bytes": card_size,
+            "body_resource": "record.json",
+            "source_resource": "record.json",
+            "card": card_payload,
         }
     ]
