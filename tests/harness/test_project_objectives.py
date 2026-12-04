@@ -213,13 +213,19 @@ def test_final_min_improvement_requires_finite_nonnegative_percentage(invalid):
         validate_service_settings(config)
 
 
-@pytest.mark.parametrize(("candidate", "passed"), [
-    (0.3057, True), (nextafter(0.3057, 1.0), False), (0.3058, False),
+@pytest.mark.parametrize(("direction", "baseline", "candidate", "passed"), [
+    ("minimize", 1.019, 0.3057, True),
+    ("minimize", 1.019, nextafter(0.3057, 1.0), False),
+    ("minimize", 1.019, 0.3058, False),
+    ("maximize", 1.5, 2.55, True),
+    ("maximize", 1.5, nextafter(2.55, 0.0), False),
 ])
-def test_service_relative_targets_include_the_exact_decimal_boundary(candidate, passed):
-    metric = objective()
+def test_service_relative_targets_include_the_exact_decimal_boundary(
+    direction, baseline, candidate, passed,
+):
+    metric = objective(direction)
     plan = {"evaluation_settings": {"ranking": ["a"], "objectives": [metric]}}
-    attempt = {"role": "final", "initial": {"measurements": {"values": {"a": 1.019}}}}
+    attempt = {"role": "final", "initial": {"measurements": {"values": {"a": baseline}}}}
     measured = {"values": {"a": candidate}}
     target = {"target_kind": "relative_improvement_pct", "target_value": 70}
     primary = evaluator.service_trial_gate(
