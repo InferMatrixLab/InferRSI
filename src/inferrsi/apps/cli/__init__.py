@@ -60,7 +60,7 @@ def run_find(args, *, bundled_seal: str | None = None):
             raise ValueError("--external-source mindie-agent requires --backend ascend")
         if args.platform:
             raise ValueError("--platform applies to CANNBot. MindIE uses the approved domain.")
-    from ...knowledge.atomic_generation import GENERATION_SELECTOR
+    from ...knowledge.atomic.generation import GENERATION_SELECTOR
     from ...knowledge.knowledge_find import find
     from .atomic_knowledge import AtomicKnowledgeCLI
 
@@ -285,7 +285,7 @@ def _fixed_attempt_command(args) -> int:
 
 
 def _include_legacy_catalog(bundled_seal: str | None) -> bool:
-    from ...knowledge.atomic_generation import GENERATION_SELECTOR, RELEASE_INTAKE_PIN
+    from ...knowledge.atomic.generation import GENERATION_SELECTOR, RELEASE_INTAKE_PIN
 
     return (
         bundled_seal is None
@@ -673,6 +673,11 @@ def main(
         supplied = vars(args).pop(SUPPLIED, ())
         task = _plan_run_task(command_parser(argument_parser, args.command), args, supplied)
     try:
+        if args.command == "video-quality":
+            from ..workflows.video_quality import command as video_quality_command
+
+            _print(video_quality_command(args))
+            return 0
         if args.command == "evaluate":
             from .evaluate import dispatch
 
@@ -758,6 +763,11 @@ def main(
 
                 _print(indexer_compare_command(args, bundled_seal=bundled_seal))
                 return 0
+            if args.benchmark_action == "indexer-evolve":
+                from ..workflows.indexer_evolution import indexer_evolve_command
+
+                _print(indexer_evolve_command(args, bundled_seal=bundled_seal))
+                return 0
             if args.benchmark_action == "session":
                 return _session_command(args)
             if args.benchmark_action == "external":
@@ -836,6 +846,11 @@ def main(
             from .atomic_knowledge import AtomicKnowledgeCLI
 
             atomic = AtomicKnowledgeCLI.for_request(bundled_seal)
+            if args.command == "knowledge" and args.knowledge_action == "navigation":
+                if atomic is None:
+                    raise ValueError("Knowledge navigation requires a sealed installed library")
+                _print(atomic.navigation())
+                return 0
             lookup_record = atomic.records.catalog_record if atomic is not None else get_knowledge
             catalog_records = atomic.records.catalog_records() if atomic is not None else None
         if args.command == "knowledge":
@@ -882,6 +897,56 @@ def main(
                 )
             else:
                 _print_find(result)
+            return 0
+        if args.command == "catalog-select":
+            from ...knowledge.atomic.catalog import open_catalog_selection
+            from ...knowledge.catalog_selection import encoded
+            from ..workflows.catalog_selection import (
+                complete_catalog_selection,
+                confirm_catalog_evidence,
+                prepare_catalog_selection,
+            )
+
+            catalog = open_catalog_selection(
+                skill_root=args.skill_root, store_root=args.store, bundled_seal=bundled_seal,
+            )
+            conditions = (json.loads(args.conditions.read_text(encoding="utf-8"))
+                          if args.conditions else {})
+            scope = {"backend": args.backend, "kinds": tuple(args.kinds.split(","))}
+            token_counter = None
+            if args.tokenizer:
+                try:
+                    import tiktoken
+                except ImportError as exc:
+                    raise ValueError("--tokenizer requires the optional tiktoken package") from exc
+                encoding = tiktoken.get_encoding(args.tokenizer)
+                def token_counter(text):
+                    return len(encoding.encode(text, disallowed_special=()))
+            prepared = prepare_catalog_selection(
+                catalog, args.query, token_budget=args.token_budget,
+                reserved_tokens=args.reserved_tokens, conditions=conditions,
+                token_counter=token_counter, tokenizer=args.tokenizer, projection=args.projection,
+                priority_questions=args.priority_question, **scope,
+            )
+            if args.selection and prepared["status"] != "fallback":
+                selection = json.loads(args.selection.read_text(encoding="utf-8"))
+                result = complete_catalog_selection(
+                    catalog, prepared, selection, conditions=conditions,
+                    context_bytes=args.context_bytes, expansion_depth=args.expansion_depth,
+                    expansion_items=args.expansion_items, expansion_bytes=args.expansion_bytes,
+                    priority_questions=args.priority_question, **scope,
+                )
+                result["retrieval"]["model"] = {
+                    "id": selection.get("model", "unknown"), "calls": None,
+                    "usage": selection.get("usage"), "provenance": "caller-reported",
+                    "prompt_version": prepared["prompt_version"],
+                    "accounting": prepared["accounting"],
+                }
+                if "assessments" in selection:
+                    result = confirm_catalog_evidence(result, selection["assessments"])
+                _print(result)
+            else:
+                print(encoded(prepared).decode())
             return 0
         if args.command == "collect":
             from .atomic_knowledge import AtomicKnowledgeCLI
@@ -1281,5 +1346,11 @@ def main(
             0 if status.get("verdict") == "PASS" else (1 if status.get("verdict") == "FAIL" else 2)
         )
     except (OSError, ValueError, json.JSONDecodeError, sqlite3.Error) as exc:
+        if args.command == "catalog-select":
+            from ...knowledge.catalog_selection import SelectionError
+
+            if isinstance(exc, SelectionError):
+                error = {"error": {"code": exc.code, "message": str(exc)}}
+                argument_parser.exit(2, json.dumps(error) + "\n")
         argument_parser.error(str(exc))
     return 2

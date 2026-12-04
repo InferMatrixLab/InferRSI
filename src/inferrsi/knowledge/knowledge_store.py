@@ -10,7 +10,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from . import _source_snapshot
-from .atomic_generation import InstalledGeneration
+from .atomic.generation import InstalledGeneration
 from .catalog import COMPILED, knowledge_records, packaged_skill_id
 from .knowledge_operations import (
     AUTHORITIES,

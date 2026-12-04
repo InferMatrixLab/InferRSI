@@ -1,0 +1,410 @@
+# Fixed-target video quality for lossy optimizations
+
+An Agent can change any declared project inputs. The fixed-target quality
+protocol judges complete generated outputs against an immutable baseline using
+relative VBench aggregate loss. It supplies a quality command to the existing
+project session; that session still owns candidate snapshots, performance,
+budgets, process supervision, selection and independent final execution.
+
+The default measures the **entire selected target**. An explicit `--risk-pct`
+opts into the sequential execution described below. Both paths use the original
+VBench aggregate and add no local operator-distance gate. The existing paired
+performance decision, when selected, is separate from video quality.
+
+Evaluator source files are part of the frozen protocol identity. Protocols
+prepared before this implementation must be prepared again, with a new baseline;
+existing recordings are not silently migrated to the new evaluator.
+
+## Prepare the task inputs
+
+Use a prepared classic VBench checkout and its compatible scoring environment.
+In full-target mode the adapter calls the upstream `compute_<dimension>` functions
+in one scoring process, once per dimension, over the complete selected metadata. It preserves
+metadata annotations and upstream reducers, including frame-count weighting.
+It reads the checkout's `scripts/constant.py` normalization and group weights
+without executing that file. It neither clamps scores nor zero-fills missing
+dimensions. The inspected source interface is
+[classic VBench](https://github.com/Vchitect/VBench/tree/fd18b3d055cb0fc6f066ca90fe2c3c8cbb698490),
+particularly [dimension loading](https://github.com/Vchitect/VBench/blob/fd18b3d055cb0fc6f066ca90fe2c3c8cbb698490/vbench/utils.py),
+[reducers](https://github.com/Vchitect/VBench/blob/fd18b3d055cb0fc6f066ca90fe2c3c8cbb698490/vbench/subject_consistency.py)
+and [final scoring](https://github.com/Vchitect/VBench/blob/fd18b3d055cb0fc6f066ca90fe2c3c8cbb698490/scripts/cal_final_score.py).
+VBench 2.0 and distributed scorer layouts are outside this adapter's scope.
+
+Provide an adapter directory with these trusted, task-specific scripts:
+
+- `measure.py <candidate_directory> <result_path>` measures a complete request
+  under the approved performance protocol and writes its numeric metric. The
+  example below calls it positionally; callers may supply a different argv.
+- `generate.py --candidate <directory> --request <json> --result <json>` loads
+  the frozen candidate and writes one complete video at the request's `output`.
+  It must honor `prompt`, the actual integer `seed`, and `generation`, including
+  the declared batch layout. It writes a JSON execution result and exits zero
+  only on completion. Runtime dependencies belong in the declared project
+  inputs or the qualified task environment.
+
+The managed generator/scorer working directory is the frozen protocol directory.
+Keep outputs at the supplied paths and temporary/model-cache writes outside that
+directory; a write to protocol resources invalidates the evaluation. A manual
+`run --side baseline` requires candidate and baseline source digests to match.
+
+The request list, source metadata, adapter directory, upstream scorer resources
+and normalization are copied and hashed. Source and executable-resource identities
+include POSIX execute bits as well as content hashes. Sealing's write-bit changes
+do not alter that execution identity. The complete worker/resource identity is
+also part of the frozen protocol, so an executable-bit or scorer change cannot
+reuse the previous baseline cache. The profile must contain exactly:
+
+```json
+{
+  "generation": {"model": "<model-id>", "steps": "<task-value>", "layout": "batch1"},
+  "media_contract": {"width": 512, "height": 512, "frames": 81, "fps": "16/1"},
+  "provenance": {"model_revision": "<revision>", "scorer_environment": "<environment-id>"},
+  "device": "cuda",
+  "worker_timeout_seconds": 3600,
+  "assets": ["<absolute-model-weight-path>"],
+  "scorer_cache": "<absolute-prepared-vbench-cache-directory>"
+}
+```
+
+These media/timeout values illustrate a task profile, not repository acceptance
+defaults. List external generator weights and configuration files in `assets`;
+their byte digests are checked before and after evaluation, including cache reuse.
+The generator remains responsible for loading those declared inputs.
+
+`scorer_cache` must be a fully prepared classic VBench cache, including DINO's
+local code checkout, all scoring weights and any dependency model caches. Its
+ViCLIP inputs include both the model weight and
+`ViCLIP/bpe_simple_vocab_16e6.txt.gz`, which upstream resolves during import.
+Missing required paths are reported before the qualification worker is launched.
+The cache's
+files and execute bits are frozen. The worker supplies explicit local paths to
+every dimension, checks the actual imported VBench cache root, isolates HOME and
+derived caches, and blocks implicit downloads/fetch subprocesses. Missing files
+fail qualification; prepare dependencies and weights before freezing the protocol.
+An explicitly different `VBENCH_CACHE_DIR` is rejected before cache lookup.
+
+`prepare` runs a managed CPU qualification probe using `--scorer-python` (default:
+the current interpreter). The probe imports all scoring dimensions without
+generating media or loading their scoring models. It binds the actual interpreter,
+import search order, standard-library/dependency file trees, ffmpeg/ffprobe
+binaries and execution environment fields. Editable source roots come from the
+scoring environment's PEP 610 `direct_url.json` metadata or legacy `.egg-link`
+files, so their complete file identities are frozen even before the first import.
+For other local import-hook layouts, repeat `--scorer-runtime-root <directory>`
+to qualify additional source roots during preparation. Imported filesystem sources
+outside these roots, the interpreter's paths, the trusted InferRSI package and the
+frozen protocol/cache are unsupported and rejected. Late imports within a
+qualified root do not expand the frozen identity; changed file contents do.
+Keep session, scratch and media output directories outside editable/extra runtime
+roots: those roots are hashed whole, so generated files there would change the
+qualified environment. Use source-only roots for explicitly added local code.
+The declared `scorer_environment` is provenance only. Scoring uses this frozen
+interpreter with isolated imports and a fresh bytecode prefix, independently of
+the generator's Python/PYTHONPATH. The bootstrap loads only the trusted InferRSI
+package by its package path; it never adds the caller's install root/site-packages
+to the scorer's module search path. Other dependencies resolve in the scorer's
+own environment. Materialize directory symlinks in the scoring
+environment and prepare any compiled extensions in advance.
+
+Every online evaluation launches a fresh managed context probe **before** checking
+the baseline cache. Scoring checks the context again before and after computing
+the dimensions, and retains it in the raw result. Changed dependencies, decoder
+binaries, cache paths, DINO code or weights require a newly prepared protocol and
+baseline. Context hashing reads full file contents and can be expensive for large
+environments/caches; it does not load or compare generated videos. It is an
+identity check, not a qualification of device/numerical equivalence or a security
+sandbox. Offline `assess` reads retained context and evidence only.
+
+```bash
+inferrsi video-quality prepare \
+  --adapter <adapter-directory> --vbench-root <vbench-checkout> \
+  --scorer-python <prepared-scoring-python> \
+  --profile <profile.json> --output <quality-protocol-directory> \
+  --prompt-count <x> --selection-seed <selection-seed> \
+  --seed-count <s> --first-seed <first-seed> --max-loss-pct <loss-percent>
+```
+
+`seed_count` defaults to one; actual seeds are the consecutive integers starting
+at `first_seed` (default zero). Selection shuffles sorted, case-sensitive unique
+prompts using the explicit selection seed, then freezes the actual list.
+All metadata entries for a selected prompt are retained. The target must cover
+all 16 dimensions; too small a selection is rejected rather than silently
+changing the scoring definition. Increase x if necessary. There are x × s
+generation requests; one video may serve several applicable dimensions.
+
+This is a **custom VBench-derived target**, including when x covers every
+prompt. It is not an official five-slot submission, and single-seed videos are
+never copied to fill five official slots. The upstream human-action scorer
+derives labels from filenames, so those media retain prompt-based basenames.
+Use a host/filesystem supporting the selected names and paths. Model/scorer
+execution is unverified until tested in the task's prepared environment.
+
+## Connect the existing project session
+
+`prepare` prints the quality command and task fields. Supply these to the
+ordinary `session start project` entry with the approved intake, instructions,
+project includes, time/round budgets and performance criteria:
+
+```text
+--comparison abba
+--quality-order after_performance
+--measure-command '"{python}" "{protocol}/adapter/measure.py" "{candidate}" "{result}"'
+--quality-command '<quality_command printed by prepare>'
+--quality-key quality_passed
+--quality-benchmark vbench-fixed-target-v1
+```
+
+Project commands expand `{session}`, `{attempt_dir}`, `{side}` and
+`{evaluation_phase}` as well as the existing source/protocol/result tokens.
+This applies to measurement and quality argv alike; these spellings are reserved
+for substitution, including when they occur inside a longer argument.
+
+The quality admission field is Boolean (`unit: boolean`); its supporting
+`relative_loss_pct` is reported in percent. The frozen quality command decides
+that Boolean from the explicitly chosen loss tolerance. The existing intake's
+Boolean bound must not reinterpret the percentage as an absolute quality score.
+No task-independent loss tolerance or statistical risk default is installed.
+
+After necessary existing prechecks, AB/BA performance measurements run first.
+FAIL or INCONCLUSIVE performance skips **both** quality commands and records
+`quality_status: not_performed`, `quality_passed: null`. A successful performance
+check runs baseline quality, then candidate quality. Default project ordering
+remains available through `before_performance`. The new ordering currently
+requires one-shot AB/BA; it is rejected for sequential/managed-service sessions.
+
+The baseline is generated/scored completely on its first quality invocation,
+then reused under its source and full protocol identity. To populate it before
+search, call `video-quality run` on the retained baseline snapshot with
+`--side baseline`, the same session cache, protocol and Python environment.
+The generator/scorer layout must match the frozen profile. No baseline cache is
+reused from a different target, seed list, scoring definition or asset digest.
+
+The shared cache uses a nonblocking lock for evaluation. A concurrent invocation
+using that cache returns INCONCLUSIVE without launching quality workers, rather
+than waiting in a queue. Finish baseline pre-population before starting search.
+
+Candidate quality always uses its enclosing session attempt's identity and
+directory. `session final` creates another attempt and executes that candidate
+again. Search media, scores and PASS receipts cannot become final completion
+by changing phase. Only confirmed stages of the **same** quality identity can
+be recovered; a launch without a committed execution receipt refuses automatic
+redispatch. Reconcile cleanup through session recovery before further execution.
+An unconfirmed baseline-cache entry remains unusable in that cache namespace;
+after cleanup and budget reconciliation, use a new session/cache namespace if
+the baseline must be executed again. Preserve the original launch evidence.
+When the enclosing session interrupts a nested worker, its cleanup protocol
+still governs; this adapter introduces no independent retry loop.
+
+## Read the decision and evidence
+
+For the full-target path, with positive baseline aggregate B and candidate aggregate C:
+
+```text
+relative_loss_pct = 100 * (B - C) / B
+PASS iff relative_loss_pct <= frozen max_loss_pct
+```
+
+An improvement can have negative loss. Exact equality satisfies the gate.
+Zero/nonpositive baseline, missing videos/dimensions, mismatched identities,
+failed execution, unknown cleanup or changed evidence give INCONCLUSIVE.
+Complete valid evidence exceeding tolerance gives FAIL. Overall optimization
+acceptance still needs the session's performance and other frozen requirements.
+This aggregate protocol does not certify extra per-example semantic/safety
+requirements; tasks needing those must retain their additional frozen checks.
+
+`execution/quality-candidate/result.json` records the custom scope, target hash,
+planned/completed counts, dimension/group/total scores, relative loss, identities,
+`assessment_basis: full_target_measurement` and unused statistical risk. Raw
+videos, scoring results and process receipts are retained under the attempt and
+included in session evidence verification. Hard links avoid duplicating media
+when available; otherwise retention copies files. Baseline cache storage and
+per-attempt audit retention can still be substantial.
+
+`observations.json` binds every raw scoring row to a frozen request ID and the
+raw result digest. The original scoring file and its path strings stay unchanged
+as provenance. Offline assessment checks those strings against the retained
+generation requests, then checks request-ID coverage; it reads media only at the
+frozen relative paths inside the supplied evidence directory. Both per-attempt
+`baseline-evidence` / `candidate-evidence` copies can therefore be assessed after
+relocation without access to the original execution or cache directories.
+
+Offline reassessment starts no worker, network request or device operation:
+
+```bash
+inferrsi video-quality assess --protocol <frozen-protocol> \
+  --baseline <retained-baseline-source> --candidate <retained-candidate-source> \
+  --baseline-run <baseline-evidence-directory> \
+  --candidate-run <candidate-evidence-directory> \
+  --phase <search-or-final> --attempt <original-attempt-identity>
+```
+
+The original run records are immutable evidence. A separate offline verdict
+does not reopen an attempt, dispatch missing work or alter search/final identity.
+CPU tests use explicit synthetic generator/scorer fixtures; they establish
+protocol behavior, not perceptual quality, scoring equivalence on real video
+or hardware speedups. The separate sequential tests exercise mathematical
+coverage on finite synthetic populations and actual generator dispatch counts.
+
+## Validate sequential decisions using complete results
+
+Preparation can additionally freeze `--risk-pct <whole-session-percent>` and
+`--batch-size <requests-per-batch>` (batch size defaults to 16). Risk is the
+probability budget for an erroneous statistical quality decision across all
+search candidates and independent final attempts in one session. It is distinct
+from `--max-loss-pct`, the allowed relative loss of the original total score.
+`--batch-size` applies only when `--risk-pct` enables sequential execution.
+The risk budget does not quantify errors in VBench's perceptual validity or scorer behavior.
+
+First obtain complete results under that same frozen protocol using
+`video-quality run ... --full-target`. This forces full generation and the
+original full scorer; it spends no statistical risk. Use a different attempt
+directory from a stopped run. Then replay the retained full evidence offline:
+
+```bash
+inferrsi video-quality replay \
+  --protocol <protocol> --baseline <baseline-source> --candidate <candidate-source> \
+  --baseline-run <full-baseline-evidence> --candidate-run <full-candidate-evidence> \
+  --phase search --attempt <original-full-attempt> \
+  --repetitions <permutations> --order-seed <explicit-seed> --alpha <per-replay-risk>
+```
+
+The result includes the exact full-target loss/verdict, per-permutation stopping
+counts, disagreements with the exact verdict, and failures to cover the full
+loss at any inspected prefix. Replay continues checking the complete results
+after the simulated stop. `simulated_requests_saved` estimates dispatch savings;
+`actual_generation_saved` is zero because these videos already exist. Replaying
+the same population many times tests order sensitivity; it does not establish
+calibration for arbitrary models, populations or scoring errors. The input alpha
+is a probability in (0,1), not a percent. No online ledger is modified.
+
+If a confidence sequence becomes empty before any decision and before exhaustion,
+replay records INCONCLUSIVE with the observed request/prefix counts and the
+unstarted requests. It keeps the full verdict only as a comparison value and
+retains the coverage diagnostic; `inconclusive_runs` counts these outcomes.
+Only actual exhaustion uses the exact full verdict. A later diagnostic never
+overwrites an earlier simulated online PASS/FAIL.
+
+Use good, bad, near-threshold, heterogeneous and rare-degradation populations;
+retain failures as well as successes. The CPU suite additionally enumerates all
+permutations of small finite populations and compares simultaneous noncoverage
+with the requested risk. This tests the engine against complete ground truth
+before a real model is run. Real model/scorer qualification remains a subsequent
+step; synthetic fixtures are not model acceptance evidence.
+
+## Generate only the batches needed for a decision
+
+Without `--full-target`, the opt-in protocol performs these steps:
+
+1. Generate and score the complete immutable baseline, or verify its cache.
+2. Qualify the scorer using those retained baseline videos: compare full results
+   with the online scope layout and a different batch size with reversed metadata
+   and video order. Compare every bounded request count, exact-only dimension
+   score and the reconstructed original total. Cache the raw qualification evidence
+   under the protocol, scorer context and complete baseline-media identity.
+3. Spend an attempt-specific risk allocation in the session ledger and freeze a
+   fresh random permutation, after the candidate source is fixed.
+4. Generate the requests needed to measure every exact-only dimension completely.
+   Score those dimensions once using all their original metadata and reducers.
+5. Generate one complete batch from the remaining random order, score its
+   applicable dimensions and update the total-loss confidence sequence.
+6. PASS when the interval's upper endpoint is at most the frozen allowed loss;
+   FAIL when its lower endpoint exceeds that loss. Otherwise dispatch the next
+   batch. Missing/failed workers, broken evidence, unknown cleanup or an exhausted
+   time budget give INCONCLUSIVE. They are never skipped and replaced by later cases.
+7. If all requests are generated, bypass the final batch scorer and run the original
+   complete scorer once, using its exact verdict including threshold equality.
+   Earlier batch scoring remains additional work when the run reaches exhaustion.
+
+Qualification generates no additional videos. A demonstrated count/score mismatch
+stops further qualification scoring, disables statistical admission, and the candidate
+uses complete generation/scoring
+without a statistical risk allocation. Missing, interrupted, changed or unconfirmed
+qualification evidence gives INCONCLUSIVE; it never authorizes an early PASS.
+Successful qualification scores the retained corpus with both variants and can be
+expensive. Later candidates/final reuse it only under the identical frozen baseline
+and scorer identities. This is empirical qualification on that corpus, not proof
+of batch invariance for every possible future video. Source auditing and the fixed
+potential-score assumption remain explicit.
+This repeated scoring of retained media is scorer-qualification evidence; it does
+not count as independent A/A generation, candidate completion or final execution.
+
+An early decision prevents dispatch of the remaining generator requests. The
+receipt distinguishes generated count, statistical prefix length and requests
+saved. `completed` counts observed evidence, never inferred completion. Processes
+remain supervised by Harness. Batches run serially in this version, so a slow
+request cannot move a later request into the statistical prefix. Batch size is
+requests, not a generator's internal GPU batch layout.
+
+The first bounded adapter supports only audited classic VBench count reducers:
+
+| Dimension | Statistic and reason for range | Treatment |
+| --- | --- | --- |
+| human action | Per-video correct count is 0 or 1 | Sample the per-video mean |
+| object class, multiple objects, scene | Successful frames / 16 sampled frames | Require frame_count=16 and integer successful counts; sample the per-video mean, equal to the original global ratio |
+| All others, unknown sources or duplicated dimension membership | No implemented bounded-reducer certificate | Complete measurement before statistical stopping |
+
+The adapter checks source hashes for these modules and the shared frame loader
+against the audited [classic source](https://github.com/Vchitect/VBench/tree/fd18b3d055cb0fc6f066ca90fe2c3c8cbb698490).
+The exact-only set includes color (whose denominator/row inclusion depends on
+detection) and learned aesthetic/imaging/style scores. Normalization Min/Max are
+not mathematical bounds. Scorer outputs are never clamped. A source mismatch
+falls back to complete measurement; an observed count/reducer contract violation
+is INCONCLUSIVE. The mandatory request union may be large, or cover the whole
+target. This implementation promises no particular savings on a real workload.
+
+For each sampleable dimension, paired baseline-minus-candidate observations
+lie in [-1,1]. Map them to [0,1] and apply a finite-population betting confidence
+sequence. A null population mean m implies conditional mean
+`(N*m - previous_sum)/(N - previous_count)` at the next uniform draw without
+replacement. A nonnegative betting factor with conditional expectation one
+forms a test martingale. The implementation uses both signs, tests at 2/alpha,
+and inverts the tests to obtain an interval valid across inspection times.
+It intersects intervals with deterministic finite-population bounds and previous
+intervals. Exact rational factors, downward-rounded capital and outward interval
+endpoints make numerical rejection conservative. The count intervals propagate
+through the unchanged positive VBench normalization and group weights.
+
+The proof requires fixed potential per-request scores invariant to batch and
+completion order, uniform sampling without replacement, and the audited count
+contracts. Frozen generator seeds and scorer resources identify the task;
+qualification of actual device/scorer stability is still needed in the later
+model pilot. Statistical total-score acceptance does not certify unobserved
+videos' individual correctness, successful generation or additional hard rules.
+Tasks requiring every request to satisfy such rules must obtain complete evidence
+for them before overall acceptance; this quality command cannot replace that coverage.
+
+The mathematical construction follows
+[Waudby-Smith and Ramdas](https://arxiv.org/abs/2006.04347) and the finite-population
+null/truncation approach in [confseq](https://github.com/gostevehoward/confseq/blob/master/src/confseq/betting.py).
+This implementation uses an independently written, fixed capped bet; it does not
+claim the power or optimality of confseq's other betting strategies.
+
+## Risk, recovery and offline sequential assessment
+
+`prepare` adds `--risk-ledger "{session}/quality-risk.json"` to the generated
+quality command. For standalone sequential runs, supply this argument explicitly
+and share it across all candidates and final in the same search. Keep it outside
+the baseline cache namespace. Candidate allocation k spends
+`alpha_total / (k*(k+1))`; the sum across arbitrarily many attempts is at most the
+session risk. Divide each allocation across active sampled dimensions, and each
+dimension across both test directions. Early rejection also consumes its allocation.
+
+Harness commits durable allocation receipts under a nonblocking OS lock before
+candidate dispatch. Each allocation binds an execution nonce and its permutation;
+reusing an attempt in a fresh directory cannot buy another order with the same risk.
+The identical identity/execution resumes with the same allocation and order.
+Failures are not refunded; final uses a different identity and allocation.
+A missing ledger with a remaining anchor/journal, policy changes, inconsistent
+journals or unconfirmed launches fail closed. Recovery does not reshuffle, retry
+unknown processes or reset risk by changing the baseline cache. Deliberately
+deleting an entire session is outside this accounting mechanism's threat model.
+
+Early completion retains the raw scorer qualification, every observed video's
+generation request, raw batch
+scores, scope metadata, worker receipts, random order and immutable allocation.
+`video-quality assess` independently recomputes the original stopping decision
+from those files, without dispatching missing work. The retained copies support
+relocation. Rewriting a search receipt as final, changing the prefix or removing
+an observed request invalidates the decision. The ledger remains append-only in
+meaning; receipts already retained in older attempts do not change when later
+candidates allocate risk.

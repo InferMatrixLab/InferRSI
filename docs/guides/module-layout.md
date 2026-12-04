@@ -348,7 +348,10 @@ The leaf's own import rule and `REPO_TYPES` object identity govern it.
   and `inferrsi.model` are retired as a whole, so any import of either fails. Before
   that, `inferrsi.infra` reached no Knowledge, Harness, Benchmark, or Apps module.
 - **Harness entries.** The registered component packages are
-  `inferrsi.harness.manager` and `inferrsi.harness.executor`. The gate also
+  `inferrsi.harness.manager`, `inferrsi.harness.executor` and
+  `inferrsi.harness.profiler`. Profiler depends on Records and the standard
+  library. Executor and Analyzer inject its decoder for retention and replay,
+  and Evaluator can project independent diagnostic captures. The gate also
   tracks `inferrsi.harness.api`, `inferrsi.harness.executor._execution`,
   `inferrsi.harness.executor._input_binding`, `inferrsi.harness.executor.local_process`,
   `inferrsi.harness.records`, its `_run_store` backend and `inferrsi.contracts._harness_errors`. Each registered

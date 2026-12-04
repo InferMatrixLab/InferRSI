@@ -185,6 +185,7 @@ NEW_H_ENTRIES = (
     "inferrsi.harness.executor._input_binding",
     "inferrsi.harness.executor.local_process",
     "inferrsi.harness.manager",
+    "inferrsi.harness.profiler",
     "inferrsi.harness.records",
     "inferrsi.harness.records._run_store",
 )
@@ -859,6 +860,17 @@ def first_wave_report(
     leaf_parents = _package_ancestors(leaf, graph.trees)
     for parent in sorted(leaf_parents):
         violations += _initializer_errors(parent, graph.trees[parent], graph.packages[parent])
+    profiler = "inferrsi.harness.profiler"
+    records = "inferrsi.harness.records"
+    for name in modules:
+        if not (_matches(name, profiler) or _matches(name, records)):
+            continue
+        for target in sorted(_direct_targets(graph.trees[name], graph.packages[name], graph.trees)):
+            if _matches(name, profiler) and not (_matches(target, profiler)
+                                                  or _matches(target, records)):
+                violations.append(f"{name} imports {target} outside Profiler and Records")
+            if _matches(name, records) and _matches(target, profiler):
+                violations.append(f"{name} imports {target} instead of receiving its decoder")
     violations += _contracts_errors(graph)
     # #412 R3: bundle programs that load frozen run files by path. They run as their own
     # processes, so this is runtime execution, which the static closure does not cover.

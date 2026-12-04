@@ -112,8 +112,10 @@ class DecisionSource:
                 index = indices[0]
                 return index, findings[index]
         match = re.fullmatch(r"case\.json#/findings/(0|[1-9][0-9]*)", selector)
-        if match and (index := int(match[1])) < len(findings):
-            return index, findings[index]
+        if match and len(match[1]) <= len(str(len(findings))):
+            index = int(match[1])
+            if index < len(findings):
+                return index, findings[index]
         raise UnknownFinding(f"Unknown or ambiguous finding at {self.revision}: {selector}")
 
     def project(

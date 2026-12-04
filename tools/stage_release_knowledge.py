@@ -11,15 +11,15 @@ import tarfile
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
-from inferrsi.knowledge.atomic_build import build_generation
-from inferrsi.knowledge.atomic_composition import AtomPin
-from inferrsi.knowledge.atomic_generation import (
+from inferrsi.knowledge.atomic.build import build_generation
+from inferrsi.knowledge.atomic.composition import AtomPin
+from inferrsi.knowledge.atomic.generation import (
     RELEASE_INTAKE_PIN,
     InstalledGeneration,
     filesystem_root,
     owned_path,
 )
-from inferrsi.knowledge.atomic_legacy_package import LegacyPackage
+from inferrsi.knowledge.atomic.legacy_package import LegacyPackage
 from inferrsi.knowledge.knowledge_operations import safe_path
 
 REPOSITORY = "https://github.com/InferMatrixLab/InferRSI"

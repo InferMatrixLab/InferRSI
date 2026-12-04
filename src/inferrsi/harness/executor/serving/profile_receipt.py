@@ -5,6 +5,7 @@ import re
 import time
 from datetime import datetime, timezone
 
+from ...profiler import decode_profile
 from ...records import (
     ProfileReceipt,
     load_profile_receipt,
@@ -186,7 +187,7 @@ def retain_service_profile(root, directory, binding, capture, *, deadline, ready
     )
     record = _profile_record(root, binding, capture, receipt)
     source = service_io.safe_path(directory, declaration["raw_artifact"])
-    retain_profile(root, source, receipt)
+    retain_profile(root, source, receipt, decode=decode_profile)
     return record
 
 

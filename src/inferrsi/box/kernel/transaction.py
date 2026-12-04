@@ -19,15 +19,8 @@ from uuid import uuid4, uuid5
 from ..patch import PatchSpec, install_summary
 from ..protocol import BoxError, source_hash
 from . import jit, syntax
-from .journal import MISSING, Journal, instance_dict, same_mapping, walk_containers
+from .journal import MISSING, Journal, walk_containers
 from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_method_removals
-
-
-def _verify_contents(snapshots):
-    for value, before in snapshots:
-        identities = tuple if type(value) is list else frozenset
-        if identities(map(id, value)) != identities(map(id, before)):
-            raise BoxError("in_doubt", "native effects changed a live container")
 
 
 def _path_finder(entry: str, finder_cache: dict[str, object]):
@@ -114,7 +107,7 @@ def _package_search_locations(
                 type(paths).__module__ == "_frozen_importlib_external"
                 and type(paths).__name__ == "_NamespacePath"
             )
-            if type(paths) not in (list, tuple) and not is_ns_path:
+            if not syntax.exact_type(paths, list, tuple) and not is_ns_path:
                 syntax.reject("parent import paths cannot be inspected statically")
             items = tuple(paths)
             if not all(isinstance(item, str) for item in items):
@@ -168,6 +161,7 @@ class Checkpoint:
     container_mappings: tuple
     containers: tuple
     instances: tuple = ()
+    installed_repairs: tuple = ()
     journal: Journal = field(default_factory=Journal)
     closures: tuple = ()
 
@@ -182,7 +176,9 @@ class TransactionLog:
         create_module_policy=None,
         allowed_target=None,
         allowed_import=None,
+        repair_root=None,
     ):
+        self.repair_root = repair_root
         self.modules = modules
         self.state = state
         self.module_resolver = module_resolver
@@ -248,7 +244,7 @@ class TransactionLog:
                 if leaf in parent_namespace:
                     syntax.reject("new module would shadow a parent package attribute")
                 paths = parent_namespace["__path__"]
-                if type(paths) not in (list, tuple) or not all(
+                if not syntax.exact_type(paths, list, tuple) or not all(
                     isinstance(item, str) for item in paths
                 ):
                     syntax.reject("parent import paths cannot be inspected statically")
@@ -344,7 +340,7 @@ class TransactionLog:
                 name: Change(
                     module,
                     edits[name].source,
-                    module.prepare(edits[name], enrolled=enrolled),
+                    module.prepare(edits[name], enrolled=enrolled, repair_root=self.repair_root),
                     creates=name in created,
                     structural=not edits[name].targets,
                 )
@@ -417,18 +413,13 @@ class TransactionLog:
             spaces = (sys.modules, *namespaces, *(() if registry is None else (registry,)))
             containers, instances = (), []
             if any(change.structural for change in changes):
-                visible = (
-                    value
-                    for space in namespaces
-                    for key, value in space.items()
-                    if key != "__builtins__"
-                )
+                visible = (v for s in namespaces for k, v in s.items() if k != "__builtins__")
                 retained = (entry.before for installed in self.stack for entry in installed.undo)
-                # Failed construction must also leave live objects' attribute dicts intact.
+                # Sample live attribute dicts too: commit and reversal must both leave them intact.
                 containers = tuple(
                     value
                     for value, _ in walk_containers(chain(visible, retained), instances=instances)
-                    if type(value) in (dict, list, set)
+                    if syntax.exact_type(value, dict, list, set)
                 )
             return Checkpoint(
                 changes,
@@ -457,6 +448,8 @@ class TransactionLog:
 
     def _restore(self, checkpoint):
         try:
+            for repair in checkpoint.installed_repairs:
+                repair.revert(Journal(), existing=False)
             self._restore_closures(checkpoint.closures, checkpoint, Journal())
         finally:
             checkpoint.journal.undo_to(0)
@@ -470,10 +463,7 @@ class TransactionLog:
             or jit.registry() is not checkpoint.registry
         ):
             raise BoxError("in_doubt", "untracked bindings survived reversal")
-        _verify_contents(checkpoint.containers)
-        instances = checkpoint.instances  # Re-read: a replaced __dict__ is not a restore.
-        if not all(instance_dict(o) is d and same_mapping(d, b) for o, d, b in instances):
-            raise BoxError("in_doubt", "native effects changed live object attributes")
+        checkpoint.journal.verify_live(checkpoint.containers, checkpoint.instances, jit.JitSnapshot)
         if self.state.snapshot() != checkpoint.state:
             raise BoxError("in_doubt", "request state reversal did not verify")
 
@@ -560,6 +550,9 @@ class TransactionLog:
             raise BoxError("deadline_exceeded", "command expired before mutation")
         try:
             if len(stack) > len(self.stack):
+                checkpoint.installed_repairs = tuple(
+                    repair for change in changes for repair, _ in change.plan.repairs.values()
+                )
                 for change in changes:
                     module = change.module
                     name = module.module.__name__
@@ -591,6 +584,13 @@ class TransactionLog:
                         partial(self._run_source, change=change, journal=journal),
                     )
                     journal.attr(module, "source", change.source)
+                counts = {
+                    f"{change.module.module.__name__}:{target}": repair.counts
+                    for change in changes
+                    for target, (repair, _) in change.plan.repairs.items()
+                }
+                if counts:
+                    details = {**details, "instance_repairs": counts}
                 stack[-1].undo = journal.commit_slice(mark)
             elif len(stack) < len(self.stack):
                 for entry in reversed(self.stack[len(stack) :]):
@@ -612,6 +612,9 @@ class TransactionLog:
                                 and isinstance(value, (list, dict, set, frozenset))
                             )
                     self._restore_closures(entry.closures, checkpoint, journal)
+                    for change in reversed(entry.changes):
+                        for repair, _ in change.plan.repairs.values():
+                            repair.revert(journal, existing=True)
                     journal.revert(entry.undo)
                     if retired and any(
                         module.retains_definition(retired) for module in self.modules.values()
@@ -620,7 +623,7 @@ class TransactionLog:
                     if exports and _has_alias(exports):
                         raise BoxError("in_doubt", "created module exports escaped the transaction")
             journal.verify_mappings(checkpoint.container_mappings, ordered=True)
-            _verify_contents(checkpoint.containers)
+            journal.verify_live(checkpoint.containers, checkpoint.instances, jit.JitSnapshot)
             reset_items = list(self.state.reset())
             if tuple(reset_items) != self.state.reset_items:
                 raise ValueError("actual reset items do not match the state profile")

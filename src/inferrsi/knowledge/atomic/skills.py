@@ -8,10 +8,8 @@ import sys
 from io import BytesIO
 from pathlib import Path
 
-from ...knowledge.atomic_generation import InstalledGeneration, owned_path
-from ...knowledge.atomic_reader import AtomicReader
-from ...knowledge.knowledge_operations import safe_path
-from ...knowledge.skill_catalog import (
+from ..knowledge_operations import safe_path
+from ..skill_catalog import (
     _frontmatter_parts,
     get_skill,
     skill_instructions,
@@ -20,6 +18,8 @@ from ...knowledge.skill_catalog import (
     skill_resource,
     validated_skill_fields,
 )
+from .generation import InstalledGeneration, owned_path
+from .reader import AtomicReader
 
 _LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
 

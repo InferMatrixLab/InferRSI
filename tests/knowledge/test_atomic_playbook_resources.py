@@ -155,7 +155,7 @@ def test_find_reopens_the_bottleneck_skill_and_trace_at_the_same_revision(
                                   source_roots={RELEASE: RELEASE_ROOT, commit: snapshot})
     (package / atomic_generation.RELEASE_INTAKE_PIN).write_bytes((generation + "\n").encode())
     monkeypatch.setattr(atomic_generation, "__file__",
-                        str(package / "knowledge/atomic_generation.py"))
+                        str(package / "knowledge/atomic/generation.py"))
     monkeypatch.delenv(atomic_generation.GENERATION_SELECTOR, raising=False)
 
     def cli(argv):

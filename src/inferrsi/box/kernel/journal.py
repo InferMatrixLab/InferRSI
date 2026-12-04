@@ -1,14 +1,14 @@
 """Reversible writes at a Box transaction safe point."""
 
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from itertools import chain
 from operator import is_
 from sys import getrefcount
-from types import FunctionType, GetSetDescriptorType
+from types import FunctionType, GetSetDescriptorType, MemberDescriptorType
 
 from ..protocol import BoxError
-from .syntax import raw_namespace
+from .syntax import exact_type, raw_namespace
 
 MISSING = object()
 
@@ -49,6 +49,45 @@ def instance_dict(value):
     return state if type(state) is dict else None
 
 
+def _has_data_descriptor(obj, name):
+    """Check descriptor precedence without calling user attribute hooks."""
+    for cls in type.__dict__["__mro__"].__get__(type(obj)):
+        namespace = raw_namespace(cls)
+        if name in namespace:
+            descriptor_type = type(namespace[name])
+            return any(
+                "__set__" in base or "__delete__" in base
+                for base in map(raw_namespace, type.__dict__["__mro__"].__get__(descriptor_type))
+            )
+    return False
+
+
+def container_members(value):
+    """Enumerate the underlying built-in storage, bypassing subtype overrides."""
+    kind = type(value)
+    if issubclass(kind, dict):
+        return tuple(chain.from_iterable(dict.items(value)))
+    for base in (tuple, list, set, frozenset, deque):
+        if kind is base:
+            return value
+        if issubclass(kind, base):
+            return tuple(base.__iter__(value))
+    return None
+
+
+def slot_members(value):
+    for cls in type.__dict__["__mro__"].__get__(type(value)):
+        space = raw_namespace(cls)
+        if "__slots__" not in space:
+            continue
+        for name, descriptor in space.items():
+            if type(descriptor) is MemberDescriptorType and name not in ("__dict__", "__weakref__"):
+                try:
+                    yield descriptor.__get__(value)
+                except AttributeError:
+                    pass  # An uninitialized slot holds no object.
+
+
 def walk_containers(roots, *, defaults=None, instances=None):
     pending, seen = list(roots), set()
     while pending:
@@ -63,10 +102,14 @@ def walk_containers(roots, *, defaults=None, instances=None):
         if instances is not None and (state := instance_dict(value)) is not None:
             instances.append((value, state, state.copy()))
             pending.extend(state.values())
-        if kind in (dict, tuple, list, set, frozenset):
-            children = tuple(chain.from_iterable(value.items())) if kind is dict else value
+        children = container_members(value)
+        if children is not None:
             yield value, children
             pending.extend(children)
+            if instances is not None and not exact_type(
+                value, dict, tuple, list, set, frozenset, deque
+            ):
+                pending.extend(slot_members(value))
 
 
 @dataclass(frozen=True)
@@ -138,12 +181,21 @@ class Journal:
 
     def __init__(self):
         self._entries = []
+        self._checkpoint_only = set()
 
     def mark(self):
         return len(self._entries)
 
     def commit_slice(self, mark):
-        return tuple(self._entries[mark:])
+        return tuple(
+            entry
+            for i, entry in enumerate(self._entries[mark:], mark)
+            if i not in self._checkpoint_only
+        )
+
+    def checkpoint_only(self, mark):
+        # Live-instance writes have owner-scoped undo records once installation settles.
+        self._checkpoint_only.update(range(mark, len(self._entries)))
 
     def change(self, read, write, apply, *, same=is_, slot=None):
         before = read()
@@ -190,6 +242,7 @@ class Journal:
         while len(self._entries) > mark:
             self._undo(self._entries[-1])
             self._entries.pop()
+            self._checkpoint_only.discard(len(self._entries))
 
     def revert(self, entries):
         for e in reversed(entries):
@@ -211,6 +264,37 @@ class Journal:
             counts[id(value)] += 1
             counts.update(map(id, before))
         return OwnedReferences(roots, counts, slots)
+
+    def verify_live(self, containers, instances, owner):
+        """Check sampled containers, then project owned writes onto sampled attribute dicts."""
+        for value, before in containers:
+            identities = tuple if type(value) is list else frozenset
+            if identities(map(id, value)) != identities(map(id, before)):
+                raise BoxError("in_doubt", "native effects changed a live container")
+        snapshots = [e.before for e in self._entries if type(e.before) is owner]
+        exempt = {id(item) for snapshot in snapshots for item, _ in snapshot.attributes}
+        checked = [(obj, state, old) for obj, state, old in instances if id(obj) not in exempt]
+        object_states = {id(obj): id(state) for obj, state, _ in checked}
+        expected = {id(state): old.copy() for _, state, old in checked}
+        for entry in self._entries:
+            if (slot := entry.slot) is None:
+                continue
+            key = id(slot.owner)
+            if key in object_states:
+                # Descriptor-backed writes (e.g. function.__code__) are not dict entries.
+                if _has_data_descriptor(slot.owner, slot.name):
+                    continue
+                key = object_states[key]
+            if (values := expected.get(key)) is None:
+                continue
+            if _get(values, slot.name) is not entry.before:
+                raise BoxError(
+                    "in_doubt", "live object attributes changed before a journaled write"
+                )
+            _put(values, slot.name, entry.after)
+        for obj, state, _ in checked:
+            if instance_dict(obj) is not state or not same_mapping(state, expected[id(state)]):
+                raise BoxError("in_doubt", "native effects changed live object attributes")
 
     def verify_mappings(self, snapshots, *, ordered=False):
         """Project owned writes onto checkpoint bindings, including inverse writes."""
