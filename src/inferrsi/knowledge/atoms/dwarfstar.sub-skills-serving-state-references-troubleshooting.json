@@ -152,7 +152,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/dwarfstar/sub-skills-serving-state-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

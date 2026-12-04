@@ -141,7 +141,7 @@
   },
   "content": {
     "LICENSE": {
-      "path": "engines/audit-sd-cpp-residency/license.txt"
+      "source_span": true
     }
   }
 }

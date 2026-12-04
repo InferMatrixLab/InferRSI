@@ -124,7 +124,7 @@
   },
   "content": {
     "LICENSE": {
-      "path": "engines/audit-flare-session-lifecycle/license.txt"
+      "source_span": true
     }
   }
 }

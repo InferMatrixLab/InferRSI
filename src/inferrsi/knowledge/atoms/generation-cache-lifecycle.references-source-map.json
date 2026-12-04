@@ -93,7 +93,7 @@
   },
   "content": {
     "source-map.md": {
-      "path": "engines/generation-cache-lifecycle/references-source-map.md"
+      "source_span": true
     }
   }
 }

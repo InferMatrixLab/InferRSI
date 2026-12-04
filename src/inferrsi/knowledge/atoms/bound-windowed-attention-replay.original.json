@@ -102,7 +102,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "engines/deepinfer/bound-windowed-attention-replay/guide.md"
+      "source_span": true
     }
   },
   "parts": {

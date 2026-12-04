@@ -117,7 +117,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/lithos-metal/sub-skills-generation-state-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

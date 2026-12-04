@@ -104,7 +104,7 @@
   },
   "content": {
     "afd-plugin-LICENSE.md": {
-      "path": "engines/audit-afd-p2p-exchanges/references-afd-plugin-license.md"
+      "source_span": true
     }
   }
 }

@@ -117,7 +117,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/lithos-metal/references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

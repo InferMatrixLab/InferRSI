@@ -152,7 +152,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/h3-metal/audit-h3-metal-fasth3-semantics/references/troubleshooting.md"
+      "source_span": true
     }
   }
 }

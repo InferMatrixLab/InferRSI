@@ -205,7 +205,7 @@
   },
   "content": {
     "THIRD_PARTY_NOTICES.md": {
-      "path": "engines/h3-c/audit-h3-runtime-residency/references/THIRD_PARTY_NOTICES.md"
+      "source_span": true
     }
   }
 }
