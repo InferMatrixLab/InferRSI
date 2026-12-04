@@ -1090,7 +1090,9 @@ def _git_tree(root: Path, knob: str) -> None:
     for argv in (
         ["init", "-q"],
         ["add", "-A"],
-        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "incumbent"],
+        # The round copies .git immediately, so do not spawn detached maintenance.
+        ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "maintenance.auto=false",
+         "commit", "-qm", "incumbent"],
     ):
         subprocess.run(["git", "-C", str(root), *argv], check=True)
 
@@ -1106,9 +1108,12 @@ def test_a_git_incumbent_with_validation_gets_a_verdict(tmp_path):
         round_dir = tmp_path / f"round-{threshold}"
         metric = {"name": "latency_ms", "better": "lower", "min_improvement_pct": threshold}
         prepare(_spec(metric=metric, validation=passing), incumbent, round_dir)
-        ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
-        measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
-        assert measured["status"] == "measured"
+        submission = submit(round_dir, "L1", incumbent, work, now=WHEN)
+        assert submission["submitted"], (threshold, submission.get("reason"))
+        measured = serve_ticket(
+            round_dir, submission["ticket"], incumbent, backend=FixtureBackend(), now=WHEN,
+        )
+        assert measured["status"] == "measured", (threshold, measured.get("reason"))
         assert measured["verdict"] == verdict, measured["reasons"]
         assert measured["improvement_pct"] == pytest.approx(20)
 
