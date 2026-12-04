@@ -298,3 +298,20 @@ def test_percentage_point_review_uses_native_units_and_the_service_aggregate(tmp
     assert (row["decision"], row["baseline"], row["observed_noise"], row["attainable_gain"]) == (
         "supported", 91, 3, 4,
     )
+
+
+@pytest.mark.parametrize("target", [70, nextafter(70, 100)])
+def test_relative_target_must_exceed_recorded_baseline_spread(tmp_path, target):
+    from inferrsi.harness.evaluator.project_objectives import review_targets
+    from tests.fixtures.target_review import calibration, write_review
+
+    obj = dict(objective("maximize"), gain_threshold=target, aggregate="median", key="metric")
+    record = {**calibration("ms", "maximize"), "baseline_samples": [0.3057, 1.019, 1.019],
+              "attainable_value": 2.038}
+    path = tmp_path / "goals.json"
+    write_review(path, {}, {"a": record}, {"a": target})
+    if target == 70:
+        with pytest.raises(ValueError, match="indistinguishable_from_baseline"):
+            review_targets(path, {}, [obj])
+    else:
+        assert review_targets(path, {}, [obj])["objectives"]["a"]["decision"] == "supported"

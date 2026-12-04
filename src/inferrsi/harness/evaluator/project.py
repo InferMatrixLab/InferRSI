@@ -47,6 +47,10 @@ def _value(document, key):
     return value
 
 
+def relative_target_delta(reference: Fraction, percent) -> Fraction:
+    return abs(reference) * Fraction(str(percent)) / 100
+
+
 def meets_target(target, *, baseline, candidate, direction):
     if candidate is None:
         return None
@@ -62,7 +66,7 @@ def meets_target(target, *, baseline, candidate, direction):
     reference = Fraction(str(baseline))
     gain = Fraction(str(candidate)) - reference
     signed_gain = gain if direction == "maximize" else -gain
-    return signed_gain * 100 >= abs(reference) * Fraction(str(target["target_value"]))
+    return signed_gain >= relative_target_delta(reference, target["target_value"])
 
 
 def validate_quality_unit(value) -> None:

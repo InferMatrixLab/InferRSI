@@ -1,12 +1,14 @@
 """Check a project's proposed gain against its workload-specific calibration before freeze."""
 
 import json
+from fractions import Fraction
 from pathlib import Path
 from statistics import mean, median
 
 from ..executor.candidates import members
 from ..records.evidence import bounded_record_bytes
 from ..records.service_io import finite_number, no_fingerprints, safe_path
+from .project import relative_target_delta
 from .service import service_metric_change
 
 
@@ -66,9 +68,17 @@ def _assess(objective, goal, calibration):
     headroom = service_metric_change(objective, attainable, baseline)
     if not finite_number(noise):
         raise ValueError(f"Nonfinite target calibration for {name}")
-    if headroom <= 0 or target > headroom:
+    threshold, gain, spread = target, headroom, noise
+    if objective["threshold_type"] == "relative_percent":
+        reference = Fraction(str(baseline))
+        threshold = relative_target_delta(reference, target)
+        gain = Fraction(str(attainable)) - reference
+        if objective["direction"] == "minimize":
+            gain = -gain
+        spread = Fraction(str(max(samples))) - Fraction(str(min(samples)))
+    if gain <= 0 or threshold > gain:
         verdict = "outside_attainable_range"
-    elif noise > 0 and target <= noise:
+    elif spread > 0 and threshold <= spread:
         verdict = "indistinguishable_from_baseline"
     else:
         verdict = "supported"

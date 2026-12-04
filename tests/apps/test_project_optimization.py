@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from math import nextafter
 from pathlib import Path
 
 import pytest
@@ -994,6 +995,31 @@ def test_start_freezes_the_actual_goal_and_calibration(project, capsys, source):
     assert (row["baseline_samples"], row["observed_noise"], row["attainable_gain"]) == (
         [10, 10], 0, 100,
     )
+
+
+@pytest.mark.parametrize(("direction", "boundary"), [("minimize", 0.3057), ("maximize", 1.7323)])
+@pytest.mark.parametrize("case", ["exact", "higher_target", "weaker_measurement"])
+def test_start_honors_exact_relative_gain(project, capsys, direction, boundary, case):
+    target = nextafter(70, 100) if case == "higher_target" else 70
+    attainable = nextafter(boundary, 1.019) if case == "weaker_measurement" else boundary
+    args = start_arguments(
+        project, direction=direction, extra=("--min-improvement-pct", str(target)),
+    )
+    receipt = Path(args[args.index("--target-review") + 1]).with_suffix(".calibration.json")
+    data = json.loads(receipt.read_text())
+    data["objectives"]["metric"].update(
+        baseline_samples=[1.019, 1.019], attainable_value=attainable,
+    )
+    receipt.write_text(json.dumps(data))
+    if case == "exact":
+        assert main(approved_start(args)) == 0
+        plan, _, _ = read_session_records(project[3])
+        assert plan["target_review"]["objectives"]["metric"]["decision"] == "supported"
+    else:
+        with pytest.raises(SystemExit):
+            main(preparation_arguments(args))
+        assert "outside_attainable_range" in capsys.readouterr().err
+        assert not project[3].exists()
 
 
 def test_baseline_change_during_review_does_not_freeze_other_bytes(project, capsys, monkeypatch):
