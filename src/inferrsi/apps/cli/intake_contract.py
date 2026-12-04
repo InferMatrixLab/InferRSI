@@ -596,6 +596,19 @@ def _service_quality_line(quality: dict, unit: str) -> str:
             "for the current comparison epoch)")
 
 
+def _service_candidate_gains(launch: dict) -> list[str]:
+    units = {"relative_percent": "%", "percentage_point": "percentage points"}
+    try:
+        return [
+            f"{obj['id']}: {obj['gain_threshold']} "
+            f"{units.get(obj['threshold_type'], obj['unit'])} "
+            "improvement over the current comparison parent"
+            for obj in launch["evaluation_settings"]["objectives"] if obj["gain"]
+        ]
+    except (KeyError, TypeError) as exc:
+        raise IntakeError("invalid_record", "Invalid bound service gain objective") from exc
+
+
 def _performance_brief(record: dict, spec: dict) -> dict:
     values = {field["path"]: _coerce(field, record["fields"][field["path"]]["value"])
               for field in spec["fields"] if _applicable(record, field)}
@@ -618,6 +631,10 @@ def _performance_brief(record: dict, spec: dict) -> dict:
         brief["campaign_launch"] = record["campaign_launch"]
         service_quality = _bound_service_quality(record)
         if service_quality:
+            launch = record["campaign_launch"]
+            if "performance_target" in launch:
+                brief["performance_target"] = f"Independent final retest: {performance}"
+                brief["candidate_gains"] = _service_candidate_gains(launch)
             brief["quality_gate"] = _service_quality_line(
                 service_quality, values["protocol.quality_unit"])
             values["protocol.quality_mode"] = service_quality["mode"]

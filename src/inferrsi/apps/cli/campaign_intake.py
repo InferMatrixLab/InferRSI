@@ -20,7 +20,7 @@ def _blocked(reason, **details):
     return {"status": "blocked", "execution": "not started", "reason": reason, **details}
 
 
-def _execution(plan, args, staged, *, legacy_service):
+def _execution(plan, args, staged, conditions, *, legacy_service):
     launch = {
         key: value
         for key, value in plan.items()
@@ -45,6 +45,9 @@ def _execution(plan, args, staged, *, legacy_service):
             fields[intake.REFERENCE_GUARD] = guard
         if not legacy_service:
             fields[intake.EXECUTION_PROTOCOL] = lifetime
+    gates = {"performance_target": {
+        name: conditions["protocol." + name] for name in ("target_kind", "target_value")
+    }}
     if lifetime == "attempt":
         primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
         stages = [settings, *(row["settings"] for row in plan.get("stage_transitions", []))]
@@ -72,6 +75,9 @@ def _execution(plan, args, staged, *, legacy_service):
         )
         if primary["threshold_type"] == "relative_percent":
             fields["acceptance.min_improvement_pct"] = primary["gain_threshold"]
+        else:
+            gates["candidate_min_improvement_pct"] = conditions["acceptance.min_improvement_pct"]
+        launch.update(gates)
         measure, quality_command = settings["commands"]["measure"], settings["commands"]["quality"]
     else:
         baseline = identity(staged / plan["baseline_path"])
@@ -96,6 +102,7 @@ def _execution(plan, args, staged, *, legacy_service):
             "environment.quality_command": quality_command,
         }
     )
+    plan.update(gates)
     return launch, fields
 
 
@@ -199,9 +206,19 @@ def _approval_handler(args, path, record, gate, destination):
 
     def complete(staged, plan, *, initialize):
         lifetime = plan["service_lifetime"]["scope"]
-        launch, expected = _execution(plan, args, staged, legacy_service=legacy_service)
+        launch, expected = _execution(plan, args, staged, conditions, legacy_service=legacy_service)
         conflicts = _conflicts(conditions, expected, args, lifetime=lifetime)
         if conflicts:
+            if lifetime == "attempt" and any(
+                item["field"] == "acceptance.min_improvement_pct" for item in conflicts
+            ):
+                return _blocked(
+                    "launch_conflict", conflicts=conflicts,
+                    message=("For a relative-percent primary objective, gain_threshold must "
+                             "match acceptance.min_improvement_pct for each candidate against "
+                             "comparison_parent. Set protocol.target_kind and protocol.target_value"
+                             " for the independent final retest against the baseline."),
+                )
             return _blocked("launch_conflict", conflicts=conflicts)
         if lifetime == "task_protocol":
             plan["evaluation_settings"]["quality_bound"] = {
@@ -210,6 +227,10 @@ def _approval_handler(args, path, record, gate, destination):
             }
         if args.prepare_intake:
             return task_intake.prepare_launch(path, record, launch)
+        # Earlier executable briefs approved the same targets in their conditions only.
+        if lifetime == "attempt" and "performance_target" not in brief["campaign_launch"]:
+            launch.pop("performance_target")
+            launch.pop("candidate_min_improvement_pct", None)
         if launch != brief["campaign_launch"]:
             return _blocked("launch_changed", message="Prepare and review the changed launch.")
         return _publish(staged, destination, plan, record, gate, initialize)
@@ -239,15 +260,6 @@ def _remove_readonly(remove, name, error):
 
 
 def _publish(staged, destination, plan, record, gate, initialize):
-    conditions = gate["task_brief"]["conditions"]
-    plan["performance_target"] = {
-        name: conditions["protocol." + name] for name in ("target_kind", "target_value")
-    }
-    if plan["service_lifetime"]["scope"] == "attempt":
-        settings = plan["evaluation_settings"]
-        primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
-        if primary["threshold_type"] != "relative_percent":
-            plan["candidate_min_improvement_pct"] = conditions["acceptance.min_improvement_pct"]
     receipt = task_intake.attach_record(staged, record, gate)["intake"]
     relative = "plan/intake-" + receipt["sha256"] + ".json"
     task_intake.write_record(staged / relative, receipt)

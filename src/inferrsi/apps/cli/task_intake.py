@@ -307,6 +307,8 @@ def _render_brief(view: dict) -> list[str]:
         return []
     return [f"Task brief (revision {brief['revision']}, {view['brief_review']})",
             f"Performance target: {brief['performance_target']}",
+            *(["Candidate gain (at least one): " + ", ".join(brief["candidate_gains"])]
+              if "candidate_gains" in brief else []),
             f"Accuracy on {brief['benchmark']}: {brief['quality_gate']}",
             *(f"  {key}: {value}" for key, value in brief["conditions"].items()),
             *([json.dumps(brief["campaign_launch"], ensure_ascii=False, indent=2)]

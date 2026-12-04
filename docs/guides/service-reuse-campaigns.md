@@ -103,6 +103,22 @@ frozen A workspace, outside the candidate service. Baseline and refresh retain
 an anchor for later probes. Missing probe evidence or excessive drift blocks
 comparison before launching the candidate service.
 
+### Candidate gain and the final performance target
+
+Configure the two gates before approving the executable brief.
+
+| Gate | Input | Reference and stage |
+| --- | --- | --- |
+| Per-round gain | `objectives[].gain_threshold` in `--evaluation-config` | Each designated gain objective compares the candidate with the current `comparison_parent`. For a `relative_percent` primary objective, set intake’s `acceptance.min_improvement_pct` to its per-round percentage. |
+| Campaign target | Intake’s `protocol.target_kind` and `protocol.target_value`, frozen as `performance_target` | The independent final retest evaluates the first ranked metric. A relative target uses the frozen `initial_reference` in the single-protocol campaign. An absolute target uses the metric’s unit. |
+
+A candidate that clears the round’s performance gates can proceed to quality
+while it is still short of the final target. If quality passes and it outranks
+the incumbent, it becomes the next comparison parent. For a non-percent primary
+objective, intake freezes the approved `acceptance.min_improvement_pct` as the
+additional candidate prefilter `candidate_min_improvement_pct`. Existing frozen
+plans use their recorded gates and reference policy on replay.
+
 ## Service and result interfaces
 
 The `service` command stays in the foreground. Harness owns its process group
