@@ -84,8 +84,8 @@ src/inferrsi/knowledge/data/skill_library/
   <category>/<id>/SKILL.md           Procedure; frontmatter holds provenance, state and relationships
   <category>/<id>/references/        Owner's mechanisms, readsets and comparisons
   <category>/<id>/cases/             Owner's scoped cases (optional)
-src/inferrsi/knowledge/catalog.py    Installed knowledge reader
-src/inferrsi/knowledge/skill_catalog.py  Packaged or custom-root skill reader
+src/inferrsi/knowledge/atomic/source_catalog.py    Installed knowledge reader
+src/inferrsi/knowledge/atomic/skill_catalog.py  Packaged or custom-root skill reader
 src/inferrsi/knowledge/data/skill_library/records/<stable-id>.json   Authored engineering findings
 src/inferrsi/knowledge/data/skill_library/config/                    Query aliases
 src/inferrsi/knowledge/data/skill_library/_compiled/                 Generated YAML headers and Git provenance

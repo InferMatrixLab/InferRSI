@@ -32,14 +32,14 @@ from inferrsi.harness.manager.search.indexer_evolution import (
     collect_session_trace_evidence,
     validate_dev_session_dirs,
 )
-from inferrsi.knowledge.catalog import SCENARIO_ALIASES
-from inferrsi.knowledge.knowledge_find import installed_skill_root, load_corpus
-from inferrsi.knowledge.ranking_policy import (
+from inferrsi.knowledge.atomic.knowledge_find import installed_skill_root, load_corpus
+from inferrsi.knowledge.atomic.ranking_policy import (
     MANAGED_RANKING_POLICIES,
     RankingPolicy,
     RankingSpace,
 )
-from inferrsi.knowledge.ranking_replay import corpus_digest
+from inferrsi.knowledge.atomic.ranking_replay import corpus_digest
+from inferrsi.knowledge.atomic.source_catalog import SCENARIO_ALIASES
 
 from ..storage.artifacts import atomic_write_json
 from .indexer_comparison import (

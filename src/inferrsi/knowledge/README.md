@@ -16,14 +16,16 @@ follow the hit's `read` command with its source and revision.
   individual structured findings. `config/`, `skill-index.json` and `_compiled/`
   support search, registration and builds.
 
-At the Knowledge package root, `atoms/` defines versioned content and
-`compositions/` assembles it. The installed snapshot provides the L0 directory,
-optional L1 decision cards, L2 bodies and L3 resources. Installed Task
-`SKILL.md` files live under `_atomic/skills/`.
+`atoms/` defines versioned content and `compositions/` assembles it. For
+source-backed content, [land the source before updating the Atom pin](../../../docs/guides/knowledge/knowledge-layout.md#atomic-library-for-domain-authors-and-apps).
+The installed snapshot provides L0 navigation, optional L1 decision cards,
+L2 bodies and L3 resources. Installed Task `SKILL.md` files live under
+`_atomic/skills/`.
 
-[`atomic/`](atomic/) owns snapshot building, installation and revision-pinned
-delivery. CLI and Apps workflows share [`open_catalog_selection`](atomic/catalog.py).
-Ranking and writable-store operations are shared across knowledge sources.
+[`atomic/`](atomic/) owns the Python implementation. CLI and Apps open the same
+[catalog session](atomic/catalog.py). [Reader](atomic/reader.py) resolves fixed revisions,
+[delivery](atomic/delivery.py) assembles context and trace, and [build](atomic/build.py)
+seals the snapshot. Older Python imports resolve to the same implementations.
 
 See the [directory and Task mapping](../../../docs/guides/knowledge/knowledge-layout.md),
 [reader operations](../../../docs/knowledge-operations.md) and

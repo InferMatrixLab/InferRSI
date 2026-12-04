@@ -20,7 +20,12 @@ from pathlib import Path
 
 from ... import __version__
 from ...contracts import RunSpec
-from ...knowledge.catalog import BACKENDS, KNOWLEDGE_REPOS, KNOWLEDGE_SCOPES, REPO_TYPES
+from ...knowledge.atomic.source_catalog import (
+    BACKENDS,
+    KNOWLEDGE_REPOS,
+    KNOWLEDGE_SCOPES,
+    REPO_TYPES,
+)
 from .task_input import FIELDS as TASK_FIELDS
 
 # Mirror benchmark.indexer_comparison.INDEXER_METRICS here so parser() stays free
@@ -261,7 +266,7 @@ def _optimization_start(start, *, project):
     start.add_argument("--condition", default="current-agent" if project else None,
                        required=not project)
     start.add_argument("--knowledge", choices=("on", "off"), default="on")
-    from ...knowledge.ranking_policy import MANAGED_RANKING_POLICIES
+    from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
 
     ranking = start.add_mutually_exclusive_group()
     ranking.add_argument("--ranking-policy", choices=tuple(MANAGED_RANKING_POLICIES),
@@ -683,7 +688,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
                      "unsuccessful attempt opens a fresh one and retains the earlier attempt; "
                      "retries are never automatic. No dedicated skill is required."),
     )
-    from ...knowledge.ranking_policy import MANAGED_RANKING_POLICIES
+    from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
 
     compare.add_argument(
         "--focus", choices=("knowledge", "indexer"), default="knowledge",

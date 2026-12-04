@@ -19,8 +19,8 @@ from inferrsi.knowledge.atomic.generation import (
     filesystem_root,
     owned_path,
 )
+from inferrsi.knowledge.atomic.knowledge_operations import safe_path
 from inferrsi.knowledge.atomic.legacy_package import LegacyPackage
-from inferrsi.knowledge.knowledge_operations import safe_path
 
 REPOSITORY = "https://github.com/InferMatrixLab/InferRSI"
 OPERATIONS = frozenset({"read", "retain", "redistribute"})

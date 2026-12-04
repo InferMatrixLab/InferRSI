@@ -100,9 +100,44 @@ subprocess.run([
     "for root in ('inferrsi.apps', 'inferrsi.benchmark', 'inferrsi.knowledge'))",
 ], check=True, capture_output=True, text=True)
 
-assert Path(inferrsi.__file__).resolve().parent.parent.name != "src", (
-    "This check requires an installed package"
-)
+package_root = Path(inferrsi.__file__).resolve().parent.parent
+assert package_root.name != "src", "This check requires an installed package"
+
+# Legacy Knowledge imports resolve to the same shipped modules in either import order.
+knowledge_import_probe = """
+import sys
+from importlib import import_module
+from pathlib import Path
+
+path, prefix, old, new, symbol = sys.argv[1:]
+sys.path.insert(0, path)
+assert Path(import_module("inferrsi").__file__).parent.parent == Path(path)
+import_module(prefix)
+first = f"{prefix}.{old}"
+second = f"{prefix}.{new}"
+assert first not in sys.modules and second not in sys.modules
+first_module = import_module(first)
+second_module = import_module(second)
+assert first_module is second_module, (first, second)
+assert getattr(first_module, symbol) is getattr(second_module, symbol)
+"""
+install_paths = [str(package_root)]
+if os.name == "nt" and not install_paths[0].startswith("\\\\?\\"):
+    normal = install_paths[0]
+    extended = "\\\\?\\UNC\\" + normal[2:] if normal.startswith("\\\\") else "\\\\?\\" + normal
+    install_paths.append(extended)
+
+for prefix, old, new, symbol in (
+    ("inferrsi.knowledge.atomic", "request", "read_contract", "PinnedRead"),
+    ("inferrsi.knowledge.atomic", "package_bindings", "package_projection", "PackageOriginal"),
+    ("inferrsi.knowledge", "_knowledge_errors", "atomic.read_contract", "MissingSkillsExtra"),
+):
+    for install_path in install_paths:
+        for first, second in ((old, new), (new, old)):
+            subprocess.run([
+                sys.executable, "-I", "-S", "-B", "-c", knowledge_import_probe,
+                install_path, prefix, first, second, symbol,
+            ], check=True)
 
 
 def find_records(query, *, limit=10, **scope):

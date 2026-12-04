@@ -35,7 +35,7 @@ def run(
 
     from ...harness.executor import assess_packaged_task
     from ...harness.manager import run_session
-    from ...knowledge.ranking_policy import managed_ranking_policy
+    from ...knowledge.atomic.ranking_policy import managed_ranking_policy
 
     task_source = None
     report_metadata = None

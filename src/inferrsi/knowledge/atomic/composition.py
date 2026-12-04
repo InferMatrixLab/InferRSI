@@ -6,8 +6,8 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from ..decision_cards import DecisionSource, UnknownFinding
-from ..knowledge_operations import AUTHORITIES, IDENTITY
+from .decision_cards import DecisionSource, UnknownFinding
+from .knowledge_operations import AUTHORITIES, IDENTITY
 
 LAYERS = ("L0", "L1", "L2", "L3")
 

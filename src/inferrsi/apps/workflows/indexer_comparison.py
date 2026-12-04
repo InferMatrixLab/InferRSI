@@ -17,23 +17,23 @@ from inferrsi.benchmark.indexer_comparison import (
     validate_comparison_policy,
     validate_query_suite,
 )
-from inferrsi.knowledge._skill_selection import candidate_contexts
-from inferrsi.knowledge.catalog import BACKENDS, KNOWLEDGE_SCOPES, packaged_skill_id
-from inferrsi.knowledge.knowledge_find import find, installed_skill_root, load_corpus
-from inferrsi.knowledge.knowledge_operations import KnowledgeReader
-from inferrsi.knowledge.ranking_policy import (
+from inferrsi.knowledge.atomic._skill_selection import candidate_contexts
+from inferrsi.knowledge.atomic.knowledge_find import find, installed_skill_root, load_corpus
+from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader
+from inferrsi.knowledge.atomic.ranking_policy import (
     DEFAULT_RANKING_POLICY,
     MANAGED_RANKING_POLICIES,
     RANKING_VERSION,
     RankingPolicy,
     RankingSpace,
 )
-from inferrsi.knowledge.ranking_replay import (
+from inferrsi.knowledge.atomic.ranking_replay import (
     corpus_digest,
     delivery_difference,
     ranked_items,
     replay_binding,
 )
+from inferrsi.knowledge.atomic.source_catalog import BACKENDS, KNOWLEDGE_SCOPES, packaged_skill_id
 
 from .knowledge import open_knowledge_store
 

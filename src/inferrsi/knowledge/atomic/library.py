@@ -9,9 +9,12 @@ import sys
 from collections.abc import Iterable
 from pathlib import PurePosixPath
 
-from ..catalog import _skill_search_source
-from ..decision_cards import DecisionSource
-from ..knowledge_find import (
+from .composition import select_routes
+from .decision_cards import DecisionSource
+from .delivery import observation
+from .findings import InstalledFindings
+from .generation import GENERATION_SELECTOR, InstalledGeneration
+from .knowledge_find import (
     Corpus,
     Document,
     _flatten,
@@ -19,16 +22,13 @@ from ..knowledge_find import (
     find,
     launcher,
 )
-from ..knowledge_operations import Bundle, IdentityError, KnowledgeReader, _json
-from ..retrieval import observation
-from .composition import select_routes
-from .findings import InstalledFindings
-from .generation import GENERATION_SELECTOR, InstalledGeneration
+from .knowledge_operations import Bundle, IdentityError, KnowledgeReader, _json
 from .legacy_package import RECORD, InstalledLegacyPackage
+from .read_contract import PinnedRead
 from .reader import AtomicReader, GroupDelivery, _refused, _selected
 from .records import InstalledRecords
-from .request import PinnedRead
 from .skills import InstalledSkills
+from .source_catalog import _skill_search_source
 
 _SKILL_LIBRARY_SOURCE = "src/inferrsi/knowledge/data/skill_library/"
 _MATERIAL_GROUPS = ("systems", "playbooks", "workflows", "casebooks", "records")

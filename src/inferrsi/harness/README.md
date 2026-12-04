@@ -72,7 +72,7 @@ The agent chooses a hypothesis and edits a candidate between rounds.
   [Manager](manager/__init__.py) records the diagnosis ID, time and condition epoch. The performance-ceiling
   analysis skill lives in Knowledge.
 - **Indexer** [checks managed deliveries](indexer/__init__.py) against the frozen ranking.
-  Apps supplies the Knowledge reader. Knowledge [ranks matches](../knowledge/knowledge_find.py)
+  Apps supplies the Knowledge reader. Knowledge [ranks matches](../knowledge/atomic/knowledge_find.py)
   and reads the pinned resource selected from a Find result. The session retains a search
   receipt and a separate receipt for each read. A new session can use
   `--ranking-policy applicability` to raise the
@@ -109,7 +109,7 @@ body length depend on entries outside the delivered context. The [ranking regres
 runs both policies against the same [complete corpus](../../../tests/fixtures/indexer/ranking-corpus)
 at that Git revision. It also verifies an old capture after an undelivered entry changes
 the score in a fresh search.
-Knowledge's [`verify_replay`](../knowledge/ranking_replay.py) reproduces a bound Find and
+Knowledge's [`verify_replay`](../knowledge/atomic/ranking_replay.py) reproduces a bound Find and
 delivery from its frozen rule, including an unregistered candidate. It reports
 `reproduced` only for the identical corpus and scoring version, separately from capture
 verification.
