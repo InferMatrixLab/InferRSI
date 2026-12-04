@@ -308,6 +308,41 @@ def _standalone_entries(archive: zipfile.ZipFile) -> list[str]:
     return names
 
 
+def _check_comparison_reads(invoke, generation: str | None) -> None:
+    """Exercise the navigation and pinned criteria reads in the host guides."""
+    criteria = "references/acceptance-criteria.md"
+    if generation is None:
+        if not invoke("knowledge", "list", "--limit", "1", "--json"):
+            raise ValueError("Source plugin inventory is empty")
+        body = invoke("read", "inferrsi.common.skills.performance_ceiling_analysis", "--material")
+        attachment = invoke("read", body["ref"], "--revision", body["revision"],
+                            "--material", "--resource", criteria)
+        if (not body.get("content") or not attachment.get("content")
+                or attachment.get("revision") != body["revision"]):
+            raise ValueError("Source plugin did not deliver the pinned comparison criteria")
+        return
+
+    navigation = invoke("knowledge", "navigation")
+    if navigation.get("knowledge_generation") != generation:
+        raise ValueError("Plugin navigation and Collect used different generations")
+    ref = "checkout:performance-ceiling-analysis"
+    entry = next((item for group in navigation["materials"] for item in group["items"]
+                  if item["ref"] == ref), None)
+    if entry is None:
+        raise ValueError("Plugin navigation is missing the comparison playbook")
+    revision = entry["revision"]
+    read = ("read", ref, "--revision", revision)
+    body = invoke(*read, "--layer", "L2")
+    resource = f"playbooks/measurement/performance-ceiling-analysis/{criteria}"
+    attachment = invoke(*read, "--layer", "L3", "--resource", resource)
+    if any(result.get("status") != "delivered" or result.get("revision") != revision
+           or result.get("knowledge_generation") != generation for result in (body, attachment)):
+        raise ValueError("Plugin comparison reads lost their navigation pin")
+    if (not body.get("bodies") or attachment.get("content_resource") != resource
+            or not attachment.get("content")):
+        raise ValueError("Plugin did not deliver the comparison playbook and criteria")
+
+
 def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
     version = release_version(tag)
     if host not in {"codex", "workswarm"}:
@@ -432,6 +467,7 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
                 material = invoke(*read, "--material")
             if material["revision"] != item["revision"]:
                 raise ValueError("Plugin knowledge read lost its revision identity")
+            _check_comparison_reads(invoke, generation)
 
 
 def main() -> None:

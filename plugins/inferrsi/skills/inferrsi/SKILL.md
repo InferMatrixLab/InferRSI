@@ -122,7 +122,8 @@ attempt with `session recover`.
 
 Use `find "<problem or symptom>"` after entering the Task. Add `--kinds case`
 for past observations. Follow the hit's `read` command with its source and
-revision. Use `knowledge navigation` when asked to browse the installed library.
+revision. Browse sealed libraries with `knowledge navigation` and source builds
+with `knowledge list`.
 Check applicability to the actual workload and stack before using a result.
 For a Codex search capture, record its starting line in a separate tool call
 before the first search.

@@ -1,9 +1,9 @@
 # Knowledge
 
-Run `inferrsi knowledge navigation` to browse the installed snapshot. For an
-inference task, the host first loads one procedure with `inferrsi skills enter
-<task-id>`. For a supporting question, use `find` and follow the hit's `read`
-command with its source and revision.
+Browse the sealed snapshot with `inferrsi knowledge navigation`. For source
+builds, use `inferrsi knowledge list`. The host loads a Task procedure with
+`inferrsi skills enter <task-id>`. For a supporting question, use `find` and
+follow the hit's `read` command with its source and revision.
 
 [`data/skill_library/`](data/skill_library/README.md) groups authored material by use.
 

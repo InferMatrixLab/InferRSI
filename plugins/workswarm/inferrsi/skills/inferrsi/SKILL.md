@@ -112,7 +112,8 @@ round data and observed usage.
 
 After entering the Task, use `find "<problem or symptom>"` and `--kinds case`
 for past observations. Execute the hit's `open` command or `open_argv`, keeping
-its source and revision. Use `knowledge navigation` for the installed directory.
+its source and revision. Browse sealed libraries with `knowledge navigation`
+and source builds with `knowledge list`.
 Continue a partial read with the returned `next_read_args`. Use
 `read <ref> --revision <revision>` to list bundle resources and `read --resource
 <key>` to read one. Use `resource` at the same source and revision for exact
@@ -123,10 +124,14 @@ by the user. Custom library or checkout metadata may require PyYAML.
 ## Coordinate a comparison
 
 Use `plan --help` and `run --help`. Reuse approved scripts, revisions, workload,
-criteria and budget. For missing gates, run
-`read inferrsi.common.skills.performance_ceiling_analysis --material` and open
-its `references/acceptance-criteria.md` resource. Record supplied and derived
-values, calibration and uncertainty. Use `plan` to preview. Freeze the gates
+criteria and budget. For missing gates in a sealed library, find
+`checkout:performance-ceiling-analysis` in `knowledge navigation`. Run
+`read <ref> --revision <revision> --layer L2`, then reuse the pin with `--layer L3 --resource
+playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md`.
+In a source build, run `read inferrsi.common.skills.performance_ceiling_analysis
+--material`, then run `read <ref> --revision <revision> --material --resource
+references/acceptance-criteria.md`. Record supplied and derived values,
+calibration and uncertainty. Use `plan` to preview. Freeze the gates
 and preserve the declared SIAS plane before candidate search. Run within the
 user's authorized scope.
 
