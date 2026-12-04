@@ -64,7 +64,7 @@
   },
   "content": {
     "field-notes-video-diffusion.md": {
-      "path": "platforms/ascend-video-diffusion-optimization/references/field-notes-video-diffusion.md"
+      "source_span": true
     }
   }
 }

@@ -60,7 +60,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "platforms/host-overhead-profiling.md"
+      "source_span": true
     }
   },
   "parts": {

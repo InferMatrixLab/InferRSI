@@ -308,7 +308,7 @@
   },
   "content": {
     "synchronization.md": {
-      "path": "platforms/reason-hopper-kernels/references/synchronization.md"
+      "source_span": true
     }
   }
 }

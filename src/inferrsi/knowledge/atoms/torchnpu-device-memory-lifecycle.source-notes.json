@@ -59,7 +59,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "platforms/torchnpu-device-memory-lifecycle/references/source-notes.md"
+      "source_span": true
     }
   }
 }

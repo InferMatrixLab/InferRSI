@@ -95,7 +95,7 @@
   },
   "content": {
     "deepinfer-zero-overhead-scheduling.md": {
-      "path": "platforms/host-overhead-optimization/references/deepinfer-zero-overhead-scheduling.md"
+      "source_span": true
     }
   }
 }
