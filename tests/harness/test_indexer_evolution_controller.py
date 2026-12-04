@@ -2124,3 +2124,387 @@ def test_service_reuse_mismatched_context_id_and_wrong_kind_are_omitted_not_deli
     std_omitted = {item["evidence_id"]: item for item in std_receipt["omitted_evidence"]}
     assert std_omitted["session_01:capture:cap-expected"]["reason"] == "context_id_mismatch"
     assert std_omitted["session_01:capture:svc-in-std"]["reason"] == "capture_kind_mismatch"
+
+
+def test_nonterminal_provider_states_hold_reservation_until_terminal_settlement(tmp_path):
+    from inferrsi.harness.manager._agent_sessions import agent_session_status
+
+    cap_path, cap_sha = _write_verified_capture(tmp_path / "cap.json", "cap1", "dev evidence")
+    evidence = [{"evidence_id": "cap1", "split": "development", "path": cap_path}]
+    config = validate_evolution_config({
+        "max_rounds": 3,
+        "total_budget_units": 10.0,
+        "call_reservation_units": 6.0,
+        "context_bytes": 65536,
+    })
+
+    run_reconcile = tmp_path / "reconcile_nonterminal"
+    ctrl = IndexerEvolutionController.prepare(
+        run_reconcile,
+        config=config,
+        h0_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+    )
+    step = ctrl.run_round(
+        evidence_inputs=evidence,
+        validate_proposal_fn=_validate_prop,
+        build_candidate_fn=_build_cand,
+        evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
+        select_dev_fn=select_development_candidate,
+        check_rerun_fn=check_rerun_agreement,
+        provider_submit_fn=lambda jid, handoff, receipt: None,
+    )
+    assert step["outcome"] == "interrupted_uncertain"
+    job_id = step["job_id"]
+    job_dir = run_reconcile / "evolver_jobs" / "round_001" / "session"
+    settlement_path = run_reconcile / "evolver_jobs" / "round_001" / "settlement.json"
+
+    for inflight_state in ("running", "needs_attention"):
+        rec_wait = ctrl.reconcile_uncertain_calls(
+            reconcile_fn=lambda jid, s=inflight_state: {
+                "job_id": jid,
+                "session_id": "sess-inflight",
+                "state": s,
+                "budget_units_used": 0.0,
+            },
+        )
+        assert rec_wait["reconciled"] == [{
+            "job_id": job_id,
+            "outcome": "still_running_reservation_held",
+            "state": inflight_state,
+        }]
+        st = rec_wait["state"]
+        assert st["status"] == "blocked"
+        assert st["budget"]["reserved_units"] == pytest.approx(6.0)
+        assert st["budget"]["spent_units"] == pytest.approx(0.0)
+        assert st["budget"]["effective_remaining_units"] == pytest.approx(4.0)
+        assert st["budget"]["evolver_calls_reconciled"] == 0
+        assert len(st["budget"]["uncertain_calls"]) == 1
+        assert not settlement_path.exists()
+        assert agent_session_status(job_dir)["state"] == "dispatching"
+
+    rec_done = ctrl.reconcile_uncertain_calls(
+        reconcile_fn=lambda jid: {
+            "job_id": jid,
+            "session_id": "sess-inflight",
+            "state": "completed",
+            "budget_units_used": 2.0,
+            "usage": {"input_tokens": 300, "output_tokens": 120},
+            "proposal": _proposal_for("cand-final", 5.0, "cap1", cap_sha),
+        },
+    )
+    assert rec_done["reconciled"][0]["status"] == "reconciled"
+    assert rec_done["reconciled"][0]["terminal_state"] == "completed"
+    st_done = rec_done["state"]
+    assert st_done["status"] == "running"
+    assert st_done["stop_reason"] is None
+    assert st_done["budget"]["reserved_units"] == pytest.approx(0.0)
+    assert st_done["budget"]["spent_units"] == pytest.approx(2.0)
+    assert st_done["budget"]["effective_remaining_units"] == pytest.approx(8.0)
+    assert st_done["budget"]["uncertain_calls"] == []
+    assert st_done["budget"]["total_input_tokens"] == 300
+    assert st_done["budget"]["total_output_tokens"] == 120
+    assert settlement_path.is_file()
+    assert agent_session_status(job_dir)["state"] == "completed"
+
+    for direct_state in ("running", "needs_attention"):
+        run_direct = tmp_path / f"direct_{direct_state}"
+        c_dir = IndexerEvolutionController.prepare(
+            run_direct,
+            config=config,
+            h0_receipt=H0_RECEIPT,
+            space_document=SPACE.document(),
+            space_sha256=SPACE.digest(),
+        )
+        direct_step = c_dir.run_round(
+            evidence_inputs=evidence,
+            validate_proposal_fn=_validate_prop,
+            build_candidate_fn=_build_cand,
+            evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
+            select_dev_fn=select_development_candidate,
+            check_rerun_fn=check_rerun_agreement,
+            provider_submit_fn=lambda jid, handoff, receipt, s=direct_state: {
+                "job_id": jid,
+                "session_id": "sess-direct",
+                "state": s,
+                "budget_units_used": 0.0,
+            },
+        )
+        direct_settlement = run_direct / "evolver_jobs" / "round_001" / "settlement.json"
+        direct_job_dir = run_direct / "evolver_jobs" / "round_001" / "session"
+        assert direct_step["outcome"] == "interrupted_uncertain"
+        assert direct_step["reason"] == f"provider_{direct_state}"
+        st_d = direct_step["state"]
+        assert st_d["status"] == "blocked"
+        assert st_d["stop_reason"] == f"provider_{direct_state}"
+        assert st_d["budget"]["reserved_units"] == pytest.approx(6.0)
+        assert st_d["budget"]["spent_units"] == pytest.approx(0.0)
+        assert st_d["budget"]["effective_remaining_units"] == pytest.approx(4.0)
+        assert st_d["budget"]["usage_tokens_known"] is False
+        assert len(st_d["budget"]["uncertain_calls"]) == 1
+        assert st_d["budget"]["uncertain_calls"][0]["usage"] is None
+        assert not direct_settlement.exists()
+        assert agent_session_status(direct_job_dir)["state"] == "dispatching"
+
+        recovered = c_dir.reconcile_uncertain_calls(
+            reconcile_fn=lambda jid: {
+                "job_id": jid,
+                "session_id": "sess-direct",
+                "state": "completed",
+                "budget_units_used": 2.5,
+                "usage": None,
+                "proposal": _proposal_for("cand-direct-ok", 4.0, "cap1", cap_sha),
+            },
+        )
+        st_rec = recovered["state"]
+        assert st_rec["status"] == "running"
+        assert st_rec["stop_reason"] is None
+        assert st_rec["budget"]["reserved_units"] == pytest.approx(0.0)
+        assert st_rec["budget"]["spent_units"] == pytest.approx(2.5)
+        assert st_rec["budget"]["effective_remaining_units"] == pytest.approx(7.5)
+        assert st_rec["budget"]["usage_tokens_known"] is False
+        assert direct_settlement.is_file()
+        assert agent_session_status(direct_job_dir)["state"] == "completed"
+
+
+def test_invalid_provider_reply_fails_before_settlement_and_preserves_recovery(tmp_path):
+    from inferrsi.harness.manager._agent_sessions import (
+        agent_session_status,
+        bind_agent_session,
+        record_agent_session,
+    )
+    from inferrsi.harness.records.atomic_json import atomic_write_json
+
+    cap_path, cap_sha = _write_verified_capture(tmp_path / "cap.json", "cap1", "dev evidence")
+    evidence = [{"evidence_id": "cap1", "split": "development", "path": cap_path}]
+    config = validate_evolution_config({
+        "max_rounds": 3,
+        "total_budget_units": 10.0,
+        "call_reservation_units": 6.0,
+        "context_bytes": 65536,
+    })
+
+    run_dir = tmp_path / "invalid_replies"
+    ctrl = IndexerEvolutionController.prepare(
+        run_dir,
+        config=config,
+        h0_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+    )
+    with pytest.raises(ValueError, match="Usage must be a valid session_total"):
+        ctrl.run_round(
+            evidence_inputs=evidence,
+            validate_proposal_fn=_validate_prop,
+            build_candidate_fn=_build_cand,
+            evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
+            select_dev_fn=select_development_candidate,
+            check_rerun_fn=check_rerun_agreement,
+            provider_submit_fn=lambda jid, handoff, receipt: {
+                "job_id": jid,
+                "session_id": "sess-bad-usage",
+                "state": "completed",
+                "budget_units_used": 2.0,
+                "usage": {"input_tokens": 300},
+                "proposal": _proposal_for("cand-u", 5.0, "cap1", cap_sha),
+            },
+        )
+
+    job_dir = run_dir / "evolver_jobs" / "round_001" / "session"
+    settlement_path = run_dir / "evolver_jobs" / "round_001" / "settlement.json"
+    assert not settlement_path.exists()
+    assert agent_session_status(job_dir)["state"] == "dispatching"
+    assert agent_session_status(job_dir)["native_session"] is None
+    st_after_submit = ctrl.status()
+    assert st_after_submit["budget"]["reserved_units"] == pytest.approx(6.0)
+    assert st_after_submit["budget"]["spent_units"] == pytest.approx(0.0)
+
+    deep_nested: object = 1
+    for _ in range(988):
+        deep_nested = [deep_nested]
+
+    invalid_reconcile_replies = [
+        {"session_id": "sess-1", "state": "completed", "usage": {"input_tokens": 300}},
+        {"session_id": "sess-1", "state": "completed", "usage": {}},
+        {
+            "session_id": "sess-1",
+            "state": "completed",
+            "usage": {"input_tokens": -1, "output_tokens": 10},
+        },
+        {
+            "session_id": "sess-1",
+            "state": "completed",
+            "usage": {"input_tokens": True, "output_tokens": 10},
+        },
+        {
+            "session_id": "sess-1",
+            "state": "completed",
+            "usage": {"input_tokens": 100, "output_tokens": 10, "cached_input_tokens": 101},
+        },
+        {"session_id": "sess-1", "state": "completed", "usage": "invalid-usage"},
+        {"session_id": "sess-1", "state": "bogus"},
+        {"session_id": "sess-1", "state": ["completed"]},
+        {"session_id": "sess-1", "state": "completed", "host": ""},
+        {"creation_outcome": "not_created", "host": ""},
+        {"creation_outcome": "not_created", "state": "completed"},
+        {"creation_outcome": "not_created", "native_receipt": "not-a-dict"},
+        {"session_id": "   ", "state": "completed"},
+        {"session_id": "sess-1", "state": "completed", "host_id": ""},
+        {"session_id": "sess-1", "state": "completed", "native_receipt": {}},
+        {"session_id": "sess-1", "state": "completed", "native_receipt": None},
+        {"session_id": "sess-1", "state": "completed", "native_receipt": {"a": deep_nested}},
+        {"session_id": "sess-1", "state": "completed", "creation_receipt": {}},
+        {"session_id": "sess-1", "state": "completed", "proposal": {"bad": math.nan}},
+    ]
+    for bad in invalid_reconcile_replies:
+        with pytest.raises(ValueError):
+            ctrl.reconcile_uncertain_calls(
+                reconcile_fn=lambda jid, payload=bad: {"job_id": jid, **payload},
+            )
+        assert not settlement_path.exists()
+        assert agent_session_status(job_dir)["state"] == "dispatching"
+        assert agent_session_status(job_dir)["native_session"] is None
+        st = ctrl.status()
+        assert st["budget"]["reserved_units"] == pytest.approx(6.0)
+        assert st["budget"]["spent_units"] == pytest.approx(0.0)
+
+    recovered = ctrl.reconcile_uncertain_calls(
+        reconcile_fn=lambda jid: {
+            "job_id": jid,
+            "host": "  evolver_provider  ",
+            "session_id": "  sess-trim  ",
+            "host_id": "  host-1  ",
+            "state": "completed",
+            "budget_units_used": 2.0,
+            "usage": {"input_tokens": 300, "output_tokens": 120, "cached_input_tokens": 50},
+            "proposal": _proposal_for("cand-ok", 5.0, "cap1", cap_sha),
+        },
+    )
+    assert recovered["reconciled"][0]["status"] == "reconciled"
+    assert settlement_path.is_file()
+    native_done = agent_session_status(job_dir)
+    assert native_done["state"] == "completed"
+    assert native_done["native_session"] == {
+        "host": "evolver_provider",
+        "session_id": "sess-trim",
+        "host_id": "host-1",
+    }
+    b = recovered["state"]["budget"]
+    assert b["spent_units"] == pytest.approx(2.0)
+    assert b["reserved_units"] == pytest.approx(0.0)
+    assert b["total_input_tokens"] == 300
+    assert b["total_output_tokens"] == 120
+
+    run_bound = tmp_path / "bound_session_checks"
+    c_bound = IndexerEvolutionController.prepare(
+        run_bound,
+        config=config,
+        h0_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+    )
+    dropped = c_bound.run_round(
+        evidence_inputs=evidence,
+        validate_proposal_fn=_validate_prop,
+        build_candidate_fn=_build_cand,
+        evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
+        select_dev_fn=select_development_candidate,
+        check_rerun_fn=check_rerun_agreement,
+        provider_submit_fn=lambda jid, handoff, receipt: None,
+    )
+    bound_job_dir = run_bound / "evolver_jobs" / "round_001" / "session"
+    bound_ws = run_bound / "evolver_jobs" / "round_001" / "workspace"
+    bound_settlement = run_bound / "evolver_jobs" / "round_001" / "settlement.json"
+    cr_path = bound_ws / "pre_creation.json"
+    atomic_write_json(cr_path, {"job_id": dropped["job_id"], "session_id": "sess-bound"})
+    bind_agent_session(
+        bound_job_dir,
+        host="evolver_provider",
+        session_id="sess-bound",
+        receipt=cr_path,
+    )
+    obs_path = bound_ws / "pre_running.json"
+    atomic_write_json(obs_path, {
+        "state": "running",
+        "host": "evolver_provider",
+        "session_id": "sess-bound",
+        "host_id": None,
+        "native_receipt": {"job_id": dropped["job_id"], "status": "running"},
+        "usage_scope": "session_total",
+        "usage": {"input_tokens": 200, "output_tokens": 80},
+    })
+    record_agent_session(bound_job_dir, observation=obs_path)
+
+    for bad_bound in (
+        {"session_id": "sess-other", "state": "completed", "budget_units_used": 2.0},
+        {"creation_outcome": "not_created"},
+        {
+            "session_id": "sess-bound",
+            "state": "completed",
+            "budget_units_used": 2.0,
+            "usage": {"input_tokens": 100, "output_tokens": 80},
+        },
+    ):
+        with pytest.raises(ValueError):
+            c_bound.reconcile_uncertain_calls(
+                reconcile_fn=lambda jid, payload=bad_bound: {"job_id": jid, **payload},
+            )
+        assert not bound_settlement.exists()
+        assert agent_session_status(bound_job_dir)["state"] == "running"
+
+    bound_ok = c_bound.reconcile_uncertain_calls(
+        reconcile_fn=lambda jid: {
+            "job_id": jid,
+            "session_id": "sess-bound",
+            "state": "completed",
+            "budget_units_used": 2.0,
+            "usage": {"input_tokens": 250, "output_tokens": 100},
+            "proposal": _proposal_for("cand-bound", 5.0, "cap1", cap_sha),
+        },
+    )
+    assert bound_ok["reconciled"][0]["status"] == "reconciled"
+    assert bound_settlement.is_file()
+    assert agent_session_status(bound_job_dir)["state"] == "completed"
+    assert bound_ok["state"]["budget"]["spent_units"] == pytest.approx(2.0)
+    assert bound_ok["state"]["budget"]["reserved_units"] == pytest.approx(0.0)
+
+    run_corrupt = tmp_path / "corrupt_receipt"
+    c_corrupt = IndexerEvolutionController.prepare(
+        run_corrupt,
+        config=config,
+        h0_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+    )
+    dropped_c = c_corrupt.run_round(
+        evidence_inputs=evidence,
+        validate_proposal_fn=_validate_prop,
+        build_candidate_fn=_build_cand,
+        evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
+        select_dev_fn=select_development_candidate,
+        check_rerun_fn=check_rerun_agreement,
+        provider_submit_fn=lambda jid, handoff, receipt: None,
+    )
+    corrupt_settlement = run_corrupt / "evolver_jobs" / "round_001" / "settlement.json"
+    for corrupt_doc in (
+        {
+            "schema_version": 1,
+            "job_id": dropped_c["job_id"],
+            "status": "reconciled",
+            "terminal_state": "running",
+            "charged_units": 0.0,
+            "usage": None,
+        },
+        {
+            "schema_version": 1,
+            "job_id": dropped_c["job_id"],
+            "status": "not_created",
+            "terminal_state": "failed",
+            "charged_units": 5.0,
+            "usage": None,
+        },
+    ):
+        atomic_write_json(corrupt_settlement, corrupt_doc)
+        with pytest.raises(ValueError, match="Corrupt or mismatched durable settlement receipt"):
+            c_corrupt.reconcile_uncertain_calls(reconcile_fn=None)
