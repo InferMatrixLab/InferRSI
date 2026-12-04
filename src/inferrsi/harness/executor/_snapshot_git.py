@@ -5,7 +5,7 @@ import os
 import stat
 import subprocess
 import sys
-import tempfile
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 
 from ..records.artifact_primitives import digest
@@ -48,58 +48,87 @@ def import_snapshots(repo: Path, snapshots, *, single_file_name: str = "candidat
     git = ["git", "-C", str(repo)]
     subprocess.run(["git", "init", "--quiet", "--bare", "--template=", str(repo)],
                    env=env, check=True, capture_output=True)
-    with tempfile.TemporaryFile(dir=repo) as stream:
-        previous = {}
-        for index, (role, source, expected_id) in enumerate(snapshots, 1):
-            ref = f"refs/heads/{role}".encode("ascii")
-            stream.write(b"commit " + ref + b"\nmark :%d\n" % index)
-            stream.write(b"committer InferRSI <snapshot@example.invalid> 1 +0000\ndata 0\n")
-            if index > 1:
-                stream.write(b"from :%d\n" % (index - 1))
-            paths = members(source)
-            single_file = source.is_file()
-            if single_file:
-                paths = {logical_name: source}  # Both packaged arms share a logical name.
-            for removed in sorted(previous.keys() - paths.keys()):
-                stream.write(b"D " + _quoted(removed) + b"\n")
-            entries = {}
-            for name, path in paths.items():
-                start = stream.tell()
-                entries[name] = _write_blob(stream, name, path)
-                if entries[name] == previous.get(name):
-                    stream.seek(start)  # Reuse the verified blob inherited from the first tree.
-            received = entries[logical_name]["sha256"] if single_file else digest(entries)
-            if received != expected_id:
-                raise SnapshotChanged("Streamed bytes differ from the retained snapshot")
-            stream.write(b"\n")
-            previous = entries
-        stream.write(b"done\n")
-        stream.truncate()
-        stream.seek(0)
-        subprocess.run([*git, "fast-import", "--quiet"], env=env, stdin=stream,
-                       capture_output=True, check=True)
-    return subprocess.check_output(
-        [*git, "rev-parse", ref.decode("ascii")], env=env, text=True
-    ).strip()
+    # The private repository can serve its objects directly from the import pack.
+    command = [*git, "-c", "fastimport.unpackLimit=0", "fast-import", "--quiet", "--done"]
+    with subprocess.Popen(command, env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE) as child:
+        assert child.stdin is not None and child.stdout is not None
+        try:
+            _write_snapshots(child.stdin, snapshots, logical_name)
+            child.stdin.close()
+            revision = child.stdout.read()
+        except BaseException:
+            child.kill()
+            with suppress(OSError):
+                child.stdin.close()
+            raise
+        if returncode := child.wait():
+            raise subprocess.CalledProcessError(returncode, command)
+    return revision.decode("ascii").strip()
 
 
-def _write_blob(stream, name, path):
+def _write_snapshots(stream, snapshots, logical_name):
+    previous = {}
+    index = 0
+    for index, (role, source, expected_id) in enumerate(snapshots, 1):
+        ref = f"refs/heads/{role}".encode("ascii")
+        stream.write(b"commit " + ref + b"\nmark :%d\n" % index)
+        stream.write(b"committer InferRSI <snapshot@example.invalid> 1 +0000\ndata 0\n")
+        if index > 1:
+            stream.write(b"from :%d\n" % (index - 1))
+        paths = members(source)
+        single_file = source.is_file()
+        if single_file:
+            paths = {logical_name: source}  # Both packaged arms share a logical name.
+        for removed in sorted(previous.keys() - paths.keys()):
+            stream.write(b"D " + _quoted(removed) + b"\n")
+        entries = {
+            name: _write_blob(stream, name, path, previous.get(name))
+            for name, path in paths.items()
+        }
+        received = entries[logical_name]["sha256"] if single_file else digest(entries)
+        if received != expected_id:
+            raise SnapshotChanged("Streamed bytes differ from the retained snapshot")
+        stream.write(b"\n")
+        previous = entries
+    if not index:
+        raise ValueError("At least one snapshot is required")
+    stream.write(b"get-mark :%d\ndone\n" % index)
+
+
+def _write_blob(stream, name, path, inherited):
     with path.open("rb") as data:
         info = os.fstat(data.fileno())
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("Snapshot inputs must be regular files")
+        permissions = stat.S_IMODE(info.st_mode)
+        buffer = memoryview(bytearray(min(info.st_size, 1024 * 1024)))
+        if inherited is not None and inherited["mode"] == permissions:
+            if _blob_digest(data, info.st_size, buffer) == inherited["sha256"]:
+                return inherited
+            data.seek(0)
         mode = b"100755" if info.st_mode & stat.S_IXUSR else b"100644"
         stream.write(b"M " + mode + b" inline " + _quoted(name) + b"\n")
         stream.write(b"data %d\n" % info.st_size)
-        hasher = hashlib.sha256()
-        start = stream.tell()
-        for chunk in iter(lambda: data.read(1024 * 1024), b""):
-            stream.write(chunk)
-            hasher.update(chunk)
-        if stream.tell() - start != info.st_size:
-            raise SnapshotChanged("Snapshot length changed during import")
+        checksum = _blob_digest(data, info.st_size, buffer, stream)
         stream.write(b"\n")
-        return {"mode": stat.S_IMODE(info.st_mode), "sha256": hasher.hexdigest()}
+        return {"mode": permissions, "sha256": checksum}
+
+
+def _blob_digest(data, remaining, buffer, stream=None):
+    hasher = hashlib.sha256()
+    while remaining:
+        size = data.readinto(buffer[:remaining])
+        if not size:
+            break
+        chunk = buffer[:size]
+        if stream is not None:
+            stream.write(chunk)
+        hasher.update(chunk)
+        remaining -= size
+    if remaining or data.read(1):
+        raise SnapshotChanged("Snapshot length changed during import")
+    return hasher.hexdigest()
 
 
 def main():
