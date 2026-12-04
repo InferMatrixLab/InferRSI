@@ -4,18 +4,17 @@ The diagrams and counts record the layout migration in [#516](https://github.com
 
 To reproduce the #516 search comparison, use the baseline and candidate checkouts from that migration on the same machine. The [search comparison](../../../tools/compare_find_layouts.py) checks ordered results across both trees and times the end-to-end CLI. The [task queries and acceptance criteria](../../../tests/fixtures/find/layout-queries.json) define the workload.
 
-## Atomic candidate for domain authors and Apps
+## Atomic library for domain authors and Apps
 
-The shared candidate accepts JSON descriptors for atoms and compositions. An
+The atomic library accepts JSON descriptors for atoms and compositions. An
 author works under `src/inferrsi/knowledge/atoms/` or `compositions/`. For a
 clean build, pass that Knowledge root and a separate, new installation directory
-to `inferrsi.knowledge.atomic_build.build_generation(source, target, permits=...,
+to `inferrsi.knowledge.atomic.build.build_generation(source, target, permits=...,
 source_roots=...)`. Supply physical source snapshots keyed by the exact Git commit
 or, for a content-addressed source, the complete file SHA-256. Use the original
 source paths within each snapshot. A release wheel can be staged under the
 corresponding repository paths after verifying its release digest.
-The existing wheel and plugin continue to load the published library during
-candidate review.
+The installed wheel and plugin load the sealed library published with their release.
 
 Each descriptor carries normalized Bundle `metadata`, optional in-bundle
 `dependencies`, and a `content` mapping. A resource is either `{"text": "..."}`

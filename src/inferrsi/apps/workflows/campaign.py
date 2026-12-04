@@ -13,7 +13,7 @@ from pathlib import Path
 from inferrsi.harness import executor, indexer, manager
 from inferrsi.harness.records import atomic_capture, campaign_records, knowledge_capture
 from inferrsi.knowledge._skill_selection import validate_relevance_method
-from inferrsi.knowledge.atomic_reader import AtomicReader, PinnedSource
+from inferrsi.knowledge.atomic.reader import AtomicReader, PinnedSource
 from inferrsi.knowledge.catalog import BACKENDS
 from inferrsi.knowledge.context_projection import (
     PROVENANCE_FIELDS,
