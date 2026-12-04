@@ -25,7 +25,7 @@ import pytest
 import inferrsi.resources as resources
 from inferrsi.apps.cli import arguments
 from inferrsi.apps.host import inspection
-from inferrsi.knowledge import catalog as knowledge_catalog
+from inferrsi.knowledge.atomic import source_catalog
 from inferrsi.resources import repository_packs
 from tests.contracts.test_contracts_package import IO_CONTROL, IO_PROBE
 
@@ -110,7 +110,7 @@ def _without_version(names) -> set[str]:
 def test_one_repo_types_object_reaches_every_consumer() -> None:
     canonical = repository_packs.REPO_TYPES
     assert canonical == SEVEN and type(canonical) is tuple and len(canonical) == 7
-    assert knowledge_catalog.REPO_TYPES is canonical
+    assert source_catalog.REPO_TYPES is canonical
     # #412 R1: root catalog is retired, so the parser binds the tuple from the facade
     # itself. It is the same object, read directly and never copied.
     assert arguments.REPO_TYPES is canonical
@@ -120,14 +120,20 @@ def test_one_repo_types_object_reaches_every_consumer() -> None:
     assert importlib.util.find_spec("inferrsi.arguments") is None
     assert not (ROOT / "arguments.py").exists()
     source = (ROOT / "apps" / "cli" / "arguments.py").read_text(encoding="utf-8")
-    assert source.splitlines().count(
-        "from ...knowledge.catalog import BACKENDS, KNOWLEDGE_REPOS, KNOWLEDGE_SCOPES, REPO_TYPES"
-    ) == 1
+    catalog_imports = [
+        node for node in ast.parse(source).body
+        if isinstance(node, ast.ImportFrom) and node.level == 3
+        and node.module == "knowledge.atomic.source_catalog"
+    ]
+    assert len(catalog_imports) == 1
+    assert {alias.name for alias in catalog_imports[0].names} >= {
+        "BACKENDS", "KNOWLEDGE_REPOS", "KNOWLEDGE_SCOPES", "REPO_TYPES",
+    }
     assert "repository_packs" not in source
     assert "repository_pack(" not in source and not hasattr(arguments, "repository_pack")
     assert inspection.repository_pack is repository_packs.repository_pack
-    assert not hasattr(knowledge_catalog, "repository_pack")
-    assert knowledge_catalog.KNOWLEDGE_SCOPES["contribution"] == (
+    assert not hasattr(source_catalog, "repository_pack")
+    assert source_catalog.KNOWLEDGE_SCOPES["contribution"] == (
         *canonical, "vllm_ascend", "inferrsi"
     )
     # The active argument surface offers that same object as its choices.

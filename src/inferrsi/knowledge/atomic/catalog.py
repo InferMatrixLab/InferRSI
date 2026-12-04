@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import sys
 
-from ..catalog_selection import CatalogSelection, SelectionError
-from ..decision_cards import UnknownFinding
-from ..knowledge_find import Corpus, find
-from ..knowledge_store import KnowledgeStore
+from .catalog_selection import CatalogSelection, SelectionError
+from .decision_cards import UnknownFinding
+from .knowledge_find import Corpus, find
+from .knowledge_store import KnowledgeStore
 from .library import InstalledKnowledge
-from .request import PinnedRead
+from .read_contract import PinnedRead
 
 _KINDS = ("case", "skill", "record")
 _SKILL_ROOT = "src/inferrsi/knowledge/data/skill_library/"

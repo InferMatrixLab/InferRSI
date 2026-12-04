@@ -6,11 +6,11 @@ import re
 from io import BytesIO
 from pathlib import PurePosixPath
 
-from .._skill_selection import skill_procedure
-from ..knowledge_operations import Bundle, _checkout_skill_resources, safe_path
-from ..skill_catalog import _effective, _frontmatter_parts
+from ._skill_selection import skill_procedure
 from .composition import AtomPin, select_routes
 from .generation import directory_skill_path, owned_path
+from .knowledge_operations import Bundle, _checkout_skill_resources, safe_path
+from .skill_catalog import _effective, _frontmatter_parts
 
 
 def skill_spans(body: bytes) -> dict:

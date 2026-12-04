@@ -22,8 +22,8 @@ from inferrsi.harness.records.knowledge_capture import (
     scoped_response,
 )
 from inferrsi.harness.records.optimization_log import _unique
-from inferrsi.knowledge.context_projection import assemble_context_text
-from inferrsi.knowledge.knowledge_operations import identifiable_source
+from inferrsi.knowledge.atomic.delivery import assemble_context_text
+from inferrsi.knowledge.atomic.knowledge_operations import identifiable_source
 
 from .codex_knowledge import _REVISION, _ref, external_hit_refs
 from .codex_tool_returns import _output_lines, _response_chunks, _response_text

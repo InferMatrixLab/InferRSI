@@ -28,7 +28,7 @@ from inferrsi.benchmark import skill_eval_engineering as engineering
 from inferrsi.harness.executor import artifact_sandbox
 from inferrsi.harness.executor.skill_evaluation import CodexClient
 from inferrsi.harness.records.usage import normalize_usage
-from inferrsi.knowledge.knowledge_operations import KnowledgeReader, safe_path
+from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader, safe_path
 from tools import skill_eval_artifact_guidance as artifact_guidance
 from tools.skill_eval_pilot import PROMPT, SCHEMA, observed_tokens
 from tools.skill_eval_snapshot import selected_snapshot
