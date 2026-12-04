@@ -877,8 +877,7 @@ def test_vllm_v1_routing_and_new_warn_probe_reconciliation(tmp_path):
     )
     assert m_fail["verdict"] == "FAIL"
 
-    # PY_SAMPLING_CONTRACT and PY_SILENT_EXCEPT_FALLBACK map to executable precision_reference
-    # and reconcile cleanly to PASS through _covered_probes + evaluate_probe_evidence.
+    # Numeric reference coverage does not exercise sampling or exception fallback behavior.
     sampler_path = "vllm/model_executor/layers/sampler.py"
     sampler_base = (
         "import torch\n"
@@ -901,9 +900,9 @@ def test_vllm_v1_routing_and_new_warn_probe_reconciliation(tmp_path):
         "        except Exception:\n"
         "            return self._last_output\n"
     )
-    for name, rel, before, after in (
-        ("sampling", sampler_path, sampler_base, sampler_cand),
-        ("silent_except", core_path, except_base, except_cand),
+    for name, rel, before, after, rule in (
+        ("sampling", sampler_path, sampler_base, sampler_cand, "PY_SAMPLING_CONTRACT"),
+        ("silent_except", core_path, except_base, except_cand, "PY_SILENT_EXCEPT_FALLBACK"),
     ):
         handoff, base_id, cand_id, version = _inspect_handoff(
             tmp_path / name, {rel: before}, {rel: after}
@@ -914,8 +913,8 @@ def test_vllm_v1_routing_and_new_warn_probe_reconciliation(tmp_path):
         )
         assert res["action"] == "run_probes", (name, res)
         plan = res["l1_plan"]
-        assert plan["unmapped_warns"] == []
-        assert plan["required_probes"] == ["L1_B", "precision_reference"]
+        assert plan["unmapped_warns"] == [rule]
+        assert plan["required_probes"] == ["L1_B"]
         cov = _covered_probes(
             plan["required_probes"],
             plan["finding_probe_map"],
@@ -933,4 +932,5 @@ def test_vllm_v1_routing_and_new_warn_probe_reconciliation(tmp_path):
             },
             candidate_files={rel},
         )
-        assert verdict["verdict"] == "PASS"
+        assert verdict["verdict"] == "INCONCLUSIVE"
+        assert verdict["basis"] == "unmappable_warn"

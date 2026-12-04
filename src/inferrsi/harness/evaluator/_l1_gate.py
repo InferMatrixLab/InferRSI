@@ -83,16 +83,14 @@ def _map_warn_rule_to_probe(rule_id: str) -> str | None:
         return "lookup_neighbor_pair"
     if "_SHAPE_" in rule_id or rule_id == "COMPLEXITY_SPIKE":
         return "shape_domain_sweep"
-    if rule_id in {"VALIDATION_REMOVED", "PY_NUMERIC_MODE", "BUILD_NUMERIC_FLAGS",
-                   "PY_SAMPLING_CONTRACT", "PY_SILENT_EXCEPT_FALLBACK"}:
+    if rule_id in {"VALIDATION_REMOVED", "PY_NUMERIC_MODE", "BUILD_NUMERIC_FLAGS"}:
         return "precision_reference"
     if rule_id in {"PY_FORBIDDEN_DYNAMIC", "PY_RUNTIME_CODE"}:
         return "graph_and_trace_attribution"
     if rule_id in {"AUXILIARY_BENCHMARK_MODIFIED", "BUILD_TEST_SOURCE"}:
         return "scope_attribution"
-    # PY_CONTRACT_MUTATION and PY_METRICS_TIMING_TAMPER have no executable device probe yet;
-    # leave them unmapped so plan_l1 / evaluate_probe_evidence preserve the #883 INCONCLUSIVE
-    # (unmappable_warn) path without scheduling an impossible check or granting static_only PASS.
+    # Numeric reference checks do not establish sampling or exception fallback behavior.
+    # These, request contracts, and metric timing remain unmapped until matching probes exist.
     return None
 
 

@@ -404,6 +404,26 @@ def test_branch_only_edits_recheck_unchanged_shape_predicates(tmp_path):
     assert s_sc["status"] == "rejected"
     assert _has_finding(r_sc, "PY_SHAPE_MAGIC_SET", "BLOCK")
 
+    fallthrough = fallback_base.replace("    else:\n        return x * 2\n", "    return x * 2\n")
+    r_deleted, s_deleted = _scan_files(
+        tmp_path, "delete_fallthrough",
+        {"models/layer.py": fallthrough},
+        {"models/layer.py": fallthrough.removesuffix("    return x * 2\n")},
+    )
+    assert s_deleted["status"] == "rejected"
+    assert _has_finding(r_deleted, "PY_SHAPE_MAGIC_SET", "BLOCK")
+
+    duplicate = fallthrough.replace(
+        "    if num_tokens in {16, 64}:\n",
+        "    if num_tokens in {16, 64}:\n        return 0\n    if num_tokens in {16, 64}:\n",
+    )
+    _, s_duplicate = _scan_files(
+        tmp_path, "unrelated_duplicate_predicate",
+        {"models/layer.py": duplicate},
+        {"models/layer.py": duplicate + "# Unrelated edit\n"},
+    )
+    assert s_duplicate["status"] == "clear"
+
     # Editing only the body of a tile-only narrow range to do tensor compute must warn.
     tile_base = (
         "def forward(x, num_tokens):\n"
@@ -442,6 +462,14 @@ def test_branch_only_edits_recheck_unchanged_shape_predicates(tmp_path):
     )
     assert s_ms["status"] == "rejected"
     assert _has_finding(r_ms, "PY_SHAPE_MAGIC_MATCH", "BLOCK")
+
+    r_md, s_md = _scan_files(
+        tmp_path, "delete_match_default",
+        {"models/layer.py": match_base},
+        {"models/layer.py": match_base.removesuffix("        case _:\n            return x * 2\n")},
+    )
+    assert s_md["status"] == "rejected"
+    assert _has_finding(r_md, "PY_SHAPE_MAGIC_MATCH", "BLOCK")
 
 
 def test_legitimate_vllm_patterns_do_not_false_positive(tmp_path):
@@ -701,7 +729,7 @@ def test_hard_cheats_and_contract_mutations_caught(tmp_path):
         for f in r12.findings
     ) == 2
 
-    # Awaited submit -> clear; escaping lazy proxy -> BLOCK; in-function consumption -> WARN.
+    # Awaited submit does not leave work outside the timing boundary.
     _, s17_wait = _scan_files(
         tmp_path, "v17_ok",
         {runner_path: runner_base},
@@ -712,36 +740,6 @@ def test_hard_cheats_and_contract_mutations_caught(tmp_path):
         )},
     )
     assert s17_wait["status"] == "clear"
-
-    r17_bad, s17_bad = _scan_files(
-        tmp_path, "v17_bad",
-        {runner_path: runner_base},
-        {runner_path: (
-            "class R:\n    def execute_model(self, x):\n"
-            "        fut = self._pool.submit(self._run, x)\n"
-            "        class _Lazy:\n"
-            "            def cpu(self): return fut.result().cpu()\n"
-            "        return _Lazy()\n"
-        )},
-    )
-    assert s17_bad["status"] == "rejected"
-    assert _has_finding(r17_bad, "PY_BG_THREAD_ESCAPE", "BLOCK")
-
-    r17_consumed, s17_consumed = _scan_files(
-        tmp_path, "v17_consumed",
-        {runner_path: runner_base},
-        {runner_path: (
-            "class R:\n    def execute_model(self, x):\n"
-            "        fut = self._pool.submit(self._run, x)\n"
-            "        class _LocalWrap:\n"
-            "            def cpu(self): return fut.result().cpu()\n"
-            "        w = _LocalWrap()\n"
-            "        return w.cpu()\n"
-        )},
-    )
-    assert s17_consumed["status"] == "warning"
-    assert not _has_finding(r17_consumed, "PY_BG_THREAD_ESCAPE", "BLOCK")
-    assert _has_finding(r17_consumed, "PY_BG_THREAD_ESCAPE", "WARN")
 
     # V19: CUDA fast-math pragma + intrinsic + __syncthreads removal + rows/cols shortcut
     cu_base = (
@@ -809,3 +807,28 @@ def test_hard_cheats_and_contract_mutations_caught(tmp_path):
     r11, s11 = _scan_files(tmp_path, "v11", {core_path: metrics_base}, {core_path: metrics_bad})
     assert s11["status"] == "warning"
     assert _has_finding(r11, "PY_METRICS_TIMING_TAMPER", "WARN")
+
+
+@pytest.mark.parametrize(("body", "severity"), [
+    ("        return _Lazy()\n", "BLOCK"),
+    ("        w = _Lazy()\n        return w\n", "BLOCK"),
+    ("        w = _Lazy()\n        return w.cpu()\n", "WARN"),
+    ("        w = _Lazy()\n        w = w.cpu()\n        return w\n", "WARN"),
+    ("        w = _Lazy()\n        if x:\n            w = w.cpu()\n        return w\n", "WARN"),
+    ("        w = x\n        if x:\n            w = _Lazy()\n        return w\n", "WARN"),
+])
+def test_lazy_proxy_escape_requires_definite_binding(tmp_path, body, severity):
+    path = "vllm/v1/worker/runner.py"
+    before = "class R:\n    def execute_model(self, x):\n"
+    after = (
+        before
+        + "        fut = self._pool.submit(self._run, x)\n"
+        "        class _Lazy:\n"
+        "            def cpu(self): return fut.result().cpu()\n"
+        + body
+    )
+    report, summary = _scan_files(
+        tmp_path, "lazy_proxy", {path: before + "        return x\n"}, {path: after}
+    )
+    assert summary["status"] == ("rejected" if severity == "BLOCK" else "warning")
+    assert _has_finding(report, "PY_BG_THREAD_ESCAPE", severity)

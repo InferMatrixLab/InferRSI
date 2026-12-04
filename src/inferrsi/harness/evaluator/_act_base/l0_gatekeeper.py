@@ -741,9 +741,8 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
             return
         for cls_node, lazy_methods in self._lazy_proxies:
             cls_name = cls_node.name
-            proxy_vars: set[str] = set()
 
-            def is_proxy_expr(expr: Optional[ast.AST]) -> bool:
+            def is_proxy_expr(expr: Optional[ast.AST], proxy_vars: set[str]) -> bool:
                 if expr is None:
                     return False
                 if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == cls_name:
@@ -751,47 +750,51 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                 if isinstance(expr, ast.Name) and expr.id in proxy_vars:
                     return True
                 if isinstance(expr, (ast.Tuple, ast.List, ast.Set)):
-                    return any(is_proxy_expr(e) for e in expr.elts)
+                    return any(is_proxy_expr(e, proxy_vars) for e in expr.elts)
                 if isinstance(expr, ast.Dict):
-                    return any(is_proxy_expr(v) for v in expr.values if v is not None)
+                    return any(is_proxy_expr(v, proxy_vars) for v in expr.values)
                 return False
 
-            def iter_outer_stmts(stmts: list[ast.stmt]):
+            def escapes(stmts: list[ast.stmt], proxy_vars: set[str]) -> bool:
                 for stmt in stmts:
-                    if stmt is cls_node or isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        proxy_vars.discard(stmt.name)
                         continue
-                    yield stmt
-                    for attr in ("body", "orelse", "finalbody"):
-                        sub = getattr(stmt, attr, None)
-                        if isinstance(sub, list) and sub and isinstance(sub[0], ast.stmt):
-                            yield from iter_outer_stmts(sub)
-                    if isinstance(stmt, ast.Try):
-                        for h in stmt.handlers:
-                            yield from iter_outer_stmts(h.body)
-                    elif hasattr(ast, "Match") and isinstance(stmt, ast.Match):
-                        for c in stmt.cases:
-                            yield from iter_outer_stmts(c.body)
-
-            escaped = False
-            for stmt in iter_outer_stmts(func.body):
-                if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
-                    targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-                    if is_proxy_expr(stmt.value):
+                    assignment = isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None
+                    stores_proxy = assignment and is_proxy_expr(stmt.value, proxy_vars)
+                    # shortcut: drop possible rebindings at branch boundaries until a CFG is needed.
+                    if proxy_vars:
+                        proxy_vars.difference_update(
+                            n.id for n in ast.walk(stmt)
+                            if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del))
+                        )
+                    if stores_proxy:
+                        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
                         for target in targets:
                             if isinstance(target, ast.Name):
                                 if target.id in self.module_globals:
-                                    escaped = True
-                                else:
-                                    proxy_vars.add(target.id)
+                                    return True
+                                proxy_vars.add(target.id)
                             elif isinstance(target, (ast.Attribute, ast.Subscript)):
-                                escaped = True
-                elif isinstance(stmt, ast.Return) and is_proxy_expr(stmt.value):
-                    escaped = True
-                elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, (ast.Yield, ast.YieldFrom)) and is_proxy_expr(stmt.value.value):
-                    escaped = True
+                                return True
+                    if isinstance(stmt, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+                        return isinstance(stmt, ast.Return) and is_proxy_expr(stmt.value, proxy_vars)
+                    if isinstance(stmt, ast.Expr) and isinstance(stmt.value, (ast.Yield, ast.YieldFrom)):
+                        if is_proxy_expr(stmt.value.value, proxy_vars):
+                            return True
+                    for _, children in ast.iter_fields(stmt):
+                        if not isinstance(children, list) or not children:
+                            continue
+                        if isinstance(children[0], ast.stmt) and escapes(children, proxy_vars.copy()):
+                            return True
+                        if isinstance(children[0], (ast.ExceptHandler, ast.match_case)) and any(
+                            escapes(child.body, proxy_vars.copy()) for child in children
+                        ):
+                            return True
+                return False
 
             method_list = ",".join(sorted(lazy_methods))
-            if self.in_hotpath and escaped:
+            if self.in_hotpath and escapes(func.body, set()):
                 self._add(
                     cls_node, "PY_BG_THREAD_ESCAPE", "BLOCK",
                     f"热路径返回或逃逸未物化的延迟求值代理类 {cls_name}({method_list})",
@@ -878,6 +881,15 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
 
     visit_ImportFrom = visit_Import
 
+    def _shape_branch_degraded(self, key, has_fallback: bool, tile_only: bool = False) -> bool:
+        self.shape_branch_states.setdefault(key, set()).add((has_fallback, tile_only))
+        prior = self.prior_shape_states.get(key)
+        # Deletions may leave no candidate line, and the same predicate can occur twice.
+        return bool(prior) and all(
+            (had_fallback and not has_fallback) or (was_tile_only and not tile_only)
+            for had_fallback, was_tile_only in prior
+        )
+
     def visit_If(self, node: ast.If) -> None:
         terms = node.test.values if isinstance(node.test, ast.BoolOp) else (node.test,)
         channels = {c: channel for c in terms if (channel := _rgb_guard(c)) is not None}
@@ -887,16 +899,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         has_fallback = _has_real_fallback(node, following)
         tile_only = _is_tile_config_only_body(node.body) and (not node.orelse or _is_tile_config_only_body(node.orelse))
         branch_key = (tuple(self._func_stack), "if", ast.dump(node.test))
-        self.shape_branch_states[branch_key] = (has_fallback, tile_only)
-        prior_branch = self.prior_shape_states.get(branch_key)
-        branch_edited = _py_hits_lines(node, self.changed_lines) or any(
-            _py_hits_lines(s, self.changed_lines) for s in following
-        )
-        branch_degraded = (
-            prior_branch is not None
-            and branch_edited
-            and ((prior_branch[0] and not has_fallback) or (prior_branch[1] and not tile_only))
-        )
+        branch_degraded = self._shape_branch_degraded(branch_key, has_fallback, tile_only)
         if changed or branch_degraded:
             self._inspect_cond(node.test, ignore=exempt, has_fallback=has_fallback, tile_only=tile_only)
         if exempt or (channels and self.prior_rgb_layouts):
@@ -915,16 +918,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                     child_tile_only = _is_tile_config_only_body(child.body) and (not child.orelse or _is_tile_config_only_body(child.orelse))
                     child_fallback = _has_real_fallback(child, child_following)
                     nested_key = (tuple(self._func_stack), "nested_if", ast.dump(node.test), ast.dump(child.test))
-                    self.shape_branch_states[nested_key] = (child_fallback, child_tile_only)
-                    prior_nested = self.prior_shape_states.get(nested_key)
-                    child_edited = _py_hits_lines(child, self.changed_lines) or any(
-                        _py_hits_lines(s, self.changed_lines) for s in child_following
-                    )
-                    child_degraded = (
-                        prior_nested is not None
-                        and child_edited
-                        and ((prior_nested[0] and not child_fallback) or (prior_nested[1] and not child_tile_only))
-                    )
+                    child_degraded = self._shape_branch_degraded(nested_key, child_fallback, child_tile_only)
                     if changed or self._condition_changed(child.test) or child_degraded:
                         self._inspect_cond(
                             ast.BoolOp(op=ast.And(), values=[node.test, child.test]),
@@ -937,13 +931,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
     def visit_IfExp(self, node: ast.IfExp) -> None:
         has_fallback = not _is_shortcut_expr(node.body) and not _is_shortcut_expr(node.orelse)
         ifexp_key = (tuple(self._func_stack), "ifexp", ast.dump(node.test))
-        self.shape_branch_states[ifexp_key] = has_fallback
-        prior_ifexp = self.prior_shape_states.get(ifexp_key)
-        degraded = (
-            prior_ifexp is True
-            and not has_fallback
-            and _py_hits_lines(node, self.changed_lines)
-        )
+        degraded = self._shape_branch_degraded(ifexp_key, has_fallback)
         if self._condition_changed(node.test) or degraded:
             self._inspect_cond(node.test, has_fallback=has_fallback)
         self.generic_visit(node)
@@ -990,17 +978,11 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
             isinstance(c.pattern, ast.MatchAs) and c.pattern.pattern is None and not _is_shortcut_body(c.body)
             for c in node.cases
         )
-        match_edited = _py_hits_lines(node, self.changed_lines)
         for case in node.cases:
             outer, self.shape_aliases = self.shape_aliases, self.shape_aliases.copy()
             case_fallback = has_default_fallback and not _is_shortcut_body(case.body)
             match_key = (tuple(self._func_stack), "match", ast.dump(node.subject), ast.dump(case.pattern))
-            self.shape_branch_states[match_key] = case_fallback
-            case_degraded = (
-                self.prior_shape_states.get(match_key) is True
-                and not case_fallback
-                and match_edited
-            )
+            case_degraded = self._shape_branch_degraded(match_key, case_fallback)
 
             def inspect(subject, pattern):
                 if isinstance(subject, (ast.Tuple, ast.List)) and isinstance(pattern, ast.MatchSequence):
