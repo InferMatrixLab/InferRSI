@@ -129,6 +129,12 @@ def validate_service_settings(
             raise ValueError("Percentage-point objectives use percent values and unit %")
         if obj["threshold_type"] == "relative_percent" and domain["min"] < 0:
             raise ValueError("Use absolute thresholds for negative-valued metrics")
+        if "final_min_improvement_pct" in obj:
+            minimum = obj["final_min_improvement_pct"]
+            if not service_io.finite_number(minimum) or minimum < 0:
+                raise ValueError(
+                    f"Nonnegative finite final_min_improvement_pct required: {obj['id']}"
+                )
         limits = ["gain_threshold", "parent_regression_limit"]
         if (new_campaign or not (staged or "staged_evaluation" in settings)
                 or "cumulative_regression_limit" in obj):

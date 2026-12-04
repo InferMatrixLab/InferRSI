@@ -2,6 +2,7 @@
 
 import copy
 import json
+from math import nextafter
 
 import pytest
 
@@ -199,3 +200,60 @@ def test_metric_evidence_requires_finite_domain_valid_numbers(bad):
     }
     with pytest.raises(ValueError):
         evaluator.aggregate_service_measurements(config, [doc], "candidate")
+
+
+@pytest.mark.parametrize("invalid", [-1, True, "20", None, float("inf"), float("nan")])
+def test_final_min_improvement_requires_finite_nonnegative_percentage(invalid):
+    from inferrsi.harness.executor.serving._plan import validate_service_settings
+    from tests.fixtures.service_reuse import settings
+
+    config = settings()
+    config["objectives"][1]["final_min_improvement_pct"] = invalid
+    with pytest.raises(ValueError):
+        validate_service_settings(config)
+
+
+@pytest.mark.parametrize(("direction", "baseline", "candidate", "passed"), [
+    ("minimize", 1.019, 0.3057, True),
+    ("minimize", 1.019, nextafter(0.3057, 1.0), False),
+    ("minimize", 1.019, 0.3058, False),
+    ("maximize", 1.5, 2.55, True),
+    ("maximize", 1.5, nextafter(2.55, 0.0), False),
+])
+def test_service_relative_targets_include_the_exact_decimal_boundary(
+    direction, baseline, candidate, passed,
+):
+    metric = objective(direction)
+    plan = {"evaluation_settings": {"ranking": ["a"], "objectives": [metric]}}
+    attempt = {"role": "final", "initial": {"measurements": {"values": {"a": baseline}}}}
+    measured = {"values": {"a": candidate}}
+    target = {"target_kind": "relative_improvement_pct", "target_value": 70}
+    primary = evaluator.service_trial_gate(
+        {**plan, "performance_target": target}, attempt, measured
+    )
+    assert primary["passed"] is passed
+    search = evaluator.service_trial_gate(
+        {**plan, "candidate_min_improvement_pct": 70}, {**attempt, "role": "candidate"}, measured
+    )
+    assert search["passed"] is passed
+
+    metric["final_min_improvement_pct"] = 70
+    gate = evaluator.service_trial_gate(plan, attempt, measured)
+    assert gate["passed"] is passed
+    assert gate["final_targets"]["a"]["passed"] is passed
+
+
+def test_final_min_improvement_uses_refreshed_reference_and_each_direction():
+    a, b = objective(), {**objective(), "id": "b", "direction": "maximize",
+                          "final_min_improvement_pct": 25}
+    plan = {"stage_refresh_final_baseline": True,
+            "evaluation_settings": {"ranking": ["a"], "objectives": [a,b]}}
+    initial = {"measurements": {"values": {"a": 100, "b": 200}}}
+    refreshed = {"measurements": {"values": {"a": 90, "b": 100}}}
+    attempt = {"role":"final", "initial":initial}
+    measured = {"values": {"a": 70, "b": 125}}
+    gate = evaluator.service_trial_gate(plan, attempt, measured, final_baseline=refreshed)
+    assert gate["passed"] and gate["final_targets"]["b"]["passed"]
+    refreshed["measurements"]["values"]["b"] = 0
+    with pytest.raises(ValueError, match="baseline"):
+        evaluator.service_trial_gate(plan, attempt, measured, final_baseline=refreshed)

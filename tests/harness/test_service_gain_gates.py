@@ -10,9 +10,13 @@ from tests.fixtures.service_reuse import call, diagnose, settings, submit
 from tests.fixtures.service_reuse import campaign as campaign
 
 
-def start_gain_campaign(campaign, threshold_type, parent_gain, approved_min_pct):
+def start_gain_campaign(
+    campaign, threshold_type, parent_gain, approved_min_pct, *, secondary_final=None,
+):
     config = settings()
     config["objectives"][0].update(threshold_type=threshold_type, gain_threshold=parent_gain)
+    if secondary_final is not None:
+        config["objectives"][1]["final_min_improvement_pct"] = secondary_final
     campaign["config"].write_text(json.dumps(config))
     args = approved_start(
         campaign["start"],
@@ -99,3 +103,17 @@ def test_independent_final_enforces_campaign_target(
     assert gate["passed"] is (expected_verdict == "PASS")
     if expected_verdict == "FAIL":
         assert gate["reason"] == "final_performance_target_not_met"
+
+
+@pytest.mark.parametrize(("secondary_latency", "expected"), [(80, "PASS"), (81, "FAIL")])
+def test_secondary_final_gate_is_independent_of_search(campaign, secondary_latency, expected):
+    start_gain_campaign(campaign, "relative_percent", parent_gain=1, approved_min_pct=1,
+                        secondary_final=20)
+    result = submit(campaign, a=65, b=secondary_latency)
+    assert result["latest_observation"]["selected"]
+    final = call(campaign, "final", "--reason", "Check both latency goals")["final"]
+    assessment = final["assessment"]
+    assert assessment["verdict"] == expected
+    assert assessment["performance"]["final_targets"] == {
+        "b": {"min_improvement_pct": 20, "passed": expected == "PASS"},
+    }
