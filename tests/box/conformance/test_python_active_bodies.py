@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from contextlib import closing
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
@@ -275,7 +276,9 @@ else:
     raise AssertionError("frozen heap admitted")
 """
     subprocess.run(
-        [sys.executable, "-c", code], check=True, env={**os.environ, "PYTHONPATH": "src"}
+        [sys.executable, "-c", code],
+        check=True,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[3] / "src")},
     )
 
 
