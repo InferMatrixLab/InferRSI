@@ -597,7 +597,9 @@ def test_complete_index_groups_and_separate_tail(length, complete, rounded):
 
 def test_h200_tp4_pinned_analysis_from_cli():
     driver = OWNER / "scripts/qwen38_h200_tp4.py"
-    result = json.loads(subprocess.check_output([sys.executable, str(driver)]))
+    # Other workers build Catalog snapshots from this shared Skill directory.
+    command = [sys.executable, "-B", str(driver)]
+    result = json.loads(subprocess.check_output(command))
     assert result["text_tensor_count"] == 1294
     weights = result["rank_weight_bytes_by_family"]
     assert weights["routed"] == 48 * 512 * 3 * 2560 * 640 * 2 // 4
@@ -620,7 +622,7 @@ def test_h200_tp4_pinned_analysis_from_cli():
         == pytest.approx(1000)
     assert result["whole_model"]["qualified_bound_s"] is None
     single = json.loads(subprocess.check_output(
-        [sys.executable, str(driver), "--prompt-tokens", "1", "--output-tokens", "1"],
+        [*command, "--prompt-tokens", "1", "--output-tokens", "1"],
     ))
     assert len(single["prefill"]) == 1
     assert single["decode_steps"] == 0 and single["first_decode"] is single["last_decode"] is None

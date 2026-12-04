@@ -99,6 +99,8 @@ class WorkerService:
         self.output: Any = None
         self._window_result: tuple[float, dict[str, dict[str, object]]] | None = None
         self._clear_mutation_state()
+        snapshot = getattr(backend, "snapshot_active_branch", None)
+        self.branch = snapshot() if snapshot and role == "worker" else None
         initial_modules = self._initial_modules() if role == "worker" else {}
         self.endpoint = Endpoint(
             identity,
@@ -214,6 +216,7 @@ class WorkerService:
             source_root,
             module,
             allow_target=lambda target: self.config.is_target_allowed(module_name, target),
+            branch=self.branch,
         )
         if not targets:
             if not strict:
@@ -230,6 +233,7 @@ class WorkerService:
             targets,
             instrument=instrument,
             allow_target=lambda name: self.config.is_target_allowed(module_name, name),
+            branch=self.branch,
         )
 
     def _validate_target_policy(self, command: Command) -> None:

@@ -57,7 +57,7 @@ def probe_source_hashes() -> dict[str, str]:
         "evaluator/_l1_gate.py", "evaluator/_device_probes.py", "evaluator/_device_runtime.py",
         "evaluator/_tensor_entry.py", "evaluator/_qwen2_replay.py", "evaluator/_native_probe.py",
         "evaluator/_diagnostics.py", "evaluator/_act_base/l0_gatekeeper.py",
-        "executor/candidates.py", "executor/cxx_syntax.py",
+        "executor/candidates.py", "executor/cxx_syntax.py", "profiler/inproc.py",
     )}
 
 

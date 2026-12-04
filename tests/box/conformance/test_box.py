@@ -1,5 +1,6 @@
 """Five-interface CPU conformance and failure-isolation tests."""
 
+import gc
 from dataclasses import replace
 from time import monotonic
 from uuid import uuid4
@@ -150,11 +151,6 @@ def test_five_operations_on_the_same_worker(managed, launch):
             ("transform",),
         ),
         ("return value + 1", "import math\n    return math.sqrt(value)", ("transform",)),
-        (
-            "return value + 1",
-            "def closure():\n        return value + 1\n    return closure()",
-            ("transform",),
-        ),
         ("= default()", "= 8", ("transform",)),
         ("@register", "@other", ("transform",)),
         (
@@ -183,6 +179,31 @@ def test_unsafe_candidate_does_not_publish_changes(managed, old, new, targets):
         k: baseline[k] for k in ("source", "bindings", "patch_stack")
     }
     assert details(box.check("run", {"value": 3}))["output"]["marker"] == 0
+
+
+def test_explicit_target_local_capture_round_trip(managed):
+    box, _ = managed
+    original = details(box.source(MODULE))["bindings"]["transform"]
+    patch = candidate(
+        box,
+        "local",
+        ("return value + 1", "def closure():\n        return value + 2\n    return closure()"),
+    )
+    assert details(box.check("run", {"value": 3}))["output"]["value"] == [4, 6]
+    result = box.install(patch)
+    if gc.get_freeze_count() and result["code"] == "restart_required":
+        assert (
+            details(result, "restart_required")["reason"]
+            == "cannot enumerate nested objects on this heap"
+        )
+    else:
+        details(result)
+        check = details(box.check("run", {"value": 3}))
+        assert check["output"]["value"] == [5, 6]
+        assert check["witnesses"][f"{MODULE}:transform"] == {"hit": True, "calls": 1}
+        details(box.uninstall())
+    assert details(box.check("run", {"value": 3}))["output"]["value"] == [4, 6]
+    assert details(box.source(MODULE))["bindings"]["transform"] == original
 
 
 def test_no_change_active_frame_and_binding_drift(managed):
