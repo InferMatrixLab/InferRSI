@@ -18,7 +18,7 @@ h3bench = importlib.import_module("h3bench")
 measure = importlib.import_module("measure")
 quality = importlib.import_module("quality")
 
-IDENTITY_KEYS = ("host", "gpus", "workload_sha256", "model_index_sha256")
+IDENTITY_KEYS = ("host", "workload_sha256", "model_index_sha256", "devices")
 
 
 def write_json(path, document):
@@ -70,12 +70,12 @@ def test_reference_provenance_rejects_a_different_device_set(monkeypatch, tmp_pa
     write_json(root / "model_index.json", {"model": "MiniMax-H3"})
     recorded = {
         "host": "h3-host",
-        "gpus": ["H100", "H100"],
+        "devices": ["0", "2"],
         "workload_sha256": h3bench.workload_sha256(),
         "model_index_sha256": h3bench.sha256_file(root / "model_index.json"),
     }
     monkeypatch.setattr(
-        measure, "reference_identity", lambda path: {**recorded, "gpus": ["B200", "B200"]}
+        measure, "reference_identity", lambda path: {**recorded, "devices": ["1"]}
     )
 
     with pytest.raises(SystemExit) as failure:
@@ -89,7 +89,7 @@ def test_reference_provenance_accepts_the_measured_machine(monkeypatch, tmp_path
     write_json(root / "model_index.json", {"model": "MiniMax-H3"})
     recorded = {
         "host": "h3-host",
-        "gpus": ["H100", "H100"],
+        "devices": ["0", "2"],
         "workload_sha256": h3bench.workload_sha256(),
         "model_index_sha256": h3bench.sha256_file(root / "model_index.json"),
     }
