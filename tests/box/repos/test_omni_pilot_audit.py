@@ -593,3 +593,20 @@ def test_replay_trials_mark_hot_fail_on_cleanup_or_route(tmp_path: Path):
     rows = {r["id"]: r for r in map(json.loads, (out / "trials.jsonl").read_text().splitlines())}
     assert rows["hot"]["status"] == "fail"
     assert sum(row["status"] == "pass" for row in rows.values()) == 5
+
+
+def test_replay_trials_mark_hot_fail_on_drain_probe(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    hot_path = tmp_path / "hot" / "evidence.json"
+    doc = json.loads(hot_path.read_text(encoding="utf-8"))
+    doc["inflight_drain"]["probe_503"]["status"] = 200
+    hot_path.write_text(json.dumps(doc), encoding="utf-8")
+    report = _audit(tmp_path, media_map)
+    assert report["verified"] is False
+    assert report["checks"]["inflight_drain_503_order"] is False
+    out = tmp_path / "replay" / "results"
+    write_replay_results(tmp_path, report, out, "box-vllm-omni-910b1-937-v1")
+    rows = {r["id"]: r for r in map(json.loads, (out / "trials.jsonl").read_text().splitlines())}
+    assert rows["hot"]["status"] == "fail"
+    assert "inflight_drain_503_order" in rows["hot"]["conclusion"]
+    assert sum(row["status"] == "pass" for row in rows.values()) == 5

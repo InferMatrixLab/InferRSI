@@ -73,7 +73,7 @@ python tests/box/repos/vllm_omni/audit_pilot.py \
   --root "$RUN_DIR" --output "$RUN_DIR/full_audit.json" \
   --results-dir "$RUN_DIR/results" \
   --index-out "$RUN_DIR/receipt_index.json" \
-  --archive-id box-vllm-omni-910b1-937-v1 --expected-calls 8
+  --archive-id box-vllm-omni-910b1-937-v2 --expected-calls 8
 ```
 
 `receipt_index.json` lists every bundle file with its size and SHA-256 plus each

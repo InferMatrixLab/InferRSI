@@ -300,7 +300,7 @@
           "path": "results/artifacts.json",
           "schema": "archive-sha256",
           "field": "archive",
-          "artifact": "results/box-vllm-omni-910b1-937-v1.tar.gz"
+          "artifact": "results/box-vllm-omni-910b1-937-v2.tar.gz"
         }
       ],
       "external": [

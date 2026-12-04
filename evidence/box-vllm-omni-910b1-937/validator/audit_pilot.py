@@ -849,6 +849,7 @@ def _arm_result(
             "visible_patch_changed_output",
             "inflight_old_matches_cold_parent",
             "post_settle_matches_cold_candidate",
+            "inflight_drain_503_order",
         )
         failed_checks = [name for name in hot_checks if checks.get(name) is not True]
         if doc.get("async_videos_route_status") != 404:

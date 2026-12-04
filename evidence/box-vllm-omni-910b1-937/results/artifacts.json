@@ -1,10 +1,10 @@
 {
   "archive": {
-    "bytes": 20798370,
-    "file": "box-vllm-omni-910b1-937-v1.tar.gz",
+    "bytes": 20798411,
+    "file": "box-vllm-omni-910b1-937-v2.tar.gz",
     "files": 42,
     "format": "tar+gzip",
-    "id": "box-vllm-omni-910b1-937-v1",
+    "id": "box-vllm-omni-910b1-937-v2",
     "key_files": {
       "configuration": "box-vllm-omni-910b1-937/hot/evidence.json",
       "control": "box-vllm-omni-910b1-937/receipt_index.json",
@@ -12,16 +12,16 @@
     },
     "retention_owner": "Dong1017",
     "root": "box-vllm-omni-910b1-937",
-    "sha256": "a5dd96291fb37af64057f6e59e47fcf9b979637aea6980423573922889aa18f6",
+    "sha256": "16603571b4300077cdd5361f686f77a1253ff3670ea6f56e842780c06400f5c5",
     "source_revision": "d79299f9c9c73ec759738b8f1d7f30776d447cd1",
-    "uncompressed_bytes": 21330971,
-    "url": "https://github.com/Dong1017/OmniRSI/releases/download/evidence-pr937-box-omni-910b1-v1/box-vllm-omni-910b1-937-v1.tar.gz"
+    "uncompressed_bytes": 21331011,
+    "url": "https://github.com/Dong1017/OmniRSI/releases/download/evidence-pr937-box-omni-910b1-v2/box-vllm-omni-910b1-937-v2.tar.gz"
   },
   "availability_limits": [
     "Archive media and runtime logs are published as a Dong1017 fork Release asset; verify bytes with tools/verify_evidence_archive.py --download.",
     "The model weights, the Ascend host and the original container remain outside the public bundle."
   ],
-  "retention_policy": "Dong1017 keeps this Release asset retrievable while #937 references it; publish a new version for any rerun.",
+  "retention_policy": "Dong1017 keeps one Release asset per archive version retrievable while #937 references it; v1 stays published for the previous revision and any rerun publishes a new version.",
   "schema_version": 2,
   "verification": {
     "absolute_tolerance": 0,
@@ -37,7 +37,7 @@
       "--index-out",
       "receipt_index.json",
       "--archive-id",
-      "box-vllm-omni-910b1-937-v1",
+      "box-vllm-omni-910b1-937-v2",
       "--expected-calls",
       "8"
     ],
@@ -45,7 +45,7 @@
       {
         "path": "box-vllm-omni-910b1-937/receipt_index.json",
         "role": "control",
-        "sha256": "6d5551eadc7bd37691a0f6b43abe8f918ab0deb5742818e91d0be3cbf5a2149d"
+        "sha256": "c4be72c7444d66efc96f9a9d19c4afd9b202618d6fa40647d43ed59e0b63a460"
       },
       {
         "path": "box-vllm-omni-910b1-937/hot/evidence.json",
@@ -55,7 +55,7 @@
       {
         "path": "box-vllm-omni-910b1-937/audit_pilot.py",
         "role": "validator",
-        "sha256": "a30b17f3595319f28d67fad475ec90b8275ab82314143a89f1b1dc0873637ea3"
+        "sha256": "f48f2ff4c9ee4d0bdd08ee764054e686da728bdc77bb75a7a61fa9aff02b32af"
       }
     ],
     "relative_tolerance": 0,
