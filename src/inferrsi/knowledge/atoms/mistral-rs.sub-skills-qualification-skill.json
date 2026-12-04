@@ -154,7 +154,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "engines/mistral-rs/sub-skills-qualification-skill.md"
+      "source_span": true
     }
   }
 }

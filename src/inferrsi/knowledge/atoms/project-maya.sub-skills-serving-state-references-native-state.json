@@ -271,7 +271,7 @@
   },
   "content": {
     "native-state.md": {
-      "path": "engines/project-maya/sub-skills-serving-state-references-native-state.md"
+      "source_span": true
     }
   }
 }

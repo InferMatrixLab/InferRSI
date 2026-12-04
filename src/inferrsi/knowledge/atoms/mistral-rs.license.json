@@ -161,7 +161,7 @@
   },
   "content": {
     "LICENSE": {
-      "path": "engines/mistral-rs/license.txt"
+      "source_span": true
     }
   }
 }

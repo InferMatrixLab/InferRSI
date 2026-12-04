@@ -175,7 +175,7 @@
   },
   "content": {
     "repo-provenance.md": {
-      "path": "engines/mlx-swift-lm/references-repo-provenance.md"
+      "source_span": true
     }
   }
 }

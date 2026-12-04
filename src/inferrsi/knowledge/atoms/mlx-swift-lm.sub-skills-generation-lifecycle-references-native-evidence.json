@@ -175,7 +175,7 @@
   },
   "content": {
     "native-evidence.md": {
-      "path": "engines/mlx-swift-lm/sub-skills-generation-lifecycle-references-native-evidence.md"
+      "source_span": true
     }
   }
 }

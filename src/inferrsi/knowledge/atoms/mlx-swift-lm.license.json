@@ -182,7 +182,7 @@
   },
   "content": {
     "LICENSE": {
-      "path": "engines/mlx-swift-lm/license.txt"
+      "source_span": true
     }
   }
 }

@@ -271,7 +271,7 @@
   },
   "content": {
     "api-and-history.md": {
-      "path": "engines/project-maya/sub-skills-serving-state-references-api-and-history.md"
+      "source_span": true
     }
   }
 }
