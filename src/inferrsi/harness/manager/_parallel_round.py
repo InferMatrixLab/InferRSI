@@ -1139,15 +1139,30 @@ def decide_joint_close_from_evidence(
     return verdict
 
 
-def _joint_evidence_digest(evidence_dir: Path) -> str:
-    """Digest the evidence bundle a close receipt must bind, including gate."""
+_EVIDENCE_FILES = (
+    "replicas.json",
+    "gate.json",
+    "samples.json",
+    "receipt-plan.json",
+)
+
+
+def _digest_evidence_bytes(parts: dict) -> str:
+    """Digest one already-read copy of each evidence file, including gate."""
     digest = hashlib.sha256()
-    for name in ("replicas.json", "gate.json", "samples.json", "receipt-plan.json"):
-        raw = (evidence_dir / name).read_bytes()
+    for name in _EVIDENCE_FILES:
+        raw = parts[name]
         digest.update(name.encode("utf-8") + b"\0")
         digest.update(len(raw).to_bytes(8, "big"))
         digest.update(raw)
     return digest.hexdigest()
+
+
+def _joint_evidence_digest(evidence_dir: Path) -> str:
+    """Digest the evidence bundle a close receipt must bind, including gate."""
+    return _digest_evidence_bytes(
+        {name: (evidence_dir / name).read_bytes() for name in _EVIDENCE_FILES}
+    )
 
 
 def _write_joint_close_evidence(
@@ -1185,17 +1200,15 @@ def _write_joint_close_evidence(
 def replay_joint_close_evidence(evidence_dir: Path) -> dict:
     """Recompute the close verdict from the machine-readable joint evidence."""
     try:
-        replicas = json.loads(
-            (evidence_dir / "replicas.json").read_text(encoding="utf-8")
-        )
-        gate = json.loads((evidence_dir / "gate.json").read_text(encoding="utf-8"))
-        samples = json.loads(
-            (evidence_dir / "samples.json").read_text(encoding="utf-8")
-        )
-        receipt_plan = json.loads(
-            (evidence_dir / "receipt-plan.json").read_text(encoding="utf-8")
-        )
-    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        parts = {
+            name: (evidence_dir / name).read_bytes() for name in _EVIDENCE_FILES
+        }
+        replicas = json.loads(parts["replicas.json"].decode("utf-8"))
+        gate = json.loads(parts["gate.json"].decode("utf-8"))
+        samples = json.loads(parts["samples.json"].decode("utf-8"))
+        receipt_plan = json.loads(parts["receipt-plan.json"].decode("utf-8"))
+        evidence_digest = _digest_evidence_bytes(parts)
+    except (OSError, ValueError, TypeError, UnicodeError, json.JSONDecodeError) as exc:
         return {
             "status": "refused",
             "composition": JOINT_COMPOSITION,
@@ -1235,7 +1248,6 @@ def replay_joint_close_evidence(evidence_dir: Path) -> dict:
             "composition": JOINT_COMPOSITION,
             "reason": "close receipt is not an object",
         }
-    evidence_digest = _joint_evidence_digest(evidence_dir)
     if close.get("evidence_digest") != evidence_digest:
         return {
             "status": "refused",

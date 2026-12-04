@@ -2103,6 +2103,47 @@ def test_replay_refuses_partially_written_evidence_bundle(tmp_path):
 
 
 @requires_posix_round_storage
+def test_replay_reads_each_evidence_file_once(tmp_path, monkeypatch):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(_sum_spec(), incumbent, round_dir)
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["accepted"] is True
+    evidence = round_dir / "runs" / "joint-close"
+    names = ("replicas.json", "gate.json", "samples.json", "receipt-plan.json")
+    reads = {name: 0 for name in names}
+    real_read = Path.read_bytes
+
+    def counting(self, *args, **kwargs):
+        if self.parent == evidence and self.name in reads:
+            reads[self.name] += 1
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_bytes", counting)
+    assert replay_joint_close_evidence(evidence)["verdict"] == "promote"
+    assert reads == {name: 1 for name in names}
+    monkeypatch.undo()
+
+    def fail_samples(self, *args, **kwargs):
+        if self.name == "samples.json" and self.parent == evidence:
+            raise OSError("transient samples read")
+        return real_read(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_samples)
+    refused = replay_joint_close_evidence(evidence)
+    assert refused["status"] == "refused"
+    assert "joint evidence incomplete" in refused["reason"]
+    assert "transient samples read" in refused["reason"]
+    assert refused.get("verdict") != "promote"
+
+
+@requires_posix_round_storage
 def test_replay_refuses_non_object_close_receipt(tmp_path):
     incumbent = tmp_path / "incumbent"
     _sum_tree(incumbent, "10", "10")
