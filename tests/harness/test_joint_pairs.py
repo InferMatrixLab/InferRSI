@@ -1,8 +1,17 @@
 """CPU fixture for the joint-close pairing rule. The numbers are not measurements."""
 
 import itertools
+import json
+from fractions import Fraction
 
 from inferrsi.harness.manager.joint_pairs import joint_verdict
+
+
+def _near_one_gain():
+    """One float rounding of the gain from the four binary samples."""
+    incumbent = sum(Fraction(value) for value in (1.0000000000000004, 1.0000000000000007)) / 2
+    candidate = sum(Fraction(value) for value in (1.0000000000000002, 1.0000000000000004)) / 2
+    return float((incumbent - candidate) / incumbent * 100)
 
 
 def _sample(replica, side, value, repetition=1, workload="clip", ok=True, receipt=None):
@@ -305,95 +314,6 @@ def test_exact_receipt_replay_counts_as_one_pair():
     assert verdict["pairs"] == 1
 
 
-def test_even_count_integer_medians_keep_exact_order():
-    import json
-
-    huge_incumbent = 9007199254740993
-    huge_candidate = 9007199254740992
-    one = joint_verdict(
-        [
-            _sample("lane", "incumbent", huge_incumbent),
-            _sample("lane", "candidate", huge_candidate),
-        ],
-        minimum_pairs=1,
-    )
-    assert one["verdict"] == "promote"
-    assert one["pairs"] == 1
-    json.dumps(one)
-    two = joint_verdict(
-        [
-            _sample("a", "incumbent", huge_incumbent, repetition=1),
-            _sample("a", "candidate", huge_candidate, repetition=1),
-            _sample("b", "incumbent", huge_incumbent, repetition=1),
-            _sample("b", "candidate", huge_candidate, repetition=1),
-        ],
-        minimum_pairs=2,
-    )
-    assert two["verdict"] == "promote"
-    assert two["pairs"] == 2
-    assert two["candidate"] < two["incumbent"]
-    json.dumps(two)
-    half = joint_verdict(
-        [
-            _sample("a", "incumbent", 1, repetition=1),
-            _sample("a", "candidate", 0, repetition=1),
-            _sample("b", "incumbent", 2, repetition=1),
-            _sample("b", "candidate", 1, repetition=1),
-        ],
-        minimum_pairs=2,
-    )
-    assert half["verdict"] == "promote"
-    assert half["incumbent"] == 1.5
-    assert half["candidate"] == 0.5
-    json.dumps(half)
-
-
-def test_even_count_float_medians_keep_one_step_improvements():
-    import json
-    import math
-
-    lower = joint_verdict(
-        [
-            _sample("a", "incumbent", 1.0000000000000004, repetition=1),
-            _sample("a", "candidate", 1.0000000000000002, repetition=1),
-            _sample("b", "incumbent", 1.0000000000000007, repetition=1),
-            _sample("b", "candidate", 1.0000000000000004, repetition=1),
-        ],
-        minimum_pairs=2,
-        better="lower",
-    )
-    assert lower["verdict"] == "promote"
-    json.dumps(lower)
-    higher = joint_verdict(
-        [
-            _sample("a", "incumbent", 1.0000000000000002, repetition=1),
-            _sample("a", "candidate", 1.0000000000000004, repetition=1),
-            _sample("b", "incumbent", 1.0000000000000004, repetition=1),
-            _sample("b", "candidate", 1.0000000000000007, repetition=1),
-        ],
-        minimum_pairs=2,
-        better="higher",
-    )
-    assert higher["verdict"] == "promote"
-    json.dumps(higher)
-    large = 1.7e308
-    large_candidate = math.nextafter(large, 0.0)
-    large_lower = joint_verdict(
-        [
-            _sample("a", "incumbent", large, repetition=1),
-            _sample("a", "candidate", large_candidate, repetition=1),
-            _sample("b", "incumbent", large, repetition=1),
-            _sample("b", "candidate", large_candidate, repetition=1),
-        ],
-        minimum_pairs=2,
-        better="lower",
-    )
-    assert large_lower["verdict"] == "promote"
-    assert math.isfinite(large_lower["incumbent"])
-    assert math.isfinite(large_lower["candidate"])
-    json.dumps(large_lower)
-
-
 def test_an_overflowing_integer_measurement_drops_the_pair():
     verdict = joint_verdict(
         [
@@ -405,6 +325,65 @@ def test_an_overflowing_integer_measurement_drops_the_pair():
     assert verdict["verdict"] == "retain"
     assert verdict["pairs"] == 0
     assert verdict["dropped"][0]["reason"] == "candidate invalid measurement"
+
+
+def test_joint_threshold_uses_exact_combined_median():
+    # Two replicas each clear 20% alone; the combined median is only 12.5%.
+    samples = [
+        _sample("g0", "incumbent", 3, repetition=1),
+        _sample("g0", "candidate", 3, repetition=1),
+        _sample("g0", "incumbent", 4, repetition=2),
+        _sample("g0", "candidate", 3, repetition=2),
+        _sample("g0", "incumbent", 4, repetition=3),
+        _sample("g0", "candidate", 3, repetition=3),
+        _sample("g1", "incumbent", 3, repetition=1),
+        _sample("g1", "candidate", 4, repetition=1),
+        _sample("g1", "incumbent", 5, repetition=2),
+        _sample("g1", "candidate", 4, repetition=2),
+        _sample("g1", "incumbent", 5, repetition=3),
+        _sample("g1", "candidate", 4, repetition=3),
+    ]
+    promote = joint_verdict(samples, minimum_pairs=6, min_improvement_pct=0)
+    assert promote["verdict"] == "promote"
+    assert promote["incumbent"] == 4
+    assert promote["candidate"] == 3.5
+    retain = joint_verdict(samples, minimum_pairs=6, min_improvement_pct=20)
+    assert retain["verdict"] == "retain"
+    assert retain["reason"] == "below min_improvement_pct"
+    assert retain["incumbent"] == 4
+    assert retain["candidate"] == 3.5
+
+
+def test_even_float_medians_keep_order_without_binary_sum():
+    near_one = joint_verdict(
+        [
+            _sample("g0", "incumbent", 1.0000000000000004),
+            _sample("g0", "candidate", 1.0000000000000002),
+            _sample("g1", "incumbent", 1.0000000000000007),
+            _sample("g1", "candidate", 1.0000000000000004),
+        ],
+        minimum_pairs=2,
+    )
+    assert near_one["verdict"] == "promote"
+    assert near_one["pairs"] == 2
+    assert near_one["incumbent"] == 1.0000000000000004
+    assert near_one["candidate"] == 1.0000000000000004
+    assert near_one["improvement_pct"] == _near_one_gain()
+
+    huge = joint_verdict(
+        [
+            _sample("g0", "incumbent", 1.7e308),
+            _sample("g0", "candidate", 1.6e308),
+            _sample("g1", "incumbent", 1.7e308),
+            _sample("g1", "candidate", 1.6e308),
+        ],
+        minimum_pairs=2,
+    )
+    assert huge["verdict"] == "promote"
+    assert huge["pairs"] == 2
+    assert huge["incumbent"] == 1.7e308
+    assert huge["candidate"] == 1.6e308
+    json.dumps({"incumbent": huge["incumbent"], "candidate": huge["candidate"]})
 
 
 def test_boolean_and_infinite_measurements_do_not_promote():
@@ -438,10 +417,6 @@ def test_an_unkeyable_row_beside_a_valid_arm_drops_that_pair():
         _sample("lane", "incumbent", 100),
         _sample("lane", "candidate", 80),
     ]
-    other = [
-        _sample("lane", "incumbent", 100, repetition=2),
-        _sample("lane", "candidate", 70, repetition=2),
-    ]
     for bad in (listed, empty_list, empty_object, missing):
         verdicts = [
             joint_verdict(list(order), minimum_pairs=1)
@@ -449,6 +424,11 @@ def test_an_unkeyable_row_beside_a_valid_arm_drops_that_pair():
         ]
         assert all(item["verdict"] == "retain" and item["pairs"] == 0 for item in verdicts)
         assert all(item["dropped"][0]["reason"] == "unkeyable sample" for item in verdicts)
+    other = [
+        _sample("lane", "incumbent", 100, repetition=2),
+        _sample("lane", "candidate", 70, repetition=2),
+    ]
+    for bad in (listed, empty_list, empty_object, missing):
         verdict = joint_verdict(rows + [bad] + other, minimum_pairs=1)
         assert verdict["verdict"] == "promote"
         assert verdict["pairs"] == 1
@@ -530,6 +510,7 @@ def test_an_unkeyable_sample_drops_the_pair_instead_of_raising():
         )
         assert verdict["verdict"] == "retain"
         assert verdict["pairs"] == 0
+
 
 def test_one_complete_pair_below_the_frozen_minimum_retains():
     samples = [

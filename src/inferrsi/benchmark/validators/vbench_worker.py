@@ -52,21 +52,28 @@ def setup(protocol, plan):
     return modules, bindings, context
 
 
-def score(protocol, directory):
+def score(protocol, directory, scope_path=None):
     plan = vbench.read(protocol / "quality.json")
     modules, submodules, context = setup(protocol, plan)
     binding = vbench.read(directory / "identity.json")
     contract = MediaContract(**plan["media_contract"])
-    for request in plan["requests"]:
+    scope = vbench.read(scope_path) if scope_path is not None else None
+    requests = (plan["requests"] if scope is None else
+                [r for r in plan["requests"] if r["id"] in scope["request_ids"]])
+    for request in requests:
         clip = load_clip(directory / request["media"], {})
         if _contract_errors(clip, contract):
             raise ValueError("Generated media violates the frozen media contract")
     results = {}
     for name, module in zip(vbench.DIMENSIONS, modules):
+        if scope is not None and name not in scope["dimensions"]:
+            continue
         compute = getattr(module, "compute_" + name)
         # Each upstream reducer sees the complete selected metadata at once.
         # This retains frame-count weighting and metadata-specific annotations.
-        results[name] = compute(str(directory / "metadata.json"), plan["device"],
+        metadata = directory / "metadata.json" if scope is None else scope_path.with_suffix(
+            ".metadata.json")
+        results[name] = compute(str(metadata), plan["device"],
                                 submodules[name])
     if setup(protocol, plan)[2] != context:
         raise ValueError("Scoring runtime/artifacts changed during execution")
@@ -79,6 +86,7 @@ def main():
     for name in ("protocol", "result"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--run", type=Path)
+    parser.add_argument("--scope", type=Path)
     parser.add_argument("--probe", action="store_true")
     args = parser.parse_args()
     vbench_context.block_implicit_downloads()
@@ -88,7 +96,7 @@ def main():
     else:
         if args.run is None:
             parser.error("--run is required for scoring")
-        result = score(args.protocol, args.run)
+        result = score(args.protocol, args.run, args.scope)
     write_json(args.result, result)
 
 

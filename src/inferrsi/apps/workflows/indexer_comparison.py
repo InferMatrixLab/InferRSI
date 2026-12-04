@@ -330,7 +330,7 @@ class _InstalledGenerationReader:
 def _include_legacy_catalog(bundled_seal: str | None = None) -> bool:
     from importlib.resources import files
 
-    from inferrsi.knowledge.atomic_generation import GENERATION_SELECTOR, RELEASE_INTAKE_PIN
+    from inferrsi.knowledge.atomic.generation import GENERATION_SELECTOR, RELEASE_INTAKE_PIN
 
     return (
         bundled_seal is None
@@ -557,7 +557,7 @@ def compare_indexer_policies(
             )
         atomic = sealed_source
     else:
-        from inferrsi.knowledge.atomic_generation import GENERATION_SELECTOR
+        from inferrsi.knowledge.atomic.generation import GENERATION_SELECTOR
 
         explicit_generation = GENERATION_SELECTOR in os.environ
         if alternate_source:

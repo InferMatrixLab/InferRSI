@@ -128,7 +128,7 @@ def _resolve_evolution_atomic_source(
                 "Sealed Knowledge generation cannot be combined with --skill-root or --store"
             )
         return sealed_source
-    from inferrsi.knowledge.atomic_generation import GENERATION_SELECTOR
+    from inferrsi.knowledge.atomic.generation import GENERATION_SELECTOR
 
     explicit_generation = GENERATION_SELECTOR in os.environ
     if alternate_source:

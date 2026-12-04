@@ -4,10 +4,11 @@ Use the intent map to choose a command or Python entry point, then follow the
 linked contract for the complete procedure.
 
 For lossy video candidates, [fixed-target video quality](video-quality.md)
-connects `video-quality prepare|run|assess` to the existing project session,
+connects `video-quality prepare|run|assess|replay` to the existing project session,
 including optional performance-first evaluation and independent final execution.
 `prepare` and `run` are experiment-executing: they launch managed scoring-context
-probes; `run` also generates and scores media. `assess` is read-only and offline.
+probes; `run` also generates and scores media, optionally stopping between batches.
+`assess` and full-result `replay` are read-only and offline.
 
 Effect classes used below:
 
@@ -32,8 +33,12 @@ arguments until no continuation remains. Each page records only its returned
 bytes, with UTF-8 boundaries preserved. The continuation keeps the same
 resource, revision and search reference.
 Cite a used read's `reference.path` with `round --knowledge-ref` in a one-shot
-project or benchmark. A service-reuse attempt retains prepared contexts
-automatically. Record any passage that influenced the candidate in its
+project or benchmark. A `service_reuse` round also accepts a local Read receipt
+from the same session and the current reference epoch. The citation is stored
+on that attempt and listed by `session status`; each retry records its own.
+Find receipts, receipts from other sessions and stale receipts are refused
+before the round launches. A successful reference refresh or stage switch
+starts a new epoch. Record any passage that influenced the candidate in its
 hypothesis. If the host clipped an asynchronous round's response, use
 `session status --session DIR --round-receipt N` before closing the archive.
 It reads the verified observation for completed round N.

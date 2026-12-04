@@ -7,37 +7,48 @@ frozen minimum retains the incumbent.
 
 from __future__ import annotations
 
-import json
 import math
 from fractions import Fraction
 
 
-def _as_fraction(value) -> Fraction:
-    """Keep the exact binary value for ints and finite floats."""
-    return Fraction(value)
-
-
-def _exact_median(values: list) -> Fraction:
-    """Median as an exact Fraction so one-step float wins and huge ints stay ordered."""
+def _median(values: list):
+    """Even-count medians keep exact order. Float averages do not sum in binary float."""
     ordered = sorted(values)
     mid = len(ordered) // 2
     if len(ordered) % 2:
-        return _as_fraction(ordered[mid])
-    return (_as_fraction(ordered[mid - 1]) + _as_fraction(ordered[mid])) / 2
+        return ordered[mid]
+    left, right = ordered[mid - 1], ordered[mid]
+    return (Fraction(left) + Fraction(right)) / 2
 
 
-def _report_median(exact: Fraction):
-    """JSON-safe reported median. Integral means stay int; otherwise use float()."""
-    if exact.denominator == 1:
-        return int(exact)
-    return float(exact)
+def _reported_pct(change):
+    """One JSON rounding of an exact percent. Comparison still uses the Fraction."""
+    if change is None:
+        return None
+    try:
+        reported = float(change)
+    except OverflowError:
+        return None
+    return reported if math.isfinite(reported) else None
 
 
-def _strictly_better(candidate_values: list, incumbent_values: list, better: str) -> bool:
-    """Compare exact medians. Round only the reported values, not the gate."""
-    candidate = _exact_median(candidate_values)
-    incumbent = _exact_median(incumbent_values)
-    return candidate < incumbent if better == "lower" else candidate > incumbent
+def _reported_median(value):
+    """JSON-safe finite median for records. Comparison still uses the exact value."""
+    if isinstance(value, Fraction):
+        try:
+            reported = float(value)
+        except OverflowError:
+            return None
+        return reported if math.isfinite(reported) else None
+    if type(value) is int:
+        return value
+    if type(value) is float:
+        try:
+            return value if math.isfinite(value) else None
+        except OverflowError:
+            return None
+    return None
+
 
 def _invalid_measurement(sample: dict) -> bool:
     """A measurement is a finite number marked ok. Booleans and infinities are not."""
@@ -126,7 +137,10 @@ def _pair_key(sample):
 
 
 def _usable_sample(sample) -> bool:
-    """A sample that cannot be keyed is dropped; it must not abort the close."""
+    """A sample that cannot be keyed is dropped; it must not abort the close.
+
+    Empty containers are present receipts, not missing ones.
+    """
     if _pair_key(sample) is None:
         return False
     if sample.get("side") not in ("incumbent", "candidate"):
@@ -270,14 +284,38 @@ def pair_samples(samples: list[dict], receipt_plan=None) -> tuple[list[dict], li
     return pairs, dropped
 
 
+def _exact_improvement_pct(incumbent, candidate, better: str) -> Fraction | None:
+    """Percent gain from exact medians. Zero incumbent is not a ratio."""
+    inc = incumbent if isinstance(incumbent, Fraction) else Fraction(incumbent)
+    cand = candidate if isinstance(candidate, Fraction) else Fraction(candidate)
+    if inc == 0:
+        return None
+    change = (cand - inc) / inc * 100
+    if better == "lower":
+        change = -change
+    return change
+
+
 def joint_verdict(
-    samples: list[dict], *, minimum_pairs: int, better: str = "lower", receipt_plan=None,
+    samples: list[dict],
+    *,
+    minimum_pairs: int,
+    better: str = "lower",
+    min_improvement_pct=0,
+    receipt_plan=None,
 ) -> dict:
-    """Promote only from complete pairs, and only when they meet the frozen minimum."""
+    """Promote only from complete pairs that clear the frozen minimum and threshold."""
     if better not in ("lower", "higher"):
         raise ValueError("better must be lower or higher")
     if type(minimum_pairs) is not int or minimum_pairs < 1:
         raise ValueError("minimum_pairs must be a positive integer")
+    if (
+        type(min_improvement_pct) not in (int, float)
+        or isinstance(min_improvement_pct, bool)
+        or not math.isfinite(min_improvement_pct)
+        or min_improvement_pct < 0
+    ):
+        raise ValueError("min_improvement_pct must be a finite non-negative number")
     pairs, dropped = pair_samples(samples, receipt_plan)
     if len(pairs) < minimum_pairs:
         return {
@@ -286,16 +324,32 @@ def joint_verdict(
             "pairs": len(pairs),
             "dropped": dropped,
         }
-    incumbent_values = [item["incumbent"] for item in pairs]
-    candidate_values = [item["candidate"] for item in pairs]
-    improved = _strictly_better(candidate_values, incumbent_values, better)
-    result = {
-        "verdict": "promote" if improved else "retain",
-        "reason": "complete pairs" if improved else "not strictly better",
-        "incumbent": _report_median(_exact_median(incumbent_values)),
-        "candidate": _report_median(_exact_median(candidate_values)),
+    incumbent = _median([item["incumbent"] for item in pairs])
+    candidate = _median([item["candidate"] for item in pairs])
+    improved = candidate < incumbent if better == "lower" else candidate > incumbent
+    change = _exact_improvement_pct(incumbent, candidate, better)
+    reported = {
+        "incumbent": _reported_median(incumbent),
+        "candidate": _reported_median(candidate),
+        "improvement_pct": _reported_pct(change),
         "pairs": len(pairs),
         "dropped": dropped,
     }
-    json.dumps(result)
-    return result
+    if not improved:
+        return {
+            "verdict": "retain",
+            "reason": "not strictly better",
+            **reported,
+        }
+    threshold = Fraction(min_improvement_pct)
+    if change is None or change < threshold:
+        return {
+            "verdict": "retain",
+            "reason": "below min_improvement_pct",
+            **reported,
+        }
+    return {
+        "verdict": "promote",
+        "reason": "complete pairs",
+        **reported,
+    }
