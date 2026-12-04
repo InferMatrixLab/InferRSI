@@ -128,7 +128,7 @@
   },
   "content": {
     "body.md": {
-      "path": "task-capture-run.md"
+      "source_span": true
     }
   }
 }

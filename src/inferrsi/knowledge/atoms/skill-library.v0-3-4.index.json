@@ -45,7 +45,7 @@
   },
   "content": {
     "library-index.json": {
-      "path": "library-snapshot/v0.3.4-library-index.json"
+      "source_span": true
     }
   }
 }
