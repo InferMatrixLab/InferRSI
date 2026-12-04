@@ -2309,6 +2309,55 @@ def test_close_measures_every_free_replica_group(tmp_path):
     assert again["pairs"] == 3
 
 
+def _close_on_plan_devices(tmp_path, name, device_ids, held, minimum_pairs):
+    """Close one round whose plan lists only ``device_ids``. ``held`` stay leased."""
+    incumbent = tmp_path / f"incumbent-{name}"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / name
+    prepare(
+        _one_lane(device_ids=device_ids, minimum_pairs=minimum_pairs),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / f"work-{name}"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    leases = DeviceLease(round_dir / "leases")
+    holders = [leases.acquire(device) for device in held]
+    try:
+        closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    finally:
+        for holder in holders:
+            holder.release()
+    return round_dir, closed
+
+
+@requires_posix_round_storage
+def test_close_uses_only_leased_devices_from_the_round_plan(tmp_path):
+    """Another task's lease and a runner-idle id outside the plan stay unused."""
+    plan = ["held", "a", "b"]
+    _round, closed = _close_on_plan_devices(tmp_path, "both-free", plan, ["held"], 2)
+    used = {device for item in closed["replicas"] for device in item["devices"]}
+    assert used == {"a", "b"}
+    assert "runner-idle" not in used
+    assert closed["accepted"] is True
+    assert closed["pairs"] == 2
+    assert not (_round / "leases" / "runner-idle").exists()
+
+    short_round, short = _close_on_plan_devices(
+        tmp_path, "one-short", plan, ["held", "b"], 2
+    )
+    short_used = {device for item in short["replicas"] for device in item["devices"]}
+    assert short_used == {"a"}
+    assert short["accepted"] is False
+    assert short["retained"] is True
+    assert short["reason"] == "below minimum complete pairs"
+    assert short["successor"] is None
+    assert not (short_round / "leases" / "runner-idle").exists()
+
+
 PARTIAL_BENCH = (
     "import json, os, sys\n"
     "from pathlib import Path\n"

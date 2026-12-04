@@ -31,10 +31,15 @@ the device is refused until an operator removes that file.
 every outbox ticket has a terminal receipt, each lane keeps one PASS winner
 (higher ``improvement_pct``, then lower ``ticket``). ``close`` copies that
 verified incumbent to ``candidates/frozen-incumbent`` and overlays the winners
-onto that snapshot. The joint build runs once in that tree. Every free device
-group of size ``max(lane device_count)`` boots its own copy of the same stacked
-tree and runs AB against the incumbent at the same time, so idle groups are not
-held waiting on a serial queue. Samples enter ``joint_verdict`` only as
+onto that snapshot. The joint build runs once in that tree. A free device is
+one listed in this round's ``device_ids`` that acquires a lease. A device
+already leased or quarantined for another task is skipped. An identity outside
+that list is not a pool, even when the runner shows it idle. Every free group
+of size ``max(lane device_count)`` boots its own copy of the same stacked
+tree and runs AB against the incumbent at the same time, so idle groups in the
+plan are not held waiting on a serial queue. A shortfall does not borrow a
+device from outside the plan, and fewer complete pairs than the frozen
+``minimum_pairs`` does not promote. Samples enter ``joint_verdict`` only as
 complete same-replica pairs; an unpaired pool is not a verdict. Promote only
 when the paired medians clear the frozen ``min_improvement_pct`` (same threshold
 as each replica's assess) and at least ``minimum_pairs`` complete pairs remain.
