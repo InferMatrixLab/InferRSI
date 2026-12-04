@@ -70,13 +70,35 @@ and the ladder have to improve together.
 ```bash
 export H3_REPO=/path/to/InferRSI H3_PROJECT=/path/to/incumbent/vllm-omni \
        H3_CAMPAIGN_ROOT=/path/to/campaigns H3_PROTOCOL=$PWD/protocol \
-       H3_PYTHON=/path/to/venv/bin/python H3_MODEL_ROOT=/path/to/snapshot
+       H3_PYTHON=/path/to/venv/bin/python H3_MODEL_ROOT=/path/to/snapshot \
+       H3_INCLUDE=vllm_omni
 bash nightly.sh
 ```
+
+`H3_INCLUDE` lists the paths inside `H3_PROJECT` that the session freezes (space
+separated). For a vllm-omni checkout the package directory is `vllm_omni`; the value copied
+from a generic project-session example (`src/inferrsi`) does not exist there.
 
 The driver takes an exclusive lock, derives caps from `state.json`, and starts one project
 session with `--min-improvement-pct 5` (configurable). After an accepted night, record the
 accepted normalized values in `state.json` so tomorrow's caps tighten.
+
+## How the session baseline is taken
+
+Verified in `src/inferrsi/harness/executor/_ordinary.py`: the baseline is a retained copy
+of the **working tree** of `H3_PROJECT` at session start, restricted to `H3_INCLUDE`. It is
+a file snapshot, not a git object; a clean checkout at HEAD and an uncommitted tree are
+both accepted as they are.
+
+Two consequences:
+
+- The harness already compares the candidate against the incumbent measured in the same
+  session, so `--min-improvement-pct` is "5 % better than last night" without extra work.
+- An accepted change must still be present in `H3_PROJECT` when the next session starts
+  (left in the tree or committed). Reverting it reverts the ladder.
+
+The absolute caps in `state.json` are a separate guard against one scenario regressing, and
+they assume this machine stays close to the reference measurement.
 
 ## What is measured, and what is not
 

@@ -67,7 +67,7 @@ echo "[$(date '+%F %T')] measuring the frozen baseline"
   --python "$H3_PYTHON" \
   --model-root "$H3_MODEL_ROOT" \
   --port "$H3_PORT" \
-  --state-dir "$H3_STATE_DIR/run"
+  --state-dir "$H3_STATE_DIR/run"   --no-gate
 
 "$H3_PYTHON" - "$RESULT" "$REFERENCE" "$H3_PROTOCOL" "$H3_BASELINE_TREE" <<'PY'
 import json, os, shutil, subprocess, sys

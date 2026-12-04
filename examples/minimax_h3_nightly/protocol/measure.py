@@ -58,11 +58,13 @@ def main():
     parser.add_argument("--state-dir", default=os.environ.get("H3_STATE_DIR", ""))
     parser.add_argument("--caps", default=os.environ.get("H3_CAPS", ""),
                         help="JSON of per-scenario incumbent ratios; 1.0 when absent")
+    parser.add_argument("--no-gate", action="store_true",
+                        help="write raw medians only; used while producing the reference")
     parser.add_argument("--health-timeout", type=int, default=1800)
     args = parser.parse_args()
 
-    reference = load_reference()
-    caps = load_caps(args.caps)
+    reference = {} if args.no_gate else load_reference()
+    caps = {name: 1.0 for name in h3bench.scenario_ids()} if args.no_gate else load_caps(args.caps)
     root = h3bench.model_root(args.model_root)
     state = Path(args.state_dir or Path(args.result).parent / "state")
     state.mkdir(parents=True, exist_ok=True)
@@ -94,11 +96,13 @@ def main():
             })
             return 0
 
-        ratios = {n: document["scenarios"][n]["median_s"] / reference[n]
-                  for n in reference}
-        document["normalized"] = ratios
-        document["over_cap"] = {n: ratios[n] / caps[n] for n in ratios}
-        document["gate_ratio"] = max(list(ratios.values()) + list(document["over_cap"].values()))
+        if reference:
+            ratios = {n: document["scenarios"][n]["median_s"] / reference[n]
+                      for n in reference}
+            document["normalized"] = ratios
+            document["over_cap"] = {n: ratios[n] / caps[n] for n in ratios}
+            document["gate_ratio"] = max(list(ratios.values())
+                                         + list(document["over_cap"].values()))
         h3bench.write_result(args.result, document)
         return 0
     finally:

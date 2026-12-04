@@ -16,6 +16,7 @@
 # Optional:
 #   H3_ROUNDS (6), H3_MAX_MINUTES (180), H3_EVAL_TIMEOUT (1200)
 #   H3_QUALITY_TIER (strict), H3_IMPROVEMENT (5)
+#   H3_INCLUDE (vllm_omni)  space-separated paths inside H3_PROJECT that the session freezes
 #   H3_AGENT_CMD (unset)
 #
 # state.json shape (written after an accepted night):
@@ -32,6 +33,7 @@ MAX_MINUTES=${H3_MAX_MINUTES:-180}
 EVAL_TIMEOUT=${H3_EVAL_TIMEOUT:-1200}
 QUALITY_TIER=${H3_QUALITY_TIER:-strict}
 IMPROVEMENT=${H3_IMPROVEMENT:-5}
+INCLUDES=${H3_INCLUDE:-vllm_omni}
 
 mkdir -p "$H3_CAMPAIGN_ROOT"
 STATE="$H3_CAMPAIGN_ROOT/state.json"
@@ -68,9 +70,11 @@ MEASURE="\"{python}\" \"{protocol}/measure.py\" --project \"{candidate}\" --resu
 QUALITY="\"{python}\" \"{protocol}/quality.py\" --project \"{candidate}\" --reference \"{baseline}\" --result \"{result}\" --model-root $H3_MODEL_ROOT --tier $QUALITY_TIER"
 
 run_session() {
+  local include_args=()
+  for path in $INCLUDES; do include_args+=(--include "$path"); done
   "$H3_PYTHON" -m inferrsi session start project \
     --repo "$H3_PROJECT" \
-    --include src/inferrsi \
+    "${include_args[@]}" \
     --protocol "$H3_PROTOCOL" \
     --instructions "$H3_PROTOCOL/task.md" \
     --measure-command "$MEASURE" \
