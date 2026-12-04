@@ -193,7 +193,8 @@ def register(commands):
     freeze.add_argument("--max-loss-pct", type=float, required=True)
     freeze.add_argument("--risk-pct", type=float,
                         help="Enable sequential quality with an explicit whole-session error risk")
-    freeze.add_argument("--batch-size", type=int, default=16)
+    freeze.add_argument("--batch-size", type=int, default=16,
+                        help="Requests per scoring batch; applies only with --risk-pct")
     execute = actions.add_parser("run", help="Run the frozen quality protocol under Harness")
     execute.add_argument("--protocol", type=Path, required=True)
     _arguments(execute)

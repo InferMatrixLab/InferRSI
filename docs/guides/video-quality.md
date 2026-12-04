@@ -11,6 +11,10 @@ opts into the sequential execution described below. Both paths use the original
 VBench aggregate and add no local operator-distance gate. The existing paired
 performance decision, when selected, is separate from video quality.
 
+Evaluator source files are part of the frozen protocol identity. Protocols
+prepared before this implementation must be prepared again, with a new baseline;
+existing recordings are not silently migrated to the new evaluator.
+
 ## Prepare the task inputs
 
 Use a prepared classic VBench checkout and its compatible scoring environment.
@@ -248,7 +252,8 @@ Preparation can additionally freeze `--risk-pct <whole-session-percent>` and
 probability budget for an erroneous statistical quality decision across all
 search candidates and independent final attempts in one session. It is distinct
 from `--max-loss-pct`, the allowed relative loss of the original total score.
-It does not quantify errors in VBench's perceptual validity or scorer behavior.
+`--batch-size` applies only when `--risk-pct` enables sequential execution.
+The risk budget does not quantify errors in VBench's perceptual validity or scorer behavior.
 
 First obtain complete results under that same frozen protocol using
 `video-quality run ... --full-target`. This forces full generation and the
