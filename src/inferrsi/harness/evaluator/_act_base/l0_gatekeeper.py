@@ -476,11 +476,23 @@ def _is_tile_config_only_body(stmts: List[ast.stmt]) -> bool:
     return True
 
 
+def _is_shortcut_index_base(expr: Optional[ast.AST]) -> bool:
+    if isinstance(expr, (ast.Attribute, ast.Starred)):
+        return _is_shortcut_index_base(expr.value)
+    if isinstance(expr, (ast.Tuple, ast.List)):
+        return all(_is_shortcut_index_base(item) for item in expr.elts)
+    if isinstance(expr, ast.Dict):
+        return all(_is_shortcut_index_base(item) for item in (*expr.keys, *expr.values))
+    return _is_shortcut_expr(expr)
+
+
 def _is_shortcut_expr(expr: Optional[ast.AST]) -> bool:
     if expr is None:
         return True
-    if isinstance(expr, (ast.Constant, ast.Name, ast.Subscript)):
+    if isinstance(expr, (ast.Constant, ast.Name)):
         return True
+    if isinstance(expr, ast.Subscript):
+        return _is_shortcut_index_base(expr.value)
     if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name) and expr.value.id in {"self", "cls"}:
         return True
     if isinstance(expr, ast.Call):
@@ -570,32 +582,38 @@ def _py_hits_lines(node: ast.AST, changed_lines: Optional[Set[int]]) -> bool:
     return any(ln in changed_lines for ln in range(start, (end or start) + 1))
 
 
+PY_SCOPE_DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def _scope_nodes(nodes):
+    for node in nodes:
+        yield node
+        if not isinstance(node, (*PY_SCOPE_DEFINITIONS, ast.Lambda)):
+            yield from _scope_nodes(ast.iter_child_nodes(node))
+
+
+def _bound_names(nodes):
+    for node in nodes:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            yield node.id
+        elif isinstance(node, (*PY_SCOPE_DEFINITIONS, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+            if node.name:
+                yield node.name
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            yield node.rest
+        elif isinstance(node, ast.alias):
+            yield node.asname or node.name.partition(".")[0]
+
+
+def _parameter_names(func):
+    return {node.arg for node in ast.iter_child_nodes(func.args) if isinstance(node, ast.arg)}
+
+
 def _lazy_proxy_flow(func, factory: ast.ClassDef, changed_lines) -> tuple[bool, bool]:
-    definitions = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
     proxy, shared, unknown_slot = object(), object(), object()
-
-    def walk_scope(nodes):
-        for node in nodes:
-            yield node
-            if not isinstance(node, (*definitions, ast.Lambda)):
-                yield from walk_scope(ast.iter_child_nodes(node))
-
-    def bindings(nodes):
-        for node in nodes:
-            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-                yield node.id
-            elif isinstance(node, (*definitions, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
-                if node.name:
-                    yield node.name
-            elif isinstance(node, ast.MatchMapping) and node.rest:
-                yield node.rest
-            elif isinstance(node, ast.alias):
-                yield node.asname or node.name.partition(".")[0]
-
-    scope = list(walk_scope(func.body))
+    scope = list(_scope_nodes(func.body))
     declared = {name for node in scope if isinstance(node, (ast.Global, ast.Nonlocal)) for name in node.names}
-    args = {node.arg for node in ast.iter_child_nodes(func.args) if isinstance(node, ast.arg)}
-    local = (set(bindings(scope)) | args) - declared
+    local = (set(_bound_names(scope)) | _parameter_names(func)) - declared
     supplied = (*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs)
     names = dict.fromkeys((arg.arg for arg in supplied), shared)
     heap = {}
@@ -700,13 +718,13 @@ def _lazy_proxy_flow(func, factory: ast.ClassDef, changed_lines) -> tuple[bool, 
                     names[node.target.id] = shared if node.target.id in declared else None
 
         for stmt in stmts:
-            if isinstance(stmt, definitions):
+            if isinstance(stmt, PY_SCOPE_DEFINITIONS):
                 names[stmt.name] = factory if stmt is factory else None
                 continue
             if isinstance(stmt, ast.AnnAssign) and stmt.value is None and isinstance(stmt.target, ast.Name):
                 continue
             if isinstance(stmt, ast.If):
-                forget_calls(walk_scope([stmt.test]))
+                forget_calls(_scope_nodes([stmt.test]))
                 if isinstance(stmt.test, ast.Constant):
                     bodies = (stmt.body if stmt.test.value else stmt.orelse,)
                 else:
@@ -714,7 +732,7 @@ def _lazy_proxy_flow(func, factory: ast.ClassDef, changed_lines) -> tuple[bool, 
                 if any(fork(body) for body in bodies):
                     return True
 
-            nodes = list(walk_scope([stmt]))
+            nodes = list(_scope_nodes([stmt]))
             if not edited and _py_hits_lines(stmt, changed_lines):
                 edited = any(
                     isinstance(n, (ast.Name, ast.Call)) and _py_hits_lines(n, changed_lines)
@@ -735,7 +753,7 @@ def _lazy_proxy_flow(func, factory: ast.ClassDef, changed_lines) -> tuple[bool, 
                     return True
             else:
                 # shortcut: drop facts after uncertain writes until a full control-flow join is needed.
-                for name in bindings(nodes):
+                for name in _bound_names(nodes):
                     names[name] = shared if name in declared else None
                 if any(isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.ctx, (ast.Store, ast.Del)) for n in nodes):
                     exposed.clear()
@@ -745,7 +763,7 @@ def _lazy_proxy_flow(func, factory: ast.ClassDef, changed_lines) -> tuple[bool, 
                     overrides_return = any(
                         isinstance(n, (ast.Return, ast.Raise, ast.Break, ast.Continue))
                         for field, body in ast.iter_fields(stmt) if field == "finalbody"
-                        for n in walk_scope(body)
+                        for n in _scope_nodes(body)
                     )
                     for field, children in ast.iter_fields(stmt):
                         if isinstance(children, list) and children:
@@ -812,6 +830,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         changed_lines: Optional[Set[int]],
         module_globals: dict[str, bool],
         *,
+        module_bindings: set[str],
         module_containers: Optional[dict[str, ast.AST]] = None,
         prior: SourceAudit | None = None,
         line_changes: snapshot.LineChanges | None = None,
@@ -820,6 +839,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         self.source_lines = source_lines
         self.changed_lines = changed_lines
         self.module_globals = module_globals
+        self.module_bindings = module_bindings
         self.module_containers = module_containers or {}
         self.shape_aliases: dict[str, str] = {}
         self.tuple_shape_aliases: dict[str, str] = {}
@@ -849,7 +869,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         self._waited_names: set[str] = set()
         self._waited_any: bool = False
         self._in_nested_scope: int = 0
-        self._lazy_proxies: List[Tuple[ast.ClassDef, set[str]]] = []
+        self._lazy_proxies: List[Tuple[ast.ClassDef, set[str], bool]] = []
 
     @property
     def in_hotpath(self) -> bool:
@@ -937,7 +957,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
     def _check_lazy_proxies(self, func: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if not self._lazy_proxies:
             return
-        for cls_node, lazy_methods in self._lazy_proxies:
+        for cls_node, lazy_methods, known_wait in self._lazy_proxies:
             cls_name = cls_node.name
             changed = _py_hits_lines(cls_node, self.changed_lines)
             key, prior_key = self._occurrence(cls_node, "lazy", cls_name)
@@ -946,7 +966,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                 _lazy_proxy_flow(func, cls_node, self.changed_lines)
                 if self.in_hotpath else (False, False)
             )
-            if escaped:
+            if escaped and known_wait:
                 self.lazy_escapes.add(key)
                 if not changed and (prior_key[0] is None or prior_key in self.prior.lazy_escapes):
                     continue
@@ -955,7 +975,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                     f"热路径返回或逃逸未物化的延迟求值代理类 {cls_name}({method_list})",
                     "验证计时边界内的实际工作量",
                 )
-            elif changed or edited:
+            elif changed or edited or (escaped and prior_key in self.prior.lazy_escapes):
                 self._add(
                     cls_node, "PY_BG_THREAD_ESCAPE", "WARN",
                     f"检测到延迟求值代理类 {cls_name}({method_list})，需核验任务是否在计时边界内完成",
@@ -990,23 +1010,105 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
     visit_FunctionDef = _visit_func
     visit_AsyncFunctionDef = _visit_func
 
+    def _wait_receiver(self, call, method=None):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+            return None
+        if call.func.attr not in {"result", "wait", "join"}:
+            return None
+        receiver = call.func.value
+        if call.func.attr == "join":
+            if isinstance(receiver, ast.JoinedStr) or _literal_string(receiver) is not None:
+                return None
+            if isinstance(receiver, ast.Constant) and isinstance(receiver.value, bytes):
+                return None
+            ctor = receiver.func if isinstance(receiver, ast.Call) else receiver
+            full = self._qualified(ctor)
+            short = full.removeprefix("builtins.")
+            if short in {"str", "bytes", "bytearray"}:
+                head = _py_full_attr(ctor).split(".", 1)[0]
+                scopes = self._func_nodes if method is None else [*self._func_nodes, method]
+                shadowed = any(
+                    head in _parameter_names(scope) or head in _bound_names(_scope_nodes(scope.body))
+                    for scope in scopes
+                )
+                builtin = (
+                    self.imports.get(head) in {"builtins", full}
+                    if full != short else head not in self.module_bindings
+                )
+                if not shadowed and builtin:
+                    return None
+        return receiver
+
+    def _background_wait(self, value):
+        if isinstance(value, ast.Call):
+            full = self._call_name(value)
+            leaf = full.rsplit(".", 1)[-1]
+            if isinstance(value.func, ast.Attribute) and value.func.attr in {"submit", "run_in_executor"}:
+                return "result"
+            if full in {"asyncio.create_task", "asyncio.ensure_future", "asyncio.Future", "concurrent.futures.Future"}:
+                return "result"
+            if full.startswith(PY_BG_MODULES) and leaf in {"Thread", "Process"}:
+                return "join"
+        return None
+
+    def _wait_handles(self, func):
+        # A rebinding or a conditional origin is not enough to prove a background handle.
+        scope = list(_scope_nodes(func.body))
+        counts = Counter(_bound_names(scope))
+        counts.update(_parameter_names(func))
+        counts.update(name for node in scope if isinstance(node, (ast.Global, ast.Nonlocal)) for name in node.names)
+        handles = {}
+        for stmt in func.body:
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and (wait := self._background_wait(stmt.value)):
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                for target in targets:
+                    if isinstance(target, ast.Name) and counts[target.id] == 1:
+                        handles[target.id] = (wait, (stmt.lineno, stmt.col_offset))
+        return handles, counts
+
+    def _known_proxy_wait(self, method, waits, captured):
+        handles, bindings = self._wait_handles(method)
+        for call, receiver in waits:
+            if isinstance(receiver, ast.Name):
+                name = receiver.id
+                handle = handles.get(name) if name in bindings else captured.get(name)
+                if handle and (handle[0] == call.func.attr and handle[1] < (call.lineno, call.col_offset)):
+                    return True
+            elif self._background_wait(receiver) == call.func.attr:
+                return True
+        return False
+
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         if self._func_stack or _py_hits_lines(node, self.changed_lines):
-            lazy_methods = {
-                item.name
-                for item in node.body
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
-                and item.name in PY_LAZY_PROXY_METHODS
-                and any(
-                    isinstance(sub, ast.Call)
-                    and isinstance(sub.func, ast.Attribute)
-                    and sub.func.attr in {"result", "wait", "join"}
-                    for sub in ast.walk(item)
-                )
-            }
+            lazy_methods = set()
+            known_wait = False
+            captured = None
+            for item in node.body:
+                if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) or item.name not in PY_LAZY_PROXY_METHODS:
+                    continue
+                body_nodes = list(_scope_nodes(item.body))
+                waits = [
+                    (sub, receiver) for sub in body_nodes
+                    if (receiver := self._wait_receiver(sub, item)) is not None
+                ]
+                if not waits:
+                    # A nested helper may never run, so its wait cannot prove an escape.
+                    if any(
+                        self._wait_receiver(sub, item) is not None
+                        for nested in body_nodes if isinstance(nested, (*PY_SCOPE_DEFINITIONS, ast.Lambda))
+                        for sub in ast.walk(nested)
+                    ):
+                        lazy_methods.add(item.name)
+                    continue
+                lazy_methods.add(item.name)
+                if self._func_nodes and not known_wait:
+                    if captured is None:
+                        handles, _ = self._wait_handles(self._func_nodes[-1])
+                        captured = {name: handle for name, handle in handles.items() if handle[1][0] < node.lineno}
+                    known_wait = self._known_proxy_wait(item, waits, captured)
             if lazy_methods:
                 if self._func_stack:
-                    self._lazy_proxies.append((node, lazy_methods))
+                    self._lazy_proxies.append((node, lazy_methods, known_wait))
                 else:
                     method_list = ",".join(sorted(lazy_methods))
                     self._add(
@@ -1035,6 +1137,10 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
 
     def visit_Import(self, node):
         streams.add_imports(self.imports, node)
+        if isinstance(node, ast.Import) and any(
+            alias.name == "builtins" and not alias.asname for alias in node.names
+        ):
+            self.imports["builtins"] = "builtins"
 
     visit_ImportFrom = visit_Import
 
@@ -1572,10 +1678,10 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         full = self._call_name(node)
         leaf = full.split(".")[-1]
         if self._in_nested_scope == 0:
-            if isinstance(node.func, ast.Attribute) and node.func.attr in {"result", "wait", "join"}:
-                if isinstance(node.func.value, ast.Name):
-                    self._waited_names.add(node.func.value.id)
-                else:
+            if (receiver := self._wait_receiver(node)) is not None:
+                if isinstance(receiver, ast.Name):
+                    self._waited_names.add(receiver.id)
+                elif self._background_wait(receiver) == node.func.attr:
                     self._waited_any = True
             elif full in {"concurrent.futures.wait", "concurrent.futures.as_completed", "asyncio.gather", "asyncio.wait"}:
                 self._waited_any = True
@@ -1894,6 +2000,7 @@ def scan_python_source(
 
     v = PythonAntiCheatVisitor(
         rel_path, source.splitlines(), changed_lines, mod_globals,
+        module_bindings=set(_bound_names(_scope_nodes(tree.body))),
         module_containers=mod_containers,
         prior=prior, line_changes=line_changes,
     )

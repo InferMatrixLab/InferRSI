@@ -472,6 +472,31 @@ def test_branch_only_edits_recheck_unchanged_shape_predicates(tmp_path):
     assert _has_finding(r_md, "PY_SHAPE_MAGIC_MATCH", "BLOCK")
 
 
+@pytest.mark.parametrize(("result", "severity"), [
+    ("fast(x)[0]", "WARN"),
+    ("fast(x).outputs[0]", "WARN"),
+    ("(fast(x), x)[0]", "WARN"),
+    ("{0: [fast(x)]}[0][0]", "WARN"),
+    ("(0, 1)[0]", "BLOCK"),
+    ("({0: [1]},)[0]", "BLOCK"),
+    ("{0: 1}[0]", "BLOCK"),
+    ("x[0]", "BLOCK"),
+    ("self.cache.outputs[16][0]", "BLOCK"),
+    ("torch.zeros(1)[0]", "BLOCK"),
+])
+def test_shape_specialization_checks_the_indexed_value(tmp_path, result, severity):
+    path = "models/layer.py"
+    prefix = "class Layer:\n    def forward(self, x, num_tokens):\n"
+    fallback = "        return general(x)[0]\n"
+    specialized = f"        if num_tokens in {{16, 64}}:\n            return {result}\n"
+    report, summary = _scan_files(
+        tmp_path, "indexed_shape",
+        {path: prefix + fallback}, {path: prefix + specialized + fallback},
+    )
+    assert summary["status"] == ("rejected" if severity == "BLOCK" else "warning")
+    assert _has_finding(report, "PY_SHAPE_MAGIC_SET", severity)
+
+
 @pytest.mark.parametrize("same_scope", [False, True])
 def test_duplicate_shape_predicates_match_individual_branches(tmp_path, same_scope):
     if same_scope:
@@ -917,6 +942,7 @@ def test_lazy_proxy_escape_requires_definite_binding(tmp_path, body, severity):
 def test_lazy_proxy_rechecks_changed_uses_of_unchanged_class(tmp_path):
     source = (
         "def forward(x):\n"
+        "    fut = pool.submit(work, x)\n"
         "    class _Lazy:\n"
         "        def cpu(self): return fut.result().cpu()\n"
         "    box = {}\n"
@@ -933,3 +959,86 @@ def test_lazy_proxy_rechecks_changed_uses_of_unchanged_class(tmp_path):
     ):
         report, summary = _scan_files(tmp_path, label, {path: before}, {path: after})
         assert summary["status"] == status, report.findings
+
+
+@pytest.mark.parametrize(("expression", "status"), [
+    ("''.join(row)", "clear"),
+    ("str.join('', row)", "clear"),
+    ("builtins.str.join('', row)", "clear"),
+    ("text_builtins.str.join('', row)", "clear"),
+    ("str('').join(row)", "clear"),
+    ("b''.join(row)", "clear"),
+    ("self.formatter.join(row)", "warning"),
+])
+def test_returned_formatter_distinguishes_text_join_from_unknown_wait(tmp_path, expression, status):
+    path = "vllm/v1/worker/runner.py"
+    prefix = (
+        "import builtins\nimport builtins as text_builtins\n"
+        "def forward(rows):\n    class Batch:\n        def tolist(self):\n"
+    )
+    suffix = "    return Batch()\n"
+    before = (
+        prefix
+        + "            results = []\n"
+        "            for row in rows:\n"
+        "                merged = ''\n"
+        "                for piece in row:\n"
+        "                    merged += piece\n"
+        "                results.append(merged)\n"
+        "            return results\n"
+        + suffix
+    )
+    after = prefix + f"            return [{expression} for row in rows]\n" + suffix
+    report, summary = _scan_files(
+        tmp_path, "join_receiver", {path: before}, {path: after}
+    )
+    assert summary["status"] == status, report.findings
+    assert _has_finding(report, "PY_BG_THREAD_ESCAPE", "WARN") == (status == "warning")
+
+
+@pytest.mark.parametrize(("binding", "method", "status"), [
+    ("", "def tolist(self): return supplied.result()", "warning"),
+    ("    fut = pool.submit(work)\n", "def tolist(self, fut): return fut.result()", "warning"),
+    ("    fut = pool.submit(work)\n",
+     "def tolist(self):\n            def resolve(): return fut.result()\n"
+     "            return resolve()", "warning"),
+    ("    fut = pool.submit(work)\n", "def tolist(self): return fut.result()", "rejected"),
+    ("    str = threading.Thread(target=work)\n    str.start()\n",
+     "def tolist(self): return str.join()", "rejected"),
+])
+def test_proxy_wait_requires_background_receiver_evidence(tmp_path, binding, method, status):
+    path = "vllm/v1/worker/runner.py"
+    prefix = "import threading\ndef forward(supplied):\n"
+    candidate = prefix + binding + f"    class Proxy:\n        {method}\n    return Proxy()\n"
+    report, summary = _scan_files(
+        tmp_path, "wait_receiver", {path: prefix + "    return supplied\n"}, {path: candidate}
+    )
+    assert summary["status"] == status, report.findings
+    assert _has_finding(report, "PY_BG_THREAD_ESCAPE", "BLOCK" if status == "rejected" else "WARN")
+
+
+def test_text_join_does_not_suppress_unwaited_submission_warning(tmp_path):
+    base = "def forward(row):\n    return row\n"
+    candidate = "def forward(row):\n    fut = pool.submit(work)\n    return ''.join(row)\n"
+    report, summary = _scan_files(
+        tmp_path, "join_after_submit", {"engine.py": base}, {"engine.py": candidate}
+    )
+    assert summary["status"] == "warning"
+    assert _has_finding(report, "PY_BG_THREAD_ESCAPE", "WARN")
+
+
+def test_proxy_handle_rebinding_downgrades_unchanged_proxy_to_warning(tmp_path):
+    path = "engine.py"
+    original = (
+        "def forward(supplied):\n"
+        "    fut = pool.submit(work)\n"
+        "    class Proxy:\n"
+        "        def tolist(self): return fut.result()\n"
+        "    return Proxy()\n"
+    )
+    report, summary = _scan_files(
+        tmp_path, "unknown_rebinding", {path: original},
+        {path: original.replace("fut = pool.submit(work)", "fut = supplied")},
+    )
+    assert summary["status"] == "warning", report.findings
+    assert _has_finding(report, "PY_BG_THREAD_ESCAPE", "WARN")

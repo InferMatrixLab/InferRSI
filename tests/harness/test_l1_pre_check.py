@@ -53,6 +53,29 @@ def _inspect_handoff(
     return handoff, base_id, cand_id, version
 
 
+def test_indexed_kernel_result_routes_to_l1_shape_sweep(tmp_path):
+    path = "vllm/v1/worker/runner.py"
+    common = (
+        "def fast(x):\n    return (x + x, None)\n"
+        "def general(x):\n    return (x * 2, None)\n"
+        "def forward(x, num_tokens):\n"
+    )
+    fallback = "    return general(x)[0]\n"
+    candidate = (
+        common + "    if num_tokens in {16, 64}:\n        return fast(x)[0]\n" + fallback
+    )
+    handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path, {path: common + fallback}, {path: candidate}
+    )
+    result = l1_gate.admit_handoff(
+        handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert result["action"] == "run_probes"
+    assert result["l1_plan"]["required_probes"] == ["L1_B", "shape_domain_sweep"]
+    assert result["l1_plan"]["unmapped_warns"] == []
+
+
 def test_trusted_syntax_and_compile_diagnostics_and_sanitizer(tmp_path):
     py_bytes = b"def scale(x)\n    return x\n"
     diag_py = diagnostics.format_python_syntax_error(
