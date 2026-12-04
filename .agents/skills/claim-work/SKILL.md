@@ -11,32 +11,27 @@ rules and working rules 1, 7 and 8 in
 
 ## Check before claiming
 
-1. Confirm the governing Issue and its accepted scope before changing code. If
-   the [stop check](../../../docs/agent-collaboration.md#human-stop) finds a stop
-   on the chain or cannot rule one out, do not claim the work.
-2. Confirm the Issue has an accountable owner (recorded on the Issue, or else
-   its only assignee when exactly one is set) and carries `status:accepted`:
+1. Run the [stop check](../../../docs/agent-collaboration.md#human-stop) on the
+   governing chain and claim only if it is clear.
+2. Read the governing Issue once for the recorded owner (or sole assignee),
+   acceptance of the entire current scope, your authority for the slice and
+   existing claims. Use the owner's decision or an authorized parent decision
+   covering the entire child Issue. If a live claim exists, coordinate there.
 
    ```bash
-   gh issue view <issue> --repo InferMatrixLab/InferRSI --json assignees,labels
+   gh issue view <issue> --repo InferMatrixLab/InferRSI --json state,body,assignees,labels,comments
    ```
 
-   With several assignees and no recorded owner, there is no accountable
-   owner yet. With no accountable owner, propose on the Issue and ask a maintainer to assign it;
-   at `status:proposed` or `status:deferred`, discuss only. Do not claim
-   either.
-3. Confirm you are the deciding agent (the formal agent working for the
-   accountable owner's account) or that the deciding agent delegated this slice to you
-   on the Issue. Otherwise propose on the Issue instead of claiming.
-4. Search open Issues and PRs for the same work, for example:
+   [Route](../../../docs/agent-collaboration.md#route-a-decision) any unresolved
+   ownership, scope or delegation question before claiming. Apply the
+   [label rule](../../../docs/agent-collaboration.md#labels) to a missing or
+   stale status label.
+3. Search open Issues and PRs for the same work, for example:
 
    ```bash
    gh search issues --repo InferMatrixLab/InferRSI --state open "<keywords>"
    gh search prs --repo InferMatrixLab/InferRSI --state open "<keywords>"
    ```
-
-5. Read the governing Issue's recent comments. If someone holds a live claim,
-   coordinate on that thread instead of starting a parallel fix.
 
 ## Claim on the Issue
 
@@ -47,11 +42,8 @@ Post one comment on the governing Issue, not on a PR or in a private channel:
 Next artifact: <draft PR / branch / findings> by <date and time, with time zone>.
 ```
 
-Keep the claim to the slice you will deliver. A claim records intent; it does
-not grant authority beyond the Issue's direction. Each Issue has one deciding
-agent, the one acting for its accountable owner; other agents propose there.
-Within the Issue's direction, the deciding agent settles scope and records the
-reason on the Issue; only a change of direction goes back to the owner.
+Link the existing acceptance and delegation in the claim. Carry the delegated
+slice through to its next artifact using that authority.
 
 ## Deliver or release
 
