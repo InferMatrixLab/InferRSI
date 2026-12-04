@@ -308,6 +308,32 @@ def test_pair_rejects_mismatched_require_engine_scopes(tmp_path):
     assert "differs" in pair["reason"]
 
 
+def test_pair_rejects_mismatched_expectations(tmp_path):
+    baseline_path = tmp_path / "baseline.json"
+    candidate_path = tmp_path / "candidate.json"
+    baseline_path.write_text(
+        json.dumps(veriserve.observe(FIXTURES / "baseline.pdt", expected="CLOSED")),
+        encoding="utf-8",
+    )
+    candidate_path.write_text(
+        json.dumps(veriserve.observe(FIXTURES / "baseline.pdt", expected="REJECT_OBSERVED")),
+        encoding="utf-8",
+    )
+    pair = veriserve.validate_pair(
+        FIXTURES / "baseline.pdt",
+        FIXTURES / "baseline.pdt",
+        baseline_path,
+        candidate_path,
+    )
+    assert pair["sides"]["baseline"]["valid"] is True
+    assert pair["sides"]["candidate"]["valid"] is True
+    assert pair["scope_matched"] is True
+    assert pair["expected_matched"] is False
+    assert pair["receipts_valid"] is False
+    assert pair["expected"] is None
+    assert "expected verdict" in pair["reason"]
+
+
 def test_output_cannot_overwrite_trace(tmp_path):
     trace = tmp_path / "input.pdt"
     shutil.copyfile(FIXTURES / "baseline.pdt", trace)
