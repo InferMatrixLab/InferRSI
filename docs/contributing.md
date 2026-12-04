@@ -379,23 +379,41 @@ gh api "repos/$repo/commits/$head/status" \
   --jq '.statuses[] | select(.context == "knowledge-model-policy") | {state, description, target_url}'
 ```
 
-A successful reconciliation run can report findings for individual PRs. Check
+A reconciliation run can return different verdicts for different PRs. Check
 the per-head verdict and its run link. A new PR head needs its own result. See
 the [Knowledge policy](knowledge-model-policy.md) for verdicts and capacity limits.
 
 To restore automatic triggering, a repository administrator reviews inherited
-policies under **Settings → Actions → Policies**. The active event policy should
-target InferRSI and the exact path `.github/workflows/knowledge-model-policy.yml`
-and allow the workflow's existing events (`pull_request_target`, `issue_comment`,
-`push`, and `workflow_dispatch`). Keep other workflows under their existing
-policies. The declaration workflow reads PR metadata, runs code from trusted
-`main`, and writes the existing required commit status. See
-[GitHub's workflow execution policy guide](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution).
+policies under **Settings → Actions → Policies**. The declaration workflow
+reads PR metadata, runs code from trusted `main`, and writes the required
+commit status. InferRSI uses two active **Restrict events** policies.
 
-Capture an automatic run after opening or updating a PR, then another after
-editing its body without changing the head. For each event, record the run URL,
-full PR head SHA, and the status state, description, and run link. The body edit
-should produce a fresh verdict on the same SHA. `success` with `Not applicable`
-is expected for changes outside the protected paths. Confirm that the required
-status and its source in the `main` ruleset and the effective access of other
-workflows match their pre-change settings before closing the incident.
+- **Knowledge declaration workflow events** (20934) matches only
+  `.github/workflows/knowledge-model-policy.yml` and allows
+  `pull_request_target`, `issue_comment`, `push`, and `workflow_dispatch`.
+- **Block pull_request_target outside Knowledge declarations** (20933) matches
+  every other workflow path. Its allowlist includes the other supported events
+  and omits `pull_request_target`.
+
+Apply and verify the pair together. During the rollout, applying only the
+allow policy also admitted the Skill PR evaluation workflow.
+See the [rollout record](https://github.com/InferMatrixLab/InferRSI/issues/982#issuecomment-7377769091)
+and [GitHub's workflow execution policy guide](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution).
+
+1. Open a docs-only fork draft PR or update its head. Let the automatic
+   declaration run finish, then edit the PR body without changing the head.
+   For both runs, record the run URL, full PR head SHA, status state and
+   description, and the status's `target_url`. Expect a fresh
+   `success / Not applicable` status pointing at each corresponding run.
+2. On the same head, record the Skill PR evaluation run URL. Expect
+   `startup_failure` with zero jobs and check **Policy insights** for the
+   event block on `.github/workflows/skill-eval-pr.yml`.
+3. Confirm that `protect-main` still requires `knowledge-model-policy` from
+   GitHub Actions.
+
+To roll back, restore the prior effective policy configuration. When removing
+the pair, disable the allow policy before removing the restriction on the
+other workflows. Keep the required status in `protect-main`. Existing commit
+statuses remain on the SHAs they were written to. If the rollback blocks
+automatic declaration runs, use the manual dispatch above for new heads until
+automatic triggering is restored.
