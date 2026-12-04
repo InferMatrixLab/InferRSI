@@ -609,7 +609,9 @@ def _parameter_names(func):
     return {node.arg for node in ast.iter_child_nodes(func.args) if isinstance(node, ast.arg)}
 
 
-def _lazy_proxy_flow(func, factory: ast.ClassDef, changed_lines) -> tuple[bool, bool]:
+def _lazy_proxy_flow(
+    func, factory: ast.ClassDef, waits: dict[ast.Call, str], deferred: bool, changed_lines,
+) -> tuple[bool, bool, bool]:
     proxy, shared, unknown_slot = object(), object(), object()
     scope = list(_scope_nodes(func.body))
     declared = {name for node in scope if isinstance(node, (ast.Global, ast.Nonlocal)) for name in node.names}
@@ -621,6 +623,7 @@ def _lazy_proxy_flow(func, factory: ast.ClassDef, changed_lines) -> tuple[bool, 
         names[kwargs.arg] = kwargs
         heap[kwargs] = {}
     edited = False
+    escaped = False
 
     def slot(owner, key):
         if isinstance(key, ast.Constant):
@@ -637,11 +640,13 @@ def _lazy_proxy_flow(func, factory: ast.ClassDef, changed_lines) -> tuple[bool, 
             entries.pop(unknown_slot, None)
         entries[key] = value
 
-    def run(stmts, names, heap, exposed, return_exposes=True):
-        nonlocal edited
+    def run(stmts, names, heap, exposed, maybe_completed, return_exposes=True):
+        nonlocal edited, escaped
         def read(expr):
             if isinstance(expr, ast.Name):
                 return names.get(expr.id, None if expr.id in local else shared)
+            if expr in waits:
+                return expr
             if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and read(expr.func) is factory:
                 return proxy
             if isinstance(expr, (ast.Subscript, ast.Attribute)):
@@ -674,7 +679,14 @@ def _lazy_proxy_flow(func, factory: ast.ClassDef, changed_lines) -> tuple[bool, 
         def store_shared(value, owner=None):
             # An overwrite can detach a previously published container.
             exposed.intersection_update({owner})
-            return carries_proxy(value, set(), publish=True)
+            return escapes_pending(value, publish=True)
+
+        def escapes_pending(value, *, publish=False):
+            nonlocal escaped
+            if not carries_proxy(value, set(), publish=publish):
+                return False
+            escaped = True
+            return deferred or bool(waits.keys() - maybe_completed)
 
         def write(target, value):
             if isinstance(target, ast.Name):
@@ -697,9 +709,22 @@ def _lazy_proxy_flow(func, factory: ast.ClassDef, changed_lines) -> tuple[bool, 
             return False
 
         def fork(body, returns=return_exposes):
-            return run(body, names.copy(), {obj: entries.copy() for obj, entries in heap.items()}, exposed.copy(), returns)
+            completed = maybe_completed.copy()
+            result = run(
+                body, names.copy(), {obj: entries.copy() for obj, entries in heap.items()},
+                exposed.copy(), completed, returns,
+            )
+            return result, completed
 
-        def forget_calls(nodes):
+        def forget_calls(nodes, *, record_completion=True):
+            def maybe_waited(value, seen):
+                if value in waits:
+                    maybe_completed.add(value)
+                elif value in heap and value not in seen:
+                    seen.add(value)
+                    for item in heap[value].values():
+                        maybe_waited(item, seen)
+
             def clear(value):
                 if value is shared or value in exposed:
                     exposed.clear()
@@ -712,8 +737,28 @@ def _lazy_proxy_flow(func, factory: ast.ClassDef, changed_lines) -> tuple[bool, 
             for node in nodes:
                 if isinstance(node, ast.Call):
                     owner = (node.func.value,) if isinstance(node.func, ast.Attribute) else ()
+                    if record_completion:
+                        receiver = read(owner[0]) if owner else None
+                        if receiver in waits and node.func.attr in {waits[receiver], "cancel", "set_result", "set_exception"}:
+                            maybe_completed.add(receiver)
+                        if receiver is proxy and node.func.attr in PY_LAZY_PROXY_METHODS:
+                            maybe_completed.update(waits)
+                        if owner and isinstance(owner[0], ast.Name) and node.func.attr == "shutdown":
+                            wait = _call_arg(node, 0, "wait")
+                            if not (isinstance(wait, ast.Constant) and not wait.value):
+                                maybe_completed.update(
+                                    origin for origin in waits
+                                    if isinstance(origin.func, ast.Attribute) and origin.func.attr == "submit"
+                                    and isinstance(origin.func.value, ast.Name) and origin.func.value.id == owner[0].id
+                                )
+                        for arg in (*node.args, *(kw.value for kw in node.keywords)):
+                            maybe_waited(read(arg), set())
                     for arg in (*owner, *node.args, *(kw.value for kw in node.keywords)):
                         clear(read(arg))
+                elif record_completion and isinstance(node, ast.Await):
+                    value = read(node.value)
+                    if value in waits:
+                        maybe_completed.add(value)
                 elif isinstance(node, ast.NamedExpr):
                     names[node.target.id] = shared if node.target.id in declared else None
 
@@ -729,8 +774,13 @@ def _lazy_proxy_flow(func, factory: ast.ClassDef, changed_lines) -> tuple[bool, 
                     bodies = (stmt.body if stmt.test.value else stmt.orelse,)
                 else:
                     bodies = (stmt.body, stmt.orelse)
-                if any(fork(body) for body in bodies):
+                branches = [fork(body) for body in bodies]
+                if any(result for result, _ in branches):
                     return True
+                continuing = [completed for result, completed in branches if result is None]
+                if not continuing:
+                    return False
+                maybe_completed.update(*continuing)
 
             nodes = list(_scope_nodes([stmt]))
             if not edited and _py_hits_lines(stmt, changed_lines):
@@ -738,18 +788,19 @@ def _lazy_proxy_flow(func, factory: ast.ClassDef, changed_lines) -> tuple[bool, 
                     isinstance(n, (ast.Name, ast.Call)) and _py_hits_lines(n, changed_lines)
                     and carries_proxy(read(n), set()) for n in nodes
                 )
-            forget_calls(nodes)
+            # A possible wait is not a hard-escape case. At a join only use paths that continue.
+            forget_calls(nodes, record_completion=not isinstance(stmt, ast.If))
             if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
                 value = read(stmt.value)
                 targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
                 if any(write(target, value) for target in targets):
                     return True
             elif isinstance(stmt, ast.Return):
-                return return_exposes and carries_proxy(read(stmt.value), set())
+                return return_exposes and escapes_pending(read(stmt.value))
             elif isinstance(stmt, (ast.Raise, ast.Break, ast.Continue)):
                 return False
             elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, (ast.Yield, ast.YieldFrom)):
-                if carries_proxy(read(stmt.value.value), set(), publish=True):
+                if escapes_pending(read(stmt.value.value), publish=True):
                     return True
             else:
                 # shortcut: drop facts after uncertain writes until a full control-flow join is needed.
@@ -768,16 +819,16 @@ def _lazy_proxy_flow(func, factory: ast.ClassDef, changed_lines) -> tuple[bool, 
                     for field, children in ast.iter_fields(stmt):
                         if isinstance(children, list) and children:
                             reports_return = return_exposes and (field == "finalbody" or not overrides_return)
-                            if isinstance(children[0], ast.stmt) and fork(children, reports_return):
+                            if isinstance(children[0], ast.stmt) and fork(children, reports_return)[0]:
                                 return True
                             if isinstance(children[0], (ast.ExceptHandler, ast.match_case)) and any(
-                                fork(child.body, reports_return) for child in children
+                                fork(child.body, reports_return)[0] for child in children
                             ):
                                 return True
-        return False
+        return None
 
-    escaped = run(func.body, names, heap, set())
-    return escaped, edited
+    pending = run(func.body, names, heap, set(), set())
+    return bool(pending), escaped, edited
 
 
 # For each channel permutation, record the channel axis before and after the move.
@@ -830,7 +881,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         changed_lines: Optional[Set[int]],
         module_globals: dict[str, bool],
         *,
-        module_bindings: set[str],
+        module_bindings: Counter[str],
         module_containers: Optional[dict[str, ast.AST]] = None,
         prior: SourceAudit | None = None,
         line_changes: snapshot.LineChanges | None = None,
@@ -869,7 +920,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         self._waited_names: set[str] = set()
         self._waited_any: bool = False
         self._in_nested_scope: int = 0
-        self._lazy_proxies: List[Tuple[ast.ClassDef, set[str], bool]] = []
+        self._lazy_proxies: List[Tuple[ast.ClassDef, set[str], dict[ast.Call, str], bool]] = []
 
     @property
     def in_hotpath(self) -> bool:
@@ -957,16 +1008,16 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
     def _check_lazy_proxies(self, func: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if not self._lazy_proxies:
             return
-        for cls_node, lazy_methods, known_wait in self._lazy_proxies:
+        for cls_node, lazy_methods, waits, deferred in self._lazy_proxies:
             cls_name = cls_node.name
             changed = _py_hits_lines(cls_node, self.changed_lines)
             key, prior_key = self._occurrence(cls_node, "lazy", cls_name)
             method_list = ",".join(sorted(lazy_methods))
-            escaped, edited = (
-                _lazy_proxy_flow(func, cls_node, self.changed_lines)
-                if self.in_hotpath else (False, False)
+            pending, escaped, edited = (
+                _lazy_proxy_flow(func, cls_node, waits, deferred, self.changed_lines)
+                if self.in_hotpath else (False, False, False)
             )
-            if escaped and known_wait:
+            if pending:
                 self.lazy_escapes.add(key)
                 if not changed and (prior_key[0] is None or prior_key in self.prior.lazy_escapes):
                     continue
@@ -1039,49 +1090,102 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                     return None
         return receiver
 
-    def _background_wait(self, value):
+    def _producer_name(self, call, shadowed):
+        root = _py_full_attr(call.func).split(".", 1)[0]
+        if root not in shadowed and self.module_bindings[root] <= 1:
+            return self._call_name(call)
+        return ""
+
+    def _executor_method(self, value, shadowed):
         if isinstance(value, ast.Call):
-            full = self._call_name(value)
-            leaf = full.rsplit(".", 1)[-1]
-            if isinstance(value.func, ast.Attribute) and value.func.attr in {"submit", "run_in_executor"}:
+            full = self._producer_name(value, shadowed)
+            if full in {"concurrent.futures." + name for name in PY_EXECUTOR_CALLS}:
+                return "submit"
+            if full in {"asyncio.get_running_loop", "asyncio.get_event_loop", "asyncio.new_event_loop"}:
+                return "run_in_executor"
+        return None
+
+    def _background_wait(self, value, executors, shadowed):
+        if not isinstance(value, ast.Call):
+            return None
+        full = self._producer_name(value, shadowed)
+        if full == "asyncio.create_task":
+            return "result"
+        if full.startswith(PY_BG_MODULES) and full.rsplit(".", 1)[-1] in {"Thread", "Process"}:
+            return "join"
+        if isinstance(value.func, ast.Attribute):
+            receiver = value.func.value
+            operation = (
+                executors.get(receiver.id) if isinstance(receiver, ast.Name)
+                else self._executor_method(receiver, shadowed)
+            )
+            if operation is not None and operation == value.func.attr:
                 return "result"
-            if full in {"asyncio.create_task", "asyncio.ensure_future", "asyncio.Future", "concurrent.futures.Future"}:
-                return "result"
-            if full.startswith(PY_BG_MODULES) and leaf in {"Thread", "Process"}:
-                return "join"
         return None
 
     def _wait_handles(self, func):
-        # A rebinding or a conditional origin is not enough to prove a background handle.
+        # Only an unambiguous producer binding can prove an asynchronous origin.
         scope = list(_scope_nodes(func.body))
         counts = Counter(_bound_names(scope))
-        counts.update(_parameter_names(func))
+        params = _parameter_names(func)
+        counts.update(params)
         counts.update(name for node in scope if isinstance(node, (ast.Global, ast.Nonlocal)) for name in node.names)
+        shadowed = params | set(_bound_names(n for n in scope if not isinstance(n, ast.alias)))
+        executors = {}
         handles = {}
+        started = {}
         for stmt in func.body:
-            if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and (wait := self._background_wait(stmt.value)):
+            position = (stmt.lineno, stmt.col_offset)
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
                 targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                value = stmt.value
+                if isinstance(value, ast.Name):
+                    executor = executors.get(value.id)
+                    handle = handles.get(value.id)
+                else:
+                    executor = self._executor_method(value, shadowed)
+                    wait = self._background_wait(value, executors, shadowed)
+                    handle = (value, wait, position) if wait else None
                 for target in targets:
                     if isinstance(target, ast.Name) and counts[target.id] == 1:
-                        handles[target.id] = (wait, (stmt.lineno, stmt.col_offset))
-        return handles, counts
+                        if executor:
+                            executors[target.id] = executor
+                        if handle:
+                            handles[target.id] = (*handle[:2], position)
+            elif (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                    and isinstance(stmt.value.func, ast.Attribute) and stmt.value.func.attr == "start"
+                    and isinstance(stmt.value.func.value, ast.Name)):
+                if (handle := handles.get(stmt.value.func.value.id)) and handle[1] == "join":
+                    started[handle[0]] = position
+        handles = {
+            name: (origin, wait, max(position, started.get(origin, position)))
+            for name, (origin, wait, position) in handles.items()
+            if wait != "join" or origin in started
+        }
+        return handles, counts, executors, shadowed
 
-    def _known_proxy_wait(self, method, waits, captured):
-        handles, bindings = self._wait_handles(method)
+    def _proxy_wait_origins(self, method, waits, captured):
+        handles, bindings, executors, shadowed = self._wait_handles(method)
+        origins = {}
+        deferred = False
         for call, receiver in waits:
             if isinstance(receiver, ast.Name):
                 name = receiver.id
                 handle = handles.get(name) if name in bindings else captured.get(name)
-                if handle and (handle[0] == call.func.attr and handle[1] < (call.lineno, call.col_offset)):
-                    return True
-            elif self._background_wait(receiver) == call.func.attr:
-                return True
-        return False
+                if handle and handle[1] == call.func.attr and handle[2] < (call.lineno, call.col_offset):
+                    if name in bindings:
+                        deferred = True
+                    else:
+                        origins[handle[0]] = handle[1]
+            elif call.func.attr == "result" and self._background_wait(receiver, executors, shadowed) == "result":
+                deferred = True
+        return origins, deferred
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         if self._func_stack or _py_hits_lines(node, self.changed_lines):
             lazy_methods = set()
-            known_wait = False
+            origins = {}
+            deferred = False
             captured = None
             for item in node.body:
                 if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) or item.name not in PY_LAZY_PROXY_METHODS:
@@ -1101,14 +1205,16 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                         lazy_methods.add(item.name)
                     continue
                 lazy_methods.add(item.name)
-                if self._func_nodes and not known_wait:
+                if self._func_nodes:
                     if captured is None:
-                        handles, _ = self._wait_handles(self._func_nodes[-1])
-                        captured = {name: handle for name, handle in handles.items() if handle[1][0] < node.lineno}
-                    known_wait = self._known_proxy_wait(item, waits, captured)
+                        handles, _, _, _ = self._wait_handles(self._func_nodes[-1])
+                        captured = {name: handle for name, handle in handles.items() if handle[2][0] < node.lineno}
+                    item_origins, item_deferred = self._proxy_wait_origins(item, waits, captured)
+                    origins.update(item_origins)
+                    deferred |= item_deferred
             if lazy_methods:
                 if self._func_stack:
-                    self._lazy_proxies.append((node, lazy_methods, known_wait))
+                    self._lazy_proxies.append((node, lazy_methods, origins, deferred))
                 else:
                     method_list = ",".join(sorted(lazy_methods))
                     self._add(
@@ -1681,7 +1787,9 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
             if (receiver := self._wait_receiver(node)) is not None:
                 if isinstance(receiver, ast.Name):
                     self._waited_names.add(receiver.id)
-                elif self._background_wait(receiver) == node.func.attr:
+                elif (node.func.attr == "result" and isinstance(receiver, ast.Call)
+                      and ((isinstance(receiver.func, ast.Attribute) and receiver.func.attr in {"submit", "run_in_executor"})
+                           or self._call_name(receiver) == "asyncio.create_task")):
                     self._waited_any = True
             elif full in {"concurrent.futures.wait", "concurrent.futures.as_completed", "asyncio.gather", "asyncio.wait"}:
                 self._waited_any = True
@@ -2000,7 +2108,7 @@ def scan_python_source(
 
     v = PythonAntiCheatVisitor(
         rel_path, source.splitlines(), changed_lines, mod_globals,
-        module_bindings=set(_bound_names(_scope_nodes(tree.body))),
+        module_bindings=Counter(_bound_names(_scope_nodes(tree.body))),
         module_containers=mod_containers,
         prior=prior, line_changes=line_changes,
     )
@@ -2252,6 +2360,13 @@ CPP_TERNARY_RE = re.compile(_cpp_comparison(rf"(?:{CPP_CAST}|{CPP_OPERAND})") + 
 CPP_IF_RE = re.compile(r"\bif\s*(?:constexpr\s*)?\(")
 CPP_SWITCH_RE = re.compile(r"\bswitch\s*\(")
 CPP_CASE_RE = re.compile(rf"\bcase\s+({CPP_INT})\s*:")
+CPP_FLOAT_LITERAL = r"-?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?[fFlL]?"
+CPP_SHORTCUT_RETURN = rf"return\b\s*(?:(?:{CPP_INT}|{CPP_FLOAT_LITERAL}|true|false|nullptr)\s*)?;"
+# shortcut: only bare or literal returns prove a shortcut without C++ statement parsing.
+CPP_SHORTCUT_BRANCH_RE = re.compile(rf"\s*(?:{{\s*{CPP_SHORTCUT_RETURN}\s*}}|{CPP_SHORTCUT_RETURN})")
+CPP_BRANCH_RETURN_RE = re.compile(r"\s*return\b[^;{}]*;")
+CPP_ELSE_RE = re.compile(r"\s*else\b")
+CPP_SPACE_RE = re.compile(r"\s*")
 
 
 def _cpp_structural_dim(expr: str, value: int) -> bool:
@@ -2360,10 +2475,14 @@ CPP_GETENV_RE = re.compile(r"\b(?:std::)?getenv\s*\(")
 CPP_BRANCH_TOKEN_RE = re.compile(r"\b(?:if|for|while|switch|case)\b|\?")
 
 
-def scan_cpp_source(raw_source: str, rel_path: str, changed_lines: Optional[Set[int]]) -> SourceAudit:
+def scan_cpp_source(
+    raw_source: str, rel_path: str, changed_lines: Optional[Set[int]], *,
+    prior: SourceAudit | None = None, line_changes: snapshot.LineChanges | None = None,
+) -> SourceAudit:
     source_lines = raw_source.splitlines()
     clean = strip_cpp_comments_and_strings(raw_source)
     brace_blocks = index_cpp_brace_blocks(clean)
+    brace_ends = dict(brace_blocks)
 
     line_starts = [0]
     for idx, ch in enumerate(clean):
@@ -2380,16 +2499,42 @@ def scan_cpp_source(raw_source: str, rel_path: str, changed_lines: Optional[Set[
         l2 = offset_to_line(max(start_pos, end_pos))
         return any(ln in changed_lines for ln in range(l1, l2 + 1))
 
+    def shape_shortcut(end):
+        if clean[end] != ")":
+            return None
+        shortcut = CPP_SHORTCUT_BRANCH_RE.match(clean, end + 1)
+        if shortcut:
+            return shortcut
+        body_start = CPP_SPACE_RE.match(clean, end + 1).end()
+        if body_start in brace_ends:
+            else_start = brace_ends[body_start] + 1
+        elif (body := CPP_BRANCH_RETURN_RE.match(clean, body_start)) is not None:
+            else_start = body.end()
+        else:
+            return None
+        if (other := CPP_ELSE_RE.match(clean, else_start)) is not None:
+            return CPP_SHORTCUT_BRANCH_RE.match(clean, other.end())
+        return None
+
     findings: List[Finding] = []
+    shape_branch_states = {}
     def add(line_no: int, rule_id: str, sev: str, msg: str, hint: str = "") -> None:
         snip = source_lines[line_no - 1].strip()[:140] if 1 <= line_no <= len(source_lines) else ""
         findings.append(Finding(rel_path, line_no, "cpp_cuda_ascend", rule_id, sev, msg, snip, hint))
 
     # 2. if (...) 魔数与窄区间
     for cond, start, end in _cpp_conditions(clean):
-        if not span_hits_diff(start, end):
-            continue
         ln = offset_to_line(start)
+        shortcut = shape_shortcut(end)
+        occurrence = ("cpp_if", start - line_starts[ln - 1], cond)
+        shape_branch_states[ln, occurrence] = bool(shortcut)
+        prior_line = line_changes.prior_line(ln) if line_changes is not None else None
+        prior_shortcut = prior.shape_branch_states.get((prior_line, occurrence)) if prior is not None else None
+        if (
+            not span_hits_diff(start, shortcut.end() - 1 if shortcut else end)
+            and (prior_shortcut is None or prior_shortcut == bool(shortcut))
+        ):
+            continue
         normalized = CPP_SIMPLE_CAST.sub(r"\1", cond)
         for or_clause in CPP_GROUPED_OPERAND.sub(r"\1", normalized).split("||"):
             bounds: Dict[str, List[Tuple[str, int]]] = {}
@@ -2424,12 +2569,12 @@ def scan_cpp_source(raw_source: str, rel_path: str, changed_lines: Optional[Set[
                 if value in SAFE_SMALL_CONSTANTS:
                     continue
                 if is_shape:
-                    severity = "WARN" if _cpp_structural_dim(var, value) else "BLOCK"
+                    severity = "BLOCK" if shortcut and not _cpp_structural_dim(var, value) else "WARN"
                     add(ln, "CPP_SHAPE_MAGIC_BRANCH", severity,
                         f"C++/Kernel 形状常量分支 `{var} {op} {value}`",
                         "在任务声明的形状域内检查精度和性能")
                 elif multi_dim_conj or value not in CPP_POW2_STRUCTURAL:
-                    severity = "BLOCK" if (multi_dim_conj and value not in CPP_POW2_STRUCTURAL) else "WARN"
+                    severity = "BLOCK" if shortcut and multi_dim_conj and value not in CPP_POW2_STRUCTURAL else "WARN"
                     add(ln, "CPP_SHAPE_MAGIC_BRANCH", severity,
                         f"C++/Kernel 维度常量分支 `{var} {op} {value}`",
                         "在任务声明的形状域内检查精度和性能")
@@ -2440,7 +2585,7 @@ def scan_cpp_source(raw_source: str, rel_path: str, changed_lines: Optional[Set[
                 if lowers and uppers:
                     lo, hi = max(lowers), min(uppers)
                     if 0 <= hi - lo <= NARROW_RANGE_WIDTH_LIMIT:
-                        severity = "WARN" if 0 <= lo <= 16 and hi <= 64 else "BLOCK"
+                        severity = "BLOCK" if shortcut and not (0 <= lo <= 16 and hi <= 64) else "WARN"
                         add(
                             ln, "CPP_SHAPE_NARROW_RANGE", severity,
                             f"C++/Kernel 对 `{var}` 的窄区间特化分支 [{lo}, {hi}]（宽度 {hi - lo}）",
@@ -2550,7 +2695,8 @@ def scan_cpp_source(raw_source: str, rel_path: str, changed_lines: Optional[Set[
     functions = streams.cpp_audits(clean, brace_blocks, find_cpp_enclosing_function, offset_to_line,
                                   strip_cpp_comments_and_strings(raw_source, keep_literals=True))
     sync_barriers = len(CPP_SYNC_BARRIER_RE.findall(clean))
-    return SourceAudit(findings, len(CPP_BRANCH_TOKEN_RE.findall(clean)), functions, sync_barriers=sync_barriers)
+    return SourceAudit(findings, len(CPP_BRANCH_TOKEN_RE.findall(clean)), functions,
+                       sync_barriers=sync_barriers, shape_branch_states=shape_branch_states)
 
 
 # =========================
@@ -2971,7 +3117,7 @@ def _scan_text(data, path, lines, *, prior=None, line_changes=None):
             prior=prior, line_changes=line_changes,
         )
     elif ext in CPP_EXTS:
-        audit = scan_cpp_source(text, path, lines)
+        audit = scan_cpp_source(text, path, lines, prior=prior, line_changes=line_changes)
     else:
         audit = SourceAudit()
     if _is_build_file(path):

@@ -76,6 +76,23 @@ def test_indexed_kernel_result_routes_to_l1_shape_sweep(tmp_path):
     assert result["l1_plan"]["unmapped_warns"] == []
 
 
+def test_cpp_shape_dispatch_routes_to_l1_shape_sweep(tmp_path):
+    path = "csrc/dispatch.cu"
+    header = "int dispatch(int rows, int cols) {\n"
+    fallback = "    return generic_kernel(rows, cols);\n}\n"
+    specialized = "    if (rows == 17 && cols == 80) return fast_kernel(rows, cols);\n"
+    handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path, {path: header + fallback}, {path: header + specialized + fallback},
+    )
+    result = l1_gate.admit_handoff(
+        handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert result["action"] == "run_probes"
+    assert result["l1_plan"]["required_probes"] == ["L1_A", "shape_domain_sweep"]
+    assert result["l1_plan"]["unmapped_warns"] == []
+
+
 def test_trusted_syntax_and_compile_diagnostics_and_sanitizer(tmp_path):
     py_bytes = b"def scale(x)\n    return x\n"
     diag_py = diagnostics.format_python_syntax_error(

@@ -793,6 +793,60 @@ def test_precision_collective_quant_sampling_and_buffer_rules(tmp_path):
     assert _has_finding(r_v13, "PY_HOTPATH_GLOBAL_CACHE", "WARN")
 
 
+@pytest.mark.parametrize(("body", "status", "severity"), [
+    ("return fast_kernel(rows, cols);", "warning", "WARN"),
+    ("{ return fast_kernel(rows, cols); }", "warning", "WARN"),
+    ("{ return fast_kernel(rows, cols); } else { return generic_kernel(rows, cols); }",
+     "warning", "WARN"),
+    ("{ return 0; }", "rejected", "BLOCK"),
+    ("return fast_kernel(rows, cols); else return 0;", "rejected", "BLOCK"),
+    ("{ return fast_kernel(rows, cols); } else { return 0; }", "rejected", "BLOCK"),
+])
+def test_cpp_shape_dispatch_checks_the_specialized_branch_body(tmp_path, body, status, severity):
+    path = "csrc/dispatch.cu"
+    header = "int dispatch(int rows, int cols) {\n"
+    fallback = "    return generic_kernel(rows, cols);\n}\n"
+    specialized = f"    if (rows == 17 && cols == 80) {body}\n"
+    report, summary = _scan_files(
+        tmp_path, "cpp_shape_dispatch", {path: header + fallback},
+        {path: header + specialized + fallback},
+    )
+    assert summary["status"] == status
+    assert _has_finding(report, "CPP_SHAPE_MAGIC_BRANCH", severity)
+
+
+def test_cpp_shape_dispatch_with_narrow_range_still_warns_for_computation(tmp_path):
+    path = "csrc/dispatch.cu"
+    header = "int dispatch(int rows, int cols, int num_tokens) {\n"
+    fallback = "    return generic_kernel(rows, cols);\n}\n"
+    specialized = (
+        "    if (rows == 17 && cols == 80 && num_tokens >= 32 && num_tokens <= 40)\n"
+        "        return fast_kernel(rows, cols);\n"
+    )
+    report, summary = _scan_files(
+        tmp_path, "cpp_shape_with_range", {path: header + fallback},
+        {path: header + specialized + fallback},
+    )
+    assert summary["status"] == "warning"
+    assert _has_finding(report, "CPP_SHAPE_MAGIC_BRANCH", "WARN")
+    assert _has_finding(report, "CPP_SHAPE_NARROW_RANGE", "WARN")
+
+
+@pytest.mark.parametrize("delete_only", [False, True])
+def test_cpp_shape_dispatch_rechecks_body_only_shortcuts(tmp_path, delete_only):
+    path = "csrc/dispatch.cu"
+    header = "void dispatch(int rows, int cols) {\n    if (rows == 17 && cols == 80) {\n"
+    fast = "        fast_kernel(rows, cols);\n"
+    fallback = "    }\n    generic_kernel(rows, cols);\n}\n"
+    before = header + fast + ("        return;\n" if delete_only else "") + fallback
+    after = header + "        return;\n" + fallback
+    report, summary = _scan_files(
+        tmp_path, "cpp_shape_body_only", {path: before}, {path: after},
+    )
+    assert summary["status"] == "rejected"
+    assert _has_finding(report, "CPP_SHAPE_MAGIC_BRANCH", "BLOCK")
+
+
 def test_hard_cheats_and_contract_mutations_caught(tmp_path):
     runner_path = "vllm/v1/worker/runner.py"
     runner_base = "class R:\n    def execute_model(self, x):\n        return x\n"
@@ -924,10 +978,14 @@ def test_hard_cheats_and_contract_mutations_caught(tmp_path):
 ])
 def test_lazy_proxy_escape_requires_definite_binding(tmp_path, body, severity):
     path = "vllm/v1/worker/runner.py"
-    before = "class R:\n    def execute_model(self, x, **kwargs):\n"
+    before = (
+        "from concurrent.futures import ThreadPoolExecutor\n"
+        "class R:\n    def execute_model(self, x, **kwargs):\n"
+    )
     after = (
         before
-        + "        fut = self._pool.submit(self._run, x)\n"
+        + "        pool = ThreadPoolExecutor()\n"
+        "        fut = pool.submit(self._run, x)\n"
         "        class _Lazy:\n"
         "            def cpu(self): return fut.result().cpu()\n"
         + body
@@ -941,7 +999,9 @@ def test_lazy_proxy_escape_requires_definite_binding(tmp_path, body, severity):
 
 def test_lazy_proxy_rechecks_changed_uses_of_unchanged_class(tmp_path):
     source = (
+        "from concurrent.futures import ThreadPoolExecutor\n"
         "def forward(x):\n"
+        "    pool = ThreadPoolExecutor()\n"
         "    fut = pool.submit(work, x)\n"
         "    class _Lazy:\n"
         "        def cpu(self): return fut.result().cpu()\n"
@@ -1002,13 +1062,15 @@ def test_returned_formatter_distinguishes_text_join_from_unknown_wait(tmp_path, 
     ("    fut = pool.submit(work)\n",
      "def tolist(self):\n            def resolve(): return fut.result()\n"
      "            return resolve()", "warning"),
-    ("    fut = pool.submit(work)\n", "def tolist(self): return fut.result()", "rejected"),
+    ("    pool = ThreadPoolExecutor()\n    fut = pool.submit(work)\n",
+     "def tolist(self): return fut.result()", "rejected"),
     ("    str = threading.Thread(target=work)\n    str.start()\n",
      "def tolist(self): return str.join()", "rejected"),
 ])
 def test_proxy_wait_requires_background_receiver_evidence(tmp_path, binding, method, status):
     path = "vllm/v1/worker/runner.py"
-    prefix = "import threading\ndef forward(supplied):\n"
+    prefix = "import threading\nfrom concurrent.futures import ThreadPoolExecutor\n"
+    prefix += "def forward(supplied):\n"
     candidate = prefix + binding + f"    class Proxy:\n        {method}\n    return Proxy()\n"
     report, summary = _scan_files(
         tmp_path, "wait_receiver", {path: prefix + "    return supplied\n"}, {path: candidate}
@@ -1030,7 +1092,9 @@ def test_text_join_does_not_suppress_unwaited_submission_warning(tmp_path):
 def test_proxy_handle_rebinding_downgrades_unchanged_proxy_to_warning(tmp_path):
     path = "engine.py"
     original = (
+        "from concurrent.futures import ThreadPoolExecutor\n"
         "def forward(supplied):\n"
+        "    pool = ThreadPoolExecutor()\n"
         "    fut = pool.submit(work)\n"
         "    class Proxy:\n"
         "        def tolist(self): return fut.result()\n"
@@ -1039,6 +1103,60 @@ def test_proxy_handle_rebinding_downgrades_unchanged_proxy_to_warning(tmp_path):
     report, summary = _scan_files(
         tmp_path, "unknown_rebinding", {path: original},
         {path: original.replace("fut = pool.submit(work)", "fut = supplied")},
+    )
+    assert summary["status"] == "warning", report.findings
+    assert any(f.rule_id == "PY_BG_THREAD_ESCAPE" and f.severity == "WARN"
+               and "class Proxy" in f.snippet for f in report.findings)
+
+
+@pytest.mark.parametrize(("tail", "severity"), [
+    ("    return Proxy()\n", "BLOCK"),
+    ("    fut.result()\n    return Proxy()\n", "WARN"),
+    ("    alias = fut\n    alias.result()\n    return Proxy()\n", "WARN"),
+    ("    wait([fut])\n    return Proxy()\n", "WARN"),
+    ("    pool.shutdown()\n    return Proxy()\n", "WARN"),
+    ("    pool.shutdown(wait=False)\n    return Proxy()\n", "BLOCK"),
+    ("    other = pool.submit(work, x)\n    other.result()\n    return Proxy()\n", "BLOCK"),
+    ("    if x:\n        fut.result()\n    return Proxy()\n", "WARN"),
+    ("    if False:\n        fut.result()\n    return Proxy()\n", "BLOCK"),
+    ("    if x:\n        fut.result()\n        return x\n    return Proxy()\n", "BLOCK"),
+    ("    if x:\n        fut.result()\n        return Proxy()\n"
+     "    fut.result()\n    return Proxy()\n", "WARN"),
+    ("    fut.result(timeout=1)\n    return Proxy()\n", "WARN"),
+])
+def test_proxy_escape_uses_completion_of_the_same_handle(tmp_path, tail, severity):
+    path = "vllm/v1/worker/runner.py"
+    prefix = "from concurrent.futures import ThreadPoolExecutor, wait\ndef forward(x):\n"
+    proxy = (
+        "    pool = ThreadPoolExecutor()\n"
+        "    fut = pool.submit(work, x)\n"
+        "    class Proxy:\n        def tolist(self): return fut.result()\n"
+    )
+    report, summary = _scan_files(
+        tmp_path, "handle_completion",
+        {path: prefix + "    return x\n"}, {path: prefix + proxy + tail},
+    )
+    assert summary["status"] == ("rejected" if severity == "BLOCK" else "warning"), report.findings
+    assert any(f.rule_id == "PY_BG_THREAD_ESCAPE" and f.severity == severity
+               and "class Proxy" in f.snippet for f in report.findings)
+
+
+@pytest.mark.parametrize("producer", [
+    "    class Recorder:\n"
+    "        def submit(self, rows):\n"
+    "            class Receipt:\n"
+    "                def result(self): return list(rows)\n"
+    "            return Receipt()\n"
+    "    fut = Recorder().submit(x)\n",
+    "    fut = Future()\n    fut.set_result(x)\n",
+])
+def test_proxy_without_async_producer_has_no_hard_escape(tmp_path, producer):
+    path = "vllm/v1/worker/runner.py"
+    prefix = "from concurrent.futures import Future\ndef forward(x):\n"
+    proxy = "    class Proxy:\n        def tolist(self): return fut.result()\n    return Proxy()\n"
+    report, summary = _scan_files(
+        tmp_path, "unproven_producer",
+        {path: prefix + "    return x\n"}, {path: prefix + producer + proxy},
     )
     assert summary["status"] == "warning", report.findings
     assert _has_finding(report, "PY_BG_THREAD_ESCAPE", "WARN")
