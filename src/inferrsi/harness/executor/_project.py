@@ -13,6 +13,10 @@ PROJECT_DECISIONS = ("point", "paired")
 
 
 def validate_project(settings: dict) -> None:
+    if settings.get("quality_order", "before_performance") not in (
+        "before_performance", "after_performance",
+    ):
+        raise ValueError("Choose a supported quality order")
     for key in ("measure_command", "quality_command"):
         command = settings[key]
         if not command or not all(isinstance(arg, str) and arg for arg in command):

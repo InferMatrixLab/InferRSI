@@ -673,6 +673,11 @@ def main(
         supplied = vars(args).pop(SUPPLIED, ())
         task = _plan_run_task(command_parser(argument_parser, args.command), args, supplied)
     try:
+        if args.command == "video-quality":
+            from ..workflows.video_quality import command as video_quality_command
+
+            _print(video_quality_command(args))
+            return 0
         if args.command == "evaluate":
             from .evaluate import dispatch
 
@@ -758,6 +763,11 @@ def main(
 
                 _print(indexer_compare_command(args, bundled_seal=bundled_seal))
                 return 0
+            if args.benchmark_action == "indexer-evolve":
+                from ..workflows.indexer_evolution import indexer_evolve_command
+
+                _print(indexer_evolve_command(args, bundled_seal=bundled_seal))
+                return 0
             if args.benchmark_action == "session":
                 return _session_command(args)
             if args.benchmark_action == "external":
@@ -836,6 +846,11 @@ def main(
             from .atomic_knowledge import AtomicKnowledgeCLI
 
             atomic = AtomicKnowledgeCLI.for_request(bundled_seal)
+            if args.command == "knowledge" and args.knowledge_action == "navigation":
+                if atomic is None:
+                    raise ValueError("Knowledge navigation requires a sealed installed library")
+                _print(atomic.navigation())
+                return 0
             lookup_record = atomic.records.catalog_record if atomic is not None else get_knowledge
             catalog_records = atomic.records.catalog_records() if atomic is not None else None
         if args.command == "knowledge":
@@ -884,11 +899,11 @@ def main(
                 _print_find(result)
             return 0
         if args.command == "catalog-select":
+            from ...knowledge.atomic.catalog import open_catalog_selection
             from ...knowledge.catalog_selection import encoded
             from ..workflows.catalog_selection import (
                 complete_catalog_selection,
                 confirm_catalog_evidence,
-                open_catalog_selection,
                 prepare_catalog_selection,
             )
 

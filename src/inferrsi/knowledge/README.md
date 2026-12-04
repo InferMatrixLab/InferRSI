@@ -6,6 +6,10 @@ Benchmark owns assessment of the results those workflows produce.
 
 ## Entry points
 
+- [`atomic/`](atomic/) owns the generation builder, installed format, directory
+  and revision-pinned reads. CLI and Apps workflows use the same
+  [`open_catalog_selection`](atomic/catalog.py) factory. Apps owns the selector
+  prompt and workflow.
 - [`knowledge_find.py`](knowledge_find.py) exposes `find` for ranked discovery.
 - [`knowledge_operations.py`](knowledge_operations.py) exposes
   `KnowledgeReader.collect` for context, `read` for bundles, and `resource` for
@@ -28,6 +32,18 @@ Benchmark owns assessment of the results those workflows produce.
   in the repository.
 
 ## Author and use knowledge
+
+Use `inferrsi knowledge navigation` to see the L0 directory of the installed
+generation. It lists the seven Task skills with their `skills enter` commands
+and groups supporting material by the source library's systems, playbooks,
+workflows, casebooks and records. Other entries retain a revision-pinned read
+link. The directory is derived from the verified generation. The seven generated
+Task `SKILL.md` files are under `_atomic/skills/` in the installed runtime, and
+the Codex and WorkSwarm `skills/inferrsi/SKILL.md` host entry uses `skills enter`.
+
+L0 is navigation, L1 provides optional decision cards, L2 delivers the procedure
+or evidence body, and L3 contains exact resources. The source tree keeps those
+materials with their owners under `data/skill_library/`.
 
 Follow the [skill library guide](data/skill_library/README.md) and
 [record guide](data/skill_library/records/README.md) for repository contributions.

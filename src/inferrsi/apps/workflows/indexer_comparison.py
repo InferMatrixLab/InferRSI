@@ -340,9 +340,9 @@ def _include_legacy_catalog(bundled_seal: str | None = None) -> bool:
 
 
 def _installed_atomic_generation(bundled_seal: str | None = None):
-    from ..cli.atomic_knowledge import AtomicKnowledgeCLI
+    from ...knowledge.atomic.library import InstalledKnowledge
 
-    return AtomicKnowledgeCLI.for_request(bundled_seal, release_default=True)
+    return InstalledKnowledge.for_request(bundled_seal, release_default=True)
 
 
 def _load_installed_corpus(atomic, scope: Mapping):

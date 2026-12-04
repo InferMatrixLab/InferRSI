@@ -8,6 +8,7 @@ import pytest
 from inferrsi.apps import cli
 from inferrsi.apps.workflows import catalog_selection
 from inferrsi.knowledge import atomic_generation, knowledge_find
+from inferrsi.knowledge.atomic import catalog as atomic_catalog
 from inferrsi.knowledge.atomic_generation import SEAL, digest
 from inferrsi.knowledge.atomic_reader import AtomicReader
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader, _json
@@ -24,7 +25,7 @@ def bundled(tmp_path, monkeypatch):
     generation = build_release(make_author_root(tmp_path), target, permits=allow)
     monkeypatch.delenv("INFERRSI_KNOWLEDGE_GENERATION", raising=False)
     monkeypatch.setattr(
-        atomic_generation, "__file__", str(tmp_path / "knowledge/atomic_generation.py"),
+        atomic_generation, "__file__", str(tmp_path / "knowledge/atomic/generation.py"),
     )
 
     def legacy_reader(*_args, **_kwargs):
@@ -81,7 +82,7 @@ def test_catalog_defaults_use_installed_discovery(installed_selection, monkeypat
     def legacy_reader(*_args, **_kwargs):
         pytest.fail("Apps must use the installed catalog for its default source")
 
-    monkeypatch.setattr(catalog_selection, "knowledge_reader", legacy_reader)
+    monkeypatch.setattr(atomic_catalog, "KnowledgeStore", legacy_reader)
     monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", generation)
     prepared = catalog_selection.prepare_catalog_selection(
         None, "analysis-example", token_budget=262144,

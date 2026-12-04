@@ -167,7 +167,7 @@ def test_find_filters_installed_records_by_backend(
     target = tmp_path / "_atomic"
     generation = build_generation(author, target, permits=allow, source_roots={RELEASE: release})
     monkeypatch.setattr(
-        atomic_generation, "__file__", str(tmp_path / "knowledge/atomic_generation.py"),
+        atomic_generation, "__file__", str(tmp_path / "knowledge/atomic/generation.py"),
     )
     if hosted:
         monkeypatch.delenv(GENERATION_SELECTOR, raising=False)

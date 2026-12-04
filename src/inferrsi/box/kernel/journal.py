@@ -1,14 +1,14 @@
 """Reversible writes at a Box transaction safe point."""
 
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass
 from itertools import chain
 from operator import is_
 from sys import getrefcount
-from types import FunctionType, GetSetDescriptorType
+from types import FunctionType, GetSetDescriptorType, MemberDescriptorType
 
 from ..protocol import BoxError
-from .syntax import raw_namespace
+from .syntax import exact_type, raw_namespace
 
 MISSING = object()
 
@@ -49,6 +49,32 @@ def instance_dict(value):
     return state if type(state) is dict else None
 
 
+def container_members(value):
+    """Enumerate the underlying built-in storage, bypassing subtype overrides."""
+    kind = type(value)
+    if issubclass(kind, dict):
+        return tuple(chain.from_iterable(dict.items(value)))
+    for base in (tuple, list, set, frozenset, deque):
+        if kind is base:
+            return value
+        if issubclass(kind, base):
+            return tuple(base.__iter__(value))
+    return None
+
+
+def slot_members(value):
+    for cls in type.__dict__["__mro__"].__get__(type(value)):
+        space = raw_namespace(cls)
+        if "__slots__" not in space:
+            continue
+        for name, descriptor in space.items():
+            if type(descriptor) is MemberDescriptorType and name not in ("__dict__", "__weakref__"):
+                try:
+                    yield descriptor.__get__(value)
+                except AttributeError:
+                    pass  # An uninitialized slot holds no object.
+
+
 def walk_containers(roots, *, defaults=None, instances=None):
     pending, seen = list(roots), set()
     while pending:
@@ -63,10 +89,14 @@ def walk_containers(roots, *, defaults=None, instances=None):
         if instances is not None and (state := instance_dict(value)) is not None:
             instances.append((value, state, state.copy()))
             pending.extend(state.values())
-        if kind in (dict, tuple, list, set, frozenset):
-            children = tuple(chain.from_iterable(value.items())) if kind is dict else value
+        children = container_members(value)
+        if children is not None:
             yield value, children
             pending.extend(children)
+            if instances is not None and not exact_type(
+                value, dict, tuple, list, set, frozenset, deque
+            ):
+                pending.extend(slot_members(value))
 
 
 @dataclass(frozen=True)
@@ -138,12 +168,21 @@ class Journal:
 
     def __init__(self):
         self._entries = []
+        self._checkpoint_only = set()
 
     def mark(self):
         return len(self._entries)
 
     def commit_slice(self, mark):
-        return tuple(self._entries[mark:])
+        return tuple(
+            entry
+            for i, entry in enumerate(self._entries[mark:], mark)
+            if i not in self._checkpoint_only
+        )
+
+    def checkpoint_only(self, mark):
+        # Live-instance writes have owner-scoped undo records once installation settles.
+        self._checkpoint_only.update(range(mark, len(self._entries)))
 
     def change(self, read, write, apply, *, same=is_, slot=None):
         before = read()
@@ -190,6 +229,7 @@ class Journal:
         while len(self._entries) > mark:
             self._undo(self._entries[-1])
             self._entries.pop()
+            self._checkpoint_only.discard(len(self._entries))
 
     def revert(self, entries):
         for e in reversed(entries):
