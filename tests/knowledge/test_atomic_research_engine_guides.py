@@ -17,7 +17,8 @@ from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import RELEASE, allow
 
-ATOMS = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/atoms"
+ROOT = Path(__file__).resolve().parents[2]
+ATOMS = ROOT / "src/inferrsi/knowledge/atoms"
 COMPOSITIONS = ATOMS.parent / "compositions"
 LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
 RESEARCH = "workflows/research/inference-engine-research"
@@ -51,11 +52,14 @@ def reference(engine):
 
 def copy_original(source, release, descriptor, original, checksum):
     author = json.loads((ATOMS / descriptor).read_bytes())
-    local = author["content"]["guide.md"]["path"]
-    body = (ATOMS / local).read_bytes()
+    local = author["content"]["guide.md"].get("path")
+    body = (ATOMS / local if local else ROOT / LIBRARY / original).read_bytes()
     assert hashlib.sha256(body).hexdigest() == checksum
     shutil.copyfile(ATOMS / descriptor, source / "atoms" / descriptor)
-    for path in (source / "atoms" / local, release / LIBRARY / original):
+    paths = [release / LIBRARY / original]
+    if local:
+        paths.append(source / "atoms" / local)
+    for path in paths:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(body)
     return body
