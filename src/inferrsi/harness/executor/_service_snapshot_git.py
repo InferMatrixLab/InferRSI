@@ -53,7 +53,8 @@ def seal_candidate(repo: Path, source: Path, expected_id: str) -> str:
     if single_file:
         paths = {"candidate.py": source}
 
-    command = [*git, "fast-import", "--quiet", "--done"]
+    # Keep the finished pack as the private repository's object store.
+    command = [*git, "-c", "fastimport.unpackLimit=0", "fast-import", "--quiet", "--done"]
     with subprocess.Popen(command, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE) as child:
         assert child.stdin is not None and child.stdout is not None

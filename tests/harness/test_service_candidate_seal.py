@@ -39,6 +39,7 @@ def test_streamed_candidate_has_the_same_git_objects(tmp_path, monkeypatch, sing
 
     monkeypatch.setattr(tempfile, "TemporaryFile", verify_no_spool)
     assert seal_candidate(repo, source, snapshot_id) == previous
+    assert len(list((repo / "objects" / "pack").glob("*.pack"))) == 1
     git = ["git", "-C", str(repo)]
     env = private_git_environment()
     published = subprocess.check_output(

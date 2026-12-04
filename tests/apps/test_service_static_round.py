@@ -207,10 +207,12 @@ def test_static_service_sealing_preserves_retained_attempt(campaign, capsys, mon
         '#!/bin/sh\n'
         'case "$2" in\n'
         '  */.runtime-seal-*/inputs)\n'
-        '    if [ "$3" = fast-import ] && [ ! -f "$STATIC_TEST_SEAL" ]; then\n'
-        '      : > "$STATIC_TEST_SEAL"\n'
-        f'      {"exec sleep 120" if fault == "deadline" else "exit 75"}\n'
-        '    fi;;\n'
+        '    for arg; do\n'
+        '      if [ "$arg" = fast-import ] && [ ! -f "$STATIC_TEST_SEAL" ]; then\n'
+        '        : > "$STATIC_TEST_SEAL"\n'
+        f'        {"exec sleep 120" if fault == "deadline" else "exit 75"}\n'
+        '      fi\n'
+        '    done;;\n'
         'esac\n'
         'exec "$STATIC_TEST_GIT" "$@"\n', encoding="utf-8",
     )
