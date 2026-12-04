@@ -23,6 +23,16 @@ quality commands.
   (`IDLE_USED_MIB`), because a vendor binding can implement the query without
   implementing process accounting. A binding that reports neither fails.
 
+  **Qualification is not part of the CLI launch gate.** `inferrsi doctor`, `plan`
+  and `run` call `inspect_environment()`, which reaches `inspect_devices()` —
+  discovery — and then enters the experiment without calling `qualify_devices()`.
+  The run gate admits `available` and `selection_verified`, which say the devices
+  exist and that the mask binds the declared ids; they say nothing about whether
+  a card is already computing. `qualify_devices` is wired into the campaign and
+  parallel-round path (`apps/workflows/parallel_round.py`). Reserve and preflight
+  the cards yourself before a CLI run: a correctly masked card that is already
+  busy passes that gate.
+
 ## Device identity caveat
 
 `pymtml` answers with **physical** device ids and is documented by the plugin as
@@ -77,12 +87,16 @@ and `resources/repo_packs/vllm_musa.json` (the eighth entry of `REPO_TYPES`).
 The knowledge is separate. The three `vllm_musa.*` records and the operating
 procedure ([`SKILL.md`](../src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-musa/SKILL.md))
 live in the packaged legacy library — `knowledge/data/skill_library/records/` and
-`knowledge/data/skill_library/systems/engines/vllm-musa/`. A default install with
-no checkout resolves them through `find`, `collect`, `read` and `skills show`;
-`tests/repository/check_installed.py` asserts exactly that against the built
-wheel, including the negative that the wheel carries no sealed generation
-(`inferrsi/_atomic` is absent), so those records are served by the legacy tree
-alone.
+`knowledge/data/skill_library/systems/engines/vllm-musa/`. A default install with no checkout resolves them through
+`find`, `collect`, `read` and `skills show`, and
+`tests/repository/check_installed.py` asserts each of those operations against the
+built wheel: `find_records(repo="vllm_musa")` returns the three ids,
+`search_knowledge(repo="inferrsi", backend="musa")` returns the skill,
+`collect --repo-type vllm_musa --backend musa` packs the same three ids,
+`skills show vllm-musa` prints the skill, and `read` returns a record body and the
+skill's packaged document. It also asserts the negative that the wheel carries no
+sealed generation (`inferrsi/_atomic` is absent), so those calls are served by the
+legacy tree alone.
 
 That is the honest boundary for this change: **the MUSA knowledge is not in the
 sealed atomic generation (`#745`).** `pyproject.toml` sets
