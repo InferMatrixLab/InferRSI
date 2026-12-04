@@ -1137,8 +1137,9 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     reference.add_argument("name")
     reference.add_argument("path")
 
-    knowledge = commands.add_parser("knowledge", help="List or inspect installed catalog records")
+    knowledge = commands.add_parser("knowledge", help="Browse installed Knowledge and records")
     actions = knowledge.add_subparsers(dest="knowledge_action", required=True)
+    actions.add_parser("navigation", help="Show the sealed L0 task and reference directory as JSON")
     listing = actions.add_parser("list", help="List installed catalog records by filter")
     _catalog_filters(listing)
     listing.add_argument("--limit", type=int, default=10)
