@@ -1,29 +1,45 @@
 """Seal one retained service candidate through a supervised Git import."""
 
+import hashlib
+import stat
 import subprocess
 import sys
 from contextlib import suppress
+from os import fstat
 from pathlib import Path
 
 from ..records.artifact_primitives import digest
-from ._snapshot_git import SnapshotChanged, _write_blob
+from ._snapshot_git import SnapshotChanged, _quoted
 from .candidates import members, private_git_environment
 
 _CANDIDATE_REF = "refs/heads/candidate"
 
 
-class _CountingWriter:
-    def __init__(self, pipe):
-        self._pipe = pipe
-        self._position = 0
+def _write_candidate_blob(stream, name, path):
+    with path.open("rb") as data:
+        info = fstat(data.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("Snapshot inputs must be regular files")
+        mode = b"100755" if info.st_mode & stat.S_IXUSR else b"100644"
+        stream.write(b"M " + mode + b" inline " + _quoted(name) + b"\n")
+        stream.write(b"data %d\n" % info.st_size)
 
-    def write(self, data):
-        written = self._pipe.write(data)
-        self._position += written
-        return written
-
-    def tell(self):
-        return self._position
+        hasher = hashlib.sha256()
+        remaining = info.st_size
+        buffer = memoryview(bytearray(min(remaining, 1024 * 1024)))
+        # Git expects exactly the declared byte count before the next command.
+        while remaining:
+            length = data.readinto(buffer[:remaining])
+            if not length:
+                break
+            chunk = buffer[:length]
+            stream.write(chunk)
+            hasher.update(chunk)
+            remaining -= length
+        if remaining or data.read(1):
+            raise SnapshotChanged("Snapshot length changed during import")
+        stream.write(b"\n")
+        return {"mode": stat.S_IMODE(info.st_mode), "sha256": hasher.hexdigest()}
 
 
 def seal_candidate(repo: Path, source: Path, expected_id: str) -> str:
@@ -39,21 +55,24 @@ def seal_candidate(repo: Path, source: Path, expected_id: str) -> str:
 
     command = [*git, "fast-import", "--quiet", "--done"]
     with subprocess.Popen(command, env=env, stdin=subprocess.PIPE,
-                          stdout=subprocess.DEVNULL) as child:
-        assert child.stdin is not None
-        stream = _CountingWriter(child.stdin)
+                          stdout=subprocess.PIPE) as child:
+        assert child.stdin is not None and child.stdout is not None
+        stream = child.stdin
         try:
             header = (
                 f"commit {_CANDIDATE_REF}\nmark :1\n"
                 "committer InferRSI <snapshot@example.invalid> 1 +0000\ndata 0\n"
             )
             stream.write(header.encode("ascii"))
-            entries = {name: _write_blob(stream, name, path) for name, path in paths.items()}
+            entries = {
+                name: _write_candidate_blob(stream, name, path) for name, path in paths.items()
+            }
             received = entries["candidate.py"]["sha256"] if single_file else digest(entries)
             if received != expected_id:
                 raise SnapshotChanged("Streamed bytes differ from the retained snapshot")
-            stream.write(b"\ndone\n")
-            child.stdin.close()
+            stream.write(b"\nget-mark :1\ndone\n")
+            stream.close()
+            revision = child.stdout.read()
         except BaseException:
             child.kill()
             with suppress(OSError):
@@ -62,7 +81,7 @@ def seal_candidate(repo: Path, source: Path, expected_id: str) -> str:
         if returncode := child.wait():
             raise subprocess.CalledProcessError(returncode, command)
 
-    return subprocess.check_output([*git, "rev-parse", _CANDIDATE_REF], env=env, text=True).strip()
+    return revision.decode("ascii").strip()
 
 
 def main():

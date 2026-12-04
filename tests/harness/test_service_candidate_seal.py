@@ -3,9 +3,11 @@
 import shutil
 import subprocess
 import tempfile
+from io import BytesIO
 
 import pytest
 
+from inferrsi.harness.executor import _service_snapshot_git
 from inferrsi.harness.executor._service_snapshot_git import seal_candidate
 from inferrsi.harness.executor._snapshot_git import SnapshotChanged, import_snapshots
 from inferrsi.harness.executor.candidates import identity, private_git_environment
@@ -32,20 +34,39 @@ def test_streamed_candidate_has_the_same_git_objects(tmp_path, monkeypatch, sing
     previous = import_snapshots(tmp_path / "spooled.git", (("candidate", source, snapshot_id),))
     repo = tmp_path / "streamed.git"
 
-    temporary_file = tempfile.TemporaryFile
-
     def verify_no_spool(*args, **kwargs):
-        if kwargs.get("dir") == repo:
-            pytest.fail("The Git import staged its input in the candidate repository")
-        return temporary_file(*args, **kwargs)
+        pytest.fail("The streaming Git import staged its input in a temporary file")
 
     monkeypatch.setattr(tempfile, "TemporaryFile", verify_no_spool)
     assert seal_candidate(repo, source, snapshot_id) == previous
+    git = ["git", "-C", str(repo)]
+    env = private_git_environment()
+    published = subprocess.check_output(
+        [*git, "rev-parse", "refs/heads/candidate"], env=env, text=True,
+    ).strip()
+    assert published == previous
     content = subprocess.check_output(
-        ["git", "-C", str(repo), "cat-file", "blob", f"{previous}:{git_name}"],
-        env=private_git_environment(),
+        [*git, "cat-file", "blob", f"{published}:{git_name}"], env=env,
     )
     assert content == binary
+
+
+def test_streamed_blob_rejects_growth_before_sending_extra_bytes(tmp_path, monkeypatch):
+    payload = tmp_path / "candidate.py"
+    payload.write_bytes(b"before")
+    fstat = _service_snapshot_git.fstat
+
+    def grow_after_stat(fd):
+        info = fstat(fd)
+        with payload.open("ab") as candidate:
+            candidate.write(b"after")
+        return info
+
+    monkeypatch.setattr(_service_snapshot_git, "fstat", grow_after_stat)
+    stream = BytesIO()
+    with pytest.raises(SnapshotChanged, match="length changed"):
+        _service_snapshot_git._write_candidate_blob(stream, "candidate.py", payload)
+    assert stream.getvalue() == b'M 100644 inline "candidate.py"\ndata 6\nbefore'
 
 
 def test_changed_candidate_cannot_publish_a_git_ref(tmp_path):
