@@ -49,7 +49,7 @@
   },
   "content": {
     "body.md": {
-      "path": "task-derived-engine-procedure.md"
+      "source_span": true
     }
   }
 }

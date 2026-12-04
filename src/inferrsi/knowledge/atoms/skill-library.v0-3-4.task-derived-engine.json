@@ -45,7 +45,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "library-snapshot/v0.3.4-tasks/task-derived-engine.md"
+      "source_span": true
     }
   }
 }

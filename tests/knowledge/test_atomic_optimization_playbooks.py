@@ -14,6 +14,7 @@ from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
 from inferrsi.knowledge.knowledge_operations import Bundle
+from tests.knowledge.pinned_library_fixtures import read_v034_library_original
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -44,12 +45,9 @@ def installed(tmp_path_factory):
     shutil.copytree(RELEASE_ROOT, release)
     selector = ATOMS / "skill-library.v0-3-4.index.json"
     registry = json.loads(selector.read_bytes())
-    filename, resource = next(iter(registry["content"].items()))
-    raw = (ATOMS / resource["path"]).read_bytes()
+    (filename,) = registry["content"]
+    raw = read_v034_library_original("skill-index.json")
     shutil.copy2(selector, author / "atoms" / selector.name)
-    registry_payload = author / "atoms" / resource["path"]
-    registry_payload.parent.mkdir(parents=True, exist_ok=True)
-    registry_payload.write_bytes(raw)
     (release / LIBRARY / "skill-index.json").write_bytes(raw)
     index = Bundle(registry["metadata"], {filename: raw}, {})
     (author / "skill-registry.json").write_bytes(canonical({

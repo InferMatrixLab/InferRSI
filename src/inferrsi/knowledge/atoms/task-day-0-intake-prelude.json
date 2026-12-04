@@ -49,7 +49,7 @@
   },
   "content": {
     "body.md": {
-      "text": "## Confirm the Day-0 inputs\n\nStart a fresh intake record in the target workspace before preparing a device\nrun. Use the same launcher that loaded this skill.\n\n```text\ninferrsi task intake evaluate --task task-day-0 --record <record.json> --json\n```\n\nSupply facts the user already gave with `--source prompt`. If the intake returns\nquestions, ask the first batch in the current conversation and wait for the\nanswers. Record each answer with `task intake answer --record <record.json>\n--question <id> --value <value>` or `--unknown`, then re-evaluate. Preserve\nmissing conditions and use `task intake summary` to report the confirmed inputs\nand blockers. Keep the Day-0 record with the handoff.\n\nWhile a `device_execution` blocker remains, use the available inputs for read-only\npreparation. After resolving the blockers, obtain device execution authorization\nbefore starting a target run.\n\n## Capture the actual run\n\nRecord the hardware vendor, device SKU, backend and driver, OS, model family and\ncheckpoint revision, engine and plugin versions, and the exact run script and\nflags. Attach the benchmark inputs, workload shape, dtype, reference or quality\noracle, and the user's acceptance criteria. Write down the current diagnosis\nand its supporting observation, allowed search space, and remaining budget.\nMark any additional unknowns that affect a comparison or execution decision.\n\n"
+      "source_span": true
     }
   }
 }
