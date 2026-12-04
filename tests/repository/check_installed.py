@@ -104,6 +104,26 @@ assert Path(inferrsi.__file__).resolve().parent.parent.name != "src", (
     "This check requires an installed package"
 )
 
+# Legacy Knowledge imports resolve to the same shipped modules in either import order.
+for old, new, symbol in (
+    ("request", "read_contract", "PinnedRead"),
+    ("package_bindings", "package_projection", "PackageOriginal"),
+):
+    for first, second in ((old, new), (new, old)):
+        subprocess.run([sys.executable, "-I", "-B", "-c", """
+import sys
+from importlib import import_module
+
+prefix = "inferrsi.knowledge.atomic"
+import_module(prefix)
+first, second = (f"{prefix}.{name}" for name in sys.argv[1:3])
+assert first not in sys.modules and second not in sys.modules
+first_module = import_module(first)
+second_module = import_module(second)
+assert first_module is second_module, (first, second)
+assert getattr(first_module, sys.argv[3]) is getattr(second_module, sys.argv[3])
+""", first, second, symbol], check=True)
+
 
 def find_records(query, *, limit=10, **scope):
     hits = find(query, load_corpus(kinds=("skill", "record"), **scope),

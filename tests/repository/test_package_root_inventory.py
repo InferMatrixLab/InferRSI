@@ -18,7 +18,7 @@ PACKAGE = "src/inferrsi"
 # The 27 tracked root files before C1, minus the four that C1 moved into contracts/,
 # the two that C2 moved into resources/, contracts/ and apps/, the eleven that R1
 # retired: seven Knowledge shells, three old-run forwarders and the root inspection
-# binding, whose implementations are in knowledge/ and apps/, the two that A1 moved
+# binding, whose implementations are in knowledge/atomic/ and apps/, the two that A1 moved
 # into apps/cli/, the two that A2 moved into apps/ and the four that M1 moved into
 # apps/integrations/mindie/.
 RETIRED_BY_C1 = frozenset({"_json_v1.py", "claim.py", "contracts.py", "runspec.py"})
@@ -128,10 +128,12 @@ def test_inventory_is_the_exact_final_two_file_root() -> None:
     assert (REPO / PACKAGE / "resources" / "repository_packs.py").is_file()
     assert (REPO / PACKAGE / "contracts" / "evidence.py").is_file()
     assert (REPO / PACKAGE / "apps" / "storage" / "evidence_layout.py").is_file()
-    # R1 deleted its eleven files. Each implementation is at its canonical path.
-    for name in RETIRED_BY_R1 - {"evaluation.py", "execution.py", "reporting.py",
-                                 "inspection.py"}:
-        assert (REPO / PACKAGE / "knowledge" / name).is_file(), name
+    # R1 deleted its eleven files. Knowledge code now lives under atomic/.
+    atomic = REPO / PACKAGE / "knowledge" / "atomic"
+    for name in ("_skill_selection.py", "_source_snapshot.py", "source_catalog.py",
+                 "knowledge_operations.py", "knowledge_store.py", "skill_catalog.py",
+                 "_compat/research.py"):
+        assert (atomic / name).is_file(), name
     for name in ("legacy/evaluation.py", "legacy/run.py", "legacy/reporting.py",
                  "host/prepared_environment.py"):
         assert (REPO / PACKAGE / "apps" / name).is_file(), name
