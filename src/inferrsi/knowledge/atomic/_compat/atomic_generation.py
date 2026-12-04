@@ -2,6 +2,6 @@
 
 import sys
 
-from .atomic import skill_directory
+from inferrsi.knowledge.atomic import generation
 
-sys.modules[__name__] = skill_directory
+sys.modules[__name__] = generation

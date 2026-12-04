@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from ._skill_selection import indexed_skill
-from .catalog import _skill_search_source
 from .knowledge_operations import AUTHORITIES, Bundle, IdentityError, UnavailableRevision, _json
+from .source_catalog import _skill_search_source
 
 
 def project_decision_card(

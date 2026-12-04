@@ -2,6 +2,6 @@
 
 import sys
 
-from .atomic import json
+from inferrsi.knowledge.atomic import delivery
 
-sys.modules[__name__] = json
+sys.modules[__name__] = delivery

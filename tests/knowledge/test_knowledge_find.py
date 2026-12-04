@@ -405,7 +405,8 @@ def test_default_search_needs_no_optional_dependency():
     call that needs it rather than at import time, where it made the default
     search fail outright on a base install.
     """
-    source = (PROJECT / "src/inferrsi/knowledge/skill_catalog.py").read_text(encoding="utf-8")
+    catalog_path = PROJECT / "src/inferrsi/knowledge/atomic/skill_catalog.py"
+    source = catalog_path.read_text(encoding="utf-8")
     assert "\nimport yaml" not in source, "module-level import reaches every caller"
     assert "def _yaml()" in source
 

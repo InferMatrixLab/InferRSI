@@ -6,8 +6,8 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from ._knowledge_errors import MissingSkillsExtra
-from .catalog import BACKENDS, _skill_search_source, _split_skill_metadata
+from .read_contract import MissingSkillsExtra
+from .source_catalog import BACKENDS, _skill_search_source, _split_skill_metadata
 
 _SKILLS_EXTRA = (
     "Reading checkout skills requires the 'skills' extra (PyYAML); install it "

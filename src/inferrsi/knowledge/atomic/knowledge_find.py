@@ -43,7 +43,6 @@ if TYPE_CHECKING:
     from .knowledge_store import KnowledgeStore
     from .searchspace_index import SearchspaceCoordinate, SearchspaceEntry, SearchspaceIndex
 
-from ._knowledge_errors import MissingSkillsExtra
 from ._skill_selection import (
     INLINE_PAGE_BYTES,
     TASK_STOP_WORDS,
@@ -52,8 +51,9 @@ from ._skill_selection import (
     skill_procedure,
     text_page,
 )
-from .catalog import BACKENDS, packaged_skill_id
 from .ranking_policy import DEFAULT_RANKING_POLICY, RankingPolicy
+from .read_contract import MissingSkillsExtra
+from .source_catalog import BACKENDS, packaged_skill_id
 
 # Ties break towards stronger evidence rather than alphabetical identity.
 STATE_RANK = {
@@ -747,7 +747,7 @@ def load_documents(
                 capture_sources=capture_sources,
             ))
     if "record" in kinds:
-        from .catalog import knowledge_records
+        from .source_catalog import knowledge_records
 
         if records is None:
             records = knowledge_records(include_skill_views=False)
@@ -769,8 +769,8 @@ def load_corpus(
     include_package: bool = True,
 ) -> Corpus:
     """Apply the caller's source and workload scope before computing ranking weights."""
-    from .catalog import SCENARIO_ALIASES, knowledge_records
     from .knowledge_operations import UnavailableRevision, _store_document
+    from .source_catalog import SCENARIO_ALIASES, knowledge_records
 
     if backend is not None and backend not in BACKENDS:
         raise ValueError(f"Unknown knowledge backend {backend!r}. "

@@ -2,6 +2,6 @@
 
 import sys
 
-from .atomic import legacy_package
+from inferrsi.knowledge.atomic import build
 
-sys.modules[__name__] = legacy_package
+sys.modules[__name__] = build

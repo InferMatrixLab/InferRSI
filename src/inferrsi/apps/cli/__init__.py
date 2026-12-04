@@ -13,8 +13,8 @@ from pathlib import Path
 
 from ...contracts.runspec import revision_matches as _revision_matches
 from ...harness.records.knowledge_capture import empty_collect_summary
-from ...knowledge.catalog import BACKENDS, get_knowledge, list_knowledge
-from ...knowledge.knowledge_operations import KnowledgeReader
+from ...knowledge.atomic.knowledge_operations import KnowledgeReader
+from ...knowledge.atomic.source_catalog import BACKENDS, get_knowledge, list_knowledge
 from ..host.prepared_environment import inspect_environment
 from ..legacy.reporting import write_report
 from ..workflows.campaign import create_campaign
@@ -61,7 +61,7 @@ def run_find(args, *, bundled_seal: str | None = None):
         if args.platform:
             raise ValueError("--platform applies to CANNBot. MindIE uses the approved domain.")
     from ...knowledge.atomic.generation import GENERATION_SELECTOR
-    from ...knowledge.knowledge_find import find
+    from ...knowledge.atomic.knowledge_find import find
     from .atomic_knowledge import AtomicKnowledgeCLI
 
     release_default = bundled_seal is None and GENERATION_SELECTOR not in os.environ
@@ -118,12 +118,12 @@ def run_find(args, *, bundled_seal: str | None = None):
     coordinate = None
     index = None
     if args.searchspace_coordinate is not None:
-        from ...knowledge.searchspace_index import load_searchspace_coordinate
+        from ...knowledge.atomic.searchspace_index import load_searchspace_coordinate
 
         coordinate = load_searchspace_coordinate(args.skill_root, *args.searchspace_coordinate)
         index = coordinate.index
     elif args.show_searchspace_coordinates:
-        from ...knowledge.searchspace_index import load_searchspace_index_for_skill_root
+        from ...knowledge.atomic.searchspace_index import load_searchspace_index_for_skill_root
 
         index = load_searchspace_index_for_skill_root(
             args.skill_root, option="--show-searchspace-coordinates",
@@ -297,7 +297,7 @@ def _include_legacy_catalog(bundled_seal: str | None) -> bool:
 def _knowledge_reader(args, *, include_package: bool = True) -> KnowledgeReader:
     root = args.skill_root
     if getattr(args, "installed_library", False):
-        from ...knowledge.knowledge_find import installed_skill_root
+        from ...knowledge.atomic.knowledge_find import installed_skill_root
 
         root = installed_skill_root()
     return knowledge_reader(skill_root=root, store_root=args.store, include_package=include_package)
@@ -416,7 +416,7 @@ def _print_external(result: dict) -> None:
 
 
 def _print_decision_link(entry: dict) -> None:
-    from ...knowledge.knowledge_find import shell_command
+    from ...knowledge.atomic.knowledge_find import shell_command
 
     card = entry.get("decision_card")
     if card and "open_argv" in card:
@@ -793,7 +793,7 @@ def main(
         if args.command == "skills":
             # Optional dependencies load only for the skills command; the core
             # CLI stays independent of them.
-            from ...knowledge.skill_catalog import (
+            from ...knowledge.atomic.skill_catalog import (
                 get_skill,
                 primary_task_instructions,
                 skill_instructions,
@@ -900,7 +900,7 @@ def main(
             return 0
         if args.command == "catalog-select":
             from ...knowledge.atomic.catalog import open_catalog_selection
-            from ...knowledge.catalog_selection import encoded
+            from ...knowledge.atomic.catalog_selection import encoded
             from ..workflows.catalog_selection import (
                 complete_catalog_selection,
                 confirm_catalog_evidence,
@@ -1347,7 +1347,7 @@ def main(
         )
     except (OSError, ValueError, json.JSONDecodeError, sqlite3.Error) as exc:
         if args.command == "catalog-select":
-            from ...knowledge.catalog_selection import SelectionError
+            from ...knowledge.atomic.catalog_selection import SelectionError
 
             if isinstance(exc, SelectionError):
                 error = {"error": {"code": exc.code, "message": str(exc)}}

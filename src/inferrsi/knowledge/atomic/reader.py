@@ -8,15 +8,15 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
-from ..decision_cards import DecisionSource
-from ..knowledge_operations import (
+from .composition import LAYERS, AtomPin, AtomUse, applies, select_routes
+from .decision_cards import DecisionSource
+from .generation import InstalledGeneration
+from .knowledge_operations import (
     Bundle,
     IdentityError,
     UnavailableRevision,
     safe_path,
 )
-from .composition import LAYERS, AtomPin, AtomUse, applies, select_routes
-from .generation import InstalledGeneration
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _OPERATIONS = frozenset({"read", "retain", "redistribute"})

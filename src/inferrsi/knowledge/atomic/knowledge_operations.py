@@ -13,7 +13,6 @@ from importlib.resources import files
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from ._knowledge_errors import MissingSkillsExtra
 from ._skill_selection import (
     FIND_RELEVANCE,
     INLINE_PAGE_BYTES,
@@ -26,14 +25,16 @@ from ._skill_selection import (
     text_page,
     validate_relevance_method,
 )
-from .catalog import (
+from .json import stable_json as _json
+from .ranking_policy import DEFAULT_RANKING_POLICY, RankingPolicy
+from .read_contract import MissingSkillsExtra
+from .source_catalog import (
     KNOWLEDGE_SCOPES,
     SCENARIO_ALIASES,
     _catalog_corpus,
     knowledge_records,
     lookup_record,
 )
-from .ranking_policy import DEFAULT_RANKING_POLICY, RankingPolicy
 
 if TYPE_CHECKING:
     from .knowledge_find import Document
@@ -121,10 +122,6 @@ def case_resource_path(root: Path, record_path: Path, resource: object) -> Path:
     if path.is_symlink() or not path.resolve().is_relative_to(root):
         raise ValueError(f"Case resource escapes the skills root: {resource}")
     return path
-
-
-def _json(value: object) -> bytes:
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
 
 
 def _normalized(value: object, field: str, ancestors: frozenset[int] = frozenset()) -> object:
@@ -1298,7 +1295,7 @@ class KnowledgeReader:
                     accounting="utf8-resource-content-and-canonical-l1",
                     excludes="provenance and control metadata outside resource and card payloads",
                 )
-        from .retrieval import observation
+        from .delivery import observation
 
         selection = result.get("selection", {})
         if selection:

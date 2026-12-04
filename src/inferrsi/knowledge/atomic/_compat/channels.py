@@ -2,6 +2,6 @@
 
 import sys
 
-from .atomic import reader
+from inferrsi.knowledge.atomic import channels
 
-sys.modules[__name__] = reader
+sys.modules[__name__] = channels

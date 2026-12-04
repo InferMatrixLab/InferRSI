@@ -4,10 +4,11 @@ import hashlib
 import json
 import posixpath
 import re
+from collections.abc import Iterable
 
 from ._source_snapshot import source_entry
-from .catalog import _skill_search_source, packaged_skill_id
 from .ranking_policy import DEFAULT_RANKING_POLICY, RankingPolicy
+from .source_catalog import _skill_search_source, packaged_skill_id
 
 FIND_RELEVANCE = "find-lexical-v1"
 INLINE_PAGE_BYTES = 6 * 1024
@@ -129,6 +130,14 @@ def indexed_skill(
     return core, required, optional
 
 
+def _same_case_record(paths: Iterable[str], content: dict[str, bytes]) -> bool:
+    """Recognize the authored copy of the Bundle case.json record."""
+    return any(
+        path != "case.json" and path.endswith(".json") and content[path] == content["case.json"]
+        for path in paths
+    )
+
+
 def record_context(record: dict, view: dict, content: dict[str, bytes], available: int) -> tuple:
     """Deliver whole files, including the declared closure of a Case."""
     paths = {view["entrypoint"]: "record" if view["kind"] == "knowledge" else "core"}
@@ -141,10 +150,7 @@ def record_context(record: dict, view: dict, content: dict[str, bytes], availabl
             paths.setdefault(path, "reference")
         # The checkout Bundle exposes the case card both as case.json and, when
         # declared, under its authored filename. Deliver the named copy once.
-        if "case.json" in paths and any(
-            path != "case.json" and path.endswith(".json")
-            and content[path] == content["case.json"] for path in paths
-        ):
+        if "case.json" in paths and _same_case_record(paths, content):
             del paths["case.json"]
             omissions.append({"path": "case.json", "reason": "duplicate_resource"})
     required_bytes = sum(len(content[path]) for path in paths)
@@ -288,10 +294,9 @@ def candidate_contexts(entries, cue: str, budget: int, ranking_policy: RankingPo
         else:
             paths = list(content)
         links = [path for path in paths if path != body]
-        duplicate = (view["kind"] == "case" and "case.json" in links and any(
-            path != "case.json" and path.endswith(".json") and content[path] == content["case.json"]
-            for path in paths
-        ))
+        duplicate = (
+            view["kind"] == "case" and "case.json" in links and _same_case_record(paths, content)
+        )
         if duplicate:
             links.remove("case.json")
         context, _ = context_view((body, [body], links), view, content, cue, size + remaining,

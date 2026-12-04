@@ -1,4 +1,4 @@
-"""Project collected knowledge contexts into the text and item fields a caller keeps."""
+"""Project Knowledge contexts and retrieval observations into caller output."""
 
 from __future__ import annotations
 
@@ -37,3 +37,16 @@ def context_item(view: dict, *, provenance: bool = False) -> dict:
     """
     fields = _IDENTITY_FIELDS + PROVENANCE_FIELDS if provenance else _IDENTITY_FIELDS
     return {key: view.get(key) for key in fields}
+
+
+def observation(*, entrypoint, request, selection, items, counts, assembly):
+    """Describe the retrieval separately from its budgeted content."""
+    from ... import __version__
+
+    return {
+        "schema_version": 1, "entrypoint": entrypoint, "calls": [entrypoint],
+        "implementation": {"package": "inferrsi", "version": __version__},
+        "request": request, "selection": selection, "items": items, "counts": counts,
+        "assembly": assembly,
+        "candidate_details": "not_recorded",
+    }

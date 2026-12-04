@@ -6,13 +6,13 @@ import math
 from time import perf_counter
 
 from ...knowledge.atomic.catalog import open_catalog_selection as open_catalog_selection
-from ...knowledge.catalog_selection import (
+from ...knowledge.atomic.catalog_selection import (
     SelectionError,
     encoded,
     short_catalog,
     validate_priority_questions,
 )
-from ...knowledge.conditions import APPLICABILITY_VERDICTS, compare_conditions
+from ...knowledge.atomic.conditions import APPLICABILITY_VERDICTS, compare_conditions
 
 CATALOG_PROMPT_VERSION = "catalog-select-v1"
 CATALOG_INSTRUCTIONS = """Select supporting evidence for the task from ALL the supplied cards.

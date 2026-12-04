@@ -3,7 +3,7 @@
 from argparse import Namespace
 
 from ...knowledge.atomic.library import InstalledKnowledge
-from ...knowledge.atomic.request import PinnedRead
+from ...knowledge.atomic.read_contract import PinnedRead
 
 
 class AtomicKnowledgeCLI(InstalledKnowledge):

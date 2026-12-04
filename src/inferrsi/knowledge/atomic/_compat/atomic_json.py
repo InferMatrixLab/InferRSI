@@ -2,6 +2,6 @@
 
 import sys
 
-from .atomic import composition
+from inferrsi.knowledge.atomic import json
 
-sys.modules[__name__] = composition
+sys.modules[__name__] = json

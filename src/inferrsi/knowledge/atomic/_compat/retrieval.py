@@ -2,6 +2,6 @@
 
 import sys
 
-from .atomic import legacy_derivation
+from inferrsi.knowledge.atomic import delivery
 
-sys.modules[__name__] = legacy_derivation
+sys.modules[__name__] = delivery

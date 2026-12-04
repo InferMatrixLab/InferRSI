@@ -2,8 +2,8 @@
 
 from inferrsi.harness.manager import ReadSessionKnowledge, knowledge_operation, run_session
 from inferrsi.harness.records.knowledge_capture import scoped_response
-from inferrsi.knowledge.context_projection import assemble_context_text
-from inferrsi.knowledge.ranking_policy import DEFAULT_RANKING_POLICY, managed_ranking_policy
+from inferrsi.knowledge.atomic.delivery import assemble_context_text
+from inferrsi.knowledge.atomic.ranking_policy import DEFAULT_RANKING_POLICY, managed_ranking_policy
 
 from ..integrations.external_channels import round_provider
 

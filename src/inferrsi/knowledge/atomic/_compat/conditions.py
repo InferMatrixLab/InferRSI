@@ -2,6 +2,6 @@
 
 import sys
 
-from .atomic import build
+from inferrsi.knowledge.atomic import conditions
 
-sys.modules[__name__] = build
+sys.modules[__name__] = conditions

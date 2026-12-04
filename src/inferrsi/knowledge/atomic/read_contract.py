@@ -1,4 +1,20 @@
-"""Errors shared by knowledge readers and their optional dependencies."""
+"""Request and optional-dependency error shared across Knowledge reads."""
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class PinnedRead:
+    ref: str
+    revision: str | None
+    layer: str | None = None
+    finding: str | None = None
+    resource: str | None = None
+    max_bytes: int | None = None
+    compact: bool = False
+    material: bool = False
+    omit_resources: bool = False
+    installed_library: bool = False
 
 
 class MissingSkillsExtra(ValueError):
@@ -9,7 +25,4 @@ class MissingSkillsExtra(ValueError):
     through. A missing optional dependency is a property of the install, not
     of the item being read: folding it into a per-item omission reports
     "nothing found" where the truth is "install the skills extra".
-
-    Kept in its own module so that raising or catching it never imports the
-    skill catalog, and with it the parser this error is about.
     """

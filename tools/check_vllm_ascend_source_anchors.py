@@ -13,7 +13,7 @@ from pathlib import Path
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "src"))
 
-from inferrsi.knowledge.catalog import _skill_search_source  # noqa: E402
+from inferrsi.knowledge.atomic.source_catalog import _skill_search_source  # noqa: E402
 
 OWNER = (PROJECT / "src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-ascend")
 DEFAULT_DOC = OWNER / "references/communication-config.md"

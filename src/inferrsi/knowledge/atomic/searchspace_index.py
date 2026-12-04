@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
-from ._knowledge_errors import MissingSkillsExtra
+from .read_contract import MissingSkillsExtra
 from .skill_catalog import _effective, _entry, skill_registrations
 
 LIBRARY = Path("src/inferrsi/knowledge/data/skill_library")

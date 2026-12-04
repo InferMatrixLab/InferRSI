@@ -10,8 +10,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from . import _source_snapshot
-from .atomic.generation import InstalledGeneration
-from .catalog import COMPILED, knowledge_records, packaged_skill_id
+from .generation import InstalledGeneration
 from .knowledge_operations import (
     AUTHORITIES,
     IDENTITY,
@@ -23,6 +22,7 @@ from .knowledge_operations import (
     _json,
     safe_path,
 )
+from .source_catalog import COMPILED, knowledge_records, packaged_skill_id
 
 
 def _protected(skill_root: Path | None) -> list[Path]:

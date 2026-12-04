@@ -10,10 +10,10 @@ from importlib.resources import files
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from ..resources.repository_packs import REPO_TYPES
+from ...resources.repository_packs import REPO_TYPES
 from . import _source_snapshot
+from .delivery import observation
 from .ranking_policy import DEFAULT_RANKING_POLICY, RankingPolicy
-from .retrieval import observation
 
 if TYPE_CHECKING:
     from .knowledge_find import Corpus

@@ -9,11 +9,8 @@ from io import BytesIO
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
-from ..catalog import BACKENDS, packaged_skill_id
-from ..decision_cards import DecisionSource
-from ..knowledge_operations import IDENTITY, Bundle, _json, case_required_resources, safe_path
-from ..skill_catalog import _frontmatter_parts, _skill_name, _unique_fields
 from .composition import AtomPin, applies, select_routes
+from .decision_cards import DecisionSource
 from .generation import (
     FORMAT,
     LEGACY_PACKAGE_PATH,
@@ -25,8 +22,11 @@ from .generation import (
     owned_path,
 )
 from .json import matches_span, member_spans
+from .knowledge_operations import IDENTITY, Bundle, _json, case_required_resources, safe_path
 from .reader import atom_material, permits_operations
+from .skill_catalog import _frontmatter_parts, _skill_name, _unique_fields
 from .skill_directory import directory_dependencies, export_directory_skill, skill_spans
+from .source_catalog import BACKENDS, packaged_skill_id
 
 _PUBLISH = {"read", "retain", "redistribute"}
 _RECORD_LIBRARY = "src/inferrsi/knowledge/data/skill_library/"

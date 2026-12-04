@@ -23,6 +23,8 @@ from ._skill_selection import (
     skill_procedure,
 )
 from .conditions import CONDITION_FIELDS, compare_conditions, project_conditions
+from .delivery import observation
+from .json import stable_json as encoded
 from .knowledge_find import (
     Corpus,
     Document,
@@ -32,13 +34,8 @@ from .knowledge_find import (
     load_documents,
 )
 from .knowledge_operations import Bundle, KnowledgeReader, RevisionConflict, _store_document
-from .retrieval import observation
 
 METHOD = "full-catalog-v1"
-
-
-def encoded(value):
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
 
 
 def digest(value):
@@ -583,7 +580,7 @@ class CatalogSelection:
             return None, {"ref": ref, "path": path, "reason": "required_resource_unavailable"}
         required = [path]
         if path.endswith("SKILL.md"):
-            from .catalog import _skill_search_source
+            from .source_catalog import _skill_search_source
 
             prefix = posixpath.dirname(path) + "/"
             # Same conservative owner closure as direct reader._skill. Markdown

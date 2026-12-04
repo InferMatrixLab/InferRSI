@@ -2,6 +2,6 @@
 
 import sys
 
-from .atomic import package_projection
+from inferrsi.knowledge.atomic import reader
 
-sys.modules[__name__] = package_projection
+sys.modules[__name__] = reader
