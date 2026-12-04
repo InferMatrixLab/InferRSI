@@ -198,7 +198,7 @@ def check_generation(
     *, expected_generation: str | None = None,
 ) -> str | None:
     """Check the sealed Knowledge files and the opted-in Intake pin in every artifact."""
-    from inferrsi.knowledge.atomic_generation import (
+    from inferrsi.knowledge.atomic.generation import (
         RELEASE_INTAKE_PIN,
         SEAL,
         InstalledGeneration,
@@ -249,7 +249,7 @@ def check_generation(
 
 
 def _check_intake_pin(package: Path, expected: str | None) -> bytes | None:
-    from inferrsi.knowledge.atomic_generation import RELEASE_INTAKE_PIN, owned_path
+    from inferrsi.knowledge.atomic.generation import RELEASE_INTAKE_PIN, owned_path
 
     marker = owned_path(package, RELEASE_INTAKE_PIN)
     if expected is None:
@@ -264,7 +264,7 @@ def _check_intake_pin(package: Path, expected: str | None) -> bytes | None:
 
 def check_installed_generation(source: Path, expected: str | None) -> None:
     """Open the installed wheel's Knowledge with the same generation pin as its archives."""
-    from inferrsi.knowledge.atomic_generation import InstalledGeneration, filesystem_root
+    from inferrsi.knowledge.atomic.generation import InstalledGeneration, filesystem_root
 
     root = filesystem_root(source)
     if root.is_symlink() or root.resolve() != root:

@@ -60,7 +60,7 @@ def run_find(args, *, bundled_seal: str | None = None):
             raise ValueError("--external-source mindie-agent requires --backend ascend")
         if args.platform:
             raise ValueError("--platform applies to CANNBot. MindIE uses the approved domain.")
-    from ...knowledge.atomic_generation import GENERATION_SELECTOR
+    from ...knowledge.atomic.generation import GENERATION_SELECTOR
     from ...knowledge.knowledge_find import find
     from .atomic_knowledge import AtomicKnowledgeCLI
 
@@ -285,7 +285,7 @@ def _fixed_attempt_command(args) -> int:
 
 
 def _include_legacy_catalog(bundled_seal: str | None) -> bool:
-    from ...knowledge.atomic_generation import GENERATION_SELECTOR, RELEASE_INTAKE_PIN
+    from ...knowledge.atomic.generation import GENERATION_SELECTOR, RELEASE_INTAKE_PIN
 
     return (
         bundled_seal is None
