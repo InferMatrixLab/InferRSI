@@ -112,6 +112,8 @@ required; no extra keys or hooks are allowed**):
 Validation rules:
 
 - `id` must match `[a-zA-Z0-9][a-zA-Z0-9_.-]*`.
+- `version` must be an integer equal to `RANKING_VERSION` (`1`; booleans and
+  other versions are rejected by `RankingPolicy.from_configuration`).
 - A **candidate** policy loaded from a file **cannot reuse a registered policy
   ID** (`default` or `applicability`).
 - A **baseline** policy loaded from a file may use a registered policy ID only
@@ -511,46 +513,50 @@ native host handoff protocol.
   that `--evolution-report` still checks `selected_rule` equality against the
   supplied candidate policy).
 
-**Packaged task requirement:** every selected task must declare
-`knowledge_delivery` in its `task.json`. Currently `qwen21-denoise-npu`
-declares it; `moe-forward-npu` and `qwen3-tts-npu` do not and are refused at
-`prepare` with zero writes.
+**Packaged task and profile requirements:** every selected task must declare
+`knowledge_delivery` in its `task.json` (`qwen21-denoise-npu` declares it;
+`moe-forward-npu` and `qwen3-tts-npu` do not and are refused at `prepare` with
+zero writes). The `--config <bench-profile.json>` profile (or
+`--environment-id` CLI flag / `.inferrsi/benchmarks.json`) must set a nonempty
+`environment_id`; otherwise `prepare` returns `configuration_required` without
+creating an experiment directory.
 
 ```bash
-# 0. Verify accept_h1 before running a paired H1 vs H0 comparison
-python3 -c '
+# 0. Gate the entire paired H1 vs H0 workflow on accept_h1 so retain_h0 reaches
+#    none of prepare, dispatch, bind, record, collect, retry, or report.
+if python3 -c '
 import json, sys
 r = json.load(open("evo-llm-run/report.json"))
 d = (r.get("holdout_decision") or {}).get("decision")
 if d != "accept_h1":
     sys.exit(f"Stop at H0 (holdout_decision={d!r}); do not run selected_policy.json as H1.")
-'
+'; then
+  # 1. Prepare and freeze the paired H1 vs H0 plan
+  inferrsi benchmarks compare \
+    --focus indexer \
+    --action prepare \
+    --config <bench-profile.json> \
+    --task qwen21-denoise-npu \
+    --baseline-ranking-policy default \
+    --candidate-ranking-policy-file evo-llm-run/selected_policy.json \
+    --evolution-report evo-llm-run/report.json \
+    --output indexer-compare-e2e
 
-# 1. Prepare and freeze the paired H1 vs H0 plan (only when step 0 verified accept_h1)
-inferrsi benchmarks compare \
-  --focus indexer \
-  --action prepare \
-  --config <bench-profile.json> \
-  --task qwen21-denoise-npu \
-  --baseline-ranking-policy default \
-  --candidate-ranking-policy-file evo-llm-run/selected_policy.json \
-  --evolution-report evo-llm-run/report.json \
-  --output indexer-compare-e2e
+  # 2. Drive trials using the native host handoff sequence
+  inferrsi benchmarks compare --action status --output indexer-compare-e2e
+  inferrsi benchmarks compare --action dispatch --output indexer-compare-e2e --trial <TRIAL_ID>
+  inferrsi benchmarks compare --action bind --output indexer-compare-e2e --trial <TRIAL_ID> \
+    --host <HOST_NAME> --session-id <UNIQUE_SESSION_ID> --receipt <host-receipt.json>
+  inferrsi benchmarks compare --action record --output indexer-compare-e2e --trial <TRIAL_ID> \
+    --observation <host-observation.json>
+  inferrsi benchmarks compare --action collect --output indexer-compare-e2e --trial <TRIAL_ID>
 
-# 2. Drive trials using the native host handoff sequence
-inferrsi benchmarks compare --action status --output indexer-compare-e2e
-inferrsi benchmarks compare --action dispatch --output indexer-compare-e2e --trial <TRIAL_ID>
-inferrsi benchmarks compare --action bind --output indexer-compare-e2e --trial <TRIAL_ID> \
-  --host <HOST_NAME> --session-id <UNIQUE_SESSION_ID> --receipt <host-receipt.json>
-inferrsi benchmarks compare --action record --output indexer-compare-e2e --trial <TRIAL_ID> \
-  --observation <host-observation.json>
-inferrsi benchmarks compare --action collect --output indexer-compare-e2e --trial <TRIAL_ID>
+  # Optional explicit retry after a collected unsuccessful/incomplete attempt
+  inferrsi benchmarks compare --action retry --output indexer-compare-e2e --trial <TRIAL_ID>
 
-# Optional explicit retry after a collected unsuccessful/incomplete attempt
-inferrsi benchmarks compare --action retry --output indexer-compare-e2e --trial <TRIAL_ID>
-
-# 3. Render JSON / Markdown / offline HTML report ("Indexer ranking comparison")
-inferrsi benchmarks compare --action report --output indexer-compare-e2e
+  # 3. Render JSON / Markdown / offline HTML report ("Indexer ranking comparison")
+  inferrsi benchmarks compare --action report --output indexer-compare-e2e
+fi
 ```
 
 Key `--focus indexer` flags and checks:
