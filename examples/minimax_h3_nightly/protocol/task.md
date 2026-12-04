@@ -18,7 +18,7 @@ Timing is client-side, from request submission to a complete MP4 on disk, using
 `POST /v1/videos/sync`. The gating metric is
 
 ```
-gate_ratio = max(e2e_8step / reference_8step, e2e_50step / reference_50step)
+gate_ratio = max_i(e2e_i / reference_i / cap_i)
 ```
 
 so a gain that only helps one scenario does not count. Both raw numbers appear in the
@@ -29,10 +29,8 @@ result JSON; quote them in every round summary.
 - vLLM-Omni MiniMax-H3 code and kernels: attention, normalization, copy/communication,
   GEMM selection, VAE decode, cache policy.
 - The deployment recipe, but only through the widest allowed surface: a `.h3-serve.json`
-  file at the candidate root may override `num-gpus`, `usp`, `ring`, `text-parallel-size`,
-  `tensor-parallel-size`, `text-encoder-tp-size`, `vae-patch-parallel-size`,
-  `vae-parallel-mode`, `enforce-eager`, `flow-shift`. Anything else is rejected by the
-  measurement script.
+  file at the candidate root may override only the keys listed under `serve_overridable`
+  in `workload.json`. Anything else is rejected by the measurement script.
 - Changes must stay scoped to MiniMax-H3. A shared helper may change only if every
   consumer keeps its contract; say which consumers you checked.
 
@@ -53,7 +51,6 @@ retained reference video. The active tier is declared in `quality-policy.json`:
 | --- | --- | --- | --- |
 | `strict` | ≥ 40 dB | ≥ 0.99 | required (PSNR = inf between repeats) |
 | `parity` | ≥ 30 dB | ≥ 0.90 | required |
-| `determinism` | report only | report only | required |
 
 A failed quality check in any scenario rejects the candidate regardless of speed. A layout
 change alone is expected to land near 31 dB, which passes `parity` and fails `strict` —

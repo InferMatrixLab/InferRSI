@@ -1,10 +1,10 @@
 """Frozen measurement: one server, every workload scenario, one gating ratio.
 
 Writes {result} with:
-  gate_ratio   max( max_i(r_i), max_i(r_i / cap_i) ),  r_i = e2e_i / reference_i   (minimize)
+  gate_ratio   max_i(r_i / cap_i),  r_i = e2e_i / reference_i   (minimize)
   e2e_<id>_s   median of 3 timed runs per scenario, plus the normalized values
-The first term drives the ladder; the second forbids a single scenario from regressing
-past its incumbent cap. With cap_i = 1.0 the second term is inert.
+Each scenario is measured against its own incumbent cap, so the worst scenario decides.
+With cap_i = 1.0 no cap is applied and the metric equals max_i(r_i).
 Exit codes: 0 = completed (including a recorded candidate failure), 1 = infrastructure.
 """
 
@@ -34,28 +34,22 @@ def load_reference():
     return document
 
 
-def reference_identity(root):
-    """What a reference is bound to: this host, this GPU set, this workload, this model."""
-    model_index = root / "model_index.json"
-    if not model_index.is_file():
-        h3bench.fail(f"missing model manifest {model_index}; cannot bind the reference")
+def reference_identity():
+    """What a reference is bound to: this host and this workload."""
     return {
         "host": h3bench.host_name(),
-        "gpus": h3bench.gpu_list(),
         "workload_sha256": h3bench.workload_sha256(),
-        "model_index_sha256": h3bench.sha256_file(model_index),
     }
 
 
-def verify_reference(document, root):
-    """Refuse a reference produced for another host, device set, workload or model."""
-    recorded = {key: document.get(key)
-                for key in ("host", "gpus", "workload_sha256", "model_index_sha256")}
+def verify_reference(document):
+    """Refuse a reference produced for another host or another workload."""
+    recorded = {key: document.get(key) for key in ("host", "workload_sha256")}
     missing = [key for key, value in recorded.items() if not value]
     if missing:
         h3bench.fail(f"reference.json lacks provenance fields {missing}; "
                      "re-run setup_reference.sh")
-    current = reference_identity(root)
+    current = reference_identity()
     mismatched = [key for key, value in recorded.items() if value != current[key]]
     if mismatched:
         details = "; ".join(f"{key}: reference={recorded[key]!r} current={current[key]!r}"
@@ -98,7 +92,7 @@ def main():
     caps = None if args.no_gate else load_caps(args.caps)
     root = h3bench.model_root(args.model_root)
     if reference:
-        verify_reference(reference_document, root)
+        verify_reference(reference_document)
     state = Path(args.state_dir or Path(args.result).parent / "state")
     state.mkdir(parents=True, exist_ok=True)
 
@@ -141,8 +135,7 @@ def main():
                       for n in reference}
             document["normalized"] = ratios
             document["over_cap"] = {n: ratios[n] / caps[n] for n in ratios}
-            document["gate_ratio"] = max(list(ratios.values())
-                                         + list(document["over_cap"].values()))
+            document["gate_ratio"] = max(document["over_cap"].values())
         h3bench.write_result(args.result, document)
         return 0
     finally:

@@ -12,8 +12,22 @@
     "task": "t2va"
   },
   "scenarios": [
-    {"id": "8step", "steps": 8, "duration": 8.7, "num_frames": 209, "fps": 24, "quality": null},
-    {"id": "50step", "steps": 50, "duration": 5.0, "num_frames": null, "fps": null, "quality": "lossless"}
+    {
+      "id": "8step",
+      "steps": 8,
+      "duration": 8.7,
+      "num_frames": 209,
+      "fps": 24,
+      "quality": null
+    },
+    {
+      "id": "50step",
+      "steps": 50,
+      "duration": 5.0,
+      "num_frames": null,
+      "fps": null,
+      "quality": "lossless"
+    }
   ],
   "serve_defaults": {
     "num-gpus": "4",
@@ -26,6 +40,17 @@
   },
   "notes": {
     "scenarios": "Replace or extend this list for another H3 workload; measure.py and quality.py read it, no code change.",
-    "serve_defaults": "Baseline launch flags. A candidate may override the whitelisted subset through <candidate>/.h3-serve.json."
-  }
+    "serve_defaults": "Baseline launch flags. A candidate may override only the keys listed in serve_overridable through <candidate>/.h3-serve.json."
+  },
+  "serve_overridable": [
+    "num-gpus",
+    "usp",
+    "ring",
+    "text-encoder-tp-size",
+    "vae-patch-parallel-size",
+    "vae-parallel-mode",
+    "vae-use-tiling",
+    "tensor-parallel-size",
+    "enforce-eager"
+  ]
 }

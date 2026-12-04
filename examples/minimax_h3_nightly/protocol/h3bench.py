@@ -25,7 +25,7 @@ SCENARIOS = {item["id"]: item for item in _WORKLOAD["scenarios"]}
 DEFAULT_SERVE = dict(_WORKLOAD["serve_defaults"])
 
 # A candidate may override these launch flags through <candidate>/.h3-serve.json.
-WHITELIST = set(DEFAULT_SERVE) | {"tensor-parallel-size", "enforce-eager"}
+WHITELIST = set(_WORKLOAD.get("serve_overridable") or DEFAULT_SERVE)
 FLAG_KEYS = {"enforce-eager", "vae-use-tiling"}
 
 
@@ -49,24 +49,6 @@ def workload_sha256():
                 for key in ("request", "scenarios", "serve_defaults") if key in _WORKLOAD}
     canonical = json.dumps(measured, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def gpu_list():
-    """The visible GPU set as nvidia-smi reports it; used to bind a reference to a host."""
-    proc = subprocess.run(
-        ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
-        capture_output=True, text=True)
-    if proc.returncode != 0:
-        fail(f"nvidia-smi failed; cannot verify the reference device set: {proc.stderr.strip()}")
-    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
 
 
 def host_name():

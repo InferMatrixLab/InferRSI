@@ -4,14 +4,20 @@
     "8step": "reference/8step_run1.mp4"
   },
   "tiers": {
-    "strict":      {"psnr_db": 40.0, "ssim": 0.99, "require_deterministic": true},
-    "parity":      {"psnr_db": 30.0, "ssim": 0.90, "require_deterministic": true},
-    "determinism": {"psnr_db": 0.0,  "ssim": 0.0,  "require_deterministic": true}
+    "strict": {
+      "psnr_db": 40.0,
+      "ssim": 0.99,
+      "require_deterministic": true
+    },
+    "parity": {
+      "psnr_db": 30.0,
+      "ssim": 0.9,
+      "require_deterministic": true
+    }
   },
   "notes": {
     "reference_videos": "One retained video per scenario id in workload.json; quality.py gates every scenario listed here.",
     "strict": "true lossless: a reordering or fusion must not move pixels",
-    "parity": "allows a different parallel layout; cross-layout agreement measures around 31 dB",
-    "determinism": "only same-seed repeatability is required; fidelity is reported, not gated"
+    "parity": "allows a different parallel layout; cross-layout agreement measures around 31 dB"
   }
 }

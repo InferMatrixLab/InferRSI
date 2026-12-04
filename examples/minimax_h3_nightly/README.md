@@ -31,15 +31,13 @@ points listed at the bottom. No workflow runs these files: the four CI lanes lin
 For each scenario `i` in `workload.json`, with `r_i = e2e_i / reference_i`:
 
 ```
-gate_ratio = max( max_i(r_i), max_i(r_i / cap_i) )      minimize
+gate_ratio = max_i(r_i / cap_i)      minimize
 ```
 
-- The first term is the ladder against the frozen reference.
-- The second term forbids a single scenario from regressing past its incumbent `cap_i`,
-  which the joint term alone cannot prevent. Caps come from the last accepted result
-  (`state.json`, normalized the same way); before any accepted night they are `1.0` and
-  the second term is inert. Whenever `cap_i <= 1`, `r_i / cap_i >= r_i`, so the cap term is
-  the active bound once a cap exists.
+Each scenario is judged against its own incumbent cap, so the worst scenario decides and
+one shape cannot regress while another improves. Caps come from the last accepted result
+(`state.json`, normalized the same way); before any accepted night they are `1.0` and the
+metric reduces to `max_i(r_i)`.
 
 A nightly must lower `gate_ratio` by the configured percentage, so both the worst scenario
 and the ladder have to improve together. The fidelity gate runs every scenario listed in
