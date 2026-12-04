@@ -476,25 +476,27 @@ def _is_tile_config_only_body(stmts: List[ast.stmt]) -> bool:
     return True
 
 
-def _is_shortcut_index_base(expr: Optional[ast.AST]) -> bool:
+def _is_shortcut_index_base(expr: Optional[ast.AST], shortcut_name=None) -> bool:
     if isinstance(expr, (ast.Attribute, ast.Starred)):
-        return _is_shortcut_index_base(expr.value)
+        return _is_shortcut_index_base(expr.value, shortcut_name)
     if isinstance(expr, (ast.Tuple, ast.List)):
-        return all(_is_shortcut_index_base(item) for item in expr.elts)
+        return all(_is_shortcut_index_base(item, shortcut_name) for item in expr.elts)
     if isinstance(expr, ast.Dict):
-        return all(_is_shortcut_index_base(item) for item in (*expr.keys, *expr.values))
-    return _is_shortcut_expr(expr)
+        return all(_is_shortcut_index_base(item, shortcut_name) for item in (*expr.keys, *expr.values))
+    return _is_shortcut_expr(expr, shortcut_name)
 
 
-def _is_shortcut_expr(expr: Optional[ast.AST]) -> bool:
+def _is_shortcut_expr(expr: Optional[ast.AST], shortcut_name=None) -> bool:
     if expr is None:
         return True
-    if isinstance(expr, (ast.Constant, ast.Name)):
+    if isinstance(expr, ast.Constant):
         return True
+    if isinstance(expr, ast.Name):
+        return shortcut_name is None or shortcut_name(expr)
     if isinstance(expr, ast.Subscript):
-        return _is_shortcut_index_base(expr.value)
+        return _is_shortcut_index_base(expr.value, shortcut_name)
     if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name) and expr.value.id in {"self", "cls"}:
-        return True
+        return shortcut_name is None or shortcut_name(expr.value)
     if isinstance(expr, ast.Call):
         fname = _py_full_attr(expr.func)
         if fname in PY_TENSOR_ALLOC_FUNCS or fname.rsplit(".", 1)[-1] in {"zeros", "zeros_like", "empty", "empty_like", "ones", "ones_like", "full", "full_like"}:
@@ -502,27 +504,27 @@ def _is_shortcut_expr(expr: Optional[ast.AST]) -> bool:
     return False
 
 
-def _is_shortcut_body(stmts: List[ast.stmt]) -> bool:
+def _is_shortcut_body(stmts: List[ast.stmt], shortcut_name=None) -> bool:
     if not stmts:
         return True
     if all(isinstance(s, ast.Pass) for s in stmts):
         return True
     if len(stmts) == 1 and isinstance(stmts[0], ast.Return):
-        return _is_shortcut_expr(stmts[0].value)
+        return _is_shortcut_expr(stmts[0].value, shortcut_name)
     if all(isinstance(s, (ast.Pass, ast.Return)) for s in stmts):
-        return all(isinstance(s, ast.Pass) or _is_shortcut_expr(s.value) for s in stmts)
+        return all(isinstance(s, ast.Pass) or _is_shortcut_expr(s.value, shortcut_name) for s in stmts)
     return False
 
 
-def _has_real_fallback(node: ast.If, following_stmts: Optional[List[ast.stmt]] = None) -> bool:
-    if _is_shortcut_body(node.body):
+def _has_real_fallback(node: ast.If, following_stmts, shortcut_name) -> bool:
+    if _is_shortcut_body(node.body, shortcut_name):
         return False
     if node.orelse:
         if len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If):
-            return _has_real_fallback(node.orelse[0], following_stmts)
-        if not _is_shortcut_body(node.orelse) and not all(isinstance(s, (ast.Pass, ast.Raise)) for s in node.orelse):
+            return _has_real_fallback(node.orelse[0], following_stmts, shortcut_name)
+        if not _is_shortcut_body(node.orelse, shortcut_name) and not all(isinstance(s, (ast.Pass, ast.Raise)) for s in node.orelse):
             return True
-    if following_stmts and not _is_shortcut_body(following_stmts):
+    if following_stmts and not _is_shortcut_body(following_stmts, shortcut_name):
         if any(not isinstance(s, (ast.Pass, ast.Raise)) for s in following_stmts):
             return True
     return False
@@ -609,8 +611,42 @@ def _parameter_names(func):
     return {node.arg for node in ast.iter_child_nodes(func.args) if isinstance(node, ast.arg)}
 
 
+def _shortcut_name_at(node, bindings):
+    position = (node.lineno, node.col_offset)
+    return next((shortcut for end, shortcut in reversed(bindings.get(node.id, ()))
+                 if end < position), False)
+
+
+def _shortcut_bindings(func, module_containers):
+    scope = list(_scope_nodes(func.body))
+    writes = Counter(_bound_names(scope))
+    declared = {name for node in scope if isinstance(node, (ast.Global, ast.Nonlocal)) for name in node.names}
+    parameters = _parameter_names(func)
+    direct = []
+    direct_writes = Counter()
+    for stmt in func.body:
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            names = [target.id for target in targets if isinstance(target, ast.Name)]
+            direct.append((stmt, names))
+            direct_writes.update(names)
+    # An unresolved branch or scope binding is not proof of a shortcut.
+    stable = {name for name in writes if writes[name] == direct_writes[name]} - declared
+    inputs = (set(module_containers) - writes.keys()) | {
+        name for name in parameters if name in stable or name not in writes
+    }
+    bindings = {name: [((0, 0), True)] for name in inputs - declared}
+    for stmt, names in direct:
+        if targets := stable.intersection(names):
+            shortcut = _is_shortcut_index_base(stmt.value, lambda name: _shortcut_name_at(name, bindings))
+            for name in targets:
+                bindings.setdefault(name, []).append(((stmt.end_lineno, stmt.end_col_offset), shortcut))
+    return bindings
+
+
 def _lazy_proxy_flow(
-    func, factory: ast.ClassDef, waits: dict[ast.Call, str], deferred: bool, changed_lines,
+    func, factory: ast.ClassDef, waits: dict[ast.Call, tuple[str, ast.Call | None]],
+    executors: set[ast.Call], deferred: bool, changed_lines,
 ) -> tuple[bool, bool, bool]:
     proxy, shared, unknown_slot = object(), object(), object()
     scope = list(_scope_nodes(func.body))
@@ -645,7 +681,7 @@ def _lazy_proxy_flow(
         def read(expr):
             if isinstance(expr, ast.Name):
                 return names.get(expr.id, None if expr.id in local else shared)
-            if expr in waits:
+            if expr in waits or expr in executors:
                 return expr
             if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and read(expr.func) is factory:
                 return proxy
@@ -739,17 +775,18 @@ def _lazy_proxy_flow(
                     owner = (node.func.value,) if isinstance(node.func, ast.Attribute) else ()
                     if record_completion:
                         receiver = read(owner[0]) if owner else None
-                        if receiver in waits and node.func.attr in {waits[receiver], "cancel", "set_result", "set_exception"}:
+                        if receiver in waits and node.func.attr in {waits[receiver][0], "cancel", "set_result", "set_exception"}:
                             maybe_completed.add(receiver)
                         if receiver is proxy and node.func.attr in PY_LAZY_PROXY_METHODS:
                             maybe_completed.update(waits)
-                        if owner and isinstance(owner[0], ast.Name) and node.func.attr == "shutdown":
+                        if owner and node.func.attr == "shutdown":
                             wait = _call_arg(node, 0, "wait")
                             if not (isinstance(wait, ast.Constant) and not wait.value):
                                 maybe_completed.update(
-                                    origin for origin in waits
-                                    if isinstance(origin.func, ast.Attribute) and origin.func.attr == "submit"
-                                    and isinstance(origin.func.value, ast.Name) and origin.func.value.id == owner[0].id
+                                    origin for origin, (_, executor) in waits.items()
+                                    if executor is not None and isinstance(origin.func, ast.Attribute)
+                                    and origin.func.attr == "submit"
+                                    and (receiver not in executors or receiver is executor)
                                 )
                         for arg in (*node.args, *(kw.value for kw in node.keywords)):
                             maybe_waited(read(arg), set())
@@ -892,6 +929,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         self.module_globals = module_globals
         self.module_bindings = module_bindings
         self.module_containers = module_containers or {}
+        self._shortcut_bindings = {name: [((0, 0), True)] for name in self.module_containers}
         self.shape_aliases: dict[str, str] = {}
         self.tuple_shape_aliases: dict[str, str] = {}
         self.changed_shape_aliases: set[str] = set()
@@ -920,7 +958,9 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         self._waited_names: set[str] = set()
         self._waited_any: bool = False
         self._in_nested_scope: int = 0
-        self._lazy_proxies: List[Tuple[ast.ClassDef, set[str], dict[ast.Call, str], bool]] = []
+        self._lazy_proxies: List[Tuple[
+            ast.ClassDef, set[str], dict[ast.Call, tuple[str, ast.Call | None]], set[ast.Call], bool,
+        ]] = []
 
     @property
     def in_hotpath(self) -> bool:
@@ -946,6 +986,8 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         self._func_stack.append(node.name)
         self._lexical_scope.append(("function", node.name))
         self._func_nodes.append(node)
+        parent_bindings = self._shortcut_bindings
+        self._shortcut_bindings = _shortcut_bindings(node, self.module_containers)
         outer_shapes, self.shape_aliases = self.shape_aliases, {}
         outer_tuple_shapes, self.tuple_shape_aliases = self.tuple_shape_aliases, {}
         outer_changed, self.changed_shape_aliases = self.changed_shape_aliases, set()
@@ -988,6 +1030,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         self._func_stack.pop()
         self._lexical_scope.pop()
         self._func_nodes.pop()
+        self._shortcut_bindings = parent_bindings
         self.shape_aliases = outer_shapes
         self.tuple_shape_aliases = outer_tuple_shapes
         self.changed_shape_aliases = outer_changed
@@ -1008,13 +1051,13 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
     def _check_lazy_proxies(self, func: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         if not self._lazy_proxies:
             return
-        for cls_node, lazy_methods, waits, deferred in self._lazy_proxies:
+        for cls_node, lazy_methods, waits, executors, deferred in self._lazy_proxies:
             cls_name = cls_node.name
             changed = _py_hits_lines(cls_node, self.changed_lines)
             key, prior_key = self._occurrence(cls_node, "lazy", cls_name)
             method_list = ",".join(sorted(lazy_methods))
             pending, escaped, edited = (
-                _lazy_proxy_flow(func, cls_node, waits, deferred, self.changed_lines)
+                _lazy_proxy_flow(func, cls_node, waits, executors, deferred, self.changed_lines)
                 if self.in_hotpath else (False, False, False)
             )
             if pending:
@@ -1110,17 +1153,17 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
             return None
         full = self._producer_name(value, shadowed)
         if full == "asyncio.create_task":
-            return "result"
+            return "result", None
         if full.startswith(PY_BG_MODULES) and full.rsplit(".", 1)[-1] in {"Thread", "Process"}:
-            return "join"
+            return "join", None
         if isinstance(value.func, ast.Attribute):
             receiver = value.func.value
-            operation = (
+            executor = (
                 executors.get(receiver.id) if isinstance(receiver, ast.Name)
-                else self._executor_method(receiver, shadowed)
+                else (self._executor_method(receiver, shadowed), receiver)
             )
-            if operation is not None and operation == value.func.attr:
-                return "result"
+            if executor and executor[0] == value.func.attr:
+                return "result", executor[1]
         return None
 
     def _wait_handles(self, func):
@@ -1143,23 +1186,24 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                     executor = executors.get(value.id)
                     handle = handles.get(value.id)
                 else:
-                    executor = self._executor_method(value, shadowed)
+                    operation = self._executor_method(value, shadowed)
+                    executor = (operation, value) if operation else None
                     wait = self._background_wait(value, executors, shadowed)
-                    handle = (value, wait, position) if wait else None
+                    handle = (value, wait[0], position, wait[1]) if wait else None
                 for target in targets:
                     if isinstance(target, ast.Name) and counts[target.id] == 1:
                         if executor:
                             executors[target.id] = executor
                         if handle:
-                            handles[target.id] = (*handle[:2], position)
+                            handles[target.id] = (*handle[:2], position, handle[3])
             elif (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
                     and isinstance(stmt.value.func, ast.Attribute) and stmt.value.func.attr == "start"
                     and isinstance(stmt.value.func.value, ast.Name)):
                 if (handle := handles.get(stmt.value.func.value.id)) and handle[1] == "join":
                     started[handle[0]] = position
         handles = {
-            name: (origin, wait, max(position, started.get(origin, position)))
-            for name, (origin, wait, position) in handles.items()
+            name: (origin, wait, max(position, started.get(origin, position)), executor)
+            for name, (origin, wait, position, executor) in handles.items()
             if wait != "join" or origin in started
         }
         return handles, counts, executors, shadowed
@@ -1176,15 +1220,17 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                     if name in bindings:
                         deferred = True
                     else:
-                        origins[handle[0]] = handle[1]
-            elif call.func.attr == "result" and self._background_wait(receiver, executors, shadowed) == "result":
-                deferred = True
+                        origins[handle[0]] = (handle[1], handle[3])
+            elif call.func.attr == "result":
+                wait = self._background_wait(receiver, executors, shadowed)
+                deferred |= bool(wait and wait[0] == "result")
         return origins, deferred
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         if self._func_stack or _py_hits_lines(node, self.changed_lines):
             lazy_methods = set()
             origins = {}
+            executors = set()
             deferred = False
             captured = None
             for item in node.body:
@@ -1207,14 +1253,18 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                 lazy_methods.add(item.name)
                 if self._func_nodes:
                     if captured is None:
-                        handles, _, _, _ = self._wait_handles(self._func_nodes[-1])
+                        host = self._func_nodes[-1]
+                        handles, _, _, shadowed = self._wait_handles(host)
                         captured = {name: handle for name, handle in handles.items() if handle[2][0] < node.lineno}
+                        executors = {
+                            call for call in _scope_nodes(host.body) if self._executor_method(call, shadowed)
+                        }
                     item_origins, item_deferred = self._proxy_wait_origins(item, waits, captured)
                     origins.update(item_origins)
                     deferred |= item_deferred
             if lazy_methods:
                 if self._func_stack:
-                    self._lazy_proxies.append((node, lazy_methods, origins, deferred))
+                    self._lazy_proxies.append((node, lazy_methods, origins, executors, deferred))
                 else:
                     method_list = ",".join(sorted(lazy_methods))
                     self._add(
@@ -1262,13 +1312,16 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         had_fallback, was_tile_only = self.prior.shape_branch_states.get(prior_key, (False, False))
         return (had_fallback and not has_fallback) or (was_tile_only and not tile_only)
 
+    def _shortcut_name(self, node):
+        return _shortcut_name_at(node, self._shortcut_bindings)
+
     def visit_If(self, node: ast.If) -> None:
         terms = node.test.values if isinstance(node.test, ast.BoolOp) else (node.test,)
         channels = {c: channel for c in terms if (channel := _rgb_guard(c)) is not None}
         exempt = _rgb_layout_exemptions(node, channels) if channels else set()
         changed = self._condition_changed(node.test)
         following = self._next_stmts.get(id(node), [])
-        has_fallback = _has_real_fallback(node, following)
+        has_fallback = _has_real_fallback(node, following, self._shortcut_name)
         tile_only = _is_tile_config_only_body(node.body) and (not node.orelse or _is_tile_config_only_body(node.orelse))
         test = ast.dump(node.test)
         branch_degraded = self._shape_branch_degraded(node.test, ("if", test), has_fallback, tile_only)
@@ -1287,7 +1340,7 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                 if isinstance(child, ast.If) and isinstance(child.test, ast.Compare) and len(child.test.ops) == 1:
                     child_following = node.body[index + 1:]
                     child_tile_only = _is_tile_config_only_body(child.body) and (not child.orelse or _is_tile_config_only_body(child.orelse))
-                    child_fallback = _has_real_fallback(child, child_following)
+                    child_fallback = _has_real_fallback(child, child_following, self._shortcut_name)
                     nested_key = ("nested_if", test, ast.dump(child.test))
                     child_degraded = self._shape_branch_degraded(child.test, nested_key, child_fallback, child_tile_only)
                     if changed or self._condition_changed(child.test) or child_degraded:
@@ -1300,7 +1353,8 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_IfExp(self, node: ast.IfExp) -> None:
-        has_fallback = not _is_shortcut_expr(node.body) and not _is_shortcut_expr(node.orelse)
+        has_fallback = (not _is_shortcut_expr(node.body, self._shortcut_name)
+                        and not _is_shortcut_expr(node.orelse, self._shortcut_name))
         degraded = self._shape_branch_degraded(node.test, ("ifexp", ast.dump(node.test)), has_fallback)
         if self._condition_changed(node.test) or degraded:
             self._inspect_cond(node.test, has_fallback=has_fallback)
@@ -1345,12 +1399,13 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
     def visit_Match(self, node: ast.Match) -> None:
         self.visit(node.subject)
         has_default_fallback = any(
-            isinstance(c.pattern, ast.MatchAs) and c.pattern.pattern is None and not _is_shortcut_body(c.body)
+            isinstance(c.pattern, ast.MatchAs) and c.pattern.pattern is None
+            and not _is_shortcut_body(c.body, self._shortcut_name)
             for c in node.cases
         )
         for case in node.cases:
             outer, self.shape_aliases = self.shape_aliases, self.shape_aliases.copy()
-            case_fallback = has_default_fallback and not _is_shortcut_body(case.body)
+            case_fallback = has_default_fallback and not _is_shortcut_body(case.body, self._shortcut_name)
             match_key = ("match", ast.dump(node.subject), ast.dump(case.pattern))
             case_degraded = self._shape_branch_degraded(case.pattern, match_key, case_fallback)
 

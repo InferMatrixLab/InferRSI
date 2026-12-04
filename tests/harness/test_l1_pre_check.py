@@ -53,19 +53,22 @@ def _inspect_handoff(
     return handoff, base_id, cand_id, version
 
 
-def test_indexed_kernel_result_routes_to_l1_shape_sweep(tmp_path):
+@pytest.mark.parametrize(("setup", "fallback"), [
+    ("", "    return general(x)[0]\n"),
+    ("    out = general(x)\n    result = out\n", "    return result[0]\n"),
+])
+def test_indexed_kernel_result_routes_to_l1_shape_sweep(tmp_path, setup, fallback):
     path = "vllm/v1/worker/runner.py"
     common = (
         "def fast(x):\n    return (x + x, None)\n"
         "def general(x):\n    return (x * 2, None)\n"
         "def forward(x, num_tokens):\n"
     )
-    fallback = "    return general(x)[0]\n"
     candidate = (
-        common + "    if num_tokens in {16, 64}:\n        return fast(x)[0]\n" + fallback
+        common + setup + "    if num_tokens in {16, 64}:\n        return fast(x)[0]\n" + fallback
     )
     handoff, base_id, cand_id, version = _inspect_handoff(
-        tmp_path, {path: common + fallback}, {path: candidate}
+        tmp_path, {path: common + setup + fallback}, {path: candidate}
     )
     result = l1_gate.admit_handoff(
         handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,

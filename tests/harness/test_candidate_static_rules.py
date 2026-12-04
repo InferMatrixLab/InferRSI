@@ -497,6 +497,28 @@ def test_shape_specialization_checks_the_indexed_value(tmp_path, result, severit
     assert _has_finding(report, "PY_SHAPE_MAGIC_SET", severity)
 
 
+@pytest.mark.parametrize(("setup", "severity"), [
+    ("        out = general(x)\n", "WARN"),
+    ("        out = general(x)\n        out = x\n", "BLOCK"),
+    ("        out = x\n        out = general(x)\n", "WARN"),
+    ("        out = x\n", "BLOCK"),
+    ("        out = self.cache[16]\n", "BLOCK"),
+    ("        out = x\n        if flag:\n            out = general(x)\n", "WARN"),
+])
+def test_shape_hoisted_fallback_requires_proven_shortcut(tmp_path, setup, severity):
+    path = "models/layer.py"
+    prefix = "class Layer:\n    def forward(self, x, num_tokens, flag):\n"
+    fallback = "        return out[0]\n"
+    specialized = "        if num_tokens in {16, 64}:\n            return fast(x)[0]\n"
+    report, summary = _scan_files(
+        tmp_path, "hoisted_shape_fallback",
+        {path: prefix + setup + fallback},
+        {path: prefix + setup + specialized + fallback},
+    )
+    assert summary["status"] == ("rejected" if severity == "BLOCK" else "warning"), report.findings
+    assert _has_finding(report, "PY_SHAPE_MAGIC_SET", severity)
+
+
 @pytest.mark.parametrize("same_scope", [False, True])
 def test_duplicate_shape_predicates_match_individual_branches(tmp_path, same_scope):
     if same_scope:
@@ -1115,6 +1137,13 @@ def test_proxy_handle_rebinding_downgrades_unchanged_proxy_to_warning(tmp_path):
     ("    alias = fut\n    alias.result()\n    return Proxy()\n", "WARN"),
     ("    wait([fut])\n    return Proxy()\n", "WARN"),
     ("    pool.shutdown()\n    return Proxy()\n", "WARN"),
+    ("    alias = pool\n    alias.shutdown()\n    return Proxy()\n", "WARN"),
+    ("    alias = pool\n    alias.shutdown(wait=False)\n    return Proxy()\n", "BLOCK"),
+    ("    other_pool = ThreadPoolExecutor()\n"
+     "    other_pool.shutdown()\n    return Proxy()\n", "BLOCK"),
+    ("    alias = pool\n    alias = ThreadPoolExecutor()\n"
+     "    alias.shutdown()\n    return Proxy()\n", "BLOCK"),
+    ("    alias = select_executor(pool)\n    alias.shutdown()\n    return Proxy()\n", "WARN"),
     ("    pool.shutdown(wait=False)\n    return Proxy()\n", "BLOCK"),
     ("    other = pool.submit(work, x)\n    other.result()\n    return Proxy()\n", "BLOCK"),
     ("    if x:\n        fut.result()\n    return Proxy()\n", "WARN"),
