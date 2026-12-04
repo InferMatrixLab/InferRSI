@@ -1,10 +1,10 @@
 {
   "archive": {
-    "bytes": 20798411,
-    "file": "box-vllm-omni-910b1-937-v2.tar.gz",
+    "bytes": 20798661,
+    "file": "box-vllm-omni-910b1-937-v3.tar.gz",
     "files": 42,
     "format": "tar+gzip",
-    "id": "box-vllm-omni-910b1-937-v2",
+    "id": "box-vllm-omni-910b1-937-v3",
     "key_files": {
       "configuration": "box-vllm-omni-910b1-937/hot/evidence.json",
       "control": "box-vllm-omni-910b1-937/receipt_index.json",
@@ -12,10 +12,10 @@
     },
     "retention_owner": "Dong1017",
     "root": "box-vllm-omni-910b1-937",
-    "sha256": "16603571b4300077cdd5361f686f77a1253ff3670ea6f56e842780c06400f5c5",
+    "sha256": "0dc328f1b1fdf23e4d6f62ed51c0c8049d187c352576a647c5ed1e92a5ae3e3f",
     "source_revision": "d79299f9c9c73ec759738b8f1d7f30776d447cd1",
-    "uncompressed_bytes": 21331011,
-    "url": "https://github.com/Dong1017/OmniRSI/releases/download/evidence-pr937-box-omni-910b1-v2/box-vllm-omni-910b1-937-v2.tar.gz"
+    "uncompressed_bytes": 21331532,
+    "url": "https://github.com/Dong1017/OmniRSI/releases/download/evidence-pr937-box-omni-910b1-v3/box-vllm-omni-910b1-937-v3.tar.gz"
   },
   "availability_limits": [
     "Archive media and runtime logs are published as a Dong1017 fork Release asset; verify bytes with tools/verify_evidence_archive.py --download.",
@@ -37,7 +37,7 @@
       "--index-out",
       "receipt_index.json",
       "--archive-id",
-      "box-vllm-omni-910b1-937-v2",
+      "box-vllm-omni-910b1-937-v3",
       "--expected-calls",
       "8"
     ],
@@ -45,7 +45,7 @@
       {
         "path": "box-vllm-omni-910b1-937/receipt_index.json",
         "role": "control",
-        "sha256": "c4be72c7444d66efc96f9a9d19c4afd9b202618d6fa40647d43ed59e0b63a460"
+        "sha256": "9d55e9a2e6c07f7b1136e6b1d55ab5b0ebfdb7b9a6f8d5fb1fa98a8fe7c94051"
       },
       {
         "path": "box-vllm-omni-910b1-937/hot/evidence.json",
@@ -55,9 +55,10 @@
       {
         "path": "box-vllm-omni-910b1-937/audit_pilot.py",
         "role": "validator",
-        "sha256": "f48f2ff4c9ee4d0bdd08ee764054e686da728bdc77bb75a7a61fa9aff02b32af"
+        "sha256": "3a1af5353981ad8304d35c1758b50a824c595d65a10259749fcef9d23d192184"
       }
     ],
+    "receipt_index": "receipt_index.json",
     "relative_tolerance": 0,
     "summary": "results/summary.json",
     "trials": "results/trials.jsonl"

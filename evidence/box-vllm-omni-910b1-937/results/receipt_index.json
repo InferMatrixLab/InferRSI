@@ -218,6 +218,10 @@
     "rollback_verdict": "pass",
     "verified": true
   },
+  "excluded": [
+    "full_audit.json",
+    "receipt_index.json"
+  ],
   "files": [
     {
       "path": "audit.stderr.log",
@@ -231,8 +235,8 @@
     },
     {
       "path": "audit_pilot.py",
-      "sha256": "f48f2ff4c9ee4d0bdd08ee764054e686da728bdc77bb75a7a61fa9aff02b32af",
-      "size": 40149
+      "sha256": "3a1af5353981ad8304d35c1758b50a824c595d65a10259749fcef9d23d192184",
+      "size": 40601
     },
     {
       "path": "cold-candidate/arm.stderr.log",
@@ -416,7 +420,7 @@
     },
     {
       "path": "results/trials.jsonl",
-      "sha256": "65e21d5da62708dd1b72a549452be265a9c0f992433833081f20d8fd3ddbf491",
+      "sha256": "e7f19de881e54a881adc8dc567100bdceef94f942d72225decf4ea9b5ddec6f4",
       "size": 1550
     }
   ],

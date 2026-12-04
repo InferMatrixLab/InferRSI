@@ -73,7 +73,7 @@ python tests/box/repos/vllm_omni/audit_pilot.py \
   --root "$RUN_DIR" --output "$RUN_DIR/full_audit.json" \
   --results-dir "$RUN_DIR/results" \
   --index-out "$RUN_DIR/receipt_index.json" \
-  --archive-id box-vllm-omni-910b1-937-v2 --expected-calls 8
+  --archive-id box-vllm-omni-910b1-937-v3 --expected-calls 8
 ```
 
 `receipt_index.json` lists every bundle file with its size and SHA-256 plus each
@@ -86,3 +86,6 @@ by the archive manifest.
 in the shape `tools/verify_evidence_archive.py --recomputed` compares, so a
 reviewer can replay the archive and reproduce both files. `--expected-calls`
 freezes the on-path witness count instead of deriving it from the arm under test.
+The index is written after those files in one invocation; a later replay that
+rewrites them leaves a stale digest, so rebuild the index before packaging and
+republishing the archive.

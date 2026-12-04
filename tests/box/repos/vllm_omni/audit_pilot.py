@@ -766,15 +766,24 @@ def _bundle_path(value: Any, root: Path) -> str | None:
 
 
 def build_receipt_index(root_dir: Path, report: dict[str, Any]) -> dict[str, Any]:
-    """Build an immutable, path-relative index of a pilot run bundle."""
+    """Build an immutable, path-relative index of a pilot run bundle.
+
+    Run this after every file in the bundle is final. The index records the bytes that
+    exist when it is written, so generating it before a replay rewrites results/ leaves
+    a stale digest that readers cannot reproduce.
+    """
     root = Path(root_dir)
-    files = []
+    files, excluded = [], []
     for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.name in _INDEX_EXCLUDED:
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root).as_posix()
+        if path.name in _INDEX_EXCLUDED:
+            excluded.append(relative)
             continue
         files.append(
             {
-                "path": path.relative_to(root).as_posix(),
+                "path": relative,
                 "size": path.stat().st_size,
                 "sha256": _sha256_file(path),
             }
@@ -793,6 +802,7 @@ def build_receipt_index(root_dir: Path, report: dict[str, Any]) -> dict[str, Any
     return {
         "run": root.name,
         "files": files,
+        "excluded": excluded,
         "arms": arms,
         "audit": {
             "verified": report["verified"],
@@ -929,11 +939,14 @@ def write_replay_results(
     out.mkdir(parents=True, exist_ok=True)
     rows = _replay_rows(root, report, archive_id)
     (out / "trials.jsonl").write_text(
-        "\n".join(json.dumps(row, sort_keys=True) for row in rows) + "\n", encoding="utf-8"
+        "\n".join(json.dumps(row, sort_keys=True) for row in rows) + "\n",
+        encoding="utf-8",
+        newline="\n",
     )
     (out / "summary.json").write_text(
         json.dumps(replay_summary(root, report), indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
+        newline="\n",
     )
 
 
@@ -966,13 +979,13 @@ def main(argv: list[str] | None = None) -> int:
     report = audit_pilot_bundle(root, expected_calls=args.expected_calls)
     rendered = json.dumps(report, indent=2, sort_keys=True)
     if args.output:
-        Path(args.output).write_text(rendered + "\n", encoding="utf-8")
+        Path(args.output).write_text(rendered + "\n", encoding="utf-8", newline="\n")
     if args.results_dir:
         write_replay_results(root, report, Path(args.results_dir), args.archive_id or root.name)
     if args.index_out:
         index = build_receipt_index(root, report)
         Path(args.index_out).write_text(
-            json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+            json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
         )
     print(rendered)
     return 0 if report["verified"] else 1

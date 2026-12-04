@@ -10,3 +10,7 @@ checks and eight decoded media comparisons; cold-to-cold parity is `exact`.
 - [full_audit.json](full_audit.json): auditor output for the archive
 - [core-integrity.json](core-integrity.json): SHA-256 of the retained files
 - [artifacts.json](artifacts.json): archive authority
+
+`receipt_index.json` is written last, after `trials.jsonl` and `summary.json` are
+final for the published `--archive-id`. A replay that rewrites those files
+requires rebuilding the index and publishing a new archive version.

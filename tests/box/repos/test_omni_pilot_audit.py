@@ -461,6 +461,30 @@ def test_receipt_index_lists_bundle_files_without_absolute_paths(tmp_path: Path)
         assert arm["mp4_file"] is None or not Path(arm["mp4_file"]).is_absolute()
 
 
+def test_receipt_index_records_the_files_it_excludes(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    report = _audit(tmp_path, media_map)
+    (tmp_path / "full_audit.json").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "receipt_index.json").write_text("{}\n", encoding="utf-8")
+    index = build_receipt_index(tmp_path, report)
+    assert index["excluded"] == ["full_audit.json", "receipt_index.json"]
+    paths = {entry["path"] for entry in index["files"]}
+    assert paths.isdisjoint(index["excluded"])
+
+
+def test_receipt_index_tracks_trials_rewritten_by_replay(tmp_path: Path):
+    media_map = _write_bundle(tmp_path)
+    report = _audit(tmp_path, media_map)
+    out = tmp_path / "replay" / "results"
+    write_replay_results(tmp_path, report, out, "box-vllm-omni-910b1-937-v1")
+    stale = {entry["path"]: entry["sha256"] for entry in build_receipt_index(tmp_path, report)["files"]}
+    write_replay_results(tmp_path, report, out, "box-vllm-omni-910b1-937-v2")
+    final = {entry["path"]: entry["sha256"] for entry in build_receipt_index(tmp_path, report)["files"]}
+    shipped = hashlib.sha256((out / "trials.jsonl").read_bytes()).hexdigest()
+    assert final["replay/results/trials.jsonl"] == shipped
+    assert stale["replay/results/trials.jsonl"] != shipped
+
+
 def test_replay_results_match_verifier_contract(tmp_path: Path):
     media_map = _write_bundle(tmp_path)
     report = _audit(tmp_path, media_map)

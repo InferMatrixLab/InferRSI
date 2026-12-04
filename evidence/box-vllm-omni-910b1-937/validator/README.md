@@ -9,7 +9,7 @@ cleanup. Replay from the extracted archive root:
 python audit_pilot.py --root box-vllm-omni-910b1-937 \
   --output full_audit.json --results-dir results \
   --index-out receipt_index.json \
-  --archive-id box-vllm-omni-910b1-937-v2 --expected-calls 8
+  --archive-id box-vllm-omni-910b1-937-v3 --expected-calls 8
 ```
 
 `parent_source.py` is the unmodified module source the patch is applied to.
