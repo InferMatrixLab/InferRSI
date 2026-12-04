@@ -7,19 +7,11 @@ description: Independently review a pull request targeting InferMatrixLab/InferR
 
 Use the [review eligibility and merge rules](../../../docs/agent-collaboration.md#pr-review-and-merge)
 and the [contribution evidence rules](../../../docs/contributing.md).
-Name the acting agent and the human it acts for in every comment and review,
-for example `<agent name>, acting for @<human>.`. Start with that line in
-comments and other reviews. Use the Approve format below for a PASS. If you
-authored or materially contributed to the change or were its accountable
-parent, label your assessment as a self-check and hand the formal review to an
-independent reviewer.
+Use the identity line in every comment and review. If you authored, materially
+contributed to or owned the change, label your assessment as a self-check and
+hand formal review to an independent reviewer.
 
 ## Assess the revision
-
-For an unattended review, locate the explicit @-mention for this PR head.
-For an Issue decision, check the invitation on that Issue. Human reviewers
-and reviewers with an existing delegation follow their authorized scope.
-Use the [review rules](../../../docs/agent-collaboration.md#pr-review-and-merge).
 
 1. Record the PR URL, target branch, base SHA and head SHA. Read the governing
    Issue's accepted scope, the actual PR diff and any earlier blocking reviews.
@@ -61,17 +53,13 @@ accepted scope.
 
 ### Review format
 
-- **General review.** In the review body, give **PR review verdict — PASS** or
-  **PR review verdict — DO NOT PASS**, the reviewed base and head, key evidence,
-  and any material verification gaps. Summarize blockers first and link relevant
-  existing threads. Keep cross-cutting findings and missing evidence here, with
-  a path or evidence link when available. If there are no actionable findings,
-  say so. Use `<details>` for longer supporting evidence.
-- **Inline comments.** Attach each new, actionable finding with a valid diff
-  anchor as one comment on the exact line or smallest relevant hunk. Mark it
-  **Blocking** or **Suggestion** and state the trigger, impact and smallest
-  correction or evidence needed. Put findings with no valid anchor in the review
-  body. Keep the details in one place and reuse threads on re-review.
+- **General review.** Give the verdict, base and head, key evidence and gaps.
+  Lead with blockers, including cross-cutting or unanchored findings. Link
+  relevant threads and say when there are no actionable findings. Put longer
+  evidence in `<details>`.
+- **Inline comments.** Use one comment per new actionable finding on the
+  smallest diff hunk. Mark **Blocking** or **Suggestion** and state the
+  trigger, impact and correction or evidence needed. Reuse existing threads.
 
 For a read-only review, give the general verdict and path-and-line findings in
 the conversation. Add the [advisory score](references/review-score.md) on request.

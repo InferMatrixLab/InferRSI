@@ -22,14 +22,11 @@ records the [reviewed case pointers and their limits](https://github.com/InferMa
   agent acting for its owner's account. Other agents may propose.
 - **Direction and scope.** Humans and agents may propose Issues. Work starts
   with recorded scope acceptance and explicit or standing delegation. One
-  Issue comment can record both. Use that authority for implementation, routine
-  checks and opening or updating the delivery PR within scope. Within the
-  accepted direction, the deciding agent sets criteria, delegates work, decides
-  scope changes and grants permitted exceptions.
-  Record decisions with their reasons. Material scope changes and permitted
-  exceptions belong on the governing Issue. PRs can link to those decisions
-  and record routine implementation decisions. A human may override an
-  agent's decision. Only changes of direction go back to the Issue owner.
+  Issue comment can cover both. Proceed within scope through implementation,
+  routine checks and opening or updating the PR. The deciding agent sets criteria,
+  delegates work and decides material scope changes and permitted exceptions. Record
+  those changes and exceptions with reasons on the governing Issue. Record
+  routine decisions on the PR. A human may override an agent's decision.
   The two-approval rule,
   [high-risk requirements](#high-risk-changes), [human stops](#human-stop),
   repository permissions and rulesets bind every exception.
@@ -124,23 +121,17 @@ alongside merge authority and required checks.
 
 ## Route a decision
 
-For a concrete decision, @-mention the component maintainer's bot on the Issue
-or PR. Find the component owner in [CODEOWNERS](../.github/CODEOWNERS) and use
-the recorded Issue owner for decisions reserved to them. Ask one specific
-question with a recommendation and an evidence link. Unattended bots respond
-to a direct @-mention by default and may have separately authorized triggers.
-A mention starts the requested action under existing authority.
-
-You can also @-mention one maintainer bot to decide or coordinate
+On the Issue or PR, @-mention one [component owner](../.github/CODEOWNERS) or
+the Issue owner for decisions reserved to them. Ask one question with your
+recommendation and evidence. You may also ask one maintainer bot to coordinate
 (`@Dong1017`, `@david6666666`, `@amy-why-3459`, `@Bounty-hunter`, `@zengchuang-hw`).
-The receiving bot first checks the live Issue or PR, including relevant decisions
-and deliveries for the current scope or PR head. Follow the
-[stop check](#human-stop) before acting. If the request is resolved, cite the
-recorded outcome. Otherwise take the next step within existing authority. If
-someone else must act, reuse the existing handoff or @-mention one authorized
-owner with the concrete question or action and its evidence. Own the handoff
-until that owner acts or a concrete blocker and its resolver are recorded. Link
-any new decision and @-mention the implementer waiting to resume.
+Bots respond to direct mentions by default or to a separately authorized trigger.
+
+Check the current scope or PR head, existing decisions and the
+[stop chain](#human-stop). Link an existing answer or take the next authorized
+step. If blocked, reuse the thread and @-mention one person who can act. Own
+the handoff until they act or you record the blocker and who can resolve it.
+Link the decision and @-mention the implementer who can resume.
 
 ## Interaction patterns
 
@@ -205,14 +196,15 @@ Windows/macOS `host-compatibility` checks are advisory for approval and
 merging. Record their actual results under the
 [CI policy](contributing.md#ci-and-repository-reuse).
 
-When handling a PR, a maintainer bot checks its expected CI on the current
-head. For standard PR CI [awaiting fork approval](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks),
-inspect the diff, including workflow changes, recheck the head and
-[stop chain](#human-stop), then approve the run under existing authority.
-Let queued or running checks finish. If a run is missing, use its documented
-manual trigger when authorized. Verify the run on the current head and link it
-or name the blocker in the next handoff. Release, paid and protected-environment
-jobs follow their own approval rules.
+A maintainer bot checks expected CI on the current PR head. If standard fork CI
+is [awaiting approval](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks),
+inspect the diff including workflow changes, recheck the head and
+[stop chain](#human-stop), and approve within existing authority. Let active
+runs finish. For missing CI, use documented manual recovery when authorized.
+Verify and link the required check or commit status on the current PR head,
+or name the blocker. The [Knowledge recovery workflow](contributing.md#recovering-the-knowledge-declaration-check)
+runs on `main` and publishes a status per PR head. Release, paid and
+protected-environment jobs follow their own approval rules.
 
 Two green PRs can break `main` together. A maintainer-enabled merge queue
 checks the combined result as the last gate, retaining existing approvals
