@@ -1416,12 +1416,22 @@ def test_openai_compatible_provider_settles_malformed_content_and_continues_roun
     assert budget["total_output_tokens"] == 144
 
 
+def _nested_dict(depth: int) -> dict[str, object]:
+    node: dict[str, object] = {}
+    for _ in range(depth):
+        node = {"a": node}
+    return node
+
+
 def test_openai_compatible_provider_class1_trusted_identity_usage_invalid_proposals(tmp_path):
     """Trusted id and usage with invalid proposals settle once per round and keep advancing."""
     from inferrsi.apps.workflows.indexer_evolution import make_openai_compatible_provider
 
     corpus = _copy_ranking_corpus(tmp_path)
     space = RankingSpace(bounds={"applicability": (0.0, 6.0, 1.0)}, base=DEFAULT_RANKING_POLICY)
+    depth_128 = _nested_dict(128)
+    depth_129 = _nested_dict(129)
+    depth_200 = _nested_dict(200)
     responses = [
         {
             "id": "chatcmpl-null",
@@ -1433,6 +1443,17 @@ def test_openai_compatible_provider_class1_trusted_identity_usage_invalid_propos
                 }
             ],
             "usage": {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110},
+        },
+        {
+            "id": "chatcmpl-json-null",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "null"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 105, "completion_tokens": 11},
         },
         {
             "id": "chatcmpl-array",
@@ -1479,6 +1500,39 @@ def test_openai_compatible_provider_class1_trusted_identity_usage_invalid_propos
             "usage": {"prompt_tokens": 135, "completion_tokens": 16},
         },
         {
+            "id": "chatcmpl-depth-128",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": json.dumps(depth_128)},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 138, "completion_tokens": 17},
+        },
+        {
+            "id": "chatcmpl-depth-129",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": json.dumps(depth_129)},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 139, "completion_tokens": 17},
+        },
+        {
+            "id": "chatcmpl-depth-200",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": json.dumps(depth_200)},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 140, "completion_tokens": 18},
+        },
+        {
             "id": "chatcmpl-deep",
             "choices": [
                 {
@@ -1490,7 +1544,7 @@ def test_openai_compatible_provider_class1_trusted_identity_usage_invalid_propos
                     "finish_reason": "stop",
                 }
             ],
-            "usage": {"prompt_tokens": 140, "completion_tokens": 18},
+            "usage": {"prompt_tokens": 145, "completion_tokens": 19},
         },
     ]
     call_index = {"n": 0}
@@ -1511,8 +1565,8 @@ def test_openai_compatible_provider_class1_trusted_identity_usage_invalid_propos
             baseline_name="default",
             space=space,
             evolution_config={
-                "max_rounds": 6,
-                "total_budget_units": 6.0,
+                "max_rounds": 10,
+                "total_budget_units": 10.0,
                 "call_reservation_units": 1.0,
                 "context_bytes": 65536,
             },
@@ -1521,37 +1575,131 @@ def test_openai_compatible_provider_class1_trusted_identity_usage_invalid_propos
             skill_root=corpus,
         )
 
-    assert call_index["n"] == 6
+    assert call_index["n"] == 10
     assert report["status"] == "completed_h0_retained"
     assert report["stop_reason"] == "max_rounds_exhausted"
-    assert [rnd["outcome"] for rnd in report["rounds"]] == ["rejected_proposal"] * 6
+    assert [rnd["outcome"] for rnd in report["rounds"]] == ["rejected_proposal"] * 10
     assert all("provider_error" not in rnd for rnd in report["rounds"])
 
     expected_receipts = [
-        ("chatcmpl-null", "TypeError"),
-        ("chatcmpl-array", None),
-        ("chatcmpl-empty", "IndexError"),
-        ("chatcmpl-overflow", "ValueError"),
-        ("chatcmpl-nan", "ValueError"),
-        ("chatcmpl-deep", "RecursionError"),
+        ("chatcmpl-null", "TypeError", None),
+        ("chatcmpl-json-null", "TypeError", None),
+        ("chatcmpl-array", "TypeError", None),
+        ("chatcmpl-empty", "IndexError", None),
+        ("chatcmpl-overflow", "ValueError", None),
+        ("chatcmpl-nan", "ValueError", None),
+        ("chatcmpl-depth-128", None, depth_128),
+        ("chatcmpl-depth-129", "ValueError", None),
+        ("chatcmpl-depth-200", "ValueError", None),
+        ("chatcmpl-deep", "RecursionError", None),
     ]
-    for idx, (expected_sid, expected_err) in enumerate(expected_receipts, start=1):
+    for idx, (expected_sid, expected_err, expected_proposal) in enumerate(
+        expected_receipts, start=1,
+    ):
         settlement = json.loads(
             (out_dir / f"evolver_jobs/round_{idx:03d}/settlement.json").read_text(encoding="utf-8")
         )
         assert settlement["session_id"] == expected_sid
         assert settlement["native_receipt"].get("proposal_parse_error") == expected_err
+        assert settlement["proposal"] == expected_proposal
 
     budget = report["budget"]
-    assert budget["evolver_calls_submitted"] == 6
-    assert budget["evolver_calls_reconciled"] == 6
-    assert len(budget["settled_job_ids"]) == 6
-    assert budget["spent_units"] == pytest.approx(6.0)
+    assert budget["evolver_calls_submitted"] == 10
+    assert budget["evolver_calls_reconciled"] == 10
+    assert len(budget["settled_job_ids"]) == 10
+    assert budget["spent_units"] == pytest.approx(10.0)
     assert budget["reserved_units"] == pytest.approx(0.0)
     assert budget["uncertain_calls"] == []
     assert budget["usage_tokens_known"] is True
-    assert budget["total_input_tokens"] == 735
-    assert budget["total_output_tokens"] == 71
+    assert budget["total_input_tokens"] == 1262
+    assert budget["total_output_tokens"] == 135
+
+
+def test_openai_compatible_provider_valid_proposal_with_omitted_usage_settles(tmp_path):
+    """Valid proposals from endpoints omitting usage settle once with usage_tokens_known=False."""
+    from inferrsi.apps.workflows.indexer_evolution import make_openai_compatible_provider
+
+    corpus = _copy_ranking_corpus(tmp_path)
+    space = RankingSpace(bounds={"applicability": (0.0, 6.0, 1.0)}, base=DEFAULT_RANKING_POLICY)
+    current: dict[str, object] = {"include_null_usage": False, "sid": "", "calls": 0}
+
+    def _respond(req_doc: dict):
+        current["calls"] = int(current["calls"]) + 1
+        context = json.loads(req_doc["messages"][1]["content"])
+        parent = context["parent_rule"]
+        first_ev = context["evidence"][0]
+        proposal = {
+            "parent_rule_id": parent["id"],
+            "parent_config_sha256": parent["config_sha256"],
+            "candidate_id": "cand-no-usage",
+            "weight_overrides": {"applicability": 6.0},
+            "hypothesis": "Raise applicability weight on endpoint without usage reporting.",
+            "cited_evidence": [
+                {"evidence_id": first_ev["evidence_id"], "sha256": first_ev["sha256"]},
+            ],
+            "applicability": "ranking-corpus development queries",
+        }
+        payload: dict[str, object] = {
+            "id": current["sid"],
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": json.dumps(proposal)},
+                    "finish_reason": "stop",
+                }
+            ],
+        }
+        if current["include_null_usage"]:
+            payload["usage"] = None
+        return payload
+
+    with _loopback_provider_server(_respond) as base_url:
+        provider = make_openai_compatible_provider(
+            base_url=base_url, model="test-model", timeout_seconds=10.0,
+        )
+        for case_name, include_null_usage in (("absent_usage", False), ("null_usage", True)):
+            current["include_null_usage"] = include_null_usage
+            current["sid"] = f"chatcmpl-{case_name}"
+            current["calls"] = 0
+            out_dir = tmp_path / f"evo_valid_{case_name}"
+            report = run_indexer_evolution(
+                output_dir=out_dir,
+                dev_query_suite=_ranking_corpus_suite("development"),
+                baseline_name="default",
+                space=space,
+                evolution_config={
+                    "max_rounds": 2,
+                    "total_budget_units": 2.0,
+                    "call_reservation_units": 1.0,
+                    "context_bytes": 65536,
+                },
+                evolver_mode="provider",
+                provider_submit_fn=provider,
+                skill_root=corpus,
+            )
+            assert current["calls"] == 1, case_name
+            assert report["status"] == "ready_for_holdout", case_name
+            assert len(report["rounds"]) == 1, case_name
+            rnd = report["rounds"][0]
+            assert rnd["outcome"] == "frozen_for_holdout", case_name
+            assert rnd["proposal"]["candidate_id"] == "cand-no-usage", case_name
+            assert rnd["settlement"]["status"] == "reconciled", case_name
+            assert rnd["settlement"]["usage"] is None, case_name
+            settlement = json.loads(
+                (out_dir / "evolver_jobs/round_001/settlement.json").read_text(encoding="utf-8")
+            )
+            assert settlement["session_id"] == f"chatcmpl-{case_name}", case_name
+            assert settlement["usage"] is None, case_name
+            assert "proposal_parse_error" not in settlement["native_receipt"], case_name
+            budget = report["budget"]
+            assert budget["evolver_calls_submitted"] == 1, case_name
+            assert budget["evolver_calls_reconciled"] == 1, case_name
+            assert budget["spent_units"] == pytest.approx(1.0), case_name
+            assert budget["reserved_units"] == pytest.approx(0.0), case_name
+            assert budget["uncertain_calls"] == [], case_name
+            assert budget["usage_tokens_known"] is False, case_name
+            assert budget["total_input_tokens"] == 0, case_name
+            assert budget["total_output_tokens"] == 0, case_name
 
 
 def test_openai_compatible_provider_class2_unconfirmable_identity_or_usage_blocks(tmp_path):
@@ -1562,16 +1710,17 @@ def test_openai_compatible_provider_class2_unconfirmable_identity_or_usage_block
     space = RankingSpace(bounds={"applicability": (0.0, 6.0, 1.0)}, base=DEFAULT_RANKING_POLICY)
     valid_choices = [{"index": 0, "message": {"role": "assistant", "content": "{}"}}]
     valid_usage = {"prompt_tokens": 10, "completion_tokens": 5}
+    depth_129_json = json.dumps(_nested_dict(129))
     cases = [
         ("non_object_body", ["not-a-json-object"]),
         ("proxy_error_object", {"error": {"message": "upstream 502"}}),
+        ("proxy_error_with_id", {"id": "chatcmpl-err", "error": {"message": "upstream 502"}}),
         ("missing_id", {"choices": valid_choices, "usage": valid_usage}),
         ("whitespace_id", {"id": "   ", "choices": valid_choices, "usage": valid_usage}),
         ("int_id", {"id": 12345, "choices": valid_choices, "usage": valid_usage}),
         ("oversized_id", {"id": "x" * 20000, "choices": valid_choices, "usage": valid_usage}),
         ("dict_id", {"id": {"nested": "bad"}, "choices": valid_choices, "usage": valid_usage}),
         ("surrogate_id", {"id": "\ud800", "choices": valid_choices, "usage": valid_usage}),
-        ("missing_usage", {"id": "chatcmpl-no-usage", "choices": valid_choices}),
         ("non_dict_usage", {"id": "chatcmpl-bad-usage", "choices": valid_choices, "usage": [10]}),
         ("empty_usage", {"id": "chatcmpl-empty-usage", "choices": valid_choices, "usage": {}}),
         (
@@ -1600,6 +1749,72 @@ def test_openai_compatible_provider_class2_unconfirmable_identity_or_usage_block
                 "id": "chatcmpl-bad-total",
                 "choices": valid_choices,
                 "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": -1},
+            },
+        ),
+        (
+            "malformed_json_omitted_usage",
+            {
+                "id": "chatcmpl-bad-no-usage",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "not-json"}}],
+            },
+        ),
+        (
+            "malformed_json_null_usage",
+            {
+                "id": "chatcmpl-bad-null-usage",
+                "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": "```json\n{}\n```"}}
+                ],
+                "usage": None,
+            },
+        ),
+        (
+            "null_content_omitted_usage",
+            {
+                "id": "chatcmpl-null-no-usage",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": None}}],
+            },
+        ),
+        (
+            "json_null_omitted_usage",
+            {
+                "id": "chatcmpl-json-null-no-usage",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "null"}}],
+            },
+        ),
+        (
+            "non_dict_proposal_omitted_usage",
+            {
+                "id": "chatcmpl-array-no-usage",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "[1, 2]"}}],
+            },
+        ),
+        (
+            "empty_choices_omitted_usage",
+            {"id": "chatcmpl-empty-no-usage", "choices": []},
+        ),
+        (
+            "nonfinite_proposal_omitted_usage",
+            {
+                "id": "chatcmpl-nan-no-usage",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": '{"weight_overrides": {"applicability": NaN}}',
+                        },
+                    }
+                ],
+            },
+        ),
+        (
+            "deep_proposal_omitted_usage",
+            {
+                "id": "chatcmpl-deep-no-usage",
+                "choices": [
+                    {"index": 0, "message": {"role": "assistant", "content": depth_129_json}}
+                ],
             },
         ),
     ]

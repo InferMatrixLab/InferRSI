@@ -241,6 +241,9 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
+_MAX_PROPOSAL_JSON_DEPTH = 128
+
+
 def _reject_nonfinite_json(token: str) -> None:
     raise ValueError(f"Non-finite JSON constant in proposal: {token}")
 
@@ -250,6 +253,24 @@ def _parse_finite_float(token: str) -> float:
     if not math.isfinite(value):
         raise ValueError(f"Non-finite JSON float in proposal: {token}")
     return value
+
+
+def _check_json_depth(value: object) -> None:
+    stack: list[tuple[object, int]] = [(value, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if depth > _MAX_PROPOSAL_JSON_DEPTH:
+            raise ValueError(
+                f"Proposal exceeds maximum JSON nesting depth ({_MAX_PROPOSAL_JSON_DEPTH})"
+            )
+        if isinstance(current, Mapping):
+            for item in current.values():
+                if isinstance(item, (Mapping, list, tuple)):
+                    stack.append((item, depth + 1))
+        elif isinstance(current, (list, tuple)):
+            for item in current:
+                if isinstance(item, (Mapping, list, tuple)):
+                    stack.append((item, depth + 1))
 
 
 def _valid_session_id(raw_id: object) -> str | None:
@@ -408,9 +429,13 @@ def make_openai_compatible_provider(
         session_id = _valid_session_id(raw.get("id"))
         if session_id is None:
             raise ValueError("Provider response requires a confirmed id")
-        usage = _valid_usage(raw.get("usage"))
-        if usage is None:
-            raise ValueError("Provider response requires confirmed integer usage")
+        raw_usage = raw.get("usage")
+        if raw_usage is None:
+            usage = None
+        else:
+            usage = _valid_usage(raw_usage)
+            if usage is None:
+                raise ValueError("Provider response usage must contain nonnegative integer tokens")
         proposal = None
         native_receipt: dict[str, object] = {
             "job_id": job_id,
@@ -426,9 +451,16 @@ def make_openai_compatible_provider(
                 parse_float=_parse_finite_float,
                 parse_constant=_reject_nonfinite_json,
             )
+            _check_json_depth(parsed_proposal)
+            if not isinstance(parsed_proposal, dict):
+                raise TypeError("Proposal JSON must be an object")
             json.dumps(parsed_proposal, ensure_ascii=False, allow_nan=False).encode("utf-8")
             proposal = parsed_proposal
         except (KeyError, IndexError, TypeError, ValueError, RecursionError) as exc:
+            if usage is None:
+                raise ValueError(
+                    "Provider response with malformed proposal requires confirmed integer usage"
+                ) from exc
             native_receipt["proposal_parse_error"] = type(exc).__name__
         return {
             "job_id": job_id,
