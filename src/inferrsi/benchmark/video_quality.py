@@ -38,6 +38,28 @@ def identity(plan, source, *, phase, attempt):
             "phase": phase, "attempt": attempt}
 
 
+def run_stage(source, binding, directory, stage, argv, *, protocol, launch, deadline,
+              environment):
+    """One supervised stage; never automatically redispatch an unconfirmed launch."""
+    step = directory / "steps" / stage
+    receipt = step / "execution.json"
+    if receipt.exists():
+        record = vbench.read(receipt)
+    elif step.exists():
+        raise ValueError("Unconfirmed quality launch; use session recovery/new attempt")
+    else:
+        if source_identity(source) != binding["source_sha256"]:
+            raise ValueError("Generation source changed")
+        record = launch(tuple(argv), protocol, step, deadline, None,
+                        environment=environment, include_cleanup=True,
+                        launch_path=directory / ("launch-" + stage + ".json"))
+    if (record.get("status") != "completed" or record.get("returncode") != 0
+            or record.get("cleanup_verified") is not True):
+        raise ValueError("Quality worker did not complete with confirmed cleanup")
+    if source_identity(source) != binding["source_sha256"]:
+        raise ValueError("Generation source changed during execution")
+
+
 def execute(plan, protocol, source, directory, binding, *, launch, deadline, python=None):
     """Execute only this identity's pending stages; unknown launches are not retried.
 
@@ -81,27 +103,10 @@ def execute(plan, protocol, source, directory, binding, *, launch, deadline, pyt
         protocol, ("--protocol", str(protocol), "--run", str(directory), "--result", "{result}"),
         python=plan["scorer_python"], scratch=score_scratch)))
     for stage, argv in stages:
-        step = directory / "steps" / stage
-        receipt = step / "execution.json"
-        if receipt.exists():
-            record = vbench.read(receipt)
-        elif step.exists():
-            # A launch without a committed receipt may have reached a device.
-            # Recovery must reconcile it in the enclosing Harness, not reissue it.
-            raise ValueError("Unconfirmed quality launch; use session recovery/new attempt")
-        else:
-            if source_identity(source) != binding["source_sha256"]:
-                raise ValueError("Generation source changed")
-            record = launch(tuple(argv), protocol, step, deadline, None,
-                            environment=(vbench_context.worker_environment(plan, score_scratch)
-                                         if stage == "score" else environment),
-                            include_cleanup=True,
-                            launch_path=directory / ("launch-" + stage + ".json"))
-        if (record.get("status") != "completed" or record.get("returncode") != 0
-                or record.get("cleanup_verified") is not True):
-            raise ValueError("Quality worker did not complete with confirmed cleanup")
-        if source_identity(source) != binding["source_sha256"]:
-            raise ValueError("Generation source changed during execution")
+        run_stage(source, binding, directory, stage, argv, protocol=protocol,
+                  launch=launch, deadline=deadline,
+                  environment=(vbench_context.worker_environment(plan, score_scratch)
+                               if stage == "score" else environment))
     write_json(directory / "observations.json",
                vbench.canonical_observations(plan, directory, binding))
     evidence = vbench.files_identity(directory)
@@ -112,7 +117,7 @@ def execute(plan, protocol, source, directory, binding, *, launch, deadline, pyt
 
 
 def evaluate(protocol, candidate, baseline, directory, cache, *, phase, attempt,
-             launch, deadline, python=None):
+             launch, deadline, python=None, allocate_risk=None, force_full=False):
     plan = vbench.read(protocol / "quality.json")
     resources = vbench.read(protocol / "resources.json")
     actual = vbench.executable_files_identity(protocol)
@@ -142,8 +147,15 @@ def evaluate(protocol, candidate, baseline, directory, cache, *, phase, attempt,
         candidate_dir, candidate_binding = baseline_dir, baseline_binding
     else:
         candidate_dir = directory / "candidate-quality"
-        execute(plan, protocol, candidate, candidate_dir, candidate_binding,
-                launch=launch, deadline=deadline, python=python)
+        if "sequential" in plan and not force_full:
+            from .video_quality_sequential import execute_sequential
+
+            execute_sequential(plan, protocol, candidate, candidate_dir, candidate_binding,
+                               baseline_dir, allocate_risk=allocate_risk,
+                               launch=launch, deadline=deadline, python=python)
+        else:
+            execute(plan, protocol, candidate, candidate_dir, candidate_binding,
+                    launch=launch, deadline=deadline, python=python)
     assessment = vbench.assess(plan, baseline_dir, candidate_dir,
                               baseline_binding, candidate_binding)
     check_assets(plan)

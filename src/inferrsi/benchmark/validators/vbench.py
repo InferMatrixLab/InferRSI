@@ -30,6 +30,7 @@ def evaluator_identity():
     return {name: sha256(root / name) for name in (
         "validators/vbench.py", "validators/vbench_context.py", "validators/video.py",
         "video_quality.py",
+        "confidence_sequence.py", "validators/vbench_sequential.py", "video_quality_sequential.py",
     )}
 
 
@@ -279,6 +280,16 @@ def inspect_run(plan, directory, identity):
 
 
 def assess(plan, baseline_dir, candidate_dir, baseline_identity, candidate_identity):
+    try:
+        if (candidate_dir / "completed.json").is_file():
+            record = read(candidate_dir / "completed.json")
+            if isinstance(record, dict) and record.get("mode") == "sequential":
+                from ..video_quality_sequential import assess_sequential
+
+                return assess_sequential(plan, baseline_dir, candidate_dir,
+                                         baseline_identity, candidate_identity)
+    except (OSError, ValueError):
+        pass  # The ordinary read-only inspector below reports invalid evidence.
     base = {"verdict": "INCONCLUSIVE", "quality_passed": None,
             "assessment_basis": "full_target_measurement",
             "evaluation_scope": plan["evaluation_scope"], "target_sha256": digest(plan),
@@ -297,7 +308,17 @@ def assess(plan, baseline_dir, candidate_dir, baseline_identity, candidate_ident
         if not loss.is_finite():
             raise ValueError("Nonfinite relative quality loss")
         passed = loss <= Decimal(str(plan["max_loss_pct"]))
+        allocation = candidate_dir / "risk-allocation.json"
+        risk = {"status": "not_used", "spent": 0}
+        if allocation.is_file():
+            from ..video_quality_sequential import allocation_check
+
+            risk = read(allocation)
+            allocation_check(plan, candidate_identity, risk)
+            if "risk-allocation.json" not in read(candidate_dir / "completed.json")["evidence"]:
+                raise ValueError("Missing committed risk allocation evidence")
         return {**base, "verdict": "PASS" if passed else "FAIL", "quality_passed": passed,
+                "statistical_risk": risk,
                 "reason": "relative_loss_within_gate" if passed else "relative_loss_exceeds_gate",
                 "completed": base["planned"], "baseline": baseline, "candidate": candidate,
                 "relative_loss_pct": float(loss), "max_loss_pct": plan["max_loss_pct"],

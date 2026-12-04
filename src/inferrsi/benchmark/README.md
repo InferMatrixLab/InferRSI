@@ -17,6 +17,13 @@ delivers Knowledge context where the workflow calls for it.
   See [public benchmarks](../../../docs/benchmarks/public-benchmarks.md).
 - [`metrics.py`](metrics.py) reads and validates trial metrics. Task packages
   supply their own workload semantics and correctness rules.
+- [`video_quality.py`](video_quality.py) and
+  [`video_quality_sequential.py`](video_quality_sequential.py) execute fixed-target
+  VBench recipes through an injected Harness launcher. The
+  [video quality guide](../../../docs/guides/video-quality.md) covers full-result
+  replay, bounded count adapters and generation-saving statistical stopping.
+  [`confidence_sequence.py`](confidence_sequence.py) owns the pure finite-population
+  statistical engine; Harness owns persistent whole-session risk accounting.
 - [`indexer_comparison.py`](indexer_comparison.py) holds pure CPU comparison
   and descriptive scoring rules for two Indexer `RankingPolicy` arms over
   normalized retrieval/delivery facts (`inferrsi benchmarks indexer-compare`).
