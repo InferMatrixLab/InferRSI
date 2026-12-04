@@ -5,7 +5,9 @@ manager copies the profiler block into both plan.json and campaign.json before
 search. Inline capture runs after the candidate checkpoint. A settled round can
 also be profiled through `inferrsi session profile --session DIR --round N`.
 A diagnostic workload has a separate command, timeout, receipts and clock.
-Performance and quality decisions use the existing formal stages.
+Performance and quality decisions use the existing formal stages. If a diagnostic
+client’s process domain cannot be confirmed empty, the attempt retains those
+checkpoint measurements and reports unverified cleanup, including after a timeout.
 
 ```json
 {

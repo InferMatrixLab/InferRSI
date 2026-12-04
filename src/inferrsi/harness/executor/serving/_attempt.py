@@ -181,6 +181,11 @@ def execute_service_attempt(
         if document.get("binding") != expected:
             raise ValueError("Service/revision/configuration binding mismatch")
 
+    def unverified_client_cleanup():
+        record["client_cleanup_verified"] = False
+        if managed_search:
+            managed_search.client_cleanup_verified = False
+
     def stage(name, *, bound=True, argv=None):
         definition = {
             "id": name,
@@ -214,11 +219,6 @@ def execute_service_attempt(
             if before_runtime is not None:
                 before_runtime()
             trial_started = True
-
-        def unverified_client_cleanup():
-            record["client_cleanup_verified"] = False
-            if managed_search:
-                managed_search.client_cleanup_verified = False
 
         options = {
             "include_cleanup": True,
@@ -483,12 +483,30 @@ def execute_service_attempt(
             if process.poll() is not None:
                 raise ValueError("Service exited during diagnostic workload")
             phase_dir = output / "profile" / name
-            executed = execute_trial(tuple(command(settings["commands"]["profile_workload"])),
-                                     workspace, phase_dir, limit, None,
-                                     environment={**environment, **extra}, include_cleanup=True)
+            trial_started = False
+
+            def before_spawn():
+                nonlocal trial_started
+                trial_started = True
+
+            try:
+                executed = execute_trial(
+                    tuple(command(settings["commands"]["profile_workload"])),
+                    workspace, phase_dir, limit, None,
+                    environment={**environment, **extra}, include_cleanup=True,
+                    before_spawn=before_spawn,
+                )
+            except BaseException:
+                if trial_started:
+                    unverified_client_cleanup()
+                raise
+            if executed["cleanup_verified"] is not True:
+                unverified_client_cleanup()
             if executed["status"] == "timeout":
                 raise TimeoutError("Diagnostic workload timed out")
-            if executed["status"] != "completed" or not executed["cleanup_verified"]:
+            if executed["cleanup_verified"] is not True:
+                raise ValueError(f"Diagnostic client cleanup is unverified during {name}")
+            if executed["status"] != "completed":
                 raise ValueError(f"Diagnostic workload failed during {name}")
             return service_io.read(phase_dir / "result.json")
 

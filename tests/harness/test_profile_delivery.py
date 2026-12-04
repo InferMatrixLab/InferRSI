@@ -124,6 +124,45 @@ def test_managed_inline_backfill_and_readonly_report(campaign, driver, version):
     assert error.value.code == 2
 
 
+@pytest.mark.parametrize("status,cleanup", [("completed", False), ("timeout", None), ("exception", None)])
+def test_planned_phase_unverified_cleanup_preserves_checkpoint(campaign, monkeypatch, status, cleanup):
+    from inferrsi.harness.executor.trials import external
+
+    root = campaign["root"]
+    config = json.loads(campaign["config"].read_text())
+    config["commands"].pop("profile")
+    (root.parent / "protocol/diagnostic.py").write_text("pass\n")
+    config["commands"]["profile_workload"] = ["{python}", "{protocol}/diagnostic.py", "{result}"]
+    config["profiler"] = spec()
+    campaign["config"].write_text(json.dumps(config))
+    begin(campaign)
+    execute = external.execute_trial
+    phases = []
+
+    def unconfirmed(command, workspace, directory, *args, **kwargs):
+        result = execute(command, workspace, directory, *args, **kwargs)
+        if directory.parent.name == "profile":
+            phases.append(directory.name)
+            assert result["returncode"] == 0
+            if status == "exception":
+                raise OSError("lost the diagnostic client's receipt")
+            result.update(status=status, cleanup_verified=cleanup)
+        return result
+
+    monkeypatch.setattr(external, "execute_trial", unconfirmed)
+    submit(campaign, a=90, expected=2)
+    receipt, = (root / "rounds/round-01").glob("attempt-*/execution/execution.json")
+    record = json.loads(receipt.read_text())
+    assert record["client_cleanup_verified"] is False
+    assert phases == ["warmup"]
+    assert record["external_cleanup_verified"] is True
+    assert record["cleanup_verified"] is False
+    assert record["checkpoint"]["measurements"] and record["checkpoint"]["quality"]
+    assert record["checkpoint"]["assessment"]["verdict"] == "PASS"
+    assert record["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert not record.get("profile")
+
+
 def test_multi_rank_replay_and_archive_limits(tmp_path):
     for rank in (1, 0):
         raw = json.loads(FIXTURE.read_text())
