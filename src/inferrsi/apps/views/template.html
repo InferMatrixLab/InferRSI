@@ -1288,6 +1288,20 @@ __DASHBOARD_ROUND_DECISIONS__
       ['Profiling available',data.sequential_optimization?null:attempt.profile_available?'Available':'Not available'],
     ]){if(reading!=null)detailLine(fields,label,String(reading),false,label==='Why / hypothesis'||label==='Repair reason');}
     box.append(fields);
+    const profile = data.profile_reports?.[attempt.capture_id];
+    if(profile){
+      const panel=node('div',undefined,'goal');
+      for(const trace of profile.traces){
+        const title=trace.member || attempt.capture_id;
+        for(const device of trace.devices){
+          const shares=Object.entries(device.category_shares).map(([k,v])=>k+' '+(100*v).toFixed(1)+'%');
+          detailLine(panel,title+' · device '+device.device,shares.join(', '));
+        }
+        for(const scope of trace.scopes)detailLine(panel,title+' · '+scope.path.join(' / '),scope.total_us+' µs');
+      }
+      if(profile.mechanism)detailLine(panel,'Mechanism',profile.mechanism);
+      box.append(panel);
+    }
     if(!attempt.metrics.length)box.append(node('p','No objective values recorded.','hint'));
     else{
       const wrap=node('div',undefined,'scroll');wrap.tabIndex=0;wrap.setAttribute('role','region');

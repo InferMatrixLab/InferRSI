@@ -255,7 +255,8 @@ def run(root, args):
         raise ValueError(
             "Cannot reproduce the target workload, model, device or runtime conditions"
         )
-    if not capture_plan["evaluation_settings"]["commands"].get("profile"):
+    if not (capture_plan.get("profiler")
+            or capture_plan["evaluation_settings"]["commands"].get("profile")):
         raise ValueError("No profiler configured in the retained protocol")
     capture_id = uuid.uuid4().hex
     pending = {
@@ -287,7 +288,9 @@ def run(root, args):
     preparation_seconds = time.monotonic() - started
     try:
         sampling = capture_plan["evaluation_settings"]["sampling"]
-        timeout = sampling.get("profile_timeout_seconds", sampling["stage_timeout_seconds"])
+        timeout = capture_plan.get("profiler", {}).get("timeout_seconds") or sampling.get(
+            "profile_timeout_seconds", sampling["stage_timeout_seconds"]
+        )
         execution = executor.execute_service_attempt(
             root, directory, capture_plan, pending, time.time() + timeout
         )

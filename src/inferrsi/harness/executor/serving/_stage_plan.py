@@ -32,6 +32,10 @@ def service_stage_descriptor(row, previous, protocol, *, appended=False, parent_
         for key in ("model", "precision", "topology")
     ):
         raise ValueError("Stage cannot nest transitions or change model, precision or topology")
+    if settings.get("profiler") != previous.get("profiler") or (
+        settings["commands"].get("profile_workload") != previous["commands"].get("profile_workload")
+    ):
+        raise ValueError("A stage cannot change the frozen profiler or diagnostic workload")
     if appended:
         # Keep existing gates, workload definitions and their scoring order intact.
         variable = {

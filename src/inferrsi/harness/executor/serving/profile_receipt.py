@@ -152,7 +152,8 @@ def _profile_record(root, binding, capture, receipt):
     }
 
 
-def retain_service_profile(root, directory, binding, capture, *, deadline, ready_by):
+def retain_service_profile(root, directory, binding, capture, *, deadline, ready_by,
+                           max_raw_bytes=None):
     """Verify and retain ready bytes after the service has been cleaned up."""
     _, declaration, started, ended = capture
     ready_path = service_io.safe_path(directory, "execution/profile/artifact-ready.json")
@@ -187,7 +188,8 @@ def retain_service_profile(root, directory, binding, capture, *, deadline, ready
     )
     record = _profile_record(root, binding, capture, receipt)
     source = service_io.safe_path(directory, declaration["raw_artifact"])
-    retain_profile(root, source, receipt, decode=decode_profile)
+    retain_profile(root, source, receipt, decode=decode_profile,
+                   **({"max_raw_bytes": max_raw_bytes} if max_raw_bytes is not None else {}))
     return record
 
 
