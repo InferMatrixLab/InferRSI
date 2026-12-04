@@ -1184,12 +1184,29 @@ def _write_joint_close_evidence(
 
 def replay_joint_close_evidence(evidence_dir: Path) -> dict:
     """Recompute the close verdict from the machine-readable joint evidence."""
-    replicas = json.loads((evidence_dir / "replicas.json").read_text(encoding="utf-8"))
-    gate = json.loads((evidence_dir / "gate.json").read_text(encoding="utf-8"))
-    samples = json.loads((evidence_dir / "samples.json").read_text(encoding="utf-8"))
-    receipt_plan = json.loads(
-        (evidence_dir / "receipt-plan.json").read_text(encoding="utf-8")
-    )
+    try:
+        replicas = json.loads(
+            (evidence_dir / "replicas.json").read_text(encoding="utf-8")
+        )
+        gate = json.loads((evidence_dir / "gate.json").read_text(encoding="utf-8"))
+        samples = json.loads(
+            (evidence_dir / "samples.json").read_text(encoding="utf-8")
+        )
+        receipt_plan = json.loads(
+            (evidence_dir / "receipt-plan.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        return {
+            "status": "refused",
+            "composition": JOINT_COMPOSITION,
+            "reason": f"joint evidence incomplete: {exc}",
+        }
+    if not isinstance(gate, dict):
+        return {
+            "status": "refused",
+            "composition": JOINT_COMPOSITION,
+            "reason": "joint evidence incomplete: gate is not an object",
+        }
     if gate.get("status") == "refused" or gate.get("finalized") is False:
         return {
             "status": "refused",

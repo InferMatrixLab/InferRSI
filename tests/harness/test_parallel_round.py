@@ -2075,6 +2075,34 @@ def test_replay_refuses_when_accepted_close_gate_is_swapped(tmp_path):
 
 
 @requires_posix_round_storage
+def test_replay_refuses_partially_written_evidence_bundle(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(_sum_spec(), incumbent, round_dir)
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["verdict"] == "PASS"
+    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert closed["accepted"] is True
+    evidence = round_dir / "runs" / "joint-close"
+    assert replay_joint_close_evidence(evidence)["verdict"] == "promote"
+    (evidence / "samples.json").unlink()
+    missing = replay_joint_close_evidence(evidence)
+    assert missing["status"] == "refused"
+    assert "joint evidence incomplete" in missing["reason"]
+    assert missing.get("verdict") != "promote"
+    # Interrupted JSON write of one component must also refuse, not raise.
+    (evidence / "samples.json").write_text('{"partial":', encoding="utf-8")
+    truncated = replay_joint_close_evidence(evidence)
+    assert truncated["status"] == "refused"
+    assert "joint evidence incomplete" in truncated["reason"]
+    assert truncated.get("verdict") != "promote"
+
+
+@requires_posix_round_storage
 def test_replay_refuses_non_object_close_receipt(tmp_path):
     incumbent = tmp_path / "incumbent"
     _sum_tree(incumbent, "10", "10")
