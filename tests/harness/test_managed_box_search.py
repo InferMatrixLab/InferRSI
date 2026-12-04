@@ -128,7 +128,8 @@ def campaign(
     atomic_write_json(configuration_path, configuration)
     instructions = tmp_path / "TASK.md"
     instructions.write_text("Synthetic service integration fixture.\n")
-    review = service_review(root, configuration["conditions"], baseline, configuration, protocol)
+    review = service_review(root, configuration["conditions"], baseline, configuration, protocol,
+                            python=sys.executable, evaluation_prefix=prefix)
     operation(StartProjectSession(
         target_review=Path(review),
         session=root, repo=repo, include=["engine.py"], protocol=protocol,
@@ -148,6 +149,7 @@ def campaign(
         operation(EvaluateSessionRound(session=root, candidate=repo, hypothesis="Stage parent"))
         formal_review = service_review(
             root, formal["conditions"], baseline, formal, root / "frozen/protocol",
+            python=sys.executable, evaluation_prefix=prefix,
         )
         switched = operation(RefreshSessionReferences(
             target_review=Path(formal_review),

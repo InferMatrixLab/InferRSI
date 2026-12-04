@@ -151,7 +151,7 @@ def run_session(
             initialize = partial(_l1_manifest.freeze, manifest=manifest, source_root=source_root,
                                  initialize=initialize)
         from inferrsi.harness.executor import prepare_task_protocol
-        from inferrsi.harness.executor.candidates import identity, retain
+        from inferrsi.harness.executor.candidates import identity, retain, stage_frozen_inputs
         from inferrsi.harness.records.artifact_primitives import sha256
 
         budgets = (request.max_minutes, request.evaluation_timeout_seconds)
@@ -204,7 +204,10 @@ def run_session(
                 runtime_identity = session_runtime_digest()
                 settings = prepare_service(
                     root, request, require_reference_guard=request.evaluation_mode is None,
-                    review_targets=partial(review_service_targets, request.target_review),
+                    review_targets=partial(
+                        review_service_targets, request.target_review,
+                        python=request.python, evaluation_prefix=evaluation_prefix,
+                    ),
                 )
                 plan = {
                     "schema_version": 3,
@@ -260,25 +263,21 @@ def run_session(
                 specification["quality_order"] = request.quality_order
             if guard is not None:
                 specification["cumulative_regression_limit"] = request.cumulative_regression_limit
-            settings = prepare_project(root / "frozen", request.protocol.resolve(),
-                                       request.instructions.resolve(), specification,
-                                       reference_guard=guard)
-            try:
+            with stage_frozen_inputs(root) as frozen:
+                settings = prepare_project(frozen, request.protocol.resolve(),
+                                           request.instructions.resolve(), specification,
+                                           reference_guard=guard)
                 settings["target_review"] = review_one_shot_targets(
                     request.target_review, settings, baseline=baseline,
                     device_scope=request.device_scope, comparison=comparison,
                     python=request.python, evaluation_prefix=evaluation_prefix,
                 )
-                if retain(repo, root / "frozen/baseline", request.include) != baseline:
+                if retain(repo, frozen / "baseline", request.include) != baseline:
                     raise ValueError("Reviewed baseline changed during campaign freeze")
-            except (ValueError, OSError):
-                import shutil
-
-                shutil.rmtree(root / "frozen")
-                root.rmdir()
-                raise
-            settings["frozen_files"].update({p.relative_to(root / "frozen").as_posix(): sha256(p)
-                for p in (root / "frozen/baseline").rglob("*") if p.is_file()})
+                settings["frozen_files"].update({
+                    p.relative_to(frozen).as_posix(): sha256(p)
+                    for p in (frozen / "baseline").rglob("*") if p.is_file()
+                })
             candidate = {"task": "project:" + repo.name, "task_source": "project",
                          "candidate_kind": "directory", "candidate_name": "candidate",
                          "candidate_includes": request.include, "baseline_path": "frozen/baseline",

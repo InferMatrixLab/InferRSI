@@ -91,6 +91,23 @@ def _short_check():
             "check_point": "before_comparison"}
 
 
+def test_failed_review_preserves_concurrent_output_and_original_error(one_shot, monkeypatch):
+    from inferrsi.harness.evaluator import project_objectives
+
+    root = one_shot.root
+
+    def reject(*args, **kwargs):
+        root.mkdir(exist_ok=True)
+        (root / "other-output").write_text("keep")
+        raise ValueError("calibration rejected during freeze")
+
+    monkeypatch.setattr(project_objectives, "review_one_shot_targets", reject)
+    with pytest.raises(ValueError, match="calibration rejected during freeze"):
+        one_shot.start()
+    assert (root / "other-output").read_text() == "keep"
+    assert list(root.iterdir()) == [root / "other-output"]
+
+
 def test_sequential_round_exports_its_diagnosis_trace(one_shot, tmp_path):
     c = one_shot
     c.start()

@@ -202,6 +202,7 @@ def call(campaign, action, *extra, expected=0):
                     else state["protocol_path"])
         review = service_review(
             root, conditions, plan["baseline_revision"], config, root / protocol,
+            python=plan["python"], evaluation_prefix=plan["evaluation_prefix"],
         )
         extra = (*extra, "--target-review", review)
     args = (

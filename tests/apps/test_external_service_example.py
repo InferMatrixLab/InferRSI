@@ -1,6 +1,7 @@
 """CPU integration of the relocatable external-service walkthrough."""
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,9 @@ def functional_calibration(root, protocol):
     config = json.loads((root / "evaluation.json").read_text(encoding="utf-8"))
     revision = service_revision(root / "project", ["config.json"])
     return Path(service_review(
-        root / "session", config["conditions"], revision, config, protocol, attainable_value=25,
+        root / "session", config["conditions"], revision, config, protocol,
+        python=getattr(sys, "_base_executable", sys.executable), evaluation_prefix=[],
+        attainable_value=25,
     ))
 
 

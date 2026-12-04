@@ -38,6 +38,11 @@ python external_service_cpu/prepare.py another-new-directory
 
 Preparation times both integer algorithms with the thread CPU clock, which excludes time spent waiting to be scheduled on a shared runner. This projects compute time on a dedicated core. The service still measures elapsed wall time. Preparation saves the repeated baseline samples, formula timings and protocol snapshot under `calibration/`. The example proposes a 50% reduction in compute time. The ordinary target-review gate checks that proposal against the local measurements before launch.
 
+If the gate reports `indistinguishable_from_baseline`, inspect `baseline_samples` in
+`calibration/measurements.json`. Their spread reached the proposed gain. Keep the
+receipt and repeat preparation in a new directory under stable CPU conditions before
+starting another campaign.
+
 The example Git commits use a synthetic identity only inside these new disposable
 projects; no user or repository Git identity is changed. A project must retain
 its Git commits while a session runs because the service independently compares

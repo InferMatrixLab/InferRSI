@@ -5,6 +5,7 @@ import json
 import runpy
 import shutil
 import subprocess
+import sys
 import time
 import timeit
 from pathlib import Path
@@ -12,7 +13,14 @@ from statistics import median
 
 
 def calibrate(root, protocol):
-    """Measure both algorithms on the local CPU before the campaign starts."""
+    """Use the same stdlib interpreter for calibration and service measurements."""
+    python = getattr(sys, "_base_executable", sys.executable)
+    subprocess.run([python, "-I", __file__, str(root), "--calibrate-protocol", str(protocol)],
+                   check=True)
+    return root / "calibration/target.json"
+
+
+def write_calibration(root, protocol):
     config = json.loads((root / "project/config.json").read_text())
     settings = json.loads((root / "evaluation.json").read_text())
     revision = subprocess.check_output(
@@ -34,7 +42,7 @@ def calibrate(root, protocol):
         k: settings[k]
         for k in ("conditions", "scenarios", "protocol_id", "commands", "sampling", "quality")
     }
-    context["baseline_revision"] = revision
+    context.update(baseline_revision=revision, python=sys.executable, evaluation_prefix=[])
     objective = settings["objectives"][0]
     measured = {
         k: objective[k] for k in ("unit", "direction", "threshold_type", "aggregate", "scenario")
@@ -65,7 +73,6 @@ def calibrate(root, protocol):
         json.dumps({"calibration": "measurements.json", "objectives": {"compute": target}}),
         encoding="utf-8",
     )
-    return path
 
 
 def prepare(root, *, with_calibration=True):
@@ -186,4 +193,9 @@ def prepare(root, *, with_calibration=True):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="new directory outside the InferRSI checkout")
-    print(prepare(parser.parse_args().directory))
+    parser.add_argument("--calibrate-protocol", type=Path, help="measure a prepared CPU protocol")
+    args = parser.parse_args()
+    if args.calibrate_protocol:
+        write_calibration(args.directory, args.calibrate_protocol)
+    else:
+        print(prepare(args.directory))

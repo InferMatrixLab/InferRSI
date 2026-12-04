@@ -294,6 +294,9 @@ Use `context.conditions` for the complete effective conditions and `context.base
 for the baseline Git commit. Copy the protocol’s full scenario list into `context.scenarios` so
 a reused scenario ID cannot substitute another workload or request count. Include the
 matching `protocol_id`, `commands`, `sampling` and `quality` in the calibration context.
+Record the interpreter used for `{python}` as `context.python` and the evaluation prefix as
+an argument list in `context.evaluation_prefix` (use `[]` for an unprefixed command).
+Both must match the execution settings at freeze and when refreshing with new calibration.
 At calibration time, save a separate copy of the protocol directory beside the calibration
 JSON, appending `.protocol` to its full filename (for example, `calibration.json.protocol/`).
 Freeze and reference refresh compare its relative filenames, executable bits and file bytes

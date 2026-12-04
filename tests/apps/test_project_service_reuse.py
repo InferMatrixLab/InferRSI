@@ -2670,6 +2670,48 @@ def test_service_target_review_rejects_changed_measurement_program(campaign, cha
     assert not campaign["root"].exists()
 
 
+@pytest.mark.parametrize(("flag", "other"), [
+    ("--evaluation-prefix", 'allocator --queue "other pool"'),
+    ("--python", "other-python"),
+])
+def test_service_start_rejects_calibration_for_another_launcher(campaign, flag, other):
+    args = calibrated_start(campaign["start"])
+    with pytest.raises(SystemExit):
+        main(preparation_arguments([*args, flag, other]))
+    assert "not comparable" in campaign["capsys"].readouterr().err
+    assert not campaign["root"].exists()
+
+
+@pytest.mark.parametrize(("key", "other"), [
+    ("evaluation_prefix", ["allocator", "--queue", "other pool"]),
+    ("python", "other-python"),
+])
+def test_service_refresh_rejects_calibration_for_another_launcher(campaign, key, other):
+    args = campaign["start"] = calibrated_start(campaign["start"])
+    begin(campaign)
+    root = campaign["root"]
+    plan = json.loads((root / "plan.json").read_bytes())
+    context = plan["target_review"]["context"]
+    assert context["python"] == plan["python"]
+    assert context["evaluation_prefix"] == plan["evaluation_prefix"]
+
+    review = Path(args[args.index("--target-review") + 1])
+    receipt = review.with_suffix(".calibration.json")
+    data = json.loads(receipt.read_bytes())
+    conditions = {**context["conditions"], "id": "new-machine", "topology": "other"}
+    data["context"].update(conditions=conditions)
+    data["context"][key] = other
+    receipt.write_text(json.dumps(data))
+    condition_file = root.parent / "conditions.json"
+    condition_file.write_text(json.dumps(conditions))
+    before = (root / "state.json").read_bytes()
+    with pytest.raises(SystemExit):
+        main(["session", "refresh-references", "--session", str(root), "--reason", "New machine",
+              "--conditions", str(condition_file), "--target-review", str(review)])
+    assert "not comparable" in campaign["capsys"].readouterr().err
+    assert (root / "state.json").read_bytes() == before
+
+
 def test_service_target_review_respects_any_gain_and_condition_binding(campaign):
     args = campaign["start"] = calibrated_start(campaign["start"])
     path = Path(args[args.index("--target-review") + 1]).with_suffix(".calibration.json")

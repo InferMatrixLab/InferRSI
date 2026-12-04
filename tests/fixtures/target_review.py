@@ -37,7 +37,8 @@ def write_review(path, context, measurements, targets):
     return str(path)
 
 
-def service_review(root, conditions, revision, config, protocol, *, attainable_value=90):
+def service_review(root, conditions, revision, config, protocol, *, python, evaluation_prefix,
+                   attainable_value=90):
     objectives = [obj for obj in config["objectives"] if obj["gain"]]
     measurements = {
         obj["id"]: {
@@ -51,6 +52,7 @@ def service_review(root, conditions, revision, config, protocol, *, attainable_v
     }
     context = {
         "conditions": conditions, "baseline_revision": revision, "scenarios": config["scenarios"],
+        "python": python, "evaluation_prefix": evaluation_prefix,
         **{key: config[key] for key in ("protocol_id", "commands", "sampling", "quality")},
     }
     snapshot = root.with_suffix(".review.calibration.json.protocol")
@@ -67,8 +69,11 @@ def calibrated_start(arguments):
     args = parser().parse_args(arguments)
     if args.evaluation_config is not None:
         config = json.loads(args.evaluation_config.read_text())
-        path = service_review(args.session, config["conditions"],
-                              service_revision(args.repo, args.include), config, args.protocol)
+        path = service_review(
+            args.session, config["conditions"], service_revision(args.repo, args.include),
+            config, args.protocol, python=args.python,
+            evaluation_prefix=shlex.split(args.evaluation_prefix),
+        )
         return [*arguments, "--target-review", path]
     device = args.device_scope or "synthetic CPU"
     path = one_shot_review(args, device)

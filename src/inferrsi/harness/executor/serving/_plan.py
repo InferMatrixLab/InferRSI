@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from ...evaluator.reference_guard import validate_reference_guard
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
-from ..candidates import members, private_git_environment, retain
+from ..candidates import members, private_git_environment, retain, stage_frozen_inputs
 
 
 def validate_service_conditions(conditions):
@@ -381,19 +381,20 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
     members(protocol)
     if not args.instructions.is_file() or args.instructions.is_symlink():
         raise ValueError("Regular task instructions required")
-    (root / "frozen").mkdir(parents=True)
-    retain_service_revision(source, root / "frozen/baseline", args.include, commit)
-    if service_revision(source, args.include) != commit:
-        raise ValueError("Candidate revision changed while retaining inputs")
-    retain(protocol, root / "frozen/protocol", fingerprint=False)
-    reviewed = ({"target_review": review_targets(
-        settings["conditions"], commit, settings, root / "frozen/protocol",
-    )} if review_targets is not None else {})
-    (root / "frozen/TASK.md").write_bytes(args.instructions.read_bytes())
-    atomic_write_json(root / "frozen/evaluation.json", settings)
-    for path in (root / "frozen").rglob("*"):
-        if path.is_file():
-            path.chmod(path.stat().st_mode & ~0o222)
+    with stage_frozen_inputs(root) as frozen:
+        frozen.mkdir()
+        retain_service_revision(source, frozen / "baseline", args.include, commit)
+        if service_revision(source, args.include) != commit:
+            raise ValueError("Candidate revision changed while retaining inputs")
+        retain(protocol, frozen / "protocol", fingerprint=False)
+        reviewed = ({"target_review": review_targets(
+            settings["conditions"], commit, settings, frozen / "protocol",
+        )} if review_targets is not None else {})
+        (frozen / "TASK.md").write_bytes(args.instructions.read_bytes())
+        atomic_write_json(frozen / "evaluation.json", settings)
+        for path in frozen.rglob("*"):
+            if path.is_file():
+                path.chmod(path.stat().st_mode & ~0o222)
     return {
         "runtime_version": __version__,
         **reviewed,

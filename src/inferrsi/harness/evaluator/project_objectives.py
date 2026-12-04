@@ -154,11 +154,13 @@ def review_one_shot_targets(path, frozen, *, baseline, device_scope, comparison,
     return review_targets(path, context, [objective])
 
 
-def review_service_targets(path, conditions, revision, settings, protocol):
+def review_service_targets(path, conditions, revision, settings, protocol, *,
+                           python, evaluation_prefix):
     from ..executor.candidates import members
 
     context = {
         "conditions": conditions, "baseline_revision": revision, "scenarios": settings["scenarios"],
+        "python": python, "evaluation_prefix": evaluation_prefix,
         **{key: settings[key] for key in ("protocol_id", "commands", "sampling", "quality")},
     }
     review = review_targets(path, context, [obj for obj in settings["objectives"] if obj["gain"]])
