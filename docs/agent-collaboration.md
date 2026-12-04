@@ -23,10 +23,12 @@ records the [reviewed case pointers and their limits](https://github.com/InferMa
 - **Direction and scope.** Humans and agents may propose Issues. Work starts
   with recorded scope acceptance and explicit or standing delegation. One
   Issue comment can cover both. Proceed within scope through implementation,
-  routine checks and opening or updating the PR. The deciding agent sets criteria,
-  delegates work and decides material scope changes and permitted exceptions. Record
-  those changes and exceptions with reasons on the governing Issue. Record
-  routine decisions on the PR. A human may override an agent's decision.
+  routine checks and opening or updating the PR. Within the accepted direction,
+  the deciding agent sets criteria, delegates work and decides scope changes
+  and permitted exceptions. Send changes of direction to the accountable owner
+  for acceptance. Record material changes and exceptions with reasons on the
+  governing Issue and routine decisions on the PR. A human may override an
+  agent's decision.
   The two-approval rule,
   [high-risk requirements](#high-risk-changes), [human stops](#human-stop),
   repository permissions and rulesets bind every exception.
