@@ -33,8 +33,12 @@ arguments until no continuation remains. Each page records only its returned
 bytes, with UTF-8 boundaries preserved. The continuation keeps the same
 resource, revision and search reference.
 Cite a used read's `reference.path` with `round --knowledge-ref` in a one-shot
-project or benchmark. A service-reuse attempt retains prepared contexts
-automatically. Record any passage that influenced the candidate in its
+project or benchmark. A `service_reuse` round also accepts a local Read receipt
+from the same session and the current reference epoch. The citation is stored
+on that attempt and listed by `session status`; each retry records its own.
+Find receipts, receipts from other sessions and stale receipts are refused
+before the round launches. A successful reference refresh or stage switch
+starts a new epoch. Record any passage that influenced the candidate in its
 hypothesis. If the host clipped an asynchronous round's response, use
 `session status --session DIR --round-receipt N` before closing the archive.
 It reads the verified observation for completed round N.
