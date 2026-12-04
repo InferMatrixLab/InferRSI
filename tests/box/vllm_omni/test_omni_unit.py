@@ -16,24 +16,34 @@ from inferrsi.box.protocol import BoxError
 from inferrsi.box.repos.vllm_omni import (
     VllmOmniConfig,
     detect_diffusion_graph_mode,
+    diffusion_parallel_dimensions,
     encode_multipart_form,
     validate_eager_diffusion_worker,
 )
 
 
 def _worker(**overrides):
+    num_gpus = overrides.pop("num_gpus", 1)
+    tensor_size = overrides.pop("tp", 1)
+    pipeline_size = overrides.pop("pp", 1)
+    sequence_size = overrides.pop("sp", 1)
+    cfg = overrides.pop("cfg", 1)
     parallel = SimpleNamespace(
-        data_parallel_size=overrides.pop("dp", 1),
-        tensor_parallel_size=overrides.pop("tp", 1),
-        pipeline_parallel_size=overrides.pop("pp", 1),
-        sequence_parallel_size=overrides.pop("sp", 1),
+        data_parallel_size=overrides.pop(
+            "dp", max(1, num_gpus // (pipeline_size * tensor_size * sequence_size * cfg))
+        ),
+        tensor_parallel_size=tensor_size,
+        pipeline_parallel_size=pipeline_size,
+        sequence_parallel_size=sequence_size,
         ulysses_degree=overrides.pop("usp", 1),
         ring_degree=overrides.pop("ring", 1),
-        cfg_parallel_size=overrides.pop("cfg", 1),
+        allgather_degree=overrides.pop("allgather", 1),
+        cfg_parallel_size=cfg,
+        use_hsdp=overrides.pop("hsdp", False),
     )
     od_config = SimpleNamespace(
         stage_id=overrides.pop("stage_id", 0),
-        num_gpus=overrides.pop("num_gpus", 1),
+        num_gpus=num_gpus,
         enforce_eager=overrides.pop("enforce_eager", True),
         diffusion_use_graph=overrides.pop("diffusion_use_graph", False),
         enable_cuda_graph=overrides.pop("enable_cuda_graph", False),
@@ -110,6 +120,62 @@ def test_eager_diffusion_guard_accepts_single_npu_eager_and_refuses_graphs_or_pa
         with pytest.raises(BoxError) as exc_info:
             validate_eager_diffusion_worker(_worker(**bad_topo), visible_device_count=4)
         assert exc_info.value.code == "restart_required"
+
+
+def test_topology_guard_admits_single_replica_multi_rank():
+    layouts = (
+        {"num_gpus": 1},
+        {"num_gpus": 2, "tp": 2},
+        {"num_gpus": 2, "usp": 2, "sp": 2},
+        {"num_gpus": 4, "tp": 2, "usp": 2, "sp": 2},
+        {"num_gpus": 4, "usp": 4, "sp": 4},
+        {"num_gpus": 4, "ring": 2, "usp": 2, "sp": 4},
+        {"num_gpus": 4, "allgather": 4, "sp": 4},
+        {"num_gpus": 8, "tp": 8},
+        {"num_gpus": 8, "tp": 4, "usp": 2, "sp": 2},
+        {"num_gpus": 8, "pp": 2, "tp": 4},
+    )
+    for layout in layouts:
+        worker = _worker(**layout)
+        validate_eager_diffusion_worker(
+            worker,
+            expected_num_gpus=layout["num_gpus"],
+            visible_device_count=8,
+        )
+        dimensions = diffusion_parallel_dimensions(worker.od_config)
+        assert dimensions["data_parallel_size"] == 1
+        world_size = dimensions["pipeline_parallel_size"] * dimensions["tensor_parallel_size"]
+        world_size *= dimensions["sequence_parallel_size"] * dimensions["cfg_parallel_size"]
+        assert world_size == layout["num_gpus"]
+
+
+def test_topology_guard_refuses_layouts_outside_single_replica_scope():
+    cases = (
+        ({"num_gpus": 2, "tp": 3}, "is not a multiple"),
+        ({"num_gpus": 4, "tp": 2}, "data_parallel_size 2 is not admitted"),
+        ({"num_gpus": 8, "usp": 2, "sp": 2}, "data_parallel_size 4 is not admitted"),
+        ({"num_gpus": 2, "usp": 2, "sp": 1}, "sequence_parallel_size 1 disagrees"),
+        ({"num_gpus": 2, "hsdp": True}, "HSDP shards weights"),
+        ({"num_gpus": 4, "dp": 1}, "does not match num_gpus"),
+    )
+    for layout, reason in cases:
+        with pytest.raises(BoxError) as exc_info:
+            validate_eager_diffusion_worker(
+                _worker(**layout),
+                expected_num_gpus=layout["num_gpus"],
+                visible_device_count=8,
+            )
+        assert exc_info.value.code == "restart_required"
+        assert reason in str(exc_info.value)
+
+
+def test_topology_guard_refuses_when_devices_are_missing():
+    with pytest.raises(BoxError) as exc_info:
+        validate_eager_diffusion_worker(
+            _worker(num_gpus=2, tp=2), expected_num_gpus=2, visible_device_count=1
+        )
+    assert exc_info.value.code == "restart_required"
+    assert "visible devices" in str(exc_info.value)
 
 
 def test_multipart_encoding_serializes_nested_json():

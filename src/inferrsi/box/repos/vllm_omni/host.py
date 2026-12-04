@@ -82,8 +82,11 @@ class DiffusionParticipants:
         od_config = getattr(engine, "od_config", None)
         args = self.config.effective_engine_args()
         world_size = int(args.get("num_gpus", 1))
-        if world_size != 1:
-            raise BoxError("restart_required", "eager diffusion pilot admits num_gpus=1 only")
+        if world_size < 1:
+            raise BoxError(
+                "restart_required",
+                f"diffusion num_gpus {world_size} is not a positive world size",
+            )
         if od_config is not None and getattr(od_config, "num_gpus", 1) != world_size:
             raise BoxError(
                 "restart_required",
@@ -122,10 +125,21 @@ class DiffusionParticipants:
                 and type(value.get("pid")) is int
                 and value["pid"] > 0
                 and os.getpgid(value["pid"]) == self.process_group
+                and isinstance(value.get("device"), str)
+                and value["device"]
                 and Identity.parse(value["identity"]) == expected,
                 "diffusion worker did not prove boot ownership or stage identity",
             )
             boot[rank] = value
+        devices = [value["device"] for value in boot.values()]
+        _require(len(set(devices)) == len(devices), "diffusion workers share one device")
+        pids = [value["pid"] for value in boot.values()]
+        _require(len(set(pids)) == len(pids), "diffusion workers share one PID")
+        if len(boot) > 1:
+            _require(
+                os.getpid() not in pids,
+                "a multi-rank diffusion stage cannot host a worker in the engine process",
+            )
         return boot
 
     def call(self, action: str, command: Command, *args, valid_identities: tuple[dict, ...]):
