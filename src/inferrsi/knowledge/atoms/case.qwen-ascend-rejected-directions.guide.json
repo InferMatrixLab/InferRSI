@@ -61,7 +61,7 @@
   },
   "content": {
     "qwen-ascend-rejected-directions.md": {
-      "path": "casebooks/qwen-ascend-rejected-directions.md"
+      "source_span": true
     }
   }
 }

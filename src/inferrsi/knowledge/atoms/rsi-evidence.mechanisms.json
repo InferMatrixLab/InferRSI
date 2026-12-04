@@ -79,7 +79,7 @@
   },
   "content": {
     "mechanisms.md": {
-      "path": "workflows/rsi-evidence/references/loopx-goal-governance/mechanisms.md"
+      "source_span": true
     }
   }
 }

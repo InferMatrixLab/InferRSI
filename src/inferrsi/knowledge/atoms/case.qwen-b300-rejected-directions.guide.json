@@ -60,7 +60,7 @@
   },
   "content": {
     "qwen-b300-rejected-directions.md": {
-      "path": "casebooks/qwen-b300-rejected-directions.md"
+      "source_span": true
     }
   }
 }

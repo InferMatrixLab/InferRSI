@@ -90,7 +90,7 @@
   },
   "content": {
     "methodology-counterexamples.md": {
-      "path": "workflows/npu-skill-factory/references/papers-20261015/cases/methodology-counterexamples.md"
+      "source_span": true
     }
   }
 }

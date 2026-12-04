@@ -101,7 +101,7 @@
   },
   "content": {
     "record.json": {
-      "path": "records/strata.common.llm.controlled_execution_tuning.json"
+      "source_span": true
     }
   },
   "parts": {
