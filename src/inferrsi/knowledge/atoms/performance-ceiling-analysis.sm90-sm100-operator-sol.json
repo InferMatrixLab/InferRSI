@@ -57,7 +57,7 @@
   },
   "content": {
     "sm90-sm100-operator-sol.json": {
-      "path": "playbooks/performance-ceiling-analysis/references/sm90-sm100-operator-sol.json"
+      "source_span": true
     }
   }
 }

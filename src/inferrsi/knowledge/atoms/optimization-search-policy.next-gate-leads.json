@@ -74,7 +74,7 @@
   },
   "content": {
     "NEXT_GATE_LEADS.md": {
-      "path": "playbooks/optimization-search-policy/references/papers-20261015/NEXT_GATE_LEADS.md"
+      "source_span": true
     }
   }
 }

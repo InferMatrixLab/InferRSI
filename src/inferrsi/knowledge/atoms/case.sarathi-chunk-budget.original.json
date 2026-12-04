@@ -79,7 +79,7 @@
   },
   "content": {
     "case.json": {
-      "path": "playbooks/optimization-search-policy/cases/sarathi-chunk-budget.json"
+      "source_span": true
     }
   },
   "parts": {

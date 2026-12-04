@@ -68,7 +68,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "playbooks/evaluate-elastic-serving-placement/references/source-notes.md"
+      "source_span": true
     }
   }
 }

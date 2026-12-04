@@ -72,7 +72,7 @@
   },
   "content": {
     "vllm-gdn-causal-conv-contract.md": {
-      "path": "playbooks/kernel-writing-guide/cases/vllm-gdn-causal-conv-contract.md"
+      "source_span": true
     }
   }
 }

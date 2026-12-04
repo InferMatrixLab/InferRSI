@@ -57,7 +57,7 @@
   },
   "content": {
     "roofline.py": {
-      "path": "playbooks/performance-ceiling-analysis/scripts/roofline.py"
+      "source_span": true
     }
   }
 }

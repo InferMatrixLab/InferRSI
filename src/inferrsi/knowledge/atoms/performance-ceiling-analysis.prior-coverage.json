@@ -57,7 +57,7 @@
   },
   "content": {
     "prior-coverage.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/papers-20261015/references/prior-coverage.md"
+      "source_span": true
     }
   }
 }

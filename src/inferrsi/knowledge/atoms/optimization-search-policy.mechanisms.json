@@ -74,7 +74,7 @@
   },
   "content": {
     "MECHANISMS.md": {
-      "path": "playbooks/optimization-search-policy/references/papers-20261015/MECHANISMS.md"
+      "source_span": true
     }
   }
 }

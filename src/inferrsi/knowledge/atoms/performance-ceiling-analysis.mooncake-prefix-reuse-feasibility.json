@@ -84,7 +84,7 @@
   },
   "content": {
     "mooncake-prefix-reuse-feasibility.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/mooncake-prefix-reuse-feasibility.md"
+      "source_span": true
     }
   }
 }

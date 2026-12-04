@@ -124,7 +124,7 @@
   },
   "content": {
     "deepseek-expert-cache-source.json": {
-      "path": "playbooks/weight-loading-optimization/references/deepseek-expert-cache-source.json"
+      "source_span": true
     }
   }
 }

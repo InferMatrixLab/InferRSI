@@ -57,7 +57,7 @@
   },
   "content": {
     "inferencebench.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/papers-20261015/references/inferencebench.md"
+      "source_span": true
     }
   }
 }

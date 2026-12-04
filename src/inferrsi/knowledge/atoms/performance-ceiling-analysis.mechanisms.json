@@ -57,7 +57,7 @@
   },
   "content": {
     "MECHANISMS.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/papers-20261015/MECHANISMS.md"
+      "source_span": true
     }
   }
 }

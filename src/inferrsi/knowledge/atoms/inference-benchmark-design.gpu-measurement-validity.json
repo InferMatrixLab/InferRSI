@@ -267,7 +267,7 @@
   },
   "content": {
     "gpu-measurement-validity.md": {
-      "path": "playbooks/inference-benchmark-design/references/gpu-measurement-validity.md"
+      "source_span": true
     }
   }
 }

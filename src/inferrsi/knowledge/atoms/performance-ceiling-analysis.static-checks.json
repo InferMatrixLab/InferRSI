@@ -57,7 +57,7 @@
   },
   "content": {
     "STATIC_CHECKS.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/papers-20261015/STATIC_CHECKS.md"
+      "source_span": true
     }
   }
 }

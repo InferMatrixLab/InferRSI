@@ -57,7 +57,7 @@
   },
   "content": {
     "README.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/papers-20261015/README.md"
+      "source_span": true
     }
   }
 }
