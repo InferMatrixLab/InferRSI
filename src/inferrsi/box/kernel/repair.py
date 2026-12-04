@@ -298,6 +298,8 @@ class InstanceRepair:
         if lookup is not object.__getattribute__:
             syntax.reject("custom instance field lookup requires restart")
         self.receiver, self.statements = _added_fields(before, after, cls)
+        self.after = after
+        self.prefix_length = len(before.body)
         if any(
             name in syntax.raw_namespace(base) for base in _mro(cls) for name in self.statements
         ):
@@ -320,6 +322,16 @@ class InstanceRepair:
         self.counts = {}
 
     def instrument(self):
+        guard = ast.copy_location(
+            ast.Expr(
+                ast.Call(
+                    ast.Name(self.hook_name, ast.Load()),
+                    [ast.Name(self.receiver, ast.Load())],
+                    [],
+                )
+            ),
+            self.after.body[self.prefix_length],
+        )
         for name, stmt in self.statements.items():
             stmt.value = ast.copy_location(
                 ast.Call(
@@ -329,6 +341,8 @@ class InstanceRepair:
                 ),
                 stmt.value,
             )
+        self.after.body.insert(self.prefix_length, guard)
+        ast.fix_missing_locations(guard)
         for stmt in self.statements.values():
             ast.fix_missing_locations(stmt)
 
@@ -411,10 +425,12 @@ class InstanceRepair:
         self._remember(history.existing, state, name, value)
         journal.mapping(state, name, value)
 
-    def record(self, obj, name, value):
+    def record(self, obj, name=MISSING, value=MISSING):
         # The constructor's following STORE_ATTR uses native field semantics.
         if type(obj) is not self.owner:
             syntax.reject("repair of a class with live derived instances requires restart")
+        if name is MISSING:
+            return None
         state = _state(obj, name, value, self.module_type)
         history = self._history(obj, state, None)
         self._remember(history.constructed, state, name, value)

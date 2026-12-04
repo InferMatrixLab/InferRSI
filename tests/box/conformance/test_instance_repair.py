@@ -601,9 +601,21 @@ def test_field_cannot_turn_an_original_global_into_a_local(lab, suffix):
 
 def test_derived_instance_constructed_during_repair_is_rejected_cleanly(lab):
     box, _, mod, root, _ = lab
+    rhs_calls = []
     config = root["config"]
+    config["rhs_calls"] = rhs_calls
     hook_name = "__inferrsi_box_repair___init___Layer__"
-    assert box.install(candidate(box, mod))["code"] == "ok"
+    source = (
+        CANDIDATE.replace(
+            "self.config = config\n",
+            "self.config = config\n        self.extra = compute_extra(config)\n",
+        )
+        + '\ndef compute_extra(cfg):\n    cfg["rhs_calls"].append(cfg)\n    return 9\n'
+    )
+    spec = candidate(box, mod, source=source)
+    spec = replace(spec, repairs={"Layer": {**spec.repairs["Layer"], "extra": {"value": 9}}})
+    assert box.install(spec)["code"] == "ok"
+    assert rhs_calls == []
 
     class PlainDerived(mod.Layer):
         pass
@@ -611,44 +623,79 @@ def test_derived_instance_constructed_during_repair_is_rejected_cleanly(lab):
     with pytest.raises(BoxError) as plain_exc:
         PlainDerived(config)
     assert plain_exc.value.code == "restart_required"
+    assert rhs_calls == []
 
     captured = []
 
     class CustomDerived(mod.Layer):
         def __init__(self, cfg):
+            object.__setattr__(self, "writes", [])
             object.__setattr__(self, "registry", {})
             captured.append(self)
             super().__init__(cfg)
 
         def __setattr__(self, attr, value):
+            self.writes.append(attr)
             self.registry[attr] = value
             object.__setattr__(self, attr, value)
 
     with pytest.raises(BoxError) as custom_exc:
         CustomDerived(config)
     assert custom_exc.value.code == "restart_required"
+    assert rhs_calls == []
     derived = captured[0]
+    assert derived.writes == ["config"]
     assert derived.registry == {"config": config}
     assert hook_name not in vars(derived)
     assert all(
         field not in vars(derived)
-        for field in ("enabled", "group", "max_decode_tokens", "scratch", "shards")
+        for field in ("extra", "enabled", "group", "max_decode_tokens", "scratch", "shards")
     )
 
     fresh = mod.Layer(config, max_decode_tokens=8)
-    assert fresh.run(5) == 13
+    assert rhs_calls == [config]
+    assert fresh.extra == 9 and fresh.run(5) == 13
     assert box.uninstall()["code"] == "ok" and not box.isolated
     assert vars(fresh) == {"config": config}
 
 
-def test_repaired_instance_reassigned_to_derived_class_isolates_on_uninstall(lab):
+def test_repaired_instance_reassigned_to_derived_class_isolates_on_uninstall(lab, monkeypatch):
+    from inferrsi.box.kernel import repair as repair_kernel
+
     box, _, mod, root, _ = lab
     config = root["config"]
     assert box.install(candidate(box, mod))["code"] == "ok"
 
-    class Derived(mod.Layer):
-        pass
+    attr_hooks = []
+
+    class GuardedDerived(mod.Layer):
+        def __getattribute__(self, name):
+            attr_hooks.append(("get", name))
+            return object.__getattribute__(self, name)
+
+        def __setattr__(self, name, value):
+            attr_hooks.append(("set", name))
+            object.__setattr__(self, name, value)
+
+        def __delattr__(self, name):
+            attr_hooks.append(("del", name))
+            object.__delattr__(self, name)
 
     fresh = mod.Layer(config)
-    fresh.__class__ = Derived
-    assert box.uninstall()["code"] == "in_doubt" and box.isolated
+    before_dict = dict(vars(fresh))
+    fresh.__class__ = GuardedDerived
+
+    dict_reads = []
+    real_instance_dict = repair_kernel._instance_dict
+
+    def traced_instance_dict(obj):
+        dict_reads.append(obj)
+        return real_instance_dict(obj)
+
+    monkeypatch.setattr(repair_kernel, "_instance_dict", traced_instance_dict)
+
+    result = box.uninstall()
+    assert result["code"] == "in_doubt" and box.isolated
+    assert attr_hooks == []
+    assert all(obj is not fresh for obj in dict_reads)
+    assert object.__getattribute__(fresh, "__dict__") == before_dict
