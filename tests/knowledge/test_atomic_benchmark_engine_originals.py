@@ -7,6 +7,7 @@ from pathlib import Path
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import RELEASE, allow
 
@@ -37,16 +38,11 @@ def test_installed_benchmark_dependencies_retain_published_order_and_read_togeth
     shutil.copytree(RELEASE_ROOT, release)
     expected = []
 
-    def stage_original(atom_id, path, location, old_revision, metadata_digest=None):
-        descriptor = atom_id + ".json"
-        shutil.copyfile(originals / descriptor, authors / "atoms" / descriptor)
-        body = (originals / location).read_bytes()
+    def stage_original(atom_id, path, old_revision, metadata_digest=None):
+        body = stage_library_atom(originals / f"{atom_id}.json", authors, release)
         checksum = hashlib.sha256(body).hexdigest()
         assert benchmark["required_resources"][path] == checksum
         assert benchmark["dependencies"][path] == "sha256:" + checksum
-        for destination in (authors / "atoms" / location, release / LIBRARY / path):
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(body)
         ref = "checkout:" + atom_id
         expected.append((ref, path, body, old_revision, metadata_digest))
 
@@ -55,14 +51,12 @@ def test_installed_benchmark_dependencies_retain_published_order_and_read_togeth
         stage_original(
             f"case.admission-drain-occupancy.{kind}",
             f"casebooks/inference/inference-optimization-casebook/cases/{filename}",
-            f"casebooks/{filename}",
             case_revision,
         )
     for engine, name, old_revision, metadata_digest in GUIDES:
         stage_original(
             f"{name}.original",
             f"systems/engines/{engine}/{name}/SKILL.md",
-            f"engines/{engine}/{name}.md",
             old_revision,
             metadata_digest,
         )

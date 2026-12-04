@@ -13,12 +13,12 @@ from inferrsi.knowledge.atomic_package_bindings import (
     bind_shared_package_originals,
 )
 from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import RELEASE, allow
 
 KNOWLEDGE_ROOT = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge"
 ATOM_ID = "engine-directory.vllm.repo-provenance-guide.original"
-ATOM_PATH = Path("engines/vllm/references/repo-provenance.md")
 PACKAGE_PATH = "data/skill_library/systems/engines/vllm/references/repo-provenance.md"
 SOURCE_PATH = f"src/inferrsi/knowledge/{PACKAGE_PATH}"
 ACTUAL_RELEASE = "e2f3be102c66c358803ed2186ed67bf627ebcbdf"
@@ -31,15 +31,10 @@ def installed_guide(tmp_path):
     authors = make_author_root(tmp_path)
     release = tmp_path / "release"
     shutil.copytree(RELEASE_ROOT, release)
-    atoms = KNOWLEDGE_ROOT / "atoms"
-    descriptor = f"{ATOM_ID}.json"
-    shutil.copyfile(atoms / descriptor, authors / "atoms" / descriptor)
-    raw = (atoms / ATOM_PATH).read_bytes()
+    descriptor = KNOWLEDGE_ROOT / "atoms" / f"{ATOM_ID}.json"
+    raw = stage_library_atom(descriptor, authors, release)
     assert len(raw) == BODY_BYTES
     assert hashlib.sha256(raw).hexdigest() == BODY_SHA256
-    for destination in (authors / "atoms" / ATOM_PATH, release / SOURCE_PATH):
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(raw)
     target = tmp_path / "installed"
     generation = build_generation(
         authors, target, source_roots={RELEASE: release, ACTUAL_RELEASE: release}, permits=allow

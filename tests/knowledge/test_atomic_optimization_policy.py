@@ -40,7 +40,7 @@ def installed(tmp_path_factory):
     spec = json.loads(source.read_bytes())
     nodes = spec["metadata"]["composition"]["nodes"]
     hashes = {
-        path: stage_atom(author, release, path, nodes[label])
+        path: stage_atom(author, release, nodes[label])
         for path, label in spec["directory_resources"].items()
     }
     assert hashes == RELEASE["required_resources"]

@@ -13,6 +13,7 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -54,15 +55,10 @@ def installed(tmp_path_factory):
     )
     for logical, label in spec["directory_resources"].items():
         atom = ATOMS / (nodes[label]["ref"].removeprefix("checkout:") + ".json")
-        shutil.copyfile(atom, author / "atoms" / atom.name)
-        (resource,) = json.loads(atom.read_bytes())["content"].values()
-        raw = (ATOMS / resource["path"]).read_bytes()
+        raw = stage_library_atom(atom, author, snapshot)
         assert raw == (REPO / LIBRARY / logical).read_bytes()
         if logical not in UPDATED_PATHS:
             assert digest(raw) == RELEASE["required_resources"][logical]
-        for dest in (author / "atoms" / resource["path"], snapshot / LIBRARY / logical):
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(raw)
     target = root / "installed"
     generation = build_generation(
         author,

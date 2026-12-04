@@ -7,6 +7,7 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration, filesystem_root
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -38,14 +39,9 @@ def test_lithos_metal_replays_original_directory_without_implicit_references(tmp
     assert bindings.keys() == RELEASE["resources"].keys()
     for logical, node in bindings.items():
         atom_path = ATOMS / (nodes[node]["ref"].removeprefix("checkout:") + ".json")
-        shutil.copyfile(atom_path, author / "atoms" / atom_path.name)
+        raw = stage_library_atom(atom_path, author, pinned)
         atom = json.loads(atom_path.read_bytes())
-        (resource,) = atom["content"].values()
-        raw = (ATOMS / resource["path"]).read_bytes()
         assert digest(raw) == RELEASE["resources"][logical]
-        for target in (pinned / (LIBRARY + logical), author / "atoms" / resource["path"]):
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(raw)
         if logical in RELEASE["license_scope"]:
             scope = RELEASE["license_scope"][logical]
             assert atom["metadata"]["atom"]["license"] == scope["license"]

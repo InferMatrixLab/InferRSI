@@ -14,7 +14,7 @@ from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
 from inferrsi.knowledge.knowledge_operations import Bundle
-from tests.knowledge.pinned_library_fixtures import read_v034_library_original
+from tests.knowledge.pinned_library_fixtures import read_v034_library_original, stage_library_atom
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -70,13 +70,8 @@ def installed(tmp_path_factory):
         nodes = spec["metadata"]["composition"]["nodes"]
         for logical, node in bindings.items():
             descriptor = ATOMS / (nodes[node]["ref"].removeprefix("checkout:") + ".json")
-            shutil.copyfile(descriptor, author / "atoms" / descriptor.name)
-            (resource,) = json.loads(descriptor.read_bytes())["content"].values()
-            raw = (ATOMS / resource["path"]).read_bytes()
+            raw = stage_library_atom(descriptor, author, release)
             assert digest(raw) == RELEASE[ref]["required_resources"][logical]
-            for dest in (author / "atoms" / resource["path"], release / (LIBRARY + logical)):
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(raw)
     target = root / "installed"
     generation = build_generation(
         author, target, permits=allow, source_roots={RELEASE_COMMIT: release}
