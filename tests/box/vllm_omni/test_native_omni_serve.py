@@ -34,7 +34,13 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _launch(tmp_path: Path, *, extra_env: dict[str, str] | None = None, enforce_eager: bool = True):
+def _launch(
+    tmp_path: Path,
+    *,
+    extra_env: dict[str, str] | None = None,
+    enforce_eager: bool = True,
+    num_gpus: int = 1,
+):
     pkg = tmp_path / "vllm_omni" / "diffusion"
     pkg.mkdir(parents=True, exist_ok=True)
     for directory in (pkg, pkg.parent):
@@ -58,7 +64,7 @@ def _launch(tmp_path: Path, *, extra_env: dict[str, str] | None = None, enforce_
         model="MiniMax-H3-fixture",
         engine_args={
             "enforce_eager": enforce_eager,
-            "num_gpus": 1,
+            "num_gpus": num_gpus,
             "distributed_executor_backend": "mp",
             "worker_extension_cls": f"{MODULE}.FixtureDiffusionExtension",
         },
@@ -506,3 +512,107 @@ def test_refusals_recoverable_errors_and_commit_failure_isolation_respawn(tmp_pa
     finally:
         assert box2.close() is True
         assert lab2.cleanup_proof is not None and lab2.cleanup_proof["domain_empty"] is True
+
+
+def test_two_rank_stage_patches_witnesses_and_rolls_back(tmp_path: Path):
+    lab, box = _launch(tmp_path, num_gpus=2)
+    try:
+        workers = lab.startup["workers"]
+        assert [worker["rank"] for worker in workers] == [0, 1]
+        assert [worker["device"] for worker in workers] == ["npu:0", "npu:1"]
+        assert len({worker["pid"] for worker in workers}) == 2
+
+        src = box.source(MODULE)
+        assert src["code"] == "ok"
+        assert sorted(src["details"]["participants"]) == ["stage0/rank0", "stage0/rank1"]
+        parent_source = src["details"]["source"]
+        base_hash = src["details"]["source_hash"]
+
+        base_artifact = tmp_path / "two-base.mp4"
+        base_check = box.check(
+            "video_sync",
+            {
+                "prompt": "Ori in snowy forest",
+                "fields": {"seed": 1101, "num_inference_steps": 4},
+                "artifact_path": str(base_artifact),
+            },
+        )
+        assert base_check["code"] == "ok"
+        base_payload = _parse_fake_mp4(base_artifact.read_bytes())
+
+        patched = parent_source.replace(
+            "return xt + sigma_t * v", "return xt + sigma_t * v + 0.5"
+        )
+        installed = box.install(_patch(box, "p-two", base_hash, patched))
+        assert installed["code"] == "ok"
+        participants = installed["details"]["participants"]
+        assert sorted(participants) == ["stage0/rank0", "stage0/rank1"]
+        assert all(item["code"] == "ok" for item in participants.values())
+        assert len({item["pid"] for item in participants.values()}) == 2
+
+        patched_artifact = tmp_path / "two-patched.mp4"
+        patched_check = box.check(
+            "video_sync",
+            {
+                "prompt": "Ori in snowy forest",
+                "fields": {"seed": 1101, "num_inference_steps": 4},
+                "artifact_path": str(patched_artifact),
+                "witness_policy": "all_ranks",
+            },
+        )
+        assert patched_check["code"] == "ok"
+        witness = patched_check["details"]["witnesses"][TARGET]
+        assert witness["calls"] == 16
+        assert witness["min_calls"] == 8
+        assert witness["ranks_hit"] == [0, 1]
+        assert witness["witness_uneven"] is False
+        assert witness["policy_satisfied"] is True
+        assert _parse_fake_mp4(patched_artifact.read_bytes()) != base_payload
+
+        undone = box.uninstall()
+        assert undone["code"] == "ok"
+        assert sorted(undone["details"]["participants"]) == ["stage0/rank0", "stage0/rank1"]
+        restored_artifact = tmp_path / "two-restored.mp4"
+        restored_check = box.check(
+            "video_sync",
+            {
+                "prompt": "Ori in snowy forest",
+                "fields": {"seed": 1101, "num_inference_steps": 4},
+                "artifact_path": str(restored_artifact),
+            },
+        )
+        assert restored_check["code"] == "ok"
+        assert _parse_fake_mp4(restored_artifact.read_bytes()) == base_payload
+    finally:
+        assert box.close() is True
+
+
+def test_two_rank_partial_commit_failure_isolates_and_recovers(tmp_path: Path):
+    lab, box = _launch(
+        tmp_path, num_gpus=2, extra_env={"OMNI_FIXTURE_FAIL_COMMIT_RANK": "1"}
+    )
+    try:
+        src = box.source(MODULE)
+        parent_source = src["details"]["source"]
+        base_hash = src["details"]["source_hash"]
+        candidate = parent_source.replace(
+            "return xt + sigma_t * v", "return xt + sigma_t * v + 2.0"
+        )
+        failed = box.install(_patch(box, "p-partial", base_hash, candidate))
+        assert failed["code"] == "in_doubt"
+        assert box.isolated is True
+
+        status, _, _ = _post_public_video_sync(lab, {"prompt": "after-isolation"})
+        assert status == 503
+
+        lab.config = VllmOmniConfig(**{**lab.config.to_dict(), "env": {}})
+        respawned = box.reset("respawn")
+        assert respawned["code"] == "ok"
+        assert not box.isolated
+        recovered = box.check("video_sync", {"prompt": "after-respawn"})
+        assert recovered["code"] == "ok"
+        witness = recovered["details"]["witnesses"][TARGET]
+        assert witness["calls"] == 16
+        assert witness["ranks_hit"] == [0, 1]
+    finally:
+        assert box.close() is True

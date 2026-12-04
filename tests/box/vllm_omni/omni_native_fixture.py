@@ -64,11 +64,12 @@ class FakeAscendDiffusionBackend:
 
     def validate_worker(self, worker, config) -> None:
         args = config.effective_engine_args()
+        num_gpus = int(args.get("num_gpus", 1))
         validate_eager_diffusion_worker(
             worker,
             expected_stage_id=config.stage_id,
-            expected_num_gpus=int(args.get("num_gpus", 1)),
-            visible_device_count=1,
+            expected_num_gpus=num_gpus,
+            visible_device_count=num_gpus,
             expected_device_prefix=self.device_prefix,
         )
 
@@ -156,6 +157,13 @@ def _worker_main(rank: int, od_config_dict: dict, extension_path: str, req_q, re
             if method == "box_group_rpc" and os.environ.get("OMNI_FIXTURE_FAIL_COMMIT") == "1":
                 if args and args[0] == "commit":
                     raise RuntimeError("injected commit failure")
+            if (
+                method == "box_group_rpc"
+                and os.environ.get("OMNI_FIXTURE_FAIL_COMMIT_RANK") == str(rank)
+                and args
+                and args[0] == "commit"
+            ):
+                raise RuntimeError("injected commit failure")
             if method == "box_group_rpc" and os.environ.get("OMNI_FIXTURE_HANG_COMMIT") == "1":
                 if args and args[0] == "commit":
                     sleep(30.0)
@@ -192,11 +200,10 @@ class DiffusionEngine:
         self.scheduler = FakeScheduler()
         self._rpc_lock = Lock()
         ctx = mp.get_context("spawn")
-        self._req_q = ctx.Queue()
-        self._res_q = ctx.Queue()
+        world_size = int(getattr(od_config, "num_gpus", 1) or 1)
         od_dict = {
             "stage_id": getattr(od_config, "stage_id", 0),
-            "num_gpus": getattr(od_config, "num_gpus", 1),
+            "num_gpus": world_size,
             "enforce_eager": getattr(od_config, "enforce_eager", True),
             "diffusion_use_graph": getattr(od_config, "diffusion_use_graph", False),
             "distributed_executor_backend": getattr(
@@ -205,7 +212,7 @@ class DiffusionEngine:
             "step_execution": getattr(od_config, "step_execution", False),
             "parallel_config": SimpleNamespace(
                 data_parallel_size=1,
-                tensor_parallel_size=1,
+                tensor_parallel_size=world_size,
                 pipeline_parallel_size=1,
                 sequence_parallel_size=1,
                 ulysses_degree=1,
@@ -216,14 +223,28 @@ class DiffusionEngine:
         ext_cls = getattr(od_config, "worker_extension_cls", None) or (
             "omni_native_fixture.FixtureDiffusionExtension"
         )
-        self._worker_proc = ctx.Process(
-            target=_worker_main,
-            args=(0, od_dict, ext_cls, self._req_q, self._res_q),
-            daemon=True,
-        )
-        self._worker_proc.start()
-        ready = self._res_q.get(timeout=15.0)
-        assert ready.get("ready") is True
+        self._workers: list[tuple] = []
+        for rank in range(world_size):
+            req_q, res_q = ctx.Queue(), ctx.Queue()
+            proc = ctx.Process(
+                target=_worker_main,
+                args=(rank, od_dict, ext_cls, req_q, res_q),
+                daemon=True,
+            )
+            proc.start()
+            self._workers.append((proc, req_q, res_q))
+        for _, _, res_q in self._workers:
+            ready = res_q.get(timeout=15.0)
+            assert ready.get("ready") is True
+
+    def _await(self, rank: int, method: str, timeout: float | None):
+        try:
+            reply = self._workers[rank][2].get(timeout=timeout)
+        except Exception as exc:
+            raise TimeoutError(f"RPC {method} timed out on rank {rank}") from exc
+        if not reply.get("ok"):
+            raise RuntimeError(reply.get("error", "worker error"))
+        return reply["result"]
 
     def collective_rpc(
         self,
@@ -234,36 +255,32 @@ class DiffusionEngine:
         unique_reply_rank: int | None = None,
     ):
         with self._rpc_lock:
-            self._req_q.put((method, args, kwargs or {}))
-            try:
-                reply = self._res_q.get(timeout=timeout)
-            except Exception as exc:
-                raise TimeoutError(f"RPC {method} timed out") from exc
-            if not reply.get("ok"):
-                raise RuntimeError(reply.get("error", "worker error"))
-            result = reply["result"]
-            return result if unique_reply_rank is not None else [result]
+            if unique_reply_rank is not None:
+                self._workers[unique_reply_rank][1].put((method, args, kwargs or {}))
+                return self._await(unique_reply_rank, method, timeout)
+            for _, req_q, _ in self._workers:
+                req_q.put((method, args, kwargs or {}))
+            return [self._await(rank, method, timeout) for rank in range(len(self._workers))]
 
     def generate(self, prompt: str, seed: int, steps: int, delay_s: float) -> dict:
         self.scheduler.enter()
         try:
-            return self.collective_rpc(
-                "generate_t2va",
-                args=(prompt, seed, steps, delay_s),
-                unique_reply_rank=0,
-            )
+            results = self.collective_rpc("generate_t2va", args=(prompt, seed, steps, delay_s))
         finally:
             self.scheduler.leave()
+        return results[0]
 
     def close(self) -> None:
-        try:
-            self._req_q.put(None)
-            self._worker_proc.join(timeout=2.0)
-        except Exception:
-            pass
-        if self._worker_proc.is_alive():
-            self._worker_proc.terminate()
-            self._worker_proc.join(timeout=2.0)
+        for _, req_q, _ in self._workers:
+            try:
+                req_q.put(None)
+            except Exception:
+                pass
+        for proc, _, _ in self._workers:
+            proc.join(timeout=2.0)
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=2.0)
 
 
 def _stage_proc_main(od_config_dict: dict, api_req_q, api_res_q) -> None:
