@@ -220,7 +220,7 @@
   },
   "content": {
     "workflows.md": {
-      "path": "frameworks/pytorch/sub-skills-training-and-data-references-workflows.md"
+      "source_span": true
     }
   }
 }

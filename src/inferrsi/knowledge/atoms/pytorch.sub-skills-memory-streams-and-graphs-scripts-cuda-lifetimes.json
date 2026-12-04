@@ -220,7 +220,7 @@
   },
   "content": {
     "cuda_lifetimes.py": {
-      "path": "frameworks/pytorch/sub-skills-memory-streams-and-graphs-scripts-cuda-lifetimes.py.txt"
+      "source_span": true
     }
   }
 }

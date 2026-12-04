@@ -203,7 +203,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "frameworks/torch-npu/original.md"
+      "source_span": true
     }
   },
   "parts": {

@@ -227,7 +227,7 @@
   },
   "content": {
     "upstream-NOTICE": {
-      "path": "frameworks/pytorch/references-upstream-notice.txt"
+      "source_span": true
     }
   }
 }

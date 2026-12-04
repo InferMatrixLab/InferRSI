@@ -203,7 +203,7 @@
   },
   "content": {
     "runtime_smoke.py": {
-      "path": "frameworks/torch-npu/scripts-runtime-smoke.py.txt"
+      "source_span": true
     }
   }
 }

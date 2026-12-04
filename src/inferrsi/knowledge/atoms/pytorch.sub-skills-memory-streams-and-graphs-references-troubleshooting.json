@@ -220,7 +220,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "frameworks/pytorch/sub-skills-memory-streams-and-graphs-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

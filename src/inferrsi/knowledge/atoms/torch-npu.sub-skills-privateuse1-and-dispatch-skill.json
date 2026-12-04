@@ -203,7 +203,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "frameworks/torch-npu/sub-skills-privateuse1-and-dispatch-skill.md"
+      "source_span": true
     }
   }
 }

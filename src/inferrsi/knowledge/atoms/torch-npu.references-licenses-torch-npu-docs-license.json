@@ -210,7 +210,7 @@
   },
   "content": {
     "torch-npu-docs-LICENSE.txt": {
-      "path": "frameworks/torch-npu/references-licenses-torch-npu-docs-license.txt"
+      "source_span": true
     }
   }
 }
