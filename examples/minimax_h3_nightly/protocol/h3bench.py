@@ -51,6 +51,22 @@ def workload_sha256():
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def device_ids():
+    """The leased device ids, not every card on the host: CUDA_VISIBLE_DEVICES is the lease."""
+    raw = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if raw is None:
+        return None
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
 def host_name():
     return os.uname().nodename if hasattr(os, "uname") else os.environ.get("COMPUTERNAME")
 

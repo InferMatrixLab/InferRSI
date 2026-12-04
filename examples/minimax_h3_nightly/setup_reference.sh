@@ -108,6 +108,8 @@ document = {
     "e2e": values,
     "measured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     "host": h3bench.host_name(),
+    "model_index_sha256": h3bench.sha256_file(model_index),
+    "devices": h3bench.device_ids(),
     "workload_sha256": h3bench.workload_sha256(),
     "build": {"commit": git("rev-parse", "HEAD"), "describe": git("describe", "--always", "--dirty")},
     "serve_args": measured.get("serve_args"),

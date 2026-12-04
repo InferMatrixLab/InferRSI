@@ -10,6 +10,7 @@ Exit codes: 0 = completed (including a recorded candidate failure), 1 = infrastr
 
 import argparse
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -34,22 +35,28 @@ def load_reference():
     return document
 
 
-def reference_identity():
-    """What a reference is bound to: this host and this workload."""
+def reference_identity(root):
+    """What a reference is bound to: host, workload, model manifest and leased devices."""
+    model_index = root / "model_index.json"
+    if not model_index.is_file():
+        h3bench.fail(f"missing model manifest {model_index}; cannot bind the reference")
     return {
         "host": h3bench.host_name(),
         "workload_sha256": h3bench.workload_sha256(),
+        "model_index_sha256": h3bench.sha256_file(model_index),
+        "devices": h3bench.device_ids(),
     }
 
 
-def verify_reference(document):
+def verify_reference(document, root):
     """Refuse a reference produced for another host or another workload."""
-    recorded = {key: document.get(key) for key in ("host", "workload_sha256")}
+    keys = ("host", "workload_sha256", "model_index_sha256", "devices")
+    recorded = {key: document.get(key) for key in keys}
     missing = [key for key, value in recorded.items() if not value]
     if missing:
         h3bench.fail(f"reference.json lacks provenance fields {missing}; "
                      "re-run setup_reference.sh")
-    current = reference_identity()
+    current = reference_identity(root)
     mismatched = [key for key, value in recorded.items() if value != current[key]]
     if mismatched:
         details = "; ".join(f"{key}: reference={recorded[key]!r} current={current[key]!r}"
@@ -66,9 +73,11 @@ def load_caps(path):
     caps = {}
     for name in h3bench.scenario_ids():
         value = document.get(name, 1.0)
-        if not isinstance(value, (int, float)) or value <= 0:
-            h3bench.fail(f"cap for '{name}' must be a positive number")
-        caps[name] = float(value)
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            h3bench.fail(f"cap for '{name}' must be a finite positive number")
+        # A cap above 1.0 says the incumbent is slower than the reference; it carries no
+        # constraint, and dividing by it would soften the gate. Clamp it instead.
+        caps[name] = min(float(value), 1.0)
     return caps
 
 
@@ -92,7 +101,7 @@ def main():
     caps = None if args.no_gate else load_caps(args.caps)
     root = h3bench.model_root(args.model_root)
     if reference:
-        verify_reference(reference_document)
+        verify_reference(reference_document, root)
     state = Path(args.state_dir or Path(args.result).parent / "state")
     state.mkdir(parents=True, exist_ok=True)
 

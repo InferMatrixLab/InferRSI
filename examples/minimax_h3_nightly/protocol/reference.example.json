@@ -6,6 +6,8 @@
   "measured_at": null,
   "host": null,
   "workload_sha256": null,
+  "model_index_sha256": null,
+  "devices": null,
   "build": null,
-  "note": "Produced by setup_reference.sh on the target machine; keys must match workload.json scenario ids."
+  "note": "Produced by setup_reference.sh on the target machine; keys must match workload.json scenario ids. devices is the CUDA_VISIBLE_DEVICES lease."
 }

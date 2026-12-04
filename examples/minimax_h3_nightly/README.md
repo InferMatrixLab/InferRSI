@@ -37,7 +37,9 @@ gate_ratio = max_i(r_i / cap_i)      minimize
 Each scenario is judged against its own incumbent cap, so the worst scenario decides and
 one shape cannot regress while another improves. Caps come from the last accepted result
 (`state.json`, normalized the same way); before any accepted night they are `1.0` and the
-metric reduces to `max_i(r_i)`.
+metric reduces to `max_i(r_i)`. A stored cap above `1.0` is clamped to `1.0`: an
+incumbent slower than the reference carries no constraint, and dividing by it would soften
+the gate. Caps must be finite numbers; booleans and `NaN` are rejected.
 
 A nightly must lower `gate_ratio` by the configured percentage, so both the worst scenario
 and the ladder have to improve together. The fidelity gate runs every scenario listed in
