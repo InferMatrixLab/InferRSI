@@ -60,6 +60,15 @@ finite and nonnegative. Threshold types are `relative_percent`, `absolute`,
 and `percentage_point`; the last uses percent values and unit `%`. Use absolute
 thresholds for negative-valued domains.
 
+An objective may also set `final_min_improvement_pct` to a finite nonnegative
+percentage. During independent final evaluation, every objective with this
+field must meet its own minimum improvement over the final reference, in its
+declared direction. The primary Intake target still applies. For example, set
+this field on each latency scenario when a gain in one workload cannot
+compensate for a missed target in another. The final performance receipt
+records the minimum and outcome for each configured objective. Search rounds
+continue to use their existing gain and regression limits.
+
 For quality, `absolute` requires `threshold`. `baseline_comparison` requires
 nonnegative `tolerance` and compares with the compatible retained baseline score.
 The approved `quality.unit` is the scale for the threshold and the additive

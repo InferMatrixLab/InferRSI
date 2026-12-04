@@ -199,3 +199,30 @@ def test_metric_evidence_requires_finite_domain_valid_numbers(bad):
     }
     with pytest.raises(ValueError):
         evaluator.aggregate_service_measurements(config, [doc], "candidate")
+
+
+@pytest.mark.parametrize("invalid", [-1, True, "20", None, float("inf"), float("nan")])
+def test_final_min_improvement_requires_finite_nonnegative_percentage(invalid):
+    from inferrsi.harness.executor.serving._plan import validate_service_settings
+    from tests.fixtures.service_reuse import settings
+
+    config = settings()
+    config["objectives"][1]["final_min_improvement_pct"] = invalid
+    with pytest.raises(ValueError):
+        validate_service_settings(config)
+
+
+def test_final_min_improvement_uses_refreshed_reference_and_each_direction():
+    a, b = objective(), {**objective(), "id": "b", "direction": "maximize",
+                          "final_min_improvement_pct": 25}
+    plan = {"stage_refresh_final_baseline": True,
+            "evaluation_settings": {"ranking": ["a"], "objectives": [a,b]}}
+    initial = {"measurements": {"values": {"a": 100, "b": 200}}}
+    refreshed = {"measurements": {"values": {"a": 90, "b": 100}}}
+    attempt = {"role":"final", "initial":initial}
+    measured = {"values": {"a": 70, "b": 125}}
+    gate = evaluator.service_trial_gate(plan, attempt, measured, final_baseline=refreshed)
+    assert gate["passed"] and gate["final_targets"]["b"]["passed"]
+    refreshed["measurements"]["values"]["b"] = 0
+    with pytest.raises(ValueError, match="baseline"):
+        evaluator.service_trial_gate(plan, attempt, measured, final_baseline=refreshed)
