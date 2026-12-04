@@ -74,9 +74,11 @@ def _scan(extras):
             if key in seen:
                 continue
             seen.add(key)
-            if cls not in types:
-                types[cls] = _can_wrap(cls)
-            if not types[cls]:
+            class_id = id(cls)
+            if class_id not in types:
+                # Keep the class alive for this census without hashing or comparing it.
+                types[class_id] = (cls, _can_wrap(cls))
+            if not types[class_id][1]:
                 continue
             kernel, wrappers = unwrap(value)
             if kernel is not None:

@@ -82,24 +82,26 @@ def _kind(signs, complete=True):
     return "regression" if -1 in signs else "no_gain"
 
 
-def _conclusion(kind, tasks, repeats, metrics):
+def _conclusion(kind, tasks, repeats, metrics, *, arms=("on", "off")):
+    subject = "Candidate ranking policy" if arms == ("candidate", "baseline") else "Knowledge on"
     descriptions = {
         "efficiency_improved": (
-            "Knowledge on improved the observed selected efficiency metrics without a "
+            f"{subject} improved the observed selected efficiency metrics without a "
             "measured tradeoff in this comparison."
         ),
         "no_gain": (
-            "Knowledge on showed no improvement beyond the frozen neutral tolerances "
+            f"{subject} showed no improvement beyond the frozen neutral tolerances "
             "in this comparison."
         ),
         "regression": (
-            "Knowledge on worsened selected efficiency metrics without an offsetting "
+            f"{subject} worsened selected efficiency metrics without an offsetting "
             "improvement in this comparison."
         ),
         "tradeoff": "Observed benefits and costs differ between selected metrics or tasks.",
         "insufficient_evidence": (
             "The declared comparison is incomplete or lacks comparable evidence; "
-            "knowledge efficiency cannot be determined."
+            f"{'ranking' if arms == ('candidate', 'baseline') else 'knowledge'} efficiency "
+            "cannot be determined."
         ),
     }
     return {
@@ -115,7 +117,7 @@ def _conclusion(kind, tasks, repeats, metrics):
     }
 
 
-def _index(trials, tasks, repeats):
+def _index(trials, tasks, repeats, *, arms=("on", "off")):
     if (not isinstance(tasks, (tuple, list)) or not tasks
             or any(not isinstance(task, str) or not task.strip() for task in tasks)
             or len(set(tasks)) != len(tasks)):
@@ -130,7 +132,7 @@ def _index(trials, tasks, repeats):
             raise ValueError("Comparison trial must be an object")
         task, repeat, condition = (trial.get(key) for key in ("task", "repeat", "condition"))
         if (task not in tasks or type(repeat) is not int or not 1 <= repeat <= repeats
-                or condition not in ("on", "off")):
+                or condition not in arms):
             raise ValueError("Trial is outside the declared comparison matrix")
         key = task, repeat, condition
         identity = trial.get("id")
@@ -145,8 +147,9 @@ def _index(trials, tasks, repeats):
     return indexed
 
 
-def _pair(indexed, task, repeat, policy):
-    sides = {condition: indexed.get((task, repeat, condition)) for condition in ("on", "off")}
+def _pair(indexed, task, repeat, policy, *, arms=("on", "off")):
+    treatment, reference = arms
+    sides = {condition: indexed.get((task, repeat, condition)) for condition in arms}
     gaps = []
     for condition, trial in sides.items():
         if trial is None:
@@ -158,26 +161,31 @@ def _pair(indexed, task, repeat, policy):
     for metric in METRICS:
         values = {side: (trial["metrics"].get(metric) if trial else None)
                   for side, trial in sides.items()}
-        factor = _factor(values["on"], values["off"], metric)
+        factor = _factor(values[treatment], values[reference], metric)
         if metric in policy["metrics"] and factor is None:
             gaps.append(f"{metric}: positive finite comparable paired values unavailable")
         metrics[metric] = {**values, "factor": factor}
     return {"task": task, "repeat": repeat,
-            "on": sides["on"]["id"] if sides["on"] else None,
-            "off": sides["off"]["id"] if sides["off"] else None,
+            treatment: sides[treatment]["id"] if sides[treatment] else None,
+            reference: sides[reference]["id"] if sides[reference] else None,
             "eligible": not gaps, "metrics": metrics, "gaps": gaps}
 
 
-def summarize(trials: list[dict], tasks, repeats: int, policy: dict) -> dict:
+def summarize(trials: list[dict], tasks, repeats: int, policy: dict,
+              *, arms: tuple[str, str] = ("on", "off")) -> dict:
     """Assess every planned pair, retaining failures and missing matrix cells.
 
-    Benefit factors above one favor knowledge on. Speedup is on/off; wall time
-    and tokens are off/on. Only complete, comparable pairs contribute to paired
-    aggregates. A missing declared pair cannot disappear from the conclusion.
+    Benefit factors above one favor the treatment arm (``on`` or ``candidate``).
+    Speedup is treatment/reference; wall time and tokens are reference/treatment.
+    Only complete, comparable pairs contribute to paired aggregates. A missing
+    declared pair cannot disappear from the conclusion.
     """
+    if len(arms) != 2 or arms[0] == arms[1]:
+        raise ValueError("Comparison arms must be two distinct condition labels")
+    treatment, reference = arms
     policy = validate_policy(policy)
-    indexed = _index(trials, tasks, repeats)
-    pairs = [_pair(indexed, task, repeat, policy)
+    indexed = _index(trials, tasks, repeats, arms=arms)
+    pairs = [_pair(indexed, task, repeat, policy, arms=arms)
              for task in tasks for repeat in range(1, repeats + 1)]
     task_rows, all_signs = [], []
     for task in tasks:
@@ -197,9 +205,12 @@ def summarize(trials: list[dict], tasks, repeats: int, policy: dict) -> dict:
             direction = (_direction(factor, policy["tolerances"][metric])
                          if factor is not None else None)
             metrics[metric] = {
-                "on_median": _median(row["on"] for row in observed) if observed else None,
-                "off_median": (_median(row["off"] for row in observed)
-                               if observed else None),
+                f"{treatment}_median": (
+                    _median(row[treatment] for row in observed) if observed else None
+                ),
+                f"{reference}_median": (
+                    _median(row[reference] for row in observed) if observed else None
+                ),
                 "paired_factor": factor, "direction": direction, "pair_count": len(observed),
                 "selected": metric in policy["metrics"],
             }
@@ -211,13 +222,15 @@ def summarize(trials: list[dict], tasks, repeats: int, policy: dict) -> dict:
         kind = _kind(signs, complete)
         task_rows.append({"task": task, "planned_pairs": repeats,
                           "eligible_pairs": len(eligible), "metrics": metrics,
-                          "conclusion": _conclusion(kind, [task], repeats, policy["metrics"]),
+                          "conclusion": _conclusion(
+                              kind, [task], repeats, policy["metrics"], arms=arms,
+                          ),
                           "gaps": gaps})
         all_signs.extend(signs)
     complete = all(row["conclusion"]["kind"] != "insufficient_evidence" for row in task_rows)
     kind = _kind(all_signs, complete)
     return {
-        "conclusion": _conclusion(kind, tasks, repeats, policy["metrics"]),
+        "conclusion": _conclusion(kind, tasks, repeats, policy["metrics"], arms=arms),
         "tasks": task_rows,
         "counts": {
             "planned_trials": len(tasks) * repeats * 2, "planned_pairs": len(tasks) * repeats,

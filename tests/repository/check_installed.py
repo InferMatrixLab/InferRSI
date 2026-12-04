@@ -460,6 +460,22 @@ def check_legacy_knowledge(checkout):
     )
     assert ceiling_namespace["analyze"](**ceiling_example)["conditional_roof_flop_per_s"] == 60
     assert ceiling.joinpath("references", "roofline-contract.md").is_file()
+    ceiling_sol_cases = json.loads(
+        ceiling.joinpath("references", "sm90-sm100-operator-sol.json").read_text(encoding="utf-8")
+    )["cases"]
+    sm90_case = ceiling_sol_cases["sm90_h200_fp8_gemm_prefill"]
+    sm100_case = ceiling_sol_cases["sm100_b200_nvfp4_decode_gemv"]
+    assert ceiling_namespace["operator_sol_gap"](
+        sm90_case["workload"], sm90_case["hardware"], sm90_case["observation"]
+    )["analysis_status"] == "COMPUTED"
+    assert ceiling_namespace["operator_sol_gap"](
+        sm100_case["workload"], sm100_case["hardware"], sm100_case["observation"]
+    )["analysis_status"] == "COMPUTED"
+    mismatch_sol = ceiling_namespace["operator_sol_gap"](
+        sm90_case["workload"], sm90_case["hardware"], sm100_case["observation"]
+    )
+    assert mismatch_sol["analysis_status"] == "INSUFFICIENT_EVIDENCE"
+    assert mismatch_sol["sol_utilization_ratio"] is None
     model_sol = library.joinpath("playbooks", "measurement", "model-sol-analysis")
     model_sol_namespace = {}
     exec(compile(model_sol.joinpath("scripts", "model_sol.py").read_text(encoding="utf-8"),
@@ -690,7 +706,11 @@ def check_legacy_knowledge(checkout):
         **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
         **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
     }
-    assert len(inventory) == 782, f"installed resource count is {len(inventory)}, expected 782"
+    assert len(inventory) == 783, f"installed resource count is {len(inventory)}, expected 783"
+    assert (
+        "knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/"
+        "references/sm90-sm100-operator-sol.json"
+    ) in inventory
     assert (
         "knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/"
         "references/trace-evidence.md"
@@ -918,6 +938,146 @@ def check_installed_indexer_compare(
         )
         assert bad_run.returncode == 2, (bad_run.returncode, bad_run.stdout, bad_run.stderr)
         assert "Unknown knowledge backend" in bad_run.stderr
+
+        # Exercise benchmarks indexer-evolve on the same unmodified frozen queries & wheel.
+        from inferrsi.knowledge.ranking_policy import RankingSpace
+
+        evo_space = RankingSpace(
+            bounds={"applicability": (2.0, 6.0, 4.0)}, base=DEFAULT_RANKING_POLICY,
+        )
+        evo_space_file = compare_root / "evo_space.json"
+        evo_space_file.write_text(
+            json.dumps(
+                {**evo_space.document(), "space_sha256": evo_space.digest()}, indent=2,
+            ) + "\n",
+            encoding="utf-8",
+        )
+        for label, extra in (("default", []), ("installed", ["--installed-library"])):
+            evo_out = compare_root / f"evo-{label}"
+            evo_run = subprocess.run(
+                [
+                    sys.executable, "-I", "-m", "inferrsi", "benchmarks", "indexer-evolve",
+                    "--dev-queries", str(queries_file),
+                    "--space-file", str(evo_space_file),
+                    "--output", str(evo_out),
+                    "--max-rounds", "1",
+                    "--budget-units", "3.0",
+                    "--call-reservation-units", "1.0",
+                    "--evolver-context-bytes", "65536",
+                    *extra,
+                ],
+                cwd=compare_root, env=clean_env, capture_output=True, text=True,
+                encoding="utf-8", check=False,
+            )
+            assert evo_run.returncode == 0, (label, evo_run.returncode, evo_run.stderr)
+            evo_report = json.loads(evo_run.stdout)
+            assert evo_report["dev_corpora_sha256"] == {"default": expected_digest}
+            if expected_generation is not None:
+                assert evo_report["knowledge_generation"] == expected_generation
+            if using_frozen_dev:
+                assert evo_report["status"] == "ready_for_holdout"
+                frozen_receipt = evo_report["frozen_candidate"]["candidate_receipt"]
+                assert frozen_receipt["weights"]["applicability"] == 6.0
+                cand_file = evo_out / "candidate_policy.json"
+                assert cand_file.is_file()
+                assert json.loads(cand_file.read_text(encoding="utf-8")) == frozen_receipt
+        bad_evo_out = compare_root / "evo-bad-backend"
+        bad_evo = subprocess.run(
+            [
+                sys.executable, "-I", "-m", "inferrsi", "benchmarks", "indexer-evolve",
+                "--dev-queries", str(bad_backend_file),
+                "--space-file", str(evo_space_file),
+                "--output", str(bad_evo_out),
+                "--max-rounds", "1",
+            ],
+            cwd=compare_root, env=clean_env, capture_output=True, text=True,
+            encoding="utf-8", check=False,
+        )
+        assert bad_evo.returncode == 2, (bad_evo.returncode, bad_evo.stdout, bad_evo.stderr)
+        assert "Unknown knowledge backend" in bad_evo.stderr
+        assert not bad_evo_out.exists()
+
+        # Copied dev case renamed as held-out (both empty filters and explicit default kinds)
+        # must be rejected before creating output.
+        dev_doc = json.loads(queries_file.read_text(encoding="utf-8"))
+        for variant, extra_filters in (
+            ("empty-filters", {}),
+            ("explicit-default-kinds", {"kinds": ["case", "skill", "record"]}),
+        ):
+            copied_case = dict(dev_doc["cases"][0])
+            copied_case["id"] = f"copied_dev_as_heldout_{variant}"
+            copied_case["split"] = "heldout"
+            copied_case["filters"] = {**(copied_case.get("filters") or {}), **extra_filters}
+            copied_holdout_file = compare_root / f"copied_holdout_{variant}.json"
+            copied_holdout_file.write_text(
+                json.dumps({"schema_version": 1, "cases": [copied_case]}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            overlap_out = compare_root / f"evo-overlap-{variant}"
+            overlap_evo = subprocess.run(
+                [
+                    sys.executable, "-I", "-m", "inferrsi", "benchmarks", "indexer-evolve",
+                    "--dev-queries", str(queries_file),
+                    "--heldout-queries", str(copied_holdout_file),
+                    "--space-file", str(evo_space_file),
+                    "--output", str(overlap_out),
+                    "--max-rounds", "1",
+                ],
+                cwd=compare_root, env=clean_env, capture_output=True, text=True,
+                encoding="utf-8", check=False,
+            )
+            assert overlap_evo.returncode == 2, (
+                variant, overlap_evo.returncode, overlap_evo.stdout, overlap_evo.stderr,
+            )
+            assert "duplicates development case" in overlap_evo.stderr
+            assert not overlap_out.exists()
+
+        # Missing provider API key env var must fail preflight before creating output.
+        missing_key_env = dict(clean_env)
+        missing_key_env.pop("INFERRSI_CHECK_INSTALLED_MISSING_KEY", None)
+        missing_key_out = compare_root / "evo-missing-key"
+        missing_key_evo = subprocess.run(
+            [
+                sys.executable, "-I", "-m", "inferrsi", "benchmarks", "indexer-evolve",
+                "--dev-queries", str(queries_file),
+                "--space-file", str(evo_space_file),
+                "--output", str(missing_key_out),
+                "--mode", "provider",
+                "--provider-base-url", "https://127.0.0.1:9/v1",
+                "--model", "dummy-model",
+                "--api-key-env", "INFERRSI_CHECK_INSTALLED_MISSING_KEY",
+                "--max-rounds", "1",
+            ],
+            cwd=compare_root, env=missing_key_env, capture_output=True, text=True,
+            encoding="utf-8", check=False,
+        )
+        assert missing_key_evo.returncode == 2, (
+            missing_key_evo.returncode, missing_key_evo.stdout, missing_key_evo.stderr,
+        )
+        assert "INFERRSI_CHECK_INSTALLED_MISSING_KEY" in missing_key_evo.stderr
+        assert not missing_key_out.exists()
+
+        # Remote plaintext http:// provider endpoint must be refused before creating output.
+        plain_remote_out = compare_root / "evo-plain-remote"
+        plain_remote_evo = subprocess.run(
+            [
+                sys.executable, "-I", "-m", "inferrsi", "benchmarks", "indexer-evolve",
+                "--dev-queries", str(queries_file),
+                "--space-file", str(evo_space_file),
+                "--output", str(plain_remote_out),
+                "--mode", "provider",
+                "--provider-base-url", "http://example.invalid/v1",
+                "--model", "dummy-model",
+                "--max-rounds", "1",
+            ],
+            cwd=compare_root, env=missing_key_env, capture_output=True, text=True,
+            encoding="utf-8", check=False,
+        )
+        assert plain_remote_evo.returncode == 2, (
+            plain_remote_evo.returncode, plain_remote_evo.stdout, plain_remote_evo.stderr,
+        )
+        assert "must use https://" in plain_remote_evo.stderr
+        assert not plain_remote_out.exists()
 
 
 checkout = os.environ.get("INFERRSI_CHECKOUT_RESOURCES")

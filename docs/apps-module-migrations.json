@@ -370,7 +370,8 @@
       "src/inferrsi/apps/cli/__init__.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
-      "tests/benchmark/test_benchmark_compare.py"
+      "tests/benchmark/test_benchmark_compare.py",
+      "tests/benchmark/test_benchmark_compare_indexer.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
@@ -559,6 +560,7 @@
       "src/inferrsi/apps/workflows/campaign.py",
       "src/inferrsi/apps/workflows/catalog_selection.py",
       "src/inferrsi/apps/workflows/indexer_comparison.py",
+      "src/inferrsi/apps/workflows/indexer_evolution.py",
       "src/inferrsi/apps/workflows/session_knowledge.py",
       "tests/apps/test_apps_context_provider.py",
       "tests/apps/test_apps_knowledge.py",
@@ -609,6 +611,8 @@
       "src/inferrsi/apps/delivery/__init__.py",
       "src/inferrsi/apps/delivery/projection.py",
       "src/inferrsi/apps/delivery/snapshot.py",
+      "src/inferrsi/apps/workflows/indexer_evolution.py",
+      "src/inferrsi/apps/workflows/video_quality.py",
       "src/inferrsi/harness/records/artifact_primitives.py",
       "src/inferrsi/harness/records/atomic_json.py",
       "src/inferrsi/harness/executor/_input_binding.py",

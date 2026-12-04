@@ -66,6 +66,7 @@ class StartProjectSession(_StartSession):
     warmups: int | None = None
     decision: Literal["point", "paired"] = "point"
     require_explanation: bool = False
+    quality_order: Literal["before_performance", "after_performance"] = "before_performance"
 
 
 @dataclass(frozen=True, kw_only=True)
