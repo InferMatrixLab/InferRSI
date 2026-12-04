@@ -120,6 +120,8 @@ def _control(root):
                 or manifest.get("protocol_id") != plan["evaluation_settings"]["protocol_id"]
                 or (not state.get("stage_index") and
                     state.get("protocol_id") != manifest["protocol_id"])
+                or manifest.get("profiler") != plan.get("profiler")
+                or plan.get("profiler") != plan["evaluation_settings"].get("profiler")
                 or manifest.get("diagnosis_required", False)
                 != plan.get("diagnosis_required", False)
                 or manifest.get("allow_final_continuation") != plan.get("allow_final_continuation")
@@ -2263,6 +2265,7 @@ def _service_initialize(root, plan):
             "managed_optimization": True,
             "evaluation_mode": "service_reuse",
             "protocol_id": state["protocol_id"],
+            **({"profiler": plan["profiler"]} if "profiler" in plan else {}),
             "diagnosis_required": plan.get("diagnosis_required", False),
             **_execution_plan_view(plan),
             **({"ranking_policy": plan["ranking_policy"]} if "ranking_policy" in plan else {}),
@@ -2412,7 +2415,10 @@ def _service_profiling(root, attempt, *, published=None):
     )
     if not profile:
         return {"available": False}
-    return {"available": True, "result": profile["result"], "artifacts": profile["artifacts"]}
+    view = {"available": True, "result": profile["result"], "artifacts": profile["artifacts"]}
+    if "profile_evidence" in profile and service_io.read(root / "plan.json").get("profiler"):
+        view["capture_id"] = profile["profile_evidence"]["capture_id"]
+    return view
 
 
 def _service_round_view(root, attempt, *, profiling=None):
@@ -2794,7 +2800,7 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
             if (
                 not execution.get("profile")
                 and not execution.get("profiling_error")
-                and "profile" in plan["evaluation_settings"]["commands"]
+                and ("profile" in plan["evaluation_settings"]["commands"] or plan.get("profiler"))
                 and evaluator.service_profile_eligible(checkpoint["assessment"]["reason"])
             ):
                 execution["profiling_error"] = executor.service_capture_diagnostic(
