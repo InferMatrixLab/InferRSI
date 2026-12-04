@@ -42,9 +42,16 @@ restores escaped nested functions when a compatible earlier version exists.
 An unverifiable reversal isolates the participant until verified respawn.
 
 - A nonempty `targets` list keeps the original body-only admission, including
-  unchanged signatures, defaults, decorators, closures, and module bindings.
+  unchanged signatures, defaults, decorators, captured free variables and module bindings.
+  An existing Python body can add or remove a local captured by its nested code
+  when the worker can enumerate live closures and suspended frames at the safe point.
+  A frozen heap requires a restart for these edits.
   Omit `targets` on the wire or pass `targets=()` for structural discovery.
   Box applies the enrolled target policy to the discovered definitions.
+- The Ascend worker can update existing functions on the active side of
+  `if HAS_TRITON and not envs.VLLM_BATCH_INVARIANT` in a body-only transaction.
+  It checks the loaded configuration and source binding again at commit. The
+  predicate, inactive branch and active branch's declarations stay fixed.
 - Structural edits support compatible function signatures and defaults,
   declared constants, added functions and methods, and new auxiliary classes.
   New imports may use loaded modules, the standard library, same-patch created

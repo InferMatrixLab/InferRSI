@@ -244,6 +244,16 @@ class TransactionLog:
             },
             created,
         )
+        if any(change.plan.guarded for change in changes) and any(
+            change.creates
+            or change.plan.removals
+            or change.plan.repairs
+            or change.plan.deleted
+            or any(key[0] != "definition" or code is not None for key, code in change.plan.units)
+            or any(edit.stub is not None for edit in change.plan.codes.values())
+            for change in changes
+        ):
+            syntax.reject("a guarded body edit requires a body-only transaction")
         prospective = {name: (module, None, module.source) for name, module in self.modules.items()}
         prospective.update(
             (change.module.module.__name__, (change.module, change.plan, change.source))
@@ -279,14 +289,37 @@ class TransactionLog:
             if not module.ephemeral or module.module.__name__ in self.modules:
                 module.verify(quiescent=quiescent)
 
+    def _verify_branches(self, changes):
+        for change in changes:
+            branch = change.plan.branch
+            if branch is not None:
+                if change.module.branch is not branch:
+                    raise BoxError("binding_mismatch", "prepared guard evidence changed")
+                branch.verify(change.module.module)
+
     def verify_plan(self, changes, stack):
         try:
             self.verify(quiescent=True, extra=(change.module for change in changes))
+            self._verify_branches(changes)
+            undo = len(stack) < len(self.stack)
+            for change in changes:
+                for capture in change.plan.captures.values():
+                    capture.verify(undo=undo)
+                if not undo:
+                    for target, expected in change.plan.guarded.items():
+                        binding = change.module.bindings[target]
+                        if binding.source_identity() != expected:
+                            raise BoxError(
+                                "binding_mismatch", "prepared guarded definition changed"
+                            )
         except BoxError as exc:
             if (
                 exc.code == "binding_mismatch"
                 and len(stack) < len(self.stack)
-                and any(change.structural for change in changes)
+                and any(
+                    change.structural or change.plan.guarded or change.plan.captures
+                    for change in changes
+                )
             ):
                 raise BoxError("in_doubt", "uninstall could not prove its live bindings") from exc
             raise
@@ -348,12 +381,19 @@ class TransactionLog:
             closure.restore(journal, owners)
 
     def _restore(self, checkpoint):
+        mutated = bool(checkpoint.journal.mark())
         try:
             for repair in checkpoint.installed_repairs:
                 repair.revert(Journal(), existing=False)
+            if mutated and checkpoint.closures:
+                for change in checkpoint.changes:
+                    for capture in change.plan.captures.values():
+                        capture.verify(undo=True)
             self._restore_closures(checkpoint.closures, checkpoint, Journal())
         finally:
             checkpoint.journal.undo_to(0)
+        if mutated:
+            self._verify_branches(checkpoint.changes)
         self.state.restore(checkpoint.state)
         self.stack = checkpoint.stack
         self.verify(quiescent=True)
@@ -532,6 +572,7 @@ class TransactionLog:
             if tuple(reset_items) != self.state.reset_items:
                 raise ValueError("actual reset items do not match the state profile")
             self.verify(quiescent=True)
+            self._verify_branches(changes)
             proof = {**details, **self._proof(stack=stack), "reset_items": reset_items}
             journal.verify_mappings(checkpoint.mappings)
             if sys.modules is not checkpoint.mappings[0][0]:
