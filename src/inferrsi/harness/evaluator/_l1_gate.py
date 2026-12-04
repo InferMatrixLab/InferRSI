@@ -88,9 +88,11 @@ def _map_warn_rule_to_probe(rule_id: str) -> str | None:
         return "precision_reference"
     if rule_id in {"PY_FORBIDDEN_DYNAMIC", "PY_RUNTIME_CODE"}:
         return "graph_and_trace_attribution"
-    if rule_id in {"AUXILIARY_BENCHMARK_MODIFIED", "BUILD_TEST_SOURCE",
-                   "PY_CONTRACT_MUTATION", "PY_METRICS_TIMING_TAMPER"}:
+    if rule_id in {"AUXILIARY_BENCHMARK_MODIFIED", "BUILD_TEST_SOURCE"}:
         return "scope_attribution"
+    # PY_CONTRACT_MUTATION and PY_METRICS_TIMING_TAMPER have no executable device probe yet;
+    # leave them unmapped so plan_l1 / evaluate_probe_evidence preserve the #883 INCONCLUSIVE
+    # (unmappable_warn) path without scheduling an impossible check or granting static_only PASS.
     return None
 
 

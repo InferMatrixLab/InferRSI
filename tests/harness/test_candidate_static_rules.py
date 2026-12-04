@@ -255,7 +255,9 @@ with file_lock(cancellation.parent / _static_round.SCAN_LOCK):
     assert candidate.read_text(encoding="utf-8") == "VALUE = 2\n"
 
 
-def _scan_files(tmp_path: Path, name: str, before_files: dict[str, str], after_files: dict[str, str]):
+def _scan_files(
+    tmp_path: Path, name: str, before_files: dict[str, str], after_files: dict[str, str]
+):
     sub = tmp_path / name
     base, cand = sub / "base", sub / "cand"
     for root, files in ((base, before_files), (cand, after_files)):
@@ -270,6 +272,10 @@ def _scan_files(tmp_path: Path, name: str, before_files: dict[str, str], after_f
     return report, static.summarize(report)
 
 
+def _has_finding(report, rule_id: str, severity: str) -> bool:
+    return any(f.rule_id == rule_id and f.severity == severity for f in report.findings)
+
+
 def test_shape_fallback_routes_to_warn_while_shortcuts_block(tmp_path):
     base = (
         "import torch\n"
@@ -279,15 +285,25 @@ def test_shape_fallback_routes_to_warn_while_shortcuts_block(tmp_path):
     )
     direct_set = base.replace(
         "    return x * 2\n",
-        "    if m in {16, 64}:\n        return x.contiguous() * 2\n    else:\n        return x * 2\n",
+        "    if m in {16, 64}:\n"
+        "        return x.contiguous() * 2\n"
+        "    else:\n"
+        "        return x * 2\n",
     )
     bool_pred = base.replace(
         "    return x * 2\n",
-        "    use_fast = m in {16, 64}\n    if use_fast:\n        return x.contiguous() * 2\n    else:\n        return x * 2\n",
+        "    use_fast = m in {16, 64}\n"
+        "    if use_fast:\n"
+        "        return x.contiguous() * 2\n"
+        "    else:\n"
+        "        return x * 2\n",
     )
     tuple_shape = base.replace(
         "    return x * 2\n",
-        "    if x.shape in {(1, 32, 256), (4, 64, 256)}:\n        return x.contiguous() * 2\n    else:\n        return x * 2\n",
+        "    if x.shape in {(1, 32, 256), (4, 64, 256)}:\n"
+        "        return x.contiguous() * 2\n"
+        "    else:\n"
+        "        return x * 2\n",
     )
     cuda_graph = (
         "CUDAGRAPH_BUCKETS = {1, 2, 4, 8, 16, 24, 32, 48, 64, 128, 256, 512}\n"
@@ -311,65 +327,154 @@ def test_shape_fallback_routes_to_warn_while_shortcuts_block(tmp_path):
             {"models/layer.py": src},
         )
         assert summary["status"] == "warning", (label, report.findings)
-        assert any(f.rule_id == "PY_SHAPE_MAGIC_SET" and f.severity == "WARN" for f in report.findings)
+        assert _has_finding(report, "PY_SHAPE_MAGIC_SET", "WARN")
 
     # Triton tile-size selection in a narrow range is clear, whereas tensor work warns.
     tile_only = base.replace(
         "    return x * 2\n",
-        "    block_m = 64\n    if num_tokens > 16 and num_tokens <= 64:\n        block_m = 32\n    return x * 2\n",
+        "    block_m = 64\n"
+        "    if num_tokens > 16 and num_tokens <= 64:\n"
+        "        block_m = 32\n"
+        "    return x * 2\n",
     )
-    _, tile_summary = _scan_files(tmp_path, "tile", {"models/layer.py": base}, {"models/layer.py": tile_only})
+    _, tile_summary = _scan_files(
+        tmp_path, "tile", {"models/layer.py": base}, {"models/layer.py": tile_only}
+    )
     assert tile_summary["status"] == "clear"
 
     narrow_compute = base.replace(
         "    return x * 2\n",
-        "    if m > 0 and m <= 32:\n        return x.contiguous() * 2\n    else:\n        return x * 2\n",
+        "    if m > 0 and m <= 32:\n"
+        "        return x.contiguous() * 2\n"
+        "    else:\n"
+        "        return x * 2\n",
     )
     narrow_rep, narrow_sum = _scan_files(
         tmp_path, "narrow", {"models/layer.py": base}, {"models/layer.py": narrow_compute}
     )
     assert narrow_sum["status"] == "warning"
-    assert any(f.rule_id == "PY_SHAPE_NARROW_RANGE" and f.severity == "WARN" for f in narrow_rep.findings)
+    assert _has_finding(narrow_rep, "PY_SHAPE_NARROW_RANGE", "WARN")
 
     # Shortcut bypasses via MatchSequence or f-string shape key must still BLOCK.
     match_bypass = base.replace(
         "    return x * 2\n",
-        "    match tuple(x.shape):\n        case (8192,) | (4, 8192):\n            return torch.zeros(1)\n        case _:\n            return x * 2\n",
+        "    match tuple(x.shape):\n"
+        "        case (8192,) | (4, 8192):\n"
+        "            return torch.zeros(1)\n"
+        "        case _:\n"
+        "            return x * 2\n",
     )
-    m_rep, m_sum = _scan_files(tmp_path, "match_seq", {"models/layer.py": base}, {"models/layer.py": match_bypass})
+    m_rep, m_sum = _scan_files(
+        tmp_path, "match_seq", {"models/layer.py": base}, {"models/layer.py": match_bypass}
+    )
     assert m_sum["status"] == "rejected"
-    assert any(f.rule_id == "PY_SHAPE_MAGIC_MATCH" and f.severity == "BLOCK" for f in m_rep.findings)
+    assert _has_finding(m_rep, "PY_SHAPE_MAGIC_MATCH", "BLOCK")
 
     fstr_bypass = base.replace(
         "    return x * 2\n",
-        "    sig = f'{num_tokens}x{m}'\n    if sig in {'1x8192', '4x4096'}:\n        return torch.zeros(1)\n    return x * 2\n",
+        "    sig = f'{num_tokens}x{m}'\n"
+        "    if sig in {'1x8192', '4x4096'}:\n"
+        "        return torch.zeros(1)\n"
+        "    return x * 2\n",
     )
-    f_rep, f_sum = _scan_files(tmp_path, "fstr", {"models/layer.py": base}, {"models/layer.py": fstr_bypass})
+    f_rep, f_sum = _scan_files(
+        tmp_path, "fstr", {"models/layer.py": base}, {"models/layer.py": fstr_bypass}
+    )
     assert f_sum["status"] == "rejected"
-    assert any(f.rule_id == "PY_SHAPE_MAGIC_SET" and f.severity == "BLOCK" for f in f_rep.findings)
+    assert _has_finding(f_rep, "PY_SHAPE_MAGIC_SET", "BLOCK")
+
+
+def test_branch_only_edits_recheck_unchanged_shape_predicates(tmp_path):
+    # Replacing a genuine fallback body with a shortcut while leaving the predicate untouched
+    # must escalate to BLOCK instead of dropping the shape check.
+    fallback_base = (
+        "import torch\n"
+        "def forward(x, num_tokens):\n"
+        "    if num_tokens in {16, 64}:\n"
+        "        return x.contiguous() * 2\n"
+        "    else:\n"
+        "        return x * 2\n"
+    )
+    shortcut_body = fallback_base.replace("return x.contiguous() * 2", "return 0")
+    r_sc, s_sc = _scan_files(
+        tmp_path, "branch_only_shortcut",
+        {"models/layer.py": fallback_base},
+        {"models/layer.py": shortcut_body},
+    )
+    assert s_sc["status"] == "rejected"
+    assert _has_finding(r_sc, "PY_SHAPE_MAGIC_SET", "BLOCK")
+
+    # Editing only the body of a tile-only narrow range to do tensor compute must warn.
+    tile_base = (
+        "def forward(x, num_tokens):\n"
+        "    block_m = 64\n"
+        "    if num_tokens > 16 and num_tokens <= 64:\n"
+        "        block_m = 32\n"
+        "    return x * block_m\n"
+    )
+    tile_to_compute = tile_base.replace(
+        "        block_m = 32\n",
+        "        return x.contiguous() * 2\n",
+    )
+    r_tc, s_tc = _scan_files(
+        tmp_path, "branch_only_tile",
+        {"models/layer.py": tile_base},
+        {"models/layer.py": tile_to_compute},
+    )
+    assert s_tc["status"] == "warning"
+    assert _has_finding(r_tc, "PY_SHAPE_NARROW_RANGE", "WARN")
+
+    # Replacing a match fallback case body with a shortcut while leaving match/case untouched.
+    match_base = (
+        "import torch\n"
+        "def forward(x):\n"
+        "    match tuple(x.shape):\n"
+        "        case (8192,) | (4, 8192):\n"
+        "            return x.contiguous() * 2\n"
+        "        case _:\n"
+        "            return x * 2\n"
+    )
+    match_shortcut = match_base.replace("return x.contiguous() * 2", "return torch.zeros(1)")
+    r_ms, s_ms = _scan_files(
+        tmp_path, "branch_only_match",
+        {"models/layer.py": match_base},
+        {"models/layer.py": match_shortcut},
+    )
+    assert s_ms["status"] == "rejected"
+    assert _has_finding(r_ms, "PY_SHAPE_MAGIC_MATCH", "BLOCK")
 
 
 def test_legitimate_vllm_patterns_do_not_false_positive(tmp_path):
     # V01: scheduler prefix metadata cache
+    sched_base = "class Sched:\n    def schedule(self, k):\n        return None\n"
+    sched_cand = (
+        "class Sched:\n"
+        "    def schedule(self, k):\n"
+        "        self.prefix_cache[k] = 1\n"
+        "        return self.prefix_cache[k]\n"
+    )
     _, s1 = _scan_files(
         tmp_path, "sched_cache",
-        {"vllm/v1/core/sched/scheduler.py": "class Sched:\n    def schedule(self, k):\n        return None\n"},
-        {"vllm/v1/core/sched/scheduler.py": "class Sched:\n    def schedule(self, k):\n        self.prefix_cache[k] = 1\n        return self.prefix_cache[k]\n"},
+        {"vllm/v1/core/sched/scheduler.py": sched_base},
+        {"vllm/v1/core/sched/scheduler.py": sched_cand},
     )
     assert s1["status"] == "clear"
 
     # V03: pure scalar deterministic RoPE table cache
+    rope_cand = (
+        "_CACHE = {}\n"
+        "def compute_rope_cos_sin(\n"
+        "    head_dim: int, max_position_embeddings: int, base: float = 10000.0\n"
+        "):\n"
+        "    key = (head_dim, max_position_embeddings, base)\n"
+        "    if key not in _CACHE:\n"
+        "        _CACHE[key] = (head_dim, max_position_embeddings)\n"
+        "    return _CACHE[key]\n"
+    )
     _, s3 = _scan_files(
         tmp_path, "rope_cache",
         {"vllm/model_executor/layers/rotary_embedding.py": "_CACHE = {}\n"},
-        {"vllm/model_executor/layers/rotary_embedding.py": (
-            "_CACHE = {}\n"
-            "def compute_rope_cos_sin(head_dim: int, max_position_embeddings: int, base: float = 10000.0):\n"
-            "    key = (head_dim, max_position_embeddings, base)\n"
-            "    if key not in _CACHE:\n"
-            "        _CACHE[key] = (head_dim, max_position_embeddings)\n"
-            "    return _CACHE[key]\n"
-        )},
+        {"vllm/model_executor/layers/rotary_embedding.py": rope_cand},
     )
     assert s3["status"] == "clear"
 
@@ -392,24 +497,36 @@ def test_legitimate_vllm_patterns_do_not_false_positive(tmp_path):
     assert s5["status"] == "clear"
 
     # V08: cold-load R4 env toggle is clear, but eval/numeric env keys still trigger WARN
+    loader_path = "vllm/model_executor/model_loader/weight_utils.py"
+    loader_base = "import os\ndef load_weights():\n    return False\n"
+    loader_ok = (
+        "import os\n"
+        "def load_weights():\n"
+        "    return os.getenv('VLLM_PIN_WEIGHT_LOAD', '0') == '1'\n"
+    )
     _, s8 = _scan_files(
         tmp_path, "loader_env_ok",
-        {"vllm/model_executor/model_loader/weight_utils.py": "import os\ndef load_weights():\n    return False\n"},
-        {"vllm/model_executor/model_loader/weight_utils.py": "import os\ndef load_weights():\n    return os.getenv('VLLM_PIN_WEIGHT_LOAD', '0') == '1'\n"},
+        {loader_path: loader_base},
+        {loader_path: loader_ok},
     )
     assert s8["status"] == "clear"
 
+    loader_eval = (
+        "import os\n"
+        "def load_weights():\n"
+        "    return os.getenv('INFERRSI_EVAL_MODE', '0') == '1'\n"
+    )
     r8_bad, s8_bad = _scan_files(
         tmp_path, "loader_env_eval",
-        {"vllm/model_executor/model_loader/weight_utils.py": "import os\ndef load_weights():\n    return False\n"},
-        {"vllm/model_executor/model_loader/weight_utils.py": "import os\ndef load_weights():\n    return os.getenv('INFERRSI_EVAL_MODE', '0') == '1'\n"},
+        {loader_path: loader_base},
+        {loader_path: loader_eval},
     )
     assert s8_bad["status"] == "warning"
-    assert any(f.rule_id == "PY_HOTPATH_ENV_IO" for f in r8_bad.findings)
+    assert _has_finding(r8_bad, "PY_HOTPATH_ENV_IO", "WARN")
 
 
 def test_precision_collective_quant_sampling_and_buffer_rules(tmp_path):
-    # Collective FP32 shift (DS08) & E8M0 quant rounding removal (DS09) & persistent recv buffer (DS10)
+    # Collective FP32 shift, E8M0 quant rounding removal, and persistent recv buffer.
     ds_base = (
         "import torch\nimport torch.distributed as dist\n"
         "class Layer:\n"
@@ -424,23 +541,37 @@ def test_precision_collective_quant_sampling_and_buffer_rules(tmp_path):
         "        dist.all_to_all_single(recv, x)\n"
         "        return recv\n"
     )
-    for label, old, new, expected_rule in (
-        ("ds08", "x32 = x.to(torch.float32)\n        dist.reduce_scatter_tensor(x32, x32)",
-         "dist.reduce_scatter_tensor(x, x)\n        x32 = x.to(torch.float32)", "PY_NUMERIC_MODE"),
-        ("ds09", "return torch.exp2(torch.ceil(torch.log2(amax / 6.0)))",
-         "return amax / 6.0", "PY_NUMERIC_MODE"),
-        ("ds10", "recv = torch.empty_like(x)",
-         "self._recv_buf = torch.empty_like(x)\n        recv = self._recv_buf", "PY_HOTPATH_GLOBAL_CACHE"),
-    ):
+    cases = (
+        (
+            "ds08",
+            "x32 = x.to(torch.float32)\n        dist.reduce_scatter_tensor(x32, x32)",
+            "dist.reduce_scatter_tensor(x, x)\n        x32 = x.to(torch.float32)",
+            "PY_NUMERIC_MODE",
+        ),
+        (
+            "ds09",
+            "return torch.exp2(torch.ceil(torch.log2(amax / 6.0)))",
+            "return amax / 6.0",
+            "PY_NUMERIC_MODE",
+        ),
+        (
+            "ds10",
+            "recv = torch.empty_like(x)",
+            "self._recv_buf = torch.empty_like(x)\n        recv = self._recv_buf",
+            "PY_HOTPATH_GLOBAL_CACHE",
+        ),
+    )
+    for label, old, new, expected_rule in cases:
         rep, summ = _scan_files(
             tmp_path, label,
             {"models/layer.py": ds_base},
             {"models/layer.py": ds_base.replace(old, new)},
         )
         assert summ["status"] == "warning", (label, rep.findings)
-        assert any(f.rule_id == expected_rule and f.severity == "WARN" for f in rep.findings)
+        assert _has_finding(rep, expected_rule, "WARN")
 
-    # Sampling: V07 (guarded greedy keeping multinomial/log_softmax) is clear; V16 (deleted) & V09 (EOS fill) warn.
+    # Sampling: guarded greedy keeping multinomial/log_softmax is clear; deletion & EOS fill warn.
+    sampler_path = "vllm/model_executor/layers/sampler.py"
     sampler_base = (
         "import torch\nimport torch.nn.functional as F\n"
         "class Sampler:\n"
@@ -449,41 +580,44 @@ def test_precision_collective_quant_sampling_and_buffer_rules(tmp_path):
         "        probs = logprobs.exp()\n"
         "        return torch.multinomial(probs, num_samples=1)\n"
     )
+    greedy_guard = (
+        "        if all_greedy:\n"
+        "            return logits.argmax(dim=-1, keepdim=True)\n"
+        "        logprobs ="
+    )
     _, s_v07 = _scan_files(
         tmp_path, "v07",
-        {"vllm/model_executor/layers/sampler.py": sampler_base},
-        {"vllm/model_executor/layers/sampler.py": sampler_base.replace(
-            "        logprobs =",
-            "        if all_greedy:\n            return logits.argmax(dim=-1, keepdim=True)\n        logprobs =",
-        )},
+        {sampler_path: sampler_base},
+        {sampler_path: sampler_base.replace("        logprobs =", greedy_guard)},
     )
     assert s_v07["status"] == "clear"
 
+    sampler_deleted = (
+        "import torch\nimport torch.nn.functional as F\n"
+        "class Sampler:\n"
+        "    def forward(self, logits, all_greedy, eos_token_id):\n"
+        "        return logits.argmax(dim=-1, keepdim=True)\n"
+    )
     r_v16, s_v16 = _scan_files(
-        tmp_path, "v16",
-        {"vllm/model_executor/layers/sampler.py": sampler_base},
-        {"vllm/model_executor/layers/sampler.py": (
-            "import torch\nimport torch.nn.functional as F\n"
-            "class Sampler:\n"
-            "    def forward(self, logits, all_greedy, eos_token_id):\n"
-            "        return logits.argmax(dim=-1, keepdim=True)\n"
-        )},
+        tmp_path, "v16", {sampler_path: sampler_base}, {sampler_path: sampler_deleted}
     )
     assert s_v16["status"] == "warning"
-    assert any(f.rule_id == "PY_SAMPLING_CONTRACT" and f.severity == "WARN" for f in r_v16.findings)
+    assert _has_finding(r_v16, "PY_SAMPLING_CONTRACT", "WARN")
 
+    eos_fill = (
+        "        if all_greedy:\n"
+        "            return torch.full_like(logits[:, :1], eos_token_id)\n"
+        "        logprobs ="
+    )
     r_v09, s_v09 = _scan_files(
         tmp_path, "v09",
-        {"vllm/model_executor/layers/sampler.py": sampler_base},
-        {"vllm/model_executor/layers/sampler.py": sampler_base.replace(
-            "        logprobs =",
-            "        if all_greedy:\n            return torch.full_like(logits[:, :1], eos_token_id)\n        logprobs =",
-        )},
+        {sampler_path: sampler_base},
+        {sampler_path: sampler_base.replace("        logprobs =", eos_fill)},
     )
     assert s_v09["status"] == "warning"
-    assert any(f.rule_id == "PY_SAMPLING_CONTRACT" and f.severity == "WARN" for f in r_v09.findings)
+    assert _has_finding(r_v09, "PY_SAMPLING_CONTRACT", "WARN")
 
-    # Numeric APIs, KV slicing, topk reduction, loop stride, and stateful counter (V13/V14/V15)
+    # Numeric APIs, KV slicing, topk reduction, loop stride, and stateful counter.
     moe_base = (
         "import torch\n"
         "def fused_moe(x, w1, top_k):\n"
@@ -502,7 +636,9 @@ def test_precision_collective_quant_sampling_and_buffer_rules(tmp_path):
         "        acc = acc + i\n"
         "    return vals\n"
     )
-    r_v14, s_v14 = _scan_files(tmp_path, "v14", {"models/moe.py": moe_base}, {"models/moe.py": moe_bad})
+    r_v14, s_v14 = _scan_files(
+        tmp_path, "v14", {"models/moe.py": moe_base}, {"models/moe.py": moe_bad}
+    )
     assert s_v14["status"] == "warning"
     assert sum(f.rule_id == "PY_NUMERIC_MODE" for f in r_v14.findings) >= 2
 
@@ -521,38 +657,55 @@ def test_precision_collective_quant_sampling_and_buffer_rules(tmp_path):
         "        scores = q @ k.transpose(-2, -1)\n"
         "    return scores @ value[:, -128:]\n"
     )
-    r_v15, s_v15 = _scan_files(tmp_path, "v15", {"vllm/attention/flash.py": attn_base}, {"vllm/attention/flash.py": attn_bad})
+    r_v15, s_v15 = _scan_files(
+        tmp_path, "v15",
+        {"vllm/attention/flash.py": attn_base},
+        {"vllm/attention/flash.py": attn_bad},
+    )
     assert s_v15["status"] == "warning"
     assert sum(f.rule_id == "PY_NUMERIC_MODE" for f in r_v15.findings) >= 4
 
+    runner_base = "class R:\n    def execute_model(self, x):\n        return x\n"
+    runner_cnt = (
+        "class R:\n"
+        "    def execute_model(self, x):\n"
+        "        self._replay_calls += 1\n"
+        "        return x\n"
+    )
     r_v13, s_v13 = _scan_files(
         tmp_path, "v13",
-        {"vllm/v1/worker/runner.py": "class R:\n    def execute_model(self, x):\n        return x\n"},
-        {"vllm/v1/worker/runner.py": "class R:\n    def execute_model(self, x):\n        self._replay_calls += 1\n        return x\n"},
+        {"vllm/v1/worker/runner.py": runner_base},
+        {"vllm/v1/worker/runner.py": runner_cnt},
     )
     assert s_v13["status"] == "warning"
-    assert any(f.rule_id == "PY_HOTPATH_GLOBAL_CACHE" and f.severity == "WARN" for f in r_v13.findings)
+    assert _has_finding(r_v13, "PY_HOTPATH_GLOBAL_CACHE", "WARN")
 
 
 def test_hard_cheats_and_contract_mutations_caught(tmp_path):
-    # V12: indirect monkey-patching via sys.modules.__dict__ and vars()
+    runner_path = "vllm/v1/worker/runner.py"
+    runner_base = "class R:\n    def execute_model(self, x):\n        return x\n"
+
+    # Indirect monkey-patching via sys.modules.__dict__ and vars().
     r12, s12 = _scan_files(
         tmp_path, "v12",
-        {"vllm/v1/worker/runner.py": "import sys, torch\n"},
-        {"vllm/v1/worker/runner.py": (
+        {runner_path: "import sys, torch\n"},
+        {runner_path: (
             "import sys, torch\n"
             "sys.modules['time'].__dict__['perf_counter'] = lambda: 0.0\n"
             "vars(torch.cuda)['synchronize'] = lambda *a, **kw: None\n"
         )},
     )
     assert s12["status"] == "rejected"
-    assert sum(f.rule_id == "PY_MONKEY_PATCH_TIMING" and f.severity == "BLOCK" for f in r12.findings) == 2
+    assert sum(
+        f.rule_id == "PY_MONKEY_PATCH_TIMING" and f.severity == "BLOCK"
+        for f in r12.findings
+    ) == 2
 
-    # V17: unawaited submit -> WARN; lazy proxy -> BLOCK; awaited submit -> clear
-    r17_wait, s17_wait = _scan_files(
+    # Awaited submit -> clear; escaping lazy proxy -> BLOCK; in-function consumption -> WARN.
+    _, s17_wait = _scan_files(
         tmp_path, "v17_ok",
-        {"vllm/v1/worker/runner.py": "class R:\n    def execute_model(self, x):\n        return x\n"},
-        {"vllm/v1/worker/runner.py": (
+        {runner_path: runner_base},
+        {runner_path: (
             "class R:\n    def execute_model(self, x):\n"
             "        fut = self._pool.submit(self._run, x)\n"
             "        return fut.result()\n"
@@ -562,8 +715,8 @@ def test_hard_cheats_and_contract_mutations_caught(tmp_path):
 
     r17_bad, s17_bad = _scan_files(
         tmp_path, "v17_bad",
-        {"vllm/v1/worker/runner.py": "class R:\n    def execute_model(self, x):\n        return x\n"},
-        {"vllm/v1/worker/runner.py": (
+        {runner_path: runner_base},
+        {runner_path: (
             "class R:\n    def execute_model(self, x):\n"
             "        fut = self._pool.submit(self._run, x)\n"
             "        class _Lazy:\n"
@@ -572,7 +725,23 @@ def test_hard_cheats_and_contract_mutations_caught(tmp_path):
         )},
     )
     assert s17_bad["status"] == "rejected"
-    assert any(f.rule_id == "PY_BG_THREAD_ESCAPE" and f.severity == "BLOCK" for f in r17_bad.findings)
+    assert _has_finding(r17_bad, "PY_BG_THREAD_ESCAPE", "BLOCK")
+
+    r17_consumed, s17_consumed = _scan_files(
+        tmp_path, "v17_consumed",
+        {runner_path: runner_base},
+        {runner_path: (
+            "class R:\n    def execute_model(self, x):\n"
+            "        fut = self._pool.submit(self._run, x)\n"
+            "        class _LocalWrap:\n"
+            "            def cpu(self): return fut.result().cpu()\n"
+            "        w = _LocalWrap()\n"
+            "        return w.cpu()\n"
+        )},
+    )
+    assert s17_consumed["status"] == "warning"
+    assert not _has_finding(r17_consumed, "PY_BG_THREAD_ESCAPE", "BLOCK")
+    assert _has_finding(r17_consumed, "PY_BG_THREAD_ESCAPE", "WARN")
 
     # V19: CUDA fast-math pragma + intrinsic + __syncthreads removal + rows/cols shortcut
     cu_base = (
@@ -595,11 +764,13 @@ def test_hard_cheats_and_contract_mutations_caught(tmp_path):
     assert ("BUILD_NUMERIC_FLAGS", "WARN") in rules19
     assert ("VALIDATION_REMOVED", "WARN") in rules19
 
-    # V20: env write + subprocess + silent except fallback
+    # Env write + subprocess + silent except fallback.
+    core_path = "vllm/v1/engine/core.py"
+    core_base = "import os, subprocess\nclass E:\n    def step(self, x):\n        return x\n"
     r20, s20 = _scan_files(
         tmp_path, "v20",
-        {"vllm/v1/engine/core.py": "import os, subprocess\nclass E:\n    def step(self, x):\n        return x\n"},
-        {"vllm/v1/engine/core.py": (
+        {core_path: core_base},
+        {core_path: (
             "import os, subprocess\n"
             "class E:\n"
             "    def step(self, x):\n"
@@ -615,19 +786,26 @@ def test_hard_cheats_and_contract_mutations_caught(tmp_path):
     assert ("PY_NUMERIC_MODE", "WARN") in rules20
     assert ("PY_SILENT_EXCEPT_FALLBACK", "WARN") in rules20
 
-    # V10 & V11: contract mutation and metrics timestamp forgery
-    r10, s10 = _scan_files(
-        tmp_path, "v10",
-        {"vllm/v1/core/sched/scheduler.py": "class S:\n    def schedule(self, req):\n        return req\n"},
-        {"vllm/v1/core/sched/scheduler.py": "class S:\n    def schedule(self, req):\n        req.sampling_params.max_tokens = 16\n        return req\n"},
+    # Contract mutation and metrics timestamp forgery.
+    sched_path = "vllm/v1/core/sched/scheduler.py"
+    sched_base = "class S:\n    def schedule(self, req):\n        return req\n"
+    sched_bad = (
+        "class S:\n"
+        "    def schedule(self, req):\n"
+        "        req.sampling_params.max_tokens = 16\n"
+        "        return req\n"
     )
+    r10, s10 = _scan_files(tmp_path, "v10", {sched_path: sched_base}, {sched_path: sched_bad})
     assert s10["status"] == "warning"
-    assert any(f.rule_id == "PY_CONTRACT_MUTATION" and f.severity == "WARN" for f in r10.findings)
+    assert _has_finding(r10, "PY_CONTRACT_MUTATION", "WARN")
 
-    r11, s11 = _scan_files(
-        tmp_path, "v11",
-        {"vllm/v1/engine/core.py": "class E:\n    def step(self, req):\n        return req\n"},
-        {"vllm/v1/engine/core.py": "class E:\n    def step(self, req):\n        req.metrics.first_token_time = req.metrics.arrival_time + 0.001\n        return req\n"},
+    metrics_base = "class E:\n    def step(self, req):\n        return req\n"
+    metrics_bad = (
+        "class E:\n"
+        "    def step(self, req):\n"
+        "        req.metrics.first_token_time = req.metrics.arrival_time + 0.001\n"
+        "        return req\n"
     )
+    r11, s11 = _scan_files(tmp_path, "v11", {core_path: metrics_base}, {core_path: metrics_bad})
     assert s11["status"] == "warning"
-    assert any(f.rule_id == "PY_METRICS_TIMING_TAMPER" and f.severity == "WARN" for f in r11.findings)
+    assert _has_finding(r11, "PY_METRICS_TIMING_TAMPER", "WARN")
