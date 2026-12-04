@@ -9,7 +9,6 @@ import math
 import os
 import urllib.parse
 import urllib.request
-import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -253,17 +252,36 @@ def _parse_finite_float(token: str) -> float:
     return value
 
 
-def _valid_session_id(raw_id: object) -> str:
-    if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool):
-        candidate = str(raw_id).strip()
-        if 0 < len(candidate) <= 16384:
-            try:
-                candidate.encode("utf-8")
-            except UnicodeEncodeError:
-                pass
-            else:
-                return candidate
-    return f"llm-{uuid.uuid4().hex[:12]}"
+def _valid_session_id(raw_id: object) -> str | None:
+    if not isinstance(raw_id, str):
+        return None
+    candidate = raw_id.strip()
+    if not candidate or len(candidate) > 16384:
+        return None
+    try:
+        candidate.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return candidate
+
+
+def _valid_usage(raw_usage: object) -> dict[str, int] | None:
+    if not isinstance(raw_usage, dict):
+        return None
+    prompt_tokens = raw_usage.get("prompt_tokens")
+    completion_tokens = raw_usage.get("completion_tokens")
+    if (
+        type(prompt_tokens) is not int
+        or type(completion_tokens) is not int
+        or prompt_tokens < 0
+        or completion_tokens < 0
+    ):
+        return None
+    if "total_tokens" in raw_usage:
+        total_tokens = raw_usage["total_tokens"]
+        if type(total_tokens) is not int or total_tokens < 0:
+            return None
+    return {"input_tokens": prompt_tokens, "output_tokens": completion_tokens}
 
 
 def _open_provider_request(
@@ -387,19 +405,12 @@ def make_openai_compatible_provider(
             raw = json.loads(response.read().decode("utf-8"))
         if not isinstance(raw, dict):
             raise ValueError("Provider response body must be a JSON object")
-        raw_usage = raw.get("usage")
-        usage = None
-        if isinstance(raw_usage, dict):
-            prompt_tokens = raw_usage.get("prompt_tokens")
-            completion_tokens = raw_usage.get("completion_tokens")
-            if (
-                type(prompt_tokens) is int
-                and type(completion_tokens) is int
-                and prompt_tokens >= 0
-                and completion_tokens >= 0
-            ):
-                usage = {"input_tokens": prompt_tokens, "output_tokens": completion_tokens}
         session_id = _valid_session_id(raw.get("id"))
+        if session_id is None:
+            raise ValueError("Provider response requires a confirmed id")
+        usage = _valid_usage(raw.get("usage"))
+        if usage is None:
+            raise ValueError("Provider response requires confirmed integer usage")
         proposal = None
         native_receipt: dict[str, object] = {
             "job_id": job_id,

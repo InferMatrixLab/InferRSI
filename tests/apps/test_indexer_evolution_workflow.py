@@ -1405,6 +1405,9 @@ def test_openai_compatible_provider_settles_malformed_content_and_continues_roun
     assert "proposal_parse_error" not in s2["native_receipt"]
 
     budget = report["budget"]
+    assert budget["evolver_calls_submitted"] == 2
+    assert budget["evolver_calls_reconciled"] == 2
+    assert len(budget["settled_job_ids"]) == 2
     assert budget["spent_units"] == pytest.approx(2.0)
     assert budget["reserved_units"] == pytest.approx(0.0)
     assert budget["uncertain_calls"] == []
@@ -1413,8 +1416,8 @@ def test_openai_compatible_provider_settles_malformed_content_and_continues_roun
     assert budget["total_output_tokens"] == 144
 
 
-def test_openai_compatible_provider_handles_malformed_shapes_and_non_object_bodies(tmp_path):
-    """Null, array, empty choices, overflow float, deep nesting, and bad IDs settle cleanly."""
+def test_openai_compatible_provider_class1_trusted_identity_usage_invalid_proposals(tmp_path):
+    """Trusted id and usage with invalid proposals settle once per round and keep advancing."""
     from inferrsi.apps.workflows.indexer_evolution import make_openai_compatible_provider
 
     corpus = _copy_ranking_corpus(tmp_path)
@@ -1429,7 +1432,7 @@ def test_openai_compatible_provider_handles_malformed_shapes_and_non_object_bodi
                     "finish_reason": "stop",
                 }
             ],
-            "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+            "usage": {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110},
         },
         {
             "id": "chatcmpl-array",
@@ -1445,10 +1448,10 @@ def test_openai_compatible_provider_handles_malformed_shapes_and_non_object_bodi
         {
             "id": "chatcmpl-empty",
             "choices": [],
-            "usage": {"prompt_tokens": 120, "completion_tokens": 0},
+            "usage": {"prompt_tokens": 120, "completion_tokens": 0, "total_tokens": 120},
         },
         {
-            "id": "x" * 20000,
+            "id": "chatcmpl-overflow",
             "choices": [
                 {
                     "index": 0,
@@ -1462,7 +1465,21 @@ def test_openai_compatible_provider_handles_malformed_shapes_and_non_object_bodi
             "usage": {"prompt_tokens": 130, "completion_tokens": 15},
         },
         {
-            "id": {"nested": "bad"},
+            "id": "chatcmpl-nan",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": '{"weight_overrides": {"applicability": NaN}}',
+                    },
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 135, "completion_tokens": 16},
+        },
+        {
+            "id": "chatcmpl-deep",
             "choices": [
                 {
                     "index": 0,
@@ -1475,7 +1492,6 @@ def test_openai_compatible_provider_handles_malformed_shapes_and_non_object_bodi
             ],
             "usage": {"prompt_tokens": 140, "completion_tokens": 18},
         },
-        ["not-a-json-object"],
     ]
     call_index = {"n": 0}
 
@@ -1484,8 +1500,7 @@ def test_openai_compatible_provider_handles_malformed_shapes_and_non_object_bodi
         call_index["n"] += 1
         return payload
 
-    out_dir = tmp_path / "evo_malformed_shapes"
-    blocked_dir = tmp_path / "evo_non_object_body"
+    out_dir = tmp_path / "evo_class1_invalid_proposals"
     with _loopback_provider_server(_respond) as base_url:
         provider = make_openai_compatible_provider(
             base_url=base_url, model="test-model", timeout_seconds=10.0,
@@ -1496,23 +1511,8 @@ def test_openai_compatible_provider_handles_malformed_shapes_and_non_object_bodi
             baseline_name="default",
             space=space,
             evolution_config={
-                "max_rounds": 5,
-                "total_budget_units": 5.0,
-                "call_reservation_units": 1.0,
-                "context_bytes": 65536,
-            },
-            evolver_mode="provider",
-            provider_submit_fn=provider,
-            skill_root=corpus,
-        )
-        blocked_report = run_indexer_evolution(
-            output_dir=blocked_dir,
-            dev_query_suite=_ranking_corpus_suite("development"),
-            baseline_name="default",
-            space=space,
-            evolution_config={
-                "max_rounds": 2,
-                "total_budget_units": 2.0,
+                "max_rounds": 6,
+                "total_budget_units": 6.0,
                 "call_reservation_units": 1.0,
                 "context_bytes": 65536,
             },
@@ -1524,37 +1524,125 @@ def test_openai_compatible_provider_handles_malformed_shapes_and_non_object_bodi
     assert call_index["n"] == 6
     assert report["status"] == "completed_h0_retained"
     assert report["stop_reason"] == "max_rounds_exhausted"
-    assert [rnd["outcome"] for rnd in report["rounds"]] == ["rejected_proposal"] * 5
+    assert [rnd["outcome"] for rnd in report["rounds"]] == ["rejected_proposal"] * 6
     assert all("provider_error" not in rnd for rnd in report["rounds"])
 
     expected_receipts = [
         ("chatcmpl-null", "TypeError"),
         ("chatcmpl-array", None),
         ("chatcmpl-empty", "IndexError"),
-        (None, "ValueError"),
-        (None, "RecursionError"),
+        ("chatcmpl-overflow", "ValueError"),
+        ("chatcmpl-nan", "ValueError"),
+        ("chatcmpl-deep", "RecursionError"),
     ]
     for idx, (expected_sid, expected_err) in enumerate(expected_receipts, start=1):
         settlement = json.loads(
             (out_dir / f"evolver_jobs/round_{idx:03d}/settlement.json").read_text(encoding="utf-8")
         )
-        if expected_sid is not None:
-            assert settlement["session_id"] == expected_sid
-        else:
-            assert settlement["session_id"].startswith("llm-")
+        assert settlement["session_id"] == expected_sid
         assert settlement["native_receipt"].get("proposal_parse_error") == expected_err
 
     budget = report["budget"]
-    assert budget["spent_units"] == pytest.approx(5.0)
+    assert budget["evolver_calls_submitted"] == 6
+    assert budget["evolver_calls_reconciled"] == 6
+    assert len(budget["settled_job_ids"]) == 6
+    assert budget["spent_units"] == pytest.approx(6.0)
     assert budget["reserved_units"] == pytest.approx(0.0)
     assert budget["uncertain_calls"] == []
     assert budget["usage_tokens_known"] is True
-    assert budget["total_input_tokens"] == 600
-    assert budget["total_output_tokens"] == 55
+    assert budget["total_input_tokens"] == 735
+    assert budget["total_output_tokens"] == 71
 
-    assert blocked_report["status"] == "blocked"
-    assert blocked_report["stop_reason"] == "provider_response_lost"
-    assert blocked_report["rounds"][0]["outcome"] == "interrupted_uncertain"
-    assert blocked_report["rounds"][0]["provider_error"] == "ValueError"
-    assert blocked_report["budget"]["reserved_units"] == pytest.approx(1.0)
-    assert len(blocked_report["budget"]["uncertain_calls"]) == 1
+
+def test_openai_compatible_provider_class2_unconfirmable_identity_or_usage_blocks(tmp_path):
+    """Unconfirmable envelope, id, or usage fails closed without zero-filling or advancing."""
+    from inferrsi.apps.workflows.indexer_evolution import make_openai_compatible_provider
+
+    corpus = _copy_ranking_corpus(tmp_path)
+    space = RankingSpace(bounds={"applicability": (0.0, 6.0, 1.0)}, base=DEFAULT_RANKING_POLICY)
+    valid_choices = [{"index": 0, "message": {"role": "assistant", "content": "{}"}}]
+    valid_usage = {"prompt_tokens": 10, "completion_tokens": 5}
+    cases = [
+        ("non_object_body", ["not-a-json-object"]),
+        ("proxy_error_object", {"error": {"message": "upstream 502"}}),
+        ("missing_id", {"choices": valid_choices, "usage": valid_usage}),
+        ("whitespace_id", {"id": "   ", "choices": valid_choices, "usage": valid_usage}),
+        ("int_id", {"id": 12345, "choices": valid_choices, "usage": valid_usage}),
+        ("oversized_id", {"id": "x" * 20000, "choices": valid_choices, "usage": valid_usage}),
+        ("dict_id", {"id": {"nested": "bad"}, "choices": valid_choices, "usage": valid_usage}),
+        ("surrogate_id", {"id": "\ud800", "choices": valid_choices, "usage": valid_usage}),
+        ("missing_usage", {"id": "chatcmpl-no-usage", "choices": valid_choices}),
+        ("non_dict_usage", {"id": "chatcmpl-bad-usage", "choices": valid_choices, "usage": [10]}),
+        ("empty_usage", {"id": "chatcmpl-empty-usage", "choices": valid_choices, "usage": {}}),
+        (
+            "partial_usage",
+            {"id": "chatcmpl-partial", "choices": valid_choices, "usage": {"prompt_tokens": 10}},
+        ),
+        (
+            "bool_usage",
+            {
+                "id": "chatcmpl-bool",
+                "choices": valid_choices,
+                "usage": {"prompt_tokens": True, "completion_tokens": 5},
+            },
+        ),
+        (
+            "negative_usage",
+            {
+                "id": "chatcmpl-neg",
+                "choices": valid_choices,
+                "usage": {"prompt_tokens": -1, "completion_tokens": 5},
+            },
+        ),
+        (
+            "invalid_total_tokens",
+            {
+                "id": "chatcmpl-bad-total",
+                "choices": valid_choices,
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": -1},
+            },
+        ),
+    ]
+    current: dict[str, object] = {"payload": None, "calls": 0}
+
+    def _respond(_req_doc: dict):
+        current["calls"] = int(current["calls"]) + 1
+        return current["payload"]
+
+    with _loopback_provider_server(_respond) as base_url:
+        provider = make_openai_compatible_provider(
+            base_url=base_url, model="test-model", timeout_seconds=10.0,
+        )
+        for case_name, payload in cases:
+            current["payload"] = payload
+            current["calls"] = 0
+            blocked_report = run_indexer_evolution(
+                output_dir=tmp_path / f"evo_class2_{case_name}",
+                dev_query_suite=_ranking_corpus_suite("development"),
+                baseline_name="default",
+                space=space,
+                evolution_config={
+                    "max_rounds": 2,
+                    "total_budget_units": 2.0,
+                    "call_reservation_units": 1.0,
+                    "context_bytes": 65536,
+                },
+                evolver_mode="provider",
+                provider_submit_fn=provider,
+                skill_root=corpus,
+            )
+            assert current["calls"] == 1, case_name
+            assert len(blocked_report["rounds"]) == 1, case_name
+            assert blocked_report["status"] == "blocked", case_name
+            assert blocked_report["stop_reason"] == "provider_response_lost", case_name
+            assert blocked_report["rounds"][0]["outcome"] == "interrupted_uncertain", case_name
+            assert blocked_report["rounds"][0]["provider_error"] == "ValueError", case_name
+            budget = blocked_report["budget"]
+            assert budget["spent_units"] == pytest.approx(0.0), case_name
+            assert budget["evolver_calls_reconciled"] == 0, case_name
+            assert budget["reserved_units"] == pytest.approx(1.0), case_name
+            assert budget["usage_tokens_known"] is False, case_name
+            assert budget["total_input_tokens"] == 0, case_name
+            assert budget["total_output_tokens"] == 0, case_name
+            assert len(budget["uncertain_calls"]) == 1, case_name
+            assert budget["uncertain_calls"][0]["usage"] is None, case_name
