@@ -58,6 +58,13 @@ or `--unknown`, then re-evaluate. Confirm performance and quality targets
 with direction, numeric bounds or tolerances and units. Confirm baseline,
 benchmark versions and splits, workload, concurrency, profiling and budget.
 
+Before freezing any project performance goal, apply the performance-ceiling-analysis
+procedure to evaluate the proposed target against comparable baseline variation
+and calibrated end-to-end headroom. Preserve the source of each target. Pass the
+calibration and rationale to `session start project --target-review <file>`; the Harness
+computes the feasibility decision before freezing. Revisit unsupported goals or
+collect missing evidence without silently relaxing a user requirement.
+
 For measurements, prepare the actual launch options with
 `session start project --prepare-intake --intake <record.json>` before the
 final brief. Resolve reported mismatches. Preparation starts no measurements.

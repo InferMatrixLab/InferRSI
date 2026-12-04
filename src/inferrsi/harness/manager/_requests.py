@@ -50,6 +50,8 @@ class StartProjectSession(_StartSession):
     comparison: Literal["reference_then_candidate", "abba"] | None = None
     evaluation_mode: Literal["abba", "service_reuse"] | None = None
     evaluation_config: Path | None = None
+    target_review: Path | None = None
+    device_scope: str | None = None
     reference_guard: Path | dict | None = None
     cumulative_regression_limit: float = 0.0
     allow_final_continuation: bool = False
@@ -173,6 +175,7 @@ class ProfileSession(_Session):
 class RefreshSessionReferences(_Retryable):
     action: ClassVar[str] = "refresh-references"
     conditions: Path | None = None
+    target_review: Path | None = None
     next_stage: bool = False
     stage_config: Path | None = None
     drift: bool = False

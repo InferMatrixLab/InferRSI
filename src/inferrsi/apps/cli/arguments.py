@@ -213,9 +213,12 @@ def _optimization_start(start, *, project):
                            help="Project-relative input file/directory; repeat for dependencies")
         start.add_argument("--protocol", type=Path, required=True)
         start.add_argument("--instructions", type=Path, required=True)
+        start.add_argument("--target-review", type=Path,
+                           help="JSON evidence for baseline noise and attainable gains")
         for name in ("measure-command", "quality-command", "metric-key", "metric-unit",
                      "quality-key", "scope"):
             start.add_argument("--" + name)
+        start.add_argument("--device-scope", help="One-shot calibration device model and topology")
         start.add_argument("--quality-benchmark",
                            help="Dataset identity (including version/split) reported "
                                 "by the quality script")
@@ -371,6 +374,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             target.add_argument("--stage-config", type=Path)
             target.add_argument("--drift", action="store_true",
                                 help="Renew stale references without changing conditions")
+            stage.add_argument("--target-review", type=Path,
+                               help="Calibration for the new conditions")
             stage.add_argument("--reason", required=True)
         if name == "resume":
             stage.add_argument("--reason", required=True)

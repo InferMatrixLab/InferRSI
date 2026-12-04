@@ -3540,6 +3540,7 @@ def service_command(root, request, *, ranking_policy_for=None):
         initial, parent = state["initial_reference"], state["comparison_parent"]
         admission = None
         transition = None
+        refresh_review = None
         timeout = None
         open_round = _service_open_round(state)
         reusable = _service_reusable_round(state)
@@ -3643,6 +3644,19 @@ def service_command(root, request, *, ranking_policy_for=None):
                 raise ValueError("Reference retry must retain its declared conditions")
             elif not transition:
                 refresh_epoch = old["reference_epoch"]
+            if old or drift:
+                if request.target_review is not None:
+                    raise ValueError("Drift refreshes and retries reuse the retained target review")
+                refresh_review = old.get("target_review") if old else None
+            elif "target_review" in plan:
+                from ..evaluator.project_objectives import review_service_targets
+
+                refresh_review = review_service_targets(
+                    request.target_review, conditions, plan["baseline_revision"],
+                    transition["settings"] if transition else plan["evaluation_settings"],
+                    root / ("frozen/protocol" if transition else state["protocol_path"]),
+                    python=plan["python"], evaluation_prefix=plan["evaluation_prefix"],
+                )
             source, commit = root / plan["baseline_path"], plan["baseline_revision"]
             candidate_id, number = "reference-refresh", None
         else:
@@ -3783,6 +3797,8 @@ def service_command(root, request, *, ranking_policy_for=None):
                 first_round_timeout_seconds=transition["first_round_timeout_seconds"],
             )
         if kind == "refresh":
+            if refresh_review is not None:
+                pending["target_review"] = refresh_review
             pending["refresh_parent"] = parent
             if plan.get("stage_parent_only"):
                 pending.update(revision=parent["revision"], source_repo=parent["source_repo"])

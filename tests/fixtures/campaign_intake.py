@@ -11,6 +11,7 @@ from inferrsi.apps.cli import main, task_intake
 from inferrsi.apps.cli.arguments import parser
 from inferrsi.harness.executor import service_revision, validate_service_settings
 from inferrsi.harness.executor.candidates import identity
+from tests.fixtures.target_review import calibrated_start
 
 
 def write_start_record(arguments, *, overrides=None):
@@ -112,6 +113,8 @@ def write_start_record(arguments, *, overrides=None):
 
 
 def approved_start(arguments, *, overrides=None):
+    if "--target-review" not in arguments:
+        arguments = calibrated_start(arguments)
     path = write_start_record(arguments, overrides=overrides)
     invocation = [*arguments, "--intake", str(path)]
     output = io.StringIO()

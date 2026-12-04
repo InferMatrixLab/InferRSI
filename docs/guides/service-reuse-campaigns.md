@@ -159,7 +159,7 @@ quality-command and sampling flags. Mixing both parameter sets is an error.
 Prepare the executable brief and confirm the final card using the [campaign hand-off](task-intake.md#campaign-hand-off).
 
 ```text
-inferrsi session start project --intake <approved-record.json> --evaluation-config <protocol.json> ...
+inferrsi session start project --intake <approved-record.json> --evaluation-config <protocol.json> --target-review <review.json> ...
 inferrsi session baseline --session <campaign>
 inferrsi session diagnose --session <campaign> --bottleneck <description> --evidence <summary.txt>
 inferrsi find "<question>" --session <campaign>
@@ -289,7 +289,29 @@ retry is inferred. `resume --reason <text>` records an advisory-pause or explici
 abandonment decision; it does not make an incomplete attempt pass or satisfy an
 exact-round policy.
 
-If conditions change, use `refresh-references --conditions <json> --reason <text>`.
+A new service campaign requires the [performance target review](optimization-workflow-unification.md#performance-target-review).
+Use `context.conditions` for the complete effective conditions and `context.baseline_revision`
+for the baseline Git commit. Copy the protocol’s full scenario list into `context.scenarios` so
+a reused scenario ID cannot substitute another workload or request count. Include the
+matching `protocol_id`, `commands`, `sampling` and `quality` in the calibration context.
+Record the interpreter used for `{python}` as `context.python` and the evaluation prefix as
+an argument list in `context.evaluation_prefix` (use `[]` for an unprefixed command).
+Both must match the execution settings at freeze and when refreshing with new calibration.
+At calibration time, save a separate copy of the protocol directory beside the calibration
+JSON, appending `.protocol` to its full filename (for example, `calibration.json.protocol/`).
+Freeze and reference refresh compare its relative filenames, executable bits and file bytes
+to the retained measurement protocol. Key each gain objective by its ID in both files and include
+its scenario, aggregate, metric key, unit, direction and threshold type in calibration.
+The target declaration carries its exact gain threshold.
+Baseline samples and the attainable value use the metric's units and domain. The review
+uses the configured mean or median and the same relative-percent, absolute or percentage-point
+change as the evaluator. It records every decision. At least one gain objective must be
+supported, matching the service's any-gain rule. All runtime regression guards still apply.
+
+If conditions change, supply a new review with
+`refresh-references --conditions <json> --target-review <review.json> --reason <text>`.
+Supply the target stage's review when switching with `--next-stage` or `--stage-config`.
+An explicit retry reuses the failed attempt's review.
 To refresh stale or drifted references under unchanged conditions, use
 `refresh-references --drift --reason <text>`. `resume` and `round --retry-of`
 cannot bypass stale references. Retry is available for an unavailable probe
