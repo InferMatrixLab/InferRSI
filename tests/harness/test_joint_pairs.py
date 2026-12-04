@@ -516,6 +516,7 @@ def test_an_unattributable_row_drops_every_pair():
 
 
 def test_an_unkeyable_sample_drops_the_pair_instead_of_raising():
+    """Empty containers are present receipts."""
     listed = _sample("lane", "candidate", 80, receipt=["cand-1"])
     empty_list = _sample("lane", "candidate", 80, receipt=[])
     empty_object = _sample("lane", "candidate", 80, receipt={})
