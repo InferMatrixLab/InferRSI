@@ -44,11 +44,9 @@ def main():
     parser.add_argument("--port", type=int, default=int(os.environ.get("H3_PORT", "19701")))
     parser.add_argument("--state-dir", default=os.environ.get("H3_STATE_DIR", ""))
     parser.add_argument("--tier", default=os.environ.get("H3_QUALITY_TIER", "strict"))
-    parser.add_argument("--scenario", default=h3bench.scenario_ids()[0],
-                        help="workload scenario whose reference video is compared")
     parser.add_argument("--reference", default=None,
                         help="baseline path from the harness; an existing file replaces the "
-                             "frozen reference video, a directory keeps the frozen one")
+                             "frozen reference video, a directory keeps the frozen ones")
     parser.add_argument("--health-timeout", type=int, default=1800)
     args = parser.parse_args()
 
@@ -57,58 +55,67 @@ def main():
         h3bench.fail(f"unknown quality tier '{args.tier}'; have {sorted(policy['tiers'])}")
     tier = policy["tiers"][args.tier]
     videos = policy["reference_videos"]
-    if args.scenario not in videos:
-        h3bench.fail(f"quality-policy.json has no reference video for '{args.scenario}'")
-    reference_mp4 = h3bench.PROTOCOL / videos[args.scenario]
-    if args.reference and Path(args.reference).is_file():
-        reference_mp4 = Path(args.reference)
-    if not reference_mp4.is_file():
-        h3bench.fail(f"missing retained reference video {reference_mp4}")
+    scenarios = h3bench.scenario_ids()
+    missing_videos = [name for name in scenarios if name not in videos]
+    if missing_videos:
+        h3bench.fail(f"quality-policy.json has no reference video for {missing_videos}; "
+                     "run setup_reference.sh to retain one per scenario")
+    references = {}
+    for name in scenarios:
+        reference_mp4 = h3bench.PROTOCOL / videos[name]
+        if args.reference and Path(args.reference).is_file():
+            if len(scenarios) != 1:
+                h3bench.fail("a single --reference file cannot cover every scenario; "
+                             "pass the baseline directory or omit --reference")
+            reference_mp4 = Path(args.reference)
+        if not reference_mp4.is_file():
+            h3bench.fail(f"missing retained reference video {reference_mp4}")
+        references[name] = reference_mp4
 
     root = h3bench.model_root(args.model_root)
     state = Path(args.state_dir or Path(args.result).parent / "state")
     state.mkdir(parents=True, exist_ok=True)
 
     server = None
-    document = {"dataset": policy["dataset"], "tier": args.tier,
-                "reference_video": str(reference_mp4)}
+    document = {"dataset": policy["dataset"], "tier": args.tier, "scenarios": {}}
     try:
         server, _ = h3bench.start_server(
             args.python, Path(args.project), root, args.port,
             state / "server_quality.log", timeout_s=args.health_timeout)
-        runs = []
-        for index in (1, 2):
-            record = h3bench.run_scenario_once(
-                args.python, args.scenario, args.port, state / "mp4", f"quality{index}")
-            if record.get("failure") == "client_failed":
-                h3bench.fail(f"quality run {index} failed with {record.get('returncode')}")
-            if record.get("failure"):
-                h3bench.write_result(args.result, {
-                    "passed": False, "dataset": policy["dataset"],
-                    "reason": record["failure"], "tier": args.tier})
-                return 0
-            runs.append(record["mp4_run1"])
+        for name in scenarios:
+            runs = []
+            for index in (1, 2):
+                record = h3bench.run_scenario_once(
+                    args.python, name, args.port, state / "mp4", f"quality{index}")
+                if record.get("failure") == "client_failed":
+                    h3bench.fail(f"{name} quality run {index} failed with "
+                                 f"{record.get('returncode')}")
+                if record.get("failure"):
+                    h3bench.write_result(args.result, {
+                        "passed": False, "dataset": policy["dataset"],
+                        "reason": record["failure"], "scenario": name, "tier": args.tier})
+                    return 0
+                runs.append(record["mp4_run1"])
 
-        determinism = ffmpeg_metric(runs[0], runs[1], "psnr", PSNR_RE)
-        psnr = ffmpeg_metric(reference_mp4, runs[0], "psnr", PSNR_RE)
-        ssim = ffmpeg_metric(reference_mp4, runs[0], "ssim", SSIM_RE)
-        document.update(determinism_psnr_db=determinism, psnr_db=psnr, ssim=ssim,
-                        thresholds={"psnr_db": tier["psnr_db"], "ssim": tier["ssim"],
-                                    "require_deterministic": tier["require_deterministic"]})
-        passed = True
-        reasons = []
-        if tier["require_deterministic"] and determinism != float("inf"):
-            passed = False
-            reasons.append("nondeterministic")
-        if psnr < tier["psnr_db"]:
-            passed = False
-            reasons.append("psnr_below_threshold")
-        if ssim < tier["ssim"]:
-            passed = False
-            reasons.append("ssim_below_threshold")
-        document["passed"] = passed
-        if reasons:
-            document["reasons"] = reasons
+            determinism = ffmpeg_metric(runs[0], runs[1], "psnr", PSNR_RE)
+            psnr = ffmpeg_metric(references[name], runs[0], "psnr", PSNR_RE)
+            ssim = ffmpeg_metric(references[name], runs[0], "ssim", SSIM_RE)
+            reasons = []
+            if tier["require_deterministic"] and determinism != float("inf"):
+                reasons.append("nondeterministic")
+            if psnr < tier["psnr_db"]:
+                reasons.append("psnr_below_threshold")
+            if ssim < tier["ssim"]:
+                reasons.append("ssim_below_threshold")
+            document["scenarios"][name] = {
+                "reference_video": str(references[name]),
+                "determinism_psnr_db": determinism, "psnr_db": psnr, "ssim": ssim,
+                "thresholds": {"psnr_db": tier["psnr_db"], "ssim": tier["ssim"],
+                               "require_deterministic": tier["require_deterministic"]},
+                "passed": not reasons, "reasons": reasons,
+            }
+
+        document["passed"] = all(entry["passed"] for entry in document["scenarios"].values())
         h3bench.write_result(args.result, document)
         return 0
     finally:

@@ -31,7 +31,37 @@ def load_reference():
                if not isinstance(table.get(name), (int, float)) or table[name] <= 0]
     if missing:
         h3bench.fail(f"reference.json needs positive e2e values for {missing}")
-    return {name: table[name] for name in h3bench.scenario_ids()}
+    return document
+
+
+def reference_identity(root):
+    """What a reference is bound to: this host, this GPU set, this workload, this model."""
+    model_index = root / "model_index.json"
+    if not model_index.is_file():
+        h3bench.fail(f"missing model manifest {model_index}; cannot bind the reference")
+    return {
+        "host": h3bench.host_name(),
+        "gpus": h3bench.gpu_list(),
+        "workload_sha256": h3bench.workload_sha256(),
+        "model_index_sha256": h3bench.sha256_file(model_index),
+    }
+
+
+def verify_reference(document, root):
+    """Refuse a reference produced for another host, device set, workload or model."""
+    recorded = {key: document.get(key)
+                for key in ("host", "gpus", "workload_sha256", "model_index_sha256")}
+    missing = [key for key, value in recorded.items() if not value]
+    if missing:
+        h3bench.fail(f"reference.json lacks provenance fields {missing}; "
+                     "re-run setup_reference.sh")
+    current = reference_identity(root)
+    mismatched = [key for key, value in recorded.items() if value != current[key]]
+    if mismatched:
+        details = "; ".join(f"{key}: reference={recorded[key]!r} current={current[key]!r}"
+                            for key in mismatched)
+        h3bench.fail(f"reference provenance mismatch ({details}); "
+                     "re-run setup_reference.sh on this machine")
 
 
 def load_caps(path):
@@ -63,15 +93,20 @@ def main():
     parser.add_argument("--health-timeout", type=int, default=1800)
     args = parser.parse_args()
 
-    reference = {} if args.no_gate else load_reference()
-    caps = {name: 1.0 for name in h3bench.scenario_ids()} if args.no_gate else load_caps(args.caps)
+    reference_document = {} if args.no_gate else load_reference()
+    reference = reference_document.get("e2e", {})
+    caps = None if args.no_gate else load_caps(args.caps)
     root = h3bench.model_root(args.model_root)
+    if reference:
+        verify_reference(reference_document, root)
     state = Path(args.state_dir or Path(args.result).parent / "state")
     state.mkdir(parents=True, exist_ok=True)
 
     server = None
-    document = {"reference": reference, "caps": caps, "model_root": str(root),
+    document = {"reference": reference, "model_root": str(root),
                 "project": str(Path(args.project).resolve()), "scenarios": {}}
+    if caps is not None:
+        document["caps"] = caps
     try:
         server, effective = h3bench.start_server(
             args.python, Path(args.project), root, args.port,
@@ -82,7 +117,12 @@ def main():
             document["scenarios"][name] = h3bench.run_scenario(
                 args.python, name, args.port, state / "mp4", "candidate")
             record = document["scenarios"][name]
-            if record.get("failure") and record["failure"] != "candidate_failure":
+            failure = record.get("failure")
+            # A known candidate failure is a result, not infrastructure. Check it before the
+            # median, which is absent exactly when the client rejected the output.
+            if failure == "candidate_failure":
+                continue
+            if failure:
                 h3bench.fail(f"{name}: client failed with {record.get('returncode')}")
             if record.get("median_s") is None:
                 h3bench.fail(f"{name}: no median in the client result")

@@ -46,8 +46,8 @@ result JSON; quote them in every round summary.
 
 ## Fidelity
 
-`quality.py` runs the 8-step request twice and compares against the retained reference
-video. The active tier is declared in `quality-policy.json`:
+`quality.py` runs every scenario in `workload.json` twice and compares each against its
+retained reference video. The active tier is declared in `quality-policy.json`:
 
 | Tier | PSNR | SSIM | Determinism |
 | --- | --- | --- | --- |
@@ -55,9 +55,9 @@ video. The active tier is declared in `quality-policy.json`:
 | `parity` | ≥ 30 dB | ≥ 0.90 | required |
 | `determinism` | report only | report only | required |
 
-A failed quality check rejects the candidate regardless of speed. A layout change alone
-is expected to land near 31 dB, which passes `parity` and fails `strict` — that is signal
-about the tier, not about your change being wrong.
+A failed quality check in any scenario rejects the candidate regardless of speed. A layout
+change alone is expected to land near 31 dB, which passes `parity` and fails `strict` —
+that is signal about the tier, not about your change being wrong.
 
 ## Target
 

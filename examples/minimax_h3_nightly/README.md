@@ -38,10 +38,12 @@ gate_ratio = max( max_i(r_i), max_i(r_i / cap_i) )      minimize
 - The second term forbids a single scenario from regressing past its incumbent `cap_i`,
   which the joint term alone cannot prevent. Caps come from the last accepted result
   (`state.json`, normalized the same way); before any accepted night they are `1.0` and
-  the second term is inert.
+  the second term is inert. Whenever `cap_i <= 1`, `r_i / cap_i >= r_i`, so the cap term is
+  the active bound once a cap exists.
 
 A nightly must lower `gate_ratio` by the configured percentage, so both the worst scenario
-and the ladder have to improve together.
+and the ladder have to improve together. The fidelity gate runs every scenario listed in
+`workload.json`, not only the first one.
 
 ## Setup on the target machine
 
@@ -59,16 +61,18 @@ and the ladder have to improve together.
    ```
 
    The script refuses to replace an existing `reference.json` unless `H3_OUT` points
-   elsewhere or `H3_FORCE=1`. It writes the per-scenario numbers, host, GPU list and
-   baseline commit, copies one reference video per scenario, and registers those videos in
-   `quality-policy.json`.
-4. Re-measure if the GPU set, driver or model revision changes. A reference from another
-   machine is not a reference.
+   elsewhere or `H3_FORCE=1`. It writes the per-scenario numbers, host, GPU list, baseline
+   commit, workload fingerprint and model digest, copies one reference video per scenario,
+   and registers those videos in `quality-policy.json`.
+4. Re-measure if the GPU set, driver or model revision changes. `measure.py` checks the
+   recorded host, GPU list, workload fingerprint and model digest before it starts a
+   gated server, so a reference copied from another machine or model is rejected instead
+   of used.
 
 ## Nightly
 
 ```bash
-export H3_REPO=/path/to/InferRSI H3_PROJECT=/path/to/incumbent/vllm-omni \
+export H3_PROJECT=/path/to/incumbent/vllm-omni \
        H3_CAMPAIGN_ROOT=/path/to/campaigns H3_PROTOCOL=$PWD/protocol \
        H3_PYTHON=/path/to/venv/bin/python H3_MODEL_ROOT=/path/to/snapshot \
        H3_INCLUDE=vllm_omni
@@ -77,7 +81,9 @@ bash nightly.sh
 
 `H3_INCLUDE` lists the paths inside `H3_PROJECT` that the session freezes (space
 separated). For a vllm-omni checkout the package directory is `vllm_omni`; the value copied
-from a generic project-session example (`src/inferrsi`) does not exist there.
+from a generic project-session example (`src/inferrsi`) does not exist there. Only the
+included paths are frozen and measured: an edit to `csrc/`, `setup.py` or a requirements
+file is outside the measured tree and registers as no change.
 
 The driver takes an exclusive lock, derives caps from `state.json`, and starts one project
 session with `--min-improvement-pct 5` (configurable). After an accepted night, record the
@@ -104,7 +110,9 @@ they assume this machine stays close to the reference measurement.
 
 - Measured: client end-to-end latency from submission to a complete MP4, per scenario,
   median of three runs, one server per measurement.
-- Reported but not gated: PSNR/SSIM against the retained video, and the per-run spread.
+- Gated: PSNR/SSIM against the retained video and same-seed determinism, for every
+  scenario; the session rejects a candidate when `passed` is false.
+- Reported only: the per-run spread.
 - Not established by this protocol: hardware qualification, memory headroom on an 80 GB
   card, or that a gain transfers to another GPU set.
 
@@ -117,7 +125,9 @@ they assume this machine stays close to the reference measurement.
 3. **Environment passthrough.** `H3_MODEL_ROOT`, `H3_STATE_DIR`, `H3_PYTHON` must reach the
    measurement process. If the harness scrubs the environment, pass them as argv instead.
 4. **`reference` argument.** `quality.py` uses `--reference` only when it names an existing
-   file; the harness normally passes a baseline directory, so the retained video is used.
+   file, and only if the workload has one scenario; with several scenarios a single file
+   cannot cover them, so the retained per-scenario videos are used and the harness
+   normally passes a baseline directory.
 
 ## Box (hot-patching) — why it is not used here
 

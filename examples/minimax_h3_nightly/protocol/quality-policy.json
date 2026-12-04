@@ -9,7 +9,7 @@
     "determinism": {"psnr_db": 0.0,  "ssim": 0.0,  "require_deterministic": true}
   },
   "notes": {
-    "reference_videos": "One retained video per scenario id in workload.json; the quality check compares only the --scenario one.",
+    "reference_videos": "One retained video per scenario id in workload.json; quality.py gates every scenario listed here.",
     "strict": "true lossless: a reordering or fusion must not move pixels",
     "parity": "allows a different parallel layout; cross-layout agreement measures around 31 dB",
     "determinism": "only same-seed repeatability is required; fidelity is reported, not gated"

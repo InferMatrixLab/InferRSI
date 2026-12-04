@@ -4,6 +4,7 @@ Everything specific to one workload instance lives in ``workload.json``. This mo
 knows the contract: a request shape per scenario, launch flags, and one client invocation.
 """
 
+import hashlib
 import json
 import os
 import signal
@@ -42,6 +43,36 @@ def scenario(name):
     return SCENARIOS[name]
 
 
+def workload_sha256():
+    """Fingerprint the measured contract; a reference is only valid for the same workload."""
+    measured = {key: _WORKLOAD[key]
+                for key in ("request", "scenarios", "serve_defaults") if key in _WORKLOAD}
+    canonical = json.dumps(measured, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def gpu_list():
+    """The visible GPU set as nvidia-smi reports it; used to bind a reference to a host."""
+    proc = subprocess.run(
+        ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+        capture_output=True, text=True)
+    if proc.returncode != 0:
+        fail(f"nvidia-smi failed; cannot verify the reference device set: {proc.stderr.strip()}")
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def host_name():
+    return os.uname().nodename if hasattr(os, "uname") else os.environ.get("COMPUTERNAME")
+
+
 def model_root(explicit=None):
     root = explicit or os.environ.get("H3_MODEL_ROOT")
     if not root:
@@ -63,6 +94,8 @@ def serve_argv(python, project, root, port):
                 raise SystemExit(f"serve override '{key}' is not in the frozen whitelist")
             args[key] = str(value)
         log(f"serve overrides applied from {override}")
+    # The fl2va partition serves both the t2va and fl2va request tasks; the request's own
+    # task comes from workload.json and is passed by the client.
     argv = [python, "-m", "vllm_omni.entrypoints.cli.main", "serve", str(root),
             "--omni", "--host", "127.0.0.1", "--port", str(port),
             "--trust-remote-code", "--task-type", "fl2va",
@@ -126,6 +159,7 @@ def _client_argv(python, name, port, out_dir, tag, *, warmups, runs):
     argv = [python, str(CLIENT), "--framework", "omni", "--port", str(port),
             "--out-dir", str(out_dir), "--tag", f"{tag}_{name}",
             "--steps", str(spec["steps"]), "--duration", str(spec["duration"]),
+            "--task", REQUEST["task"],
             "--prompt", REQUEST["prompt"], "--seed", str(REQUEST["seed"]),
             "--width", str(REQUEST["width"]), "--height", str(REQUEST["height"]),
             "--aspect-ratio", REQUEST["aspect_ratio"],

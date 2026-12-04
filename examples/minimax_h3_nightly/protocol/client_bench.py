@@ -172,23 +172,32 @@ def run_sglang_request(
     model_name: str,
     quality: str | None,
     timeout: int,
+    *,
+    prompt: str = PROMPT,
+    seed: int = 1101,
+    width: int = 1344,
+    height: int = 768,
+    aspect_ratio: str = "16:9",
+    flow_shift: float = 12.0,
+    audio_flow_shift: float = 3.0,
+    task: str = "t2va",
 ) -> dict:
     payload = {
         "model": model_name,
-        "prompt": PROMPT,
+        "prompt": prompt,
         "seconds": int(round(duration)),
-        "task": "t2va",
+        "task": task,
         "conditions": [],
         "target": {
-            "short_edge": 768,
-            "aspect_ratio": "16:9",
+            "short_edge": height,
+            "aspect_ratio": aspect_ratio,
             "duration_seconds": duration,
         },
         "num_outputs_per_prompt": 1,
         "num_inference_steps": steps,
-        "flow_shift": 12.0,
-        "audio_flow_shift": 3.0,
-        "seed": 1101,
+        "flow_shift": flow_shift,
+        "audio_flow_shift": audio_flow_shift,
+        "seed": seed,
     }
     if quality is not None:
         payload["quality"] = quality
@@ -278,6 +287,8 @@ def main():
     p.add_argument("--num-frames", type=int, default=None)
     p.add_argument("--fps", type=int, default=None)
     p.add_argument("--quality", type=str, default=None)
+    p.add_argument("--task", type=str, default="t2va",
+                   help="request task sent to the server (t2va or fl2va)")
     p.add_argument("--model-name", type=str, default="MiniMaxAI/MiniMax-H3")
     p.add_argument("--prompt", default=PROMPT)
     p.add_argument("--seed", type=int, default=1101)
@@ -328,6 +339,7 @@ def main():
                 aspect_ratio=args.aspect_ratio,
                 flow_shift=args.flow_shift,
                 audio_flow_shift=args.audio_flow_shift,
+                task=args.task,
             )
         else:
             rec = run_sglang_request(
@@ -345,6 +357,7 @@ def main():
                 aspect_ratio=args.aspect_ratio,
                 flow_shift=args.flow_shift,
                 audio_flow_shift=args.audio_flow_shift,
+                task=args.task,
             )
         ok = bool(rec.get("mp4", {}).get("valid_decode"))
         now_s = time.strftime("%T")

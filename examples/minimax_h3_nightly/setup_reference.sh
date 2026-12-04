@@ -69,11 +69,14 @@ echo "[$(date '+%F %T')] measuring the frozen baseline"
   --port "$H3_PORT" \
   --state-dir "$H3_STATE_DIR/run"   --no-gate
 
-"$H3_PYTHON" - "$RESULT" "$REFERENCE" "$H3_PROTOCOL" "$H3_BASELINE_TREE" <<'PY'
+"$H3_PYTHON" - "$RESULT" "$REFERENCE" "$H3_PROTOCOL" "$H3_BASELINE_TREE" "$H3_MODEL_ROOT" <<'PY'
 import json, os, shutil, subprocess, sys
 from datetime import datetime, timezone
 
-result_path, reference_path, protocol, tree = sys.argv[1:5]
+sys.path.insert(0, os.path.abspath(sys.argv[3]))
+import h3bench
+
+result_path, reference_path, protocol, tree, model_root = sys.argv[1:6]
 measured = json.load(open(result_path, encoding="utf-8"))
 scenarios = measured.get("scenarios", {})
 values = {name: record.get("median_s") for name, record in scenarios.items()}
@@ -86,9 +89,9 @@ def git(*args):
     except (OSError, subprocess.CalledProcessError):
         return None
 
-gpus = subprocess.run(
-    ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
-    capture_output=True, text=True).stdout.strip().splitlines()
+model_index = os.path.join(model_root, "model_index.json")
+if not os.path.isfile(model_index):
+    sys.exit(f"FATAL: missing model manifest {model_index}")
 
 policy_path = os.path.join(protocol, "quality-policy.json")
 policy = json.load(open(policy_path, encoding="utf-8"))
@@ -105,8 +108,10 @@ json.dump(policy, open(policy_path, "w", encoding="utf-8"), indent=2)
 document = {
     "e2e": values,
     "measured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-    "host": os.uname().nodename if hasattr(os, "uname") else os.environ.get("COMPUTERNAME"),
-    "gpus": gpus,
+    "host": h3bench.host_name(),
+    "gpus": h3bench.gpu_list(),
+    "workload_sha256": h3bench.workload_sha256(),
+    "model_index_sha256": h3bench.sha256_file(model_index),
     "build": {"commit": git("rev-parse", "HEAD"), "describe": git("describe", "--always", "--dirty")},
     "serve_args": measured.get("serve_args"),
     "source_result": os.path.abspath(result_path),

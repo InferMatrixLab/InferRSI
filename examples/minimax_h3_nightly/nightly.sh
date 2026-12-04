@@ -7,7 +7,6 @@
 #   Set H3_AGENT_CMD to enable; it is intentionally unset here.
 #
 # Required environment:
-#   H3_REPO           InferRSI checkout
 #   H3_PROJECT        vllm-omni tree of the current incumbent
 #   H3_CAMPAIGN_ROOT  writable directory for sessions, results and state
 #   H3_PROTOCOL       this protocol directory (a copy, not the live one)
@@ -16,7 +15,8 @@
 # Optional:
 #   H3_ROUNDS (6), H3_MAX_MINUTES (180), H3_EVAL_TIMEOUT (1200)
 #   H3_QUALITY_TIER (strict), H3_IMPROVEMENT (5)
-#   H3_INCLUDE (vllm_omni)  space-separated paths inside H3_PROJECT that the session freezes
+#   H3_INCLUDE (vllm_omni)  space-separated paths inside H3_PROJECT that the session
+#                            freezes and measures; an edit outside them is invisible
 #   H3_AGENT_CMD (unset)
 #
 # state.json shape (written after an accepted night):
@@ -24,7 +24,7 @@
 
 set -euo pipefail
 
-: "${H3_REPO:?set H3_REPO}" "${H3_PROJECT:?set H3_PROJECT}"
+: "${H3_PROJECT:?set H3_PROJECT}"
 : "${H3_CAMPAIGN_ROOT:?set H3_CAMPAIGN_ROOT}" "${H3_PROTOCOL:?set H3_PROTOCOL}"
 : "${H3_PYTHON:?set H3_PYTHON}" "${H3_MODEL_ROOT:?set H3_MODEL_ROOT}"
 
@@ -66,8 +66,8 @@ PY
 
 echo "[$(date '+%F %T')] threshold=${IMPROVEMENT}% vs incumbent, tier ${QUALITY_TIER}" | tee -a "$LOG"
 
-MEASURE="\"{python}\" \"{protocol}/measure.py\" --project \"{candidate}\" --result \"{result}\" --model-root $H3_MODEL_ROOT --caps $CAPS"
-QUALITY="\"{python}\" \"{protocol}/quality.py\" --project \"{candidate}\" --reference \"{baseline}\" --result \"{result}\" --model-root $H3_MODEL_ROOT --tier $QUALITY_TIER"
+MEASURE="\"{python}\" \"{protocol}/measure.py\" --project \"{candidate}\" --result \"{result}\" --model-root \"$H3_MODEL_ROOT\" --caps \"$CAPS\""
+QUALITY="\"{python}\" \"{protocol}/quality.py\" --project \"{candidate}\" --reference \"{baseline}\" --result \"{result}\" --model-root \"$H3_MODEL_ROOT\" --tier \"$QUALITY_TIER\""
 
 run_session() {
   local include_args=()

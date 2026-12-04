@@ -6,6 +6,8 @@
   "measured_at": null,
   "host": null,
   "gpus": null,
+  "workload_sha256": null,
+  "model_index_sha256": null,
   "build": null,
   "note": "Produced by setup_reference.sh on the target machine; keys must match workload.json scenario ids."
 }
