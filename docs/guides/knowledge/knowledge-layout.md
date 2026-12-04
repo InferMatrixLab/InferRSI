@@ -6,9 +6,9 @@ To reproduce the #516 search comparison, use the baseline and candidate checkout
 
 ## Atomic library for domain authors and Apps
 
-The atomic library accepts JSON descriptors for atoms and compositions. Edit
-the source in `src/inferrsi/knowledge/data/skill_library/` and pin it in
-`atoms/`. Use `compositions/` to select and order the pinned atoms. For a
+The atomic library accepts JSON descriptors for atoms and compositions. Pin
+existing bodies from `src/inferrsi/knowledge/data/skill_library/` in `atoms/`.
+Use `compositions/` to select and order the pinned atoms. For a
 clean build, pass that Knowledge root and a separate, new installation directory
 to `inferrsi.knowledge.atomic.build.build_generation(source, target, permits=...,
 source_roots=...)`. Supply physical source snapshots keyed by the exact Git commit
@@ -28,12 +28,18 @@ entrypoint and content. The builder derives its navigation record. A Case
 provides the original `case.json` so a finding can be reopened by stable ID or
 by its JSON pointer at the requested revision.
 
-To publish an update, commit the source first. Update the selected entry in
-`metadata.sources` with that commit and the file's SHA-256. Set the half-open
-byte range and slice SHA-256 in `metadata.atom.source_span`. For a full file the range is `[0, size]`
-in bytes and the two digests agree. Rebuild and review the new Bundle and any
-composition pins and publication grant that reference it. Existing revisions
-continue to resolve to the original bytes in their sealed snapshots.
+To update an Atom backed by InferRSI Git history, land the source edit on `main`
+first. The release builder requires the pinned commit to be an ancestor of the
+release commit. A squash merge gives the source edit a new commit SHA.
+
+Open the Atom update from `main` and use the landed commit and the file's
+SHA-256 in the selected `metadata.sources` entry. Set the half-open byte range
+and slice SHA-256 in `metadata.atom.source_span`. For a full file use `[0, size]`
+in bytes and the same digest for the file and the slice. Refresh any composition
+pins and publication grant that reference the new Bundle revision. In a clean
+worktree at a simulated squash onto the current `main`, run
+`python tools/stage_release_knowledge.py --commit <squash-sha> --destination <new-dir>`.
+Existing revisions resolve to their original bytes in sealed snapshots.
 
 For a Case backed by released files, `case_resources` maps each public resource
 name to a pinned L3 node. The builder derives the entrypoint and required
