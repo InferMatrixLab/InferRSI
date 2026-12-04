@@ -477,9 +477,11 @@ def test_receipt_index_tracks_trials_rewritten_by_replay(tmp_path: Path):
     report = _audit(tmp_path, media_map)
     out = tmp_path / "replay" / "results"
     write_replay_results(tmp_path, report, out, "box-vllm-omni-910b1-937-v1")
-    stale = {entry["path"]: entry["sha256"] for entry in build_receipt_index(tmp_path, report)["files"]}
+    stale_files = build_receipt_index(tmp_path, report)["files"]
+    stale = {entry["path"]: entry["sha256"] for entry in stale_files}
     write_replay_results(tmp_path, report, out, "box-vllm-omni-910b1-937-v2")
-    final = {entry["path"]: entry["sha256"] for entry in build_receipt_index(tmp_path, report)["files"]}
+    final_files = build_receipt_index(tmp_path, report)["files"]
+    final = {entry["path"]: entry["sha256"] for entry in final_files}
     shipped = hashlib.sha256((out / "trials.jsonl").read_bytes()).hexdigest()
     assert final["replay/results/trials.jsonl"] == shipped
     assert stale["replay/results/trials.jsonl"] != shipped
