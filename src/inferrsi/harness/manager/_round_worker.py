@@ -91,7 +91,7 @@ def _seal_service_candidate(directory, plan, pending, deadline):
     with _git_worker.scratch(directory, _git_worker.SEAL_PREFIX) as scratch:
         staging = scratch / "inputs"
         run = _git_worker.run(
-            child_command("inferrsi.harness.executor._snapshot_git", staging, source,
+            child_command("inferrsi.harness.executor._service_snapshot_git", staging, source,
                           snapshot_id, deadline),
             child_directory(), scratch, deadline,
         )

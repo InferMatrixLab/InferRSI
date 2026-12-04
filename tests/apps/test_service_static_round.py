@@ -246,6 +246,7 @@ def test_static_service_sealing_preserves_retained_attempt(campaign, capsys, mon
         assert result["completed_rounds"] == result["allocated_rounds"] == 0
         assert result["pending"] is None and result["best"]["kind"] == "baseline"
         assert not (attempt / _round_worker.ACCEPTED).exists()
+        assert not (attempt / "source-git").exists()
         assert not (attempt / "execution").exists()
         assert not list(attempt.glob(".runtime-seal-*"))
         assert call(campaign, "recover")["latest_observation"] == row
@@ -262,6 +263,7 @@ def test_static_service_sealing_preserves_retained_attempt(campaign, capsys, mon
     assert pending["revision"] is None
     assert json.loads(check)["status"] == "timeout"
     assert not (attempt / _round_worker.ACCEPTED).exists()
+    assert not (attempt / "source-git").exists()
     assert not (attempt / "service").exists()
     assert not list(attempt.glob(".runtime-seal-*"))
 
