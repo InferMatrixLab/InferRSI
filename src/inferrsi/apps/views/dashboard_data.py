@@ -884,6 +884,7 @@ def load_dashboard(source: Path) -> dict:
             from inferrsi.harness.manager import observe_service_records
 
             from .dashboard_service import service_inputs
+            from .profile_report import profile_panels
             from .retrieval_projection import public_value
 
             plan, state, summary, captures = observe_service_records(root)
@@ -899,6 +900,7 @@ def load_dashboard(source: Path) -> dict:
                     for attempt in state["attempts"] if attempt["kind"] == "round"
                 ],
                 **service_inputs(plan, state, captures),
+                "profile_reports": public_value(profile_panels(root, summary["attempts"])),
             }
     single = (root / "run.lock.json").is_file()
     campaign, campaign_state = read_object(root / "campaign.json", root)

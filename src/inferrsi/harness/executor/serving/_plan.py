@@ -45,6 +45,11 @@ def validate_service_settings(
     validate_service_conditions(settings.get("conditions"))
     commands = settings.get("commands", {})
     stages = ("precheck", "service", "ready", "warmup", "measure", "quality", "stop")
+    if "profiler" in settings:
+        from ...profiler.plan import ProfilerPlan
+
+        ProfilerPlan.parse(settings["profiler"], settings)
+        stages += ("profile_workload",)
     if "profile" in commands:
         stages += ("profile",)
     for name in stages:
@@ -383,6 +388,7 @@ def prepare_service(root, args, *, require_reference_guard=False):
     return {
         "runtime_version": __version__,
         "evaluation_settings": settings,
+        **({"profiler": settings["profiler"]} if "profiler" in settings else {}),
         **({"stage_transitions": transitions, "stage_refresh_final_baseline": True}
            if transitions else {}),
         "baseline_revision": commit,
