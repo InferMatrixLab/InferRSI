@@ -48,8 +48,6 @@
     }
   },
   "content": {
-    "body.md": {
-      "path": "task-accuracy-acceptance.md"
-    }
+    "body.md": {"source_span": true}
   }
 }
