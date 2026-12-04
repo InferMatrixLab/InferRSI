@@ -6,6 +6,7 @@ import io
 import os
 import re
 import subprocess
+from bisect import bisect_right
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,15 +52,33 @@ def changes_between(repo: Path, base: str, candidate: str) -> list[Change]:
 HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 
 
-def changed_lines(repo: Path, old_oid: str, new_oid: str) -> tuple[set[int], set[int]]:
+@dataclass(frozen=True)
+class LineChanges:
+    old: set[int]
+    new: set[int]
+    offsets: list[tuple[int, int]]
+
+    def prior_line(self, line: int) -> int | None:
+        if line in self.new:
+            return None
+        end = bisect_right(self.offsets, line, key=lambda row: row[0])
+        return line + self.offsets[end - 1][1]
+
+
+def changed_lines(repo: Path, old_oid: str, new_oid: str) -> LineChanges:
     old, new = set(), set()
+    offsets = [(1, 0)]
     if old_oid != new_oid:
         patch = git(repo, "diff", "--text", "--unified=0", "--inter-hunk-context=0",
                     "--no-color", "--no-ext-diff", "--no-textconv", old_oid, new_oid, "--")
         for left, nleft, right, nright in HUNK.findall(patch):
-            old.update(range(int(left), int(left) + int(nleft or 1)))
-            new.update(range(int(right), int(right) + int(nright or 1)))
-    return old, new
+            left, nleft, right, nright = int(left), int(nleft or 1), int(right), int(nright or 1)
+            old.update(range(left, left + nleft))
+            new.update(range(right, right + nright))
+            # Git anchors empty ranges at the preceding line, including line zero.
+            old_end, new_end = left + max(1, nleft), right + max(1, nright)
+            offsets.append((new_end, old_end - new_end))
+    return LineChanges(old, new, offsets)
 
 
 def blobs(repo: Path, object_ids):
