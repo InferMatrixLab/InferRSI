@@ -277,6 +277,13 @@ the same population many times tests order sensitivity; it does not establish
 calibration for arbitrary models, populations or scoring errors. The input alpha
 is a probability in (0,1), not a percent. No online ledger is modified.
 
+If a confidence sequence becomes empty before any decision and before exhaustion,
+replay records INCONCLUSIVE with the observed request/prefix counts and the
+unstarted requests. It keeps the full verdict only as a comparison value and
+retains the coverage diagnostic; `inconclusive_runs` counts these outcomes.
+Only actual exhaustion uses the exact full verdict. A later diagnostic never
+overwrites an earlier simulated online PASS/FAIL.
+
 Use good, bad, near-threshold, heterogeneous and rare-degradation populations;
 retain failures as well as successes. The CPU suite additionally enumerates all
 permutations of small finite populations and compares simultaneous noncoverage

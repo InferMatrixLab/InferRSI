@@ -1,5 +1,6 @@
 """Full-result replay and real dispatch-count savings with explicit synthetic workers."""
 
+import random
 import shutil
 import sys
 import time
@@ -193,10 +194,60 @@ def test_full_result_replay_agrees_and_does_not_claim_real_savings(incremental, 
     assert all(r["simulated_requests_saved"] > 0 for r in report["runs"])
 
 
+def test_replay_preserves_early_inconclusive_and_actual_observed_prefix(
+        incremental, tmp_path, monkeypatch):
+    from argparse import Namespace
+
+    from inferrsi.apps.workflows.video_quality import run as app_run
+    from inferrsi.harness.executor.trials import external
+
+    plan, protocol, baseline, candidate, workers, ledger, run = incremental
+    plan["max_loss_pct"] = .35
+    write_json(protocol / "quality.json", plan)
+    resources = vbench.executable_files_identity(protocol)
+    resources.pop("resources.json", None)
+    write_json(protocol / "resources.json", resources)
+    _, _, order = seq.layout(plan)
+    random.Random(19).shuffle(order)
+    pattern = [1] * len(plan["requests"])
+    for key in order[32:]:
+        pattern[int(key)] = 0
+    write_json(candidate / "config.json", {"quality": 1, "scene_quality": 1,
+                                           "scene_pattern": pattern})
+    monkeypatch.setattr(random.SystemRandom, "shuffle",
+                        lambda self, values: values.__setitem__(slice(None), order))
+    monkeypatch.setattr(external, "execute_trial", workers)
+    args = Namespace(result=tmp_path / "online/result.json", cache=tmp_path / "cache",
+                     candidate=candidate, baseline=baseline, risk_ledger=ledger, full_target=False,
+                     side="candidate", phase="search", attempt="online")
+    online = app_run(args, protocol)
+    assert online["verdict"] == "INCONCLUSIVE"
+    assert "Empty confidence sequence" in online["detail"]
+    assert online["completed"]["videos"] == 57
+    assert sum(source == "candidate" for source, _ in workers.generated) == 57
+    exact = run(force_full=True, attempt="exact-control")
+    assert exact["verdict"] == "FAIL"
+    report = seq.replay(
+        plan, tmp_path / "exact-control/baseline-evidence",
+        tmp_path / "exact-control/candidate-evidence",
+        identity(plan, baseline, phase="baseline_cache", attempt="immutable_baseline"),
+        identity(plan, candidate, phase="search", attempt="exact-control"),
+        repetitions=1, order_seed=19, alpha=.005)
+    simulated = report["runs"][0]
+    assert report["full_verdict"] == "FAIL"
+    assert simulated["verdict"] == online["verdict"]
+    assert simulated["observations"] == online["completed"]["videos"]
+    assert simulated["simulated_requests_saved"] == 65 - 57
+    assert simulated["statistical_prefix"] == 56
+    assert simulated["quality_passed"] is None
+    assert simulated["agrees_with_full_result"] is False
+    assert report["coverage_failures"] == report["inconclusive_runs"] == 1
+
+
 def test_near_boundary_runs_full_original_scorer(incremental, tmp_path, monkeypatch):
     from inferrsi.benchmark.confidence_sequence import FiniteBettingCS
 
-    plan, _, _, candidate, workers, _, run = incremental
+    plan, _, baseline, candidate, workers, _, run = incremental
     original_interval = FiniteBettingCS.interval
 
     def interval_before_exhaustion(self):
@@ -217,6 +268,14 @@ def test_near_boundary_runs_full_original_scorer(incremental, tmp_path, monkeypa
     assert f"score-batch-{last:06d}" not in workers.scored
     assert sum(source == "candidate" for source, _ in workers.generated) == 65
     assert len(list((tmp_path / "r1/candidate-quality/media").glob("*/*.mp4"))) == 65
+    report = seq.replay(
+        plan, tmp_path / "r1/baseline-evidence", tmp_path / "r1/candidate-evidence",
+        identity(plan, baseline, phase="baseline_cache", attempt="immutable_baseline"),
+        identity(plan, candidate, phase="search", attempt="r1"),
+        repetitions=1, order_seed=19, alpha=.005)
+    assert report["runs"][0]["verdict"] == result["verdict"]
+    assert report["runs"][0]["observations"] == 65
+    assert report["runs"][0]["simulated_requests_saved"] == 0
 
 
 def test_interrupted_launch_is_not_reissued_or_risk_refunded(incremental):

@@ -22,7 +22,7 @@ COUNT_SOURCES = {
     "multiple_objects": "fa5047aa560158f017e46dea3ae763ed083df08ece63e47f61a7ea4fc55be672",
     "scene": "f14c423710c812af2be953db619ed6e8b478acdc44f1df775815adfa30171965",
 }
-UTILS_SOURCE = "8036e5a60749c010f8fed4f2a033075e8287f0223c89316b7980b49b821ad0e2"
+UTILS_SOURCE = "1bbccddfa5108bd4bf630f9b5176342c407511dea8bfe2bffa8141cb0957d064"
 
 
 def source_hash(path):
@@ -155,6 +155,15 @@ class Decision:
                     delta = self.base_values[dim][key] - rows[key]
                     self.cs[dim].append((delta + 1) / 2)
 
+    def progress(self):
+        """Report the consumed prefix without attempting interval inversion."""
+        return {"planned": {"videos": len(self.plan["requests"]), "dimensions": 16},
+                "completed": {"videos": len(self.seen), "dimensions": len(self.exact_scores)
+                              + sum(len(self.values[d]) == len(self.base_values[d])
+                                    for d in self.values)},
+                "statistical_prefix": self.prefix,
+                "generation_requests_saved": len(self.plan["requests"]) - len(self.seen)}
+
     def result(self):
         lower, upper, dimensions = {}, {}, {}
         for dim in vbench.DIMENSIONS:
@@ -198,12 +207,7 @@ class Decision:
                                                 outward(Fraction(hi), math.inf)],
                 "max_loss_pct": self.plan["max_loss_pct"], "baseline_total": self.base_total,
                 "candidate_total_interval": [total_lo, total_hi], "dimensions": dimensions,
-                "planned": {"videos": len(self.plan["requests"]), "dimensions": 16},
-                "completed": {"videos": len(self.seen), "dimensions": len(self.exact_scores)
-                              + sum(len(self.values[d]) == len(self.base_values[d])
-                                    for d in self.values)},
-                "statistical_prefix": self.prefix,
-                "generation_requests_saved": len(self.plan["requests"]) - len(self.seen),
+                **self.progress(),
                 "statistical_risk": self.allocation}
 
 
@@ -239,6 +243,11 @@ def replay(plan, baseline_dir, candidate_dir, baseline_identity, candidate_ident
             values = {d: {k: v for k, v in rows.items() if k in ids}
                       for d, rows in candidate_values.items() if d in scores}
             engine.add(scope, scores, values)
+            if len(engine.seen) == len(plan["requests"]):
+                # Online execution skips the final batch's interval inversion:
+                # all media exist, so the original complete scorer is the oracle.
+                result = {**full, **engine.progress()}
+                break
             try:
                 result = engine.result()
             except ValueError as error:
@@ -247,7 +256,7 @@ def replay(plan, baseline_dir, candidate_dir, baseline_identity, candidate_ident
                 # Noncoverage must remain visible in replay, including an empty
                 # set. The online path treats it as INCONCLUSIVE, not acceptance.
                 covered, diagnostic = False, str(error)
-                result = {**full, "generation_requests_saved": 0}
+                result = {"verdict": "INCONCLUSIVE", "quality_passed": None, **engine.progress()}
                 break
             lo, hi = result["relative_loss_interval_pct"]
             covered &= lo <= full["relative_loss_pct"] <= hi
@@ -258,6 +267,8 @@ def replay(plan, baseline_dir, candidate_dir, baseline_identity, candidate_ident
         if stop["generation_requests_saved"] == 0:
             stop = {**stop, "verdict": full["verdict"], "quality_passed": full["quality_passed"]}
         runs.append({"verdict": stop["verdict"], "observations": stop["completed"]["videos"],
+                     "quality_passed": stop["quality_passed"],
+                     "statistical_prefix": stop["statistical_prefix"],
                      "simulated_requests_saved": stop["generation_requests_saved"],
                      "all_inspected_prefixes_cover_full_loss": covered,
                      "agrees_with_full_result": stop["verdict"] == full["verdict"],
@@ -267,4 +278,5 @@ def replay(plan, baseline_dir, candidate_dir, baseline_identity, candidate_ident
             "full_relative_loss_pct": full["relative_loss_pct"], "order_seed": order_seed,
             "alpha_per_replay": str(rational(alpha)), "runs": runs,
             "coverage_failures": sum(not r["all_inspected_prefixes_cover_full_loss"] for r in runs),
+            "inconclusive_runs": sum(r["verdict"] == "INCONCLUSIVE" for r in runs),
             "decision_disagreements": sum(not r["agrees_with_full_result"] for r in runs)}
