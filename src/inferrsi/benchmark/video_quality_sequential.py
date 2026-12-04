@@ -179,6 +179,8 @@ def execute_sequential(plan, protocol, source, directory, binding, baseline_dir,
                   environment=vbench_context.worker_environment(plan, scratch))
         scores, values = observe_block(plan, directory, binding, scope, index)
         engine.add(scope, scores, values)
+        if len(engine.seen) == len(plan["requests"]):
+            break  # Full coverage uses the exact scorer even if a CS has become empty.
         result = engine.result()
         # At exhaustion the original full scorer is the exact oracle, including
         # equality at the gate and dimensions not supported by the count adapter.

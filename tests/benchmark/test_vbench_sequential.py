@@ -193,8 +193,18 @@ def test_full_result_replay_agrees_and_does_not_claim_real_savings(incremental, 
     assert all(r["simulated_requests_saved"] > 0 for r in report["runs"])
 
 
-def test_near_boundary_runs_full_original_scorer(incremental, tmp_path):
+def test_near_boundary_runs_full_original_scorer(incremental, tmp_path, monkeypatch):
+    from inferrsi.benchmark.confidence_sequence import FiniteBettingCS
+
     _, _, _, candidate, workers, _, run = incremental
+    original_interval = FiniteBettingCS.interval
+
+    def interval_before_exhaustion(self):
+        if len(self.values) == self.size:
+            pytest.fail("Full coverage must use the exact scorer, without another statistical gate")
+        return original_interval(self)
+
+    monkeypatch.setattr(FiniteBettingCS, "interval", interval_before_exhaustion)
     # Scene has 1/45 of total weight: losing half gives 1.111...%, just over the gate.
     write_json(candidate / "config.json", {"quality": 1, "scene_quality": .5})
     result = run()
