@@ -46,7 +46,9 @@ if [ -e "$REFERENCE" ] && [ "$H3_FORCE" != "1" ]; then
   exit 11
 fi
 
-"$H3_PYTHON" - <<'PY' || exit 12
+# The engine is usually provided by the checkout on PYTHONPATH rather than installed into
+# the interpreter, so the check runs with the same import path the measurement will use.
+PYTHONPATH="$H3_BASELINE_TREE${PYTHONPATH:+:$PYTHONPATH}" "$H3_PYTHON" - <<'PY' || exit 12
 import importlib.util, shutil, sys
 for name in ("vllm_omni", "torch"):
     if importlib.util.find_spec(name) is None:
