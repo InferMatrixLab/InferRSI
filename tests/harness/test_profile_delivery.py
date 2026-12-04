@@ -124,8 +124,12 @@ def test_managed_inline_backfill_and_readonly_report(campaign, driver, version):
     assert error.value.code == 2
 
 
-@pytest.mark.parametrize("status,cleanup", [("completed", False), ("timeout", None), ("exception", None)])
-def test_planned_phase_unverified_cleanup_preserves_checkpoint(campaign, monkeypatch, status, cleanup):
+@pytest.mark.parametrize(
+    "status,cleanup", [("completed", False), ("timeout", None), ("exception", None)]
+)
+def test_planned_phase_unverified_cleanup_preserves_checkpoint(
+    campaign, monkeypatch, status, cleanup,
+):
     from inferrsi.harness.executor.trials import external
 
     root = campaign["root"]
