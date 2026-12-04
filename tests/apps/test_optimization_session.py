@@ -1840,6 +1840,7 @@ def test_runtime_identity_covers_migrated_process_domain_and_not_removed_executo
     identity = session_runtime_identity()
     root = Path(str(files("inferrsi")))
     assert "harness/executor/local_process.py" in identity
+    assert "harness/executor/_service_snapshot_git.py" in identity
     # #412 R2: the Harness-owned primitives replace infra.artifacts in six modules.
     assert "harness/records/artifact_primitives.py" in identity
     # #412 R3: the protocol child entry runs every task protocol operation.
