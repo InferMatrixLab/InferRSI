@@ -153,8 +153,12 @@ class _InstalledCatalog(CatalogSelection):
         if finding is not None and status == "not_applicable":
             raise UnknownFinding(f"Unknown or ambiguous finding at {revision}: {finding}")
         if status not in {"partial", "complete", "over_budget"} or "card_bytes" not in view:
-            return {"ref": reference, "revision": revision, "status": "projection_unavailable"
-                    if status == "delivered" else status}
+            mapped = (
+                "projection_unavailable"
+                if status in {"delivered", "partial", "complete", "over_budget"}
+                else status
+            )
+            return {"ref": reference, "revision": revision, "status": mapped}
         return {key: view[key] for key in (
             "ref", "revision", "status", "card_bytes", "body_resource", "source_resource",
             "card", "max_bytes", "missing_fields",

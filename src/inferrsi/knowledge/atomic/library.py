@@ -563,7 +563,7 @@ class InstalledKnowledge:
             size = len(encoded_fields.encode("utf-8"))
         if budget < size:
             refusal = _legacy_refusal(identity, selection, "over_budget", required_bytes=size)
-            if request.compact:
+            if layer == "L1":
                 missing = fields.pop("card")["missing_fields"]
                 return {**fields, **refusal, "max_bytes": budget, "missing_fields": missing}
             return refusal
