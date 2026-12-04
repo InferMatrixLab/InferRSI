@@ -131,8 +131,12 @@ def _usable_sample(sample) -> bool:
         return False
     if sample.get("side") not in ("incumbent", "candidate"):
         return False
-    receipt = sample.get("receipt")
-    return not receipt or _hashable(receipt)
+    if "receipt" not in sample:
+        return True
+    receipt = sample["receipt"]
+    if receipt is None:
+        return True
+    return _hashable(receipt)
 
 
 def _receipt_bindings(samples: list[dict], receipt_plan=None) -> tuple[dict, set]:
