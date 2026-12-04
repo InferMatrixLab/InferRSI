@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from statistics import mean, median
 
+from ..executor.candidates import members
 from ..records.evidence import bounded_record_bytes
 from ..records.service_io import finite_number, no_fingerprints, safe_path
 from .service import service_metric_change
@@ -157,8 +158,7 @@ def review_one_shot_targets(path, frozen, *, baseline, device_scope, comparison,
 
 def review_service_targets(path, conditions, revision, settings, protocol, *,
                            python, evaluation_prefix):
-    from ..executor.candidates import members
-
+    """Bind service gains to the calibrated launcher, workload and retained protocol files."""
     context = {
         "conditions": conditions, "baseline_revision": revision, "scenarios": settings["scenarios"],
         "python": python, "evaluation_prefix": evaluation_prefix,
