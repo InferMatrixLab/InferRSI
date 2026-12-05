@@ -260,7 +260,7 @@ Use a separate entry for each collecting attempt. The [profiler guide](../../../
 describes how to supply the expected digest to the CLI and dashboard.
 
 Pass the baseline and candidate `DiagnosticCapture` lists to
-[`compare_diagnostics`](evaluator/profile_diagnostics.py) with the expected revisions,
+[`compare_diagnostics`](analyzer/profile_diagnostics.py) with the expected revisions,
 repetition IDs and scope names. Pass the manifest path as `manifest` and the digest
 from the frozen plan as `manifest_sha256`. The reader verifies the manifest bytes
 (up to 1 MiB), finds each binding by the retained receipt's attempt ID and checks its
@@ -271,6 +271,9 @@ the same nested path and host or device domain in both arms. Use the decimal ran
 with different clock origins. An incomplete or incompatible set returns `unavailable`.
 `explain()` reports `unverifiable` for a declared mechanism. This read-only path
 leaves formal performance and quality samples out of the comparison.
+Analyzer's `compare_manifest(..., include_analysis=True)` adds a versioned report for
+diagnosis and retest planning. Its scope medians and receipt references come from the
+same verified pairs used for the mechanism check.
 
 A service collector can describe immutable raw evidence in the `profile_evidence`
 object of its validated `execution/profile/result.json`. The object carries

@@ -4,7 +4,7 @@ import os
 
 from inferrsi.harness.analyzer.attribution import bounded_json
 from inferrsi.harness.analyzer.profile import replay_profile
-from inferrsi.harness.evaluator.profile_diagnostics import compare_manifest
+from inferrsi.harness.analyzer.profile_diagnostics import compare_manifest
 from inferrsi.harness.records import load_profile_receipt, service_io
 
 
