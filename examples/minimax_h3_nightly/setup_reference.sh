@@ -91,7 +91,6 @@ def git(*args):
     except (OSError, subprocess.CalledProcessError):
         return None
 
-model_index = os.path.join(model_root, "model_index.json")
 policy_path = os.path.join(protocol, "quality-policy.json")
 policy = json.load(open(policy_path, encoding="utf-8"))
 retained = policy.setdefault("reference_videos", {})
@@ -108,8 +107,8 @@ document = {
     "e2e": values,
     "measured_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     "host": h3bench.host_name(),
-    "model_index_sha256": h3bench.sha256_file(model_index),
-    "devices": h3bench.device_ids(),
+    "model_revision": h3bench.model_revision(model_root),
+    "devices": h3bench.device_uuids(),
     "workload_sha256": h3bench.workload_sha256(),
     "build": {"commit": git("rev-parse", "HEAD"), "describe": git("describe", "--always", "--dirty")},
     "serve_args": measured.get("serve_args"),

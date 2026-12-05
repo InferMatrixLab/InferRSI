@@ -21,7 +21,9 @@ Timing is client-side, from request submission to a complete MP4 on disk, using
 gate_ratio = max_i(e2e_i / reference_i / cap_i)
 ```
 
-so a gain that only helps one scenario does not count. Both raw numbers appear in the
+so a gain that only helps one scenario does not count. A scenario that crosses its cap is a
+rejection: the score carries a large fixed penalty, so another scenario's gain cannot buy it
+back. Both raw numbers appear in the
 result JSON; quote them in every round summary.
 
 ## What you may change

@@ -41,6 +41,11 @@ metric reduces to `max_i(r_i)`. A stored cap above `1.0` is clamped to `1.0`: an
 incumbent slower than the reference carries no constraint, and dividing by it would soften
 the gate. Caps must be finite numbers; booleans and `NaN` are rejected.
 
+A scenario above its cap is a rejection, not a ratio. Because the harness compares one
+number, such a candidate adds a fixed penalty of `1000.0` to `gate_ratio`, so no gain in
+another scenario can buy the regression back and the 5 % gate cannot pass. The result
+records the offending scenarios under `violations`.
+
 A nightly must lower `gate_ratio` by the configured percentage, so both the worst scenario
 and the ladder have to improve together. The fidelity gate runs every scenario listed in
 `workload.json`, not only the first one.

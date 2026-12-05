@@ -18,7 +18,7 @@ h3bench = importlib.import_module("h3bench")
 measure = importlib.import_module("measure")
 quality = importlib.import_module("quality")
 
-IDENTITY_KEYS = ("host", "workload_sha256", "model_index_sha256", "devices")
+IDENTITY_KEYS = ("host", "workload_sha256", "model_revision", "devices")
 
 
 def write_json(path, document):
@@ -29,7 +29,6 @@ def write_json(path, document):
 def test_candidate_failure_is_a_result_not_infrastructure(monkeypatch, tmp_path):
     root = tmp_path / "model"
     root.mkdir()
-    write_json(root / "model_index.json", {"model": "MiniMax-H3"})
 
     def run_scenario(python, name, port, out_dir, tag):
         if name == "8step":
@@ -67,12 +66,11 @@ def test_candidate_failure_is_a_result_not_infrastructure(monkeypatch, tmp_path)
 def test_reference_provenance_rejects_a_different_device_set(monkeypatch, tmp_path):
     root = tmp_path / "model"
     root.mkdir()
-    write_json(root / "model_index.json", {"model": "MiniMax-H3"})
     recorded = {
         "host": "h3-host",
         "devices": ["0", "2"],
         "workload_sha256": h3bench.workload_sha256(),
-        "model_index_sha256": h3bench.sha256_file(root / "model_index.json"),
+        "model_revision": root.name,
     }
     monkeypatch.setattr(
         measure, "reference_identity", lambda path: {**recorded, "devices": ["1"]}
@@ -86,12 +84,11 @@ def test_reference_provenance_rejects_a_different_device_set(monkeypatch, tmp_pa
 def test_reference_provenance_accepts_the_measured_machine(monkeypatch, tmp_path):
     root = tmp_path / "model"
     root.mkdir()
-    write_json(root / "model_index.json", {"model": "MiniMax-H3"})
     recorded = {
         "host": "h3-host",
         "devices": ["0", "2"],
         "workload_sha256": h3bench.workload_sha256(),
-        "model_index_sha256": h3bench.sha256_file(root / "model_index.json"),
+        "model_revision": root.name,
     }
     monkeypatch.setattr(measure, "reference_identity", lambda path: dict(recorded))
 
@@ -102,6 +99,30 @@ def test_reference_provenance_requires_every_field():
     with pytest.raises(SystemExit) as failure:
         measure.verify_reference({"host": "h3-host"}, Path("/nonexistent"))
     assert failure.value.code == 1
+
+
+def test_a_scenario_past_its_cap_is_rejected(monkeypatch, tmp_path):
+    root = tmp_path / "model"
+    root.mkdir()
+    write_json(tmp_path / "reference.json", {"e2e": {"8step": 100.0, "50step": 100.0}})
+    caps = write_json(tmp_path / "caps.json", {"8step": 0.80, "50step": 0.80})
+    monkeypatch.setattr(h3bench, "PROTOCOL", tmp_path)
+    monkeypatch.setattr(measure, "verify_reference", lambda *args, **kwargs: None)
+    monkeypatch.setattr(h3bench, "start_server", lambda *args, **kwargs: (object(), {}))
+    monkeypatch.setattr(h3bench, "stop_server", lambda server: None)
+    # Candidate (0.83, 0.76) improves the joint score but 8step crosses its 0.80 cap.
+    samples = {"8step": 83.0, "50step": 76.0}
+    monkeypatch.setattr(h3bench, "run_scenario",
+                        lambda python, name, *args, **kwargs: {"median_s": samples[name]})
+    result = tmp_path / "result.json"
+    monkeypatch.setattr(sys, "argv", ["measure.py", "--project", str(root),
+                                      "--result", str(result), "--model-root", str(root),
+                                      "--caps", str(caps)])
+
+    assert measure.main() == 0
+    document = json.loads(result.read_text(encoding="utf-8"))
+    assert document["violations"] == ["8step"]
+    assert document["gate_ratio"] > 1000.0
 
 
 def prepare_quality(monkeypatch, tmp_path, videos):

@@ -51,20 +51,23 @@ def workload_sha256():
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def device_ids():
-    """The leased device ids, not every card on the host: CUDA_VISIBLE_DEVICES is the lease."""
+def device_uuids():
+    """Stable identities of the leased cards; an index can be remapped, a UUID cannot."""
     raw = os.environ.get("CUDA_VISIBLE_DEVICES")
     if raw is None:
         return None
-    return [part.strip() for part in raw.split(",") if part.strip()]
+    ids = [part.strip() for part in raw.split(",") if part.strip()]
+    proc = subprocess.run(
+        ["nvidia-smi", "-i", ",".join(ids), "--query-gpu=uuid", "--format=csv,noheader"],
+        capture_output=True, text=True)
+    if proc.returncode != 0:
+        fail(f"nvidia-smi could not identify the leased devices: {proc.stderr.strip()}")
+    return sorted(line.strip() for line in proc.stdout.splitlines() if line.strip())
+
+
+def model_revision(root):
+    """The snapshot directory name is the checkpoint revision; it changes with the weights."""
+    return Path(root).resolve().name
 
 
 def host_name():

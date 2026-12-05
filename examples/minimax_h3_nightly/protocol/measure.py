@@ -21,6 +21,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import h3bench  # noqa: E402
 
+# Larger than any believable speedup, so one scenario past its cap cannot be bought back
+# by another scenario's gain, whatever baseline the harness compares against.
+VIOLATION_PENALTY = 1000.0
+
 
 def load_reference():
     path = h3bench.PROTOCOL / "reference.json"
@@ -28,29 +32,32 @@ def load_reference():
         h3bench.fail(f"missing {path}; measure the reference build first")
     document = json.loads(path.read_text(encoding="utf-8"))
     table = document.get("e2e") or {}
-    missing = [name for name in h3bench.scenario_ids()
-               if not isinstance(table.get(name), (int, float)) or table[name] <= 0]
+    declared = set(h3bench.scenario_ids())
+    extra = sorted(name for name in table if name not in declared)
+    if extra:
+        h3bench.fail(f"reference.json carries scenarios {extra} that workload.json no longer "
+                     "declares; re-run setup_reference.sh")
+    missing = [name for name in declared
+               if type(table.get(name)) not in (int, float)
+               or not math.isfinite(table[name]) or table[name] <= 0]
     if missing:
-        h3bench.fail(f"reference.json needs positive e2e values for {missing}")
+        h3bench.fail(f"reference.json needs finite positive e2e values for {missing}")
     return document
 
 
 def reference_identity(root):
-    """What a reference is bound to: host, workload, model manifest and leased devices."""
-    model_index = root / "model_index.json"
-    if not model_index.is_file():
-        h3bench.fail(f"missing model manifest {model_index}; cannot bind the reference")
+    """What a reference is bound to: host, workload, checkpoint revision and device UUIDs."""
     return {
         "host": h3bench.host_name(),
         "workload_sha256": h3bench.workload_sha256(),
-        "model_index_sha256": h3bench.sha256_file(model_index),
-        "devices": h3bench.device_ids(),
+        "model_revision": h3bench.model_revision(root),
+        "devices": h3bench.device_uuids(),
     }
 
 
 def verify_reference(document, root):
     """Refuse a reference produced for another host or another workload."""
-    keys = ("host", "workload_sha256", "model_index_sha256", "devices")
+    keys = ("host", "workload_sha256", "model_revision", "devices")
     recorded = {key: document.get(key) for key in keys}
     missing = [key for key, value in recorded.items() if not value]
     if missing:
@@ -144,7 +151,12 @@ def main():
                       for n in reference}
             document["normalized"] = ratios
             document["over_cap"] = {n: ratios[n] / caps[n] for n in ratios}
-            document["gate_ratio"] = max(document["over_cap"].values())
+            # A scenario past its cap is a rejection, not a term in a ratio: the harness only
+            # compares numbers, so the violation must dominate any possible gain.
+            violations = sorted(n for n, value in document["over_cap"].items() if value > 1.0)
+            document["violations"] = violations
+            document["gate_ratio"] = (max(document["over_cap"].values())
+                                      + (VIOLATION_PENALTY if violations else 0.0))
         h3bench.write_result(args.result, document)
         return 0
     finally:
