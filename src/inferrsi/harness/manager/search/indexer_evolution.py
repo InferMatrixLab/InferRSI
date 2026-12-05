@@ -27,16 +27,25 @@ from ...records.evidence import sanitized_text
 from ...records.knowledge_capture import MAX_CONTEXT_CAPTURE_BYTES, verify_capture
 from ...records.optimization_trace import read_optimization_trace
 from .._agent_sessions import (
+    AGENT_TERMINAL_STATES,
+    MAX_EXPORT_BYTES,
+    OBSERVED_STATES,
+    agent_session_lock,
     agent_session_status,
     bind_agent_session,
     dispatch_agent_session,
     prepare_agent_session,
     record_agent_session,
+    validate_session_usage,
 )
+from .._agent_sessions import _text as _agent_text
 
 SCHEMA_VERSION = 1
 HELDOUT_SPLIT = "heldout"
 _MAX_NON_CAPTURE_BYTES = 2 * 1024 * 1024
+_MAX_JSON_DEPTH = 128
+_IN_FLIGHT_STATES = frozenset(OBSERVED_STATES - AGENT_TERMINAL_STATES)
+_OMITTED = object()
 _SERVICE_CAPTURE_KIND = "service_knowledge_context"
 _SAFE_CONTEXT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
@@ -68,6 +77,147 @@ def _finite_nonneg(value: object) -> bool:
         return math.isfinite(value) and value >= 0
     except OverflowError:
         return False
+
+
+def _validate_bounded_text(value: object, name: str) -> str:
+    return _agent_text(value, name).strip()
+
+
+def _validate_json_value(value: object, *, label: str) -> bytes:
+    stack: list[tuple[object, int]] = [(value, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if depth > _MAX_JSON_DEPTH:
+            raise ValueError(f"{label} exceeds maximum JSON nesting depth ({_MAX_JSON_DEPTH})")
+        if isinstance(current, Mapping):
+            for item in current.values():
+                if isinstance(item, (Mapping, list, tuple)):
+                    stack.append((item, depth + 1))
+        elif isinstance(current, (list, tuple)):
+            for item in current:
+                if isinstance(item, (Mapping, list, tuple)):
+                    stack.append((item, depth + 1))
+    try:
+        text = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+        return text.encode("utf-8")
+    except (TypeError, ValueError, UnicodeEncodeError, RecursionError) as exc:
+        raise ValueError(f"{label} must be valid UTF-8 JSON without NaN or Infinity") from exc
+
+
+def _validate_json_object_export(value: Mapping, *, label: str) -> None:
+    raw = _validate_json_value(dict(value), label=label)
+    if len(raw) > MAX_EXPORT_BYTES:
+        raise ValueError(f"{label} exceeds {MAX_EXPORT_BYTES} bytes")
+
+
+def _validate_receipt_dict(value: object, *, default: dict, label: str) -> dict:
+    if value is _OMITTED:
+        receipt = dict(default)
+    else:
+        if not isinstance(value, Mapping) or not value:
+            raise ValueError(f"{label} must be a non-empty JSON object")
+        receipt = dict(value)
+    _validate_json_object_export(receipt, label=label)
+    return receipt
+
+
+def _validate_session_usage(usage: object) -> dict[str, int] | None:
+    return validate_session_usage(usage)
+
+
+def _settlement_matches(existing: Mapping, candidate: Mapping) -> bool:
+    if (
+        existing["status"] != candidate["status"]
+        or existing.get("terminal_state") != candidate.get("terminal_state")
+        or float(existing["charged_units"]) != float(candidate["charged_units"])
+        or existing.get("host") != candidate.get("host")
+    ):
+        return False
+    if candidate["status"] == "reconciled":
+        return (
+            existing.get("session_id") == candidate.get("session_id")
+            and existing.get("host_id") == candidate.get("host_id")
+        )
+    return True
+
+
+def _validate_native_session_for_settlement(
+    job_dir: Path,
+    job_id: str,
+    job_status: Mapping,
+    settlement_doc: Mapping,
+) -> None:
+    status = settlement_doc["status"]
+    host = _validate_bounded_text(settlement_doc.get("host", "evolver_provider"), "host")
+    native = job_status["native_session"]
+    state = job_status["state"]
+
+    if status == "not_created":
+        if native is not None:
+            raise ValueError(
+                f"Native session binding {native!r} conflicts with "
+                f"not_created settlement for {job_id}"
+            )
+        if state in AGENT_TERMINAL_STATES:
+            if state != "failed":
+                raise ValueError(
+                    f"Native session terminal state {state!r} conflicts with "
+                    f"not_created settlement for {job_id}"
+                )
+            last_obs = job_status.get("last_observation")
+            if not isinstance(last_obs, Mapping) or not isinstance(last_obs.get("path"), str):
+                raise ValueError(
+                    f"Terminal native session for {job_id} lacks matching not_created observation"
+                )
+            obs_doc = json.loads((job_dir / last_obs["path"]).read_text(encoding="utf-8"))
+            if (
+                not isinstance(obs_doc, Mapping)
+                or obs_doc.get("creation_outcome") != "not_created"
+                or obs_doc.get("state") != "failed"
+                or obs_doc.get("host") != host
+                or obs_doc.get("session_id") is not None
+            ):
+                raise ValueError(
+                    f"Terminal native observation conflicts with "
+                    f"not_created settlement for {job_id}"
+                )
+        elif state != "dispatching":
+            raise ValueError("Unbound job requires a definite not_created failure receipt")
+        return
+
+    terminal_state = settlement_doc.get("terminal_state", "completed")
+    if not isinstance(terminal_state, str) or terminal_state not in AGENT_TERMINAL_STATES:
+        raise ValueError(f"Settlement requires a terminal provider state, got {terminal_state!r}")
+    session_id = _validate_bounded_text(settlement_doc.get("session_id"), "session_id")
+    raw_host_id = settlement_doc.get("host_id")
+    host_id = (
+        _validate_bounded_text(raw_host_id, "host_id") if raw_host_id is not None else None
+    )
+    expected_native = {"host": host, "session_id": session_id, "host_id": host_id}
+    if native is None:
+        if state in AGENT_TERMINAL_STATES:
+            raise ValueError(
+                f"Unbound terminal native session ({state!r}) conflicts with "
+                f"reconciled settlement for {job_id}"
+            )
+        if state != "dispatching":
+            raise ValueError("Dispatch must be recorded before native session binding")
+    elif native != expected_native:
+        raise ValueError(
+            f"Native session binding {native!r} conflicts with "
+            f"reconciled settlement binding {expected_native!r} for {job_id}"
+        )
+    if state in AGENT_TERMINAL_STATES and state != terminal_state:
+        raise ValueError(
+            f"Native session terminal state {state!r} conflicts with "
+            f"settlement terminal_state {terminal_state!r} for {job_id}"
+        )
+    usage_payload = _validate_session_usage(settlement_doc.get("usage"))
+    previous_usage = (job_status.get("last_observed_usage") or {}).get("usage")
+    if usage_payload is not None and previous_usage is not None and any(
+        usage_payload[key] < previous_usage[key] for key in ("input_tokens", "output_tokens")
+    ):
+        raise ValueError("Cumulative native usage cannot decrease")
 
 
 def _read_bounded_regular(path: Path, max_bytes: int) -> tuple[bytes | None, str]:
@@ -1360,6 +1510,26 @@ class IndexerEvolutionController:
             or not _finite_nonneg(doc.get("charged_units"))
         ):
             raise ValueError(f"Corrupt or mismatched durable settlement receipt for {job_id}")
+        if (
+            doc["status"] == "reconciled"
+            and (
+                not isinstance(doc.get("terminal_state"), str)
+                or doc["terminal_state"] not in AGENT_TERMINAL_STATES
+            )
+        ):
+            raise ValueError(f"Corrupt or mismatched durable settlement receipt for {job_id}")
+        if (
+            doc["status"] == "not_created"
+            and (
+                doc.get("terminal_state") != "failed"
+                or doc.get("usage") is not None
+                or float(doc["charged_units"]) != 0.0
+            )
+        ):
+            raise ValueError(f"Corrupt or mismatched durable settlement receipt for {job_id}")
+        if "native_committed" in doc and type(doc["native_committed"]) is not bool:
+            raise ValueError(f"Corrupt or mismatched durable settlement receipt for {job_id}")
+        _validate_session_usage(doc.get("usage"))
         return dict(doc)
 
     def _finalize_if_exhausted(
@@ -1394,12 +1564,13 @@ class IndexerEvolutionController:
     ) -> None:
         """Finish pending ``_agent_sessions`` bind/record steps using durable settlement data."""
         job_status = agent_session_status(job_dir)
+        _validate_native_session_for_settlement(job_dir, job_id, job_status, settlement_doc)
         workspace = Path(job_status["request"]["workspace"])
         workspace.mkdir(exist_ok=True)
-        host = settlement_doc.get("host") or "evolver_provider"
+        host = _validate_bounded_text(settlement_doc.get("host", "evolver_provider"), "host")
 
         if settlement_doc["status"] == "not_created":
-            if job_status["state"] not in ("completed", "failed", "cancelled"):
+            if job_status["state"] not in AGENT_TERMINAL_STATES:
                 obs_doc = {
                     "state": "failed",
                     "creation_outcome": "not_created",
@@ -1412,15 +1583,14 @@ class IndexerEvolutionController:
                 record_agent_session(job_dir, observation=obs_path)
             return
 
-        if job_status["state"] in ("completed", "failed", "cancelled"):
+        if job_status["state"] in AGENT_TERMINAL_STATES:
             return
 
-        session_id = settlement_doc.get("session_id")
-        if not isinstance(session_id, str) or not session_id.strip():
-            raise ValueError(
-                f"Durable settlement receipt for {job_id} lacks session_id to complete native job"
-            )
-        host_id = settlement_doc.get("host_id")
+        session_id = _validate_bounded_text(settlement_doc.get("session_id"), "session_id")
+        raw_host_id = settlement_doc.get("host_id")
+        host_id = (
+            _validate_bounded_text(raw_host_id, "host_id") if raw_host_id is not None else None
+        )
         if job_status["state"] == "dispatching":
             creation_receipt = settlement_doc.get("creation_receipt") or {
                 "job_id": job_id,
@@ -1436,8 +1606,9 @@ class IndexerEvolutionController:
                 receipt=receipt_path,
             )
             job_status = agent_session_status(job_dir)
+            _validate_native_session_for_settlement(job_dir, job_id, job_status, settlement_doc)
 
-        if job_status["state"] not in ("completed", "failed", "cancelled"):
+        if job_status["state"] not in AGENT_TERMINAL_STATES:
             proposal = settlement_doc.get("proposal")
             artifacts: list[Path] = []
             if proposal is not None:
@@ -1446,6 +1617,10 @@ class IndexerEvolutionController:
                 artifacts.append(proposal_path)
 
             terminal_state = settlement_doc.get("terminal_state", "completed")
+            if not isinstance(terminal_state, str) or terminal_state not in AGENT_TERMINAL_STATES:
+                raise ValueError(
+                    f"Settlement requires a terminal provider state, got {terminal_state!r}"
+                )
             obs_doc = {
                 "state": terminal_state,
                 "host": host,
@@ -1456,13 +1631,70 @@ class IndexerEvolutionController:
                     "session_id": session_id,
                 },
             }
-            usage_payload = settlement_doc.get("usage")
-            if isinstance(usage_payload, Mapping):
+            usage_payload = _validate_session_usage(settlement_doc.get("usage"))
+            if usage_payload is not None:
                 obs_doc["usage_scope"] = "session_total"
-                obs_doc["usage"] = dict(usage_payload)
+                obs_doc["usage"] = usage_payload
             obs_path = workspace / "observation.json"
             atomic_write_json(obs_path, obs_doc)
             record_agent_session(job_dir, observation=obs_path, artifacts=artifacts)
+
+    @staticmethod
+    def _settlement_conflicts_with_native(
+        job_dir: Path, job_id: str, job_status: Mapping, settlement_doc: Mapping,
+    ) -> bool:
+        try:
+            _validate_native_session_for_settlement(job_dir, job_id, job_status, settlement_doc)
+        except ValueError:
+            return True
+        return False
+
+    def _publish_and_complete_settlement(
+        self,
+        job_dir: Path,
+        job_id: str,
+        settlement_doc: dict,
+        budget: Mapping,
+    ) -> dict:
+        """Validate, publish settlement, and commit native terminal state under one lock."""
+        settlement_path = self._settlement_path(job_dir)
+        settled_ids = budget.get("settled_job_ids", ())
+        with agent_session_lock(job_dir):
+            job_status = agent_session_status(job_dir)
+            _validate_native_session_for_settlement(job_dir, job_id, job_status, settlement_doc)
+            if not settlement_path.exists():
+                durable_write_json(settlement_path, settlement_doc, exclusive=True)
+                active_doc = settlement_doc
+            else:
+                existing = self._load_settlement_receipt(job_dir, job_id)
+                if existing is None:
+                    raise ValueError(f"Conflicting durable settlement receipt for {job_id}")
+                if _settlement_matches(existing, settlement_doc):
+                    _validate_native_session_for_settlement(job_dir, job_id, job_status, existing)
+                    active_doc = existing
+                elif (
+                    existing.get("native_committed") is False
+                    and job_status["state"] in AGENT_TERMINAL_STATES
+                    and job_id not in settled_ids
+                    and self._settlement_conflicts_with_native(
+                        job_dir, job_id, job_status, existing,
+                    )
+                ):
+                    superseded = {
+                        **settlement_doc,
+                        "supersedes_uncommitted_settlement_sha256": sha256(settlement_path),
+                    }
+                    durable_write_json(settlement_path, superseded, exclusive=False)
+                    active_doc = superseded
+                else:
+                    raise ValueError(f"Conflicting durable settlement receipt for {job_id}")
+
+            self._complete_native_session_from_settlement(job_dir, job_id, active_doc)
+            if not active_doc.get("native_committed"):
+                committed = {**active_doc, "native_committed": True}
+                durable_write_json(settlement_path, committed, exclusive=False)
+                active_doc = committed
+        return active_doc
 
     def _reconcile_pending_jobs(
         self,
@@ -1478,12 +1710,49 @@ class IndexerEvolutionController:
         for job_id in list(budget["active_reservations"]):
             reservation = budget["active_reservations"][job_id]
             job_dir = Path(reservation["job_dir"])
-            job_status = agent_session_status(job_dir)
             receipt = self._load_settlement_receipt(job_dir, job_id)
             if receipt is not None:
-                # Complete native session (even if still dispatching/running) and settle once
-                # directly from the durable receipt without requiring a provider re-query.
-                self._complete_native_session_from_settlement(job_dir, job_id, receipt)
+                # Complete native session under .session.lock and settle once directly from the
+                # durable receipt; if an uncommitted intent lost a post-crash race to a legal
+                # native terminal observation, allow a matching reply to supersede it once.
+                conflict_exc: ValueError | None = None
+                can_supersede = False
+                with agent_session_lock(job_dir):
+                    job_status = agent_session_status(job_dir)
+                    try:
+                        _validate_native_session_for_settlement(
+                            job_dir, job_id, job_status, receipt,
+                        )
+                    except ValueError as exc:
+                        conflict_exc = exc
+                        can_supersede = (
+                            receipt.get("native_committed") is False
+                            and job_status["state"] in AGENT_TERMINAL_STATES
+                            and job_id not in settled_ids
+                        )
+                    else:
+                        self._complete_native_session_from_settlement(job_dir, job_id, receipt)
+                        if not receipt.get("native_committed"):
+                            receipt = {**receipt, "native_committed": True}
+                            durable_write_json(
+                                self._settlement_path(job_dir), receipt, exclusive=False,
+                            )
+                if conflict_exc is not None:
+                    if not can_supersede or reconcile_fn is None:
+                        raise conflict_exc
+                    reply = reconcile_fn(job_id)
+                    if reply is None:
+                        raise conflict_exc
+                    outcome = self._apply_provider_reply(
+                        job_dir, job_id, reservation, reply, budget,
+                    )
+                    reconciled.append({"job_id": job_id, **outcome})
+                    for rnd in state["rounds"]:
+                        if rnd.get("job_id") == job_id:
+                            rnd["reconciliation"] = outcome
+                            if outcome["status"] == "reconciled":
+                                rnd["proposal_raw"] = outcome.get("proposal")
+                    continue
                 self._apply_settlement_to_budget(budget, job_id, receipt)
                 outcome = {
                     "status": receipt["status"],
@@ -1500,7 +1769,8 @@ class IndexerEvolutionController:
                             rnd["proposal_raw"] = outcome.get("proposal")
                 continue
 
-            if job_status["state"] in ("completed", "failed", "cancelled"):
+            job_status = agent_session_status(job_dir)
+            if job_status["state"] in AGENT_TERMINAL_STATES:
                 if job_id in settled_ids:
                     budget["active_reservations"].pop(job_id, None)
                     budget["uncertain_calls"] = [
@@ -1508,19 +1778,51 @@ class IndexerEvolutionController:
                     ]
                     reconciled.append({"job_id": job_id, "outcome": "already_settled"})
                     continue
-                # Fail closed: a terminal provider job without a durable settlement receipt
-                # must NEVER release its reservation for free.
-                budget["usage_tokens_known"] = False
-                reconciled.append({
-                    "job_id": job_id,
-                    "outcome": "terminal_missing_settlement_reservation_held",
-                })
+                reply = reconcile_fn(job_id) if reconcile_fn is not None else None
+                if reply is None:
+                    # Fail closed: a terminal provider job without a durable settlement receipt
+                    # must NEVER release its reservation for free.
+                    budget["usage_tokens_known"] = False
+                    reconciled.append({
+                        "job_id": job_id,
+                        "outcome": "terminal_missing_settlement_reservation_held",
+                    })
+                    continue
+                outcome = self._apply_provider_reply(job_dir, job_id, reservation, reply, budget)
+                reconciled.append({"job_id": job_id, **outcome})
+                for rnd in state["rounds"]:
+                    if rnd.get("job_id") == job_id:
+                        rnd["reconciliation"] = outcome
+                        if outcome["status"] == "reconciled":
+                            rnd["proposal_raw"] = outcome.get("proposal")
                 continue
-            if job_status["state"] not in ("dispatching", "running") or reconcile_fn is None:
+            if (
+                job_status["state"] not in ("dispatching", *_IN_FLIGHT_STATES)
+                or reconcile_fn is None
+            ):
                 continue
             reply = reconcile_fn(job_id)
             if reply is None:
                 # Still uncertain: keep reservation held, never resend.
+                continue
+            if not isinstance(reply, Mapping):
+                raise ValueError("Provider reply must be a mapping")
+            if reply.get("job_id") is not None and reply["job_id"] != job_id:
+                raise ValueError(
+                    f"Provider reply job_id {reply['job_id']!r} "
+                    f"does not match dispatched {job_id!r}"
+                )
+            reply_state = reply.get("state", "completed")
+            if (
+                reply.get("creation_outcome") != "not_created"
+                and isinstance(reply_state, str)
+                and reply_state in _IN_FLIGHT_STATES
+            ):
+                reconciled.append({
+                    "job_id": job_id,
+                    "outcome": "still_running_reservation_held",
+                    "state": reply_state,
+                })
                 continue
             outcome = self._apply_provider_reply(job_dir, job_id, reservation, reply, budget)
             reconciled.append({"job_id": job_id, **outcome})
@@ -1548,9 +1850,34 @@ class IndexerEvolutionController:
                 f"Provider reply job_id {reply['job_id']!r} does not match dispatched {job_id!r}"
             )
         reserved_units = float(reservation["units"])
-        settlement_path = self._settlement_path(job_dir)
 
         if reply.get("creation_outcome") == "not_created":
+            if "state" in reply and reply["state"] != "failed":
+                raise ValueError(
+                    f"not_created provider reply requires state 'failed', got {reply['state']!r}"
+                )
+            if reply.get("session_id") is not None or reply.get("usage") is not None:
+                raise ValueError("Unbound job requires a definite not_created failure receipt")
+            if "budget_units_used" in reply and reply["budget_units_used"] is not None:
+                if (
+                    not _finite_nonneg(reply["budget_units_used"])
+                    or float(reply["budget_units_used"]) != 0.0
+                ):
+                    raise ValueError("not_created provider reply cannot report nonzero usage")
+            host = _validate_bounded_text(reply.get("host", "evolver_provider"), "host")
+            native_receipt = _validate_receipt_dict(
+                reply.get("native_receipt", _OMITTED),
+                default={"job_id": job_id},
+                label="native_receipt",
+            )
+            obs_doc = {
+                "state": "failed",
+                "creation_outcome": "not_created",
+                "host": host,
+                "session_id": None,
+                "native_receipt": native_receipt,
+            }
+            _validate_json_object_export(obs_doc, label="observation")
             settlement_doc = {
                 "schema_version": SCHEMA_VERSION,
                 "job_id": job_id,
@@ -1560,24 +1887,27 @@ class IndexerEvolutionController:
                 "usage": None,
                 "usage_units_unknown": False,
                 "proposal": None,
-                "host": reply.get("host", "evolver_provider"),
-                "native_receipt": reply.get("native_receipt") or {"job_id": job_id},
+                "host": host,
+                "native_receipt": native_receipt,
+                "native_committed": False,
             }
-            if not settlement_path.exists():
-                durable_write_json(settlement_path, settlement_doc, exclusive=True)
-            else:
-                existing = self._load_settlement_receipt(job_dir, job_id)
-                if existing is None or existing["status"] != "not_created":
-                    raise ValueError(f"Conflicting durable settlement receipt for {job_id}")
-                settlement_doc = existing
-            self._complete_native_session_from_settlement(job_dir, job_id, settlement_doc)
+            settlement_doc = self._publish_and_complete_settlement(
+                job_dir, job_id, settlement_doc, budget,
+            )
             self._apply_settlement_to_budget(budget, job_id, settlement_doc)
             return {"status": "not_created", "charged_units": 0.0}
 
-        host = reply.get("host", "evolver_provider")
-        session_id = reply.get("session_id")
-        if not isinstance(session_id, str) or not session_id.strip():
-            raise ValueError("Provider reply requires a confirmed session_id")
+        terminal_state = reply.get("state", "completed")
+        if not isinstance(terminal_state, str) or terminal_state not in AGENT_TERMINAL_STATES:
+            raise ValueError(
+                f"Settlement requires a terminal provider state, got {terminal_state!r}"
+            )
+        host = _validate_bounded_text(reply.get("host", "evolver_provider"), "host")
+        session_id = _validate_bounded_text(reply.get("session_id"), "session_id")
+        raw_host_id = reply.get("host_id")
+        host_id = (
+            _validate_bounded_text(raw_host_id, "host_id") if raw_host_id is not None else None
+        )
 
         actual_units = reply.get("budget_units_used")
         if actual_units is None:
@@ -1591,17 +1921,31 @@ class IndexerEvolutionController:
             usage_units_unknown = False
 
         proposal = reply.get("proposal")
-        usage = reply.get("usage")
-        usage_payload = dict(usage) if isinstance(usage, Mapping) else None
-        terminal_state = reply.get("state", "completed")
-        creation_receipt = reply.get("creation_receipt") or {
-            "job_id": job_id,
+        if proposal is not None:
+            _validate_json_value(proposal, label="proposal")
+        usage_payload = _validate_session_usage(reply.get("usage"))
+        creation_receipt = _validate_receipt_dict(
+            reply.get("creation_receipt", _OMITTED),
+            default={"job_id": job_id, "session_id": session_id},
+            label="creation_receipt",
+        )
+        native_receipt = _validate_receipt_dict(
+            reply.get("native_receipt", _OMITTED),
+            default={"job_id": job_id, "session_id": session_id},
+            label="native_receipt",
+        )
+        obs_doc = {
+            "state": terminal_state,
+            "host": host,
             "session_id": session_id,
+            "host_id": host_id,
+            "native_receipt": native_receipt,
         }
-        native_receipt = reply.get("native_receipt") or {
-            "job_id": job_id,
-            "session_id": session_id,
-        }
+        if usage_payload is not None:
+            obs_doc["usage_scope"] = "session_total"
+            obs_doc["usage"] = usage_payload
+        _validate_json_object_export(obs_doc, label="observation")
+
         settlement_doc = {
             "schema_version": SCHEMA_VERSION,
             "job_id": job_id,
@@ -1613,32 +1957,21 @@ class IndexerEvolutionController:
             "proposal": proposal,
             "host": host,
             "session_id": session_id,
-            "host_id": reply.get("host_id"),
+            "host_id": host_id,
             "creation_receipt": creation_receipt,
             "native_receipt": native_receipt,
+            "native_committed": False,
         }
-        # Persist durable settlement (including native completion metadata) BEFORE binding/
-        # recording _agent_sessions so any crash at any write boundary settles once on recovery.
-        if not settlement_path.exists():
-            durable_write_json(settlement_path, settlement_doc, exclusive=True)
-        else:
-            existing = self._load_settlement_receipt(job_dir, job_id)
-            if (
-                existing is None
-                or existing["status"] != "reconciled"
-                or float(existing["charged_units"]) != charged
-            ):
-                raise ValueError(f"Conflicting durable settlement receipt for {job_id}")
-            settlement_doc = existing
-
-        self._complete_native_session_from_settlement(job_dir, job_id, settlement_doc)
+        settlement_doc = self._publish_and_complete_settlement(
+            job_dir, job_id, settlement_doc, budget,
+        )
         self._apply_settlement_to_budget(budget, job_id, settlement_doc)
         return {
             "status": "reconciled",
-            "terminal_state": terminal_state,
-            "charged_units": charged,
-            "usage": usage,
-            "proposal": proposal,
+            "terminal_state": settlement_doc["terminal_state"],
+            "charged_units": float(settlement_doc["charged_units"]),
+            "usage": settlement_doc.get("usage"),
+            "proposal": settlement_doc.get("proposal"),
         }
 
     def reconcile_uncertain_calls(
@@ -1834,9 +2167,30 @@ class IndexerEvolutionController:
                     reply = None
                     round_record["provider_error"] = type(exc).__name__
 
-                if reply is None:
-                    # Dropped response / interrupted call (#460 §4.5):
+                in_flight_state = (
+                    reply.get("state", "completed")
+                    if isinstance(reply, Mapping) and reply.get("creation_outcome") != "not_created"
+                    else None
+                )
+                if reply is None or (
+                    isinstance(in_flight_state, str) and in_flight_state in _IN_FLIGHT_STATES
+                ):
+                    if (
+                        reply is not None
+                        and reply.get("job_id") is not None
+                        and reply["job_id"] != job_id
+                    ):
+                        raise ValueError(
+                            f"Provider reply job_id {reply['job_id']!r} "
+                            f"does not match dispatched {job_id!r}"
+                        )
+                    # Dropped response or in-flight call (#460 §4.5):
                     # NEVER resend, NEVER free reservation, usage stays unknown (None).
+                    reason = (
+                        "provider_response_lost"
+                        if reply is None
+                        else f"provider_{in_flight_state}"
+                    )
                     budget["usage_tokens_known"] = False
                     budget["uncertain_calls"].append({
                         "round": round_index,
@@ -1847,15 +2201,15 @@ class IndexerEvolutionController:
                         "status": "unreconciled",
                     })
                     round_record["outcome"] = "interrupted_uncertain"
-                    round_record["reason"] = "provider_response_lost"
+                    round_record["reason"] = reason
                     state["rounds"].append(round_record)
                     state["status"] = "blocked"
-                    state["stop_reason"] = "provider_response_lost"
+                    state["stop_reason"] = reason
                     self._save_state(state)
                     return {
                         "round": round_record,
                         "outcome": "interrupted_uncertain",
-                        "reason": "provider_response_lost",
+                        "reason": reason,
                         "job_id": job_id,
                         "state": self._view(plan, state),
                     }
