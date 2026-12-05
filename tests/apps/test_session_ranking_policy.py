@@ -4,6 +4,7 @@ import hashlib
 import json
 import sys
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -173,6 +174,49 @@ def test_find_receipt_matches_dispatch_before_retention(managed_session, capsys,
     assert retained["request"]["search_ref"] == found["reference"]["path"]
     assert "context_bytes" not in retained["request"]
     assert len(read(root / "state.json")["contexts"]) == 2
+
+
+def test_find_cannot_commit_after_final_reserve_starts(managed_session, capsys, monkeypatch):
+    root, _ = managed_session
+    plan = read(root / "plan.json")
+    state = read(root / "state.json")
+    if plan.get("evaluation_mode") == "service_reuse":
+        deadline = optimization._service_deadline(state)
+    else:
+        deadline = state["deadline"]
+    reserve_start = deadline - plan["final_reserve_seconds"]
+    clock = optimization.time
+    now = clock.time()
+    assert now < reserve_start
+    find = KnowledgeReader.find
+
+    def finish_at_reserve(reader, *args, **kwargs):
+        nonlocal now
+        result = find(reader, *args, **kwargs)
+        assert result["items"]
+        retained_source = kwargs.get("retained_source")
+        if retained_source is not None:
+            assert any(retained_source.iterdir())
+        now = reserve_start
+        return result
+
+    monkeypatch.setattr(optimization, "time", SimpleNamespace(
+        time=lambda: now, monotonic=clock.monotonic, sleep=clock.sleep,
+    ))
+    before = session_bytes(root)
+    directories = {path.relative_to(root) for path in root.rglob("*") if path.is_dir()}
+    with monkeypatch.context() as reader:
+        reader.setattr(KnowledgeReader, "find", finish_at_reserve)
+        with pytest.raises(SystemExit) as rejected:
+            find_knowledge(root, capsys)
+    assert rejected.value.code == 2
+    assert "final evaluation is incomplete" in capsys.readouterr().err
+    assert session_bytes(root) == before
+    assert {path.relative_to(root) for path in root.rglob("*") if path.is_dir()} == directories
+
+    now = clock.time()
+    found = find_knowledge(root, capsys)
+    assert found["items"] and (root / found["reference"]["path"]).is_file()
 
 
 def test_retry_after_capture_linked_before_state_commit(session, capsys, monkeypatch):

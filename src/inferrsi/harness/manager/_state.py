@@ -11,8 +11,6 @@ from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from inferrsi import __version__
-
 from .. import analyzer, evaluator, indexer
 from ..analyzer.diagnosis_trace import read_step_results
 from ..evaluator import _l1_gate as l1_gate
@@ -22,7 +20,7 @@ from ..executor._ordinary import validate_frozen_files
 from ..records import knowledge_capture, service_io
 from ..records.artifact_primitives import digest, file_lock, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
-from ..records.evidence import bounded_record_bytes, sanitized_text
+from ..records.evidence import bounded_record_bytes
 from ..records.usage import normalize_usage, usage_totals
 from . import _attempt_recovery as attempt_recovery
 from . import _diagnosis_trace as diagnosis_trace
@@ -512,63 +510,6 @@ def _knowledge_time(plan, state):
     return state["deadline"] - time.time() - plan["final_reserve_seconds"]
 
 
-# Only portable Find data goes in an immutable capture. The installed launcher and
-# session directory belong to this invocation, not the material's identity.
-_HIT = (
-    "material_ref", "revision", "body_resource", "material_read_args", "id", "authority", "kind",
-    "path", "title", "summary", "state", "score", "source", "source_location", "applicability",
-    "limitations", "limitations_withheld", "findings", "findings_withheld",
-    "next_read_content_bytes", "matched", "unreadable",
-    "repo", "backend", "scenario", "tier", "sources", "locally_verified",
-)
-
-
-def _prepare_scoped_knowledge(
-    campaign, step, *, context_id, action, request, items, display,
-    assemble_context, contexts=(),
-):
-    binding = step[1] if step else None
-    service = campaign.get("evaluation_mode") == "service_reuse"
-    captured_by = f"inferrsi {action} {__version__}"
-    selection = {"method": request["relevance_method"], "ranking_applied": action == "find",
-                 "state": "applied" if action == "find" else "explicit_ids",
-                 "ranking_policy": request["ranking_policy"]}
-    observation = {"schema_version": 1, "entrypoint": action, "calls": [action],
-                   "request": request, "selection": selection, "display": display,
-                   "counts": {"matched": display.get("matched"), "returned": len(items)},
-                   "items": [{k: row[k] for k in ("ref", "revision") if k in row} for row in items]}
-    facts = {
-        "request": request, "selection": selection, "items": items, "omissions": [],
-        "context_omissions": [], "context_budget": None,
-        "context_bytes_used": sum(c["content_bytes"] for c in contexts),
-        "contexts": list(contexts), "retrieval": observation,
-    }
-    kind = "knowledge_search" if action == "find" else (
-        "delivered_context" if facts["context_bytes_used"] else "empty_context"
-    )
-    if kind == "empty_context":
-        observation["receipt_kind"] = kind
-        facts["context_omissions"] = [{"ref": items[0]["ref"], "reason": "empty_resource"}]
-    path = f"knowledge/{context_id}.json"
-    reference = {"path": path, "kind": kind}
-    if service:
-        document = {**facts, "kind": "service_knowledge_context", "context_id": context_id,
-                    "captured_by": captured_by, "prepared_not_consumed": True}
-        if action == "find":
-            document["source_snapshot"] = f"knowledge/sources/{context_id}"
-        if binding:
-            document["diagnosis_binding"] = binding
-    else:
-        document = knowledge_capture.prepare_capture(
-            campaign_id=campaign["campaign_id"], context_id=context_id,
-            captured_by=captured_by, diagnosis_binding=binding,
-            assembled_text=assemble_context(list(contexts)),
-            **facts,
-        )
-        reference["sha256"] = hashlib.sha256(knowledge_capture.capture_bytes(document)).hexdigest()
-    return {"reference": reference, "context": document}
-
-
 def _open_knowledge_search(root, campaign, state, step, location):
     path = Path(location)
     if path.parent.as_posix() != "knowledge" or path.suffix != ".json":
@@ -591,73 +532,6 @@ def _open_knowledge_search(root, campaign, state, step, location):
     if search.get("retrieval", {}).get("entrypoint") != "find":
         raise ValueError("The reference must identify a Find result")
     return search
-
-
-def _find_scoped(reader, campaign, plan, state, step, policy, options, *,
-                 assemble_context, external_provider_for, context_id, retained_source, sealed):
-    query = options["query"]
-    backend = options["backend"] or campaign.get("backend")
-    settings = plan.get("external_knowledge")
-    external_enabled = (
-        settings and not options["no_external"]
-        and (backend is None or backend == settings["backend"])
-    )
-    if external_enabled:
-        if step[0] is None:
-            raise ValueError("Round budget consumed, run independent final evaluation")
-        query = sanitized_text(query, "", limit=None)
-    find_options = dict(
-        kinds=tuple(k.strip() for k in options["kinds"].split(",") if k.strip()),
-        backend=backend, repo=options["repo"], tier=options["tier"], scenario=options["scenario"],
-        revisions=options["revisions"],
-        limit=options["limit"], explain=options["explain"], ranking_policy=policy,
-    )
-    if sealed is None:
-        result = reader.find(query, **find_options, retained_source=retained_source,
-                             pin_material=True)
-    else:
-        result = sealed.find_scoped(query, **find_options)
-    indexer.check_find_return(plan, result, query=query, limit=options["limit"])
-    request = {
-        "query": query, "relevance": query, "relevance_method": "find-lexical-v1",
-        "ranking_policy": result["ranking_policy"], "backend": backend,
-        "scenario": options["scenario"], "limit": options["limit"], "kinds": options["kinds"],
-        "repo": options["repo"], "tier": options["tier"], "sources": result["sources"],
-    }
-    if options["no_external"]:
-        request["external_source"] = "none"
-    if options["revisions"]:
-        request["revisions"] = options["revisions"]
-    if sealed is not None:
-        request["knowledge_generation"] = sealed.generation
-        result["knowledge_generation"] = sealed.generation
-    items = [{key: hit[key] for key in _HIT if key in hit} for hit in result["items"]]
-    for item in items:
-        item["ref"] = item.get("material_ref") or f"{item['authority']}:{item['id']}"
-        argv = list(item.get("material_read_args", ()))
-        for flag in ("--skill-root", "--store"):
-            if flag in argv:
-                argv[argv.index(flag) + 1] = flag[2:].upper().replace("-", "_")
-        if argv:
-            item["material_read_args"] = argv
-    external = None
-    if external_enabled:
-        remaining = _knowledge_time(plan, state)
-        external = (external_provider_for(plan).search(
-            query, settings=settings, limit=options["limit"], timeout=remaining,
-        ) if remaining > 0 else {"state": "timeout", "items": [], "count": 0})
-        result["no_match"] = (
-            False if result["matched"] or external["items"]
-            else (True if external["state"] == "ok" else None)
-        )
-    display = {key: value for key, value in result.items()
-               if key not in ("items", "external", "searchspace_source")}
-    display["context_bytes_used"] = 0
-    delivery = _prepare_scoped_knowledge(
-        campaign, step, context_id=context_id, action="find", request=request,
-        items=items, display=display, assemble_context=assemble_context,
-    )
-    return delivery, ({**external, **settings} if external is not None else None)
 
 
 def _read_scoped(root, reader, campaign, plan, state, step, options, *,
@@ -732,8 +606,8 @@ def _read_scoped(root, reader, campaign, plan, state, step, options, *,
             "--byte-range", *map(str, view["next_byte_range"]),
         ]
     item = {key: hit[key] for key in ("ref", "revision", "title", "kind") if key in hit}
-    return _prepare_scoped_knowledge(
-        campaign, step, context_id=context_id,
+    return indexer.prepare_scoped_delivery(
+        campaign, binding=step[1] if step else None, context_id=context_id,
         action="read", request=request, items=[item], display=display,
         contexts=[context], assemble_context=assemble_context,
     )
@@ -781,9 +655,12 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                 sealed = sealed_source_for()
         external = None
         if action == "find":
-            delivery, external = _find_scoped(
-                reader, campaign, plan, state, step, policy, options, context_id=context_id,
-                assemble_context=assemble_context, external_provider_for=external_provider_for,
+            delivery, external = indexer.prepare_find(
+                reader, campaign, plan, policy, options,
+                round_number=step[0] if step else None, binding=step[1] if step else None,
+                context_id=context_id, assemble_context=assemble_context,
+                external_provider_for=external_provider_for,
+                remaining_time=lambda: _knowledge_time(plan, state),
                 retained_source=retained_source, sealed=sealed,
             )
         else:
