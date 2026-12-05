@@ -70,6 +70,8 @@ python -X utf8 ~/.gemini/config/plugins/inferrsi/skills/inferrsi/scripts/inferrs
   `inferrsi-grilling` interview skill are bundled.
 - **Dashboard**: Run `dashboard --input <dir> --live --port 0` locally through
   the bundled launcher and open the printed loopback URL in your browser.
-- **Transcript attribution**: Automatic Codex rollout attribution
-  (`codex_search`) is specific to Codex traces and is not enabled for
-  Antigravity transcripts in this slice.
+- **Transcript attribution**: `read_window` automatically detects Antigravity
+  `transcript.jsonl` / `transcript_full.jsonl` files and attributes
+  `run_command` and `read_file` corpus observations as well as assistant
+  decisions (`PLANNER_RESPONSE.content`). Truncated tool outputs are marked
+  `runtime_truncated` and kept in `uncertain`.
