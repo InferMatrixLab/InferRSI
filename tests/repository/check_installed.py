@@ -207,7 +207,7 @@ def _inventory(root, prefix):
 
 def check_legacy_knowledge(checkout):
     records = knowledge_records()
-    assert len(records) == 138, "Knowledge is missing from the installation"
+    assert len(records) == 142, "Knowledge is missing from the installation"
     assert resource("data/skill_library/records/README.md").is_file()
     assert repository_pack("vllm_rlt")["id"] == "vllm_rlt"
     assert search_knowledge(repo="vllm_omni", backend="ascend")
@@ -230,7 +230,7 @@ def check_legacy_knowledge(checkout):
             "package:" + record["id"], mlx_document, revision=bundle.revision
         ) == resource(mlx_document).read_bytes()
     skill_index = search_knowledge(repo="inferrsi", limit=100)
-    assert len(skill_index) == 90, "Missing installed skill abstracts"
+    assert len(skill_index) == 91, "Missing installed skill abstracts"
     assert all(record["index_type"] == "packaged-skill" for record in skill_index)
     ascend_rc = KnowledgeReader().read("inferrsi.ascend.skills.vllm_ascend")
     for note in ("plugin-registration", "minimax-cache", "dspark-pd", "sources",
@@ -420,7 +420,7 @@ def check_legacy_knowledge(checkout):
             assert digest == expected_hash, relative
     skill_index_path = library.joinpath("skill-index.json")
     registry = json.loads(skill_index_path.read_text(encoding="utf-8"))["skills"]
-    assert len(registry) == 90
+    assert len(registry) == 91
     for entry in registry.values():
         assert library.joinpath(*entry["path"].split("/"), "SKILL.md").is_file()
     # The default wheel opens every primary procedure before an agent searches for evidence.
@@ -556,6 +556,54 @@ def check_legacy_knowledge(checkout):
     assert resource(
         "data/skill_library/records/vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i.json"
     ).is_file()
+    # MUSA knowledge ships in the packaged legacy library, not in a sealed atomic
+    # generation, so these assertions are the release claim: a default install with
+    # no checkout resolves the records and the procedure through the public surface.
+    musa = find_records("MUSA", repo="vllm_musa", limit=100)
+    assert {row["id"] for row in musa} == {
+        "vllm_musa.musa.diffusion.omni_image_porting",
+        "vllm_musa.musa.llm.physical_device_identity",
+        "vllm_musa.musa.llm.torchada_dispatch_boundary",
+    }, sorted(row["id"] for row in musa)
+    musa_skill = [
+        row for row in search_knowledge(repo="inferrsi", backend="musa", limit=100)
+        if row["id"] == "inferrsi.musa.skills.vllm_musa"
+    ]
+    assert len(musa_skill) == 1, [row["id"] for row in search_knowledge(
+        repo="inferrsi", backend="musa", limit=100)]
+    # Exercise the operations the docs name, not just the lookup helpers: collect
+    # packs the records from the installed library, skills show prints the skill,
+    # and read returns the body of one of the three record ids.
+    collected = io.StringIO()
+    with contextlib.redirect_stdout(collected):
+        assert main([
+            "collect", "--repo-type", "vllm_musa", "--backend", "musa",
+            "--limit", "3", "--json",
+        ]) == 0
+    musa_collected = json.loads(collected.getvalue())
+    assert {item["id"] for item in musa_collected["items"]} == {
+        "vllm_musa.musa.diffusion.omni_image_porting",
+        "vllm_musa.musa.llm.physical_device_identity",
+        "vllm_musa.musa.llm.torchada_dispatch_boundary",
+    }, [item["id"] for item in musa_collected["items"]]
+    shown = io.StringIO()
+    with contextlib.redirect_stdout(shown):
+        assert main(["skills", "show", "vllm-musa"]) == 0
+    assert json.loads(shown.getvalue())["name"] == "vllm-musa"
+    record_bundle = KnowledgeReader().read(
+        "package:vllm_musa.musa.llm.physical_device_identity"
+    )
+    assert b"physical" in record_bundle.content["record.json"].lower()
+    musa_bundle = KnowledgeReader().read("package:inferrsi.musa.skills.vllm_musa")
+    assert musa_bundle.metadata["skill_documents"] == {
+        "original": "data/skill_library/systems/engines/vllm-musa/SKILL.md"
+    }, musa_bundle.metadata.get("skill_documents")
+    assert resource(
+        "data/skill_library/systems/engines/vllm-musa/SKILL.md"
+    ).is_file()
+    # The boundary is explicit: this wheel carries no sealed generation, so the
+    # records above are served by the legacy tree alone.
+    assert not files("inferrsi").joinpath("_atomic").exists()
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         assert main(["skills", "show", "ascend-operator-profiling"]) == 0
@@ -753,7 +801,7 @@ def check_legacy_knowledge(checkout):
         **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
         **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
     }
-    assert len(inventory) == 783, f"installed resource count is {len(inventory)}, expected 783"
+    assert len(inventory) == 793, f"installed resource count is {len(inventory)}, expected 793"
     assert (
         "knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/"
         "references/sm90-sm100-operator-sol.json"
@@ -1249,7 +1297,7 @@ if checkout:
 
 # #451 C2: the neutral repository-pack facade and the evidence path rules ship at their
 # canonical paths. The two retired root modules are not in the wheel and have no alias.
-assert repository_packs.REPO_TYPES is REPO_TYPES and len(REPO_TYPES) == 7
+assert repository_packs.REPO_TYPES is REPO_TYPES and len(REPO_TYPES) == 8
 for consumer in ("inferrsi.knowledge.catalog", "inferrsi.apps.cli.arguments"):
     assert import_module(consumer).REPO_TYPES is REPO_TYPES, consumer
 for repo_name in REPO_TYPES:
