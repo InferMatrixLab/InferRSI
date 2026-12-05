@@ -378,7 +378,7 @@ def test_two_nights_keep_their_own_caps(monkeypatch, tmp_path):
     late = measure_at(monkeypatch, tmp_path, second, second / "caps.json", 78.0)
     assert late["status"] == "candidate_failure"
     assert late["gate_ratio"] == pytest.approx(1.04)
-    assert late["violations"] == ["8step", "50step"]
+    assert late["violations"] == ["50step", "8step"]
 
 
 def prepare_quality(monkeypatch, tmp_path, videos):
