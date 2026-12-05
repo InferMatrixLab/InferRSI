@@ -9,5 +9,5 @@
   "model_revision": null,
   "devices": null,
   "build": null,
-  "note": "Produced by setup_reference.sh on the target machine; keys must match workload.json scenario ids. devices are the leased GPU UUIDs."
+  "note": "Produced by setup_reference.sh on the target machine; keys must match workload.json scenario ids. devices are the GPU UUIDs visible to the setup run (the lease, or every card when CUDA_VISIBLE_DEVICES is unset)."
 }

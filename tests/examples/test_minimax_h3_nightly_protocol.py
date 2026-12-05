@@ -12,8 +12,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps.cli import main as cli_main
-from inferrsi.harness.evaluator.project import (assess_project_baseline,
-                                                assess_project_sequential)
+from inferrsi.harness.evaluator.project import assess_project_baseline, assess_project_sequential
 from tests.fixtures.campaign_intake import approved_start
 
 REPOSITORY = Path(__file__).resolve().parents[2]
@@ -142,7 +141,7 @@ def test_an_over_cap_incumbent_is_incomparable_not_a_pass(monkeypatch, tmp_path)
 
     candidate = measure_document(
         monkeypatch, tmp_path, {"8step": 80.0, "50step": 80.0}, CAPS)
-    assert candidate["status"] != "candidate_failure"
+    assert candidate.get("status") != "candidate_failure"
 
     baseline = tmp_path / "baseline"
     write_side(baseline, "baseline", incumbent)
@@ -169,7 +168,7 @@ def test_an_over_cap_incumbent_is_incomparable_not_a_pass(monkeypatch, tmp_path)
 def test_the_cap_decides_before_the_ratio(monkeypatch, tmp_path, candidate_samples, verdict):
     incumbent = measure_document(
         monkeypatch, tmp_path, {"8step": 80.0, "50step": 80.0}, CAPS)
-    assert incumbent["status"] != "candidate_failure"
+    assert incumbent.get("status") != "candidate_failure"
     candidate = measure_document(monkeypatch, tmp_path, candidate_samples, CAPS)
 
     directory = tmp_path / "candidate"
@@ -243,6 +242,7 @@ def test_the_nightly_arguments_freeze_a_project_on_cpu(tmp_path):
     (repo / "vllm_omni").mkdir(parents=True)
     (repo / "vllm_omni" / "__init__.py").write_text("", encoding="utf-8")
     session = tmp_path / "campaign"
+    guard = write_json(tmp_path / "guard.json", {"max_age_seconds": 90000})
     dataset = json.loads(
         (PROTOCOL / "quality-policy.json").read_text(encoding="utf-8"))["dataset"]
     argv = [
@@ -250,6 +250,7 @@ def test_the_nightly_arguments_freeze_a_project_on_cpu(tmp_path):
         "--repo", str(repo), "--include", "vllm_omni",
         "--protocol", str(PROTOCOL),
         "--instructions", str(PROTOCOL / "task.md"),
+        "--reference-guard", str(guard),
         "--measure-command",
         '"{python}" "{protocol}/measure.py" --project "{candidate}" --result "{result}" '
         '--model-root "/models/h3" --caps "/state/caps.json"',

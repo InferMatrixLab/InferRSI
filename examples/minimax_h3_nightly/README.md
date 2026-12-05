@@ -40,10 +40,10 @@ gate_ratio = max_i(r_i / cap_i)      minimize
 
 Each scenario is judged against its own incumbent cap, so the worst scenario decides and
 one shape cannot regress while another improves. Caps come from the last accepted result
-(`state.json`, normalized the same way); before any accepted night they are `1.0` and the
-metric reduces to `max_i(r_i)`. A stored cap above `1.0` is clamped to `1.0`: an
-incumbent slower than the reference carries no constraint, and dividing by it would soften
-the gate. Caps must be finite numbers; booleans and `NaN` are rejected.
+(`state.json`, normalized the same way). Before any accepted night they are `1.0`, which
+makes the reference itself the limit: a scenario slower than the reference is rejected.
+A stored cap above `1.0` is clamped to `1.0` so a slower incumbent cannot loosen the gate.
+Caps must be finite numbers; booleans and `NaN` are rejected.
 
 A scenario above its cap is an eligibility decision, not a ratio. The measurement writes
 `status: "candidate_failure"` with the offending scenarios under `violations` and
@@ -95,7 +95,8 @@ export H3_PROJECT=/path/to/incumbent/vllm-omni \
        H3_CAMPAIGN_ROOT=/path/to/campaigns H3_PROTOCOL=$PWD/protocol \
        H3_PYTHON=/path/to/venv/bin/python H3_MODEL_ROOT=/path/to/snapshot \
        H3_TARGET_REVIEW=/path/to/review.json H3_DEVICE_SCOPE="4xH100 NVLink" \
-       H3_INTAKE=/path/to/intake.json H3_INCLUDE=vllm_omni
+       H3_INTAKE=/path/to/intake.json H3_REFERENCE_GUARD=/path/to/guard.json \
+       H3_INCLUDE=vllm_omni
 bash nightly.sh
 ```
 
@@ -105,18 +106,20 @@ from a generic project-session example (`src/inferrsi`) does not exist there. On
 included paths are frozen and measured: an edit to `csrc/`, `setup.py` or a requirements
 file is outside the measured tree and registers as no change.
 
-`H3_TARGET_REVIEW`, `H3_DEVICE_SCOPE` and `H3_INTAKE` are required by
-`session start project` on current `main`: the CLI refuses a project campaign without an
-approved intake record, and the freeze (#699) compares the requested gain with recorded
-calibration before it creates a campaign. The review is two JSON files, a goal
-declaration and a calibration record in the same directory; the calibration binds the
-baseline snapshot, the protocol files, the launcher and the sampling counts. Because the
-baseline snapshot changes whenever `H3_PROJECT` changes, the review must be regenerated
-after every accepted night. The scaffold does not generate one: the calibration has to
-record measured baseline samples and a defensible attainable value, which is an operator
-decision, not something this driver can invent. Approve the intake once with
-`session start project --prepare-intake` and `task intake answer`, then pass the approved
-record as `H3_INTAKE`.
+`H3_TARGET_REVIEW`, `H3_DEVICE_SCOPE`, `H3_INTAKE` and `H3_REFERENCE_GUARD` are required
+by `session start project` on current `main`: the CLI refuses a project campaign without an
+approved intake record, the default `reference_then_candidate` comparison needs an approved
+reference guard, and the freeze (#699) compares the requested gain with recorded calibration
+before it creates a campaign. The guard is a small JSON object; for example
+`{"max_age_seconds": 90000}` refreshes the reference when it is older than a day. The review
+is two JSON files, a goal declaration and a calibration record in the same directory; the
+calibration binds the baseline snapshot, the protocol files, the launcher and the sampling
+counts. Because the baseline snapshot changes whenever `H3_PROJECT` changes, the review must
+be regenerated after every accepted night. The scaffold does not generate one: the
+calibration has to record measured baseline samples and a defensible attainable value,
+which is an operator decision, not something this driver can invent. Approve the intake
+once with `session start project --prepare-intake` and `task intake answer`, then pass the
+approved record as `H3_INTAKE`.
 
 `tests/examples/test_minimax_h3_nightly_protocol.py` freezes this exact argument set on
 CPU with a generated review and intake, so the wiring is checked without a GPU.

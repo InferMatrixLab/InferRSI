@@ -18,6 +18,8 @@
 #   H3_DEVICE_SCOPE   device model and topology, for example "4xH100 NVLink"
 #   H3_INTAKE         approved intake record for this campaign shape; the CLI refuses to
 #                      start a project campaign without one
+#   H3_REFERENCE_GUARD  approved reference freshness JSON, required for the default
+#                      reference_then_candidate comparison
 # Optional:
 #   H3_ROUNDS (6), H3_MAX_MINUTES (180), H3_EVAL_TIMEOUT (1200)
 #   H3_QUALITY_TIER (strict), H3_IMPROVEMENT (5)
@@ -34,7 +36,7 @@ set -euo pipefail
 : "${H3_CAMPAIGN_ROOT:?set H3_CAMPAIGN_ROOT}" "${H3_PROTOCOL:?set H3_PROTOCOL}"
 : "${H3_PYTHON:?set H3_PYTHON}" "${H3_MODEL_ROOT:?set H3_MODEL_ROOT}"
 : "${H3_TARGET_REVIEW:?set H3_TARGET_REVIEW}" "${H3_DEVICE_SCOPE:?set H3_DEVICE_SCOPE}"
-: "${H3_INTAKE:?set H3_INTAKE}"
+: "${H3_INTAKE:?set H3_INTAKE}" "${H3_REFERENCE_GUARD:?set H3_REFERENCE_GUARD}"
 
 ROUNDS=${H3_ROUNDS:-6}
 MAX_MINUTES=${H3_MAX_MINUTES:-180}
@@ -88,6 +90,7 @@ run_session() {
     --instructions "$H3_PROTOCOL/task.md" \
     --target-review "$H3_TARGET_REVIEW" \
     --device-scope "$H3_DEVICE_SCOPE" \
+    --reference-guard "$H3_REFERENCE_GUARD" \
     --measure-command "$MEASURE" \
     --quality-command "$QUALITY" \
     --metric-key gate_ratio --metric-unit ratio --direction minimize \

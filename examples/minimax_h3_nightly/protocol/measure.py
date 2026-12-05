@@ -4,7 +4,7 @@ Writes {result} with:
   gate_ratio   max_i(r_i / cap_i),  r_i = e2e_i / reference_i   (minimize)
   e2e_<id>_s   median of 3 timed runs per scenario, plus the normalized values
 Each scenario is measured against its own incumbent cap, so the worst scenario decides.
-With cap_i = 1.0 no cap is applied and the metric equals max_i(r_i).
+With cap_i = 1.0 the cap is the reference itself: anything slower is rejected.
 
 A scenario past its cap is an eligibility decision, not a term in the ratio. The result
 then carries status candidate_failure: the harness records FAIL for a candidate and an
@@ -82,8 +82,8 @@ def load_caps(path):
         value = document.get(name, 1.0)
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
             h3bench.fail(f"cap for '{name}' must be a finite positive number")
-        # A cap above 1.0 says the incumbent is slower than the reference; it carries no
-        # constraint, and dividing by it would soften the gate. Clamp it instead.
+        # A cap above 1.0 says the incumbent is slower than the reference. Clamp it: the
+        # reference is the weakest allowed limit, so a slow incumbent cannot loosen the gate.
         caps[name] = min(float(value), 1.0)
     return caps
 
