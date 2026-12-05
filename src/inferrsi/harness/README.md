@@ -26,9 +26,10 @@ measurement and assessment rules.
   For an ordinary project, `prepare_project` freezes the checks and `execute_ordinary` runs each
   allowed step before the shared deadline. [Evaluator](evaluator/__init__.py) checks each
   completed step before Executor launches the next process.
-- [Evaluator](evaluator/__init__.py) exposes `replay_joint_close_evidence(evidence_dir)`
-  for a saved parallel round's `runs/joint-close` directory. It reads the frozen inputs
-  and the round's `close.json` to recompute `promote` or `retain` offline.
+- [Evaluator](evaluator/joint_close.py) exposes `replay_joint_close_evidence(evidence_dir)`
+  in `inferrsi.harness.evaluator.joint_close` for a saved parallel round's `runs/joint-close`
+  directory. It reads the frozen inputs and the round's `close.json` to recompute
+  `promote` or `retain` offline.
   Missing, damaged or mismatched evidence returns `status: refused` with a reason.
   Replay leaves the recorded files intact.
 - [Skill trials](executor/skill_evaluation.py) execute commands and retain their results.

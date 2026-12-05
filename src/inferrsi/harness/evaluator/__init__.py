@@ -1,6 +1,5 @@
-"""Assess attempts and replay retained evidence against frozen rules."""
+"""Assess ordinary and service attempts against frozen rules and retained evidence."""
 
-from .joint_close import replay_joint_close_evidence
 from .measurement import (
     CONFIDENCE,
     DIRECTIONS,
@@ -81,7 +80,6 @@ __all__ = [
     "profile_evidence",
     "project_steps",
     "relative_mad",
-    "replay_joint_close_evidence",
     "service_assessment",
     "final_baseline_job",
     "service_choice",

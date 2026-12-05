@@ -4,8 +4,10 @@ import json
 
 import pytest
 
-from inferrsi.harness.evaluator import replay_joint_close_evidence
-from inferrsi.harness.evaluator.joint_close import joint_evidence_digest
+from inferrsi.harness.evaluator.joint_close import (
+    joint_evidence_digest,
+    replay_joint_close_evidence,
+)
 from inferrsi.harness.manager._parallel_round import (
     replay_joint_close_evidence as replay_from_manager,
 )
