@@ -51,10 +51,16 @@ def start_gain_campaign(
         "target_kind": "relative_improvement_pct",
         "target_value": 30,
     }
+    lines = task_intake.render(gate).splitlines()
     if threshold_type == "relative_percent":
+        assert not any(line.startswith("Additional candidate prefilter") for line in lines)
         assert "candidate_min_improvement_pct" not in approved
         assert "candidate_min_improvement_pct" not in plan
     else:
+        assert (
+            f"Additional candidate prefilter: a (latency): at least {approved_min_pct}% "
+            "improvement over the initial reference before quality evaluation"
+        ) in lines
         assert approved["candidate_min_improvement_pct"] == approved_min_pct
         assert plan["candidate_min_improvement_pct"] == approved_min_pct
 

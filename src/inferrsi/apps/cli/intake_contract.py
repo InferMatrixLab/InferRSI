@@ -19,7 +19,11 @@ import hashlib
 import json
 import math
 
-from ...harness.evaluator import validate_quality_unit, validate_reference_guard
+from ...harness.evaluator import (
+    refresh_final_baseline,
+    validate_quality_unit,
+    validate_reference_guard,
+)
 from . import task_input
 
 SCHEMA_VERSION = 1
@@ -596,29 +600,80 @@ def _service_quality_line(quality: dict, unit: str) -> str:
             "for the current comparison epoch)")
 
 
-def _service_candidate_gains(launch: dict) -> list[str]:
+def _target_description(metric, unit, direction, kind, value, reference):
+    target = str(value).removesuffix(".0")
+    if kind == "relative_improvement_pct":
+        return f"{metric}: improve by at least {target}% over {reference}"
+    comparison = "<=" if direction == "minimize" else ">="
+    return f"{metric} {comparison} {target} {unit}"
+
+
+def _primary_objective(settings: dict) -> dict:
+    return next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
+
+
+def _candidate_gates(settings: dict, launch: dict) -> dict:
     units = {"relative_percent": "%", "percentage_point": "percentage points"}
+    gains = [
+        f"{obj['id']}: {obj['gain_threshold']} "
+        f"{units.get(obj['threshold_type'], obj['unit'])} "
+        "improvement over the current comparison parent"
+        for obj in settings["objectives"] if obj["gain"]
+    ]
+    summary = {"candidate_gains": gains}
+    if "candidate_min_improvement_pct" in launch:
+        primary = _primary_objective(settings)
+        reference = ("the current comparison parent" if refresh_final_baseline(launch)
+                     else "the initial reference")
+        percent = str(launch["candidate_min_improvement_pct"]).removesuffix(".0")
+        summary["candidate_prefilter"] = (
+            f"{primary['id']} ({primary['key']}): at least {percent}% improvement "
+            f"over {reference} before quality evaluation"
+        )
+    return summary
+
+
+def _service_performance_brief(launch: dict) -> dict:
     try:
-        return [
-            f"{obj['id']}: {obj['gain_threshold']} "
-            f"{units.get(obj['threshold_type'], obj['unit'])} "
-            "improvement over the current comparison parent"
-            for obj in launch["evaluation_settings"]["objectives"] if obj["gain"]
-        ]
-    except (KeyError, TypeError) as exc:
-        raise IntakeError("invalid_record", "Invalid bound service gain objective") from exc
+        settings = launch["evaluation_settings"]
+        transitions = launch.get("stage_transitions", [])
+        gates = _candidate_gates(settings, launch)
+        if transitions:
+            initial = settings["staged_evaluation"]["initial_stage_id"]
+            stages = [{"stage_id": initial, **gates}]
+            for row in transitions:
+                stage_gates = _candidate_gates(row["settings"], launch)
+                stages.append({"stage_id": row["stage_id"], **stage_gates})
+            gates = {"candidate_stages": stages}
+            settings = transitions[-1]["settings"]
+        final = _primary_objective(settings)
+        target = launch["performance_target"]
+        reference = (
+            "the baseline remeasured for the final retest"
+            if refresh_final_baseline(launch) else "the pinned baseline"
+        )
+        performance = _target_description(
+            final["key"], final["unit"], final["direction"],
+            target["target_kind"], target["target_value"], reference,
+        )
+        if transitions:
+            direction = ("higher is better" if final["direction"] == "maximize"
+                         else "lower is better")
+            stage_id = transitions[-1]["stage_id"]
+            performance += f" (stage {stage_id}, objective {final['id']}, {direction})"
+        return {"performance_target": f"Independent final retest: {performance}", **gates}
+    except (KeyError, IndexError, StopIteration, TypeError) as exc:
+        raise IntakeError("invalid_record", "Invalid bound service performance gates") from exc
 
 
 def _performance_brief(record: dict, spec: dict) -> dict:
     values = {field["path"]: _coerce(field, record["fields"][field["path"]]["value"])
               for field in spec["fields"] if _applicable(record, field)}
-    metric = values["acceptance.metric_key"]
-    target = str(values["protocol.target_value"]).removesuffix(".0")
-    if values["protocol.target_kind"] == "relative_improvement_pct":
-        performance = f"{metric}: improve by at least {target}% over the pinned baseline"
-    else:
-        comparison = "<=" if values["acceptance.direction"] == "minimize" else ">="
-        performance = f"{metric} {comparison} {target} {values['acceptance.metric_unit']}"
+    performance = _target_description(
+        values["acceptance.metric_key"], values["acceptance.metric_unit"],
+        values["acceptance.direction"], values["protocol.target_kind"],
+        values["protocol.target_value"], "the pinned baseline",
+    )
     operators = {"at_least": ">=", "at_most": "<=", "equal": "="}
     operator = operators[values["protocol.quality_comparator"]]
     limit = str(values["protocol.quality_limit"]).removesuffix(".0")
@@ -633,8 +688,7 @@ def _performance_brief(record: dict, spec: dict) -> dict:
         if service_quality:
             launch = record["campaign_launch"]
             if "performance_target" in launch:
-                brief["performance_target"] = f"Independent final retest: {performance}"
-                brief["candidate_gains"] = _service_candidate_gains(launch)
+                brief.update(_service_performance_brief(launch))
             brief["quality_gate"] = _service_quality_line(
                 service_quality, values["protocol.quality_unit"])
             values["protocol.quality_mode"] = service_quality["mode"]

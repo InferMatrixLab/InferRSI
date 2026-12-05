@@ -305,10 +305,20 @@ def _render_brief(view: dict) -> list[str]:
     brief = view["task_brief"]
     if not brief:
         return []
+    candidate_lines = []
+    for stage in brief.get("candidate_stages", [brief]):
+        if "stage_id" in stage:
+            candidate_lines.append(f"Stage {stage['stage_id']}")
+        if "candidate_gains" in stage:
+            gains = ", ".join(stage["candidate_gains"])
+            candidate_lines.append(f"Candidate gain (at least one): {gains}")
+        if "candidate_prefilter" in stage:
+            candidate_lines.append(
+                f"Additional candidate prefilter: {stage['candidate_prefilter']}"
+            )
     return [f"Task brief (revision {brief['revision']}, {view['brief_review']})",
             f"Performance target: {brief['performance_target']}",
-            *(["Candidate gain (at least one): " + ", ".join(brief["candidate_gains"])]
-              if "candidate_gains" in brief else []),
+            *candidate_lines,
             f"Accuracy on {brief['benchmark']}: {brief['quality_gate']}",
             *(f"  {key}: {value}" for key, value in brief["conditions"].items()),
             *([json.dumps(brief["campaign_launch"], ensure_ascii=False, indent=2)]

@@ -105,18 +105,18 @@ comparison before launching the candidate service.
 
 ### Candidate gain and the final performance target
 
-Configure the two gates before approving the executable brief.
+Review each stage’s candidate gates and the independent final target before
+approving the executable brief.
 
 | Gate | Input | Reference and stage |
 | --- | --- | --- |
-| Per-round gain | `objectives[].gain_threshold` in `--evaluation-config` | Each designated gain objective compares the candidate with the current `comparison_parent`. For a `relative_percent` primary objective, set intake’s `acceptance.min_improvement_pct` to its per-round percentage. |
-| Campaign target | Intake’s `protocol.target_kind` and `protocol.target_value`, frozen as `performance_target` | The independent final retest evaluates the first ranked metric. A relative target uses the frozen `initial_reference` in the single-protocol campaign. An absolute target uses the metric’s unit. |
+| Per-round gain | `objectives[].gain_threshold` in `--evaluation-config` | Each designated gain objective compares the candidate with the current `comparison_parent`. For a `relative_percent` initial primary objective, set intake’s `acceptance.min_improvement_pct` to its per-round percentage. |
+| Additional candidate prefilter | For a non-percent initial primary objective, intake freezes `acceptance.min_improvement_pct` as `candidate_min_improvement_pct`. | Before quality evaluation, the first ranked metric of the active stage must also improve by this percentage. A single-protocol plan compares with `initial_reference`. A staged plan using the final-baseline refresh policy compares with the current `comparison_parent`. |
+| Campaign target | Intake’s `protocol.target_kind` and `protocol.target_value`, frozen as `performance_target` | The independent final retest evaluates the first ranked objective under the final protocol. An absolute target uses that objective’s unit and direction. A relative target uses the frozen `initial_reference` in a single-protocol plan or the baseline remeasured for the final retest under the stage refresh policy. |
 
 A candidate that clears the round’s performance gates can proceed to quality
 while it is still short of the final target. If quality passes and it outranks
-the incumbent, it becomes the next comparison parent. For a non-percent primary
-objective, intake freezes the approved `acceptance.min_improvement_pct` as the
-additional candidate prefilter `candidate_min_improvement_pct`. Existing frozen
+the incumbent, it becomes the next comparison parent. Existing frozen
 plans use their recorded gates and reference policy on replay.
 
 ## Service and result interfaces
