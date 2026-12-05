@@ -207,7 +207,12 @@ def _inventory(root, prefix):
 
 def check_legacy_knowledge(checkout):
     records = knowledge_records()
-    assert len(records) == 138, "Knowledge is missing from the installation"
+    record_ids = sorted(record["id"] for record in records)
+    assert len(records) == 139, (
+        f"Knowledge count is {len(records)}, expected 139; "
+        f"parallel_round_campaign present="
+        f"{'inferrsi.common.skills.parallel_round_campaign' in record_ids}"
+    )
     assert resource("data/skill_library/records/README.md").is_file()
     assert repository_pack("vllm_rlt")["id"] == "vllm_rlt"
     assert search_knowledge(repo="vllm_omni", backend="ascend")
@@ -230,7 +235,15 @@ def check_legacy_knowledge(checkout):
             "package:" + record["id"], mlx_document, revision=bundle.revision
         ) == resource(mlx_document).read_bytes()
     skill_index = search_knowledge(repo="inferrsi", limit=100)
-    assert len(skill_index) == 90, "Missing installed skill abstracts"
+    assert len(skill_index) == 91, "Missing installed skill abstracts"
+    campaign_id = "inferrsi.common.skills.parallel_round_campaign"
+    assert any(record["id"] == campaign_id for record in skill_index), campaign_id
+    campaign = KnowledgeReader().read(campaign_id)
+    campaign_body = (
+        "data/skill_library/playbooks/planning/parallel-round-campaign/SKILL.md"
+    )
+    assert campaign_body in campaign.content
+    assert campaign.content[campaign_body] == resource(campaign_body).read_bytes()
     assert all(record["index_type"] == "packaged-skill" for record in skill_index)
     ascend_rc = KnowledgeReader().read("inferrsi.ascend.skills.vllm_ascend")
     for note in ("plugin-registration", "minimax-cache", "dspark-pd", "sources",
@@ -420,7 +433,7 @@ def check_legacy_knowledge(checkout):
             assert digest == expected_hash, relative
     skill_index_path = library.joinpath("skill-index.json")
     registry = json.loads(skill_index_path.read_text(encoding="utf-8"))["skills"]
-    assert len(registry) == 90
+    assert len(registry) == 91
     for entry in registry.values():
         assert library.joinpath(*entry["path"].split("/"), "SKILL.md").is_file()
     # The default wheel opens every primary procedure before an agent searches for evidence.
@@ -753,7 +766,11 @@ def check_legacy_knowledge(checkout):
         **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
         **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
     }
-    assert len(inventory) == 783, f"installed resource count is {len(inventory)}, expected 783"
+    assert len(inventory) == 784, f"installed resource count is {len(inventory)}, expected 784"
+    assert (
+        "knowledge/data/skill_library/playbooks/planning/parallel-round-campaign/SKILL.md"
+        in inventory
+    )
     assert (
         "knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/"
         "references/sm90-sm100-operator-sol.json"

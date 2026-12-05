@@ -942,6 +942,15 @@
       "references/llama-numa-thread-readset.md": "748b254b3b043a5ddb0f480eb4a566854d27eedd7b111499863e9bf0a5a6951e"
     }
   },
+  "parallel-round-campaign": {
+    "header": {
+      "name": "parallel-round-campaign",
+      "description": "Use when one optimization campaign splits a single model tree into disjoint lanes and then accepts or retains that shared base as a whole. Covers freezing the outer-round budget and globs, rejecting directions that name code outside a lane, re-dispatching a lane that does not edit, returning a boot-breaking key once, and measuring one copy of the stacked tree on every device group that fits. The joint gate uses complete same-replica pairs. An unpaired pool of leftover samples is not a verdict. A repeated receipt is one arm only when its value and validity match. It counts only on the binding in the verified receipt plan passed beside the samples. A binding written on a sample does not choose the key. Replaying it under another key does not add a pair. A cross-key receipt with no plan entry is dropped. A plan entry that does not name a complete key, or whose key fields use the wrong type, drops that receipt. Validity is the boolean true. Any other conflict, or a value that is not a finite number, drops the pair. A sample that cannot be keyed drops the pair it belongs to. A side other than incumbent or candidate drops that pair. A key field of the wrong type names no pair. A sample that names no pair drops every pair. The pair gate does not abort. Arrival order does not change the verdict."
+    },
+    "files": {
+      "SKILL.md": "815f02e2a984bff2b90c545675c58f9cecab75b43060cd3cf74aae9129ee149e"
+    }
+  },
   "performance-ceiling-analysis": {
     "header": {
       "name": "performance-ceiling-analysis",

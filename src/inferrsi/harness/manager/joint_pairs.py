@@ -137,13 +137,20 @@ def _pair_key(sample):
 
 
 def _usable_sample(sample) -> bool:
-    """A sample that cannot be keyed is dropped. It must not abort the close."""
+    """A sample that cannot be keyed is dropped; it must not abort the close.
+
+    Empty containers are present receipts, not missing ones.
+    """
     if _pair_key(sample) is None:
         return False
     if sample.get("side") not in ("incumbent", "candidate"):
         return False
-    receipt = sample.get("receipt")
-    return not receipt or _hashable(receipt)
+    if "receipt" not in sample:
+        return True
+    receipt = sample["receipt"]
+    if receipt is None:
+        return True
+    return _hashable(receipt)
 
 
 def _receipt_bindings(samples: list[dict], receipt_plan=None) -> tuple[dict, set]:
