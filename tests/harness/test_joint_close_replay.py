@@ -53,6 +53,7 @@ def _snapshot(directory):
 
 
 def test_replay_public_and_compatibility_imports_leave_evidence_untouched(tmp_path, documents):
+    documents["replicas.json"].append({"id": "skipped", "ready": False})
     evidence = _write_retained_close(tmp_path, documents, accepted=True)
     before = _snapshot(tmp_path)
 
@@ -85,6 +86,7 @@ def test_replay_refuses_a_close_marker_that_is_not_a_file(tmp_path, documents):
 def test_replay_retains_after_an_arm_is_missing(tmp_path, documents, hard_fail, reason):
     documents["samples.json"].pop()
     if hard_fail:
+        documents["replicas.json"][0].pop("assess")
         documents["replicas.json"].append({"id": "g1", "assess": "FAIL"})
     evidence = _write_retained_close(tmp_path, documents, accepted=False)
 
@@ -99,8 +101,29 @@ def test_replay_retains_after_an_arm_is_missing(tmp_path, documents, hard_fail, 
 
 
 @pytest.mark.parametrize(
+    "replicas", [
+        [],
+        [{"id": "g0"}],
+        [{"id": "g0", "assess": "INCONCLUSIVE"}, {"id": "g1", "assess": "PASS"}],
+    ],
+)
+def test_replay_refuses_promotion_without_a_contributing_replica_pass(
+    tmp_path, documents, replicas,
+):
+    documents["replicas.json"] = replicas
+    evidence = _write_retained_close(tmp_path, documents, accepted=True)
+
+    refusal = replay_joint_close_evidence(evidence)
+    assert refusal["status"] == "refused"
+    assert "verdict" not in refusal
+    assert "promotable samples require replica PASS" in refusal["reason"]
+
+
+@pytest.mark.parametrize(
     ("filename", "value", "reason"), [
         ("replicas.json", [None], "replicas must be an array of objects"),
+        ("replicas.json", [{"id": "g0", "assess": "PASS"}, {"id": "g0"}],
+         "replica IDs must be non-empty and unique"),
         ("receipt-plan.json", [], "samples or receipt plan has the wrong type"),
         ("gate.json", {"minimum_pairs": 0, "better": "lower"}, "minimum_pairs must be a positive"),
         ("gate.json", {"minimum_pairs": 1, "better": "lower", "promotable": "false"},

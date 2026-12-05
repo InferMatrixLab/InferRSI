@@ -63,6 +63,16 @@ def _refusal(reason: str) -> dict:
     return {"status": "refused", "composition": JOINT_COMPOSITION, "reason": reason}
 
 
+def _replica_assessments(replicas: list[dict]) -> dict[str, object]:
+    assessments = {}
+    for row in replicas:
+        replica = row.get("id")
+        if not isinstance(replica, str) or not replica or replica in assessments:
+            raise ValueError("replica IDs must be non-empty and unique")
+        assessments[replica] = row.get("assess")
+    return assessments
+
+
 def replay_joint_close_evidence(evidence_dir: Path) -> dict:
     """Read a retained runs/joint-close directory and recompute promote or retain.
 
@@ -110,6 +120,21 @@ def replay_joint_close_evidence(evidence_dir: Path) -> dict:
     promotable = gate.get("promotable", False)
     if not isinstance(promotable, bool):
         return _refusal("joint evidence incomplete: promotable must be a boolean")
+    try:
+        assessments = _replica_assessments(replicas)
+    except ValueError as exc:
+        return _refusal(f"joint evidence incomplete: {exc}")
+    # A recorded FAIL already retains the incumbent, even with missing arms.
+    if promotable and "FAIL" not in assessments.values() and (
+        not samples or any(
+            not isinstance(sample, dict)
+            or not isinstance(sample.get("replica"), str)
+            or assessments.get(sample["replica"]) != "PASS"
+            for sample in samples
+        )
+    ):
+        return _refusal("joint evidence incomplete: promotable samples require replica PASS")
+
     try:
         minimum_pairs = gate["minimum_pairs"]
         better = gate["better"]
