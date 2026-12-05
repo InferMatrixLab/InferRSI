@@ -215,7 +215,10 @@ def test_bundle_contains_all_declared_package_data(distribution):
         if name.startswith((
             "inferrsi/knowledge/data/", "inferrsi/resources/repo_packs/",
             "inferrsi/benchmark/tasks/",
-        )) or (
+        )) or name in (
+            "inferrsi/benchmark/validators/veriserve_observer/LICENSE",
+            "inferrsi/benchmark/validators/veriserve_observer/upstream-NOTICE",
+        ) or (
             name.startswith("inferrsi/apps/views/") and name.endswith(".html")
         ) or name.startswith("inferrsi/apps/cli/task-input/")
     }

@@ -177,6 +177,18 @@ for benchmark_name in builtin_tasks():
     root = task_resources(benchmark_name)
     for resource_name in ("task.json", "TASK.md", "benchmark.py", "LICENSE"):
         assert root.joinpath(resource_name).is_file(), (benchmark_name, resource_name)
+
+veriserve = import_module("inferrsi.benchmark.validators.veriserve")
+identity = veriserve.observer_identity()
+assert set(identity["files"]) == set(veriserve.OBSERVER_FILES)
+assert set(identity["adapter_files"]) == set(veriserve.ADAPTER_FILES)
+observer_resources = files("inferrsi.benchmark.validators.veriserve_observer")
+assert "MIT License" in observer_resources.joinpath("LICENSE").read_text(encoding="utf-8")
+assert veriserve.SOURCE["revision"] in observer_resources.joinpath(
+    "upstream-NOTICE"
+).read_text(encoding="utf-8")
+
+
 def _inventory(root, prefix):
     found = {}
     pending = [(root, prefix)]
