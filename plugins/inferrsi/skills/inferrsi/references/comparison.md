@@ -40,12 +40,9 @@ actual source hashes and quality and timing evidence. Benchmark commands are
 parsed as argv. Put setup, pipelines and service lifecycle in reviewed
 target-owned scripts. Use forward slashes in Windows paths in command strings.
 
-Run through the host process tools and retain the execution identity. In DSH,
-use `inferrsi_remote` and the tested `remote.connectionId`. Operation `cli`
-runs the bundled CLI in the selected remote repository. Operation `run_script`
-runs the user-designated benchmark or quality script. For long calls, set
-`maxMinutes` using the remaining budget. Other hosts use their authorized
-target-execution mechanism.
+Run through the host process tools and retain the execution identity.
+In DSH, follow the [remote script procedure](dsh-remote.md#running-scripts).
+Other hosts use their authorized target-execution mechanism.
 
 Inspect recorded status during execution. Cancel through the same tool so its
 executor can clean up. After timeout, interruption or reconnect, inspect the
