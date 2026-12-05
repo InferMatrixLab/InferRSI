@@ -218,6 +218,21 @@ class InspectionTests(unittest.TestCase):
         self.assertFalse(proc_id["device"]["selection_verified"])
         self.assertNotEqual(proc_id["device"]["status"], "available")
 
+    def test_ascend_unknown_health_row_never_qualifies_a_device(self):
+        # `npu-smi info` reports UNKNOWN when a device is absent or not started;
+        # even with a valid numeric model name, UNKNOWN must not qualify selection.
+        unknown_only = (
+            "+------------------------------------------------------------------------------+\n"
+            "| NPU   Name        | Health        | Power(W)   Temp(C)  Hugepages-Usage(page)|\n"
+            "+===================+===============+==========================================+\n"
+            "| 0     910         | UNKNOWN       | NA         NA       NA                   |\n"
+            "+===================+===============+==========================================+\n"
+        )
+        result = self.inspect_tool("ascend", unknown_only, ids=("0",), model="910")
+        self.assertFalse(result["device"]["selection_verified"])
+        self.assertNotEqual(result["device"]["status"], "available")
+        self.assertEqual(result["device"]["devices"], [])
+
     def test_rocm_tool_exit_code_alone_does_not_qualify_a_device(self):
         info = ROCM_INFO
         missing = self.inspect_tool("rocm", info, ids=("GPU-9999",))

@@ -24,7 +24,9 @@ def _framed_cells(line: str) -> list[str] | None:
     return [cell.strip() for cell in stripped[1:-1].split("|")]
 
 
-_NPU_HEALTH_VALUES = frozenset({"ok", "warning", "alarm", "critical", "general", "unknown"})
+# Driver-present health states from `npu-smi info` (excludes `UNKNOWN`, which
+# indicates an absent or unstarted device and must not satisfy device selection).
+_NPU_HEALTH_VALUES = frozenset({"ok", "warning", "alarm", "critical", "general"})
 
 
 def _is_npu_process_header(cells: list[str]) -> bool:
