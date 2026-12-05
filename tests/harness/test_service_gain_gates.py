@@ -52,6 +52,14 @@ def start_gain_campaign(
         "target_value": 30,
     }
     lines = task_intake.render(gate).splitlines()
+    required = [line for line in lines if line.startswith("Required for final retest:")]
+    if secondary_final is None:
+        assert required == []
+    else:
+        assert required == [
+            f"Required for final retest: b (latency): improve by at least {secondary_final}% "
+            "over the pinned baseline"
+        ]
     if threshold_type == "relative_percent":
         assert not any(line.startswith("Additional candidate prefilter") for line in lines)
         assert "candidate_min_improvement_pct" not in approved

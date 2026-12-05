@@ -318,6 +318,7 @@ def _render_brief(view: dict) -> list[str]:
             )
     return [f"Task brief (revision {brief['revision']}, {view['brief_review']})",
             f"Performance target: {brief['performance_target']}",
+            *(f"Required for final retest: {minimum}" for minimum in brief.get("final_minima", [])),
             *candidate_lines,
             f"Accuracy on {brief['benchmark']}: {brief['quality_gate']}",
             *(f"  {key}: {value}" for key, value in brief["conditions"].items()),

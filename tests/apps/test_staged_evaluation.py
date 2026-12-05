@@ -66,8 +66,11 @@ def test_approval_uses_each_stages_ranked_metric(campaign, kind, value, expected
     quick["objectives"][0].update(threshold_type="absolute", gain_threshold=1)
     campaign["config"].write_text(json.dumps(quick))
     objectives = settings()["objectives"]
-    objectives[1].update(key="throughput", unit="requests/s", direction="maximize")
-    change_formal(campaign, ranking=["b", "a"], objectives=objectives)
+    objectives[0]["final_min_improvement_pct"] = 0
+    objectives[1].update(
+        key="throughput", unit="requests/s", direction="maximize", final_min_improvement_pct=4
+    )
+    change_formal(campaign, ranking=["b"], objectives=objectives)
 
     args = approved_start(
         start,
@@ -81,10 +84,15 @@ def test_approval_uses_each_stages_ranked_metric(campaign, kind, value, expected
     campaign["capsys"].readouterr()
     gate, _ = task_intake.campaign_gate(Path(args[-1]))
     lines = task_intake.render(gate).splitlines()
-    assert (
+    target_line = (
         f"Performance target: Independent final retest: {expected} "
         "(stage formal, objective b, higher is better)"
-    ) in lines
+    )
+    reference = "the baseline remeasured for the final retest"
+    assert lines[lines.index(target_line) + 1 : lines.index("Stage quick")] == [
+        f"Required for final retest: a (latency): improve by at least 0% over {reference}",
+        f"Required for final retest: b (throughput): improve by at least 4% over {reference}",
+    ]
     for stage_id, metric in (("quick", "a (latency)"), ("formal", "b (throughput)")):
         first = lines.index(f"Stage {stage_id}")
         assert lines[first + 1].startswith("Candidate gain (at least one):")

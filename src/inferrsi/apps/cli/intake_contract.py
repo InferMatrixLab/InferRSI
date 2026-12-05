@@ -656,6 +656,15 @@ def _service_performance_brief(launch: dict) -> dict:
             final["key"], final["unit"], final["direction"],
             target["target_kind"], target["target_value"], reference,
         )
+        final_minima = [
+            _target_description(
+                f"{obj['id']} ({obj['key']})", obj["unit"], obj["direction"],
+                "relative_improvement_pct", obj["final_min_improvement_pct"], reference,
+            )
+            for obj in settings["objectives"] if "final_min_improvement_pct" in obj
+        ]
+        if final_minima:
+            gates["final_minima"] = final_minima
         if transitions:
             direction = ("higher is better" if final["direction"] == "maximize"
                          else "lower is better")
