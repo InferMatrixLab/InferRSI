@@ -5,7 +5,11 @@ Writes {result} with:
   e2e_<id>_s   median of 3 timed runs per scenario, plus the normalized values
 Each scenario is measured against its own incumbent cap, so the worst scenario decides.
 With cap_i = 1.0 no cap is applied and the metric equals max_i(r_i).
-Exit codes: 0 = completed (including a recorded candidate failure), 1 = infrastructure.
+
+A scenario past its cap is an eligibility decision, not a term in the ratio. The result
+then carries status candidate_failure: the harness records FAIL for a candidate and an
+incomparable baseline on the baseline side, instead of comparing a penalized number.
+Exit codes: 0 = completed (including a recorded rejection), 1 = infrastructure.
 """
 
 import argparse
@@ -20,10 +24,6 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import h3bench  # noqa: E402
-
-# Larger than any believable speedup, so one scenario past its cap cannot be bought back
-# by another scenario's gain, whatever baseline the harness compares against.
-VIOLATION_PENALTY = 1000.0
 
 
 def load_reference():
@@ -151,12 +151,18 @@ def main():
                       for n in reference}
             document["normalized"] = ratios
             document["over_cap"] = {n: ratios[n] / caps[n] for n in ratios}
-            # A scenario past its cap is a rejection, not a term in a ratio: the harness only
-            # compares numbers, so the violation must dominate any possible gain.
+            # The comparison ratio keeps its unpenalized value. A cap is an eligibility
+            # decision, so it must not move the number that the baseline is compared with.
+            document["gate_ratio"] = max(document["over_cap"].values())
             violations = sorted(n for n, value in document["over_cap"].items() if value > 1.0)
-            document["violations"] = violations
-            document["gate_ratio"] = (max(document["over_cap"].values())
-                                      + (VIOLATION_PENALTY if violations else 0.0))
+            if violations:
+                document["violations"] = violations
+                h3bench.write_result(args.result, {
+                    **document,
+                    "status": "candidate_failure",
+                    "reason": "cap_exceeded_" + ",".join(violations),
+                })
+                return 0
         h3bench.write_result(args.result, document)
         return 0
     finally:

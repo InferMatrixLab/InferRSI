@@ -5,11 +5,15 @@ four GPUs. The scaffold is generic over the H3 workload: scenarios, request para
 launch flags all live in `protocol/workload.json`, so another H3 variant changes config,
 not code. The configuration shipped here is one instance and its numbers are not portable.
 
-Nothing here has been executed yet. It is written against the contracts in this checkout
-(`src/inferrsi/harness/executor/_project.py`, `evaluator/project.py`) and the request
-semantics of `client_bench.py`. The first supervised run must confirm the integration
-points listed at the bottom. No workflow runs these files: the four CI lanes lint and test
-`src tests tools` only, and this example adds no tests on purpose.
+Nothing here has been executed on four GPUs. It is written against the contracts in this
+checkout (`src/inferrsi/harness/executor/_project.py`, `evaluator/project.py`) and the
+request semantics of `client_bench.py`. An earlier revision of the chain was validated by
+a 1-GPU wiring smoke (server health, client runs, reference write); that proves the wiring,
+not a four-card baseline, and predates the current measurement and provenance rules. The
+first supervised four-GPU run must confirm the integration points listed at the bottom.
+`tests/examples/test_minimax_h3_nightly_protocol.py` covers the CPU paths: result parsing,
+the cap decision, provenance, quality and the real project freeze on CPU. Those tests are
+part of the normal suite, so the four CI lanes run them; no lane runs the GPU protocol.
 
 ## Files
 
@@ -41,10 +45,12 @@ metric reduces to `max_i(r_i)`. A stored cap above `1.0` is clamped to `1.0`: an
 incumbent slower than the reference carries no constraint, and dividing by it would soften
 the gate. Caps must be finite numbers; booleans and `NaN` are rejected.
 
-A scenario above its cap is a rejection, not a ratio. Because the harness compares one
-number, such a candidate adds a fixed penalty of `1000.0` to `gate_ratio`, so no gain in
-another scenario can buy the regression back and the 5 % gate cannot pass. The result
-records the offending scenarios under `violations`.
+A scenario above its cap is an eligibility decision, not a ratio. The measurement writes
+`status: "candidate_failure"` with the offending scenarios under `violations` and
+`reason: "cap_exceeded_..."`, while `gate_ratio` keeps its unpenalized value for the record.
+The harness then applies the decision per side: a candidate is a FAIL, and a baseline that
+is itself past its cap is reported as incomparable (INCONCLUSIVE) instead of being compared.
+No score penalty is added, so an over-cap incumbent cannot turn a 0.1 % gain into a pass.
 
 A nightly must lower `gate_ratio` by the configured percentage, so both the worst scenario
 and the ladder have to improve together. The fidelity gate runs every scenario listed in
@@ -66,13 +72,21 @@ and the ladder have to improve together. The fidelity gate runs every scenario l
    ```
 
    The script refuses to replace an existing `reference.json` unless `H3_OUT` points
-   elsewhere or `H3_FORCE=1`. It writes the per-scenario numbers, host, GPU list, baseline
-   commit, workload fingerprint and model digest, copies one reference video per scenario,
-   and registers those videos in `quality-policy.json`.
+   elsewhere or `H3_FORCE=1`. It writes the per-scenario numbers, host, baseline commit,
+   workload fingerprint, model revision and the leased GPU UUIDs, copies one reference
+   video per scenario, and registers those videos in `quality-policy.json`.
 4. Re-measure if the GPU set, driver or model revision changes. `measure.py` checks the
-   recorded host, GPU list, workload fingerprint and model digest before it starts a
+   recorded host, GPU UUIDs, workload fingerprint and model revision before it starts a
    gated server, so a reference copied from another machine or model is rejected instead
-   of used.
+   of used. Produce the reference and the nightly measurements under the same
+   `CUDA_VISIBLE_DEVICES` lease: unset records every card on the host, while a subset
+   records only that subset.
+
+   The model revision is an HF cache commit (`.../snapshots/<commit>`) when the snapshot
+   lives under a `snapshots/` directory, and otherwise a manifest hash over the weight
+   files (relative name, size, and a sampled content hash). A same-name directory holding
+   different weights is therefore rejected, as long as the size or sampled bytes changed.
+   Point `H3_MODEL_ROOT` at the snapshot itself, not at a parent directory.
 
 ## Nightly
 
@@ -80,7 +94,8 @@ and the ladder have to improve together. The fidelity gate runs every scenario l
 export H3_PROJECT=/path/to/incumbent/vllm-omni \
        H3_CAMPAIGN_ROOT=/path/to/campaigns H3_PROTOCOL=$PWD/protocol \
        H3_PYTHON=/path/to/venv/bin/python H3_MODEL_ROOT=/path/to/snapshot \
-       H3_INCLUDE=vllm_omni
+       H3_TARGET_REVIEW=/path/to/review.json H3_DEVICE_SCOPE="4xH100 NVLink" \
+       H3_INTAKE=/path/to/intake.json H3_INCLUDE=vllm_omni
 bash nightly.sh
 ```
 
@@ -89,6 +104,22 @@ separated). For a vllm-omni checkout the package directory is `vllm_omni`; the v
 from a generic project-session example (`src/inferrsi`) does not exist there. Only the
 included paths are frozen and measured: an edit to `csrc/`, `setup.py` or a requirements
 file is outside the measured tree and registers as no change.
+
+`H3_TARGET_REVIEW`, `H3_DEVICE_SCOPE` and `H3_INTAKE` are required by
+`session start project` on current `main`: the CLI refuses a project campaign without an
+approved intake record, and the freeze (#699) compares the requested gain with recorded
+calibration before it creates a campaign. The review is two JSON files, a goal
+declaration and a calibration record in the same directory; the calibration binds the
+baseline snapshot, the protocol files, the launcher and the sampling counts. Because the
+baseline snapshot changes whenever `H3_PROJECT` changes, the review must be regenerated
+after every accepted night. The scaffold does not generate one: the calibration has to
+record measured baseline samples and a defensible attainable value, which is an operator
+decision, not something this driver can invent. Approve the intake once with
+`session start project --prepare-intake` and `task intake answer`, then pass the approved
+record as `H3_INTAKE`.
+
+`tests/examples/test_minimax_h3_nightly_protocol.py` freezes this exact argument set on
+CPU with a generated review and intake, so the wiring is checked without a GPU.
 
 The driver takes an exclusive lock, derives caps from `state.json`, and starts one project
 session with `--min-improvement-pct 5` (configurable). After an accepted night, record the
@@ -108,8 +139,10 @@ Two consequences:
 - An accepted change must still be present in `H3_PROJECT` when the next session starts
   (left in the tree or committed). Reverting it reverts the ladder.
 
-The absolute caps in `state.json` are a separate guard against one scenario regressing, and
-they assume this machine stays close to the reference measurement.
+The per-scenario caps in `state.json` are a hard eligibility limit against one scenario
+regressing. A measurement past its cap cannot support a comparison at all, so a night whose
+incumbent is already past a cap reports an incomparable baseline instead of a verdict; that
+points at environment drift or a stale cap, not at the candidate.
 
 ## What is measured, and what is not
 

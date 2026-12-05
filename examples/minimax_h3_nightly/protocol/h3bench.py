@@ -52,22 +52,62 @@ def workload_sha256():
 
 
 def device_uuids():
-    """Stable identities of the leased cards; an index can be remapped, a UUID cannot."""
-    raw = os.environ.get("CUDA_VISIBLE_DEVICES")
-    if raw is None:
-        return None
-    ids = [part.strip() for part in raw.split(",") if part.strip()]
-    proc = subprocess.run(
-        ["nvidia-smi", "-i", ",".join(ids), "--query-gpu=uuid", "--format=csv,noheader"],
-        capture_output=True, text=True)
+    """Stable identities of the cards this run may use; an index can be remapped.
+
+    An unset CUDA_VISIBLE_DEVICES means the run may use every card on the host, so the
+    reference records all of them. Produce the reference and measure under the same
+    lease, or the comparison is refused.
+    """
+    lease = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    argv = ["nvidia-smi"] + (["-i", lease] if lease else [])
+    argv += ["--query-gpu=uuid", "--format=csv,noheader"]
+    proc = subprocess.run(argv, capture_output=True, text=True)
     if proc.returncode != 0:
-        fail(f"nvidia-smi could not identify the leased devices: {proc.stderr.strip()}")
-    return sorted(line.strip() for line in proc.stdout.splitlines() if line.strip())
+        fail(f"nvidia-smi could not identify the devices: {proc.stderr.strip()}")
+    uuids = sorted({line.strip() for line in proc.stdout.splitlines() if line.strip()})
+    if not uuids:
+        fail("nvidia-smi reported no device UUIDs")
+    return uuids
+
+
+WEIGHT_SUFFIXES = {".safetensors", ".bin", ".pt", ".pth"}
+
+
+def _edges_digest(path, chunk=64 * 1024):
+    """Hash the first and last chunk: a cheap content sample for a multi-gigabyte file."""
+    digest = hashlib.sha256()
+    size = path.stat().st_size
+    with open(path, "rb") as handle:
+        digest.update(handle.read(chunk))
+        if size > chunk:
+            handle.seek(max(chunk, size - chunk))
+            digest.update(handle.read(chunk))
+    return digest.digest()
 
 
 def model_revision(root):
-    """The snapshot directory name is the checkpoint revision; it changes with the weights."""
-    return Path(root).resolve().name
+    """Identify the weights, not the directory name.
+
+    An HF cache snapshot is identified by its commit directory. Any other layout is
+    identified by a manifest of its weight files: relative name, size, and a sampled
+    content hash. A same-name replacement with different size or sampled bytes is
+    rejected; bytes outside the sampled ranges are not covered, so re-run the setup
+    when weights change in place.
+    """
+    path = Path(root).resolve()
+    if path.parent.name == "snapshots":
+        return "hf-snapshot:" + path.name
+    weights = sorted(p for p in path.rglob("*")
+                     if p.is_file() and p.suffix in WEIGHT_SUFFIXES)
+    if not weights:
+        fail(f"no weight files ({', '.join(sorted(WEIGHT_SUFFIXES))}) under {path}; "
+             "cannot bind the reference")
+    digest = hashlib.sha256()
+    for weight in weights:
+        digest.update(weight.relative_to(path).as_posix().encode("utf-8") + b"\0")
+        digest.update(str(weight.stat().st_size).encode("ascii") + b"\0")
+        digest.update(_edges_digest(weight))
+    return "weights-manifest:" + digest.hexdigest()
 
 
 def host_name():

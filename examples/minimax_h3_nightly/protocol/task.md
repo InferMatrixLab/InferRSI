@@ -22,8 +22,9 @@ gate_ratio = max_i(e2e_i / reference_i / cap_i)
 ```
 
 so a gain that only helps one scenario does not count. A scenario that crosses its cap is a
-rejection: the score carries a large fixed penalty, so another scenario's gain cannot buy it
-back. Both raw numbers appear in the
+rejection with no score: the result says `candidate_failure` and names the crossing
+scenarios, and the harness records a FAIL. Do not trade a gain in one scenario for a
+regression in another; no joint improvement can offset it. Both raw numbers appear in the
 result JSON; quote them in every round summary.
 
 ## What you may change

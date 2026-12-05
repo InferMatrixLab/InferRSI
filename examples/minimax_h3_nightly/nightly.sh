@@ -12,6 +12,12 @@
 #   H3_PROTOCOL       this protocol directory (a copy, not the live one)
 #   H3_PYTHON         interpreter that has inferrsi and vllm-omni installed
 #   H3_MODEL_ROOT     model snapshot directory
+#   H3_TARGET_REVIEW  approved target review JSON for tonight's incumbent (see README);
+#                      its calibration must bind the current baseline, protocol files and
+#                      launcher, so it is regenerated after every accepted night
+#   H3_DEVICE_SCOPE   device model and topology, for example "4xH100 NVLink"
+#   H3_INTAKE         approved intake record for this campaign shape; the CLI refuses to
+#                      start a project campaign without one
 # Optional:
 #   H3_ROUNDS (6), H3_MAX_MINUTES (180), H3_EVAL_TIMEOUT (1200)
 #   H3_QUALITY_TIER (strict), H3_IMPROVEMENT (5)
@@ -27,6 +33,8 @@ set -euo pipefail
 : "${H3_PROJECT:?set H3_PROJECT}"
 : "${H3_CAMPAIGN_ROOT:?set H3_CAMPAIGN_ROOT}" "${H3_PROTOCOL:?set H3_PROTOCOL}"
 : "${H3_PYTHON:?set H3_PYTHON}" "${H3_MODEL_ROOT:?set H3_MODEL_ROOT}"
+: "${H3_TARGET_REVIEW:?set H3_TARGET_REVIEW}" "${H3_DEVICE_SCOPE:?set H3_DEVICE_SCOPE}"
+: "${H3_INTAKE:?set H3_INTAKE}"
 
 ROUNDS=${H3_ROUNDS:-6}
 MAX_MINUTES=${H3_MAX_MINUTES:-180}
@@ -73,10 +81,13 @@ run_session() {
   local include_args=()
   for path in $INCLUDES; do include_args+=(--include "$path"); done
   "$H3_PYTHON" -m inferrsi session start project \
+    --intake "$H3_INTAKE" \
     --repo "$H3_PROJECT" \
     "${include_args[@]}" \
     --protocol "$H3_PROTOCOL" \
     --instructions "$H3_PROTOCOL/task.md" \
+    --target-review "$H3_TARGET_REVIEW" \
+    --device-scope "$H3_DEVICE_SCOPE" \
     --measure-command "$MEASURE" \
     --quality-command "$QUALITY" \
     --metric-key gate_ratio --metric-unit ratio --direction minimize \
