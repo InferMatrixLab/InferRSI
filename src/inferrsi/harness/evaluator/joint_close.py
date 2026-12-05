@@ -86,8 +86,10 @@ def replay_joint_close_evidence(evidence_dir: Path) -> dict:
     if gate.get("status", "closed") != "closed" or gate.get("finalized", True) is not True:
         return _refusal("joint evidence incomplete: gate finalization invalid")
 
+    close_path = evidence_dir.parent.parent / "close.json"
     try:
-        close_path = evidence_dir.parent.parent / "close.json"
+        if not close_path.is_file():
+            return _refusal("close receipt missing")
         close = json.loads(close_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return _refusal("close receipt missing")

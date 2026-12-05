@@ -65,6 +65,17 @@ def test_replay_public_and_compatibility_imports_leave_evidence_untouched(tmp_pa
     assert _snapshot(tmp_path) == before
 
 
+def test_replay_refuses_a_close_marker_that_is_not_a_file(tmp_path, documents):
+    evidence = _write_retained_close(tmp_path, documents, accepted=True)
+    close = tmp_path / "close.json"
+    close.unlink()
+    close.mkdir()
+
+    refusal = replay_joint_close_evidence(evidence)
+    assert refusal["status"] == "refused"
+    assert refusal["reason"] == "close receipt missing"
+
+
 @pytest.mark.parametrize(
     ("hard_fail", "reason"), [
         (False, "below minimum complete pairs"),
