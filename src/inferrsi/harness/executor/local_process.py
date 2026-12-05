@@ -15,7 +15,9 @@ from ..records.atomic_json import atomic_write_json
 # Cancellation handles are polled at this interval; without one, wait is unchanged.
 _POLL_SECONDS = 0.05
 # Bound for confirming that a terminated process domain holds no live member.
-_DRAIN_SECONDS = 10.0
+# A multi-rank NPU worker set releases its device contexts well after SIGKILL:
+# eight ranks still held the process group open 10 s after the kill.
+_DRAIN_SECONDS = 30.0
 
 
 class _Cancelled(Exception):
