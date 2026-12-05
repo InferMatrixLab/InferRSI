@@ -210,7 +210,7 @@
   },
   "content": {
     "summarize_rounds.py": {
-      "path": "engines/splash/sub-skills-qualification-scripts-summarize-rounds.py.txt"
+      "source_span": true
     }
   }
 }

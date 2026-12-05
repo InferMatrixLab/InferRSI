@@ -64,7 +64,7 @@
   },
   "content": {
     "omni-experiments.md": {
-      "path": "workflows/rsi-evidence/references/omni-experiments.md"
+      "source_span": true
     }
   }
 }

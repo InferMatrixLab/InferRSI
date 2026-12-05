@@ -177,7 +177,7 @@
   },
   "content": {
     "scope-and-notices.md": {
-      "path": "engines/mlc-llm/references-scope-and-notices.md"
+      "source_span": true
     }
   }
 }

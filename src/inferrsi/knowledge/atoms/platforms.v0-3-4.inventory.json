@@ -45,7 +45,7 @@
   },
   "content": {
     "platform-source-inventory.json": {
-      "path": "platforms/snapshots/v0.3.4-platform-source-inventory.json"
+      "source_span": true
     }
   }
 }

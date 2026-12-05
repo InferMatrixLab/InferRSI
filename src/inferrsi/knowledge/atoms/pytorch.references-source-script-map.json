@@ -220,7 +220,7 @@
   },
   "content": {
     "source-script-map.md": {
-      "path": "frameworks/pytorch/references-source-script-map.md"
+      "source_span": true
     }
   }
 }

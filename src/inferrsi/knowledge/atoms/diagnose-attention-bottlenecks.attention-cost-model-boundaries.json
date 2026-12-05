@@ -59,7 +59,7 @@
   },
   "content": {
     "attention-cost-model-boundaries.md": {
-      "path": "platforms/diagnose-attention-bottlenecks/references/papers-20261015/knowledge/attention-cost-model-boundaries.md"
+      "source_span": true
     }
   }
 }

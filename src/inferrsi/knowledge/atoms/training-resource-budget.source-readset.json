@@ -69,7 +69,7 @@
   },
   "content": {
     "source-readset.md": {
-      "path": "playbooks/training-resource-budget/references/papers-20261015/references/source-readset.md"
+      "source_span": true
     }
   }
 }

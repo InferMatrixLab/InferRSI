@@ -203,7 +203,7 @@
   },
   "content": {
     "source-map.md": {
-      "path": "frameworks/torch-npu/sub-skills-installation-and-compatibility-references-source-map.md"
+      "source_span": true
     }
   }
 }

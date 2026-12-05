@@ -175,7 +175,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "engines/mlx-swift-lm/original.md"
+      "source_span": true
     }
   },
   "parts": {

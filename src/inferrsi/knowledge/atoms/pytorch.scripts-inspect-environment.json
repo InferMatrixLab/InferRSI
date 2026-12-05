@@ -220,7 +220,7 @@
   },
   "content": {
     "inspect_environment.py": {
-      "path": "frameworks/pytorch/scripts-inspect-environment.py.txt"
+      "source_span": true
     }
   }
 }

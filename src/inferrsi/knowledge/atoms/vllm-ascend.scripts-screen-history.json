@@ -236,7 +236,7 @@
   },
   "content": {
     "screen_history.py": {
-      "path": "engines/vllm-ascend/scripts-screen-history.py.txt"
+      "source_span": true
     }
   }
 }

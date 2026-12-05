@@ -63,7 +63,7 @@
   },
   "content": {
     "trial-format.md": {
-      "path": "engines/strata/references/trial-format.md"
+      "source_span": true
     }
   }
 }

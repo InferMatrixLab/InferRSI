@@ -114,7 +114,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "engines/audit-llama-runtime-state/references/source-notes.md"
+      "source_span": true
     }
   }
 }

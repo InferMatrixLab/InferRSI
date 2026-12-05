@@ -203,7 +203,7 @@
   },
   "content": {
     "operator_contract.py": {
-      "path": "frameworks/torch-npu/scripts-operator-contract.py.txt"
+      "source_span": true
     }
   }
 }

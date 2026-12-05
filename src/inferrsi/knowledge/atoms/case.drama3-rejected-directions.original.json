@@ -64,7 +64,7 @@
   },
   "content": {
     "case.json": {
-      "path": "casebooks/drama3-rejected-directions.json"
+      "source_span": true
     }
   },
   "parts": {

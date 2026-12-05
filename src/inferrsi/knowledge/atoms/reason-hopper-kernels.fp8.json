@@ -308,7 +308,7 @@
   },
   "content": {
     "fp8.md": {
-      "path": "platforms/reason-hopper-kernels/references/fp8.md"
+      "source_span": true
     }
   }
 }

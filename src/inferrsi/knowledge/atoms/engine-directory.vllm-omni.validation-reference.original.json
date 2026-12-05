@@ -63,7 +63,7 @@
   },
   "content": {
     "validation.md": {
-      "path": "engines/vllm-omni/sub-skills/omni-validation/references/validation.md"
+      "source_span": true
     }
   }
 }

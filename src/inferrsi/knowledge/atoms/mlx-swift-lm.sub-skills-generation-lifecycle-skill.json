@@ -175,7 +175,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "engines/mlx-swift-lm/sub-skills-generation-lifecycle-skill.md"
+      "source_span": true
     }
   }
 }

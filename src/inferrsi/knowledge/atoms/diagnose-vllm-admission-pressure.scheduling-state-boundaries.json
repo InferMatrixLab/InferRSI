@@ -61,7 +61,7 @@
   },
   "content": {
     "scheduling-state-boundaries.md": {
-      "path": "engines/diagnose-vllm-admission-pressure/references/papers-20261015/knowledge/scheduling-state-boundaries.md"
+      "source_span": true
     }
   }
 }

@@ -106,7 +106,7 @@
   },
   "content": {
     "torchair-graph-path.md": {
-      "path": "platforms/ascend-graph-mode/references/torchair-graph-path.md"
+      "source_span": true
     }
   }
 }

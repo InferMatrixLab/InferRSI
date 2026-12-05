@@ -107,7 +107,7 @@
   },
   "content": {
     "execution-lifetime.md": {
-      "path": "frameworks/lazy-evaluation-stream-lifetimes/references/execution-lifetime.md"
+      "source_span": true
     }
   }
 }

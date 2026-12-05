@@ -63,7 +63,7 @@
   },
   "content": {
     "recipes-and-tuning.md": {
-      "path": "engines/sglang-omni/sub-skills/sglang-omni-serving/references/recipes-and-tuning.md"
+      "source_span": true
     }
   }
 }

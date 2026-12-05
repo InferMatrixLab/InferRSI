@@ -117,7 +117,7 @@
   },
   "content": {
     "package-api.md": {
-      "path": "engines/lithos-metal/references-package-api.md"
+      "source_span": true
     }
   }
 }

@@ -210,7 +210,7 @@
   },
   "content": {
     "memory-and-formats.md": {
-      "path": "engines/splash/sub-skills-runtime-planning-references-memory-and-formats.md"
+      "source_span": true
     }
   }
 }

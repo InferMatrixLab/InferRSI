@@ -22,7 +22,6 @@ from inferrsi.harness.manager import (
     EvaluateSessionRound,
     RecoverSession,
     StartBenchmarkSession,
-    StartProjectSession,
     _l1_worker,
     _round_worker,
     _static_round,
@@ -36,6 +35,7 @@ from tests.fixtures.campaign_intake import approved_start
 from tests.fixtures.diagnosis import diagnosis_args
 from tests.fixtures.service_reuse import begin, call, settings
 from tests.fixtures.service_reuse import campaign as campaign  # noqa: F401
+from tests.fixtures.target_review import calibrated_request
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="Pre-check uses Git snapshots")
 
@@ -302,7 +302,7 @@ def test_l1_report_contract_l0_reject_short_circuit_and_syntax_diagnostic(
     include = ["operators", "kernels", "models", "scheduler"]
 
     run_session(
-        StartProjectSession(
+        calibrated_request(
             session=sess, repo=repo, include=include, protocol=protocol,
             instructions=instructions, rounds=4, max_minutes=5,
             evaluation_timeout_seconds=15, condition="c",
@@ -1164,7 +1164,7 @@ def test_default_one_shot_sequential_project_supports_l0_and_l1_cli_and_python(
         quality_cmd = '"{python}" "{protocol}/quality.py" "{candidate}" "{result}"'
         if via_python:
             start_out = run_session(
-                StartProjectSession(
+                calibrated_request(
                     session=sess, repo=repo, include=["scheduler"],
                     protocol=protocol, instructions=instructions,
                     rounds=2, max_minutes=5, evaluation_timeout_seconds=15,

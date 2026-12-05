@@ -210,7 +210,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/splash/sub-skills-serving-cache-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

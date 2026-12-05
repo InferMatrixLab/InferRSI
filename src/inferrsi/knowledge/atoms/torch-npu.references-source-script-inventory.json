@@ -203,7 +203,7 @@
   },
   "content": {
     "source-script-inventory.md": {
-      "path": "frameworks/torch-npu/references-source-script-inventory.md"
+      "source_span": true
     }
   }
 }

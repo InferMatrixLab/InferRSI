@@ -69,7 +69,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "playbooks/training-resource-budget.md"
+      "source_span": true
     }
   },
   "parts": {

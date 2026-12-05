@@ -203,7 +203,7 @@
   },
   "content": {
     "NOTICE.md": {
-      "path": "frameworks/torch-npu/references-notice.md"
+      "source_span": true
     }
   }
 }

@@ -103,7 +103,7 @@
   },
   "content": {
     "validation.md": {
-      "path": "engines/deepinfer/bound-windowed-attention-replay/validation.md"
+      "source_span": true
     }
   }
 }

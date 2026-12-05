@@ -182,7 +182,7 @@
   },
   "content": {
     "android-lifecycle.md": {
-      "path": "engines/local-dream/references-android-lifecycle.md"
+      "source_span": true
     }
   }
 }

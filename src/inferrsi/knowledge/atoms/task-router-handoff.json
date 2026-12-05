@@ -47,7 +47,7 @@
   },
   "content": {
     "body.md": {
-      "path": "task-router-handoff.md"
+      "source_span": true
     }
   }
 }

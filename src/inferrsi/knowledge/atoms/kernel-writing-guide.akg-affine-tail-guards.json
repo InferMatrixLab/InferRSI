@@ -76,7 +76,7 @@
   },
   "content": {
     "akg-affine-tail-guards.md": {
-      "path": "playbooks/kernel-writing-guide/references/akg-affine-tail-guards.md"
+      "source_span": true
     }
   }
 }

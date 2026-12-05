@@ -187,7 +187,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "engines/lily/sub-skills-model-runtime-skill.md"
+      "source_span": true
     }
   }
 }

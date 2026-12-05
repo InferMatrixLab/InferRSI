@@ -29,6 +29,7 @@ from tests.fixtures.diagnosis import diagnosis_steps
 from tests.fixtures.service_reuse import begin, call, commit, diagnose, rejected, settings, submit
 from tests.fixtures.service_reuse import campaign as campaign
 from tests.fixtures.service_reuse import no_fingerprints as no_fingerprints
+from tests.fixtures.target_review import calibrated_start
 
 
 def read_first_hit(campaign, question):
@@ -2641,6 +2642,99 @@ def test_mechanism_declaration_is_refused_in_service_mode(campaign, tmp_path):
     assert state["pending"] is None and not state.get("attempts", [])[1:]
 
 
+@pytest.mark.parametrize(("field", "value"), [("workload", "other workload"), ("requests", 20)])
+def test_service_target_review_checks_workload_under_same_scenario_id(campaign, field, value):
+    args = calibrated_start(campaign["start"])
+    settings = json.loads(campaign["config"].read_text())
+    settings["scenarios"][0][field] = value
+    campaign["config"].write_text(json.dumps(settings))
+    with pytest.raises(SystemExit):
+        main(preparation_arguments(args))
+    assert "not comparable" in campaign["capsys"].readouterr().err
+    assert not campaign["root"].exists()
+
+
+@pytest.mark.parametrize("changed", ["program", "command"])
+def test_service_target_review_rejects_changed_measurement_program(campaign, changed):
+    args = calibrated_start(campaign["start"])
+    program = Path(args[args.index("--protocol") + 1]) / "protocol.py"
+    if changed == "program":
+        program.write_text(program.read_text() + "\nraise RuntimeError('different program')\n")
+    else:
+        config = json.loads(campaign["config"].read_text())
+        config["commands"]["measure"].append("--other-timing-boundary")
+        campaign["config"].write_text(json.dumps(config))
+    with pytest.raises(SystemExit):
+        main(preparation_arguments(args))
+    assert "not comparable" in campaign["capsys"].readouterr().err
+    assert not campaign["root"].exists()
+
+
+@pytest.mark.parametrize(("flag", "other"), [
+    ("--evaluation-prefix", 'allocator --queue "other pool"'),
+    ("--python", "other-python"),
+])
+def test_service_start_rejects_calibration_for_another_launcher(campaign, flag, other):
+    args = calibrated_start(campaign["start"])
+    with pytest.raises(SystemExit):
+        main(preparation_arguments([*args, flag, other]))
+    assert "not comparable" in campaign["capsys"].readouterr().err
+    assert not campaign["root"].exists()
+
+
+@pytest.mark.parametrize(("key", "other"), [
+    ("evaluation_prefix", ["allocator", "--queue", "other pool"]),
+    ("python", "other-python"),
+])
+def test_service_refresh_rejects_calibration_for_another_launcher(campaign, key, other):
+    args = campaign["start"] = calibrated_start(campaign["start"])
+    begin(campaign)
+    root = campaign["root"]
+    plan = json.loads((root / "plan.json").read_bytes())
+    context = plan["target_review"]["context"]
+    assert context["python"] == plan["python"]
+    assert context["evaluation_prefix"] == plan["evaluation_prefix"]
+
+    review = Path(args[args.index("--target-review") + 1])
+    receipt = review.with_suffix(".calibration.json")
+    data = json.loads(receipt.read_bytes())
+    conditions = {**context["conditions"], "id": "new-machine", "topology": "other"}
+    data["context"].update(conditions=conditions)
+    data["context"][key] = other
+    receipt.write_text(json.dumps(data))
+    condition_file = root.parent / "conditions.json"
+    condition_file.write_text(json.dumps(conditions))
+    before = (root / "state.json").read_bytes()
+    with pytest.raises(SystemExit):
+        main(["session", "refresh-references", "--session", str(root), "--reason", "New machine",
+              "--conditions", str(condition_file), "--target-review", str(review)])
+    assert "not comparable" in campaign["capsys"].readouterr().err
+    assert (root / "state.json").read_bytes() == before
+
+
+def test_service_target_review_respects_any_gain_and_condition_binding(campaign):
+    args = campaign["start"] = calibrated_start(campaign["start"])
+    path = Path(args[args.index("--target-review") + 1]).with_suffix(".calibration.json")
+    receipt = json.loads(path.read_text())
+    receipt["objectives"]["a"]["attainable_value"] = 99
+    path.write_text(json.dumps(receipt))
+    decisions = call(campaign, "start")["target_review"]["objectives"]
+    assert decisions["a"]["decision"] == "outside_attainable_range"
+    assert decisions["b"]["decision"] == "supported"
+    call(campaign, "baseline")
+    root = campaign["root"]
+    before = (root / "state.json").read_bytes()
+    conditions = {**settings()["conditions"], "id": "new-machine", "topology": "other"}
+    changed = root.parent / "changed.json"
+    changed.write_text(json.dumps(conditions))
+    with pytest.raises(SystemExit):
+        main(["session", "refresh-references", "--session", str(root), "--reason", "New host",
+              "--conditions", str(changed), "--target-review",
+              args[args.index("--target-review") + 1]])
+    assert "not comparable" in campaign["capsys"].readouterr().err
+    assert (root / "state.json").read_bytes() == before
+
+
 def test_service_start_compares_approved_gates_and_full_configuration(campaign):
     from tests.fixtures.campaign_intake import approved_start
 
@@ -2649,6 +2743,7 @@ def test_service_start_compares_approved_gates_and_full_configuration(campaign):
     changed = settings()
     changed["quality"]["threshold"] = 0
     campaign["config"].write_text(json.dumps(changed))
+    calibrated_start(campaign["start"])
     assert main(args) == 2
     blocked = json.loads(campaign["capsys"].readouterr().out)
     assert blocked["reason"] == "launch_conflict"
@@ -2656,10 +2751,12 @@ def test_service_start_compares_approved_gates_and_full_configuration(campaign):
     changed = settings()
     changed["sampling"]["final"]["warmups"] += 1
     campaign["config"].write_text(json.dumps(changed))
+    calibrated_start(campaign["start"])
     assert main(args) == 2
     assert json.loads(campaign["capsys"].readouterr().out)["reason"] == "launch_changed"
     assert not campaign["root"].exists()
     campaign["config"].write_text(json.dumps(original))
+    calibrated_start(campaign["start"])
     assert main(args) == 0
     plan = service_io.read(campaign["root"] / "plan.json")
     assert (campaign["root"] / plan["intake_receipt"]).is_file()
@@ -2836,12 +2933,14 @@ def test_service_scores_in_the_approved_quality_unit(campaign, mode, baseline, l
     changed = copy.deepcopy(config)
     changed["quality"]["unit"] = "fraction"
     campaign["config"].write_text(json.dumps(changed))
+    calibrated_start(campaign["start"])
     assert main(args) == 2
     blocked = json.loads(campaign["capsys"].readouterr().out)
     assert blocked["reason"] == "launch_conflict"
     assert blocked["conflicts"] == [
         {"field": "protocol.quality_unit", "approved": "%", "actual": "fraction"}]
     campaign["config"].write_text(json.dumps(config))
+    calibrated_start(campaign["start"])
     assert main(args) == 0
     campaign["capsys"].readouterr()
     frozen = service_io.read(campaign["root"] / "plan.json")["evaluation_settings"]

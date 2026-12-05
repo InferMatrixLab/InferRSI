@@ -335,6 +335,10 @@ def summarize(raw: bytes) -> ProfileSummary:
     """Decode a single plain or gzip trace; all times are Chrome trace microseconds."""
     if not raw or len(raw) > MAX_RAW_BYTES:
         raise ValueError("empty or oversized raw profile")
+    return trace_summary(raw)
+
+
+def trace_summary(raw):
     try:
         metadata = {"distributedInfo": None}
         events = iter_profile_events(raw, raw.startswith(b"\x1f\x8b"), metadata=metadata)

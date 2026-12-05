@@ -236,7 +236,7 @@
   },
   "content": {
     "sources.md": {
-      "path": "engines/vllm-ascend/references-sources.md"
+      "source_span": true
     }
   }
 }

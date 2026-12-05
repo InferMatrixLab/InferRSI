@@ -223,8 +223,9 @@ def test_stale_head_and_unsupported_schema_fail():
     KNOWLEDGE,
     "docs/reference-matrix.md", "docs/searchspace-matrix.md", "docs/knowledge-base.md",
     "docs/knowledge-operations.md", "docs/knowledge-store.md",
-    "src/inferrsi/knowledge/catalog.py", "src/inferrsi/knowledge/skill_catalog.py",
-    "src/inferrsi/knowledge/knowledge_operations.py",
+    "src/inferrsi/knowledge/atomic/source_catalog.py",
+    "src/inferrsi/knowledge/atomic/skill_catalog.py",
+    "src/inferrsi/knowledge/atomic/knowledge_operations.py",
 ])
 def test_explicit_protected_paths_require_declarations(policy, path):
     item = pr()

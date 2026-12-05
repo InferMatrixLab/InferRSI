@@ -54,6 +54,13 @@ Checks use the retained `{candidate}`, `{baseline}`, `{protocol}` and `{result}`
 paths as applicable. For AB/BA set `--quality-benchmark` and have the quality
 script report the approved `dataset`. Include `unit` on numeric scores.
 
+Before freezing any project performance goal, apply the performance-ceiling-analysis
+procedure to evaluate the proposed target against comparable baseline variation
+and calibrated end-to-end headroom. Preserve the source of each target. Pass the
+calibration and rationale to `session start project --target-review <file>`; the Harness
+computes the feasibility decision before freezing. Revisit unsupported goals or
+collect missing evidence without silently relaxing a user requirement.
+
 Run `session start project --prepare-intake --intake <record.json>` with the
 actual options and resolve mismatches. At `brief_review: awaiting_confirmation`
 show the complete `task_brief.conditions` and `campaign_launch`. Ask separately

@@ -154,7 +154,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/mistral-rs/sub-skills-prefill-contract-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

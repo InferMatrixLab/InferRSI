@@ -41,7 +41,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "17939c60c85f01015715cb5a74a795aa77576827",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/references/mooncake-prefix-reuse-feasibility.md",
         "sha256": "6df0843a5fbe7cc6b05e58835b65976db5ce9fff526e9c7ed9a9d70c021c71bc"
       },
@@ -84,7 +84,7 @@
   },
   "content": {
     "mooncake-prefix-reuse-feasibility.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/mooncake-prefix-reuse-feasibility.md"
+      "source_span": true
     }
   }
 }

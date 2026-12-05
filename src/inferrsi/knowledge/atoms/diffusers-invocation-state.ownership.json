@@ -88,7 +88,7 @@
   },
   "content": {
     "ownership.md": {
-      "path": "frameworks/diffusers-invocation-state/references/ownership.md"
+      "source_span": true
     }
   }
 }

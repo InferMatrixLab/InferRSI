@@ -187,7 +187,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "engines/lily/original.md"
+      "source_span": true
     }
   },
   "parts": {

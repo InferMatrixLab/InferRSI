@@ -134,7 +134,7 @@
   },
   "content": {
     "validation-boundaries.md": {
-      "path": "engines/audit-sd-cpp-residency/references-validation-boundaries.md"
+      "source_span": true
     }
   }
 }

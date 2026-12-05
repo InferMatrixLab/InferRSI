@@ -90,7 +90,7 @@
   },
   "content": {
     "repo-to-skill.md": {
-      "path": "workflows/npu-skill-factory/references/papers-20261015/references/repo-to-skill.md"
+      "source_span": true
     }
   }
 }

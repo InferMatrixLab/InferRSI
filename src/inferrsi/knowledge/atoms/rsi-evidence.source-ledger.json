@@ -79,7 +79,7 @@
   },
   "content": {
     "source-ledger.json": {
-      "path": "workflows/rsi-evidence/references/loopx-goal-governance/source-ledger.json"
+      "source_span": true
     }
   }
 }

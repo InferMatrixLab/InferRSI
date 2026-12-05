@@ -45,7 +45,7 @@
   },
   "content": {
     "body.md": {
-      "path": "task-derived-engine-navigation.md"
+      "source_span": true
     }
   }
 }

@@ -69,7 +69,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "playbooks/training-input-pipeline.md"
+      "source_span": true
     }
   },
   "parts": {

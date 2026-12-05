@@ -12,6 +12,7 @@ from inferrsi.knowledge.atomic_generation import InstalledGeneration, filesystem
 from inferrsi.knowledge.atomic_reader import permits_operations
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -55,13 +56,8 @@ def add_checkout(author, pinned, ref):
         descriptor = ATOMS / atom_name
         if ref in HELD_REFS and atom_name == f"{slug}.original.json":
             descriptor = ATOMS / "withheld" / atom_name
-        shutil.copyfile(descriptor, author / "atoms" / atom_name)
-        (resource,) = json.loads(descriptor.read_bytes())["content"].values()
-        raw = (ATOMS / resource["path"]).read_bytes()
+        raw = stage_library_atom(descriptor, author, pinned)
         assert digest(raw) == old["resources"][path]
-        for dest in (pinned / (LIBRARY + path), author / "atoms" / resource["path"]):
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(raw)
 
 
 

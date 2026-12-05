@@ -203,7 +203,7 @@
   },
   "content": {
     "support-workflows.md": {
-      "path": "frameworks/torch-npu/references-support-workflows.md"
+      "source_span": true
     }
   }
 }

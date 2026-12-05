@@ -58,7 +58,7 @@
   },
   "content": {
     "cross-repository-mechanisms.md": {
-      "path": "workflows/inference-engine-research/references/cross-repository-mechanisms.md"
+      "source_span": true
     }
   }
 }

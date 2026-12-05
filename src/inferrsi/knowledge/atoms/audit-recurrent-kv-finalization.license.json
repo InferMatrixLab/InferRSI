@@ -124,7 +124,7 @@
   },
   "content": {
     "LICENSE": {
-      "path": "engines/vllm-rlt/audit-recurrent-kv-finalization/license.txt"
+      "source_span": true
     }
   }
 }

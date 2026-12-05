@@ -134,7 +134,7 @@
   },
   "content": {
     "phase-residency.md": {
-      "path": "engines/audit-sd-cpp-residency/references-phase-residency.md"
+      "source_span": true
     }
   }
 }

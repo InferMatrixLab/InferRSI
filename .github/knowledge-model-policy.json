@@ -8,9 +8,9 @@
     "docs/knowledge-base.md",
     "docs/knowledge-operations.md",
     "docs/knowledge-store.md",
-    "src/inferrsi/knowledge/catalog.py",
-    "src/inferrsi/knowledge/skill_catalog.py",
-    "src/inferrsi/knowledge/knowledge_operations.py"
+    "src/inferrsi/knowledge/atomic/source_catalog.py",
+    "src/inferrsi/knowledge/atomic/skill_catalog.py",
+    "src/inferrsi/knowledge/atomic/knowledge_operations.py"
   ],
   "policy_paths": [
     ".github/knowledge-model-policy.json",

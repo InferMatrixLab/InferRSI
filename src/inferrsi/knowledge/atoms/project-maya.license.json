@@ -278,7 +278,7 @@
   },
   "content": {
     "LICENSE": {
-      "path": "engines/project-maya/license.txt"
+      "source_span": true
     }
   }
 }

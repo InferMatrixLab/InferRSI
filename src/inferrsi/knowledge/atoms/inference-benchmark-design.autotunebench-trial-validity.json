@@ -181,7 +181,7 @@
   },
   "content": {
     "autotunebench-trial-validity.md": {
-      "path": "playbooks/inference-benchmark-design/references/autotunebench-trial-validity.md"
+      "source_span": true
     }
   }
 }

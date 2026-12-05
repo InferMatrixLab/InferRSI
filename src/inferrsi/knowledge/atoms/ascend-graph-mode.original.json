@@ -106,7 +106,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "platforms/ascend-graph-mode.md"
+      "source_span": true
     }
   },
   "parts": {

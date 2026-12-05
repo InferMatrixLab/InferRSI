@@ -152,7 +152,7 @@
   },
   "content": {
     "sglang-gdn-source-files.json": {
-      "path": "playbooks/kernel-writing-guide/references/sglang-gdn-source-files.json"
+      "source_span": true
     }
   }
 }

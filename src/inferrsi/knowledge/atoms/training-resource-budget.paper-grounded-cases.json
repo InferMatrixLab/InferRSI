@@ -69,7 +69,7 @@
   },
   "content": {
     "paper-grounded-cases.md": {
-      "path": "playbooks/training-resource-budget/references/papers-20261015/cases/paper-grounded-cases.md"
+      "source_span": true
     }
   }
 }

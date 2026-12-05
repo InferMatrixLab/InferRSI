@@ -220,7 +220,7 @@
   },
   "content": {
     "profile_step.py": {
-      "path": "frameworks/pytorch/sub-skills-profiling-and-debugging-scripts-profile-step.py.txt"
+      "source_span": true
     }
   }
 }

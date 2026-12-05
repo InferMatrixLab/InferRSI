@@ -193,7 +193,7 @@
   },
   "content": {
     "sglang-gdn-causal-conv-contract.md": {
-      "path": "playbooks/kernel-writing-guide/references/sglang-gdn-causal-conv-contract.md"
+      "source_span": true
     }
   }
 }

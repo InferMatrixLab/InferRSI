@@ -93,7 +93,7 @@
   },
   "content": {
     "generation-batch.md": {
-      "path": "engines/generation-cache-lifecycle/references-generation-batch.md"
+      "source_span": true
     }
   }
 }

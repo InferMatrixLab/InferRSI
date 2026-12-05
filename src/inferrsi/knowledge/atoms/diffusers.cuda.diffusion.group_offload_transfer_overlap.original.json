@@ -79,7 +79,7 @@
   },
   "content": {
     "record.json": {
-      "path": "records/diffusers.cuda.diffusion.group_offload_transfer_overlap.json"
+      "source_span": true
     }
   },
   "parts": {

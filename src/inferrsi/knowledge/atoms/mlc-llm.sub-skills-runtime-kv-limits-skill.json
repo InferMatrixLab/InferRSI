@@ -177,7 +177,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "engines/mlc-llm/sub-skills-runtime-kv-limits-skill.md"
+      "source_span": true
     }
   }
 }

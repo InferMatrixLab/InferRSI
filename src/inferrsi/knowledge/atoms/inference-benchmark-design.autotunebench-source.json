@@ -181,7 +181,7 @@
   },
   "content": {
     "autotunebench-source.json": {
-      "path": "playbooks/inference-benchmark-design/references/autotunebench-source.json"
+      "source_span": true
     }
   }
 }
