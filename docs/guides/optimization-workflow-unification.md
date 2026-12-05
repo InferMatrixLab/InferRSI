@@ -167,7 +167,9 @@ New project sessions measure A once per reference epoch, then measure B, C and
 later candidates in submission order. Run `baseline` before `diagnose`. Each
 round checks the retained parent and initial A. Only a passing, strictly better
 candidate becomes the next parent. Final is a new evaluation of the retained
-winner against its recorded acceptance parent and A.
+winner against its recorded acceptance parent and A. Final passes the same
+reference checks as a round, except the completed round limit, before it
+measures the winner.
 
 Use one-shot commands for `service_lifetime.scope = "task_protocol"` or
 `--evaluation-config` for an [attempt-scoped managed service](service-reuse-campaigns.md).
@@ -181,8 +183,14 @@ against A for one-shot campaigns. Its default is zero.
 Use `refresh-references --drift --reason <text>` to remeasure A and the parent
 after a stale or drifted reference, then record a new diagnosis. A refresh keeps
 the remeasured parent as incumbent. Final requires a new candidate to beat it
-in the current epoch. Use `--retry-of <attempt-id>` to repeat a failed refresh
-or retry a candidate whose short check was unavailable. An unqualified round
+in the current epoch. One exception follows a final that stopped on a stale,
+drifted or unavailable reference. The first passing refresh after the last
+round may run even when the round budget is spent. Final can then follow
+directly and is judged against the remeasured A. After a later reference stop,
+a refresh needs a remaining round and an accepted round before final.
+Otherwise close with `final --end-search`. Use
+`--retry-of <attempt-id>` to repeat a failed refresh, or to retry a candidate
+or final whose short check was unavailable. An unqualified round
 keeps its slot on explicit retry or when reused after a reference refresh.
 After `resume` abandons an unresolved candidate, a new submission takes the
 next logical slot. Use `final --end-search --reason <text>` to close an
