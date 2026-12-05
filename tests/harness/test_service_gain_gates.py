@@ -1,13 +1,16 @@
 """Synthetic CPU latency rounds through project intake and the service-reuse manager."""
 
 import json
+from pathlib import Path
 
 import pytest
 
-from inferrsi.apps.cli import main
-from tests.fixtures.campaign_intake import approved_start
+from inferrsi.apps.cli import main, task_intake
+from inferrsi.harness.evaluator.service_evidence import evaluation_reason
+from tests.fixtures.campaign_intake import approved_start, write_start_record
 from tests.fixtures.service_reuse import call, diagnose, settings, submit
 from tests.fixtures.service_reuse import campaign as campaign
+from tests.fixtures.target_review import calibrated_start
 
 
 def start_gain_campaign(
@@ -17,7 +20,10 @@ def start_gain_campaign(
     config["objectives"][0].update(threshold_type=threshold_type, gain_threshold=parent_gain)
     if secondary_final is not None:
         config["objectives"][1]["final_min_improvement_pct"] = secondary_final
+    config["reference_guard"] = {"max_rounds_without_refresh": 8}
     campaign["config"].write_text(json.dumps(config))
+    mode = campaign["start"].index("--evaluation-mode")
+    del campaign["start"][mode : mode + 2]
     args = approved_start(
         campaign["start"],
         overrides={
@@ -30,15 +36,40 @@ def start_gain_campaign(
     campaign["capsys"].readouterr()
 
     plan = json.loads((campaign["root"] / "plan.json").read_text())
+    gate, _ = task_intake.campaign_gate(Path(args[-1]))
+    brief = gate["task_brief"]
+    approved = brief["campaign_launch"]
+    assert "Independent final retest" in brief["performance_target"]
+    assert "30% over the pinned baseline" in brief["performance_target"]
+    unit = "%" if threshold_type == "relative_percent" else "ms"
+    expected_gain = f"a: {parent_gain} {unit} improvement over the current comparison parent"
+    assert expected_gain in brief["candidate_gains"]
+    assert approved["performance_target"] == plan["performance_target"]
     primary = plan["evaluation_settings"]["objectives"][0]
     assert (primary["threshold_type"], primary["gain_threshold"]) == (threshold_type, parent_gain)
     assert plan["performance_target"] == {
         "target_kind": "relative_improvement_pct",
         "target_value": 30,
     }
+    lines = task_intake.render(gate).splitlines()
+    required = [line for line in lines if line.startswith("Required for final retest:")]
+    if secondary_final is None:
+        assert required == []
+    else:
+        assert required == [
+            f"Required for final retest: b (latency): improve by at least {secondary_final}% "
+            "over the pinned baseline"
+        ]
     if threshold_type == "relative_percent":
+        assert not any(line.startswith("Additional candidate prefilter") for line in lines)
+        assert "candidate_min_improvement_pct" not in approved
         assert "candidate_min_improvement_pct" not in plan
     else:
+        assert (
+            f"Additional candidate prefilter: a (latency): at least {approved_min_pct}% "
+            "improvement over the initial reference before quality evaluation"
+        ) in lines
+        assert approved["candidate_min_improvement_pct"] == approved_min_pct
         assert plan["candidate_min_improvement_pct"] == approved_min_pct
 
     baseline = call(campaign, "baseline")["best"]
@@ -117,3 +148,85 @@ def test_secondary_final_gate_is_independent_of_search(campaign, secondary_laten
     assert assessment["performance"]["final_targets"] == {
         "b": {"min_improvement_pct": 20, "passed": expected == "PASS"},
     }
+
+
+def test_prepare_reports_parent_threshold_conflict_separately_from_final(campaign):
+    config = settings()
+    config["objectives"][0]["gain_threshold"] = 30
+    campaign["config"].write_text(json.dumps(config))
+    start = calibrated_start(campaign["start"])
+    path = write_start_record(
+        start,
+        overrides={
+            "acceptance.min_improvement_pct": 1,
+            "protocol.target_kind": "relative_improvement_pct",
+            "protocol.target_value": 30,
+        },
+    )
+    assert main([*start, "--intake", str(path), "--prepare-intake"]) == 2
+    blocked = json.loads(campaign["capsys"].readouterr().out)
+    assert blocked["conflicts"] == [
+        {"field": "acceptance.min_improvement_pct", "approved": 1, "actual": 30}
+    ]
+    assert "comparison_parent" in blocked["message"]
+    assert "protocol.target_value" in blocked["message"]
+    assert not campaign["root"].exists()
+
+
+@pytest.mark.parametrize(
+    ("threshold_type", "parent_gain"), [("relative_percent", 30), ("absolute", 1)]
+)
+def test_legacy_prepared_brief_replays_frozen_gates(campaign, threshold_type, parent_gain):
+    config = settings()
+    config["objectives"][0].update(threshold_type=threshold_type, gain_threshold=parent_gain)
+    campaign["config"].write_text(json.dumps(config))
+    start = calibrated_start(campaign["start"])
+    path = write_start_record(
+        start,
+        overrides={
+            "acceptance.min_improvement_pct": 30,
+            "protocol.target_kind": "relative_improvement_pct",
+            "protocol.target_value": 10,
+        },
+    )
+    args = [*start, "--intake", str(path)]
+    assert main([*args, "--prepare-intake"]) == 0
+    launch = json.loads(campaign["capsys"].readouterr().out)["task_brief"]["campaign_launch"]
+    # Earlier intake approved both percentages in conditions, outside campaign_launch.
+    del launch["performance_target"]
+    launch.pop("candidate_min_improvement_pct", None)
+    brief = task_intake.prepare_launch(path, task_intake.read_record(path), launch)["task_brief"]
+    assert (
+        main(
+            [
+                "task",
+                "intake",
+                "answer",
+                "--record",
+                str(path),
+                "--question",
+                brief["id"],
+                "--value",
+                "approve",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    campaign["capsys"].readouterr()
+    assert main(args) == 0
+    campaign["capsys"].readouterr()
+    call(campaign, "baseline")
+    diagnose(campaign)
+    observation = submit(campaign, a=85)["latest_observation"]
+    root = campaign["root"]
+    plan = json.loads((root / "plan.json").read_bytes())
+    expected_prefilter = 30 if threshold_type == "absolute" else None
+    assert plan.get("candidate_min_improvement_pct") == expected_prefilter
+    assert plan["performance_target"]["target_value"] == 10
+    gain = observation["assessment"]["performance"]["metrics"]["a"]["gain_passed"]
+    assert gain is (threshold_type == "absolute")
+    assert observation["assessment"]["verdict"] == "FAIL"
+    assert not (root / observation["path"] / "execution/quality/result.json").exists()
+    record = json.loads((root / observation["path"] / "observation.json").read_bytes())
+    assert evaluation_reason(root, plan, record) is None
