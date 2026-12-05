@@ -117,7 +117,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "engines/lithos-metal/references-source-notes.md"
+      "source_span": true
     }
   }
 }

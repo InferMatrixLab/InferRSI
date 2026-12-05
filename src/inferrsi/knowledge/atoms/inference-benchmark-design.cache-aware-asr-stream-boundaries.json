@@ -137,7 +137,7 @@
   },
   "content": {
     "cache-aware-asr-stream-boundaries.md": {
-      "path": "playbooks/inference-benchmark-design/references/cache-aware-asr-stream-boundaries.md"
+      "source_span": true
     }
   }
 }

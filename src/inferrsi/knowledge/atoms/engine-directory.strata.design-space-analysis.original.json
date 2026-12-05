@@ -63,7 +63,7 @@
   },
   "content": {
     "design-space-analysis.md": {
-      "path": "engines/strata/references/design-space-analysis.md"
+      "source_span": true
     }
   }
 }

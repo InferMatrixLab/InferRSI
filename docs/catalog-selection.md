@@ -30,7 +30,7 @@ An empty selection is valid.
 
 ### Source wiring
 
-`knowledge/catalog_selection.py` owns the snapshot, pins and delivery.
+`knowledge/atomic/catalog_selection.py` owns the snapshot, pins and delivery.
 `apps/workflows/catalog_selection.py` binds the reader through
 `open_catalog_selection` for both entry points and checks both selection replies
 against the prepared snapshot before calling `complete`. It uses the same verified

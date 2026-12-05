@@ -215,7 +215,7 @@ def test_collect_and_read_explicit_source_use_their_own_authority(
     generation = build_release(make_author_root(tmp_path), target, permits=allow)
     bundled_seal = digest((target / SEAL).read_bytes()) if selection == "host" else None
     monkeypatch.setattr(
-        atomic_generation, "__file__", str(tmp_path / "knowledge/atomic_generation.py"),
+        atomic_generation, "__file__", str(tmp_path / "knowledge/atomic/generation.py"),
     )
     if selection == "release-wheel":
         monkeypatch.delenv("INFERRSI_KNOWLEDGE_GENERATION", raising=False)

@@ -175,7 +175,7 @@
   },
   "content": {
     "audit_generation_evidence.py": {
-      "path": "engines/mlx-swift-lm/sub-skills-generation-lifecycle-scripts-audit-generation-evidence.py.txt"
+      "source_span": true
     }
   }
 }

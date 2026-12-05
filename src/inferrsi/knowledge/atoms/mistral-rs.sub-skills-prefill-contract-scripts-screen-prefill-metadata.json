@@ -154,7 +154,7 @@
   },
   "content": {
     "screen_prefill_metadata.py": {
-      "path": "engines/mistral-rs/sub-skills-prefill-contract-scripts-screen-prefill-metadata.py.txt"
+      "source_span": true
     }
   }
 }

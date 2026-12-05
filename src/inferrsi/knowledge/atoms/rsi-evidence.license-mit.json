@@ -83,7 +83,7 @@
   },
   "content": {
     "LICENSE-MIT.md": {
-      "path": "workflows/rsi-evidence/references/loopx-goal-governance/LICENSE-MIT.md"
+      "source_span": true
     }
   }
 }

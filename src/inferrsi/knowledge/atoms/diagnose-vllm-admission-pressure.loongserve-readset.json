@@ -61,7 +61,7 @@
   },
   "content": {
     "loongserve-readset.md": {
-      "path": "engines/diagnose-vllm-admission-pressure/references/papers-20261015/references/loongserve-readset.md"
+      "source_span": true
     }
   }
 }

@@ -12,6 +12,7 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -42,15 +43,9 @@ def installed_plans(tmp_path_factory):
             guide = relative == "SKILL.md"
             part = "original" if guide else PurePosixPath(relative).stem
             descriptor = ATOMS / f"{name}.{part}.json"
-            shutil.copyfile(descriptor, authored / "atoms" / descriptor.name)
-            body = (PurePosixPath("playbooks", name + ".md") if guide
-                    else PurePosixPath("playbooks", name, relative))
-            raw = (ATOMS / body).read_bytes()
+            raw = stage_library_atom(descriptor, authored, release)
             logical = PurePosixPath("playbooks/planning", name, relative)
             released[logical.as_posix()] = digest(raw)
-            for path in (authored / "atoms" / body, release / LIBRARY / logical):
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(raw)
         assert digest(canonical(released)) == expected["resource_set_sha256"]
     target = root / "installed"
     generation = build_generation(authored, target, permits=allow,

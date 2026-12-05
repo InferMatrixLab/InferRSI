@@ -61,7 +61,7 @@
   },
   "content": {
     "preemption-under-kv-pressure.md": {
-      "path": "engines/diagnose-vllm-admission-pressure/references/papers-20261015/cases/preemption-under-kv-pressure.md"
+      "source_span": true
     }
   }
 }

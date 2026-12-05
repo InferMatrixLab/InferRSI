@@ -10,6 +10,7 @@ from inferrsi.harness.evaluator.project import assess_project_sequential
 from inferrsi.harness.manager import _sequential_project as sequential
 from inferrsi.knowledge.ranking_policy import managed_ranking_policy
 from tests.fixtures.diagnosis import diagnosis_evidence, diagnosis_steps
+from tests.fixtures.target_review import calibrated_request
 
 
 @pytest.fixture
@@ -66,7 +67,7 @@ Path(result).write_text(json.dumps(data))
                        quality_benchmark="fixture", quality_key="correct", scope="cpu",
                        direction="maximize", min_improvement_pct=1, repetitions=1, warmups=0,
                        reference_guard=(guard if guard is not None else {"max_age_seconds": 120}))
-        return run(manager.StartProjectSession, **{**options, **overrides})
+        return run(calibrated_request, **{**options, **overrides})
 
     def diagnose():
         return run(manager.DiagnoseSession, bottleneck="Measured operation", evidence=evidence)
@@ -88,6 +89,23 @@ def _short_check():
     return {"command": ["{python}", "{protocol}/evaluate.py", "short", "{baseline}", "{result}"],
             "metric_key": "metric", "unit": "ms", "max_drift_pct": 5,
             "check_point": "before_comparison"}
+
+
+def test_failed_review_preserves_concurrent_output_and_original_error(one_shot, monkeypatch):
+    from inferrsi.harness.evaluator import project_objectives
+
+    root = one_shot.root
+
+    def reject(*args, **kwargs):
+        root.mkdir(exist_ok=True)
+        (root / "other-output").write_text("keep")
+        raise ValueError("calibration rejected during freeze")
+
+    monkeypatch.setattr(project_objectives, "review_one_shot_targets", reject)
+    with pytest.raises(ValueError, match="calibration rejected during freeze"):
+        one_shot.start()
+    assert (root / "other-output").read_text() == "keep"
+    assert list(root.iterdir()) == [root / "other-output"]
 
 
 def test_sequential_round_exports_its_diagnosis_trace(one_shot, tmp_path):

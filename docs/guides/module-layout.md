@@ -313,10 +313,10 @@ The manifest keeps all nine records and root `catalog`'s two routes,
 unchanged, under the C2 entry of its `revision_history` as
 `retired_compatibility_pairs` and `retired_catalog_two_routes`.
 An import of the leaf from inside `inferrsi.knowledge`, for example from
-`inferrsi/knowledge/catalog.py`, is intra-closure and was never an exception.
+`inferrsi/knowledge/atomic/source_catalog.py`, is intra-closure and was never an exception.
 The leaf's own import rule and `REPO_TYPES` object identity govern it.
 `REPO_TYPES` is the same tuple object in the leaf,
-`inferrsi.knowledge.catalog` and the moved parser `inferrsi.apps.cli.arguments`.
+`inferrsi.knowledge.atomic.source_catalog` and the moved parser `inferrsi.apps.cli.arguments`.
 
 - **Shell shape.** No shell exists after R1. The rule is kept for a pair that
   review stages again, and `tests/repository/test_first_wave_isolation_policy.py` still

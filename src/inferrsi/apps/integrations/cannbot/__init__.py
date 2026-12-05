@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from ....knowledge.channels import (
+from ....knowledge.atomic.channels import (
     ChannelHit,
     ChannelRequest,
     ChannelResult,

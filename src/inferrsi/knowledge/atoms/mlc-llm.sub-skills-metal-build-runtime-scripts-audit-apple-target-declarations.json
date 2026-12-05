@@ -177,7 +177,7 @@
   },
   "content": {
     "audit_apple_target_declarations.py": {
-      "path": "engines/mlc-llm/sub-skills-metal-build-runtime-scripts-audit-apple-target-declarations.py.txt"
+      "source_span": true
     }
   }
 }

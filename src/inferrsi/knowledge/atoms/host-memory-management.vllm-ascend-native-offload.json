@@ -92,7 +92,7 @@
   },
   "content": {
     "vllm-ascend-native-offload.md": {
-      "path": "platforms/host-memory-management/references/vllm-ascend-native-offload.md"
+      "source_span": true
     }
   }
 }

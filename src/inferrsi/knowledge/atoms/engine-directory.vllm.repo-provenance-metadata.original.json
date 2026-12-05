@@ -63,7 +63,7 @@
   },
   "content": {
     "repo-provenance.json": {
-      "path": "engines/vllm/references/repo-provenance.json"
+      "source_span": true
     }
   }
 }

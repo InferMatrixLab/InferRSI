@@ -100,7 +100,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "engines/deepinfer/budget-speculative-verification/source-notes.md"
+      "source_span": true
     }
   }
 }

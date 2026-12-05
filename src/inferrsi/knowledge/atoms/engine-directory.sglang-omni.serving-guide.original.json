@@ -63,7 +63,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "engines/sglang-omni/sub-skills/sglang-omni-serving/SKILL.md"
+      "source_span": true
     }
   }
 }

@@ -63,7 +63,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/strata/references/troubleshooting.md"
+      "source_span": true
     }
   }
 }

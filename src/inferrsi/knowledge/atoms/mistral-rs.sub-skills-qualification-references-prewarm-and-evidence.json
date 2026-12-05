@@ -154,7 +154,7 @@
   },
   "content": {
     "prewarm-and-evidence.md": {
-      "path": "engines/mistral-rs/sub-skills-qualification-references-prewarm-and-evidence.md"
+      "source_span": true
     }
   }
 }

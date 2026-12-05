@@ -100,7 +100,7 @@
   },
   "content": {
     "pytorch-LICENSE.md": {
-      "path": "platforms/host-memory-management/references/pytorch-LICENSE.md"
+      "source_span": true
     }
   }
 }

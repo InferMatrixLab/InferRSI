@@ -63,7 +63,7 @@
   },
   "content": {
     "LICENSE": {
-      "path": "engines/sglang-omni/LICENSE"
+      "source_span": true
     }
   }
 }

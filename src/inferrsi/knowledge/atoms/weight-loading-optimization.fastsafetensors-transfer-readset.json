@@ -114,7 +114,7 @@
   },
   "content": {
     "fastsafetensors-transfer-readset.md": {
-      "path": "playbooks/weight-loading-optimization/references/fastsafetensors-transfer-readset.md"
+      "source_span": true
     }
   }
 }

@@ -63,7 +63,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "engines/vllm-omni/sub-skills/omni-architecture/SKILL.md"
+      "source_span": true
     }
   }
 }

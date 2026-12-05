@@ -181,7 +181,7 @@
   },
   "content": {
     "record.json": {
-      "path": "records/deepinfer.common.llm.zero_overhead_deferred_scheduling.json"
+      "source_span": true
     }
   },
   "parts": {

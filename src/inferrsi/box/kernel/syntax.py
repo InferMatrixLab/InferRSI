@@ -120,6 +120,12 @@ def declarations(nodes):
     return Counter(name for node in nodes for name in names(node))
 
 
+def exact_type(value, *types):
+    """Compare runtime types by identity without calling application metaclasses."""
+    kind = type(value)
+    return any(kind is base for base in types)
+
+
 def raw_namespace(obj):
     """Read a real module or class dictionary without descriptor lookup on its type."""
     owner = ModuleType if issubclass(type(obj), ModuleType) else type

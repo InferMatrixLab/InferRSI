@@ -308,7 +308,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "platforms/reason-hopper-kernels.md"
+      "source_span": true
     }
   },
   "parts": {

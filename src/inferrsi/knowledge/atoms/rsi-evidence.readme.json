@@ -79,7 +79,7 @@
   },
   "content": {
     "README.md": {
-      "path": "workflows/rsi-evidence/references/loopx-goal-governance/README.md"
+      "source_span": true
     }
   }
 }

@@ -49,7 +49,7 @@
   },
   "content": {
     "repo-provenance.md": {
-      "path": "engines/husky/references/repo-provenance.md"
+      "source_span": true
     }
   }
 }

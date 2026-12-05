@@ -184,7 +184,7 @@
   },
   "content": {
     "tvm-license.md": {
-      "path": "engines/mlc-llm/references-tvm-license.md"
+      "source_span": true
     }
   }
 }

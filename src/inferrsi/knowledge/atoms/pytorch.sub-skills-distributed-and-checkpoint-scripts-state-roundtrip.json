@@ -220,7 +220,7 @@
   },
   "content": {
     "state_roundtrip.py": {
-      "path": "frameworks/pytorch/sub-skills-distributed-and-checkpoint-scripts-state-roundtrip.py.txt"
+      "source_span": true
     }
   }
 }

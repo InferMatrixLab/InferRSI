@@ -2,6 +2,7 @@
 
 import copy
 import json
+from math import nextafter
 
 import pytest
 
@@ -199,3 +200,118 @@ def test_metric_evidence_requires_finite_domain_valid_numbers(bad):
     }
     with pytest.raises(ValueError):
         evaluator.aggregate_service_measurements(config, [doc], "candidate")
+
+
+@pytest.mark.parametrize("invalid", [-1, True, "20", None, float("inf"), float("nan")])
+def test_final_min_improvement_requires_finite_nonnegative_percentage(invalid):
+    from inferrsi.harness.executor.serving._plan import validate_service_settings
+    from tests.fixtures.service_reuse import settings
+
+    config = settings()
+    config["objectives"][1]["final_min_improvement_pct"] = invalid
+    with pytest.raises(ValueError):
+        validate_service_settings(config)
+
+
+@pytest.mark.parametrize(("direction", "baseline", "candidate", "passed"), [
+    ("minimize", 1.019, 0.3057, True),
+    ("minimize", 1.019, nextafter(0.3057, 1.0), False),
+    ("minimize", 1.019, 0.3058, False),
+    ("maximize", 1.5, 2.55, True),
+    ("maximize", 1.5, nextafter(2.55, 0.0), False),
+])
+def test_service_relative_targets_include_the_exact_decimal_boundary(
+    direction, baseline, candidate, passed,
+):
+    metric = objective(direction)
+    plan = {"evaluation_settings": {"ranking": ["a"], "objectives": [metric]}}
+    attempt = {"role": "final", "initial": {"measurements": {"values": {"a": baseline}}}}
+    measured = {"values": {"a": candidate}}
+    target = {"target_kind": "relative_improvement_pct", "target_value": 70}
+    primary = evaluator.service_trial_gate(
+        {**plan, "performance_target": target}, attempt, measured
+    )
+    assert primary["passed"] is passed
+    search = evaluator.service_trial_gate(
+        {**plan, "candidate_min_improvement_pct": 70}, {**attempt, "role": "candidate"}, measured
+    )
+    assert search["passed"] is passed
+
+    metric["final_min_improvement_pct"] = 70
+    gate = evaluator.service_trial_gate(plan, attempt, measured)
+    assert gate["passed"] is passed
+    assert gate["final_targets"]["a"]["passed"] is passed
+
+
+def test_final_min_improvement_uses_refreshed_reference_and_each_direction():
+    a, b = objective(), {**objective(), "id": "b", "direction": "maximize",
+                          "final_min_improvement_pct": 25}
+    plan = {"stage_refresh_final_baseline": True,
+            "evaluation_settings": {"ranking": ["a"], "objectives": [a,b]}}
+    initial = {"measurements": {"values": {"a": 100, "b": 200}}}
+    refreshed = {"measurements": {"values": {"a": 90, "b": 100}}}
+    attempt = {"role":"final", "initial":initial}
+    measured = {"values": {"a": 70, "b": 125}}
+    gate = evaluator.service_trial_gate(plan, attempt, measured, final_baseline=refreshed)
+    assert gate["passed"] and gate["final_targets"]["b"]["passed"]
+    refreshed["measurements"]["values"]["b"] = 0
+    with pytest.raises(ValueError, match="baseline"):
+        evaluator.service_trial_gate(plan, attempt, measured, final_baseline=refreshed)
+
+
+@pytest.mark.parametrize(("updates", "error"), [
+    ({"baseline_samples": [100, 104]}, "indistinguishable_from_baseline"),
+    ({"baseline_samples": [100]}, "repeated baseline"),
+    ({"baseline_samples": [True, 100]}, "repeated baseline"),
+    ({"attainable_value": None}, "calibrated attainable value"),
+    ({"unit": "seconds"}, "not comparable"),
+    ({"calibration_evidence": " "}, "calibration evidence"),
+    ({"method": "theoretical_peak"}, "measurement or calibrated projection"),
+])
+def test_unsupported_target_calibration(tmp_path, updates, error):
+    from inferrsi.harness.evaluator.project_objectives import review_targets
+    from tests.fixtures.target_review import calibration, write_review
+
+    ctx = {"scope": "test"}
+    obj = {**objective(kind="absolute"), "aggregate": "mean", "key": "metric"}
+    record = {**calibration("ms", "minimize"), "threshold_type": "absolute",
+              "baseline_samples": [100, 100], "attainable_value": 90, **updates}
+    path = tmp_path / "goal.json"
+    write_review(path, ctx, {"a": record}, {"a": 4})
+    with pytest.raises(ValueError, match=error):
+        review_targets(path, ctx, [obj])
+
+
+def test_percentage_point_review_uses_native_units_and_the_service_aggregate(tmp_path):
+    from inferrsi.harness.evaluator.project_objectives import review_targets
+    from tests.fixtures.target_review import calibration, write_review
+
+    obj = {**objective("maximize", "percentage_point"), "key": "metric", "unit": "%",
+           "aggregate": "mean", "scenario": "a", "domain": {"min": 0, "max": 100}}
+    context = {"scope": "test"}
+    calibrated = {**calibration("%", "maximize"), "threshold_type": "percentage_point",
+                  "aggregate": "mean", "scenario": "a", "baseline_samples": [90, 90, 93],
+                  "attainable_value": 95}
+    path = tmp_path / "goals.json"
+    write_review(path, context, {"a": calibrated}, {"a": 4})
+    row = review_targets(path, context, [obj])["objectives"]["a"]
+    assert (row["decision"], row["baseline"], row["observed_noise"], row["attainable_gain"]) == (
+        "supported", 91, 3, 4,
+    )
+
+
+@pytest.mark.parametrize("target", [70, nextafter(70, 100)])
+def test_relative_target_must_exceed_recorded_baseline_spread(tmp_path, target):
+    from inferrsi.harness.evaluator.project_objectives import review_targets
+    from tests.fixtures.target_review import calibration, write_review
+
+    obj = dict(objective("maximize"), gain_threshold=target, aggregate="median", key="metric")
+    record = {**calibration("ms", "maximize"), "baseline_samples": [0.3057, 1.019, 1.019],
+              "attainable_value": 2.038}
+    path = tmp_path / "goals.json"
+    write_review(path, {}, {"a": record}, {"a": target})
+    if target == 70:
+        with pytest.raises(ValueError, match="indistinguishable_from_baseline"):
+            review_targets(path, {}, [obj])
+    else:
+        assert review_targets(path, {}, [obj])["objectives"]["a"]["decision"] == "supported"

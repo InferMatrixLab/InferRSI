@@ -336,7 +336,7 @@
   },
   "content": {
     "task-benchmark-selection.md": {
-      "path": "playbooks/inference-benchmark-design/references/task-benchmark-selection.md"
+      "source_span": true
     }
   }
 }

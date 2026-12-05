@@ -220,7 +220,7 @@
   },
   "content": {
     "repo-provenance.md": {
-      "path": "frameworks/pytorch/references-repo-provenance.md"
+      "source_span": true
     }
   }
 }

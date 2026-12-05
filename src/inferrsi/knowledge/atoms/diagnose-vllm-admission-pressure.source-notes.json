@@ -61,7 +61,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "engines/diagnose-vllm-admission-pressure/references/source-notes.md"
+      "source_span": true
     }
   }
 }

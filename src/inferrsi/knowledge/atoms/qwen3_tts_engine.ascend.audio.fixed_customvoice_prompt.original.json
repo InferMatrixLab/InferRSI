@@ -95,7 +95,7 @@
   },
   "content": {
     "record.json": {
-      "path": "records/qwen3_tts_engine.ascend.audio.fixed_customvoice_prompt.json"
+      "source_span": true
     }
   },
   "parts": {

@@ -15,6 +15,7 @@ from inferrsi.apps.workflows.knowledge import read_selection
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.decision_cards import DecisionSource, UnknownFinding
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root, write_json
 from tests.knowledge.test_atomic_reader import allow
 
@@ -102,7 +103,7 @@ def test_case_atoms_keep_both_complete_sources_and_the_original_credit(originals
         assert meta["sources"][1:] == record["sources"]
         old_path = row["case_aliases"][resource]
         raw = originals[old_path]
-        assert (ATOMS / descriptor["content"][resource]["path"]).read_bytes() == raw
+        assert descriptor["content"][resource] == {"source_span": True}
         assert meta["entrypoint"] == resource
         pin = meta["sources"][0]
         assert (pin["commit"], pin["sha256"]) == (RELEASE_COMMIT, digest(raw))
@@ -115,12 +116,12 @@ def test_case_atoms_keep_both_complete_sources_and_the_original_credit(originals
 
 
 @pytest.mark.parametrize(("ref", "index"), FINDINGS)
-def test_one_finding_and_its_shared_fields_reproduce_the_released_card(ref, index):
+def test_one_finding_and_its_shared_fields_reproduce_the_released_card(originals, ref, index):
     row = CASES[ref]
     expected = row["findings"][index]
     identity = ref.partition(":")[2]
     descriptor = json.loads((ATOMS / (identity + ".original.json")).read_bytes())
-    raw = (ATOMS / descriptor["content"]["case.json"]["path"]).read_bytes()
+    raw = originals[row["case_aliases"]["case.json"]]
     shared = {}
     for name in ("origin-state", "sources", "applicability", "limits-attribution"):
         part = descriptor["parts"][name]
@@ -156,10 +157,9 @@ def case_sources(root, originals):
         name = ref.partition(":")[2]
         for suffix in ("original", "guide"):
             filename = f"{name}.{suffix}.json"
-            shutil.copyfile(ATOMS / filename, author / "atoms" / filename)
+            stage_library_atom(ATOMS / filename, author, release)
         shutil.copyfile(ATOMS.parent / "compositions" / (name + ".json"),
                         author / "compositions" / (name + ".json"))
-    shutil.copytree(ATOMS / "casebooks", author / "atoms/casebooks")
     return author, release
 
 

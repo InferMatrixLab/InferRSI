@@ -51,7 +51,7 @@
   },
   "content": {
     "body.json": {
-      "text": "{\n  \"task\": \"derived-engine\",\n  \"title\": \"Build an engine derived from an existing runtime\",\n  \"choose_when\": \"The deliverable reuses the execution core of vLLM, vLLM-Omni or another pinned parent, as in a DeepInfer-like extension.\",\n  \"required_inputs\": [\n    \"parent repository, revision and retained modules\",\n    \"delta in model or scheduling contract\",\n    \"target hardware and workload\",\n    \"reference parent behavior\"\n  ],\n  \"steps\": [\n    \"Identify inherited execution paths and replacement seams.\",\n    \"Define compatibility for configuration, responses and state ownership.\",\n    \"Compare outputs and performance to the pinned parent on the same inputs.\"\n  ],\n  \"acceptance_evidence\": \"A runnable derived-engine slice, a parent-versus-fork delta and reproducible parity/benchmark results.\",\n  \"candidate_skill_ids\": [\n    \"repository-evolution-analysis\",\n    \"bound-windowed-attention-replay\",\n    \"budget-speculative-verification\",\n    \"inference-benchmark-design\"\n  ]\n}\n"
+      "source_span": true
     }
   }
 }

@@ -10,6 +10,7 @@ import pytest
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import RELEASE, allow
 
@@ -45,13 +46,8 @@ def research_installation(tmp_path_factory):
         suffix = "original" if guide else Path(original).stem
         identity = f"{COLLECTION}.{suffix}"
         descriptor = identity + ".json"
-        local = Path("workflows", COLLECTION, "guide.md" if guide else original)
-        raw = (ATOMS / local).read_bytes()
+        raw = stage_library_atom(ATOMS / descriptor, authors, release)
         assert hashlib.sha256(raw).hexdigest() == digest
-        shutil.copyfile(ATOMS / descriptor, authors / "atoms" / descriptor)
-        for path in (authors / "atoms" / local, release / (PREFIX + original)):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(raw)
         refs["package:" + identity] = (original, raw)
 
     target = root / "installed"

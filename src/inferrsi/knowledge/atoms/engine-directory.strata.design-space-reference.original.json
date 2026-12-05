@@ -63,7 +63,7 @@
   },
   "content": {
     "design-space.md": {
-      "path": "engines/strata/sub-skills/design-space/references/design-space.md"
+      "source_span": true
     }
   }
 }

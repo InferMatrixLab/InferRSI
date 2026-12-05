@@ -100,7 +100,7 @@
   },
   "content": {
     "pytorch-host-copy.md": {
-      "path": "platforms/host-memory-management/references/pytorch-host-copy.md"
+      "source_span": true
     }
   }
 }

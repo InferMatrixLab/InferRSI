@@ -17,8 +17,8 @@ import uuid
 from importlib.resources import files
 from pathlib import Path
 
-from ...knowledge.atomic_generation import InstalledGeneration
-from ...knowledge.atomic_reader import AtomicReader
+from ...knowledge.atomic.generation import InstalledGeneration
+from ...knowledge.atomic.reader import AtomicReader
 from ..storage.artifacts import file_lock
 from . import intake_contract as intake
 

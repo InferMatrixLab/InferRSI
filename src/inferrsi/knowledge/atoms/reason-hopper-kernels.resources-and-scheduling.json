@@ -308,7 +308,7 @@
   },
   "content": {
     "resources-and-scheduling.md": {
-      "path": "platforms/reason-hopper-kernels/references/resources-and-scheduling.md"
+      "source_span": true
     }
   }
 }

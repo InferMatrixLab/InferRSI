@@ -147,7 +147,7 @@
   },
   "content": {
     "justgoal-source.json": {
-      "path": "playbooks/inference-benchmark-design/references/justgoal-source.json"
+      "source_span": true
     }
   }
 }

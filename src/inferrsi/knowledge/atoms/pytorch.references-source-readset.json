@@ -220,7 +220,7 @@
   },
   "content": {
     "source-readset.json": {
-      "path": "frameworks/pytorch/references-source-readset.json"
+      "source_span": true
     }
   }
 }

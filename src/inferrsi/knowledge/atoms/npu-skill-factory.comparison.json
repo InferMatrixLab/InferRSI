@@ -90,7 +90,7 @@
   },
   "content": {
     "COMPARISON.md": {
-      "path": "workflows/npu-skill-factory/references/papers-20261015/COMPARISON.md"
+      "source_span": true
     }
   }
 }

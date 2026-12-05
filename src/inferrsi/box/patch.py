@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Literal
 
 from .protocol import MAX_SOURCE_BYTES, BoxError, fields, identifier
@@ -20,6 +20,10 @@ def validate_source(source: object) -> str:
     return source
 
 
+def _field_name(name):
+    return isinstance(name, str) and name.isidentifier() and not name.startswith("__")
+
+
 @dataclass(frozen=True)
 class PatchSpec:
     patch_id: str
@@ -33,9 +37,12 @@ class PatchSpec:
     candidate_revision: str | None = None
     role: str = "worker"
     action: Literal["edit", "create"] = "edit"
+    repairs: dict[str, dict] = field(default_factory=dict, hash=False)
 
     def payload(self) -> dict:
         value = asdict(self)
+        if not self.repairs:
+            del value["repairs"]
         if self.role == "worker":
             del value["role"]
         if self.action == "edit":
@@ -45,7 +52,7 @@ class PatchSpec:
     @classmethod
     def parse(cls, value: object) -> PatchSpec:
         if isinstance(value, dict):
-            value = {"role": "worker", "action": "edit", "targets": (), **value}
+            value = {"role": "worker", "action": "edit", "targets": (), "repairs": {}, **value}
         value = fields(value, set(cls.__dataclass_fields__))
         if value["role"] not in ("worker", "core", "all"):
             raise BoxError("invalid_request", "patch role must be worker, core or all")
@@ -79,6 +86,34 @@ class PatchSpec:
         for revision in revisions:
             if revision is not None:
                 identifier(revision)
+        repairs = value["repairs"]
+        if not isinstance(repairs, dict) or (repairs and (targets or value["action"] != "edit")):
+            raise BoxError("invalid_request", "instance repairs require a structural module edit")
+        for owner, assignments in repairs.items():
+            if not _field_name(owner) or not isinstance(assignments, dict):
+                raise BoxError("invalid_request", "invalid repair owner or field map")
+            for name, rule in assignments.items():
+                if not _field_name(name) or not isinstance(rule, dict):
+                    raise BoxError("invalid_request", "invalid instance field repair")
+                if rule.keys() == {"value"} and type(rule["value"]) in (
+                    str,
+                    int,
+                    float,
+                    bool,
+                    type(None),
+                ):
+                    continue
+                path = rule.get("from")
+                if (
+                    rule.keys() != {"from"}
+                    or not isinstance(path, str)
+                    or len(parts := path.split(".")) < 2
+                    or parts[0] not in ("instance", "worker")
+                    or not all(_field_name(part) for part in parts[1:])
+                ):
+                    raise BoxError(
+                        "invalid_request", "repair requires a scalar value or an owned field path"
+                    )
         validate_source(value["source"])
         return cls(**{**value, "targets": targets})
 
@@ -152,6 +187,7 @@ def install_summary(payload: dict) -> dict:
             "targets": list(edit.targets),
             "baseline_revision": edit.baseline_revision,
             "candidate_revision": edit.candidate_revision,
+            **({"repairs": edit.repairs} if edit.repairs else {}),
             **({"action": "create"} if edit.action == "create" else {}),
         }
         for edit in edits

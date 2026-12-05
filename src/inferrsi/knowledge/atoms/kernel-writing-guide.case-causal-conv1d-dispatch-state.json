@@ -118,7 +118,7 @@
   },
   "content": {
     "causal-conv1d-dispatch-state.md": {
-      "path": "playbooks/kernel-writing-guide/cases/causal-conv1d-dispatch-state.md"
+      "source_span": true
     }
   }
 }

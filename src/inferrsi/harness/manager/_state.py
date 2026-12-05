@@ -120,6 +120,8 @@ def _control(root):
                 or manifest.get("protocol_id") != plan["evaluation_settings"]["protocol_id"]
                 or (not state.get("stage_index") and
                     state.get("protocol_id") != manifest["protocol_id"])
+                or manifest.get("profiler") != plan.get("profiler")
+                or plan.get("profiler") != plan["evaluation_settings"].get("profiler")
                 or manifest.get("diagnosis_required", False)
                 != plan.get("diagnosis_required", False)
                 or manifest.get("allow_final_continuation") != plan.get("allow_final_continuation")
@@ -851,9 +853,12 @@ def _commit_knowledge(root, ticket, delivery, *, external_search=None, retained_
     if (context.get("retrieval", {}).get("entrypoint") == "read"
             or (request.get("mode") == "pinned_selection" and "search_ref" in request)):
         retained["search_ref"] = request["search_ref"]
+    service_mode = plan.get("evaluation_mode") == "service_reuse"
     if "stage_id" in state:
         retained.update(reference_epoch=ticket.reference_epoch, stage_id=state["stage_id"])
-    service_mode = plan.get("evaluation_mode") == "service_reuse"
+    elif service_mode:
+        # Prove a later round citation against the epoch that delivered the material.
+        retained["reference_epoch"] = ticket.reference_epoch
     if service_mode:
         service_io.no_fingerprints(context)
         path = service_io.safe_path(root, reference["path"])
@@ -975,6 +980,61 @@ def _validate_knowledge_refs(root, contexts, refs):
                 or capture["request"].get("search_ref") != reference["search_ref"]
             ):
                 raise ValueError("Cite a scoped Read receipt; legacy captures are audit-only")
+
+
+def _validate_service_round_refs(root, state, refs):
+    """Accept only local Read receipts of this session and reference epoch.
+
+    The registered context path is the whole same-session check: another
+    session's receipt, an unknown path or a traversal attempt never resolves.
+    """
+    if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
+        raise ValueError("Knowledge references must be a list of delivered references")
+    if len(set(refs)) != len(refs):
+        raise ValueError("Cite unique delivered knowledge references")
+    registered = {entry["path"]: entry for entry in state["contexts"]}
+    searches = {entry["path"] for entry in state["contexts"]
+                if entry.get("kind") == "knowledge_search"}
+    epoch = state.get("reference_epoch")
+    for ref in refs:
+        path, separator, item = ref.partition("#")
+        reference = registered.get(path)
+        if reference is None:
+            raise ValueError("Cite a Read receipt retained by this service-reuse session")
+        if reference.get("kind") != "delivered_context":
+            raise ValueError("Cite a local Read receipt, not a Find or external result")
+        search_ref = reference.get("search_ref")
+        if not isinstance(search_ref, str) or search_ref not in searches:
+            raise ValueError("Cite a local Read receipt retained from a registered Find")
+        if reference.get("reference_epoch") != epoch:
+            raise ValueError(
+                "Cite a Read receipt from the current reference epoch; "
+                "read the material again after refreshing references"
+            )
+        if "stage_id" in state and reference.get("stage_id") != state["stage_id"]:
+            raise ValueError("Cite a Read receipt from the current evaluation stage")
+        capture = service_io.read(service_io.safe_path(root, path))
+        retrieval, request = capture.get("retrieval"), capture.get("request")
+        if (
+            not isinstance(retrieval, dict) or retrieval.get("entrypoint") != "read"
+            or not isinstance(request, dict) or request.get("search_ref") != search_ref
+        ):
+            raise ValueError("Cite a scoped Read receipt from this service-reuse session")
+        contexts = capture.get("contexts")
+        if not isinstance(contexts, list) or not any(
+            isinstance(entry, dict)
+            and any(
+                isinstance(resource, dict) and resource.get("content")
+                for resource in entry.get("resources") or ()
+            )
+            for entry in contexts
+        ):
+            raise ValueError("Cite a Read receipt that delivered resources")
+        if separator and not any(
+            isinstance(entry, dict) and entry.get("ref") == item for entry in contexts
+        ):
+            raise ValueError("Cite an item delivered by this Read receipt")
+    return list(refs)
 
 
 def _usage_record(source, *, fingerprint=True):
@@ -2205,6 +2265,7 @@ def _service_initialize(root, plan):
             "managed_optimization": True,
             "evaluation_mode": "service_reuse",
             "protocol_id": state["protocol_id"],
+            **({"profiler": plan["profiler"]} if "profiler" in plan else {}),
             "diagnosis_required": plan.get("diagnosis_required", False),
             **_execution_plan_view(plan),
             **({"ranking_policy": plan["ranking_policy"]} if "ranking_policy" in plan else {}),
@@ -2288,6 +2349,15 @@ def _service_load(root, plan, state, *, read_only=False, observed_contexts=None)
             raise ValueError("Retained attempt and control record disagree")
         if attempt["kind"] == "round":
             _check_activity_diagnosis(plan, diagnoses, attempt)
+        if attempt.get("knowledge_refs"):
+            submitted = {ref["path"]: ref for ref in attempt.get("contexts", ())}
+            known = {context["path"]: context for context in state["contexts"]}
+            for citation in attempt["knowledge_refs"]:
+                path = citation.partition("#")[0]
+                if path not in submitted or submitted[path] != known.get(path):
+                    raise ValueError(
+                        "Cited knowledge receipt is absent from the attempt snapshot"
+                    )
     for attempt in state.get("unrun_attempts", ()):
         if not service_observations.matches_control(root, attempt):
             raise ValueError("Retained static-only attempt and control record disagree")
@@ -2345,7 +2415,10 @@ def _service_profiling(root, attempt, *, published=None):
     )
     if not profile:
         return {"available": False}
-    return {"available": True, "result": profile["result"], "artifacts": profile["artifacts"]}
+    view = {"available": True, "result": profile["result"], "artifacts": profile["artifacts"]}
+    if "profile_evidence" in profile and service_io.read(root / "plan.json").get("profiler"):
+        view["capture_id"] = profile["profile_evidence"]["capture_id"]
+    return view
 
 
 def _service_round_view(root, attempt, *, profiling=None):
@@ -2727,7 +2800,7 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
             if (
                 not execution.get("profile")
                 and not execution.get("profiling_error")
-                and "profile" in plan["evaluation_settings"]["commands"]
+                and ("profile" in plan["evaluation_settings"]["commands"] or plan.get("profiler"))
                 and evaluator.service_profile_eligible(checkpoint["assessment"]["reason"])
             ):
                 execution["profiling_error"] = executor.service_capture_diagnostic(
@@ -3224,6 +3297,8 @@ def _service_status_with_rounds(root, plan, state):
             "attempt_id": attempt["attempt_id"],
             "verdict": attempt["assessment"]["verdict"],
             "profiling": _service_profiling(root, attempt),
+            **({"knowledge_refs": attempt["knowledge_refs"]}
+               if attempt.get("knowledge_refs") else {}),
         }
         for number, attempt in latest_by_round.items()
     ]
@@ -3455,9 +3530,17 @@ def service_command(root, request, *, ranking_policy_for=None):
         }.get(action)
         if kind is None:
             raise ValueError("Unknown service campaign action")
+        submitted_refs = getattr(request, "knowledge_ref", None)
+        if submitted_refs is not None and action != "round":
+            raise ValueError("Round knowledge references require a benchmark or AB/BA campaign")
+        refs = (
+            _validate_service_round_refs(root, state, submitted_refs)
+            if submitted_refs is not None else None
+        )
         initial, parent = state["initial_reference"], state["comparison_parent"]
         admission = None
         transition = None
+        refresh_review = None
         timeout = None
         open_round = _service_open_round(state)
         reusable = _service_reusable_round(state)
@@ -3561,6 +3644,19 @@ def service_command(root, request, *, ranking_policy_for=None):
                 raise ValueError("Reference retry must retain its declared conditions")
             elif not transition:
                 refresh_epoch = old["reference_epoch"]
+            if old or drift:
+                if request.target_review is not None:
+                    raise ValueError("Drift refreshes and retries reuse the retained target review")
+                refresh_review = old.get("target_review") if old else None
+            elif "target_review" in plan:
+                from ..evaluator.project_objectives import review_service_targets
+
+                refresh_review = review_service_targets(
+                    request.target_review, conditions, plan["baseline_revision"],
+                    transition["settings"] if transition else plan["evaluation_settings"],
+                    root / ("frozen/protocol" if transition else state["protocol_path"]),
+                    python=plan["python"], evaluation_prefix=plan["evaluation_prefix"],
+                )
             source, commit = root / plan["baseline_path"], plan["baseline_revision"]
             candidate_id, number = "reference-refresh", None
         else:
@@ -3650,6 +3746,8 @@ def service_command(root, request, *, ranking_policy_for=None):
             "contexts": list(state["contexts"]),
             "admission_failure": admission,
         }
+        if refs is not None:
+            pending["knowledge_refs"] = refs
         pending.update(stages.binding(state, plan))
         if "stage_id" in state:
             pending["contexts"] = [c for c in state["contexts"]
@@ -3699,6 +3797,8 @@ def service_command(root, request, *, ranking_policy_for=None):
                 first_round_timeout_seconds=transition["first_round_timeout_seconds"],
             )
         if kind == "refresh":
+            if refresh_review is not None:
+                pending["target_review"] = refresh_review
             pending["refresh_parent"] = parent
             if plan.get("stage_parent_only"):
                 pending.update(revision=parent["revision"], source_repo=parent["source_repo"])

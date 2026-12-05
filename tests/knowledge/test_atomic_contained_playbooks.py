@@ -10,6 +10,7 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -36,14 +37,10 @@ def installed_playbooks(tmp_path_factory):
         comp = ATOMS.parent / "compositions" / (name + ".json")
         shutil.copyfile(comp, authored / "compositions" / comp.name)
         spec = json.loads(comp.read_bytes())
-        for logical, node in spec["directory_resources"].items():
+        for node in spec["directory_resources"].values():
             pin = spec["metadata"]["composition"]["nodes"][node]
             descriptor = ATOMS / (pin["ref"].removeprefix("checkout:") + ".json")
-            shutil.copyfile(descriptor, authored / "atoms" / descriptor.name)
-            (resource,) = json.loads(descriptor.read_bytes())["content"].values()
-            for target in (authored / "atoms" / resource["path"], release / LIBRARY / logical):
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(ATOMS / resource["path"], target)
+            stage_library_atom(descriptor, authored, release)
     target = root / "installed"
     generation = build_generation(authored, target, permits=allow,
                                   source_roots={RELEASE_COMMIT: release})

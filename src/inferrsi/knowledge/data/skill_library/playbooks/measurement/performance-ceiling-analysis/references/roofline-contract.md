@@ -38,7 +38,8 @@ conversion, normalization or hardware-name lookup.
 | Each `source` | Nonempty `kind`, `locator`; nonempty `revision` or lowercase 64-hex `sha256`; caller-supplied `recorded_at` text, or `time_unknown_reason` |
 
 Supported dtype spellings are `float64`, `float32`, `tf32`, `float16`, `bfloat16`,
-`float8_e4m3fn`, `float8_e5m2`. This list does not certify hardware support.
+`float8_e4m3fn`, `float8_e5m2`, `float4_e2m1fn`. This list does not certify
+hardware support.
 `op_class` is exactly one of `scalar`, `vector`, `matrix`. `sparsity` is an
 explicit condition string such as `dense` or `2:4`; no speed multiplier follows
 from it. `fma_flops` is 1 or 2, matching the supplied count/rate convention; the
@@ -127,3 +128,37 @@ search_plan:
 This is a row-4 excerpt; preserve all other required plan fields. The helper does
 not create the attachment, modify the plan or freeze/accept goals. Frozen rows,
 RunSpec, validators, historical records and goal-owner authority are unchanged.
+
+## Comparing a bound operator runtime (`operator_sol_gap`)
+
+Call `operator_sol_gap(workload, hardware, observation)` to compare one isolated
+operator runtime against the conditional floor returned by `analyze(workload, hardware)`:
+
+- `observation` must carry exact string matches for `workload_id`, `hardware_id`,
+  `resource_scope` and `boundary` against `workload`, plus `runtime`:
+  `{value, unit: "s", source}` where `source.kind` is `measured` or `synthetic`,
+  and an optional nonempty `label`.
+- Missing or mismatched binding fields (for example, pairing a B200 runtime with
+  an H200 workload) yield `analysis_status = "INSUFFICIENT_EVIDENCE"` with null
+  comparison metrics (`sol_utilization_ratio`, `runtime_gap_s`,
+  `removable_headroom_ratio`, `exceeds_conditional_floor`,
+  `achieved_compute_flop_per_s`, `achieved_bandwidth_byte_per_s`).
+- When all workload, hardware and observation evidence is compatible, the helper
+  applies a single conditional-floor comparison (flag, never clamp):
+  `sol_utilization_ratio = conditional_runtime_floor_s / observed_runtime_s`,
+  `runtime_gap_s = observed_runtime_s - conditional_runtime_floor_s`,
+  `removable_headroom_ratio`, `achieved_compute_flop_per_s` and
+  `achieved_bandwidth_byte_per_s`.
+- If `observed_runtime_s < conditional_runtime_floor_s`, the helper preserves
+  the unclamped `sol_utilization_ratio > 1`, sets
+  `exceeds_conditional_floor = true`, sets `removable_headroom_ratio = 0.0`, and
+  emits a re-audit flag naming work/traffic counts, sustained clock, cache
+  residency or algorithmic equivalence. No numeric gate or validator rejection
+  is emitted.
+
+[sm90-sm100-operator-sol.json](sm90-sm100-operator-sol.json) provides four
+analytical SM90 (H200-SXM) and SM100 (B200-SXM) fused-operator examples with
+published datasheet references and synthetic observation fixtures (FP8 GEMM,
+fused RMSNorm+FP8 quant, and NVFP4 `float4_e2m1fn` decode GEMV). These figures
+are analytical references only—never repository-wide hardware defaults—and
+establish no measured kernel or service speedup.

@@ -61,7 +61,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "frameworks/dcp-async-save-performance.md"
+      "source_span": true
     }
   },
   "parts": {

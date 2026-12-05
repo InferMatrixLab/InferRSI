@@ -210,7 +210,7 @@
   },
   "content": {
     "repo-routing-metadata.json": {
-      "path": "engines/splash/references-repo-routing-metadata.json"
+      "source_span": true
     }
   }
 }

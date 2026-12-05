@@ -87,7 +87,7 @@
   },
   "content": {
     "record.json": {
-      "path": "records/vllm_omni.cuda.diffusion.minimax_h3_qk_norm_rope.json"
+      "source_span": true
     }
   },
   "parts": {

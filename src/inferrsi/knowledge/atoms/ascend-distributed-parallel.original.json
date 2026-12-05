@@ -143,7 +143,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "platforms/ascend-distributed-parallel.md"
+      "source_span": true
     }
   },
   "parts": {

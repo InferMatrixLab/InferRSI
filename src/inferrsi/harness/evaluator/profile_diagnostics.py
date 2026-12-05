@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ..profiler import decode_profile, project
-from ..records import load_profile_receipt, read_retained_profile
+from ..records import load_profile_receipt, read_retained_profile, service_io
 from ..records.optimization_log import read_regular
 from ..records.profile_evidence import DecoderVersion
 from .measurement import profile_evidence
@@ -24,6 +24,7 @@ class DiagnosticCapture:
     rank: str
     clock: str
     window: str
+    member: str | None = None
 
 
 def _unique_fields(pairs):
@@ -91,7 +92,9 @@ def compare_diagnostics(
                 seen_attempts.add(lineage)
                 if (
                     receipt.revision != revision
-                    or receipt.decoder_version != DecoderVersion.KINETO_SUMMARY
+                    or receipt.decoder_version in (
+                        DecoderVersion.CHROME_JSON, DecoderVersion.CHROME_GZIP
+                    )
                 ):
                     raise ValueError("Unexpected diagnostic revision or decoder")
                 identity = (
@@ -100,6 +103,7 @@ def compare_diagnostics(
                     c.rank,
                     c.clock,
                     c.window,
+                    receipt.decoder_version,
                     receipt.metric,
                     receipt.unit,
                 )
@@ -109,16 +113,26 @@ def compare_diagnostics(
                     raise ValueError("Diagnostic workload, rank, clock, window or metric mismatch")
                 contract = identity
                 summary = decode_profile(read_retained_profile(root, receipt), receipt)
+                if "traces" in summary:
+                    choices = [t["summary"] for t in summary["traces"]
+                               if (c.member == t["member"] if c.member is not None else
+                                   str(t["summary"]["coverage"]["rank"]) == c.rank)]
+                    if len(choices) != 1:
+                        raise ValueError("Select one unambiguous archive member or trace rank")
+                    summary = choices[0]
+                elif c.member is not None:
+                    raise ValueError("Single trace cannot select an archive member")
                 if c.clock != summary["coverage"]["clock"]:
                     raise ValueError("Diagnostic clock does not match the trace")
                 trace_rank = summary["coverage"]["rank"]
                 if trace_rank is not None and c.rank != str(trace_rank):
                     raise ValueError("Diagnostic rank does not match the trace")
                 binding = planned.get(receipt.attempt_id)
+                entry = {**asdict(c), "revision": receipt.revision}
                 if (
                     not isinstance(binding, dict)
                     or type(binding.get("repetition")) is not int
-                    or binding != {**asdict(c), "revision": receipt.revision}
+                    or {"member": None, **binding} != entry
                 ):
                     raise ValueError("Capture does not match its frozen diagnostic binding")
                 projected = project(summary, scopes)
@@ -137,3 +151,46 @@ def compare_diagnostics(
         )
     except (OSError, ValueError, RecursionError) as error:
         return {"status": "unavailable", "reason": str(error)}
+
+
+def compare_manifest(root, doc, *, bindings_sha256=None):
+    from .measurement import explain, validate_mechanism
+
+    if not isinstance(doc, dict):
+        raise ValueError("expected diagnostic comparison object")
+    options = {key: doc[key] for key in ("baseline_revision", "candidate_revision", "repetitions",
+                                        "scopes", "reference_regions", "family_size") if key in doc}
+    required = {"baseline", "candidate", "baseline_revision", "candidate_revision",
+                "scopes", "repetitions"}
+    if not required <= doc.keys() or not all(isinstance(doc[side], list)
+                                             for side in ("baseline", "candidate", "scopes",
+                                                          "repetitions")):
+        raise ValueError("invalid diagnostic comparison manifest")
+    if not all(isinstance(c, dict) for c in [*doc["baseline"], *doc["candidate"]]):
+        raise ValueError("invalid diagnostic capture entries")
+    if not all(isinstance(scope, str) for scope in doc["scopes"]):
+        raise ValueError("invalid diagnostic projection")
+    try:
+        base = [DiagnosticCapture(**c) for c in doc["baseline"]]
+        candidate = [DiagnosticCapture(**c) for c in doc["candidate"]]
+    except TypeError as error:
+        raise ValueError("invalid diagnostic capture identity in manifest") from error
+    mechanism = validate_mechanism(doc["mechanism"]) if "mechanism" in doc else None
+    if mechanism and any(s["region"] not in options["scopes"]
+                         for s in mechanism["expect"] if "region" in s):
+        raise ValueError("mechanism cites a scope outside the projection")
+    try:
+        frozen = root / "plan.json"
+        if frozen.exists():
+            spec = service_io.read(frozen).get("profiler")
+            if spec and (set(options.get("scopes", [])) - set(spec["scopes"])
+                         or any(c.get("workload") != spec["workload"]
+                                for c in [*doc["baseline"], *doc["candidate"]])):
+                raise ValueError("comparison differs from the frozen workload or projected scopes")
+        manifest = service_io.safe_path(root, "profile-evidence/diagnostic-bindings.json")
+        evidence = compare_diagnostics(
+            root, base, candidate, manifest=manifest, manifest_sha256=bindings_sha256, **options,
+        )
+    except (OSError, ValueError) as error:
+        evidence = {"status": "unavailable", "reason": str(error)}
+    return {"evidence": evidence, "mechanism": explain(mechanism, evidence)}

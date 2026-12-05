@@ -298,7 +298,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "playbooks/performance-ceiling-analysis.md"
+      "source_span": true
     }
   },
   "parts": {

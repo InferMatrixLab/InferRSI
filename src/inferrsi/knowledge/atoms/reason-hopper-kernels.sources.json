@@ -308,7 +308,7 @@
   },
   "content": {
     "sources.md": {
-      "path": "platforms/reason-hopper-kernels/references/sources.md"
+      "source_span": true
     }
   }
 }

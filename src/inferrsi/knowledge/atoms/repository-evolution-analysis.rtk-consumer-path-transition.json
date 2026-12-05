@@ -122,7 +122,7 @@
   },
   "content": {
     "rtk-consumer-path-transition.md": {
-      "path": "workflows/repository-evolution-analysis/references/rtk-consumer-path-transition.md"
+      "source_span": true
     }
   }
 }

@@ -152,7 +152,7 @@
   },
   "content": {
     "state-contracts.md": {
-      "path": "engines/dwarfstar/sub-skills-serving-state-references-state-contracts.md"
+      "source_span": true
     }
   }
 }
