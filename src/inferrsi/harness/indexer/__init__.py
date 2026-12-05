@@ -1,8 +1,7 @@
 """Prepare and check managed knowledge deliveries against their frozen policy."""
 
 import hashlib
-
-from inferrsi import __version__
+from typing import NamedTuple
 
 from ..records import atomic_capture, knowledge_capture
 from ..records.evidence import sanitized_text
@@ -125,91 +124,48 @@ _HIT = (
 )
 
 
-def prepare_scoped_delivery(
-    campaign, *, binding, context_id, action, request, items, display,
-    assemble_context, contexts=(),
-):
-    """Build the scoped receipt and its reference for the Manager to retain."""
-    service = campaign.get("evaluation_mode") == "service_reuse"
-    captured_by = f"inferrsi {action} {__version__}"
-    selection = {"method": request["relevance_method"], "ranking_applied": action == "find",
-                 "state": "applied" if action == "find" else "explicit_ids",
-                 "ranking_policy": request["ranking_policy"]}
-    observation = {"schema_version": 1, "entrypoint": action, "calls": [action],
-                   "request": request, "selection": selection, "display": display,
-                   "counts": {"matched": display.get("matched"), "returned": len(items)},
-                   "items": [{k: row[k] for k in ("ref", "revision") if k in row} for row in items]}
-    facts = {
-        "request": request, "selection": selection, "items": items, "omissions": [],
-        "context_omissions": [], "context_budget": None,
-        "context_bytes_used": sum(c["content_bytes"] for c in contexts),
-        "contexts": list(contexts), "retrieval": observation,
-    }
-    kind = "knowledge_search" if action == "find" else (
-        "delivered_context" if facts["context_bytes_used"] else "empty_context"
-    )
-    if kind == "empty_context":
-        observation["receipt_kind"] = kind
-        facts["context_omissions"] = [{"ref": items[0]["ref"], "reason": "empty_resource"}]
-    path = f"knowledge/{context_id}.json"
-    reference = {"path": path, "kind": kind}
-    if service:
-        document = {**facts, "kind": "service_knowledge_context", "context_id": context_id,
-                    "captured_by": captured_by, "prepared_not_consumed": True}
-        if action == "find":
-            document["source_snapshot"] = f"knowledge/sources/{context_id}"
-        if binding:
-            document["diagnosis_binding"] = binding
-    else:
-        document = knowledge_capture.prepare_capture(
-            campaign_id=campaign["campaign_id"], context_id=context_id,
-            captured_by=captured_by, diagnosis_binding=binding,
-            assembled_text=assemble_context(list(contexts)),
-            **facts,
-        )
-        reference["sha256"] = hashlib.sha256(knowledge_capture.capture_bytes(document)).hexdigest()
-    return {"reference": reference, "context": document}
+class PreparedFind(NamedTuple):
+    delivery: dict
+    external_search: dict | None
 
 
 def prepare_find(
-    reader, campaign, plan, policy, options, *,
-    round_number, binding, context_id, assemble_context, external_provider_for,
-    remaining_time, retained_source, sealed,
-):
+    ticket, scope, query, *, reader, campaign_backend, plan, policy, prepare_delivery,
+    external_provider_for, remaining_time, retained_source, sealed,
+) -> PreparedFind:
     """Run a scoped search and prepare its delivery under the caller's session lock."""
-    query = options["query"]
-    backend = options["backend"] or campaign.get("backend")
+    backend = scope["backend"] or campaign_backend
     settings = plan.get("external_knowledge")
     external_enabled = (
-        settings and not options["no_external"]
+        settings and not scope["no_external"]
         and (backend is None or backend == settings["backend"])
     )
     if external_enabled:
-        if round_number is None:
+        if ticket.round_number is None:
             raise ValueError("Round budget consumed, run independent final evaluation")
         query = sanitized_text(query, "", limit=None)
     find_options = dict(
-        kinds=tuple(k.strip() for k in options["kinds"].split(",") if k.strip()),
-        backend=backend, repo=options["repo"], tier=options["tier"], scenario=options["scenario"],
-        revisions=options["revisions"],
-        limit=options["limit"], explain=options["explain"], ranking_policy=policy,
+        kinds=tuple(k.strip() for k in scope["kinds"].split(",") if k.strip()),
+        backend=backend, repo=scope["repo"], tier=scope["tier"], scenario=scope["scenario"],
+        revisions=scope["revisions"],
+        limit=scope["limit"], explain=scope["explain"], ranking_policy=policy,
     )
     if sealed is None:
         result = reader.find(query, **find_options, retained_source=retained_source,
                              pin_material=True)
     else:
         result = sealed.find_scoped(query, **find_options)
-    check_find_return(plan, result, query=query, limit=options["limit"])
+    check_find_return(plan, result, query=query, limit=scope["limit"])
     request = {
         "query": query, "relevance": query, "relevance_method": "find-lexical-v1",
         "ranking_policy": result["ranking_policy"], "backend": backend,
-        "scenario": options["scenario"], "limit": options["limit"], "kinds": options["kinds"],
-        "repo": options["repo"], "tier": options["tier"], "sources": result["sources"],
+        "scenario": scope["scenario"], "limit": scope["limit"], "kinds": scope["kinds"],
+        "repo": scope["repo"], "tier": scope["tier"], "sources": result["sources"],
     }
-    if options["no_external"]:
+    if scope["no_external"]:
         request["external_source"] = "none"
-    if options["revisions"]:
-        request["revisions"] = options["revisions"]
+    if scope["revisions"]:
+        request["revisions"] = scope["revisions"]
     if sealed is not None:
         request["knowledge_generation"] = sealed.generation
         result["knowledge_generation"] = sealed.generation
@@ -226,7 +182,7 @@ def prepare_find(
     if external_enabled:
         remaining = remaining_time()
         external = (external_provider_for(plan).search(
-            query, settings=settings, limit=options["limit"], timeout=remaining,
+            query, settings=settings, limit=scope["limit"], timeout=remaining,
         ) if remaining > 0 else {"state": "timeout", "items": [], "count": 0})
         result["no_match"] = (
             False if result["matched"] or external["items"]
@@ -235,8 +191,6 @@ def prepare_find(
     display = {key: value for key, value in result.items()
                if key not in ("items", "external", "searchspace_source")}
     display["context_bytes_used"] = 0
-    delivery = prepare_scoped_delivery(
-        campaign, binding=binding, context_id=context_id, action="find", request=request,
-        items=items, display=display, assemble_context=assemble_context,
-    )
-    return delivery, ({**external, **settings} if external is not None else None)
+    delivery = prepare_delivery(request=request, items=items, display=display)
+    external_search = {**external, **settings} if external is not None else None
+    return PreparedFind(delivery, external_search)

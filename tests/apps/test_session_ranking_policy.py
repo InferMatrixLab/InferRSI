@@ -88,8 +88,9 @@ def test_managed_redelivery_and_two_intentional_queries(managed_session, capsys,
     assert session_bytes(root) == before
 
 
-def test_uncommitted_delivery_must_match_current_diagnosis_and_epoch(managed_session, capsys,
-                                                                   monkeypatch):
+@pytest.mark.parametrize("stale", ["binding", "diagnosis", "epoch", "round"])
+def test_uncommitted_delivery_must_match_current_ticket(managed_session, capsys, monkeypatch,
+                                                       stale):
     root, command = managed_session
     pending = []
 
@@ -105,23 +106,31 @@ def test_uncommitted_delivery_must_match_current_diagnosis_and_epoch(managed_ses
     assert session_bytes(root) == before_dispatch
     assert not read(root / "state.json")["contexts"]
 
-    def refused(request, binding):
-        candidate = {**delivery, "context": {**delivery["context"], "diagnosis_binding": binding}}
-        before = session_bytes(root)
-        with optimization._locked(root):
-            with pytest.raises(ValueError, match="diagnosis or condition epoch"):
-                optimization._commit_knowledge(root, request, candidate)
-        assert session_bytes(root) == before
+    binding = ticket.binding
+    message = "diagnosis or condition epoch"
+    if stale == "binding":
+        binding = {**binding, "diagnosis_id": "different-diagnosis"}
+    elif stale == "diagnosis":
+        assert main(diagnosis_args(root, *command)) == 0
+        latest = json.loads(capsys.readouterr().out)["diagnosis"]
+        assert latest["reference_epoch"] == ticket.reference_epoch
+        assert latest["id"] != ticket.diagnosis_id
+    elif stale == "epoch":
+        ticket = replace(ticket, reference_epoch=(ticket.reference_epoch or 0) - 1)
+        binding = ticket.binding
+    else:
+        monkeypatch.setattr(optimization, "_next_knowledge_round",
+                            lambda *_: ticket.round_number + 1)
+        message = "earlier round"
 
-    refused(ticket, {**ticket.binding, "diagnosis_id": "different-diagnosis"})
-    wrong_epoch = replace(ticket, reference_epoch=(ticket.reference_epoch or 0) + 1)
-    refused(wrong_epoch, wrong_epoch.binding)
-
-    assert main(diagnosis_args(root, *command)) == 0
-    latest = json.loads(capsys.readouterr().out)["diagnosis"]
-    assert latest["reference_epoch"] == ticket.reference_epoch
-    assert latest["id"] != ticket.diagnosis_id
-    refused(ticket, ticket.binding)
+    candidate = {**delivery, "context": {**delivery["context"], "diagnosis_binding": binding}}
+    before = session_bytes(root)
+    directories = {path.relative_to(root) for path in root.rglob("*") if path.is_dir()}
+    with optimization._locked(root):
+        with pytest.raises(ValueError, match=message):
+            optimization._commit_knowledge(root, ticket, candidate)
+    assert session_bytes(root) == before
+    assert {path.relative_to(root) for path in root.rglob("*") if path.is_dir()} == directories
 
 
 def test_returned_ranking_mismatch_does_not_register_a_delivery(managed_session, capsys,
