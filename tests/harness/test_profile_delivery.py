@@ -10,9 +10,11 @@ import pytest
 from inferrsi.apps.cli import main
 from inferrsi.apps.views.profile_report import profile_panels
 from inferrsi.harness.analyzer.attribution import suggestions
+from inferrsi.harness.evaluator import service_measurement_decision, service_trial_gate
 from inferrsi.harness.profiler.capture import collect_traces
 from inferrsi.harness.profiler.decoders import decode_bytes
 from inferrsi.harness.profiler.plan import ProfilerPlan
+from inferrsi.harness.records import load_profile_receipt
 from tests.fixtures.service_reuse import begin, call, settings, submit
 from tests.fixtures.service_reuse import campaign as campaign
 
@@ -320,15 +322,17 @@ def test_compare_cli_reports_mechanism_without_writing_evidence(
 
     from tests.harness.test_profiler import _MECHANISM, _captures, _frozen_plan
 
-    base = _captures(tmp_path, "base", 30, archive=archive)
-    candidate = _captures(tmp_path, "candidate", 20, archive=archive)
+    other_scopes = [("stage-z", 5), ("stage-a", 5)]
+    base = _captures(tmp_path, "base", 30, archive=archive, other_scopes=other_scopes)
+    candidate = _captures(tmp_path, "candidate", 20, archive=archive, other_scopes=other_scopes)
+    scopes = ["stage", "stage-z", "stage-a"]
     doc = {
         "baseline": [asdict(c) for c in base],
         "candidate": [asdict(c) for c in candidate],
         "baseline_revision": "base",
         "candidate_revision": "candidate",
         "repetitions": list(range(len(base))),
-        "scopes": ["stage"],
+        "scopes": scopes,
         "mechanism": _MECHANISM,
     }
     plan = _frozen_plan(tmp_path, member="worker-a.json" if archive else None)
@@ -338,10 +342,17 @@ def test_compare_cli_reports_mechanism_without_writing_evidence(
     (tmp_path / "diagnostic-bindings.sha256").write_text(digest + "\n")
     manifest = directory / "comparison.json"
     observation = tmp_path / "observation.json"
-    observation.write_text('{"assessment":{"verdict":"PASS"},"measurements":[120]}')
+    formal_plan = {"evaluation_settings": settings()}
+    reference = {"measurements": {"values": {"a": 100, "b": 100}}}
+    round_request = {"role": "candidate", "parent": reference, "initial": reference}
+    measurements = {"values": {"a": 120, "b": 100}}
+    gate = service_trial_gate(formal_plan, round_request, measurements)
+    assessment = service_measurement_decision("candidate", None, gate, {}).assessment
+    assert assessment["verdict"] == "FAIL"
+    observation.write_text(json.dumps({"assessment": assessment, "measurements": measurements}))
     attempts = [{"profiling": {"capture_id": candidate[0].capture_id}}]
 
-    def check(evidence_status, mechanism_status, expected_digest=digest):
+    def check(evidence_status, mechanism_status, expected_digest=digest, *, expected_gap=None):
         manifest.write_text(json.dumps(doc))
         before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
         args = ["profile", "compare", "--directory", str(tmp_path), "--manifest", str(manifest)]
@@ -352,22 +363,77 @@ def test_compare_cli_reports_mechanism_without_writing_evidence(
             monkeypatch.setenv("INFERRSI_PROFILE_BINDINGS_SHA256", expected_digest)
         assert main(args) == 0
         result = json.loads(capsys.readouterr().out)
+        assert set(result) == {"evidence", "mechanism"}
         assert result["evidence"]["status"] == evidence_status
         assert result["mechanism"]["status"] == mechanism_status
+        assert main([*args, "--analysis-report"]) == 0
+        replay = json.loads(capsys.readouterr().out)
+        analysis = replay.pop("analysis_report")
+        assert replay == result
+        assert analysis["schema_version"] == 1
+        assert analysis["source"] == "retained_profile_replay"
+        assert analysis["formal_evidence"] is False
+        assert analysis["required_formal_evidence"] == [
+            "executor_performance_samples", "executor_quality_samples",
+        ]
+        assert service_trial_gate(
+            formal_plan, round_request, {**measurements, "analysis_report": analysis},
+        ) == gate
+        if evidence_status == "available":
+            assert analysis["status"] == "available"
+            assert analysis["coverage_gaps"] == [] and analysis["retest_request"] is None
+            assert analysis["conditions"]["bindings_sha256"] == digest
+            assert analysis["conditions"]["workload"] == "load"
+            assert analysis["conditions"]["clock"] == "single_trace_us"
+            assert [row["scope"] for row in analysis["hotspots"]] == ["stage", "stage-a", "stage-z"]
+            first_hotspot = analysis["hotspots"][0]
+            assert first_hotspot["path"] == ["stage"]
+            assert first_hotspot["baseline_median_us"] == 30
+            assert first_hotspot["candidate_median_us"] == 20
+            refs = analysis["evidence_references"]
+            assert [ref["capture_id"] for ref in refs] == [c.capture_id for c in base + candidate]
+            first_capture = load_profile_receipt(tmp_path, base[0].capture_id)
+            assert refs[0]["raw_sha256"] == first_capture.raw_sha256
+            assert refs[0]["decoder_version"] == first_capture.decoder_version
+            assert refs[0]["member"] == ("worker-a.json" if archive else None)
+            with pytest.raises(KeyError, match="values"):
+                service_trial_gate(formal_plan, round_request, {"analysis_report": analysis})
+        else:
+            assert analysis["status"] == "unavailable"
+            gap = expected_gap or result["evidence"]["reason"]
+            assert analysis["coverage_gaps"] == [gap]
+            assert analysis["retest_request"] == {
+                "action": "replay_with_matching_retained_profiles", "reason": gap,
+            }
+            assert analysis["hotspots"] == [] and analysis["evidence_references"] == []
         panel = profile_panels(tmp_path, attempts)[candidate[0].capture_id]
         assert panel["mechanism"] == mechanism_status
         assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+        return analysis
 
-    frozen = {"profiler": {"workload": "load", "scopes": ["stage"]}}
+    frozen = {"profiler": {"workload": "load", "scopes": scopes}}
     (tmp_path / "plan.json").write_text(json.dumps(frozen))
-    check("available", "explained")
+    report = check("available", "explained")
+    doc["baseline"].reverse()
+    doc["candidate"].reverse()
+    assert check("available", "explained") == report
+    doc["baseline"].reverse()
+    doc["candidate"].reverse()
+    missing = doc["candidate"].pop()
+    expected = list(range(len(candidate)))
+    check(
+        "unavailable", "unverifiable",
+        expected_gap=f"Expected candidate repetitions {expected}, found {expected[:-1]}",
+    )
+    doc["candidate"].append(missing)
     first, second = doc["candidate"][:2]
+    binding_gap = "Frozen binding mismatch for candidate repetition 0"
     first["capture_id"], second["capture_id"] = second["capture_id"], first["capture_id"]
-    check("unavailable", "unverifiable")
+    check("unavailable", "unverifiable", expected_gap=binding_gap)
     first["capture_id"], second["capture_id"] = second["capture_id"], first["capture_id"]
     if archive:
         first["member"] = "worker-b.json"
-        check("unavailable", "unverifiable")
+        check("unavailable", "unverifiable", expected_gap=binding_gap)
         first["member"] = "worker-a.json"
     first["workload"] = "unplanned"
     check("unavailable", "unverifiable")
