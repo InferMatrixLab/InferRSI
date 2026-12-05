@@ -12,8 +12,10 @@ a 1-GPU wiring smoke (server health, client runs, reference write); that proves 
 not a four-card baseline, and predates the current measurement and provenance rules. The
 first supervised four-GPU run must confirm the integration points listed at the bottom.
 `tests/examples/test_minimax_h3_nightly_protocol.py` covers the CPU paths: result parsing,
-the cap decision, provenance, quality and the real project freeze on CPU. Those tests are
-part of the normal suite, so the four CI lanes run them; no lane runs the GPU protocol.
+the cap decision, provenance, quality, the real project freeze on CPU, and two stub nights
+of the driver. `full-check` and the nightly lane run the whole suite; the draft and merge
+lanes run only `tests/repository/test_smoke.py` and `tests/contracts/test_claim.py`. No lane
+runs the GPU protocol.
 
 ## Files
 
@@ -44,6 +46,13 @@ one shape cannot regress while another improves. Caps come from the last accepte
 makes the reference itself the limit: a scenario slower than the reference is rejected.
 A stored cap above `1.0` is clamped to `1.0` so a slower incumbent cannot loosen the gate.
 Caps must be finite numbers; booleans and `NaN` are rejected.
+
+Caps only tighten. Tonight's cap for a scenario is the smaller of the accepted value in
+`state.json` and the last issued cap, so editing the state file can lower a cap but never
+raise one. Each night writes its caps into its own copy of the protocol
+(`$H3_CAMPAIGN_ROOT/protocol-<stamp>/caps.json`) and the measurement command names
+`{protocol}`, which the harness freezes per session. A session that started earlier keeps
+reading the caps it froze, even after a later night runs.
 
 A scenario above its cap is an eligibility decision, not a ratio. The measurement writes
 `status: "candidate_failure"` with the offending scenarios under `violations` and
@@ -82,11 +91,14 @@ and the ladder have to improve together. The fidelity gate runs every scenario l
    `CUDA_VISIBLE_DEVICES` lease: unset records every card on the host, while a subset
    records only that subset.
 
-   The model revision is an HF cache commit (`.../snapshots/<commit>`) when the snapshot
-   lives under a `snapshots/` directory, and otherwise a manifest hash over the weight
-   files (relative name, size, and a sampled content hash). A same-name directory holding
-   different weights is therefore rejected, as long as the size or sampled bytes changed.
-   Point `H3_MODEL_ROOT` at the snapshot itself, not at a parent directory.
+   The model revision is an HF cache commit plus its symlink targets
+   (`.../snapshots/<commit>:<digest>`) when the snapshot lives under a `snapshots/`
+   directory: every entry there is a symlink into `blobs/<sha256>`, so the link names are
+   the content hashes and a same-name directory with different weights is rejected without
+   reading gigabytes. Any other layout, including a dereferenced snapshot, is identified by
+   a manifest over weight names, sizes and sampled bytes; that rule is weaker, because bytes
+   outside the samples are not covered. Point `H3_MODEL_ROOT` at the snapshot itself, not
+   at a parent directory.
 
 ## Nightly
 
@@ -124,9 +136,11 @@ approved record as `H3_INTAKE`.
 `tests/examples/test_minimax_h3_nightly_protocol.py` freezes this exact argument set on
 CPU with a generated review and intake, so the wiring is checked without a GPU.
 
-The driver takes an exclusive lock, derives caps from `state.json`, and starts one project
-session with `--min-improvement-pct 5` (configurable). After an accepted night, record the
-accepted normalized values in `state.json` so tomorrow's caps tighten.
+The driver takes an exclusive lock, copies the protocol for this night, writes tonight's
+caps into that copy, and starts one project session with `--min-improvement-pct 5`
+(configurable). After an accepted night, record the accepted normalized values in
+`state.json`; the next night takes the smaller of that value and the last issued cap, so a
+cap can tighten but never loosen.
 
 ## How the session baseline is taken
 

@@ -25,6 +25,7 @@
 #   H3_QUALITY_TIER (strict), H3_IMPROVEMENT (5)
 #   H3_INCLUDE (vllm_omni)  space-separated paths inside H3_PROJECT that the session
 #                            freezes and measures; an edit outside them is invisible
+#   H3_STAMP  fixed timestamp for a replay or test; defaults to the wall clock
 #   H3_AGENT_CMD (unset)
 #
 # state.json shape (written after an accepted night):
@@ -48,8 +49,9 @@ INCLUDES=${H3_INCLUDE:-vllm_omni}
 mkdir -p "$H3_CAMPAIGN_ROOT"
 STATE="$H3_CAMPAIGN_ROOT/state.json"
 CAPS="$H3_CAMPAIGN_ROOT/caps.json"
-STAMP=$(date +%Y%m%d-%H%M)
+STAMP=${H3_STAMP:-$(date +%Y%m%d-%H%M%S)}
 SESSION="$H3_CAMPAIGN_ROOT/session-$STAMP"
+NIGHT_PROTOCOL="$H3_CAMPAIGN_ROOT/protocol-$STAMP"
 LOG="$H3_CAMPAIGN_ROOT/nightly-$STAMP.log"
 
 # One nightly at a time. A second invocation exits 75 instead of corrupting a lease.
@@ -59,24 +61,35 @@ if ! flock -n 9; then
   exit 75
 fi
 
-# Caps are the incumbent's per-scenario normalized values; 1.0 before any accepted night.
-# The metric refuses a scenario that regresses past its cap, so the joint threshold alone
-# cannot hide one shape getting slower.
-"$H3_PYTHON" - "$STATE" "$CAPS" <<'PY'
+# Each night freezes its own copy of the protocol, so a cap cannot change under a session
+# that already started: the measurement command names {protocol}, and that is the frozen
+# copy. Caps only tighten. Tonight's cap is the smaller of the accepted value and the last
+# issued one, clamped to the reference at 1.0; a later state file cannot loosen an earlier
+# limit. The last issued caps are kept in the campaign root as tomorrow's floor.
+mkdir -p "$NIGHT_PROTOCOL"
+cp -a "$H3_PROTOCOL/." "$NIGHT_PROTOCOL/"
+"$H3_PYTHON" - "$STATE" "$CAPS" "$NIGHT_PROTOCOL/caps.json" <<'PY'
 import json, sys
-state_path, caps_path = sys.argv[1], sys.argv[2]
+state_path, floor_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
-    best = json.load(open(state_path, encoding="utf-8")).get("best") or {}
+    accepted = json.load(open(state_path, encoding="utf-8")).get("best") or {}
 except FileNotFoundError:
-    best = {}
-json.dump({name: float(value) for name, value in best.items()},
-          open(caps_path, "w", encoding="utf-8"), indent=2)
-print("caps:", best or "first night, all 1.0")
+    accepted = {}
+try:
+    floor = json.load(open(floor_path, encoding="utf-8"))
+except FileNotFoundError:
+    floor = {}
+caps = {}
+for name in sorted(set(accepted) | set(floor)):
+    caps[name] = min(float(accepted.get(name, 1.0)), float(floor.get(name, 1.0)), 1.0)
+json.dump(caps, open(out_path, "w", encoding="utf-8"), indent=2)
+json.dump({**floor, **caps}, open(floor_path, "w", encoding="utf-8"), indent=2)
+print("caps:", caps or "first night, all 1.0")
 PY
 
 echo "[$(date '+%F %T')] threshold=${IMPROVEMENT}% vs incumbent, tier ${QUALITY_TIER}" | tee -a "$LOG"
 
-MEASURE="\"{python}\" \"{protocol}/measure.py\" --project \"{candidate}\" --result \"{result}\" --model-root \"$H3_MODEL_ROOT\" --caps \"$CAPS\""
+MEASURE="\"{python}\" \"{protocol}/measure.py\" --project \"{candidate}\" --result \"{result}\" --model-root \"$H3_MODEL_ROOT\" --caps \"{protocol}/caps.json\""
 QUALITY="\"{python}\" \"{protocol}/quality.py\" --project \"{candidate}\" --reference \"{baseline}\" --result \"{result}\" --model-root \"$H3_MODEL_ROOT\" --tier \"$QUALITY_TIER\""
 
 run_session() {
@@ -86,8 +99,8 @@ run_session() {
     --intake "$H3_INTAKE" \
     --repo "$H3_PROJECT" \
     "${include_args[@]}" \
-    --protocol "$H3_PROTOCOL" \
-    --instructions "$H3_PROTOCOL/task.md" \
+    --protocol "$NIGHT_PROTOCOL" \
+    --instructions "$NIGHT_PROTOCOL/task.md" \
     --target-review "$H3_TARGET_REVIEW" \
     --device-scope "$H3_DEVICE_SCOPE" \
     --reference-guard "$H3_REFERENCE_GUARD" \
@@ -117,6 +130,8 @@ else
   run_session 2>&1 | tee -a "$LOG"
 fi
 
-# After a PASS, record the accepted normalized values so tomorrow's caps tighten:
+# After a PASS, record the accepted normalized values so tomorrow's caps tighten. The driver
+# keeps the smaller of this value and the last issued cap, so an edit can tighten a cap but
+# never loosen one:
 #   {"best": {"8step": <e2e/reference>, "50step": <e2e/reference>}}
 echo "[$(date '+%F %T')] nightly finished; session at $SESSION" | tee -a "$LOG"

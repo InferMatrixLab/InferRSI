@@ -6,6 +6,9 @@ client calls, and the real project freeze. No GPU, model, ffmpeg or device is us
 
 import importlib
 import json
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -184,11 +187,7 @@ def test_the_cap_decides_before_the_ratio(monkeypatch, tmp_path, candidate_sampl
         assert assessed["reason"] == "candidate_check_rejected"
 
 
-def test_model_revision_identifies_weights_not_the_directory_name(tmp_path):
-    snapshot = tmp_path / "snapshots" / "commit-abc"
-    snapshot.mkdir(parents=True)
-    assert h3bench.model_revision(snapshot) == "hf-snapshot:commit-abc"
-
+def test_model_revision_binds_snapshot_contents_and_plain_weights(tmp_path):
     plain = tmp_path / "plain-model"
     plain.mkdir()
     weight = plain / "model-00001.safetensors"
@@ -196,6 +195,23 @@ def test_model_revision_identifies_weights_not_the_directory_name(tmp_path):
     before = h3bench.model_revision(plain)
     weight.write_bytes(b"b" * 4096)      # same size, different bytes
     assert h3bench.model_revision(plain) != before
+
+    blobs = tmp_path / "blobs"
+    blobs.mkdir()
+    (blobs / ("a" * 64)).write_bytes(b"weights")
+    (blobs / ("b" * 64)).write_bytes(b"other")
+    snapshot = tmp_path / "snapshots" / "commit-abc"
+    snapshot.mkdir(parents=True)
+    link = snapshot / "model.safetensors"
+    try:
+        link.symlink_to(Path("..") / ".." / "blobs" / ("a" * 64))
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available on this host")
+    revision = h3bench.model_revision(snapshot)
+    assert revision.startswith("hf-snapshot:commit-abc:")
+    link.unlink()
+    link.symlink_to(Path("..") / ".." / "blobs" / ("b" * 64))
+    assert h3bench.model_revision(snapshot) != revision
 
 
 def test_reference_provenance_rejects_a_different_device_set(monkeypatch, tmp_path):
@@ -270,6 +286,99 @@ def test_the_nightly_arguments_freeze_a_project_on_cpu(tmp_path):
     ]
     assert cli_main(approved_start(argv)) == 0
     assert (session / "state.json").is_file()
+
+
+DRIVER = REPOSITORY / "examples" / "minimax_h3_nightly" / "nightly.sh"
+
+
+def run_night(tmp_path, campaign, protocol, stamp, state):
+    """Run the real driver once, with the session start CLI replaced by a stub."""
+    write_json(campaign / "state.json", state)
+    capture = tmp_path / "capture"
+    capture.mkdir(exist_ok=True)
+    stub = tmp_path / "python-stub"
+    if not stub.exists():
+        stub.write_text(
+            "#!/usr/bin/env bash\n"
+            "set -e\n"
+            'if [ "$1" = "-m" ] && [ "$2" = "inferrsi" ]; then\n'
+            "  shift 2\n"
+            '  printf "%s\\n" "$@" > "$H3_TEST_CAPTURE/argv-$1-$2-$3"\n'
+            "  exit 0\n"
+            "fi\n"
+            'exec "$H3_TEST_PYTHON" "$@"\n',
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+    env = {
+        **os.environ,
+        "H3_PROJECT": str(tmp_path / "incumbent"),
+        "H3_CAMPAIGN_ROOT": str(campaign),
+        "H3_PROTOCOL": str(protocol),
+        "H3_PYTHON": str(stub),
+        "H3_MODEL_ROOT": str(tmp_path / "model"),
+        "H3_TARGET_REVIEW": str(tmp_path / "review.json"),
+        "H3_DEVICE_SCOPE": "4xH100 NVLink",
+        "H3_INTAKE": str(tmp_path / "intake.json"),
+        "H3_REFERENCE_GUARD": str(tmp_path / "guard.json"),
+        "H3_STAMP": stamp,
+        "H3_TEST_CAPTURE": str(capture),
+        "H3_TEST_PYTHON": sys.executable,
+    }
+    completed = subprocess.run(["bash", str(DRIVER)], env=env, cwd=tmp_path,
+                               capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stderr
+    return campaign / f"protocol-{stamp}"
+
+
+def measure_at(monkeypatch, tmp_path, protocol_dir, caps_path, median):
+    """Run measure.py against one night's frozen protocol and caps."""
+    root = tmp_path / "model"
+    root.mkdir(exist_ok=True)
+    monkeypatch.setattr(h3bench, "PROTOCOL", protocol_dir)
+    monkeypatch.setattr(measure, "verify_reference", lambda *args, **kwargs: None)
+    monkeypatch.setattr(h3bench, "start_server", lambda *args, **kwargs: (object(), {}))
+    monkeypatch.setattr(h3bench, "stop_server", lambda server: None)
+    monkeypatch.setattr(h3bench, "run_scenario", lambda *args, **kwargs: {"median_s": median})
+    result = tmp_path / "result.json"
+    monkeypatch.setattr(sys, "argv", ["measure.py", "--project", str(root),
+                                      "--result", str(result), "--model-root", str(root),
+                                      "--caps", str(caps_path)])
+    assert measure.main() == 0
+    return json.loads(result.read_text(encoding="utf-8"))
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None,
+                    reason="The nightly driver is a bash script")
+def test_two_nights_keep_their_own_caps(monkeypatch, tmp_path):
+    protocol = tmp_path / "protocol"
+    shutil.copytree(PROTOCOL, protocol)
+    write_json(protocol / "reference.json",
+               {"e2e": {name: 100.0 for name in h3bench.scenario_ids()}})
+    campaign = tmp_path / "campaign"
+    campaign.mkdir()
+
+    first = run_night(tmp_path, campaign, protocol, "20261205-010000",
+                      {"best": {"8step": 0.80, "50step": 0.80}})
+    second = run_night(tmp_path, campaign, protocol, "20261205-020000",
+                       {"best": {"8step": 0.75, "50step": 0.75}})
+    third = run_night(tmp_path, campaign, protocol, "20261205-030000",
+                      {"best": {"8step": 0.80, "50step": 0.80}})
+
+    assert json.loads((first / "caps.json").read_text()) == {"8step": 0.80, "50step": 0.80}
+    assert json.loads((second / "caps.json").read_text()) == {"8step": 0.75, "50step": 0.75}
+    # A later state file cannot loosen the cap the driver already issued.
+    assert json.loads((third / "caps.json").read_text()) == {"8step": 0.75, "50step": 0.75}
+
+    # The first night's frozen caps still decide the same way after later nights ran,
+    # and the second night decides against the cap its own run selected.
+    early = measure_at(monkeypatch, tmp_path, first, first / "caps.json", 78.0)
+    assert early.get("status") != "candidate_failure"
+    assert early["gate_ratio"] == pytest.approx(0.975)
+    late = measure_at(monkeypatch, tmp_path, second, second / "caps.json", 78.0)
+    assert late["status"] == "candidate_failure"
+    assert late["gate_ratio"] == pytest.approx(1.04)
+    assert late["violations"] == ["8step", "50step"]
 
 
 def prepare_quality(monkeypatch, tmp_path, videos):

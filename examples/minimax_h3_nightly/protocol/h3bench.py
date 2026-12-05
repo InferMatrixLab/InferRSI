@@ -85,18 +85,22 @@ def _edges_digest(path, chunk=64 * 1024):
     return digest.digest()
 
 
-def model_revision(root):
-    """Identify the weights, not the directory name.
+def _snapshot_links(path):
+    """Digest of an HF snapshot's entries: each is a symlink named by its content hash."""
+    entries = sorted(p for p in path.rglob("*") if p.is_symlink() or p.is_file())
+    if not entries:
+        return None
+    digest = hashlib.sha256()
+    for entry in entries:
+        if not entry.is_symlink():
+            return None
+        digest.update(entry.relative_to(path).as_posix().encode("utf-8") + b"\0")
+        digest.update(os.readlink(entry).encode("utf-8") + b"\0")
+    return digest.hexdigest()
 
-    An HF cache snapshot is identified by its commit directory. Any other layout is
-    identified by a manifest of its weight files: relative name, size, and a sampled
-    content hash. A same-name replacement with different size or sampled bytes is
-    rejected; bytes outside the sampled ranges are not covered, so re-run the setup
-    when weights change in place.
-    """
-    path = Path(root).resolve()
-    if path.parent.name == "snapshots":
-        return "hf-snapshot:" + path.name
+
+def _weights_manifest(path):
+    """Digest of weight names, sizes and sampled bytes; no full-content read."""
     weights = sorted(p for p in path.rglob("*")
                      if p.is_file() and p.suffix in WEIGHT_SUFFIXES)
     if not weights:
@@ -107,7 +111,26 @@ def model_revision(root):
         digest.update(weight.relative_to(path).as_posix().encode("utf-8") + b"\0")
         digest.update(str(weight.stat().st_size).encode("ascii") + b"\0")
         digest.update(_edges_digest(weight))
-    return "weights-manifest:" + digest.hexdigest()
+    return digest.hexdigest()
+
+
+def model_revision(root):
+    """Identify the weights, not the directory name.
+
+    An HF cache snapshot is identified by its commit directory and by its symlink targets,
+    which are the blob content hashes, so a same-name directory with different links is
+    rejected without hashing gigabytes. Inside the snapshot, every link path is stored as
+    written, so the symlink and its target are both part of the digest. Any other layout,
+    including a dereferenced snapshot, is identified by a manifest of weight names, sizes
+    and sampled first and last chunks. Bytes outside the sampled ranges are not covered, so
+    re-run the setup when weights change in place.
+    """
+    path = Path(root).resolve()
+    if path.parent.name == "snapshots":
+        links = _snapshot_links(path)
+        if links is not None:
+            return "hf-snapshot:" + path.name + ":" + links
+    return "weights-manifest:" + _weights_manifest(path)
 
 
 def host_name():
