@@ -14,7 +14,6 @@ from pathlib import Path
 
 import pytest
 
-from inferrsi.apps.cli import main as cli_main
 from inferrsi.harness.evaluator.project import assess_project_baseline, assess_project_sequential
 from tests.fixtures.campaign_intake import approved_start
 
@@ -187,31 +186,42 @@ def test_the_cap_decides_before_the_ratio(monkeypatch, tmp_path, candidate_sampl
         assert assessed["reason"] == "candidate_check_rejected"
 
 
-def test_model_revision_binds_snapshot_contents_and_plain_weights(tmp_path):
+def test_model_revision_and_reference_bind_the_weight_bytes(monkeypatch, tmp_path):
     plain = tmp_path / "plain-model"
     plain.mkdir()
     weight = plain / "model-00001.safetensors"
     weight.write_bytes(b"a" * 4096)
     before = h3bench.model_revision(plain)
+    assert before.startswith("model-tree:")
     weight.write_bytes(b"b" * 4096)      # same size, different bytes
     assert h3bench.model_revision(plain) != before
 
     blobs = tmp_path / "blobs"
     blobs.mkdir()
-    (blobs / ("a" * 64)).write_bytes(b"weights")
-    (blobs / ("b" * 64)).write_bytes(b"other")
+    blob = blobs / ("a" * 64)
+    blob.write_bytes(b"weights")
     snapshot = tmp_path / "snapshots" / "commit-abc"
     snapshot.mkdir(parents=True)
     link = snapshot / "model.safetensors"
     try:
-        link.symlink_to(Path("..") / ".." / "blobs" / ("a" * 64))
+        link.symlink_to(Path("..") / ".." / "blobs" / blob.name)
     except (OSError, NotImplementedError):
         pytest.skip("symlinks are not available on this host")
-    revision = h3bench.model_revision(snapshot)
-    assert revision.startswith("hf-snapshot:commit-abc:")
-    link.unlink()
-    link.symlink_to(Path("..") / ".." / "blobs" / ("b" * 64))
+
+    monkeypatch.setattr(h3bench, "device_uuids", lambda: ["GPU-0"])
+    recorded = measure.reference_identity(snapshot)
+    assert recorded["model_revision"].startswith("hf-snapshot:commit-abc:")
+    measure.verify_reference(recorded, snapshot)
+
+    revision = recorded["model_revision"]
+    blob.write_bytes(b"WEIGHTS")         # same length and name, different bytes
     assert h3bench.model_revision(snapshot) != revision
+    with pytest.raises(SystemExit):
+        measure.verify_reference(recorded, snapshot)
+
+    blob.unlink()                        # a deleted target cannot match
+    with pytest.raises(SystemExit):
+        measure.verify_reference(recorded, snapshot)
 
 
 def test_reference_provenance_rejects_a_different_device_set(monkeypatch, tmp_path):
@@ -252,31 +262,68 @@ def test_reference_provenance_requires_every_field():
     assert failure.value.code == 1
 
 
-def test_the_nightly_arguments_freeze_a_project_on_cpu(tmp_path):
-    """The driver's argument set must pass the real freeze, including the target review."""
+DRIVER = REPOSITORY / "examples" / "minimax_h3_nightly" / "nightly.sh"
+SCOPE = "4 GPU, every scenario in workload.json, client e2e"
+
+
+def driver_env(tmp_path, campaign, model, stamp):
+    return {
+        **os.environ,
+        "H3_PROJECT": str(tmp_path / "incumbent"),
+        "H3_CAMPAIGN_ROOT": str(campaign),
+        "H3_PROTOCOL": str(PROTOCOL),
+        "H3_PYTHON": sys.executable,
+        "H3_MODEL_ROOT": str(model),
+        "H3_DEVICE_SCOPE": "4xH100 NVLink",
+        "H3_STAMP": stamp,
+        "H3_QUALITY_TIER": "strict",
+    }
+
+
+@pytest.mark.skipif(os.name == "nt" or shutil.which("bash") is None,
+                    reason="The nightly driver is a bash script")
+def test_the_driver_stages_caps_then_freezes_the_reviewed_protocol(tmp_path):
+    """The review must be calibrated against the staged protocol, caps included."""
     repo = tmp_path / "incumbent"
     (repo / "vllm_omni").mkdir(parents=True)
     (repo / "vllm_omni" / "__init__.py").write_text("", encoding="utf-8")
-    session = tmp_path / "campaign"
+    campaign = tmp_path / "campaign"
+    model = tmp_path / "model"
+    model.mkdir()
     guard = write_json(tmp_path / "guard.json", {"max_age_seconds": 90000})
+    stamp = "20261205-010000"
+    env = driver_env(tmp_path, campaign, model, stamp)
+    env["H3_REFERENCE_GUARD"] = str(guard)
+
+    staged_run = subprocess.run(["bash", str(DRIVER)], env=env, cwd=tmp_path,
+                                capture_output=True, text=True)
+    assert staged_run.returncode == 0, staged_run.stderr
+    staged = campaign / f"protocol-{stamp}"
+    assert json.loads((staged / "caps.json").read_text()) == {"8step": 1.0, "50step": 1.0}
+    assert not (campaign / f"session-{stamp}").exists()
+
+    # The driver passes these with the literal {python} placeholder, so the review must
+    # record the same argv, not a resolved interpreter path.
+    measure_command = (
+        '"{python}" "{protocol}/measure.py" --project "{candidate}" '
+        '--result "{result}" --model-root "' + str(model) + '" '
+        '--caps "{protocol}/caps.json"')
+    quality_command = (
+        '"{python}" "{protocol}/quality.py" --project "{candidate}" '
+        '--reference "{baseline}" --result "{result}" --model-root "' + str(model) + '" '
+        '--tier "strict"')
     dataset = json.loads(
         (PROTOCOL / "quality-policy.json").read_text(encoding="utf-8"))["dataset"]
     argv = [
-        "session", "start", "project", "--session", str(session),
+        "session", "start", "project", "--session", str(tmp_path / "calibration-session"),
         "--repo", str(repo), "--include", "vllm_omni",
-        "--protocol", str(PROTOCOL),
-        "--instructions", str(PROTOCOL / "task.md"),
+        "--protocol", str(staged),
+        "--instructions", str(staged / "task.md"),
         "--reference-guard", str(guard),
-        "--measure-command",
-        '"{python}" "{protocol}/measure.py" --project "{candidate}" --result "{result}" '
-        '--model-root "/models/h3" --caps "/state/caps.json"',
-        "--quality-command",
-        '"{python}" "{protocol}/quality.py" --project "{candidate}" '
-        '--reference "{baseline}" --result "{result}" --model-root "/models/h3" '
-        '--tier "strict"',
+        "--measure-command", measure_command,
+        "--quality-command", quality_command,
         "--metric-key", "gate_ratio", "--metric-unit", "ratio", "--direction", "minimize",
-        "--quality-key", "passed", "--quality-benchmark", dataset,
-        "--scope", "4 GPU, every scenario in workload.json, client e2e",
+        "--quality-key", "passed", "--quality-benchmark", dataset, "--scope", SCOPE,
         "--min-improvement-pct", "5",
         "--warmups", "0", "--repetitions", "1", "--decision", "point",
         "--round-mode", "up_to", "--rounds", "6", "--max-minutes", "180",
@@ -284,11 +331,14 @@ def test_the_nightly_arguments_freeze_a_project_on_cpu(tmp_path):
         "--python", sys.executable, "--knowledge", "on",
         "--device-scope", "4xH100 NVLink",
     ]
-    assert cli_main(approved_start(argv)) == 0
-    assert (session / "state.json").is_file()
+    invocation = approved_start(argv)
+    env["H3_TARGET_REVIEW"] = invocation[invocation.index("--target-review") + 1]
+    env["H3_INTAKE"] = invocation[invocation.index("--intake") + 1]
 
-
-DRIVER = REPOSITORY / "examples" / "minimax_h3_nightly" / "nightly.sh"
+    started = subprocess.run(["bash", str(DRIVER)], env=env, cwd=tmp_path,
+                             capture_output=True, text=True)
+    assert started.returncode == 0, started.stderr
+    assert (campaign / f"session-{stamp}").is_dir()
 
 
 def run_night(tmp_path, campaign, protocol, stamp, state):

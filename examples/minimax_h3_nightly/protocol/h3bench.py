@@ -70,67 +70,41 @@ def device_uuids():
     return uuids
 
 
-WEIGHT_SUFFIXES = {".safetensors", ".bin", ".pt", ".pth"}
-
-
-def _edges_digest(path, chunk=64 * 1024):
-    """Hash the first and last chunk: a cheap content sample for a multi-gigabyte file."""
+def _sha256_file(path):
     digest = hashlib.sha256()
-    size = path.stat().st_size
     with open(path, "rb") as handle:
-        digest.update(handle.read(chunk))
-        if size > chunk:
-            handle.seek(max(chunk, size - chunk))
-            digest.update(handle.read(chunk))
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
     return digest.digest()
 
 
-def _snapshot_links(path):
-    """Digest of an HF snapshot's entries: each is a symlink named by its content hash."""
-    entries = sorted(p for p in path.rglob("*") if p.is_symlink() or p.is_file())
-    if not entries:
-        return None
-    digest = hashlib.sha256()
-    for entry in entries:
-        if not entry.is_symlink():
-            return None
-        digest.update(entry.relative_to(path).as_posix().encode("utf-8") + b"\0")
-        digest.update(os.readlink(entry).encode("utf-8") + b"\0")
-    return digest.hexdigest()
-
-
-def _weights_manifest(path):
-    """Digest of weight names, sizes and sampled bytes; no full-content read."""
-    weights = sorted(p for p in path.rglob("*")
-                     if p.is_file() and p.suffix in WEIGHT_SUFFIXES)
-    if not weights:
-        fail(f"no weight files ({', '.join(sorted(WEIGHT_SUFFIXES))}) under {path}; "
-             "cannot bind the reference")
-    digest = hashlib.sha256()
-    for weight in weights:
-        digest.update(weight.relative_to(path).as_posix().encode("utf-8") + b"\0")
-        digest.update(str(weight.stat().st_size).encode("ascii") + b"\0")
-        digest.update(_edges_digest(weight))
-    return digest.hexdigest()
-
-
 def model_revision(root):
-    """Identify the weights, not the directory name.
+    """Identify the weights by their bytes, not by a path or a link name.
 
-    An HF cache snapshot is identified by its commit directory and by its symlink targets,
-    which are the blob content hashes, so a same-name directory with different links is
-    rejected without hashing gigabytes. Inside the snapshot, every link path is stored as
-    written, so the symlink and its target are both part of the digest. Any other layout,
-    including a dereferenced snapshot, is identified by a manifest of weight names, sizes
-    and sampled first and last chunks. Bytes outside the sampled ranges are not covered, so
-    re-run the setup when weights change in place.
+    Every entry under the model root is followed to its real file and hashed, so changing
+    a blob's bytes under an unchanged name changes the revision, and a deleted target
+    fails instead of matching. An HF cache snapshot also records its commit directory.
+    A full read of a multi-gigabyte model costs tens of seconds on local storage; the page
+    cache makes repeated checks cheaper.
     """
     path = Path(root).resolve()
-    if path.parent.name == "snapshots":
-        links = _snapshot_links(path)
-        if links is not None:
-            return "hf-snapshot:" + path.name + ":" + links
-    return "weights-manifest:" + _weights_manifest(path)
+    entries = sorted(p for p in path.rglob("*") if p.is_file() or p.is_symlink())
+    if not entries:
+        fail(f"no files under {path}; cannot bind the reference")
+    digest = hashlib.sha256()
+    for entry in entries:
+        try:
+            target = entry.resolve(strict=True)
+        except (OSError, RuntimeError):
+            fail(f"model entry {entry} does not resolve; cannot bind the reference")
+        if not target.is_file():
+            fail(f"model entry {entry} does not resolve to a file")
+        digest.update(entry.relative_to(path).as_posix().encode("utf-8") + b"\0")
+        digest.update(str(target.stat().st_size).encode("ascii") + b"\0")
+        digest.update(_sha256_file(target))
+    prefix = ("hf-snapshot:" + path.name + ":"
+              if path.parent.name == "snapshots" else "model-tree:")
+    return prefix + digest.hexdigest()
 
 
 def host_name():

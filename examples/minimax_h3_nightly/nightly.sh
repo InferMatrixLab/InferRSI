@@ -12,14 +12,17 @@
 #   H3_PROTOCOL       this protocol directory (a copy, not the live one)
 #   H3_PYTHON         interpreter that has inferrsi and vllm-omni installed
 #   H3_MODEL_ROOT     model snapshot directory
-#   H3_TARGET_REVIEW  approved target review JSON for tonight's incumbent (see README);
-#                      its calibration must bind the current baseline, protocol files and
-#                      launcher, so it is regenerated after every accepted night
+# Required to start a session (not to stage one):
+#   H3_TARGET_REVIEW  target review JSON calibrated against tonight's staged protocol;
+#                      the freeze rejects a review that does not match those files
 #   H3_DEVICE_SCOPE   device model and topology, for example "4xH100 NVLink"
 #   H3_INTAKE         approved intake record for this campaign shape; the CLI refuses to
 #                      start a project campaign without one
 #   H3_REFERENCE_GUARD  approved reference freshness JSON, required for the default
 #                      reference_then_candidate comparison
+# The driver runs in two steps. Without H3_TARGET_REVIEW it stages tonight's protocol
+# (including caps.json) and prints the path and the command to continue. Calibrate that
+# staged directory, write the review, then re-run with the same H3_STAMP and the review.
 # Optional:
 #   H3_ROUNDS (6), H3_MAX_MINUTES (180), H3_EVAL_TIMEOUT (1200)
 #   H3_QUALITY_TIER (strict), H3_IMPROVEMENT (5)
@@ -36,8 +39,6 @@ set -euo pipefail
 : "${H3_PROJECT:?set H3_PROJECT}"
 : "${H3_CAMPAIGN_ROOT:?set H3_CAMPAIGN_ROOT}" "${H3_PROTOCOL:?set H3_PROTOCOL}"
 : "${H3_PYTHON:?set H3_PYTHON}" "${H3_MODEL_ROOT:?set H3_MODEL_ROOT}"
-: "${H3_TARGET_REVIEW:?set H3_TARGET_REVIEW}" "${H3_DEVICE_SCOPE:?set H3_DEVICE_SCOPE}"
-: "${H3_INTAKE:?set H3_INTAKE}" "${H3_REFERENCE_GUARD:?set H3_REFERENCE_GUARD}"
 
 ROUNDS=${H3_ROUNDS:-6}
 MAX_MINUTES=${H3_MAX_MINUTES:-180}
@@ -66,9 +67,8 @@ fi
 # copy. Caps only tighten. Tonight's cap is the smaller of the accepted value and the last
 # issued one, clamped to the reference at 1.0; a later state file cannot loosen an earlier
 # limit. The last issued caps are kept in the campaign root as tomorrow's floor.
-mkdir -p "$NIGHT_PROTOCOL"
-cp -a "$H3_PROTOCOL/." "$NIGHT_PROTOCOL/"
-"$H3_PYTHON" - "$STATE" "$CAPS" "$NIGHT_PROTOCOL/caps.json" <<'PY'
+CAPS_TMP="$H3_CAMPAIGN_ROOT/caps-$STAMP.json"
+"$H3_PYTHON" - "$STATE" "$CAPS" "$CAPS_TMP" <<'PY'
 import json, sys
 state_path, floor_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
@@ -86,6 +86,30 @@ json.dump(caps, open(out_path, "w", encoding="utf-8"), indent=2)
 json.dump({**floor, **caps}, open(floor_path, "w", encoding="utf-8"), indent=2)
 print("caps:", caps or "first night, all 1.0")
 PY
+
+if [ -d "$NIGHT_PROTOCOL" ]; then
+  # Staging is what the review was calibrated against. If state changed since then, the
+  # caps would differ from the reviewed files, so refuse instead of mutating them.
+  if ! cmp -s "$CAPS_TMP" "$NIGHT_PROTOCOL/caps.json"; then
+    echo "state.json changed after $NIGHT_PROTOCOL was staged; re-stage with a new H3_STAMP and recalibrate" >&2
+    exit 2
+  fi
+  rm -f "$CAPS_TMP"
+else
+  mkdir -p "$NIGHT_PROTOCOL"
+  cp -a "$H3_PROTOCOL/." "$NIGHT_PROTOCOL/"
+  mv "$CAPS_TMP" "$NIGHT_PROTOCOL/caps.json"
+fi
+
+if [ -z "${H3_TARGET_REVIEW:-}" ]; then
+  echo "[$(date '+%F %T')] staged $NIGHT_PROTOCOL" | tee -a "$LOG"
+  echo "calibrate that protocol, write its target review, then re-run with:"
+  echo "  H3_TARGET_REVIEW=<review.json> H3_STAMP=$STAMP bash $0"
+  exit 0
+fi
+
+: "${H3_DEVICE_SCOPE:?set H3_DEVICE_SCOPE}" "${H3_INTAKE:?set H3_INTAKE}"
+: "${H3_REFERENCE_GUARD:?set H3_REFERENCE_GUARD}"
 
 echo "[$(date '+%F %T')] threshold=${IMPROVEMENT}% vs incumbent, tier ${QUALITY_TIER}" | tee -a "$LOG"
 

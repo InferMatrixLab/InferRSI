@@ -91,14 +91,12 @@ and the ladder have to improve together. The fidelity gate runs every scenario l
    `CUDA_VISIBLE_DEVICES` lease: unset records every card on the host, while a subset
    records only that subset.
 
-   The model revision is an HF cache commit plus its symlink targets
-   (`.../snapshots/<commit>:<digest>`) when the snapshot lives under a `snapshots/`
-   directory: every entry there is a symlink into `blobs/<sha256>`, so the link names are
-   the content hashes and a same-name directory with different weights is rejected without
-   reading gigabytes. Any other layout, including a dereferenced snapshot, is identified by
-   a manifest over weight names, sizes and sampled bytes; that rule is weaker, because bytes
-   outside the samples are not covered. Point `H3_MODEL_ROOT` at the snapshot itself, not
-   at a parent directory.
+   The model revision hashes the resolved content of every file under `H3_MODEL_ROOT`
+   (`.../snapshots/<commit>:<digest>`, or `model-tree:<digest>` for another layout). Links
+   are followed, so changing a blob's bytes under an unchanged name changes the revision,
+   and a deleted target fails the check. A full read of a multi-gigabyte model costs tens of
+   seconds on local storage; the page cache makes repeated checks cheaper. Point
+   `H3_MODEL_ROOT` at the snapshot itself, not at a parent directory.
 
 ## Nightly
 
@@ -119,28 +117,39 @@ included paths are frozen and measured: an edit to `csrc/`, `setup.py` or a requ
 file is outside the measured tree and registers as no change.
 
 `H3_TARGET_REVIEW`, `H3_DEVICE_SCOPE`, `H3_INTAKE` and `H3_REFERENCE_GUARD` are required
-by `session start project` on current `main`: the CLI refuses a project campaign without an
-approved intake record, the default `reference_then_candidate` comparison needs an approved
-reference guard, and the freeze (#699) compares the requested gain with recorded calibration
-before it creates a campaign. The guard is a small JSON object; for example
-`{"max_age_seconds": 90000}` refreshes the reference when it is older than a day. The review
-is two JSON files, a goal declaration and a calibration record in the same directory; the
-calibration binds the baseline snapshot, the protocol files, the launcher and the sampling
-counts. Because the baseline snapshot changes whenever `H3_PROJECT` changes, the review must
-be regenerated after every accepted night. The scaffold does not generate one: the
-calibration has to record measured baseline samples and a defensible attainable value,
-which is an operator decision, not something this driver can invent. Approve the intake
-once with `session start project --prepare-intake` and `task intake answer`, then pass the
+to start a session on current `main`: the CLI refuses a project campaign without an approved
+intake record, the default `reference_then_candidate` comparison needs an approved reference
+guard, and the freeze (#699) compares the requested gain with recorded calibration before it
+creates a campaign. The guard is a small JSON object; for example
+`{"max_age_seconds": 90000}` refreshes the reference when it is older than a day.
+
+Because the driver now adds tonight's `caps.json` to the protocol, a review prepared from
+the source protocol no longer matches. The driver therefore runs in two steps:
+
+1. Run `bash nightly.sh` without `H3_TARGET_REVIEW`. It stages
+   `$H3_CAMPAIGN_ROOT/protocol-<stamp>/` with `caps.json` and prints the path and the
+   `H3_STAMP` to reuse.
+2. Calibrate that staged directory, write the goal declaration and calibration record, then
+   re-run with `H3_TARGET_REVIEW=<review.json>` and the same `H3_STAMP`. The freeze checks
+   the review against the staged files, including `caps.json`.
+
+The review binds the baseline snapshot, the protocol files, the launcher and the sampling
+counts. Because those change whenever `H3_PROJECT` changes, the review is regenerated after
+every accepted night. The scaffold does not produce one: the calibration records measured
+baseline samples and a defensible attainable value, which is an operator decision. If
+`state.json` changes between staging and the start, the driver refuses and asks for a new
+stage, because the caps would no longer match the reviewed files. Approve the intake once
+with `session start project --prepare-intake` and `task intake answer`, then pass the
 approved record as `H3_INTAKE`.
 
-`tests/examples/test_minimax_h3_nightly_protocol.py` freezes this exact argument set on
-CPU with a generated review and intake, so the wiring is checked without a GPU.
+`tests/examples/test_minimax_h3_nightly_protocol.py` stages the protocol, builds a review
+against it, and runs the real freeze on CPU, so the wiring is checked without a GPU.
 
-The driver takes an exclusive lock, copies the protocol for this night, writes tonight's
-caps into that copy, and starts one project session with `--min-improvement-pct 5`
-(configurable). After an accepted night, record the accepted normalized values in
-`state.json`; the next night takes the smaller of that value and the last issued cap, so a
-cap can tighten but never loosen.
+The driver takes an exclusive lock, stages the protocol for this night with tonight's caps,
+and starts one project session with `--min-improvement-pct 5` (configurable) once a review
+for that staged protocol is supplied. After an accepted night, record the accepted
+normalized values in `state.json`; the next night takes the smaller of that value and the
+last issued cap, so a cap can tighten but never loosen.
 
 ## How the session baseline is taken
 
