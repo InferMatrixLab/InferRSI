@@ -674,3 +674,138 @@ def test_native_vllm_box_search_inconclusive_when_check_passes_but_stage_lacks_w
     assert service_io.read(batch / "service/owner.json")["domain_empty"] is True
     with lease.acquire("cpu-native-device"):
         assert not (root / "service-search-owner.json").exists()
+
+
+def test_native_admission_stage_ledger_commits_before_terminal_response_frame(
+    tmp_path, monkeypatch,
+):
+    """Server-side ledger attribution must commit before the terminal 2xx frame is delivered,
+    even if the ASGI app suspends before returning, while failures/timeouts/isolation stay 0."""
+    import asyncio
+    import time
+
+    from inferrsi.box.repos.vllm_common.admission import Admission, BoxAdmissionMiddleware
+    from inferrsi.box.repos.vllm_common.core_hook import SOCKET_ENV
+
+    sock = tmp_path / "control.sock"
+    monkeypatch.setenv(SOCKET_ENV, str(sock))
+    gate = Admission(tmp_path)
+    gate.initialize()
+
+    async def exercise():
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/v1/completions",
+            "headers": [],
+        }
+
+        async def receive():
+            return {"type": "http.request", "body": b"{}"}
+
+        # 1. Immediate return after 200 terminal frame -> 1 verified record.
+        async def immediate_app(_scope, _receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok", "more_body": False})
+
+        mw_immediate = BoxAdmissionMiddleware(immediate_app)
+        gate.begin_stage(
+            stage_id="st-immediate", activation_id="act-1", generation=1,
+            limit=1, deadline_epoch=time.time() + 10.0,
+        )
+        sent = []
+
+        async def collect(msg):
+            sent.append(msg)
+
+        await mw_immediate(scope, receive, collect)
+        records = gate.finish_stage("st-immediate")
+        assert len(records) == 1
+        assert records[0]["stage_id"] == "st-immediate"
+        assert records[0]["activation_id"] == "act-1"
+
+        # 2. App suspends AFTER terminal 200 frame while client immediately runs finish_stage().
+        release_app = asyncio.Event()
+        terminal_delivered = asyncio.Event()
+
+        async def delayed_return_app(_scope, _receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"ok", "more_body": False})
+            await release_app.wait()
+
+        async def client_send(message):
+            if (
+                message.get("type") == "http.response.body"
+                and not message.get("more_body", False)
+            ):
+                terminal_delivered.set()
+
+        mw_delayed = BoxAdmissionMiddleware(delayed_return_app)
+        gate.begin_stage(
+            stage_id="st-delayed", activation_id="act-1", generation=1,
+            limit=1, deadline_epoch=time.time() + 10.0,
+        )
+        task = asyncio.create_task(mw_delayed(scope, receive, client_send))
+        await terminal_delivered.wait()
+        # Client runs finish_stage BEFORE delayed_return_app returns!
+        delayed_records = gate.finish_stage("st-delayed")
+        release_app.set()
+        await task
+        assert len(delayed_records) == 1
+        assert delayed_records[0]["stage_id"] == "st-delayed"
+
+        # 3. Negative controls: 500 error, exception before terminal frame, expired stage, isolated.
+        async def failing_app(_scope, _receive, send):
+            await send({"type": "http.response.start", "status": 500, "headers": []})
+            await send({"type": "http.response.body", "body": b"err", "more_body": False})
+
+        gate.begin_stage(
+            stage_id="st-500", activation_id="act-1", generation=1,
+            limit=1, deadline_epoch=time.time() + 10.0,
+        )
+        await BoxAdmissionMiddleware(failing_app)(scope, receive, lambda _m: asyncio.sleep(0))
+        assert gate.finish_stage("st-500") == []
+
+        async def crashing_app(_scope, _receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"part", "more_body": True})
+            raise RuntimeError("mid-stream failure")
+
+        gate.begin_stage(
+            stage_id="st-crash", activation_id="act-1", generation=1,
+            limit=1, deadline_epoch=time.time() + 10.0,
+        )
+        with pytest.raises(RuntimeError, match="mid-stream failure"):
+            await BoxAdmissionMiddleware(crashing_app)(scope, receive, lambda _m: asyncio.sleep(0))
+        assert gate.finish_stage("st-crash") == []
+
+        # Expired stage deadline -> 503 and 0 records.
+        gate.begin_stage(
+            stage_id="st-expired", activation_id="act-1", generation=1,
+            limit=1, deadline_epoch=time.time() - 1.0,
+        )
+        expired_msgs = []
+
+        async def collect_expired(msg):
+            expired_msgs.append(msg)
+
+        await mw_immediate(scope, receive, collect_expired)
+        assert expired_msgs[0]["status"] == 503
+        assert gate.finish_stage("st-expired") == []
+
+        # Isolated gate mid-request -> 0 records.
+        async def isolate_mid_request(_scope, _receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            gate.isolate()
+            await send({"type": "http.response.body", "body": b"ok", "more_body": False})
+
+        gate.begin_stage(
+            stage_id="st-isolated", activation_id="act-1", generation=1,
+            limit=1, deadline_epoch=time.time() + 10.0,
+        )
+        await BoxAdmissionMiddleware(isolate_mid_request)(
+            scope, receive, lambda _m: asyncio.sleep(0),
+        )
+        assert gate.finish_stage("st-isolated") == []
+
+    asyncio.run(exercise())

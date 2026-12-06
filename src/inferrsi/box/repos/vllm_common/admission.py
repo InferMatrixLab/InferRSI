@@ -287,10 +287,12 @@ class BoxAdmissionMiddleware:
                         await self.app(scope, receive, send)
                         return
                     response_status = None
+                    recorded = False
 
                     async def tracked_send(message):
-                        nonlocal response_status
-                        if message.get("type") == "http.response.start":
+                        nonlocal response_status, recorded
+                        msg_type = message.get("type")
+                        if msg_type == "http.response.start":
                             response_status = int(message.get("status", 0))
                             extra = [
                                 (STAGE_ID_HEADER, stage_ticket["stage_id"].encode("ascii")),
@@ -304,13 +306,23 @@ class BoxAdmissionMiddleware:
                                 **message,
                                 "headers": [*list(message.get("headers", ())), *extra],
                             }
+                        elif (
+                            msg_type == "http.response.body"
+                            and not message.get("more_body", False)
+                            and not recorded
+                            and response_status is not None
+                            and 200 <= response_status < 300
+                        ):
+                            # Commit server-side stage attribution BEFORE delivering the terminal
+                            # HTTP body frame so a client receiving the complete 2xx response
+                            # cannot outrace ledger recording when invoking finish_stage().
+                            self.gate.record_stage_request(
+                                stage_ticket, route=path, status=response_status,
+                            )
+                            recorded = True
                         await send(message)
 
                     await self.app(scope, receive, tracked_send)
-                    if response_status is not None and 200 <= response_status < 300:
-                        self.gate.record_stage_request(
-                            stage_ticket, route=path, status=response_status,
-                        )
                     return
         if scope_type == "websocket":
             await send({"type": "websocket.close", "code": 1013 if public else 1008})
