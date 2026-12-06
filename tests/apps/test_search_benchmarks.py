@@ -277,12 +277,26 @@ def test_engine_protocol_stages_share_the_original_deadline(tmp_path, monkeypatc
                         ("assess", 1110.0, 5.0)]
 
 
-def test_engine_known_timeout_settles_usage_and_releases_domain(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("elapsed_seconds", "blocked"),
+    [(1, False), (3, True)],
+    ids=["within-budget", "over-budget"],
+)
+def test_engine_known_timeout_settles_usage_and_releases_domain(
+    tmp_path, monkeypatch, elapsed_seconds, blocked
+):
     evaluator = EngineEvaluator(
         "qwen21-denoise-npu", tmp_path / "frozen",
         arguments=["--pairs", "1", "--samples", "1", "--warmups", "0"],
     )
     executions = []
+
+    def protocol(root, protocol_sha256, operation, **kwargs):
+        # Keep protocol startup out of the time available to the real trial.
+        if operation == "arguments":
+            return []
+        assert operation == "assess" and kwargs["execution"]["status"] == "timeout"
+        raise TaskProtocolError("timeout", "assessment deadline elapsed", cleanup_verified=True)
 
     def timeout(command, cwd, output, deadline, *args, **kwargs):
         # Exercise real process cleanup without model/device execution.
@@ -291,6 +305,7 @@ def test_engine_known_timeout_settles_usage_and_releases_domain(tmp_path, monkey
         executions.append(result)
         return result
 
+    monkeypatch.setattr("inferrsi.apps.workflows.search_benchmarks.run_task_protocol", protocol)
     monkeypatch.setattr("inferrsi.apps.workflows.search_benchmarks.execute_trial", timeout)
     source = tmp_path / "source"
     source.mkdir()
@@ -299,16 +314,31 @@ def test_engine_known_timeout_settles_usage_and_releases_domain(tmp_path, monkey
                               {"evaluation": 2000}, evaluator, domain="cpu-timeout-test")
     root = adapter.import_root(source, snapshot="test-snapshot", context={})
     control = WorkControl(RunStore(tmp_path / "store", "timeout-test"))
-    control.create("campaign", {}, {"searches": {}}, cap_ms=20000, final_reserve_ms=3000,
-                   deadline=time.time() + 20)
     configuration = contract(checks=("evaluation",), objective_check="evaluation")
+
+    # Control only the accounting clocks. The child still runs against a real deadline.
+    launch_time = time.time()
+    monkeypatch.setattr(
+        "inferrsi.harness.manager.search.work_control.time",
+        SimpleNamespace(time=lambda: launch_time),
+    )
+    adapter_ticks = iter((0, elapsed_seconds))
+    monkeypatch.setattr(
+        "inferrsi.harness.manager.search.search_adapter.time",
+        SimpleNamespace(monotonic=adapter_ticks.__next__),
+    )
+    control.create("campaign", {}, {"searches": {}}, cap_ms=20000, final_reserve_ms=3000,
+                   deadline=launch_time + 20)
     with pytest.raises(ValueError, match="Root lacks complete"):
         qualify_root(control, "campaign", adapter, root, configuration)
-    assert executions[0]["status"] == "timeout" and executions[0]["cleanup_verified"] is True
+    assert len(executions) == 1
+    execution = executions[0]
+    assert execution["pid"] > 0
+    assert execution["status"] == "timeout" and execution["cleanup_verified"] is True
     reopened = WorkControl(RunStore(control.store.root, control.store.namespace))
     doc = reopened.read("campaign")
     operation, settled = next(iter(doc["operations"].items()))
-    assert settled["status"] == "settled" and settled["actual_ms"] > 0
+    assert settled["status"] == "settled" and settled["actual_ms"] == elapsed_seconds * 1000
     assert doc["spent_ms"] == settled["actual_ms"]
     assert settled["receipt"]["verdict"] == "INCONCLUSIVE"
     assert settled["receipt"]["cleanup_verified"] is True
@@ -316,8 +346,7 @@ def test_engine_known_timeout_settles_usage_and_releases_domain(tmp_path, monkey
         settled["receipt"])
     with reopened.store._connection() as db:
         assert db.execute("SELECT 1 FROM work_domains").fetchone() is None
-    # Deadline overruns remain blocking; a clean timeout is not a free retry.
-    assert doc["blocked"]
+    assert doc["blocked"] is blocked
 
 
 @pytest.mark.parametrize("stage", ["arguments", "assess"])
@@ -769,8 +798,15 @@ def test_skill_search_and_final_bind_the_actual_development_comparator(
     assert reopened.read("import")["final_claim"]["scope"] == first.holdout_scope
 
 
-def test_skill_carry_reuses_winning_child_verification(tmp_path):
+def test_skill_carry_reuses_winning_child_verification(tmp_path, monkeypatch):
+    # The comparator is synthetic. Charge its work independently of runner scheduling.
+    now = 1000.0
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+
     def compare(candidate, *args, split):
+        nonlocal now
+        now += 0.01
         assert split == "development"
         tokens = 90 if (candidate / "skill.txt").read_text() == "old" else 70
         return skill_report(tokens=tokens), True

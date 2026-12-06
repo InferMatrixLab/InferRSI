@@ -27,23 +27,45 @@ If a timed-out command cannot be confirmed dead, its devices are quarantined:
 ``leases/<device>.quarantined`` is written before the lease is released, and
 the device is refused until an operator removes that file.
 
-``close`` is a joint single-rerun MVP (not #249 stepwise composition): after every
-outbox ticket has a terminal receipt, each lane keeps one PASS winner (higher
-``improvement_pct``, then lower ``ticket``). ``close`` copies that verified
-incumbent to ``candidates/frozen-incumbent`` and overlays the winners onto that
-snapshot. The joint build and trials run in that tree. A PASS run promotes
-that measured tree, including regular files the build wrote into it.
-Promotion copies only the files the snapshot verified, and only when that
-snapshot still matches the candidate fingerprint stored for the evaluation.
-Repository metadata is omitted, and a symlink is refused instead of followed.
-Any other
-completed verdict retains the incumbent and writes
-``knowledge/joint-failure.json``. A build that started and exited non-zero
-closes the round as retained and keeps the exit code. A joint confinement
-failure, or a measurement that does not finish, returns ``refused`` and does
+``close`` is a joint multi-replica close (not #249 stepwise composition): after
+every outbox ticket has a terminal receipt, each lane keeps one PASS winner
+(higher ``improvement_pct``, then lower ``ticket``). ``close`` copies that
+verified incumbent to ``candidates/frozen-incumbent`` and overlays the winners
+onto that snapshot. The joint build runs once in that tree. A free device is
+one listed in this round's ``device_ids`` that acquires a lease. A device
+already leased or quarantined for another task is skipped. An identity outside
+that list is not a pool, even when the runner shows it idle. Every free group
+of size ``max(lane device_count)`` boots its own copy of the same stacked
+tree and runs AB against the incumbent at the same time, so idle groups in the
+plan are not held waiting on a serial queue. A shortfall does not borrow a
+device from outside the plan, and fewer complete pairs than the frozen
+``minimum_pairs`` does not promote. Samples enter ``joint_verdict`` only as
+complete same-replica pairs; an unpaired pool is not a verdict. Promote only
+when the paired medians clear the frozen ``min_improvement_pct`` (same threshold
+as each replica's assess) and at least ``minimum_pairs`` complete pairs remain.
+A replica may feed the promote pool only after its own ``make_assess`` verdict
+is PASS and at least one trial metric was readable.
+An incomplete assess with readable trial rows may feed the pair gate only to
+close as retain (missing arms); it never promotes or selects a successor
+receipt. Zero readable trials stay refused so the round can retry. A FAIL
+assess on any replica retains the whole close even if trial collection then
+errors. Promotion copies only the files the snapshot verified,
+and only when that snapshot still matches the candidate fingerprint stored for
+one completed replica run. Metrics that clear the promote gate are not a
+finalized close yet: ``gate.json`` stays ``refused`` / ``finalized=false``
+until that snapshot binds. On promote success the full evidence bundle is
+written first, then ``close.json`` is the commit marker and carries the
+evidence digest over the full bundle including ``gate.json``;
+``replay_joint_close_evidence`` requires that matching receipt and checks
+the recomputed verdict against the committed accept/retain state both ways.
+Repository metadata is omitted, and a symlink is
+refused instead of followed. Any other completed verdict retains the incumbent
+and writes ``knowledge/joint-failure.json``. A build that started and exited
+non-zero closes the round as retained and keeps the exit code. A joint
+confinement failure before any replica finishes returns ``refused`` and does
 not write ``close.json``. File identity includes the executable bits, and an
-overlay keeps them. Other PASS tickets on the same
-lane are listed in ``close.json`` as ``dropped`` and are not overlaid.
+overlay keeps them. Other PASS tickets on the same lane are listed in
+``close.json`` as ``dropped`` and are not overlaid.
 ``prepare`` freezes ``incumbent_tree_digest``; ``submit``, ``serve`` and
 ``close`` refuse a different tree. ``submit`` also refuses while ``close``
 holds the round lock or after ``close.json`` exists. This is not Claude/Codex
@@ -59,12 +81,23 @@ import stat
 import subprocess
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
 from fnmatch import fnmatch
 from pathlib import Path
 
 from inferrsi.contracts import RunSpec
+from inferrsi.harness.evaluator.joint_close import (
+    JOINT_COMPOSITION,
+    JOINT_EVIDENCE_FILES,
+    decide_joint_close_from_evidence,
+    joint_evidence_digest,
+)
+from inferrsi.harness.evaluator.joint_close import (
+    replay_joint_close_evidence as replay_joint_close_evidence,
+)
+from inferrsi.harness.evaluator.joint_pairs import joint_verdict as joint_verdict
 from inferrsi.harness.executor.confinement import (
     ConfinementUnavailable,
     UnreapedCommand,
@@ -438,6 +471,9 @@ def prepare_parallel_round(spec: dict, incumbent: Path, round_dir: Path) -> dict
     threshold = metric.get("min_improvement_pct", 0)
     if type(threshold) not in (int, float) or not math.isfinite(threshold) or threshold < 0:
         raise RoundPlanError("metric min_improvement_pct must be a finite non-negative number")
+    minimum_pairs = spec.get("minimum_pairs", 1)
+    if type(minimum_pairs) is not int or isinstance(minimum_pairs, bool) or minimum_pairs < 1:
+        raise RoundPlanError("minimum_pairs must be a positive integer")
     validation = spec.get("validation")
     if validation is not None and (
         not isinstance(validation, list)
@@ -538,6 +574,7 @@ def prepare_parallel_round(spec: dict, incumbent: Path, round_dir: Path) -> dict
         "trial": list(spec.get("trial", [])),
         "validation": list(validation) if validation is not None else None,
         "device_model": device_model,
+        "minimum_pairs": minimum_pairs,
         "lanes": normalized,
     }
     body["round_digest"] = digest(body)
@@ -1016,6 +1053,118 @@ def hold_devices(round_dir: Path, plan: dict, count: int) -> list[tuple[str, obj
     return held
 
 
+def hold_replica_groups(
+    round_dir: Path, plan: dict, group_size: int
+) -> list[list[tuple[str, object]]]:
+    """Hold every free group of ``group_size`` devices. Tail leftovers stay free.
+
+    Ownership of every complete group stays on a rollback stack until this
+    returns. ``hold_devices`` only unwinds the group it is collecting, so an
+    I/O error on a later lock must release the groups already stored here
+    before the exception leaves. Otherwise the caller's handler keeps those
+    handles alive and a retry sees them as busy.
+    """
+    groups: list[list[tuple[str, object]]] = []
+    with ExitStack() as rollback:
+        try:
+            while True:
+                held = hold_devices(round_dir, plan, group_size)
+                if held is None:
+                    break
+                for _device, lease in held:
+                    rollback.callback(lease.release)
+                groups.append(held)
+        except BaseException:
+            with suppress(Exception):
+                rollback.close()
+            raise
+        rollback.pop_all()
+    return groups
+
+
+def _sample_receipt(replica: str, workload: str, repetition: int, side: str) -> str:
+    return f"{replica}:{workload}:{repetition}:{side}"
+
+
+def _samples_from_replica_run(
+    run_dir: Path, *, replica: str, workload: str, repeats: int
+) -> tuple[list[dict], dict]:
+    """Turn one replica's AB trials into joint_pairs samples and a verified plan.
+
+    Expected arms always appear as rows so a missing file stays a missing arm.
+    Callers that decide refuse-vs-retain must count ``ok`` rows, not row count:
+    placeholders alone are not readable evidence.
+    """
+    samples: list[dict] = []
+    receipt_plan: dict = {}
+    for side_dir, side in (("baseline", "incumbent"), ("candidate", "candidate")):
+        for repetition in range(1, repeats + 1):
+            receipt = _sample_receipt(replica, workload, repetition, side)
+            path = run_dir / side_dir / f"trial-{repetition:03d}" / "execution.json"
+            sample = {
+                "replica": replica,
+                "workload": workload,
+                "repetition": repetition,
+                "side": side,
+                "receipt": receipt,
+                "value": None,
+                "ok": False,
+            }
+            if path.exists():
+                record = json.loads(path.read_text(encoding="utf-8"))
+                metric = record.get("metric")
+                if record.get("status") == "completed" and metric is not None:
+                    sample["value"] = metric
+                    sample["ok"] = True
+            samples.append(sample)
+            receipt_plan[receipt] = {
+                "replica": replica,
+                "workload": workload,
+                "repetition": repetition,
+                "side": side,
+            }
+    return samples, receipt_plan
+
+
+def _readable_trial_count(samples: list[dict]) -> int:
+    """Count rows that actually carried a completed metric, not placeholders."""
+    return sum(1 for sample in samples if sample.get("ok"))
+
+
+def _write_joint_close_evidence(
+    evidence_dir: Path,
+    *,
+    replicas: list,
+    samples: list,
+    receipt_plan: dict,
+    minimum_pairs: int,
+    better: str,
+    min_improvement_pct,
+    promotable: bool,
+    status: str,
+    reason: str | None = None,
+) -> str:
+    """Persist the joint evidence bundle. ``status`` is closed or refused."""
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    gate = {
+        "minimum_pairs": minimum_pairs,
+        "better": better,
+        "min_improvement_pct": min_improvement_pct,
+        "promotable": promotable,
+        "status": status,
+        "finalized": status == "closed",
+    }
+    if reason is not None:
+        gate["reason"] = reason
+    write_json(evidence_dir / "replicas.json", replicas)
+    write_json(evidence_dir / "gate.json", gate)
+    write_json(evidence_dir / "samples.json", samples)
+    write_json(evidence_dir / "receipt-plan.json", receipt_plan)
+    return joint_evidence_digest(
+        {name: (evidence_dir / name).read_bytes() for name in JOINT_EVIDENCE_FILES}
+    )
+
+
 def serve_parallel_ticket(
     round_dir: Path,
     ticket: str,
@@ -1331,12 +1480,12 @@ def close_parallel_round(
     now: datetime | None = None,
     clock=None,
 ) -> dict:
-    """Joint single-rerun close. See the module docstring for the composition contract."""
+    """Joint multi-replica close. See the module docstring for the composition contract."""
     lock = _acquire_close(round_dir)
     if lock is None:
         return {
             "status": "queued",
-            "composition": "joint-single-rerun",
+            "composition": JOINT_COMPOSITION,
             "reason": "round closing",
         }
     try:
@@ -1363,11 +1512,11 @@ def _close_round_holding_lock(
     now: datetime | None = None,
     clock=None,
 ) -> dict:
-    """Joint single-rerun close: compose PASS overlays once, measure once, keep or retain.
+    """Compose PASS overlays once, measure on every free replica, then joint_verdict.
 
-    ``make_assess`` is the same application-supplied port as ``serve_ticket``.
-    Refuses while any outbox ticket lacks a terminal receipt, or any receipt is
-    ``unsettled``. Device shortage returns ``queued`` without writing ``close.json``.
+    ``make_assess`` stays the per-replica evidence port. The joint promote/retain
+    decision comes only from complete same-replica pairs. Device shortage returns
+    ``queued`` without writing ``close.json``.
     """
     del now
 
@@ -1385,7 +1534,7 @@ def _close_round_holding_lock(
     if mismatch:
         return {
             "status": "refused",
-            "composition": "joint-single-rerun",
+            "composition": JOINT_COMPOSITION,
             "reason": mismatch,
         }
     frozen = _freeze_incumbent(round_dir, incumbent)
@@ -1393,7 +1542,7 @@ def _close_round_holding_lock(
     if frozen_mismatch:
         return {
             "status": "refused",
-            "composition": "joint-single-rerun",
+            "composition": JOINT_COMPOSITION,
             "reason": frozen_mismatch,
         }
     outbox = round_dir / "outbox"
@@ -1405,21 +1554,21 @@ def _close_round_holding_lock(
     if missing:
         return {
             "status": "refused",
-            "composition": "joint-single-rerun",
+            "composition": JOINT_COMPOSITION,
             "reason": f"tickets without receipts: {', '.join(missing)}",
         }
     unsettled = [ticket for ticket in tickets if receipts[ticket].get("status") == "unsettled"]
     if unsettled:
         return {
             "status": "refused",
-            "composition": "joint-single-rerun",
+            "composition": JOINT_COMPOSITION,
             "reason": f"unsettled tickets: {', '.join(unsettled)}",
         }
     bad = [ticket for ticket in tickets if receipts[ticket].get("status") not in _TERMINAL]
     if bad:
         return {
             "status": "refused",
-            "composition": "joint-single-rerun",
+            "composition": JOINT_COMPOSITION,
             "reason": f"non-terminal receipts: {', '.join(bad)}",
         }
 
@@ -1435,7 +1584,7 @@ def _close_round_holding_lock(
     def finish(**fields) -> dict:
         body = {
             "status": "closed",
-            "composition": "joint-single-rerun",
+            "composition": JOINT_COMPOSITION,
             "accepted": False,
             "retained": True,
             "composed": [],
@@ -1457,29 +1606,57 @@ def _close_round_holding_lock(
     except BudgetError as exc:
         return finish(reason=str(exc), composed=composed)
 
-    count = max(lane["device_count"] for lane in lanes)
-    held = hold_devices(round_dir, plan, count)
-    if held is None:
+    group_size = max(lane["device_count"] for lane in lanes)
+    groups = hold_replica_groups(round_dir, plan, group_size)
+    if not groups:
         return {
             "status": "queued",
-            "composition": "joint-single-rerun",
+            "composition": JOINT_COMPOSITION,
             "reason": "devices unavailable",
             "composed": composed,
         }
-    devices = [device for device, _lease in held]
+    all_held = [item for group in groups for item in group]
+    devices_all = [device for device, _lease in all_held]
+    replicas_meta: list[dict] = []
+    samples: list[dict] = []
+    receipt_plan: dict = {}
+    promote_run_dir: Path | None = None
+    incomplete_any = False
+    finished_any = False
+    workload = plan["metric"]["name"]
+    repeats = plan["metric"]["repeats"]
+    minimum_pairs = plan.get("minimum_pairs", 1)
+    joint = round_dir / "candidates" / "joint-close"
     try:
-        if plan.get("device_model"):
-            try:
-                _qualify(plan["device_model"], devices, qualify_devices)
-            except (ValueError, OSError, subprocess.SubprocessError) as exc:
-                return {
-                    "status": "queued",
-                    "composition": "joint-single-rerun",
-                    "reason": str(exc),
-                    "composed": composed,
-                }
+        ready_groups: list[list[tuple[str, object]]] = []
+        for index, group in enumerate(groups):
+            devices = [device for device, _lease in group]
+            replica = f"g{index}"
+            if plan.get("device_model"):
+                try:
+                    _qualify(plan["device_model"], devices, qualify_devices)
+                except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                    replicas_meta.append(
+                        {
+                            "id": replica,
+                            "devices": devices,
+                            "ready": False,
+                            "reason": str(exc),
+                        }
+                    )
+                    continue
+            ready_groups.append(group)
+            replicas_meta.append({"id": replica, "devices": devices, "ready": True})
+        if not ready_groups:
+            return {
+                "status": "queued",
+                "composition": JOINT_COMPOSITION,
+                "reason": replicas_meta[-1]["reason"] if replicas_meta else "devices unavailable",
+                "composed": composed,
+                "replicas": replicas_meta,
+            }
+
         overlays = [outbox / body["ticket"] for body in selected]
-        joint = round_dir / "candidates" / "joint-close"
         try:
             materialize(frozen, overlays, joint)
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -1487,13 +1664,15 @@ def _close_round_holding_lock(
                 shutil.rmtree(joint)
             return {
                 "status": "refused",
-                "composition": "joint-single-rerun",
+                "composition": JOINT_COMPOSITION,
                 "reason": str(exc),
                 "composed": composed,
                 "dropped": dropped,
-                "devices": devices,
+                "devices": devices_all,
+                "replicas": replicas_meta,
             }
-        failures: list[str] = []
+
+        build_devices = [device for device, _lease in ready_groups[0]]
         try:
             if plan["build"]:
                 build_dir = joint / "build-output"
@@ -1501,93 +1680,442 @@ def _close_round_holding_lock(
                 _run_confined(
                     plan,
                     "build",
-                    _command(plan["build"], None, ",".join(devices)),
+                    _command(plan["build"], None, ",".join(build_devices)),
                     joint,
                     (joint, build_dir),
                     (),
-                    devices,
+                    build_devices,
                     deadline_utc,
                     backend=backend,
                     current=current,
                 )
-            spec = _run_spec(
-                plan,
-                joint,
-                frozen,
-                devices,
-                round_dir / "runs" / "joint-close",
-                seconds_remaining(deadline_utc, current()),
-            )
-            run_dir = _run_experiment(
-                spec,
-                {"round_id": plan["round_id"], "ticket": "joint-close", "lane_id": "close"},
-                execute=_confined_trial(
-                    plan,
-                    devices,
-                    deadline_utc,
-                    backend=backend,
-                    current=current,
-                    failures=failures,
-                ),
-                snapshot=_tree_identity,
-                make_assess=make_assess,
-            )
         except UnreapedCommand as exc:
             leases = DeviceLease(round_dir / "leases")
-            for device in devices:
+            for device in build_devices:
                 leases.quarantine(device, f"joint-close: {exc}")
             return finish(
                 reason=str(exc),
                 composed=composed,
-                devices=devices,
+                devices=devices_all,
+                replicas=replicas_meta,
             )
         except CommandFailed as exc:
             return finish(
                 reason=str(exc),
                 composed=composed,
-                devices=devices,
+                devices=devices_all,
+                replicas=replicas_meta,
                 stage=exc.stage,
                 returncode=exc.returncode,
             )
         except ConfinementUnavailable as exc:
             return {
                 "status": "refused",
-                "composition": "joint-single-rerun",
+                "composition": JOINT_COMPOSITION,
                 "reason": str(exc),
                 "composed": composed,
                 "dropped": dropped,
-                "devices": devices,
+                "devices": devices_all,
+                "replicas": replicas_meta,
             }
         except (BudgetError, ValueError) as exc:
-            return finish(reason=str(exc), composed=composed, devices=devices)
-        evaluation = json.loads((run_dir / "evaluation.json").read_text(encoding="utf-8"))
-        if evaluation["improvement_pct"] is None or failures:
+            return finish(
+                reason=str(exc),
+                composed=composed,
+                devices=devices_all,
+                replicas=replicas_meta,
+            )
+
+        def measure_replica(index: int, group: list[tuple[str, object]]) -> dict:
+            """Run one replica AB. Ready groups are measured at the same time."""
+            devices = [device for device, _lease in group]
+            replica = f"g{index}"
+            meta = next(item for item in replicas_meta if item["id"] == replica)
+            if not meta.get("ready"):
+                return {"replica": replica, "skipped": True}
+            failures: list[str] = []
+            run_dir = round_dir / "runs" / "joint-close" / replica
+            try:
+                left = seconds_remaining(deadline_utc, current())
+                spec = _run_spec(plan, joint, frozen, devices, run_dir, left)
+                run_dir = _run_experiment(
+                    spec,
+                    {
+                        "round_id": plan["round_id"],
+                        "ticket": "joint-close",
+                        "lane_id": "close",
+                        "replica": replica,
+                    },
+                    execute=_confined_trial(
+                        plan,
+                        devices,
+                        deadline_utc,
+                        backend=backend,
+                        current=current,
+                        failures=failures,
+                    ),
+                    snapshot=_tree_identity,
+                    make_assess=make_assess,
+                )
+            except UnreapedCommand as exc:
+                leases = DeviceLease(round_dir / "leases")
+                for device in devices:
+                    leases.quarantine(device, f"joint-close/{replica}: {exc}")
+                return {
+                    "replica": replica,
+                    "ready": False,
+                    "reason": str(exc),
+                    "kind": "unreaped",
+                }
+            except CommandFailed as exc:
+                return {
+                    "replica": replica,
+                    "ready": False,
+                    "reason": str(exc),
+                    "kind": "command",
+                    "stage": exc.stage,
+                    "returncode": exc.returncode,
+                }
+            except ConfinementUnavailable as exc:
+                return {
+                    "replica": replica,
+                    "ready": False,
+                    "reason": str(exc),
+                    "kind": "confinement",
+                }
+            except (BudgetError, ValueError) as exc:
+                return {
+                    "replica": replica,
+                    "ready": False,
+                    "reason": str(exc),
+                    "kind": "budget",
+                }
+            try:
+                evaluation = json.loads(
+                    (run_dir / "evaluation.json").read_text(encoding="utf-8")
+                )
+            except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+                return {
+                    "replica": replica,
+                    "run_dir": run_dir,
+                    "ready": False,
+                    "kind": "incomplete",
+                    "reason": f"replica evidence unreadable: {exc}",
+                }
+            assess = evaluation.get("verdict")
+            result = {
+                "replica": replica,
+                "run_dir": run_dir,
+                "assess": assess,
+                "finished": True,
+            }
+            # Record FAIL before reading trials so a later metric I/O error
+            # cannot demote this into plain incomplete and let another
+            # replica promote the same stacked tree.
+            if assess == "FAIL":
+                result.update(
+                    ready=False,
+                    kind="assess",
+                    reason="replica assess did not PASS",
+                    reasons=evaluation.get("reasons"),
+                )
+                return result
+            try:
+                replica_samples, replica_plan = _samples_from_replica_run(
+                    run_dir, replica=replica, workload=workload, repeats=repeats
+                )
+            except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+                result.update(
+                    ready=False,
+                    kind="incomplete",
+                    reason=f"replica evidence unreadable: {exc}",
+                )
+                return result
+            if assess == "PASS":
+                if _readable_trial_count(replica_samples) == 0:
+                    result.update(
+                        ready=False,
+                        kind="incomplete",
+                        reason="replica assess PASS without readable trials",
+                    )
+                    return result
+                result.update(
+                    ready=True,
+                    samples=replica_samples,
+                    receipt_plan=replica_plan,
+                )
+                return result
+            # Incomplete assess: placeholders alone stay refused/retryable.
+            # Readable rows may explain missing arms and close as retain, but
+            # never enter the promote pool or pick a successor receipt.
+            incomplete_reason = (
+                failures[-1]
+                if failures
+                else "; ".join(evaluation.get("reasons") or ["incomplete"])
+            )
+            if _readable_trial_count(replica_samples) == 0:
+                result.update(
+                    ready=False,
+                    kind="incomplete",
+                    reason=incomplete_reason,
+                )
+                return result
+            result.update(
+                ready=False,
+                kind="incomplete_trials",
+                samples=replica_samples,
+                receipt_plan=replica_plan,
+                reason=incomplete_reason,
+            )
+            return result
+
+        ready_indexes = [
+            index
+            for index, group in enumerate(groups)
+            if next(item for item in replicas_meta if item["id"] == f"g{index}").get("ready")
+        ]
+        outcomes: list[dict] = []
+        if ready_indexes:
+            with ThreadPoolExecutor(max_workers=len(ready_indexes)) as pool:
+                futures = {
+                    pool.submit(measure_replica, index, groups[index]): index
+                    for index in ready_indexes
+                }
+                for future in as_completed(futures):
+                    index = futures[future]
+                    try:
+                        outcomes.append(future.result())
+                    except Exception as exc:  # noqa: BLE001 - keep other replicas usable
+                        outcomes.append(
+                            {
+                                "replica": f"g{index}",
+                                "ready": False,
+                                "kind": "incomplete",
+                                "reason": f"replica worker failed: {exc}",
+                            }
+                        )
+
+        confinement_only = []
+        assess_fails = []
+        retain_only_samples: list[dict] = []
+        retain_only_plan: dict = {}
+        for outcome in sorted(outcomes, key=lambda item: item["replica"]):
+            replica = outcome["replica"]
+            meta = next(item for item in replicas_meta if item["id"] == replica)
+            if outcome.get("skipped"):
+                continue
+            if outcome.get("run_dir") is not None:
+                meta["run_dir"] = str(outcome["run_dir"])
+            if outcome.get("assess") is not None:
+                meta["assess"] = outcome["assess"]
+            if outcome.get("ready"):
+                finished_any = True
+                samples.extend(outcome["samples"])
+                receipt_plan.update(outcome["receipt_plan"])
+                if promote_run_dir is None:
+                    promote_run_dir = outcome["run_dir"]
+                continue
+            meta["ready"] = False
+            meta["reason"] = outcome.get("reason")
+            if "stage" in outcome:
+                meta["stage"] = outcome["stage"]
+            if "returncode" in outcome:
+                meta["returncode"] = outcome["returncode"]
+            if "reasons" in outcome:
+                meta["reasons"] = outcome["reasons"]
+            kind = outcome.get("kind")
+            # A FAIL assess blocks the whole stacked tree even if a later
+            # metric read error relabeled the outcome as incomplete.
+            if outcome.get("assess") == "FAIL" or kind == "assess":
+                finished_any = True
+                assess_fails.append(outcome)
+                continue
+            if kind == "confinement":
+                confinement_only.append(outcome)
+            elif kind == "incomplete_trials":
+                finished_any = True
+                retain_only_samples.extend(outcome.get("samples") or [])
+                retain_only_plan.update(outcome.get("receipt_plan") or {})
+            elif kind in {"incomplete", "budget", "unreaped", "command"}:
+                incomplete_any = True
+                finished_any = finished_any or kind != "confinement"
+
+        if (
+            not samples
+            and not retain_only_samples
+            and confinement_only
+            and not finished_any
+            and not incomplete_any
+        ):
             return {
                 "status": "refused",
-                "composition": "joint-single-rerun",
-                "reason": failures[-1] if failures else "; ".join(evaluation["reasons"]),
+                "composition": JOINT_COMPOSITION,
+                "reason": confinement_only[0]["reason"],
                 "composed": composed,
                 "dropped": dropped,
-                "devices": devices,
-                "run_dir": str(run_dir),
-                "verdict": evaluation.get("verdict"),
-                "improvement_pct": evaluation.get("improvement_pct"),
-                "reasons": evaluation.get("reasons"),
+                "devices": devices_all,
+                "replicas": replicas_meta,
             }
-        if evaluation["verdict"] != "PASS":
-            _write_joint_failure(round_dir, plan, selected, evaluation, run_dir)
-            return finish(
-                reason="joint measurement did not PASS",
-                composed=composed,
-                devices=devices,
-                run_dir=str(run_dir),
-                verdict=evaluation["verdict"],
-                improvement_pct=evaluation["improvement_pct"],
-                reasons=evaluation["reasons"],
+
+        gate_samples = samples if samples else retain_only_samples
+        gate_plan = receipt_plan if samples else retain_only_plan
+        # PASS pool only. Incomplete readable rows are diagnostic, not promotable.
+        promotable = bool(samples)
+        min_improvement_pct = plan["metric"].get("min_improvement_pct", 0)
+        evidence_dir = round_dir / "runs" / "joint-close"
+        better = plan["metric"]["better"]
+
+        if not gate_samples and not assess_fails:
+            if incomplete_any or not finished_any:
+                reason = next(
+                    (
+                        item.get("reason")
+                        for item in replicas_meta
+                        if item.get("reason")
+                    ),
+                    "replica measurement incomplete",
+                )
+                # Mark refused so offline replay cannot treat this as a closed retain.
+                _write_joint_close_evidence(
+                    evidence_dir,
+                    replicas=replicas_meta,
+                    samples=gate_samples,
+                    receipt_plan=gate_plan,
+                    minimum_pairs=minimum_pairs,
+                    better=better,
+                    min_improvement_pct=min_improvement_pct,
+                    promotable=False,
+                    status="refused",
+                    reason=reason,
+                )
+                return {
+                    "status": "refused",
+                    "composition": JOINT_COMPOSITION,
+                    "reason": reason,
+                    "composed": composed,
+                    "dropped": dropped,
+                    "devices": devices_all,
+                    "replicas": replicas_meta,
+                    "run_dir": str(evidence_dir),
+                }
+            evidence_digest = _write_joint_close_evidence(
+                evidence_dir,
+                replicas=replicas_meta,
+                samples=gate_samples,
+                receipt_plan=gate_plan,
+                minimum_pairs=minimum_pairs,
+                better=better,
+                min_improvement_pct=min_improvement_pct,
+                promotable=promotable,
+                status="closed",
+                reason="no replica assess PASS",
             )
+            _write_joint_failure(
+                round_dir,
+                plan,
+                selected,
+                {
+                    "verdict": "FAIL",
+                    "reasons": ["no replica assess PASS"],
+                    "improvement_pct": None,
+                },
+                evidence_dir,
+            )
+            return finish(
+                reason="no replica assess PASS",
+                composed=composed,
+                devices=devices_all,
+                replicas=replicas_meta,
+                pairs=0,
+                dropped_pairs=[],
+                verdict="retain",
+                run_dir=str(evidence_dir),
+                evidence_digest=evidence_digest,
+            )
+
+        verdict = decide_joint_close_from_evidence(
+            replicas=replicas_meta,
+            samples=gate_samples,
+            receipt_plan=gate_plan,
+            minimum_pairs=minimum_pairs,
+            better=better,
+            min_improvement_pct=min_improvement_pct,
+            promotable=promotable,
+        )
+        # The gate compared exact medians. The receipt keeps that percent,
+        # already rounded once, instead of recomputing it from display floats.
+        improvement = verdict.get("improvement_pct")
+        evidence_kwargs = dict(
+            replicas=replicas_meta,
+            samples=gate_samples,
+            receipt_plan=gate_plan,
+            minimum_pairs=minimum_pairs,
+            better=better,
+            min_improvement_pct=min_improvement_pct,
+            promotable=promotable,
+        )
+        if verdict["verdict"] != "promote":
+            # Assess hard-rejects stay FAIL in the joint-failure note; the close
+            # body still records retained/retain for the round outcome.
+            evidence_digest = _write_joint_close_evidence(
+                evidence_dir, status="closed", **evidence_kwargs
+            )
+            failure_verdict = (
+                "FAIL"
+                if verdict["reason"]
+                in {"replica assess FAIL", "no replica assess PASS"}
+                else verdict["verdict"]
+            )
+            _write_joint_failure(
+                round_dir,
+                plan,
+                selected,
+                {
+                    "verdict": failure_verdict,
+                    "reasons": [verdict["reason"]],
+                    "improvement_pct": improvement,
+                },
+                evidence_dir,
+            )
+            return finish(
+                reason=verdict["reason"],
+                composed=composed,
+                devices=devices_all,
+                replicas=replicas_meta,
+                pairs=verdict["pairs"],
+                dropped_pairs=verdict["dropped"],
+                verdict=verdict["verdict"],
+                improvement_pct=improvement,
+                incumbent=verdict.get("incumbent"),
+                candidate=verdict.get("candidate"),
+                run_dir=str(evidence_dir),
+                evidence_digest=evidence_digest,
+            )
+
+        # Metrics cleared promote, but gate stays refused until the measured
+        # snapshot binds. A binding miss must not replay as promote.
+        if promote_run_dir is None:
+            reason = "no replica left a promotable snapshot"
+            _write_joint_close_evidence(
+                evidence_dir, status="refused", reason=reason, **evidence_kwargs
+            )
+            return {
+                "status": "refused",
+                "composition": JOINT_COMPOSITION,
+                "reason": reason,
+                "composed": composed,
+                "dropped": dropped,
+                "devices": devices_all,
+                "replicas": replicas_meta,
+                "pairs": verdict["pairs"],
+                "dropped_pairs": verdict["dropped"],
+                "run_dir": str(evidence_dir),
+            }
         successor = round_dir / "successor"
         try:
-            final = json.loads((run_dir / "repositories.final.json").read_text(encoding="utf-8"))
+            final = json.loads(
+                (promote_run_dir / "repositories.final.json").read_text(encoding="utf-8")
+            )
             expected = final["candidate"]["snapshot_hash"]
             if not isinstance(expected, str) or not expected:
                 raise ValueError("measured candidate snapshot is missing")
@@ -1595,31 +2123,46 @@ def _close_round_holding_lock(
         except (OSError, ValueError, KeyError, TypeError) as exc:
             if successor.exists():
                 shutil.rmtree(successor)
+            _write_joint_close_evidence(
+                evidence_dir, status="refused", reason=str(exc), **evidence_kwargs
+            )
             return {
                 "status": "refused",
-                "composition": "joint-single-rerun",
+                "composition": JOINT_COMPOSITION,
                 "reason": str(exc),
                 "composed": composed,
                 "dropped": dropped,
-                "devices": devices,
-                "run_dir": str(run_dir),
-                "verdict": evaluation["verdict"],
-                "improvement_pct": evaluation["improvement_pct"],
+                "devices": devices_all,
+                "replicas": replicas_meta,
+                "pairs": verdict["pairs"],
+                "dropped_pairs": verdict["dropped"],
+                "run_dir": str(evidence_dir),
+                "verdict": verdict["verdict"],
+                "improvement_pct": improvement,
             }
+        # Publish the full evidence bundle first, then commit close.json as
+        # the round receipt. Replay still requires that receipt, so a crash
+        # after the gate write cannot replay as promote.
+        evidence_digest = _write_joint_close_evidence(
+            evidence_dir, status="closed", **evidence_kwargs
+        )
         return finish(
             accepted=True,
             retained=False,
             reason="joint measurement PASS",
             composed=composed,
             successor=str(successor),
-            devices=devices,
-            run_dir=str(run_dir),
-            verdict=evaluation["verdict"],
-            improvement_pct=evaluation["improvement_pct"],
-            reasons=evaluation["reasons"],
-            candidate=evaluation["candidate"]["median"],
-            incumbent=evaluation["baseline"]["median"],
+            devices=devices_all,
+            replicas=replicas_meta,
+            pairs=verdict["pairs"],
+            dropped_pairs=verdict["dropped"],
+            run_dir=str(evidence_dir),
+            verdict=verdict["verdict"],
+            improvement_pct=improvement,
+            candidate=verdict["candidate"],
+            incumbent=verdict["incumbent"],
+            evidence_digest=evidence_digest,
         )
     finally:
-        for _device, lease in held:
+        for _device, lease in all_held:
             lease.release()

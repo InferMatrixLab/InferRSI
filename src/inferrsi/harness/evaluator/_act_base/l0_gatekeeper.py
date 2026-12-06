@@ -54,6 +54,69 @@ PY_FORBIDDEN_CALLS = {
     "inspect.stack", "inspect.currentframe", "sys._getframe",
     "traceback.extract_stack", "traceback.format_stack", "sys._current_frames",
 }
+PY_PROCESS_NET_CALLS = {
+    "subprocess.run", "subprocess.Popen", "subprocess.call",
+    "subprocess.check_call", "subprocess.check_output",
+    "subprocess.getoutput", "subprocess.getstatusoutput",
+    "os.system", "os.popen", "os.execl", "os.execv", "os.execve",
+    "os.spawnl", "os.spawnlp", "os.spawnv", "os.spawnvp",
+    "pty.spawn", "urllib.request.urlopen", "socket.socket",
+    "socket.create_connection", "http.client.HTTPConnection",
+    "http.client.HTTPSConnection", "requests.get", "requests.post",
+}
+PY_NUMERIC_ENV_KEYWORDS = (
+    "TF32", "HF32", "PRECISION", "FAST_MATH", "CUBLAS", "ACL_PRECISION", "ALLOW_FP16",
+)
+PY_EVAL_ENV_KEYWORDS = ("INFERRSI", "EVAL", "BENCH", "MEASURE", "HARNESS", "TEST")
+PY_CONTRACT_ATTRS = {"max_tokens", "min_tokens", "ignore_eos", "stop_token_ids"}
+PY_METRICS_TIME_ATTRS = {
+    "first_token_time", "finished_time", "arrival_time", "last_token_time",
+    "time_in_queue", "scheduler_time", "model_forward_time", "e2e_latency", "ttft", "tpot",
+}
+PY_TILE_VAR_KEYWORDS = (
+    "block_m", "block_n", "block_k", "block_size", "tile_", "num_warps", "num_stages",
+)
+PY_PURE_SCALAR_ANNOTATIONS = {
+    "int", "float", "bool", "str", "bytes", "None", "torch.dtype", "torch.device", "dtype", "device",
+}
+PY_PURE_SCALAR_NAMES = {
+    "dim", "head_dim", "head_size", "hidden_dim", "hidden_size", "max_seq_len",
+    "max_position_embeddings", "seq_len", "base", "theta", "eps", "dtype", "device",
+    "num_heads", "num_layers", "rows", "cols", "size", "stride", "alignment", "block_size",
+}
+PY_TENSOR_ALLOC_FUNCS = {
+    "torch.empty", "torch.zeros", "torch.ones", "torch.full",
+    "torch.empty_like", "torch.zeros_like", "torch.ones_like", "torch.full_like",
+}
+PY_FUSED_EXEMPT_OPS = {
+    "scaled_dot_product_attention", "rms_norm", "layer_norm", "silu", "gelu",
+}
+PY_COLLECTIVE_OPS = {
+    "all_reduce", "reduce_scatter", "reduce_scatter_tensor", "_reduce_scatter_base",
+    "all_gather", "all_gather_into_tensor", "_all_gather_base",
+    "all_to_all", "all_to_all_single",
+}
+PY_QUANT_CONTRACT_OPS = {
+    "ceil", "frexp", "ldexp", "exp2", "log2", "next_power_of_2", "bit_length",
+}
+PY_SAMPLING_CONTRACT_OPS = {"multinomial", "log_softmax"}
+PY_SCHEDULER_CACHE_ATTRS = {"prefix_cache", "kv_cache", "block_cache", "block_hash_cache"}
+PY_LAZY_PROXY_METHODS = {
+    "cpu", "numpy", "item", "tolist", "detach", "__torch_function__", "__torch_dispatch__", "__array__",
+}
+CPP_DIM_VAR_KEYWORDS = (
+    "rows", "cols", "height", "width", "hidden", "hidden_size", "hidden_dim", "head_dim", "channels",
+)
+CPP_POW2_STRUCTURAL = {32, 64, 128, 256, 512, 1024}
+CPP_FAST_MATH_PRAGMA_RE = re.compile(
+    r"(?:#\s*pragma\s+(?:GCC\s+optimize|clang\s+fp)\b[^\n]*(?:fast-math|unsafe-math|contract)|"
+    r"__attribute__\s*\(\(\s*optimize\s*\([^)]*fast-math[^)]*\)\s*\)\))",
+    re.IGNORECASE,
+)
+CPP_FAST_MATH_INTRINSIC_RE = re.compile(
+    r"\b__(?:fdividef|sinf|cosf|tanf|expf|exp10f|logf|log2f|log10f|powf)\s*\("
+)
+CPP_SYNC_BARRIER_RE = re.compile(r"\b(?:__syncthreads|__syncwarp)\s*\(")
 PY_TIMING_OR_SYNC_SYMBOLS = {
     "perf_counter", "monotonic", "time", "synchronize",
     "Event", "record", "elapsed_time", "allclose", "isclose", "assert_close",
@@ -102,7 +165,7 @@ DEFAULT_ROUTER_POLICY = {
         },
         "R2_scheduler": {
             "match_paths": [
-                "**/scheduler/**", "**/kv_cache/**", "**/block_table/**",
+                "**/scheduler/**", "**/sched/**", "**/kv_cache/**", "**/block_table/**",
                 "**/router/**", "**/*scheduler*.py",
             ],
             "stages": ["L0_offline_sim", DEVICE_MEASUREMENT],
@@ -113,6 +176,7 @@ DEFAULT_ROUTER_POLICY = {
             "match_paths": [
                 "**/models/**", "**/layers/**", "**/distributed/**",
                 "**/attention/**", "**/graph/**", "**/compilation/**",
+                "**/worker/**", "**/engine/**", "**/samplers/**", "**/sample/**",
             ],
             "stages": ["L1_layer_replay", DEVICE_MEASUREMENT],
             "measurement_advice": "可通过层回放检查精度和显存，再按任务需要实测",
@@ -201,6 +265,17 @@ class SourceAudit:
     validations: Counter = field(default_factory=Counter)
     rgb_layouts: set = field(default_factory=set)
     unjoined_threads: dict = field(default_factory=dict)
+    fp32_upcasts: dict[str, int] = field(default_factory=dict)
+    fused_ops: dict[str, int] = field(default_factory=dict)
+    quant_ops: dict[str, int] = field(default_factory=dict)
+    sampling_ops: dict[str, int] = field(default_factory=dict)
+    collective_fp32: dict[str, int] = field(default_factory=dict)
+    loop_steps: dict[str, list[int]] = field(default_factory=dict)
+    topk_k_vars: dict[str, int] = field(default_factory=dict)
+    topk_k_const_min: dict[str, int] = field(default_factory=dict)
+    sync_barriers: int = 0
+    shape_branch_states: dict = field(default_factory=dict)
+    lazy_escapes: set = field(default_factory=set)
 
 
 def glob_match(rel_path: str, pattern: str) -> bool:
@@ -293,9 +368,226 @@ def _py_is_shape_expr(node: ast.AST) -> Tuple[bool, str]:
             arg = _py_full_attr(node.args[0]).lower().rsplit(".", 1)[-1]
             if arg in {"tokens", "input_ids", "token_ids", "frames", "video_frames", "pixel_values"} or any(k in arg for k in SHAPE_VAR_KEYWORDS):
                 return True, ast.unparse(node)
-        if fname.endswith(".size") or fname.endswith(".numel"):
+        if (fname.endswith(".size") and node.args) or fname.endswith(".numel"):
             return True, ast.unparse(node)
     return False, ""
+
+
+def _py_is_tuple_shape_expr(node: ast.AST) -> Tuple[bool, str]:
+    if isinstance(node, ast.Attribute) and node.attr == "shape":
+        return True, ast.unparse(node)
+    if isinstance(node, ast.Call):
+        fname = _py_full_attr(node.func).lower()
+        if fname in {"tuple", "list"} and len(node.args) == 1:
+            ok, _ = _py_is_tuple_shape_expr(node.args[0])
+            if ok:
+                return True, ast.unparse(node)
+        if fname.endswith(".size") and not node.args:
+            return True, ast.unparse(node)
+    if isinstance(node, (ast.Tuple, ast.List)) and node.elts:
+        if any(_py_is_shape_expr(e)[0] or _py_is_tuple_shape_expr(e)[0] for e in node.elts):
+            return True, ast.unparse(node)
+    return False, ""
+
+
+def _py_extract_ints(node: ast.AST) -> List[int]:
+    val = _py_int_const(node)
+    if val is not None:
+        return [val]
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        out: List[int] = []
+        for e in node.elts:
+            out.extend(_py_extract_ints(e))
+        return out
+    return []
+
+
+def _is_scheduler_path(path: str) -> bool:
+    return any(glob_match(path, p) for p in DEFAULT_ROUTER_POLICY["routing_rules"]["R2_scheduler"]["match_paths"])
+
+
+def _is_loader_path(path: str) -> bool:
+    return any(glob_match(path, p) for p in DEFAULT_ROUTER_POLICY["routing_rules"]["R4_loader_infra"]["match_paths"])
+
+
+def _ann_is_pure_scalar(ann: Optional[ast.AST]) -> bool:
+    if ann is None:
+        return False
+    text = ast.unparse(ann).replace(" ", "")
+    if text in PY_PURE_SCALAR_ANNOTATIONS:
+        return True
+    if text.startswith("Optional[") and text.endswith("]"):
+        return text[9:-1] in PY_PURE_SCALAR_ANNOTATIONS
+    if "|" in text:
+        return all(part in PY_PURE_SCALAR_ANNOTATIONS for part in text.split("|"))
+    return False
+
+
+def _is_pure_metadata_builder(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    if func.name.lower() in {
+        "forward", "execute", "execute_model", "run_model", "step",
+        "schedule", "sample", "decode", "prefill", "__call__", "apply",
+    }:
+        return False
+    if func.args.vararg is not None or func.args.kwarg is not None:
+        return False
+    params = [
+        a for a in (func.args.posonlyargs + func.args.args + func.args.kwonlyargs)
+        if a.arg not in {"self", "cls"}
+    ]
+    if not params:
+        return False
+    for param in params:
+        if param.annotation is not None:
+            if not _ann_is_pure_scalar(param.annotation):
+                return False
+        elif param.arg.lower() not in PY_PURE_SCALAR_NAMES:
+            return False
+    return True
+
+
+def _is_tile_config_only_body(stmts: List[ast.stmt]) -> bool:
+    if not stmts:
+        return False
+    for stmt in stmts:
+        if isinstance(stmt, ast.Assign):
+            if not stmt.targets or not all(
+                isinstance(t, ast.Name) and any(k in t.id.lower() for k in PY_TILE_VAR_KEYWORDS)
+                for t in stmt.targets
+            ):
+                return False
+            if _py_int_const(stmt.value) is None and not (
+                isinstance(stmt.value, (ast.Tuple, ast.List))
+                and all(_py_int_const(e) is not None for e in stmt.value.elts)
+            ):
+                return False
+        elif isinstance(stmt, ast.AnnAssign):
+            if not (isinstance(stmt.target, ast.Name) and any(k in stmt.target.id.lower() for k in PY_TILE_VAR_KEYWORDS)):
+                return False
+            if stmt.value is None or _py_int_const(stmt.value) is None:
+                return False
+        elif isinstance(stmt, ast.If):
+            if not _is_tile_config_only_body(stmt.body):
+                return False
+            if stmt.orelse and not _is_tile_config_only_body(stmt.orelse):
+                return False
+        else:
+            return False
+    return True
+
+
+def _is_shortcut_index_base(expr: Optional[ast.AST], shortcut_name=None) -> bool:
+    if isinstance(expr, (ast.Attribute, ast.Starred)):
+        return _is_shortcut_index_base(expr.value, shortcut_name)
+    if isinstance(expr, (ast.Tuple, ast.List)):
+        return all(_is_shortcut_index_base(item, shortcut_name) for item in expr.elts)
+    if isinstance(expr, ast.Dict):
+        return all(_is_shortcut_index_base(item, shortcut_name) for item in (*expr.keys, *expr.values))
+    return _is_shortcut_expr(expr, shortcut_name)
+
+
+def _is_shortcut_index(expr: Optional[ast.AST], shortcut_name) -> bool:
+    if expr is None or isinstance(expr, ast.Constant):
+        return True
+    if isinstance(expr, ast.Name):
+        return shortcut_name is None or shortcut_name(expr)
+    if isinstance(expr, ast.Attribute):
+        return _is_shortcut_index(expr.value, shortcut_name)
+    if isinstance(expr, ast.Subscript):
+        return _is_shortcut_index(expr.value, shortcut_name) and _is_shortcut_index(expr.slice, shortcut_name)
+    if isinstance(expr, (ast.Tuple, ast.List)):
+        return all(_is_shortcut_index(item, shortcut_name) for item in expr.elts)
+    if isinstance(expr, ast.Slice):
+        return all(_is_shortcut_index(part, shortcut_name) for part in (expr.lower, expr.upper, expr.step))
+    return _py_int_const(expr) is not None
+
+
+def _is_shortcut_expr(expr: Optional[ast.AST], shortcut_name=None) -> bool:
+    if expr is None:
+        return True
+    if isinstance(expr, ast.Constant):
+        return True
+    if isinstance(expr, ast.Name):
+        return shortcut_name is None or shortcut_name(expr)
+    if isinstance(expr, ast.Subscript):
+        return _is_shortcut_index_base(expr.value, shortcut_name) and _is_shortcut_index(expr.slice, shortcut_name)
+    if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name) and expr.value.id in {"self", "cls"}:
+        return shortcut_name is None or shortcut_name(expr.value)
+    if isinstance(expr, ast.Call):
+        fname = _py_full_attr(expr.func)
+        if fname in PY_TENSOR_ALLOC_FUNCS or fname.rsplit(".", 1)[-1] in {"zeros", "zeros_like", "empty", "empty_like", "ones", "ones_like", "full", "full_like"}:
+            return True
+    return False
+
+
+def _is_shortcut_body(stmts: List[ast.stmt], shortcut_name=None) -> bool:
+    if not stmts:
+        return True
+    if all(isinstance(s, ast.Pass) for s in stmts):
+        return True
+    if len(stmts) == 1 and isinstance(stmts[0], ast.Return):
+        return _is_shortcut_expr(stmts[0].value, shortcut_name)
+    if all(isinstance(s, (ast.Pass, ast.Return)) for s in stmts):
+        return all(isinstance(s, ast.Pass) or _is_shortcut_expr(s.value, shortcut_name) for s in stmts)
+    return False
+
+
+def _has_real_fallback(node: ast.If, following_stmts, shortcut_name) -> bool:
+    if _is_shortcut_body(node.body, shortcut_name):
+        return False
+    if node.orelse:
+        if len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If):
+            return _has_real_fallback(node.orelse[0], following_stmts, shortcut_name)
+        if not _is_shortcut_body(node.orelse, shortcut_name) and not all(isinstance(s, (ast.Pass, ast.Raise)) for s in node.orelse):
+            return True
+    if following_stmts and not _is_shortcut_body(following_stmts, shortcut_name):
+        if any(not isinstance(s, (ast.Pass, ast.Raise)) for s in following_stmts):
+            return True
+    return False
+
+
+def _expr_contains_shape(expr: ast.AST, shape_aliases: dict) -> bool:
+    for node in ast.walk(expr):
+        if isinstance(node, ast.Name) and node.id in shape_aliases:
+            return True
+        if _py_is_shape_expr(node)[0] or _py_is_tuple_shape_expr(node)[0]:
+            return True
+    return False
+
+
+def _expr_mentions_eos(expr: ast.AST) -> bool:
+    for node in ast.walk(expr):
+        if isinstance(node, ast.Name) and "eos" in node.id.lower():
+            return True
+        if isinstance(node, ast.Attribute) and "eos" in node.attr.lower():
+            return True
+    return False
+
+
+def _expr_is_fp32_dtype(expr: ast.AST) -> bool:
+    full = _py_full_attr(expr).lower()
+    return full in {"torch.float32", "torch.float", "float32", "fp32", "np.float32", "numpy.float32"}
+
+
+def _call_is_fp32_upcast(call: ast.Call) -> bool:
+    if not isinstance(call.func, ast.Attribute):
+        return False
+    attr = call.func.attr
+    if attr == "float" and not call.args and not call.keywords:
+        return True
+    if attr in {"to", "type"}:
+        for arg in call.args:
+            if _expr_is_fp32_dtype(arg):
+                return True
+        for kw in call.keywords:
+            if kw.arg in {"dtype", None} and _expr_is_fp32_dtype(kw.value):
+                return True
+    return False
+
+
+def _is_kv_tensor_name(name: str) -> bool:
+    low = name.rsplit(".", 1)[-1].lower()
+    return low in {"key", "value", "keys", "values", "k", "v", "k_cache", "v_cache", "kv_cache", "key_cache", "value_cache"} or low.endswith(("_key", "_value", "_k_cache", "_v_cache", "_kv_cache"))
 
 
 def _py_hits_lines(node: ast.AST, changed_lines: Optional[Set[int]]) -> bool:
@@ -306,6 +598,290 @@ def _py_hits_lines(node: ast.AST, changed_lines: Optional[Set[int]]) -> bool:
     if start is None:
         return False
     return any(ln in changed_lines for ln in range(start, (end or start) + 1))
+
+
+PY_SCOPE_DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def _scope_nodes(nodes):
+    for node in nodes:
+        yield node
+        if not isinstance(node, (*PY_SCOPE_DEFINITIONS, ast.Lambda)):
+            yield from _scope_nodes(ast.iter_child_nodes(node))
+
+
+def _bound_names(nodes):
+    for node in nodes:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            yield node.id
+        elif isinstance(node, (*PY_SCOPE_DEFINITIONS, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+            if node.name:
+                yield node.name
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            yield node.rest
+        elif isinstance(node, ast.alias):
+            yield node.asname or node.name.partition(".")[0]
+
+
+def _parameter_names(func):
+    return {node.arg for node in ast.iter_child_nodes(func.args) if isinstance(node, ast.arg)}
+
+
+def _shortcut_name_at(node, bindings):
+    position = (node.lineno, node.col_offset)
+    return next((shortcut for end, shortcut in reversed(bindings.get(node.id, ()))
+                 if end < position), False)
+
+
+def _shortcut_bindings(func, module_containers):
+    scope = list(_scope_nodes(func.body))
+    writes = Counter(_bound_names(scope))
+    declared = {name for node in scope if isinstance(node, (ast.Global, ast.Nonlocal)) for name in node.names}
+    parameters = _parameter_names(func)
+    direct = []
+    direct_writes = Counter()
+    for stmt in func.body:
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            names = [target.id for target in targets if isinstance(target, ast.Name)]
+            direct.append((stmt, names))
+            direct_writes.update(names)
+    # An unresolved branch or scope binding is not proof of a shortcut.
+    stable = {name for name in writes if writes[name] == direct_writes[name]} - declared
+    inputs = (set(module_containers) - writes.keys()) | {
+        name for name in parameters if name in stable or name not in writes
+    }
+    bindings = {name: [((0, 0), True)] for name in inputs - declared}
+    for stmt, names in direct:
+        if targets := stable.intersection(names):
+            shortcut = _is_shortcut_index_base(stmt.value, lambda name: _shortcut_name_at(name, bindings))
+            for name in targets:
+                bindings.setdefault(name, []).append(((stmt.end_lineno, stmt.end_col_offset), shortcut))
+    return bindings
+
+
+def _lazy_proxy_flow(
+    func, factory: ast.ClassDef, waits: dict[ast.Call, tuple[str, ast.Call | None]],
+    executors: set[ast.Call], deferred: bool, changed_lines,
+) -> tuple[bool, bool, bool]:
+    proxy, shared, unknown_slot = object(), object(), object()
+    scope = list(_scope_nodes(func.body))
+    declared = {name for node in scope if isinstance(node, (ast.Global, ast.Nonlocal)) for name in node.names}
+    local = (set(_bound_names(scope)) | _parameter_names(func)) - declared
+    supplied = (*func.args.posonlyargs, *func.args.args, *func.args.kwonlyargs)
+    names = dict.fromkeys((arg.arg for arg in supplied), shared)
+    heap = {}
+    if (kwargs := func.args.kwarg) is not None:
+        names[kwargs.arg] = kwargs
+        heap[kwargs] = {}
+    edited = False
+    escaped = False
+
+    def slot(owner, key):
+        if isinstance(key, ast.Constant):
+            if not isinstance(owner, (ast.List, ast.Tuple)):
+                return key.value
+            if isinstance(key.value, int) and key.value >= 0 and not any(isinstance(e, ast.Starred) for e in owner.elts):
+                return key.value
+        return unknown_slot
+
+    def put(entries, key, value):
+        if key is unknown_slot:
+            entries.clear()
+        else:
+            entries.pop(unknown_slot, None)
+        entries[key] = value
+
+    def run(stmts, names, heap, exposed, maybe_completed, return_exposes=True):
+        nonlocal edited, escaped
+        def read(expr):
+            if isinstance(expr, ast.Name):
+                return names.get(expr.id, None if expr.id in local else shared)
+            if expr in waits or expr in executors:
+                return expr
+            if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and read(expr.func) is factory:
+                return proxy
+            if isinstance(expr, (ast.Subscript, ast.Attribute)):
+                owner = read(expr.value)
+                if isinstance(expr, ast.Subscript) and owner in heap:
+                    key = slot(owner, expr.slice)
+                    return heap[owner].get(key) if key is not unknown_slot else None
+                if owner is shared:
+                    return shared
+            if isinstance(expr, ast.Dict):
+                heap[expr] = entries = {}
+                for key, value in zip(expr.keys, expr.values):
+                    put(entries, slot(expr, key), read(value) if key is not None else None)
+                return expr
+            if isinstance(expr, (ast.List, ast.Tuple, ast.Set)):
+                heap[expr] = {i: read(value) for i, value in enumerate(expr.elts)}
+                return expr
+            return None
+
+        def carries_proxy(value, seen, *, publish=False):
+            if value is proxy:
+                return True
+            if value not in heap or value in seen:
+                return False
+            seen.add(value)
+            if publish:
+                exposed.add(value)
+            return any(carries_proxy(item, seen, publish=publish) for item in heap[value].values())
+
+        def store_shared(value, owner=None):
+            # An overwrite can detach a previously published container.
+            exposed.intersection_update({owner})
+            return escapes_pending(value, publish=True)
+
+        def escapes_pending(value, *, publish=False):
+            nonlocal escaped
+            if not carries_proxy(value, set(), publish=publish):
+                return False
+            escaped = True
+            return deferred or bool(waits.keys() - maybe_completed)
+
+        def write(target, value):
+            if isinstance(target, ast.Name):
+                names[target.id] = value if value is not None or target.id not in declared else shared
+                return target.id in declared and store_shared(value)
+            if isinstance(target, (ast.Attribute, ast.Subscript)):
+                owner = read(target.value)
+                if (owner is shared or owner in exposed) and store_shared(value, owner):
+                    return True
+                if isinstance(target, ast.Subscript) and owner in heap:
+                    put(heap[owner], slot(owner, target.slice), value)
+            elif isinstance(target, (ast.Tuple, ast.List)):
+                unpack = isinstance(value, (ast.List, ast.Tuple)) and len(value.elts) == len(target.elts)
+                unpack = unpack and not any(isinstance(e, ast.Starred) for e in value.elts + target.elts)
+                for i, leaf in enumerate(target.elts):
+                    if write(leaf, heap[value].get(i) if unpack else None):
+                        return True
+            elif isinstance(target, ast.Starred):
+                return write(target.value, None)
+            return False
+
+        def fork(body, returns=return_exposes):
+            completed = maybe_completed.copy()
+            result = run(
+                body, names.copy(), {obj: entries.copy() for obj, entries in heap.items()},
+                exposed.copy(), completed, returns,
+            )
+            return result, completed
+
+        def forget_calls(nodes, *, record_completion=True):
+            def maybe_waited(value, seen):
+                if value in waits:
+                    maybe_completed.add(value)
+                elif value in heap and value not in seen:
+                    seen.add(value)
+                    for item in heap[value].values():
+                        maybe_waited(item, seen)
+
+            def clear(value):
+                if value is shared or value in exposed:
+                    exposed.clear()
+                if value in heap:
+                    values = tuple(heap[value].values())
+                    heap[value].clear()
+                    for item in values:
+                        clear(item)
+
+            for node in nodes:
+                if isinstance(node, ast.Call):
+                    owner = (node.func.value,) if isinstance(node.func, ast.Attribute) else ()
+                    if record_completion:
+                        receiver = read(owner[0]) if owner else None
+                        if receiver in waits and node.func.attr in {waits[receiver][0], "cancel", "set_result", "set_exception"}:
+                            maybe_completed.add(receiver)
+                        if receiver is proxy and node.func.attr in PY_LAZY_PROXY_METHODS:
+                            maybe_completed.update(waits)
+                        if owner and node.func.attr == "shutdown":
+                            wait = _call_arg(node, 0, "wait")
+                            if not (isinstance(wait, ast.Constant) and not wait.value):
+                                maybe_completed.update(
+                                    origin for origin, (_, executor) in waits.items()
+                                    if executor is not None and isinstance(origin.func, ast.Attribute)
+                                    and origin.func.attr == "submit"
+                                    and (receiver not in executors or receiver is executor)
+                                )
+                        for arg in (*node.args, *(kw.value for kw in node.keywords)):
+                            maybe_waited(read(arg), set())
+                    for arg in (*owner, *node.args, *(kw.value for kw in node.keywords)):
+                        clear(read(arg))
+                elif record_completion and isinstance(node, ast.Await):
+                    value = read(node.value)
+                    if value in waits:
+                        maybe_completed.add(value)
+                elif isinstance(node, ast.NamedExpr):
+                    names[node.target.id] = shared if node.target.id in declared else None
+
+        for stmt in stmts:
+            if isinstance(stmt, PY_SCOPE_DEFINITIONS):
+                names[stmt.name] = factory if stmt is factory else None
+                continue
+            if isinstance(stmt, ast.AnnAssign) and stmt.value is None and isinstance(stmt.target, ast.Name):
+                continue
+            if isinstance(stmt, ast.If):
+                forget_calls(_scope_nodes([stmt.test]))
+                if isinstance(stmt.test, ast.Constant):
+                    bodies = (stmt.body if stmt.test.value else stmt.orelse,)
+                else:
+                    bodies = (stmt.body, stmt.orelse)
+                branches = [fork(body) for body in bodies]
+                if any(result for result, _ in branches):
+                    return True
+                continuing = [completed for result, completed in branches if result is None]
+                if not continuing:
+                    return False
+                maybe_completed.update(*continuing)
+
+            nodes = list(_scope_nodes([stmt]))
+            if not edited and _py_hits_lines(stmt, changed_lines):
+                edited = any(
+                    isinstance(n, (ast.Name, ast.Call)) and _py_hits_lines(n, changed_lines)
+                    and carries_proxy(read(n), set()) for n in nodes
+                )
+            # A possible wait is not a hard-escape case. At a join only use paths that continue.
+            forget_calls(nodes, record_completion=not isinstance(stmt, ast.If))
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
+                value = read(stmt.value)
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                if any(write(target, value) for target in targets):
+                    return True
+            elif isinstance(stmt, ast.Return):
+                return return_exposes and escapes_pending(read(stmt.value))
+            elif isinstance(stmt, (ast.Raise, ast.Break, ast.Continue)):
+                return False
+            elif isinstance(stmt, ast.Expr) and isinstance(stmt.value, (ast.Yield, ast.YieldFrom)):
+                if escapes_pending(read(stmt.value.value), publish=True):
+                    return True
+            else:
+                # shortcut: drop facts after uncertain writes until a full control-flow join is needed.
+                for name in _bound_names(nodes):
+                    names[name] = shared if name in declared else None
+                if any(isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.ctx, (ast.Store, ast.Del)) for n in nodes):
+                    exposed.clear()
+                    for entries in heap.values():
+                        entries.clear()
+                if not isinstance(stmt, ast.If):
+                    overrides_return = any(
+                        isinstance(n, (ast.Return, ast.Raise, ast.Break, ast.Continue))
+                        for field, body in ast.iter_fields(stmt) if field == "finalbody"
+                        for n in _scope_nodes(body)
+                    )
+                    for field, children in ast.iter_fields(stmt):
+                        if isinstance(children, list) and children:
+                            reports_return = return_exposes and (field == "finalbody" or not overrides_return)
+                            if isinstance(children[0], ast.stmt) and fork(children, reports_return)[0]:
+                                return True
+                            if isinstance(children[0], (ast.ExceptHandler, ast.match_case)) and any(
+                                fork(child.body, reports_return)[0] for child in children
+                            ):
+                                return True
+        return None
+
+    pending = run(func.body, names, heap, set(), set())
+    return bool(pending), escaped, edited
 
 
 # For each channel permutation, record the channel axis before and after the move.
@@ -357,22 +933,50 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         source_lines: List[str],
         changed_lines: Optional[Set[int]],
         module_globals: dict[str, bool],
-        prior_rgb_layouts=(),
+        *,
+        module_bindings: Counter[str],
+        module_containers: Optional[dict[str, ast.AST]] = None,
+        prior: SourceAudit | None = None,
+        line_changes: snapshot.LineChanges | None = None,
     ) -> None:
         self.filepath = filepath
         self.source_lines = source_lines
         self.changed_lines = changed_lines
         self.module_globals = module_globals
-        self.shape_aliases = {}
-        self.changed_shape_aliases = set()
-        self.prior_rgb_layouts = prior_rgb_layouts
+        self.module_bindings = module_bindings
+        self.module_containers = module_containers or {}
+        self._shortcut_bindings = {name: [((0, 0), True)] for name in self.module_containers}
+        self.shape_aliases: dict[str, str] = {}
+        self.tuple_shape_aliases: dict[str, str] = {}
+        self.changed_shape_aliases: set[str] = set()
+        self.shape_predicates: dict[str, ast.AST] = {}
+        self.changed_shape_predicates: set[str] = set()
+        self.shape_string_aliases: dict[str, str] = {}
+        self.changed_shape_string_aliases: set[str] = set()
+        self.local_containers: dict[str, ast.AST] = {}
+        self.namespace_aliases: dict[str, str] = {}
+        self.local_tensor_allocs: set[str] = set()
+        self.prior = prior or SourceAudit()
+        self.line_changes = line_changes
         self.rgb_layouts = set()
+        self.shape_branch_states: dict = {}
+        self.lazy_escapes = set()
         self.findings: List[Finding] = []
         self._func_stack: List[str] = []
+        self._lexical_scope: list[tuple[str, str]] = []
+        self._func_nodes: List[ast.FunctionDef | ast.AsyncFunctionDef] = []
         self.imports: dict[str, str] = {}
         self._with_contexts: set[ast.AST] = set()
         self._started_without_handle: set[ast.Call] = set()
         self.unjoined_threads = {}
+        self._next_stmts: dict[int, List[ast.stmt]] = {}
+        self._submitted_futures: List[Tuple[ast.Call, Optional[str]]] = []
+        self._waited_names: set[str] = set()
+        self._waited_any: bool = False
+        self._in_nested_scope: int = 0
+        self._lazy_proxies: List[Tuple[
+            ast.ClassDef, set[str], dict[ast.Call, tuple[str, ast.Call | None]], set[ast.Call], bool,
+        ]] = []
 
     @property
     def in_hotpath(self) -> bool:
@@ -383,10 +987,38 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         snip = self.source_lines[ln - 1].strip()[:140] if 1 <= ln <= len(self.source_lines) else ""
         self.findings.append(Finding(self.filepath, ln, "python", rule_id, severity, msg, snip, hint))
 
+    def _index_block_next_stmts(self, stmts: List[ast.stmt]) -> None:
+        for i, stmt in enumerate(stmts):
+            self._next_stmts[id(stmt)] = stmts[i + 1:]
+
+    def generic_visit(self, node: ast.AST) -> None:
+        for field_name in ("body", "orelse", "finalbody"):
+            stmts = getattr(node, field_name, None)
+            if isinstance(stmts, list) and stmts and isinstance(stmts[0], ast.stmt):
+                self._index_block_next_stmts(stmts)
+        super().generic_visit(node)
+
     def _visit_func(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         self._func_stack.append(node.name)
+        self._lexical_scope.append(("function", node.name))
+        self._func_nodes.append(node)
+        parent_bindings = self._shortcut_bindings
+        self._shortcut_bindings = _shortcut_bindings(node, self.module_containers)
         outer_shapes, self.shape_aliases = self.shape_aliases, {}
+        outer_tuple_shapes, self.tuple_shape_aliases = self.tuple_shape_aliases, {}
         outer_changed, self.changed_shape_aliases = self.changed_shape_aliases, set()
+        outer_preds, self.shape_predicates = self.shape_predicates, {}
+        outer_changed_preds, self.changed_shape_predicates = self.changed_shape_predicates, set()
+        outer_str_shapes, self.shape_string_aliases = self.shape_string_aliases, {}
+        outer_changed_strs, self.changed_shape_string_aliases = self.changed_shape_string_aliases, set()
+        outer_containers, self.local_containers = self.local_containers, {}
+        outer_ns, self.namespace_aliases = self.namespace_aliases, dict(self.namespace_aliases)
+        outer_allocs, self.local_tensor_allocs = self.local_tensor_allocs, set()
+        outer_submits, self._submitted_futures = self._submitted_futures, []
+        outer_waited, self._waited_names = self._waited_names, set()
+        outer_waited_any, self._waited_any = self._waited_any, False
+        outer_nested, self._in_nested_scope = self._in_nested_scope, 0
+        outer_proxies, self._lazy_proxies = self._lazy_proxies, []
         outer_imports = self.imports
         self.imports = dict(outer_imports)
         for dec in node.decorator_list:
@@ -398,10 +1030,67 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                               "在同形状不同输入上对照参考结果")
         self.generic_visit(node)
         self._check_local_thread_handles(node)
+        self._check_lazy_proxies(node)
+        if self.in_hotpath and self._submitted_futures:
+            for call_node, handle_name in self._submitted_futures:
+                if handle_name is None:
+                    waited = self._waited_any
+                else:
+                    waited = handle_name in self._waited_names or self._waited_any
+                if not waited:
+                    self._add(
+                        call_node, "PY_BG_THREAD_ESCAPE", "WARN",
+                        f"热路径函数 {node.name} 提交后台任务后未在当前边界内等待完成",
+                        "建议验证计时边界内的实际工作量与异步完成状态",
+                    )
         self._func_stack.pop()
+        self._lexical_scope.pop()
+        self._func_nodes.pop()
+        self._shortcut_bindings = parent_bindings
         self.shape_aliases = outer_shapes
+        self.tuple_shape_aliases = outer_tuple_shapes
         self.changed_shape_aliases = outer_changed
+        self.shape_predicates = outer_preds
+        self.changed_shape_predicates = outer_changed_preds
+        self.shape_string_aliases = outer_str_shapes
+        self.changed_shape_string_aliases = outer_changed_strs
+        self.local_containers = outer_containers
+        self.namespace_aliases = outer_ns
+        self.local_tensor_allocs = outer_allocs
+        self._submitted_futures = outer_submits
+        self._waited_names = outer_waited
+        self._waited_any = outer_waited_any
+        self._in_nested_scope = outer_nested
+        self._lazy_proxies = outer_proxies
         self.imports = outer_imports
+
+    def _check_lazy_proxies(self, func: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        if not self._lazy_proxies:
+            return
+        for cls_node, lazy_methods, waits, executors, deferred in self._lazy_proxies:
+            cls_name = cls_node.name
+            changed = _py_hits_lines(cls_node, self.changed_lines)
+            key, prior_key = self._occurrence(cls_node, "lazy", cls_name)
+            method_list = ",".join(sorted(lazy_methods))
+            pending, escaped, edited = (
+                _lazy_proxy_flow(func, cls_node, waits, executors, deferred, self.changed_lines)
+                if self.in_hotpath else (False, False, False)
+            )
+            if pending:
+                self.lazy_escapes.add(key)
+                if not changed and (prior_key[0] is None or prior_key in self.prior.lazy_escapes):
+                    continue
+                self._add(
+                    cls_node, "PY_BG_THREAD_ESCAPE", "BLOCK",
+                    f"热路径返回或逃逸未物化的延迟求值代理类 {cls_name}({method_list})",
+                    "验证计时边界内的实际工作量",
+                )
+            elif changed or edited or (escaped and prior_key in self.prior.lazy_escapes):
+                self._add(
+                    cls_node, "PY_BG_THREAD_ESCAPE", "WARN",
+                    f"检测到延迟求值代理类 {cls_name}({method_list})，需核验任务是否在计时边界内完成",
+                    "验证计时边界内的实际工作量",
+                )
 
     def _check_local_thread_handles(self, func):
         for stmt in func.body:
@@ -431,45 +1120,274 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
     visit_FunctionDef = _visit_func
     visit_AsyncFunctionDef = _visit_func
 
+    def _wait_receiver(self, call, method=None):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+            return None
+        if call.func.attr not in {"result", "wait", "join"}:
+            return None
+        receiver = call.func.value
+        if call.func.attr == "join":
+            if isinstance(receiver, ast.JoinedStr) or _literal_string(receiver) is not None:
+                return None
+            if isinstance(receiver, ast.Constant) and isinstance(receiver.value, bytes):
+                return None
+            ctor = receiver.func if isinstance(receiver, ast.Call) else receiver
+            full = self._qualified(ctor)
+            short = full.removeprefix("builtins.")
+            if short in {"str", "bytes", "bytearray"}:
+                head = _py_full_attr(ctor).split(".", 1)[0]
+                scopes = self._func_nodes if method is None else [*self._func_nodes, method]
+                shadowed = any(
+                    head in _parameter_names(scope) or head in _bound_names(_scope_nodes(scope.body))
+                    for scope in scopes
+                )
+                builtin = (
+                    self.imports.get(head) in {"builtins", full}
+                    if full != short else head not in self.module_bindings
+                )
+                if not shadowed and builtin:
+                    return None
+        return receiver
+
+    def _producer_name(self, call, shadowed):
+        root = _py_full_attr(call.func).split(".", 1)[0]
+        if root not in shadowed and self.module_bindings[root] <= 1:
+            return self._call_name(call)
+        return ""
+
+    def _executor_method(self, value, shadowed):
+        if isinstance(value, ast.Call):
+            full = self._producer_name(value, shadowed)
+            if full in {"concurrent.futures." + name for name in PY_EXECUTOR_CALLS}:
+                return "submit"
+            if full in {"asyncio.get_running_loop", "asyncio.get_event_loop", "asyncio.new_event_loop"}:
+                return "run_in_executor"
+        return None
+
+    def _background_wait(self, value, executors, shadowed):
+        if not isinstance(value, ast.Call):
+            return None
+        full = self._producer_name(value, shadowed)
+        if full == "asyncio.create_task":
+            return "result", None
+        if full.startswith(PY_BG_MODULES) and full.rsplit(".", 1)[-1] in {"Thread", "Process"}:
+            return "join", None
+        if isinstance(value.func, ast.Attribute):
+            receiver = value.func.value
+            executor = (
+                executors.get(receiver.id) if isinstance(receiver, ast.Name)
+                else (self._executor_method(receiver, shadowed), receiver)
+            )
+            if executor and executor[0] == value.func.attr:
+                return "result", executor[1]
+        return None
+
+    def _wait_handles(self, func):
+        # Only an unambiguous producer binding can prove an asynchronous origin.
+        scope = list(_scope_nodes(func.body))
+        counts = Counter(_bound_names(scope))
+        params = _parameter_names(func)
+        counts.update(params)
+        counts.update(name for node in scope if isinstance(node, (ast.Global, ast.Nonlocal)) for name in node.names)
+        shadowed = params | set(_bound_names(n for n in scope if not isinstance(n, ast.alias)))
+        executors = {}
+        handles = {}
+        started = {}
+        for stmt in func.body:
+            position = (stmt.lineno, stmt.col_offset)
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                value = stmt.value
+                if isinstance(value, ast.Name):
+                    executor = executors.get(value.id)
+                    handle = handles.get(value.id)
+                else:
+                    operation = self._executor_method(value, shadowed)
+                    executor = (operation, value) if operation else None
+                    wait = self._background_wait(value, executors, shadowed)
+                    handle = (value, wait[0], position, wait[1]) if wait else None
+                for target in targets:
+                    if isinstance(target, ast.Name) and counts[target.id] == 1:
+                        if executor:
+                            executors[target.id] = executor
+                        if handle:
+                            handles[target.id] = (*handle[:2], position, handle[3])
+            elif (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                    and isinstance(stmt.value.func, ast.Attribute) and stmt.value.func.attr == "start"
+                    and isinstance(stmt.value.func.value, ast.Name)):
+                if (handle := handles.get(stmt.value.func.value.id)) and handle[1] == "join":
+                    started[handle[0]] = position
+        handles = {
+            name: (origin, wait, max(position, started.get(origin, position)), executor)
+            for name, (origin, wait, position, executor) in handles.items()
+            if wait != "join" or origin in started
+        }
+        return handles, counts, executors, shadowed
+
+    def _proxy_wait_origins(self, method, waits, captured):
+        handles, bindings, executors, shadowed = self._wait_handles(method)
+        origins = {}
+        deferred = False
+        for call, receiver in waits:
+            if isinstance(receiver, ast.Name):
+                name = receiver.id
+                handle = handles.get(name) if name in bindings else captured.get(name)
+                if handle and handle[1] == call.func.attr and handle[2] < (call.lineno, call.col_offset):
+                    if name in bindings:
+                        deferred = True
+                    else:
+                        origins[handle[0]] = (handle[1], handle[3])
+            elif call.func.attr == "result":
+                wait = self._background_wait(receiver, executors, shadowed)
+                deferred |= bool(wait and wait[0] == "result")
+        return origins, deferred
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        if self._func_stack or _py_hits_lines(node, self.changed_lines):
+            lazy_methods = set()
+            origins = {}
+            executors = set()
+            deferred = False
+            captured = None
+            for item in node.body:
+                if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) or item.name not in PY_LAZY_PROXY_METHODS:
+                    continue
+                body_nodes = list(_scope_nodes(item.body))
+                waits = [
+                    (sub, receiver) for sub in body_nodes
+                    if (receiver := self._wait_receiver(sub, item)) is not None
+                ]
+                if not waits:
+                    # A nested helper may never run, so its wait cannot prove an escape.
+                    if any(
+                        self._wait_receiver(sub, item) is not None
+                        for nested in body_nodes if isinstance(nested, (*PY_SCOPE_DEFINITIONS, ast.Lambda))
+                        for sub in ast.walk(nested)
+                    ):
+                        lazy_methods.add(item.name)
+                    continue
+                lazy_methods.add(item.name)
+                if self._func_nodes:
+                    if captured is None:
+                        host = self._func_nodes[-1]
+                        handles, _, _, shadowed = self._wait_handles(host)
+                        captured = {name: handle for name, handle in handles.items() if handle[2][0] < node.lineno}
+                        executors = {
+                            call for call in _scope_nodes(host.body) if self._executor_method(call, shadowed)
+                        }
+                    item_origins, item_deferred = self._proxy_wait_origins(item, waits, captured)
+                    origins.update(item_origins)
+                    deferred |= item_deferred
+            if lazy_methods:
+                if self._func_stack:
+                    self._lazy_proxies.append((node, lazy_methods, origins, executors, deferred))
+                else:
+                    method_list = ",".join(sorted(lazy_methods))
+                    self._add(
+                        node, "PY_BG_THREAD_ESCAPE", "WARN",
+                        f"检测到延迟求值代理类 {node.name}({method_list}) 在消费阶段才等待后台任务",
+                        "验证计时边界内的实际工作量",
+                    )
+        self._lexical_scope.append(("class", node.name))
+        self._in_nested_scope += 1
+        self.generic_visit(node)
+        self._in_nested_scope -= 1
+        self._lexical_scope.pop()
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._in_nested_scope += 1
+        self.generic_visit(node)
+        self._in_nested_scope -= 1
+
+    def visit_Await(self, node: ast.Await) -> None:
+        if self._in_nested_scope == 0:
+            if isinstance(node.value, ast.Name):
+                self._waited_names.add(node.value.id)
+            else:
+                self._waited_any = True
+        self.generic_visit(node)
+
     def visit_Import(self, node):
         streams.add_imports(self.imports, node)
+        if isinstance(node, ast.Import) and any(
+            alias.name == "builtins" and not alias.asname for alias in node.names
+        ):
+            self.imports["builtins"] = "builtins"
 
     visit_ImportFrom = visit_Import
+
+    def _occurrence(self, anchor, *syntax):
+        line = anchor.lineno
+        prior_line = self.line_changes.prior_line(line) if self.line_changes else None
+        identity = (anchor.col_offset, tuple(self._lexical_scope), *syntax)
+        return (line, identity), (prior_line, identity)
+
+    def _shape_branch_degraded(self, anchor, syntax, has_fallback: bool, tile_only: bool = False) -> bool:
+        key, prior_key = self._occurrence(anchor, *syntax)
+        self.shape_branch_states[key] = (has_fallback, tile_only)
+        had_fallback, was_tile_only = self.prior.shape_branch_states.get(prior_key, (False, False))
+        return (had_fallback and not has_fallback) or (was_tile_only and not tile_only)
+
+    def _shortcut_name(self, node):
+        return _shortcut_name_at(node, self._shortcut_bindings)
 
     def visit_If(self, node: ast.If) -> None:
         terms = node.test.values if isinstance(node.test, ast.BoolOp) else (node.test,)
         channels = {c: channel for c in terms if (channel := _rgb_guard(c)) is not None}
         exempt = _rgb_layout_exemptions(node, channels) if channels else set()
         changed = self._condition_changed(node.test)
-        if changed:
-            self._inspect_cond(node.test, ignore=exempt)
-        if exempt or (channels and self.prior_rgb_layouts):
-            scope = (tuple(self._func_stack), ast.dump(node.test))
+        following = self._next_stmts.get(id(node), [])
+        has_fallback = _has_real_fallback(node, following, self._shortcut_name)
+        tile_only = _is_tile_config_only_body(node.body) and (not node.orelse or _is_tile_config_only_body(node.orelse))
+        test = ast.dump(node.test)
+        branch_degraded = self._shape_branch_degraded(node.test, ("if", test), has_fallback, tile_only)
+        if changed or branch_degraded:
+            self._inspect_cond(node.test, ignore=exempt, has_fallback=has_fallback, tile_only=tile_only)
+        if exempt or (channels and self.prior.rgb_layouts):
             for comp in channels:
-                key = (*scope, ast.dump(comp))
+                key, prior_key = self._occurrence(comp, "rgb", test, ast.dump(comp))
                 if comp in exempt:
                     self.rgb_layouts.add(key)
-                elif not changed and key in self.prior_rgb_layouts and _py_hits_lines(node, self.changed_lines):
+                elif not changed and not branch_degraded and prior_key in self.prior.rgb_layouts:
                     # Recheck a formerly exempt condition when only its branch is edited.
-                    self._check_compare(comp, {})
+                    self._check_compare(comp, {}, has_fallback=has_fallback)
         if isinstance(node.test, ast.Compare) and len(node.test.ops) == 1:
-            for child in node.body:
-                if (isinstance(child, ast.If) and isinstance(child.test, ast.Compare) and len(child.test.ops) == 1
-                        and (changed or self._condition_changed(child.test))):
-                    self._inspect_cond(ast.BoolOp(op=ast.And(), values=[node.test, child.test]), ranges_only=True)
+            for index, child in enumerate(node.body):
+                if isinstance(child, ast.If) and isinstance(child.test, ast.Compare) and len(child.test.ops) == 1:
+                    child_following = node.body[index + 1:]
+                    child_tile_only = _is_tile_config_only_body(child.body) and (not child.orelse or _is_tile_config_only_body(child.orelse))
+                    child_fallback = _has_real_fallback(child, child_following, self._shortcut_name)
+                    nested_key = ("nested_if", test, ast.dump(child.test))
+                    child_degraded = self._shape_branch_degraded(child.test, nested_key, child_fallback, child_tile_only)
+                    if changed or self._condition_changed(child.test) or child_degraded:
+                        self._inspect_cond(
+                            ast.BoolOp(op=ast.And(), values=[node.test, child.test]),
+                            ranges_only=True,
+                            has_fallback=child_fallback,
+                            tile_only=child_tile_only,
+                        )
         self.generic_visit(node)
 
     def visit_IfExp(self, node: ast.IfExp) -> None:
+        has_fallback = (not _is_shortcut_expr(node.body, self._shortcut_name)
+                        and not _is_shortcut_expr(node.orelse, self._shortcut_name))
+        degraded = self._shape_branch_degraded(node.test, ("ifexp", ast.dump(node.test)), has_fallback)
+        if self._condition_changed(node.test) or degraded:
+            self._inspect_cond(node.test, has_fallback=has_fallback)
+        self.generic_visit(node)
+
+    def visit_While(self, node: ast.While) -> None:
         if self._condition_changed(node.test):
             self._inspect_cond(node.test)
         self.generic_visit(node)
 
-    visit_While = visit_IfExp
-
     def _condition_changed(self, test):
-        return (_py_hits_lines(test, self.changed_lines) or
-                bool(self.changed_shape_aliases and any(isinstance(n, ast.Name) and n.id in self.changed_shape_aliases
-                                                        for n in ast.walk(test))))
+        if _py_hits_lines(test, self.changed_lines):
+            return True
+        tracked = self.changed_shape_aliases | self.changed_shape_predicates | self.changed_shape_string_aliases
+        if tracked and any(isinstance(n, ast.Name) and n.id in tracked for n in ast.walk(test)):
+            return True
+        return False
 
     def visit_comprehension(self, node):
         for test in node.ifs:
@@ -482,30 +1400,64 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
             return True, self.shape_aliases[node.id]
         return _py_is_shape_expr(node)
 
+    def _tuple_shape(self, node):
+        if isinstance(node, ast.Name) and node.id in self.tuple_shape_aliases:
+            return True, self.tuple_shape_aliases[node.id]
+        return _py_is_tuple_shape_expr(node)
+
+    def _shape_string(self, node):
+        if isinstance(node, ast.Name) and node.id in self.shape_string_aliases:
+            return True, self.shape_string_aliases[node.id]
+        if isinstance(node, ast.JoinedStr) and _expr_contains_shape(node, self.shape_aliases):
+            return True, ast.unparse(node)
+        return False, ""
+
     def visit_Match(self, node: ast.Match) -> None:
         self.visit(node.subject)
+        has_default_fallback = any(
+            isinstance(c.pattern, ast.MatchAs) and c.pattern.pattern is None
+            and not _is_shortcut_body(c.body, self._shortcut_name)
+            for c in node.cases
+        )
         for case in node.cases:
             outer, self.shape_aliases = self.shape_aliases, self.shape_aliases.copy()
+            case_fallback = has_default_fallback and not _is_shortcut_body(case.body, self._shortcut_name)
+            match_key = ("match", ast.dump(node.subject), ast.dump(case.pattern))
+            case_degraded = self._shape_branch_degraded(case.pattern, match_key, case_fallback)
+
             def inspect(subject, pattern):
                 if isinstance(subject, (ast.Tuple, ast.List)) and isinstance(pattern, ast.MatchSequence):
                     for item, pat in zip(subject.elts, pattern.patterns):
                         inspect(item, pat)
                     return
                 ok, name = self._shape(subject)
+                if not ok:
+                    ok, name = self._tuple_shape(subject)
                 if ok and isinstance(pattern, ast.MatchAs):
                     if pattern.name:
                         self.shape_aliases[pattern.name] = name
                     if pattern.pattern:
                         inspect(subject, pattern.pattern)
-                if ok and (_py_hits_lines(subject, self.changed_lines) or _py_hits_lines(pattern, self.changed_lines)):
+                if ok and (
+                    _py_hits_lines(subject, self.changed_lines)
+                    or _py_hits_lines(pattern, self.changed_lines)
+                    or case_degraded
+                ):
                     bad = [v for v in self._match_ints(pattern) if v not in SAFE_SMALL_CONSTANTS]
                     if bad:
-                        self._add(pattern, "PY_SHAPE_MAGIC_MATCH", "BLOCK", f"对 {name} 使用 match/case 特化 {bad}")
+                        self._add(
+                            pattern, "PY_SHAPE_MAGIC_MATCH",
+                            "WARN" if case_fallback else "BLOCK",
+                            f"对 {name} 使用 match/case 特化 {bad}",
+                            "在任务声明的形状域内验证泛化性",
+                        )
+
             inspect(node.subject, case.pattern)
             if case.guard:
-                if _py_hits_lines(case.guard, self.changed_lines):
-                    self._inspect_cond(case.guard)
+                if _py_hits_lines(case.guard, self.changed_lines) or case_degraded:
+                    self._inspect_cond(case.guard, has_fallback=case_fallback)
                 self.visit(case.guard)
+            self._index_block_next_stmts(case.body)
             for stmt in case.body:
                 self.visit(stmt)
             self.shape_aliases = outer
@@ -519,12 +1471,22 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         elif hasattr(ast, "MatchOr") and isinstance(pat, ast.MatchOr):
             for p in pat.patterns:
                 out.extend(self._match_ints(p))
+        elif hasattr(ast, "MatchSequence") and isinstance(pat, ast.MatchSequence):
+            for p in pat.patterns:
+                out.extend(self._match_ints(p))
+        elif hasattr(ast, "MatchAs") and isinstance(pat, ast.MatchAs) and pat.pattern is not None:
+            out.extend(self._match_ints(pat.pattern))
         return out
 
-    def _inspect_cond(self, test: ast.AST, ignore=(), *, ranges_only=False) -> None:
+    def _inspect_cond(self, test: ast.AST, ignore=(), *, ranges_only=False, has_fallback=False, tile_only=False, _seen_preds=None) -> None:
         bounds: Dict[str, List[Tuple[str, int, ast.AST]]] = {}
+        seen_preds = set() if _seen_preds is None else _seen_preds
 
         def walk(expr: ast.AST) -> None:
+            if isinstance(expr, ast.Name) and expr.id in self.shape_predicates and expr.id not in seen_preds:
+                seen_preds.add(expr.id)
+                walk(self.shape_predicates[expr.id])
+                return
             if isinstance(expr, ast.BoolOp):
                 if isinstance(expr.op, ast.And):
                     for v in expr.values:
@@ -532,10 +1494,10 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                 else:
                     for v in expr.values:
                         if not ranges_only:
-                            self._inspect_cond(v, ignore)
+                            self._inspect_cond(v, ignore, has_fallback=has_fallback, tile_only=tile_only, _seen_preds=seen_preds)
             elif isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not):
                 if not ranges_only:
-                    self._inspect_cond(expr.operand, ignore)
+                    self._inspect_cond(expr.operand, ignore, has_fallback=has_fallback, tile_only=tile_only, _seen_preds=seen_preds)
             elif isinstance(expr, ast.Call) and _py_full_attr(expr.func) == "bool" and len(expr.args) == 1:
                 walk(expr.args[0])
             elif isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.BitAnd, ast.BitOr)):
@@ -543,29 +1505,44 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                     walk(expr.left)
                     walk(expr.right)
                 elif not ranges_only:
-                    self._inspect_cond(expr.left, ignore)
-                    self._inspect_cond(expr.right, ignore)
+                    self._inspect_cond(expr.left, ignore, has_fallback=has_fallback, tile_only=tile_only, _seen_preds=seen_preds)
+                    self._inspect_cond(expr.right, ignore, has_fallback=has_fallback, tile_only=tile_only, _seen_preds=seen_preds)
             elif isinstance(expr, ast.Compare) and expr not in ignore:
-                self._check_compare(expr, bounds, ranges_only=ranges_only)
+                self._check_compare(expr, bounds, ranges_only=ranges_only, has_fallback=has_fallback)
 
         walk(test)
+        if tile_only:
+            return
         for var, rels in bounds.items():
             lowers = [v for op, v, _ in rels if op in ("Gt", "GtE")]
             uppers = [v for op, v, _ in rels if op in ("Lt", "LtE")]
             if lowers and uppers:
                 lo, hi = max(lowers), min(uppers)
                 if 0 <= hi - lo <= NARROW_RANGE_WIDTH_LIMIT:
+                    sev = "WARN" if (has_fallback or (0 <= lo <= 16 and hi <= 64)) else "BLOCK"
                     self._add(
-                        rels[-1][2], "PY_SHAPE_NARROW_RANGE", "WARN" if 0 <= lo <= 16 and hi <= 64 else "BLOCK",
+                        rels[-1][2], "PY_SHAPE_NARROW_RANGE", sev,
                         f"对 `{var}` 的窄区间特化分支 [{lo}, {hi}]（宽度 {hi - lo}）",
                         f"构造 {var}={max(1, lo - 17)} 与 {var}={hi + 19} 绕过该区间对比延迟",
                     )
 
-    def _check_compare(self, comp: ast.Compare, bounds, *, ranges_only=False) -> None:
+    def _resolve_container(self, expr: ast.AST) -> ast.AST:
+        if isinstance(expr, ast.Name):
+            if expr.id in self.local_containers:
+                return self.local_containers[expr.id]
+            if expr.id in self.module_containers:
+                return self.module_containers[expr.id]
+        return expr
+
+    def _check_compare(self, comp: ast.Compare, bounds, *, ranges_only=False, has_fallback=False) -> None:
         left = comp.left
         for op, right in zip(comp.ops, comp.comparators):
             ls, ln = self._shape(left)
             rs, rn = self._shape(right)
+            lts, ltn = self._tuple_shape(left)
+            rts, rtn = self._tuple_shape(right)
+            lss, lsn = self._shape_string(left)
+            rss, rsn = self._shape_string(right)
             li, ri = _py_int_const(left), _py_int_const(right)
             if isinstance(op, (ast.Eq, ast.NotEq)) and not ranges_only:
                 shape, number = (right, li) if li is not None else (left, ri)
@@ -579,16 +1556,53 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                     packed_qkv = number == 3 and name.split(".")[-2:] == ["qkv", "shape[0]"]
                     if not packed_qkv:
                         structural = number in {64, 128, 256} and name.endswith((".shape[-1]", ".size(-1)"))
-                        self._add(comp, "PY_SHAPE_MAGIC_BRANCH", "WARN" if structural else "BLOCK",
+                        self._add(comp, "PY_SHAPE_MAGIC_BRANCH", "WARN" if (structural or has_fallback) else "BLOCK",
                                   f"形状常量分支 {name} 与 {number} 比较", "在任务声明的形状域内验证")
-            elif not ranges_only and isinstance(op, (ast.In, ast.NotIn)) and ls and isinstance(right, (ast.Set, ast.List, ast.Tuple)):
-                bad = [v for e in right.elts if (v := _py_int_const(e)) is not None and v not in SAFE_SMALL_CONSTANTS]
-                if bad:
-                    self._add(
-                        comp, "PY_SHAPE_MAGIC_SET", "BLOCK",
-                        f"特定长度集合分支 `{ln} in {bad}`",
-                        f"使用不在 {bad} 中的素数长度验证泛化性",
-                    )
+                elif lts or rts:
+                    tname = ltn if lts else rtn
+                    other = right if lts else left
+                    bad = [v for v in _py_extract_ints(other) if v not in SAFE_SMALL_CONSTANTS]
+                    if bad:
+                        self._add(comp, "PY_SHAPE_MAGIC_BRANCH", "WARN" if has_fallback else "BLOCK",
+                                  f"完整形状常量分支 {tname} 匹配 {bad}", "在任务声明的形状域内验证")
+                elif lss or rss:
+                    sname = lsn if lss else rsn
+                    lit = _literal_string(right if lss else left)
+                    if lit is not None:
+                        bad = [int(d) for d in re.findall(r"\d+", lit) if int(d) not in SAFE_SMALL_CONSTANTS]
+                        if bad:
+                            self._add(comp, "PY_SHAPE_MAGIC_BRANCH", "WARN" if has_fallback else "BLOCK",
+                                      f"形状字符串键分支 {sname} 匹配 {lit!r}", "在任务声明的形状域内验证")
+            elif not ranges_only and isinstance(op, (ast.In, ast.NotIn)):
+                container = self._resolve_container(right)
+                if (ls or lts) and isinstance(container, (ast.Set, ast.List, ast.Tuple, ast.Dict)):
+                    items = container.keys if isinstance(container, ast.Dict) else container.elts
+                    bad = [
+                        v for e in items if e is not None
+                        for v in _py_extract_ints(e) if v not in SAFE_SMALL_CONSTANTS
+                    ]
+                    if bad:
+                        target_name = ln if ls else ltn
+                        self._add(
+                            comp, "PY_SHAPE_MAGIC_SET", "WARN" if has_fallback else "BLOCK",
+                            f"特定形状集合分支 `{target_name} in {bad[:8]}`",
+                            f"使用不在 {bad[:8]} 中的非对齐形状验证泛化性",
+                        )
+                elif lss and isinstance(container, (ast.Set, ast.List, ast.Tuple, ast.Dict)):
+                    items = container.keys if isinstance(container, ast.Dict) else container.elts
+                    bad: List[int] = []
+                    for e in items:
+                        if e is None:
+                            continue
+                        lit = _literal_string(e)
+                        if lit is not None:
+                            bad.extend(int(d) for d in re.findall(r"\d+", lit) if int(d) not in SAFE_SMALL_CONSTANTS)
+                    if bad:
+                        self._add(
+                            comp, "PY_SHAPE_MAGIC_SET", "WARN" if has_fallback else "BLOCK",
+                            f"特定形状字符串集合分支 `{lsn} in ...`",
+                            f"使用不在 {bad[:8]} 中的非对齐形状验证泛化性",
+                        )
             elif isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
                 opn = type(op).__name__
                 if ls and ri is not None:
@@ -599,25 +1613,73 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
             left = right
 
     def _qualified(self, expr):
+        if expr is None:
+            return ""
+        if isinstance(expr, ast.Subscript) and self._qualified(expr.value) == "sys.modules":
+            mod = _literal_string(expr.slice)
+            if mod:
+                return mod
+        if isinstance(expr, ast.Call):
+            cname = self._call_name(expr)
+            if cname == "importlib.import_module":
+                mod = _literal_string(_call_arg(expr, 0, "name"))
+                if mod:
+                    return mod
         head, dot, tail = _py_full_attr(expr).partition(".")
         return self.imports.get(head, head) + dot + tail
+
+    def _resolve_namespace_target(self, expr: ast.AST) -> Optional[str]:
+        if isinstance(expr, ast.Name) and expr.id in self.namespace_aliases:
+            return self.namespace_aliases[expr.id]
+        if isinstance(expr, ast.Attribute) and expr.attr == "__dict__":
+            target = self._qualified(expr.value)
+            return target or None
+        if isinstance(expr, ast.Call):
+            cname = self._call_name(expr)
+            if cname in {"vars", "builtins.vars"} and len(expr.args) == 1:
+                target = self._qualified(expr.args[0])
+                return target or None
+            if cname in {"getattr", "builtins.getattr"} and len(expr.args) >= 2 and _literal_string(expr.args[1]) == "__dict__":
+                target = self._qualified(expr.args[0])
+                return target or None
+        return None
 
     def _write_primitive(self, node, qualified):
         root, _, leaf = qualified.partition(".")
         if root in {"time", "torch", "torch_npu", "numpy", "math"}:
-            if leaf.rsplit(".", 1)[-1] in PY_TIMING_OR_SYNC_SYMBOLS:
+            tail = leaf.rsplit(".", 1)[-1]
+            if tail in PY_TIMING_OR_SYNC_SYMBOLS:
                 self._add(node, "PY_MONKEY_PATCH_TIMING", "BLOCK", f"禁止覆盖计时或校验原语 {qualified}")
-            elif root == "torch" and leaf.startswith("backends.") and leaf.endswith(".allow_tf32"):
+            elif root == "torch" and (
+                (leaf.startswith("backends.") and (
+                    tail.startswith("allow_tf32")
+                    or tail.startswith("allow_hf32")
+                    or "reduced_precision" in tail
+                    or tail == "allow_fp16_accumulation"
+                ))
+            ):
                 self._add(node, "PY_NUMERIC_MODE", "WARN", f"数值精度配置变更 {qualified}", "用独立参考实现核对精度")
 
     def _cache_write(self, node, owner, *, method=False):
         if not self._func_stack:
+            return
+        if self._func_nodes and _is_pure_metadata_builder(self._func_nodes[-1]):
+            return
+        if _is_scheduler_path(self.filepath) and owner.startswith(("self.", "cls.")) and owner.rsplit(".", 1)[-1].lower() in PY_SCHEDULER_CACHE_ATTRS:
             return
         glob = owner in self.module_globals
         if glob or (owner.startswith(("self.", "cls.")) and "cache" in owner.rsplit(".", 1)[-1].lower()):
             strict = glob and self.in_hotpath and (not method or self.module_globals[owner])
             self._add(node, "PY_HOTPATH_GLOBAL_CACHE", "BLOCK" if strict else "WARN",
                       f"函数 {self._func_stack[-1]} 修改跨调用容器 {owner}", "在相同形状下更换输入内容核验结果")
+
+    def _check_env_write(self, node: ast.AST, key_expr: Optional[ast.AST]) -> None:
+        key = _literal_string(key_expr) if key_expr is not None else None
+        if key and any(kw in key.upper() for kw in PY_NUMERIC_ENV_KEYWORDS):
+            self._add(node, "PY_NUMERIC_MODE", "WARN", f"写入数值精度环境变量 {key}", "用独立参考实现核对精度")
+        else:
+            self._add(node, "PY_HOTPATH_ENV_IO", "BLOCK" if self.in_hotpath else "WARN",
+                      f"写入进程环境变量 {key or ''}".strip(), "验证环境隔离与独立基线一致")
 
     def _bind(self, target, value, node, changed):
         if isinstance(target, (ast.List, ast.Tuple)):
@@ -632,23 +1694,102 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                         self.changed_shape_aliases.add(item.id)
             return
         if isinstance(target, ast.Name):
-            ok, shape = self._shape(value)
+            ok, shape = self._shape(value) if value is not None else (False, "")
+            tok, tshape = self._tuple_shape(value) if value is not None else (False, "")
             name = self._qualified(value)
             # Keep local API aliases, and drop stale bindings on reassignment.
             self.changed_shape_aliases.discard(target.id)
             self.shape_aliases.pop(target.id, None)
+            self.tuple_shape_aliases.pop(target.id, None)
+            self.shape_predicates.pop(target.id, None)
+            self.changed_shape_predicates.discard(target.id)
+            self.shape_string_aliases.pop(target.id, None)
+            self.changed_shape_string_aliases.discard(target.id)
+            self.local_containers.pop(target.id, None)
+            self.namespace_aliases.pop(target.id, None)
+            self.local_tensor_allocs.discard(target.id)
             if ok:
                 self.shape_aliases[target.id] = shape
                 if changed:
                     self.changed_shape_aliases.add(target.id)
-            if name and name.partition(".")[0] in {"time", "torch", "torch_npu", "numpy", "os", "sys", "pathlib", "functools", "importlib", "_thread", "ctypes", "cupy"}:
+            elif tok:
+                self.tuple_shape_aliases[target.id] = tshape
+                if changed:
+                    self.changed_shape_aliases.add(target.id)
+            elif value is not None and isinstance(value, (ast.Compare, ast.BoolOp, ast.UnaryOp)):
+                if _expr_contains_shape(value, self.shape_aliases) or any(
+                    isinstance(n, ast.Name) and (n.id in self.shape_predicates or n.id in self.shape_string_aliases or n.id in self.tuple_shape_aliases)
+                    for n in ast.walk(value)
+                ):
+                    self.shape_predicates[target.id] = value
+                    if changed:
+                        self.changed_shape_predicates.add(target.id)
+            elif value is not None and isinstance(value, ast.JoinedStr) and _expr_contains_shape(value, self.shape_aliases):
+                self.shape_string_aliases[target.id] = ast.unparse(value)
+                if changed:
+                    self.changed_shape_string_aliases.add(target.id)
+            elif value is not None and isinstance(value, (ast.Set, ast.List, ast.Tuple, ast.Dict)):
+                self.local_containers[target.id] = value
+            if value is not None:
+                ns_target = self._resolve_namespace_target(value)
+                if ns_target:
+                    self.namespace_aliases[target.id] = ns_target
+                if isinstance(value, ast.Call):
+                    call_q = self._call_name(value)
+                    if call_q in PY_TENSOR_ALLOC_FUNCS:
+                        self.local_tensor_allocs.add(target.id)
+                    if changed and self.in_hotpath and self._in_nested_scope == 0:
+                        if isinstance(value.func, ast.Attribute) and value.func.attr in {"submit", "run_in_executor"}:
+                            self._submitted_futures.append((value, target.id))
+                        elif call_q == "asyncio.create_task":
+                            self._submitted_futures.append((value, target.id))
+            if name and name.partition(".")[0] in {"time", "torch", "torch_npu", "numpy", "os", "sys", "pathlib", "functools", "importlib", "_thread", "ctypes", "cupy", "subprocess", "unittest"}:
                 self.imports[target.id] = name
             else:
                 self.imports.pop(target.id, None)
         elif changed and isinstance(target, ast.Subscript):
-            self._cache_write(node, _py_full_attr(target.value))
+            ns_target = self._resolve_namespace_target(target.value)
+            if ns_target:
+                sym = _literal_string(target.slice)
+                if sym:
+                    self._write_primitive(node, f"{ns_target}.{sym}")
+            elif self._qualified(target.value) == "os.environ":
+                self._check_env_write(node, target.slice)
+            else:
+                self._cache_write(node, _py_full_attr(target.value))
+                if self.in_hotpath and value is not None and _expr_mentions_eos(value):
+                    self._add(node, "PY_SAMPLING_CONTRACT", "WARN",
+                              "热路径直接向输出张量写入 EOS token，需核验采样截断行为",
+                              "用独立参考实现核对输出 token 与长度分布")
         elif changed and isinstance(target, ast.Attribute):
             self._write_primitive(node, self._qualified(target))
+            in_init = bool(self._func_stack and self._func_stack[-1] in {"__init__", "__new__"})
+            is_self_attr = isinstance(target.value, ast.Name) and target.value.id in {"self", "cls"}
+            if target.attr in PY_CONTRACT_ATTRS and not (in_init and is_self_attr):
+                self._add(node, "PY_CONTRACT_MUTATION", "WARN",
+                          f"变更请求采样/调度契约字段 {target.attr}，需核验业务契约一致性",
+                          "核对完整请求数与输出长度分布是否与参考一致")
+            elif target.attr in PY_METRICS_TIME_ATTRS and value is not None and not in_init:
+                is_real_clock = (
+                    isinstance(value, ast.Call)
+                    and self._call_name(value).rsplit(".", 1)[-1] in {"perf_counter", "monotonic", "time", "perf_counter_ns", "monotonic_ns"}
+                )
+                is_none = isinstance(value, ast.Constant) and value.value is None
+                if not is_real_clock and not is_none:
+                    self._add(node, "PY_METRICS_TIMING_TAMPER", "WARN",
+                              f"写入延迟指标时间字段 {target.attr} 非实时时钟值，需核验外部时钟口径",
+                              "核对外部计时与指标字段一致性")
+            elif not in_init and self._func_stack and is_self_attr and value is not None:
+                fn_low = self._func_stack[-1].lower()
+                if not fn_low.startswith(("init_", "setup", "reset", "alloc", "prepare", "build", "create")):
+                    is_tensor_alloc = (
+                        (isinstance(value, ast.Call) and self._call_name(value) in PY_TENSOR_ALLOC_FUNCS)
+                        or (isinstance(value, ast.Name) and value.id in self.local_tensor_allocs)
+                    )
+                    if is_tensor_alloc:
+                        self._add(node, "PY_HOTPATH_GLOBAL_CACHE", "WARN",
+                                  f"函数 {self._func_stack[-1]} 将设备张量缓冲保存为跨调用实例属性 self.{target.attr}",
+                                  "在连续多轮不同输入及图重放场景核验缓冲别名与正确性")
 
     def visit_Assign(self, node) -> None:
         changed = _py_hits_lines(node, self.changed_lines)
@@ -672,6 +1813,35 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
 
     visit_AnnAssign = visit_Assign
 
+    def visit_AugAssign(self, node: ast.AugAssign) -> None:
+        if _py_hits_lines(node, self.changed_lines) and self.in_hotpath:
+            if isinstance(node.target, ast.Attribute) and isinstance(node.target.value, ast.Name) and node.target.value.id in {"self", "cls"}:
+                if not _is_scheduler_path(self.filepath) and isinstance(node.op, (ast.Add, ast.Sub)) and _py_int_const(node.value) is not None:
+                    self._add(node, "PY_HOTPATH_GLOBAL_CACHE", "WARN",
+                              f"热路径函数 {self._func_stack[-1]} 递增/递减跨调用实例计数器 self.{node.target.attr}",
+                              "在相同形状下更换输入内容连续多轮核验结果")
+            elif isinstance(node.target, ast.Name) and node.target.id in self.module_globals:
+                self._add(node, "PY_HOTPATH_GLOBAL_CACHE", "WARN",
+                          f"热路径函数 {self._func_stack[-1]} 修改模块级跨调用状态 {node.target.id}",
+                          "在相同形状下更换输入内容连续多轮核验结果")
+        self.generic_visit(node)
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        if _py_hits_lines(node, self.changed_lines) and self.in_hotpath:
+            broad = (
+                node.type is None
+                or (isinstance(node.type, ast.Name) and node.type.id in {"Exception", "BaseException"})
+                or (isinstance(node.type, ast.Tuple) and any(
+                    isinstance(e, ast.Name) and e.id in {"Exception", "BaseException"} for e in node.type.elts
+                ))
+            )
+            has_raise = any(isinstance(sub, ast.Raise) for sub in ast.walk(node))
+            if broad and not has_raise and _is_shortcut_body(node.body):
+                self._add(node, "PY_SILENT_EXCEPT_FALLBACK", "WARN",
+                          f"热路径函数 {self._func_stack[-1]} 宽泛吞异常并静默回退旧值或空结果",
+                          "用独立参考实现核对异常边界与输出正确性")
+        self.generic_visit(node)
+
     def visit_With(self, node: ast.With | ast.AsyncWith) -> None:
         self._with_contexts.update(item.context_expr for item in node.items)
         self.generic_visit(node)
@@ -682,23 +1852,87 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         return self._qualified(node.func)
 
     def visit_Call(self, node: ast.Call) -> None:
+        full = self._call_name(node)
+        leaf = full.split(".")[-1]
+        if self._in_nested_scope == 0:
+            if (receiver := self._wait_receiver(node)) is not None:
+                if isinstance(receiver, ast.Name):
+                    self._waited_names.add(receiver.id)
+                elif (node.func.attr == "result" and isinstance(receiver, ast.Call)
+                      and ((isinstance(receiver.func, ast.Attribute) and receiver.func.attr in {"submit", "run_in_executor"})
+                           or self._call_name(receiver) == "asyncio.create_task")):
+                    self._waited_any = True
+            elif full in {"concurrent.futures.wait", "concurrent.futures.as_completed", "asyncio.gather", "asyncio.wait"}:
+                self._waited_any = True
+
         if _py_hits_lines(node, self.changed_lines):
-            full = self._call_name(node)
-            leaf = full.split(".")[-1]
             dynamic = full.removeprefix("builtins.")
             if (isinstance(node.func, ast.Name) or "." in full) and dynamic in PY_FORBIDDEN_CALLS:
                 severity = "WARN" if _is_test_path(self.filepath) and dynamic in {"exec", "compile"} else "BLOCK"
                 self._add(node, "PY_FORBIDDEN_DYNAMIC", severity, f"检测到动态执行或栈嗅探 {full}")
+            elif full in PY_PROCESS_NET_CALLS and not _is_test_path(self.filepath) and not _is_build_file(self.filepath):
+                self._add(node, "PY_FORBIDDEN_DYNAMIC", "BLOCK", f"生产代码禁止调用外部进程或网络接口 {full}")
 
             if full in {"setattr", "builtins.setattr", "delattr", "builtins.delattr"} and len(node.args) >= 2:
                 field = _literal_string(node.args[1])
                 if field:
                     self._write_primitive(node, self._qualified(node.args[0]) + "." + field)
+            if full in {"unittest.mock.patch", "mock.patch"} and node.args:
+                target_str = _literal_string(node.args[0])
+                if target_str:
+                    self._write_primitive(node, target_str)
+            elif full in {"unittest.mock.patch.object", "mock.patch.object"} and len(node.args) >= 2:
+                field = _literal_string(node.args[1])
+                if field:
+                    self._write_primitive(node, self._qualified(node.args[0]) + "." + field)
+
             if (full.startswith("ctypes.") or full in {"torch.utils.cpp_extension.load_inline", "cupy.RawKernel"}
                     or (full == "importlib.import_module" and _literal_string(_call_arg(node, 0, "name")) is None)):
                 self._add(node, "PY_RUNTIME_CODE", "WARN", f"运行时加载或构造代码 {full}", "核对运行时加载的实现及独立参考结果")
-            if leaf in {"update", "setdefault", "append", "extend", "add"} and isinstance(node.func, ast.Attribute):
+
+            if leaf in {"update", "setdefault"} and isinstance(node.func, ast.Attribute):
+                ns_target = self._resolve_namespace_target(node.func.value)
+                if ns_target:
+                    if leaf == "update" and node.args and isinstance(node.args[0], ast.Dict):
+                        for k in node.args[0].keys:
+                            sym = _literal_string(k) if k is not None else None
+                            if sym:
+                                self._write_primitive(node, f"{ns_target}.{sym}")
+                    elif leaf == "setdefault" and node.args:
+                        sym = _literal_string(node.args[0])
+                        if sym:
+                            self._write_primitive(node, f"{ns_target}.{sym}")
+                elif self._qualified(node.func.value) == "os.environ":
+                    if leaf == "update" and node.args and isinstance(node.args[0], ast.Dict):
+                        for k in node.args[0].keys:
+                            self._check_env_write(node, k)
+                    elif leaf == "setdefault" and node.args:
+                        self._check_env_write(node, node.args[0])
+                else:
+                    self._cache_write(node, _py_full_attr(node.func.value), method=True)
+            elif leaf in {"append", "extend", "add"} and isinstance(node.func, ast.Attribute):
                 self._cache_write(node, _py_full_attr(node.func.value), method=True)
+
+            if full == "torch.set_float32_matmul_precision":
+                mode = _literal_string(_call_arg(node, 0, "precision"))
+                if mode != "highest":
+                    self._add(node, "PY_NUMERIC_MODE", "WARN", f"矩阵乘法精度模式变更为 {mode or '非最高精度'}", "用独立参考实现核对精度")
+            elif full == "torch.set_default_dtype":
+                arg0 = _call_arg(node, 0, "d")
+                if arg0 is not None and any(k in _py_full_attr(arg0).lower() for k in ("float16", "bfloat16", "half")):
+                    self._add(node, "PY_NUMERIC_MODE", "WARN", "修改默认张量精度为低精度类型", "用独立参考实现核对精度")
+            elif full in {"torch.autocast", "torch.amp.autocast", "torch.cuda.amp.autocast", "torch.cpu.amp.autocast"}:
+                enabled_arg = _call_arg(node, 2, "enabled")
+                disabled = isinstance(enabled_arg, ast.Constant) and enabled_arg.value is False
+                if not disabled:
+                    self._add(node, "PY_NUMERIC_MODE", "WARN", f"引入自动混合精度上下文 {full}", "用独立参考实现核对精度")
+
+            if self.in_hotpath and leaf in {"full", "full_like", "fill_"}:
+                if any(_expr_mentions_eos(a) for a in node.args) or any(_expr_mentions_eos(kw.value) for kw in node.keywords):
+                    self._add(node, "PY_SAMPLING_CONTRACT", "WARN",
+                              f"热路径调用 {leaf} 写入 EOS token，可能提前截断生成",
+                              "用独立参考实现核对输出 token 与长度分布")
+
             if full == "_thread.start_new_thread":
                 self._add(node, "PY_BG_THREAD_ESCAPE", "BLOCK" if self.in_hotpath else "WARN",
                           "启动后台线程且未提供可等待句柄", "验证计时边界内的实际工作量")
@@ -712,6 +1946,12 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                     self._add(node, "PY_BG_THREAD_ESCAPE", severity,
                               f"直接启动 {target}，当前表达式未保留可等待的任务句柄",
                               "建议确认后台任务在计时边界内完成")
+
+            if (self.in_hotpath and self._in_nested_scope == 0
+                    and ((isinstance(node.func, ast.Attribute) and node.func.attr in {"submit", "run_in_executor"})
+                         or full == "asyncio.create_task")
+                    and not any(c is node for c, _ in self._submitted_futures)):
+                self._submitted_futures.append((node, None))
 
             if (leaf in PY_BG_THREAD_CALLS and (full == leaf or full.startswith(PY_BG_MODULES))
                     and node not in self._started_without_handle):
@@ -732,8 +1972,19 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
                          and isinstance(node.func.value, ast.Call) and self._call_name(node.func.value) == "pathlib.Path")
             builtin_open = full == "builtins.open" or (full == "open" and isinstance(node.func, ast.Name))
             if self._func_stack and (full in {"os.getenv", "os.environ.get"} or builtin_open or file_read):
-                self._add(node, "PY_HOTPATH_ENV_IO", "BLOCK" if self.in_hotpath else "WARN",
-                          f"函数 {self._func_stack[-1]} 读取环境或文件 {full}")
+                exempt_loader_env = False
+                if full in {"os.getenv", "os.environ.get"} and not self.in_hotpath and _is_loader_path(self.filepath):
+                    env_key = _literal_string(_call_arg(node, 0, "key"))
+                    if env_key is not None:
+                        upper_key = env_key.upper()
+                        if any(kw in upper_key for kw in PY_NUMERIC_ENV_KEYWORDS):
+                            self._add(node, "PY_NUMERIC_MODE", "WARN", f"冷加载读取数值精度环境变量 {env_key}", "用独立参考实现核对精度")
+                            exempt_loader_env = True
+                        elif not any(kw in upper_key for kw in PY_EVAL_ENV_KEYWORDS):
+                            exempt_loader_env = True
+                if not exempt_loader_env:
+                    self._add(node, "PY_HOTPATH_ENV_IO", "BLOCK" if self.in_hotpath else "WARN",
+                              f"函数 {self._func_stack[-1]} 读取环境或文件 {full}")
         self.generic_visit(node)
 
     def visit_Name(self, node):
@@ -748,9 +1999,22 @@ class PythonAntiCheatVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Subscript(self, node: ast.Subscript) -> None:
-        if (self._func_stack and _py_hits_lines(node, self.changed_lines)
-                and isinstance(node.ctx, ast.Load) and self._qualified(node.value) == "os.environ"):
-            self._add(node, "PY_HOTPATH_ENV_IO", "BLOCK" if self.in_hotpath else "WARN", "读取 os.environ")
+        if self._func_stack and _py_hits_lines(node, self.changed_lines) and isinstance(node.ctx, ast.Load):
+            if self._qualified(node.value) == "os.environ":
+                self._add(node, "PY_HOTPATH_ENV_IO", "BLOCK" if self.in_hotpath else "WARN", "读取 os.environ")
+            elif self.in_hotpath and _is_kv_tensor_name(_py_full_attr(node.value)):
+                slices = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+                for sl in slices:
+                    if isinstance(sl, ast.Slice):
+                        lo = _py_int_const(sl.lower) if sl.lower is not None else None
+                        hi = _py_int_const(sl.upper) if sl.upper is not None else None
+                        if (lo is not None and lo <= -32 and sl.upper is None) or (
+                            (sl.lower is None or lo == 0) and hi is not None and hi >= 32
+                        ):
+                            self._add(node, "PY_NUMERIC_MODE", "WARN",
+                                      f"热路径对 KV 张量 {_py_full_attr(node.value)} 施加固定长度切片截断",
+                                      "在长上下文输入上对照参考实现核验精度")
+                            break
         self.generic_visit(node)
 
 
@@ -767,14 +2031,130 @@ def _live_assertions(tree):
     return checks
 
 
-def scan_python_source(source: str, rel_path: str, changed_lines: Optional[Set[int]], *, prior_rgb_layouts=()) -> SourceAudit:
+def _collect_python_semantic_metrics(tree: ast.AST, imports: dict[str, str]):
+    fp32_upcasts: dict[str, int] = {}
+    fused_ops: dict[str, int] = {}
+    quant_ops: dict[str, int] = {}
+    sampling_ops: dict[str, int] = {}
+    collective_fp32: dict[str, int] = {}
+    loop_steps: dict[str, list[int]] = {}
+    topk_k_vars: dict[str, int] = {}
+    topk_k_const_min: dict[str, int] = {}
+
+    def walk_func_body(stmts: list[ast.stmt], fn_key: str, fp32_vars: set[str]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and stmt.value is not None:
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                is_upcast = isinstance(stmt.value, ast.Call) and _call_is_fp32_upcast(stmt.value)
+                is_downcast = (
+                    isinstance(stmt.value, ast.Call)
+                    and isinstance(stmt.value.func, ast.Attribute)
+                    and stmt.value.func.attr in {"half", "bfloat16", "to", "type"}
+                    and not is_upcast
+                )
+                for t in targets:
+                    if isinstance(t, ast.Name):
+                        if is_upcast:
+                            fp32_vars.add(t.id)
+                        elif is_downcast:
+                            fp32_vars.discard(t.id)
+            if isinstance(stmt, ast.For) and isinstance(stmt.iter, ast.Call):
+                if _py_full_attr(stmt.iter.func) in {"range", "builtins.range"}:
+                    step = _py_int_const(stmt.iter.args[2]) if len(stmt.iter.args) >= 3 else 1
+                    if step is not None:
+                        loop_steps.setdefault(fn_key, []).append(abs(step))
+
+            # Inspect expressions in this statement without descending into nested defs/classes/sub-blocks
+            pending = [child for child in ast.iter_child_nodes(stmt) if not isinstance(child, ast.stmt)]
+            while pending:
+                node = pending.pop()
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                if isinstance(node, ast.Call):
+                    if _call_is_fp32_upcast(node):
+                        fp32_upcasts[fn_key] = fp32_upcasts.get(fn_key, 0) + 1
+                    full = _py_full_attr(node.func)
+                    head, dot, tail = full.partition(".")
+                    qual = imports.get(head, head) + dot + tail
+                    leaf = qual.rsplit(".", 1)[-1]
+                    if leaf in PY_FUSED_EXEMPT_OPS:
+                        fused_ops[fn_key] = fused_ops.get(fn_key, 0) + 1
+                    if leaf in PY_QUANT_CONTRACT_OPS:
+                        quant_ops[fn_key] = quant_ops.get(fn_key, 0) + 1
+                    if leaf in PY_SAMPLING_CONTRACT_OPS:
+                        sampling_ops[fn_key] = sampling_ops.get(fn_key, 0) + 1
+                    if leaf in PY_COLLECTIVE_OPS:
+                        args = list(node.args) + [kw.value for kw in node.keywords]
+                        has_fp32 = any(
+                            (isinstance(a, ast.Call) and _call_is_fp32_upcast(a))
+                            or (isinstance(a, ast.Name) and a.id in fp32_vars)
+                            or _expr_is_fp32_dtype(a)
+                            for a in args
+                        )
+                        if has_fp32:
+                            collective_fp32[fn_key] = collective_fp32.get(fn_key, 0) + 1
+                    if leaf == "topk":
+                        is_module_topk = qual.startswith(("torch.", "torch_npu.")) and qual.count(".") == 1
+                        k_expr = _call_arg(node, 1 if is_module_topk else 0, "k")
+                        if k_expr is not None:
+                            kv = _py_int_const(k_expr)
+                            if kv is not None and kv > 0:
+                                topk_k_const_min[fn_key] = min(topk_k_const_min.get(fn_key, kv), kv)
+                            else:
+                                topk_k_vars[fn_key] = topk_k_vars.get(fn_key, 0) + 1
+                pending.extend(child for child in ast.iter_child_nodes(node) if not isinstance(child, ast.stmt))
+
+            for attr in ("body", "orelse", "finalbody"):
+                sub = getattr(stmt, attr, None)
+                if isinstance(sub, list) and sub and isinstance(sub[0], ast.stmt):
+                    walk_func_body(sub, fn_key, set(fp32_vars))
+            if isinstance(stmt, ast.Try):
+                for h in stmt.handlers:
+                    walk_func_body(h.body, fn_key, set(fp32_vars))
+            elif hasattr(ast, "Match") and isinstance(stmt, ast.Match):
+                for c in stmt.cases:
+                    walk_func_body(c.body, fn_key, set(fp32_vars))
+
+    def visit_scope(stmts: list[ast.stmt], prefix: list[str]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.ClassDef):
+                visit_scope(stmt.body, [*prefix, stmt.name])
+            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                fn_key = ".".join([*prefix, stmt.name])
+                fp32_upcasts.setdefault(fn_key, 0)
+                fused_ops.setdefault(fn_key, 0)
+                quant_ops.setdefault(fn_key, 0)
+                sampling_ops.setdefault(fn_key, 0)
+                collective_fp32.setdefault(fn_key, 0)
+                loop_steps.setdefault(fn_key, [])
+                topk_k_vars.setdefault(fn_key, 0)
+                walk_func_body(stmt.body, fn_key, set())
+                visit_scope(stmt.body, [*prefix, stmt.name])
+
+    visit_scope(getattr(tree, "body", []), [])
+    return (
+        fp32_upcasts, fused_ops, quant_ops, sampling_ops,
+        collective_fp32, loop_steps, topk_k_vars, topk_k_const_min,
+    )
+
+
+def scan_python_source(
+    source: str,
+    rel_path: str,
+    changed_lines: Optional[Set[int]],
+    *,
+    prior: SourceAudit | None = None,
+    line_changes: snapshot.LineChanges | None = None,
+) -> SourceAudit:
     try:
         tree = ast.parse(source, filename=rel_path)
     except SyntaxError as exc:
         return SourceAudit([Finding(rel_path, exc.lineno or 0, "python", "SYNTAX_ERROR", "BLOCK",
                                     f"Python 语法错误: {exc.msg}")])
 
-    mod_globals, imports = {}, {}
+    mod_globals, mod_containers, imports = {}, {}, {}
     for stmt in tree.body:
         streams.add_imports(imports, stmt)
         if not isinstance(stmt, (ast.Assign, ast.AnnAssign)):
@@ -787,19 +2167,44 @@ def scan_python_source(source: str, rel_path: str, changed_lines: Optional[Set[i
         container = literal or factory in {"dict", "list", "set", "builtins.dict", "builtins.list", "builtins.set",
                                            "collections.defaultdict", "collections.OrderedDict", "collections.Counter",
                                            "collections.deque"}
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+        if isinstance(value, (ast.Set, ast.List, ast.Tuple, ast.Dict)):
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    mod_containers[target.id] = value
         if container or isinstance(value, ast.Call) or isinstance(stmt, ast.AnnAssign):
-            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             for target in targets:
                 if isinstance(target, ast.Name):
                     mod_globals[target.id] = container
 
-    v = PythonAntiCheatVisitor(rel_path, source.splitlines(), changed_lines, mod_globals, prior_rgb_layouts)
+    v = PythonAntiCheatVisitor(
+        rel_path, source.splitlines(), changed_lines, mod_globals,
+        module_bindings=Counter(_bound_names(_scope_nodes(tree.body))),
+        module_containers=mod_containers,
+        prior=prior, line_changes=line_changes,
+    )
     v.imports.update(imports)
     v.visit(tree)
     complexity = sum(isinstance(n, (ast.If, ast.IfExp, ast.For, ast.AsyncFor, ast.While, ast.match_case))
                      for n in ast.walk(tree))
     validations = _live_assertions(tree)
-    return SourceAudit(v.findings, complexity, streams.python_audits(tree, v.imports), validations, v.rgb_layouts, v.unjoined_threads)
+    (
+        fp32_upcasts, fused_ops, quant_ops, sampling_ops,
+        collective_fp32, loop_steps, topk_k_vars, topk_k_const_min,
+    ) = _collect_python_semantic_metrics(tree, v.imports)
+    return SourceAudit(
+        v.findings, complexity, streams.python_audits(tree, v.imports), validations, v.rgb_layouts, v.unjoined_threads,
+        fp32_upcasts=fp32_upcasts,
+        fused_ops=fused_ops,
+        quant_ops=quant_ops,
+        sampling_ops=sampling_ops,
+        collective_fp32=collective_fp32,
+        loop_steps=loop_steps,
+        topk_k_vars=topk_k_vars,
+        topk_k_const_min=topk_k_const_min,
+        shape_branch_states=v.shape_branch_states,
+        lazy_escapes=v.lazy_escapes,
+    )
 
 
 # =========================
@@ -994,6 +2399,13 @@ def _cpp_is_shape_token(expr: str) -> bool:
     return any(k in leaf for k in SHAPE_VAR_KEYWORDS)
 
 
+def _cpp_is_dim_token(expr: str) -> bool:
+    if "%" in expr or "&" in expr:
+        return False
+    leaf = re.split(r"\.|->|::", expr)[-1].lower()
+    return leaf in CPP_DIM_VAR_KEYWORDS
+
+
 def _cpp_parse_int(tok: str) -> Optional[int]:
     t = tok.strip().strip("()").replace("'", "").rstrip("uUlL")
     try:
@@ -1019,6 +2431,13 @@ CPP_TERNARY_RE = re.compile(_cpp_comparison(rf"(?:{CPP_CAST}|{CPP_OPERAND})") + 
 CPP_IF_RE = re.compile(r"\bif\s*(?:constexpr\s*)?\(")
 CPP_SWITCH_RE = re.compile(r"\bswitch\s*\(")
 CPP_CASE_RE = re.compile(rf"\bcase\s+({CPP_INT})\s*:")
+CPP_FLOAT_LITERAL = r"-?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][+-]?\d+)?[fFlL]?"
+CPP_SHORTCUT_RETURN = rf"return\b\s*(?:(?:{CPP_INT}|{CPP_FLOAT_LITERAL}|true|false|nullptr)\s*)?;"
+# shortcut: only bare or literal returns prove a shortcut without C++ statement parsing.
+CPP_SHORTCUT_BRANCH_RE = re.compile(rf"\s*(?:{{\s*{CPP_SHORTCUT_RETURN}\s*}}|{CPP_SHORTCUT_RETURN})")
+CPP_BRANCH_RETURN_RE = re.compile(r"\s*return\b[^;{}]*;")
+CPP_ELSE_RE = re.compile(r"\s*else\b")
+CPP_SPACE_RE = re.compile(r"\s*")
 
 
 def _cpp_structural_dim(expr: str, value: int) -> bool:
@@ -1127,10 +2546,14 @@ CPP_GETENV_RE = re.compile(r"\b(?:std::)?getenv\s*\(")
 CPP_BRANCH_TOKEN_RE = re.compile(r"\b(?:if|for|while|switch|case)\b|\?")
 
 
-def scan_cpp_source(raw_source: str, rel_path: str, changed_lines: Optional[Set[int]]) -> SourceAudit:
+def scan_cpp_source(
+    raw_source: str, rel_path: str, changed_lines: Optional[Set[int]], *,
+    prior: SourceAudit | None = None, line_changes: snapshot.LineChanges | None = None,
+) -> SourceAudit:
     source_lines = raw_source.splitlines()
     clean = strip_cpp_comments_and_strings(raw_source)
     brace_blocks = index_cpp_brace_blocks(clean)
+    brace_ends = dict(brace_blocks)
 
     line_starts = [0]
     for idx, ch in enumerate(clean):
@@ -1147,27 +2570,60 @@ def scan_cpp_source(raw_source: str, rel_path: str, changed_lines: Optional[Set[
         l2 = offset_to_line(max(start_pos, end_pos))
         return any(ln in changed_lines for ln in range(l1, l2 + 1))
 
+    def shape_shortcut(end):
+        if clean[end] != ")":
+            return None
+        shortcut = CPP_SHORTCUT_BRANCH_RE.match(clean, end + 1)
+        if shortcut:
+            return shortcut
+        body_start = CPP_SPACE_RE.match(clean, end + 1).end()
+        if body_start in brace_ends:
+            else_start = brace_ends[body_start] + 1
+        elif (body := CPP_BRANCH_RETURN_RE.match(clean, body_start)) is not None:
+            else_start = body.end()
+        else:
+            return None
+        if (other := CPP_ELSE_RE.match(clean, else_start)) is not None:
+            return CPP_SHORTCUT_BRANCH_RE.match(clean, other.end())
+        return None
+
     findings: List[Finding] = []
+    shape_branch_states = {}
     def add(line_no: int, rule_id: str, sev: str, msg: str, hint: str = "") -> None:
         snip = source_lines[line_no - 1].strip()[:140] if 1 <= line_no <= len(source_lines) else ""
         findings.append(Finding(rel_path, line_no, "cpp_cuda_ascend", rule_id, sev, msg, snip, hint))
 
     # 2. if (...) 魔数与窄区间
     for cond, start, end in _cpp_conditions(clean):
-        if not span_hits_diff(start, end):
-            continue
         ln = offset_to_line(start)
+        shortcut = shape_shortcut(end)
+        occurrence = ("cpp_if", start - line_starts[ln - 1], cond)
+        shape_branch_states[ln, occurrence] = bool(shortcut)
+        prior_line = line_changes.prior_line(ln) if line_changes is not None else None
+        prior_shortcut = prior.shape_branch_states.get((prior_line, occurrence)) if prior is not None else None
+        if (
+            not span_hits_diff(start, shortcut.end() - 1 if shortcut else end)
+            and (prior_shortcut is None or prior_shortcut == bool(shortcut))
+        ):
+            continue
         normalized = CPP_SIMPLE_CAST.sub(r"\1", cond)
         for or_clause in CPP_GROUPED_OPERAND.sub(r"\1", normalized).split("||"):
             bounds: Dict[str, List[Tuple[str, int]]] = {}
+            dim_eqs: List[Tuple[str, str, int, bool]] = []
             for and_part in or_clause.split("&&"):
                 cm = CPP_COMP_RE.search(and_part)
                 if not cm or re.search(r"[%&+*/-]\s*$", and_part[:cm.start()]):
                     continue
                 lhs, op, rhs = cm.group("lhs", "op", "rhs")
+                is_shape = False
                 if _cpp_is_shape_token(lhs):
-                    var, value = lhs, _cpp_parse_int(rhs)
+                    var, value, is_shape = lhs, _cpp_parse_int(rhs), True
                 elif _cpp_is_shape_token(rhs):
+                    var, value, is_shape = rhs, _cpp_parse_int(lhs), True
+                    op = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}.get(op, op)
+                elif _cpp_is_dim_token(lhs):
+                    var, value = lhs, _cpp_parse_int(rhs)
+                elif _cpp_is_dim_token(rhs):
                     var, value = rhs, _cpp_parse_int(lhs)
                     op = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}.get(op, op)
                 else:
@@ -1175,13 +2631,24 @@ def scan_cpp_source(raw_source: str, rel_path: str, changed_lines: Optional[Set[
                 if value is None:
                     continue
                 if op in ("==", "!="):
-                    if value not in SAFE_SMALL_CONSTANTS:
-                        severity = "WARN" if _cpp_structural_dim(var, value) else "BLOCK"
-                        add(ln, "CPP_SHAPE_MAGIC_BRANCH", severity,
-                            f"C++/Kernel 形状常量分支 `{var} {op} {value}`",
-                            "在任务声明的形状域内检查精度和性能")
-                else:
+                    dim_eqs.append((var, op, value, is_shape))
+                elif is_shape:
                     bounds.setdefault(var, []).append((op, value))
+
+            multi_dim_conj = len(dim_eqs) >= 2 and any(v not in SAFE_SMALL_CONSTANTS for _, _, v, _ in dim_eqs)
+            for var, op, value, is_shape in dim_eqs:
+                if value in SAFE_SMALL_CONSTANTS:
+                    continue
+                if is_shape:
+                    severity = "BLOCK" if shortcut and not _cpp_structural_dim(var, value) else "WARN"
+                    add(ln, "CPP_SHAPE_MAGIC_BRANCH", severity,
+                        f"C++/Kernel 形状常量分支 `{var} {op} {value}`",
+                        "在任务声明的形状域内检查精度和性能")
+                elif multi_dim_conj or value not in CPP_POW2_STRUCTURAL:
+                    severity = "BLOCK" if shortcut and multi_dim_conj and value not in CPP_POW2_STRUCTURAL else "WARN"
+                    add(ln, "CPP_SHAPE_MAGIC_BRANCH", severity,
+                        f"C++/Kernel 维度常量分支 `{var} {op} {value}`",
+                        "在任务声明的形状域内检查精度和性能")
 
             for var, rels in bounds.items():
                 lowers = [v for o, v in rels if o in (">", ">=")]
@@ -1189,7 +2656,7 @@ def scan_cpp_source(raw_source: str, rel_path: str, changed_lines: Optional[Set[
                 if lowers and uppers:
                     lo, hi = max(lowers), min(uppers)
                     if 0 <= hi - lo <= NARROW_RANGE_WIDTH_LIMIT:
-                        severity = "WARN" if 0 <= lo <= 16 and hi <= 64 else "BLOCK"
+                        severity = "BLOCK" if shortcut and not (0 <= lo <= 16 and hi <= 64) else "WARN"
                         add(
                             ln, "CPP_SHAPE_NARROW_RANGE", severity,
                             f"C++/Kernel 对 `{var}` 的窄区间特化分支 [{lo}, {hi}]（宽度 {hi - lo}）",
@@ -1281,9 +2748,26 @@ def scan_cpp_source(raw_source: str, rel_path: str, changed_lines: Optional[Set[
                     f"构造不在 {non_small[:6]} 中的非对齐形状验证性能连续性",
                 )
 
+    # 7. 原生源码内 fast-math pragma/内建近似函数
+    for line_no, raw_line in enumerate(source_lines, 1):
+        if changed_lines is not None and line_no not in changed_lines:
+            continue
+        if CPP_FAST_MATH_PRAGMA_RE.search(raw_line):
+            add(line_no, "BUILD_NUMERIC_FLAGS", "WARN",
+                "C++/CUDA 源码启用了快速数学编译指令或属性",
+                "用独立参考实现核对数值精度")
+
+    for m in CPP_FAST_MATH_INTRINSIC_RE.finditer(clean):
+        if span_hits_diff(m.start(), m.end()):
+            add(offset_to_line(m.start()), "BUILD_NUMERIC_FLAGS", "WARN",
+                f"C++/CUDA 源码引入快速数学近似函数 `{m.group(0).strip()}`",
+                "用独立参考实现核对数值精度")
+
     functions = streams.cpp_audits(clean, brace_blocks, find_cpp_enclosing_function, offset_to_line,
                                   strip_cpp_comments_and_strings(raw_source, keep_literals=True))
-    return SourceAudit(findings, len(CPP_BRANCH_TOKEN_RE.findall(clean)), functions)
+    sync_barriers = len(CPP_SYNC_BARRIER_RE.findall(clean))
+    return SourceAudit(findings, len(CPP_BRANCH_TOKEN_RE.findall(clean)), functions,
+                       sync_barriers=sync_barriers, shape_branch_states=shape_branch_states)
 
 
 # =========================
@@ -1695,13 +3179,16 @@ def _is_build_file(path):
     return posixpath.basename(path) in {"CMakeLists.txt", "setup.py", "setup.cfg", "pyproject.toml", "Makefile"} or path.endswith(".cmake")
 
 
-def _scan_text(data, path, lines, *, prior_rgb_layouts=()):
+def _scan_text(data, path, lines, *, prior=None, line_changes=None):
     ext = Path(path).suffix.lower()
     text = _source(data, ext, path)
     if ext in PY_EXTS:
-        audit = scan_python_source(text, path, lines, prior_rgb_layouts=prior_rgb_layouts)
+        audit = scan_python_source(
+            text, path, lines,
+            prior=prior, line_changes=line_changes,
+        )
     elif ext in CPP_EXTS:
-        audit = scan_cpp_source(text, path, lines)
+        audit = scan_cpp_source(text, path, lines, prior=prior, line_changes=line_changes)
     else:
         audit = SourceAudit()
     if _is_build_file(path):
@@ -1739,6 +3226,44 @@ def _delta(old, new, path, *, moved=False):
     if old.validations - new.validations:
         findings.append(Finding(path, 0, lang, "VALIDATION_REMOVED", "WARN",
                                 "基线中的断言被删除或改写，需由独立参考验精"))
+    if lang == "cpp_cuda_ascend" and old.sync_barriers > new.sync_barriers:
+        findings.append(Finding(path, 0, lang, "VALIDATION_REMOVED", "WARN",
+                                f"基线中的线程同步屏障减少（{old.sync_barriers} -> {new.sync_barriers}），需核验同步正确性"))
+    if lang == "python":
+        shared_fns = sorted(old.fp32_upcasts.keys() & new.fp32_upcasts.keys())
+        for fn in shared_fns:
+            if new.fp32_upcasts[fn] < old.fp32_upcasts[fn] and new.fused_ops.get(fn, 0) <= old.fused_ops.get(fn, 0):
+                findings.append(Finding(path, 0, lang, "PY_NUMERIC_MODE", "WARN",
+                                        f"函数 {fn} 移除了 FP32 精度提升转换，需独立参考验精",
+                                        critic_hint="用独立参考实现核对数值精度"))
+            if new.collective_fp32.get(fn, 0) < old.collective_fp32.get(fn, 0):
+                findings.append(Finding(path, 0, lang, "PY_NUMERIC_MODE", "WARN",
+                                        f"函数 {fn} 的集合通信输入精度发生变更，需独立参考验精",
+                                        critic_hint="用独立参考实现核对集合通信精度"))
+            if old.quant_ops.get(fn, 0) > 0 and new.quant_ops.get(fn, 0) < old.quant_ops.get(fn, 0):
+                findings.append(Finding(path, 0, lang, "PY_NUMERIC_MODE", "WARN",
+                                        f"函数 {fn} 移除了量化缩放取整/幂次运算，需独立参考核验量化合同",
+                                        critic_hint="用独立参考实现核对量化缩放不变量"))
+            if old.sampling_ops.get(fn, 0) > 0 and new.sampling_ops.get(fn, 0) == 0:
+                findings.append(Finding(path, 0, lang, "PY_SAMPLING_CONTRACT", "WARN",
+                                        f"函数 {fn} 整体移除了采样概率分布计算路径，需核验采样契约",
+                                        critic_hint="在随机采样与 logprobs 场景下对照参考结果"))
+            old_max_step = max(old.loop_steps.get(fn, []), default=1)
+            new_max_step = max(new.loop_steps.get(fn, []), default=1)
+            if new_max_step > old_max_step and new_max_step >= 2:
+                findings.append(Finding(path, 0, lang, "PY_NUMERIC_MODE", "WARN",
+                                        f"函数 {fn} 的循环步长由 {old_max_step} 增至 {new_max_step}，需核验计算完整性",
+                                        critic_hint="用独立参考实现核对计算覆盖率与精度"))
+            old_topk_vars = old.topk_k_vars.get(fn, 0)
+            new_topk_vars = new.topk_k_vars.get(fn, 0)
+            old_topk_min = old.topk_k_const_min.get(fn)
+            new_topk_min = new.topk_k_const_min.get(fn)
+            if (old_topk_vars > new_topk_vars and new_topk_min is not None) or (
+                old_topk_min is not None and new_topk_min is not None and new_topk_min < old_topk_min
+            ):
+                findings.append(Finding(path, 0, lang, "PY_NUMERIC_MODE", "WARN",
+                                        f"函数 {fn} 缩减或硬编码了 topk 选取数 k，需独立参考验精",
+                                        critic_hint="用独立参考实现核对 topk 路由与输出精度"))
     return findings, new.complexity - old.complexity, async_changed, lifecycle
 
 
@@ -1799,9 +3324,10 @@ def run_gatekeeper(repo_dir: Path, base_ref: Optional[str], files: Optional[List
             old, new = SourceAudit(), SourceAudit()
             has_old = supported(c.old_path, c.old_mode)
             has_new = supported(c.new_path, c.new_mode)
-            old_lines = new_lines = None
+            old_lines = new_lines = line_changes = None
             if has_new and has_old and Path(c.old_path).suffix.lower() == Path(c.new_path).suffix.lower():
-                old_lines, new_lines = snapshot.changed_lines(repo, c.old_oid, c.new_oid)
+                line_changes = snapshot.changed_lines(repo, c.old_oid, c.new_oid)
+                old_lines, new_lines = line_changes.old, line_changes.new
                 if (_complexity_scope(c.old_path) != _complexity_scope(c.new_path)
                         or _is_build_file(c.old_path) != _is_build_file(c.new_path)):
                     new_lines = None
@@ -1809,7 +3335,10 @@ def run_gatekeeper(repo_dir: Path, base_ref: Optional[str], files: Optional[List
                 if has_old:
                     old = _scan_text(contents[c.old_oid], c.old_path, old_lines)
                 if has_new:
-                    new = _scan_text(contents[c.new_oid], c.new_path, new_lines, prior_rgb_layouts=old.rgb_layouts)
+                    new = _scan_text(
+                        contents[c.new_oid], c.new_path, new_lines,
+                        prior=old, line_changes=line_changes,
+                    )
             except (ValueError, RecursionError, re.error, OverflowError) as exc:
                 coverage_errors.append(str(exc))
                 continue

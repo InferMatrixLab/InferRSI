@@ -221,7 +221,9 @@ Confirm the actual instruction path. Hopper WGMMA needs an architecture-specific
 SM90a compilation path; a device-family label, a package import or a generic
 SM90 dispatch guard does not prove that path was built or selected. Do not map
 Blackwell tcgen05, TMEM, hardware block-scaled MMA, CLC or two-SM MMA recipes to
-Hopper. Hopper thread-block clusters and TMA multicast are separate capabilities.
+Hopper; for Blackwell SM100/SM100a kernels, route to
+[reason-blackwell-kernels](../reason-blackwell-kernels/SKILL.md). Hopper
+thread-block clusters and TMA multicast are separate capabilities.
 
 ## Choose the next discriminating check
 

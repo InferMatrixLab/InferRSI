@@ -2,21 +2,28 @@
 
 from inferrsi.harness.manager import ReadSessionKnowledge, knowledge_operation, run_session
 from inferrsi.harness.records.knowledge_capture import scoped_response
-from inferrsi.knowledge.context_projection import assemble_context_text
-from inferrsi.knowledge.ranking_policy import DEFAULT_RANKING_POLICY, managed_ranking_policy
+from inferrsi.knowledge.atomic.delivery import assemble_context_text
+from inferrsi.knowledge.atomic.ranking_policy import DEFAULT_RANKING_POLICY, managed_ranking_policy
 
 from ..integrations.external_channels import round_provider
 
 
-def _operate(args, reader, action, options):
+def _operate(args, reader, action, options, *, sealed_source_for):
     return knowledge_operation(
         args.session, reader, action, options, default_policy=DEFAULT_RANKING_POLICY,
         ranking_policy_for=managed_ranking_policy,
         assemble_context=assemble_context_text, external_provider_for=round_provider,
+        sealed_source_for=sealed_source_for,
     )
 
 
 def _response(args, saved):
+    document = saved["context"]
+    request = document["request"]
+    if request.get("mode") == "pinned_selection" and "search_ref" in request:
+        return {**saved, "ref": request["ref"], "revision": request["revision"],
+                "search_ref": request["search_ref"], "receipt": document["selection"],
+                "knowledge_generation": request["knowledge_generation"]}
     view = scoped_response(
         saved["context"], saved["reference"], str(args.session),
         skill_root=args.skill_root, store=args.store,
@@ -31,8 +38,9 @@ def _response(args, saved):
     return view
 
 
-def find_in_session(args, reader, options):
-    return _response(args, _operate(args, reader, "find", options))
+def find_in_session(args, reader, options, *, sealed_source_for=None):
+    return _response(args, _operate(args, reader, "find", options,
+                                    sealed_source_for=sealed_source_for))
 
 
 def _read_external(args, source_flags, *, locator, page):
@@ -56,7 +64,7 @@ def _read_external(args, source_flags, *, locator, page):
     )
 
 
-def read_in_session(args, reader):
+def read_in_session(args, reader, *, sealed_source_for=None):
     if not args.search_ref:
         raise ValueError("A session read requires the --search-ref returned by Find")
     source_flags = [
@@ -70,10 +78,13 @@ def read_in_session(args, reader):
         return _read_external(args, source_flags, locator=locator, page=page)
     if args.id is None:
         raise ValueError("A local session Read requires a knowledge ID")
-    if args.layer or args.finding or args.compact or args.max_bytes is not None:
+    if args.compact:
         raise ValueError("Session Find supports a pinned body or --resource read")
     options = {
         "search_ref": args.search_ref, "ref": args.id, "revision": args.revision,
         "resource": args.resource, "byte_range": args.byte_range, "source_flags": source_flags,
+        "layer": args.layer, "finding": args.finding, "max_bytes": args.max_bytes,
+        "material": args.material, "omit_resources": args.omit_resources,
     }
-    return _response(args, _operate(args, reader, "read", options))
+    return _response(args, _operate(args, reader, "read", options,
+                                    sealed_source_for=sealed_source_for))

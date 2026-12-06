@@ -22,6 +22,61 @@ def assess(on, off, policy=None):
     return summarize([on, off], ["task"], 1, policy or DEFAULT_POLICY)
 
 
+@pytest.mark.parametrize(("off_start", "off_end", "status", "seconds"), [
+    (100, 110, "overlap", 6),
+    (100, 106.125, "overlap", 2.125),
+    (100, 104, "disjoint", 0),
+    (90, 100, "disjoint", 0),
+    (105, 105, "disjoint", 0),
+], ids=["contained", "fractional", "touching", "separate", "empty"])
+def test_campaign_overlap_is_advisory(off_start, off_end, status, seconds):
+    on = trial(speedup=1.2, wall=6)
+    off = trial(condition="off", speedup=1.2, wall=10)
+    original = assess(on, off)
+    on["campaign_window"] = {"started_at": 104, "ended_at": 110}
+    off["campaign_window"] = {"started_at": off_start, "ended_at": off_end}
+
+    result = assess(on, off)
+    pair, = result["pairs"]
+    assert pair["campaign_overlap"] == {"status": status, "seconds": seconds}
+    assert result["conclusion"] == original["conclusion"]
+    assert result["conclusion"]["kind"] == "efficiency_improved"
+    assert result["tasks"] == original["tasks"]
+    assert pair["eligible"] == original["pairs"][0]["eligible"]
+    assert pair["metrics"] == original["pairs"][0]["metrics"]
+
+
+@pytest.mark.parametrize("window", [
+    None,
+    [100, 110],
+    {"started_at": 100},
+    {"started_at": True, "ended_at": 110},
+    {"started_at": 100, "ended_at": "110"},
+    {"started_at": 100, "ended_at": float("nan")},
+    {"started_at": 100, "ended_at": float("inf")},
+    {"started_at": 110, "ended_at": 100},
+], ids=["null", "list", "partial", "bool", "string", "nan", "infinite", "reversed"])
+def test_campaign_overlap_with_invalid_window_is_unknown(window):
+    on = {**trial(), "campaign_window": {"started_at": 104, "ended_at": 110}}
+    off = {**trial(condition="off"), "campaign_window": window}
+
+    pair, = assess(on, off)["pairs"]
+    assert pair["campaign_overlap"] == {"status": "unknown", "seconds": None}
+
+
+def test_campaign_overlap_uses_current_windows_instead_of_archived_attempts():
+    on = trial()
+    on["attempts"] = [{"campaign_window": {"started_at": 104, "ended_at": 110}}]
+    off = {**trial(condition="off"), "campaign_window": {"started_at": 100, "ended_at": 110}}
+
+    pair, = assess(on, off)["pairs"]
+    assert pair["campaign_overlap"] == {"status": "unknown", "seconds": None}
+
+    on["campaign_window"] = {"started_at": 110, "ended_at": 120}
+    pair, = assess(on, off)["pairs"]
+    assert pair["campaign_overlap"] == {"status": "disjoint", "seconds": 0}
+
+
 @pytest.mark.parametrize(("speedup", "wall", "expected"), [
     (3, 9, "efficiency_improved"),
     (2, 10, "no_gain"),
@@ -77,6 +132,7 @@ def test_missing_pair_and_minimum_sample_policy_are_not_silently_dropped():
     assert missing["counts"]["missing_trials"] == 2
     assert len(missing["pairs"]) == 2
     assert missing["pairs"][1]["on"] is None
+    assert missing["pairs"][1]["campaign_overlap"] == {"status": "unknown", "seconds": None}
     policy = {**DEFAULT_POLICY, "minimum_pairs": 2}
     assert summarize(records, ["task"], 1, policy)["conclusion"]["kind"] == (
         "insufficient_evidence")

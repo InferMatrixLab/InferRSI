@@ -168,7 +168,8 @@ def _receipt(raw, decoder="chrome-trace-json-v1"):
     )
 
 
-def test_capture_before_cleanup_and_replay_bytes_that_arrive_afterward(tmp_path):
+@pytest.mark.parametrize("decoder", ["chrome-trace-json-v1", "kineto-summary-v1"])
+def test_capture_before_cleanup_and_replay_bytes_that_arrive_afterward(tmp_path, decoder):
     directory = tmp_path / "attempt"
     stage = directory / "execution/profile"
     stage.mkdir(parents=True)
@@ -185,7 +186,7 @@ def test_capture_before_cleanup_and_replay_bytes_that_arrive_afterward(tmp_path)
         "capture_id": "capture",
         "metric": "latency",
         "unit": "us",
-        "decoder_version": "chrome-trace-json-v1",
+        "decoder_version": decoder,
         "raw_artifact": "execution/profile/raw.json",
     }
     start = time.time() - 5
@@ -210,13 +211,14 @@ def test_capture_before_cleanup_and_replay_bytes_that_arrive_afterward(tmp_path)
         retain_service_profile(tmp_path, directory, binding, capture, **timing)
 
     raw = stage / "raw.json"
-    raw.write_bytes(_TRACE)
+    trace = _TRACE.replace(b'"gpu"', b'"kernel"')
+    raw.write_bytes(trace)
     ready_path = stage / "artifact-ready.json"
     ready = {
         "binding": binding,
         "profile_evidence": declaration,
         "artifact_ready_at": start + 4,
-        "raw_sha256": hashlib.sha256(_TRACE).hexdigest(),
+        "raw_sha256": hashlib.sha256(trace).hexdigest(),
     }
     ready_path.write_text(json.dumps({
         **ready, "binding": {**binding, "service_id": "another-service"},
@@ -249,6 +251,9 @@ def test_capture_before_cleanup_and_replay_bytes_that_arrive_afterward(tmp_path)
     from inferrsi.harness.records import load_profile_receipt
 
     overview = replay_profile(tmp_path, load_profile_receipt(tmp_path, declaration["capture_id"]))
-    assert (overview["event_count"], overview["duration_us"]) == (1, 20)
+    if decoder == "kineto-summary-v1":
+        assert overview["devices"][0]["category_us"] == {"compute": 20}
+    else:
+        assert (overview["event_count"], overview["duration_us"]) == (1, 20)
     (tmp_path / record["artifacts"][0]).write_bytes(b"corrupted")
     assert read_service_attempt_profile(tmp_path, attempt) is None

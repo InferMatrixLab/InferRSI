@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from math import nextafter
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from inferrsi.harness.manager import read_session_records
 from tests.fixtures.campaign_intake import approved_start, preparation_arguments
 from tests.fixtures.diagnosis import diagnosis_args
 from tests.fixtures.session_process import kill_controller, target_python
+from tests.fixtures.target_review import calibrated_start
 
 
 @pytest.fixture
@@ -45,10 +47,11 @@ def project(tmp_path):
 
 def start_arguments(project, *, direction="maximize", mode="up_to", comparison="abba", extra=()):
     repo, protocol, instructions, root = project
-    return [
+    return calibrated_start([
         "session", "start", "project", "--directory", str(root), "--repo", str(repo),
         "--include", "engine.py", "--include", "config.json", "--protocol", str(protocol),
-        "--instructions", str(instructions), "--measure-command",
+        "--instructions", str(instructions),
+        "--measure-command",
         '"{python}" "{protocol}/measure.py" "{candidate}" "{result}"',
         "--quality-command", '"{python}" "{protocol}/quality.py" "{candidate}" "{result}"',
         "--metric-key", "metric", "--metric-unit", "synthetic-units", "--direction", direction,
@@ -58,7 +61,7 @@ def start_arguments(project, *, direction="maximize", mode="up_to", comparison="
         "--rounds", "3", "--round-mode", mode, "--max-minutes", "5",
         "--evaluation-timeout-seconds", "20",
         *(["--comparison", comparison] if comparison is not None else []), *extra,
-    ]
+    ])
 
 
 def start(project, capsys, *, direction="maximize", mode="up_to", extra=()):
@@ -531,7 +534,7 @@ def test_project_knowledge_off_and_manual_record_writes_are_rejected(project, ca
 
 def test_declared_paths_cannot_escape_project(project, capsys):
     with pytest.raises(SystemExit):
-        main(preparation_arguments(start_arguments(project, extra=("--include", "../protocol"))))
+        main(preparation_arguments([*start_arguments(project), "--include", "../protocol"]))
     assert not project[3].exists()
 
 
@@ -554,6 +557,45 @@ def test_candidate_directory_identity_includes_new_files(tmp_path):
     (source / "config.json").write_text("{}", encoding="utf-8")
     assert identity(source) != before
     assert retain(source, tmp_path / "snapshot") == identity(source)
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_retaining_candidate_does_not_read_an_entire_member(tmp_path, monkeypatch, directory):
+    from inferrsi.harness.executor.candidates import identity, retain
+
+    source = tmp_path / "source"
+    source.mkdir()
+    member = source / "weights.bin"
+    member.write_bytes(b"checkpoint")
+    candidate = source if directory else member
+    original_read = Path.read_bytes
+
+    def reject_whole_member(path):
+        if path == member:
+            pytest.fail("candidate retention read the entire source file into Python")
+        return original_read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", reject_whole_member)
+    destination = tmp_path / "snapshot"
+    assert retain(candidate, destination) == identity(candidate)
+    copied = destination / member.name if directory else destination
+    assert copied.read_bytes() == b"checkpoint"
+
+
+def test_retention_rejects_a_source_changed_after_copy(tmp_path, monkeypatch):
+    from inferrsi.harness.executor import candidates
+
+    source = tmp_path / "engine"
+    source.write_bytes(b"old")
+    copyfile = candidates.shutil.copyfile
+
+    def copy_then_modify(src, dst):
+        copyfile(src, dst)
+        src.write_bytes(b"new")
+
+    monkeypatch.setattr(candidates.shutil, "copyfile", copy_then_modify)
+    with pytest.raises(ValueError, match="Candidate changed"):
+        candidates.retain(source, tmp_path / "snapshot")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX executable mode")
@@ -816,17 +858,13 @@ def test_assessment_reports_paired_statistics_without_changing_the_verdict(
     assert final["paired_statistics"]["gate_relation"] == "above_gate"
 
 
-def test_unreachable_gate_keeps_the_original_fail_and_strict_json_records(project, capsys):
-    # A minimize gate of 100% has no finite speedup; the report must not block the FAIL.
-    start(project, capsys, direction="minimize",
-          extra=("--repetitions", "6", "--min-improvement-pct", "100"))
-    code, result = submit(project, capsys, 5)
-    assert code == 0 and result["best"]["kind"] == "baseline"
-    assessment = result["latest_observation"]["assessment"]
-    assert assessment["verdict"] == "FAIL" and assessment["eligible"] is False
-    paired = assessment["paired_statistics"]
-    assert paired["gate_speedup"] is None and paired["gate_relation"] == "gate_unreachable"
-    json.dumps(read_session_records(project[3])[1], allow_nan=False)
+def test_unreachable_gate_is_rejected_before_creating_a_campaign(project, capsys):
+    root = project[3]
+    args = start_arguments(project, direction="minimize", extra=("--min-improvement-pct", "100"))
+    with pytest.raises(SystemExit):
+        main(preparation_arguments(args))
+    assert "outside_attainable_range" in capsys.readouterr().err
+    assert not root.exists()
 
 
 def test_records_without_paired_statistics_remain_readable(project, capsys, monkeypatch):
@@ -849,6 +887,156 @@ def test_records_without_paired_statistics_remain_readable(project, capsys, monk
     snapshot = dashboard_snapshot(project[3])
     assert snapshot["data"]["candidates"][0]["verdict"] == "PASS"
     assert "Synthetic candidate" in render_dashboard(snapshot)
+
+
+def test_target_review_is_required_and_missing_evidence_leaves_no_campaign(project, capsys):
+    root = project[3]
+    args = start_arguments(project)
+    idx = args.index("--target-review")
+    review = Path(args[idx + 1])
+    with pytest.raises(SystemExit):
+        main(preparation_arguments(args[:idx] + args[idx + 2:]))
+    assert "--target-review" in capsys.readouterr().err
+    assert not root.exists()
+
+    review.write_text(json.dumps({"objectives": {"metric": {"target": 1}}}))
+    with pytest.raises(SystemExit):
+        main(preparation_arguments(args))
+    assert "target review input" in capsys.readouterr().err
+    assert not root.exists()
+
+
+def test_calibration_cannot_reference_the_goal_file_itself(project, capsys):
+    args = start_arguments(project)
+    review = Path(args[args.index("--target-review") + 1])
+    goal = json.loads(review.read_text())
+    record = json.loads((review.parent / goal["calibration"]).read_text())
+    record["objectives"]["metric"].update(goal["objectives"]["metric"])
+    record["calibration"] = review.name
+    review.write_text(json.dumps(record))
+    with pytest.raises(SystemExit):
+        main(preparation_arguments(args))
+    assert "separate file" in capsys.readouterr().err
+    assert not project[3].exists()
+
+
+@pytest.mark.parametrize("key", ["scope", "baseline_snapshot", "device_scope"])
+def test_start_rejects_mismatched_calibration_before_freeze(project, capsys, key):
+    args = start_arguments(project)
+    receipt = Path(args[args.index("--target-review") + 1]).with_suffix(".calibration.json")
+    data = json.loads(receipt.read_text())
+    data["context"][key] = "different"
+    receipt.write_text(json.dumps(data))
+    with pytest.raises(SystemExit):
+        main(preparation_arguments(args))
+    assert "not comparable" in capsys.readouterr().err
+    assert not project[3].exists()
+
+
+@pytest.mark.parametrize(("flag", "value"), [
+    ("--measure-command", "{python} {protocol}/measure.py {candidate} {result} --large"),
+    ("--quality-command", "{python} {protocol}/quality.py {candidate} {result} --large"),
+    ("--repetitions", "1"), ("--warmups", "0"),
+    ("--python", "other-python"), ("--evaluation-prefix", "env OTHER=1"),
+    ("protocol/measure.py", "# revised measurement"),
+    ("protocol/input.json", "[10, 20]"),
+])
+def test_same_scope_requires_calibrated_protocol(project, capsys, flag, value):
+    args = start_arguments(project)
+    if flag.startswith("protocol/"):
+        (project[1] / Path(flag).name).write_text(value)
+    else:
+        args.extend([flag, value])
+    with pytest.raises(SystemExit):
+        main(preparation_arguments(args))
+    assert "not comparable" in capsys.readouterr().err
+    assert not project[3].exists()
+
+
+def test_pre_review_project_from_old_wheel_is_read_only(tmp_path, capsys):
+    from shutil import copytree
+
+    from inferrsi.harness.manager import inspect_session_status
+
+    source = Path(__file__).parents[1] / "fixtures/optimization-session/pre-target-review-session"
+    root = copytree(source, tmp_path / source.name)
+    # Git only tracks the executable bit. Restore the read-only mode pinned by the old wheel.
+    (root / "frozen/baseline/model.py").chmod(0o444)
+    before = {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    plan, state, summary = read_session_records(root)
+    assert "target_review" not in plan
+    assert summary["completed_rounds"] == 0 and state["state"] == "active"
+    assert inspect_session_status(root)["next_action"] == "restore_frozen_runtime"
+    assert main(["session", "status", "--session", str(root)]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["read_only"] and status["next_action"] == "restore_frozen_runtime"
+    with pytest.raises(SystemExit):
+        main(["session", "recover", "--session", str(root)])
+    assert "Optimization runtime changed" in capsys.readouterr().err
+    assert before == {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("source", ["user", "derived"])
+def test_start_freezes_the_actual_goal_and_calibration(project, capsys, source):
+    args = start_arguments(project)
+    review = Path(args[args.index("--target-review") + 1])
+    goals = json.loads(review.read_text())
+    goals["objectives"]["metric"]["source"] = source
+    review.write_text(json.dumps(goals))
+    assert main(approved_start(args)) == 0
+    decision = json.loads(capsys.readouterr().out)["target_review"]
+    review.unlink()
+    review.with_suffix(".calibration.json").unlink()
+    plan, _, _ = read_session_records(project[3])
+    assert plan["target_review"] == decision
+    assert decision["context"]["baseline_snapshot"] == plan["baseline_sha256"]
+    row = decision["objectives"]["metric"]
+    assert (row["source"], row["target"], row["decision"]) == (source, 1, "supported")
+    assert (row["baseline_samples"], row["observed_noise"], row["attainable_gain"]) == (
+        [10, 10], 0, 100,
+    )
+
+
+@pytest.mark.parametrize(("direction", "boundary"), [("minimize", 0.3057), ("maximize", 1.7323)])
+@pytest.mark.parametrize("case", ["exact", "higher_target", "weaker_measurement"])
+def test_start_honors_exact_relative_gain(project, capsys, direction, boundary, case):
+    target = nextafter(70, 100) if case == "higher_target" else 70
+    attainable = nextafter(boundary, 1.019) if case == "weaker_measurement" else boundary
+    args = start_arguments(
+        project, direction=direction, extra=("--min-improvement-pct", str(target)),
+    )
+    receipt = Path(args[args.index("--target-review") + 1]).with_suffix(".calibration.json")
+    data = json.loads(receipt.read_text())
+    data["objectives"]["metric"].update(
+        baseline_samples=[1.019, 1.019], attainable_value=attainable,
+    )
+    receipt.write_text(json.dumps(data))
+    if case == "exact":
+        assert main(approved_start(args)) == 0
+        plan, _, _ = read_session_records(project[3])
+        assert plan["target_review"]["objectives"]["metric"]["decision"] == "supported"
+    else:
+        with pytest.raises(SystemExit):
+            main(preparation_arguments(args))
+        assert "outside_attainable_range" in capsys.readouterr().err
+        assert not project[3].exists()
+
+
+def test_baseline_change_during_review_does_not_freeze_other_bytes(project, capsys, monkeypatch):
+    from inferrsi.harness.executor import candidates
+
+    args = start_arguments(project)
+    retain = candidates.retain
+
+    def change_before_copy(repo, destination, includes):
+        (repo / "config.json").write_text('{"metric": 99}')
+        return retain(repo, destination, includes)
+
+    monkeypatch.setattr(candidates, "retain", change_before_copy)
+    with pytest.raises(SystemExit):
+        main(preparation_arguments(args))
+    assert "Reviewed baseline changed" in capsys.readouterr().err
+    assert not project[3].exists()
 
 
 def test_static_check_persists_each_snapshot_and_projects_only_feedback(project, capsys):

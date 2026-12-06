@@ -342,6 +342,44 @@ def test_reader_rejects_inconsistent_manifest(tmp_path, change):
         read_result(tmp_path, output.output_id)
 
 
+@pytest.mark.parametrize("created_at", [
+    "2026-01-01T00:00:00Z",
+    "2026-01-01T00:00:00.5Z",
+    "2026-01-01T00:00:00.12Z",
+    "2026-01-01T00:00:00.123Z",
+    "2026-01-01T00:00:00.1234Z",
+    "2026-01-01T00:00:00.123456Z",
+    "2026-01-01T00:00:00.123456789Z",
+])
+def test_reader_accepts_rfc3339_fractional_manifest_timestamps(tmp_path, created_at):
+    output = publish_result(tmp_path, _fixture("apps-not-started"))
+    path = output.directory / "manifest.json"
+    manifest = decode(path.read_bytes())
+    manifest["created_at"] = created_at
+    path.write_bytes(encode(manifest))
+    assert read_result(tmp_path, output.output_id) == output
+
+
+@pytest.mark.parametrize("created_at", [
+    "2026-02-30T00:00:00.5Z",
+    "2026-01-01T23:59:60Z",
+    "2026-01-01T24:00:00Z",
+    "2026-01-01T00:00:00.Z",
+    "2026-01-01T00:00:00.1234567890Z",
+    "2026-01-01T00:00:00+00:00",
+    "2026-01-01 00:00:00Z",
+    "2026-01-01T00:00:00.\u0665Z",
+])
+def test_reader_rejects_invalid_manifest_timestamps(tmp_path, created_at):
+    output = publish_result(tmp_path, _fixture("apps-not-started"))
+    path = output.directory / "manifest.json"
+    manifest = decode(path.read_bytes())
+    manifest["created_at"] = created_at
+    path.write_bytes(encode(manifest))
+    with pytest.raises(ValueError):
+        read_result(tmp_path, output.output_id)
+
+
 @pytest.mark.parametrize("change", ["record", "assessment", "claim", "ref_digest"])
 def test_envelope_requires_consistent_commits(tmp_path, change):
     fixture = "apps-not-started" if change in ("record", "ref_digest") else "apps-assessment"

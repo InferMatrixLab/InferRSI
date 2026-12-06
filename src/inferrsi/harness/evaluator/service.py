@@ -137,21 +137,41 @@ def service_trial_gate(plan, attempt, measured, *, final_baseline=None):
         failure = "performance_gate_not_met"
     else:
         return gate
-    if target is None:
-        return gate
-
-    metric = settings["ranking"][0]
-    objective = next(obj for obj in settings["objectives"] if obj["id"] == metric)
     if refresh_final_baseline(plan):
         reference = final_baseline if role == "final" else parent
     else:
         reference = initial
-    passed = meets_target(
-        target, baseline=reference["measurements"]["values"][metric],
-        candidate=measured["values"][metric], direction=objective["direction"],
-    )
-    if passed is None:
-        raise ValueError("Undefined relative performance target against the baseline")
+
+    def target_passed(objective, bound):
+        metric = objective["id"]
+        passed = meets_target(
+            bound, baseline=reference["measurements"]["values"][metric] if reference else None,
+            candidate=measured["values"][metric], direction=objective["direction"],
+        )
+        if passed is None:
+            raise ValueError(f"Undefined performance target against the baseline: {metric}")
+        return passed
+
+    passed = True
+    if target is not None:
+        primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
+        passed = target_passed(primary, target)
+    final_targets = {}
+    if role == "final":
+        for objective in settings["objectives"]:
+            if "final_min_improvement_pct" in objective:
+                minimum = objective["final_min_improvement_pct"]
+                meets_minimum = target_passed(objective, {
+                    "target_kind": "relative_improvement_pct", "target_value": minimum,
+                })
+                final_targets[objective["id"]] = {
+                    "min_improvement_pct": minimum, "passed": meets_minimum,
+                }
+                passed &= meets_minimum
+    if target is None and not final_targets:
+        return gate
+    if final_targets:
+        gate = {**gate, "final_targets": final_targets}
     return {**gate, "passed": passed, "reason": "performance_gate_satisfied" if passed else failure}
 
 

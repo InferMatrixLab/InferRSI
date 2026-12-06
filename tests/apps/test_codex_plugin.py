@@ -105,7 +105,9 @@ def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_
     approved = cli(*intake, "answer", *record_args, "--question",
                    prepared["task_brief"]["id"], "--value", "approve")
     assert approved["brief_review"] == "approved"
-    assert cli(*launch, "--warmups", "2", expected=2)["reason"] == "launch_changed"
+    drift = invoke(distribution, repo, *launch, "--warmups", "2")
+    assert drift.returncode == 2 and "not comparable" in drift.stderr
+    assert cli(*launch, "--final-reserve-seconds", "25", expected=2)["reason"] == "launch_changed"
     assert not campaign.exists()
     started = cli(*launch)
     assert started["intake"]["gate"] == "ready"
@@ -140,8 +142,9 @@ def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_
     assert result["completed_rounds"] == 1
     latest = result["latest_observation"]
     assert latest["assessment"]["quality_passed"] is True
-    observation = json.loads((campaign / latest["path"] / "observation.json").read_bytes())
-    assert observation["knowledge_refs"] == [citation]
+    observation = (campaign / latest["path"] / "observation.json").read_bytes()
+    assert json.loads(observation)["knowledge_refs"] == [citation]
+    assert latest["observation_sha256"] == hashlib.sha256(observation).hexdigest()
 
     state = campaign / "state.json"
     previous = state.read_bytes()
@@ -212,7 +215,10 @@ def test_bundle_contains_all_declared_package_data(distribution):
         if name.startswith((
             "inferrsi/knowledge/data/", "inferrsi/resources/repo_packs/",
             "inferrsi/benchmark/tasks/",
-        )) or (
+        )) or name in (
+            "inferrsi/benchmark/validators/veriserve_observer/LICENSE",
+            "inferrsi/benchmark/validators/veriserve_observer/upstream-NOTICE",
+        ) or (
             name.startswith("inferrsi/apps/views/") and name.endswith(".html")
         ) or name.startswith("inferrsi/apps/cli/task-input/")
     }

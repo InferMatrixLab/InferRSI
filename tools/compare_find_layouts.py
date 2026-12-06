@@ -52,7 +52,7 @@ def signature(result):
 
 def inspect_arm():
     # Invoked in a separate interpreter rooted in the selected checkout.
-    from inferrsi.knowledge import knowledge_find
+    from inferrsi.knowledge.atomic import knowledge_find
 
     if not Path(knowledge_find.__file__).resolve().is_relative_to(Path.cwd() / "src"):
         raise ValueError("Find did not import from the pinned worktree")

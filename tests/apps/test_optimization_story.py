@@ -22,6 +22,11 @@ from inferrsi.harness.records.optimization_log import LogError, parse_optimizati
 from inferrsi.knowledge._skill_selection import FIND_RELEVANCE
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 
+COLLECT_REFS = (
+    "package:inferrsi.common.skills.assess_serving_preemption",
+    "package:inferrsi.common.skills.kv_tier_management",
+)
+
 
 class FakeReader:
     """Mimics KnowledgeReader.collect's context envelope."""
@@ -545,6 +550,69 @@ def test_cli_collect_archive_reports_relative_path(tmp_path, capsys):
     output = json.loads(capsys.readouterr().out)
     assert output["reference"]["path"] == "knowledge/r1.json"
     assert str(tmp_path) not in json.dumps(output)
+
+
+def test_bounded_collect_reports_empty_assembly_and_a_usable_retry(tmp_path, capsys):
+    options = [option for ref in COLLECT_REFS for option in ("--id", ref)]
+    command = ["collect", *options, "--context-bytes", "1"]
+    assert main([*command, "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert next(iter(result)) == "context_delivery"
+    assert result["contexts"] == [] and not result["no_match"]
+    returned = {item["ref"]: item["revision"] for item in result["items"]}
+    smallest, largest = sorted(result["context_omissions"], key=lambda item: item["required_bytes"])
+    ref, budget = smallest["ref"], smallest["required_bytes"]
+    assert result["context_delivery"] == {
+        "state": "empty_context", "items_returned": 2, "contexts_delivered": 0, "context_bytes": 0,
+        "retry": {"ref": ref, "revision": returned[ref], "required_bytes": budget},
+    }
+    assert main(command) == 0
+    first, second, *_ = capsys.readouterr().out.splitlines()
+    assert first == "Context assembly: 2 items returned, 0 contexts delivered, 0 UTF-8 bytes."
+    assert second == f"Retry {ref} @ {returned[ref]} with --context-bytes {budget}."
+
+    assert main(["collect", "--id", largest["ref"], "--id", ref, "--limit", "1",
+                 "--context-bytes", "1", "--json"]) == 0
+    limited = json.loads(capsys.readouterr().out)
+    assert limited["omissions"] == [{"id": ref, "reason": "output_limit"}]
+    assert limited["context_delivery"]["retry"]["ref"] == largest["ref"]
+
+    assert main(["collect", "--id", ref, "--revision", f"{ref}={returned[ref]}",
+                 "--context-bytes", str(budget), "--json"]) == 0
+    retry = json.loads(capsys.readouterr().out)
+    assert "context_delivery" not in retry
+    assert len(retry["contexts"]) == 1 and retry["context_bytes"] == budget
+
+    create_campaign(tmp_path, "camp")
+    archive = ["--archive", str(tmp_path), "--capture-id"]
+    assert main([*command, *archive, "empty"]) == 0
+    captured = json.loads(capsys.readouterr().out)
+    assert next(iter(captured)) == "context_delivery"
+    assert captured["context_delivery"] == result["context_delivery"]
+    assert captured["reference"]["kind"] == "empty_context"
+    raw = (tmp_path / captured["reference"]["path"]).read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == captured["reference"]["sha256"]
+    assert json.loads(raw) == captured["context"]
+
+    assert main(["collect", "--id", largest["ref"], "--id", ref,
+                 "--context-bytes", str(budget), *archive, "partial"]) == 0
+    partial = json.loads(capsys.readouterr().out)
+    assert "context_delivery" not in partial
+    assert partial["reference"]["kind"] == "delivered_context"
+    items = partial["context"]["contexts"]
+    assert [item["ref"] for item in items] == [ref]
+
+
+def test_collect_distinguishes_no_match_from_an_unrequested_context(capsys):
+    command = ["collect", "--id", "package:no.such.item", "--json"]
+    assert main([*command, "--context-bytes", "1"]) == 0
+    bounded = json.loads(capsys.readouterr().out)
+    assert bounded["context_delivery"] == {
+        "state": "no_match", "items_returned": 0, "contexts_delivered": 0, "context_bytes": 0,
+    }
+    assert main(command) == 0
+    unbounded = json.loads(capsys.readouterr().out)
+    assert "context_delivery" not in unbounded and unbounded["no_match"]
 
 
 def test_single_run_story_is_not_applicable(tmp_path):

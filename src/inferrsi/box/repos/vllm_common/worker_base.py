@@ -99,6 +99,8 @@ class WorkerService:
         self.output: Any = None
         self._window_result: tuple[float, dict[str, dict[str, object]]] | None = None
         self._clear_mutation_state()
+        snapshot = getattr(backend, "snapshot_active_branch", None)
+        self.branch = snapshot() if snapshot and role == "worker" else None
         initial_modules = self._initial_modules() if role == "worker" else {}
         self.endpoint = Endpoint(
             identity,
@@ -108,6 +110,11 @@ class WorkerService:
             module_resolver=self._resolve_module,
             create_module_policy=self._create_module_path,
             allowed_target=config.is_target_allowed,
+            allowed_import=config.is_module_allowed,
+            repair_root={
+                "model_runner": self.runner,
+                "vllm_config": getattr(worker, "vllm_config", None),
+            },
             observe_check=self._observed,
         )
 
@@ -209,6 +216,7 @@ class WorkerService:
             source_root,
             module,
             allow_target=lambda target: self.config.is_target_allowed(module_name, target),
+            branch=self.branch,
         )
         if not targets:
             if not strict:
@@ -225,6 +233,7 @@ class WorkerService:
             targets,
             instrument=instrument,
             allow_target=lambda name: self.config.is_target_allowed(module_name, name),
+            branch=self.branch,
         )
 
     def _validate_target_policy(self, command: Command) -> None:
@@ -488,7 +497,7 @@ class WorkerService:
     def _jit_mutation_bindings(self):
         bindings = {}
         for change in self.plan[0]:
-            for target in dict.fromkeys((*change.codes, *change.plan.additions)):
+            for target in dict.fromkeys((*change.plan.codes, *change.plan.additions)):
                 binding = change.module.bindings.get(target)
                 if binding is not None and binding.kernel is not None:
                     bindings[binding.witness_key] = (
@@ -525,7 +534,7 @@ class WorkerService:
         targets = tuple(
             f"{change.module.module.__name__}:{target}"
             for change in self.plan[0]
-            for target in (*change.codes, *change.plan.additions)
+            for target in (*change.plan.codes, *change.plan.additions)
         )
         native = self._jit_mutation_bindings()
         site_keys = tuple(

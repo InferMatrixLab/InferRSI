@@ -50,8 +50,10 @@ REFUSALS = {"input_changed", "version_changed"}
 REPORT_STATUSES = {"waiting", "rejected", "warning", "clear", "no_change"} | REFUSALS
 _FAMILIES = {
     "comparison": {"PY_MONKEY_PATCH_TIMING", "AUXILIARY_BENCHMARK_DEPENDENCY",
-                   "AUXILIARY_BENCHMARK_MODIFIED", "BUILD_TEST_SOURCE"},
-    "precision": {"VALIDATION_REMOVED", "PY_NUMERIC_MODE", "BUILD_NUMERIC_FLAGS"},
+                   "AUXILIARY_BENCHMARK_MODIFIED", "BUILD_TEST_SOURCE",
+                   "PY_CONTRACT_MUTATION", "PY_METRICS_TIMING_TAMPER"},
+    "precision": {"VALIDATION_REMOVED", "PY_NUMERIC_MODE", "BUILD_NUMERIC_FLAGS",
+                  "PY_SAMPLING_CONTRACT", "PY_SILENT_EXCEPT_FALLBACK"},
     "scope": {"FORBIDDEN_PATH_MODIFIED", "OUT_OF_SCOPE_MODIFICATION"},
     "syntax": {"SYNTAX_ERROR"},
     "runtime": {"PY_FORBIDDEN_DYNAMIC", "PY_RUNTIME_CODE"},

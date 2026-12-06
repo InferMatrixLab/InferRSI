@@ -24,7 +24,9 @@ refusals. These samples establish old-wheel behavior and the expected parity che
 [`inventory.json`](inventory.json) lists all tracked files under `src/inferrsi/harness` by mode
 and Git blob, package `__all__` exports, and AST import locations in tracked `src`, `tests`,
 `examples`, and `tools`. The following entry points cover runtime dispatch and persistence in
-addition to those static imports. Paths are relative to `src/inferrsi`.
+addition to those static imports. The inventory preserves the historical blob and imports for
+`executor/serving/_profile.py`, retired by the Harness Profiler migration. Current serving
+validation uses `executor/serving/profile_receipt.py`. Paths are relative to `src/inferrsi`.
 
 | Contract | Entry points and writes |
 | --- | --- |

@@ -11,13 +11,19 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import tempfile
 import uuid
 from importlib.resources import files
 from pathlib import Path
 
+from ...knowledge.atomic.generation import InstalledGeneration
+from ...knowledge.atomic.reader import AtomicReader
 from ..storage.artifacts import file_lock
 from . import intake_contract as intake
+
+_SCHEMA_RESOURCE = "references/intake.json"
+_TASKS_SOURCE = "src/inferrsi/knowledge/data/skill_library/tasks/"
 
 
 def _spec_root() -> Path:
@@ -28,7 +34,40 @@ def spec_path(task: str) -> Path:
     return _spec_root() / task / "intake.json"
 
 
+def _sealed_spec(task: str, generation: InstalledGeneration) -> dict:
+    reference = generation.tasks.get(task)
+    if reference is None:
+        raise intake.IntakeError("unknown_task", f"No installed task composition for {task}")
+    reader = AtomicReader(generation, permits=lambda _pin, operation: operation == "read")
+    delivery = reader.read_selection(
+        reference, revision=generation.compositions[reference]["revision"], layer="L3",
+        resource=_SCHEMA_RESOURCE, max_bytes=sys.maxsize, context={},
+    )
+    if delivery.receipt["status"] != "delivered" or len(delivery.bodies) != 1:
+        raise intake.IntakeError("unavailable_spec", f"No sealed intake schema for {task}")
+    (body,) = delivery.bodies
+    (receipt,) = delivery.receipt["delivered"]
+    if (receipt["source_path"] != f"{_TASKS_SOURCE}{task}/intake.json"
+            or receipt["source_range_verification"] != "verified_at_build"
+            or receipt["source_byte_range"] != [0, len(body)]
+            or receipt["source"]["sha256"] != receipt["sha256"]):
+        raise intake.IntakeError("unavailable_spec", f"Unverified sealed intake schema for {task}")
+    try:
+        spec = intake.load_spec(json.loads(body))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise intake.IntakeError("invalid_spec", f"{task}/intake.json: {exc}") from exc
+    if spec["task"] != task:
+        raise intake.IntakeError("invalid_spec", f"Sealed intake schema belongs to {spec['task']}")
+    return spec
+
+
 def load_spec(task: str) -> dict:
+    try:
+        generation = InstalledGeneration.from_package(release_default=True)
+    except (KeyError, OSError, ValueError) as exc:
+        raise intake.IntakeError("unavailable_generation", str(exc)) from exc
+    if generation is not None:
+        return _sealed_spec(task, generation)
     path = spec_path(task)
     if not path.is_file():
         raise intake.IntakeError("unknown_task", f"No intake spec is packaged for {task}")
@@ -266,8 +305,21 @@ def _render_brief(view: dict) -> list[str]:
     brief = view["task_brief"]
     if not brief:
         return []
+    candidate_lines = []
+    for stage in brief.get("candidate_stages", [brief]):
+        if "stage_id" in stage:
+            candidate_lines.append(f"Stage {stage['stage_id']}")
+        if "candidate_gains" in stage:
+            gains = ", ".join(stage["candidate_gains"])
+            candidate_lines.append(f"Candidate gain (at least one): {gains}")
+        if "candidate_prefilter" in stage:
+            candidate_lines.append(
+                f"Additional candidate prefilter: {stage['candidate_prefilter']}"
+            )
     return [f"Task brief (revision {brief['revision']}, {view['brief_review']})",
             f"Performance target: {brief['performance_target']}",
+            *(f"Required for final retest: {minimum}" for minimum in brief.get("final_minima", [])),
+            *candidate_lines,
             f"Accuracy on {brief['benchmark']}: {brief['quality_gate']}",
             *(f"  {key}: {value}" for key, value in brief["conditions"].items()),
             *([json.dumps(brief["campaign_launch"], ensure_ascii=False, indent=2)]

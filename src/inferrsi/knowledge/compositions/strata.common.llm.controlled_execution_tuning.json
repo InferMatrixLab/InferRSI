@@ -1,0 +1,196 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Strata expert residency, CPU/PCIe balance and bounded tuning",
+    "summary": "Tune one measured bottleneck while retaining resolved settings, cache state, memory budgets, quality gates and failed trials.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "Niko1221/Strata source snapshot 296b59d2f73c8f04a805df29c2fa97655adace78"
+      ],
+      "conditions": [
+        "Start from an already working engine, model artifacts and target hardware.",
+        "Freeze source/build, model/tokenizer, topology, arrival pattern, output lengths and cache state."
+      ]
+    },
+    "limitations": [
+      "The native calibration routine performs real generation and engine restarts; its decode heuristic is not a quality or service gate.",
+      "Elastic VRAM and batch/MTP interactions are restricted by the actual model/backend path.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "strata",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/strata.common.llm.controlled_execution_tuning.json",
+        "sha256": "a234592da3f06892625fedc9d7b81b679696c50b0bcd3c28343a3cb3c5563d3f"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/calibrate.py",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/program/batch_groups.hpp",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/calibrate.py",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/tools/strata_bench.py",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/program/batch_groups.hpp",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "strata.common.llm.controlled_execution_tuning",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/strata/sub-skills/tune-execution/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original",
+          "revision": "sha256:084a0ded0a5e9bf8d5c611c43fa972a510c67b0bc37ea16b10e5f3f7e504d167"
+        },
+        "identity": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.identity",
+          "revision": "sha256:699ccb5523882cd780ef062782ecb255926613210b01ddc2dea5583e49ea3413"
+        },
+        "status": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.status",
+          "revision": "sha256:d5f25bcaaeb68810fb19824edc49b5ee891b9420ef608b4d99f4025b59d2a9d4"
+        },
+        "summary": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.summary",
+          "revision": "sha256:447d6b1762fcaa3792df98dde15c442ba0dcf5ba7dc9601b97ca2aa3bfe8d177"
+        },
+        "translation": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.translation",
+          "revision": "sha256:93dabca1e2382cab37283012d0dbc9f2a5f30df90db93f87ab536819a58ba297"
+        },
+        "identity-2": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.identity-2",
+          "revision": "sha256:d803847d1dac928804de7beb09b6509b063afbfd680a1dcf0a93fb540c439b76"
+        },
+        "sources": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.sources",
+          "revision": "sha256:454b092b8a362f16668e3a443341d6c253b3e5a64fd68fedd747e3ba71f7e917"
+        },
+        "skill-documents": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.skill-documents",
+          "revision": "sha256:df48078c105483f38419ca7bbead4512fdaa4fbdd71e404064fa56e7829e55b5"
+        },
+        "scope": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.scope",
+          "revision": "sha256:439bfa0ad342e220d37c2bdcf04df33392a41845d801f100a4bda9e8b41b5107"
+        },
+        "actions": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.actions",
+          "revision": "sha256:33f1ed4b7be19369672b1445091418deb76220271b1649884dad4dc17edf2e81",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "validation": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.validation",
+          "revision": "sha256:0a9e658fd11874c0f54337fdfb00909bf3388a3abc9593fd34a67e09c5fadb6f"
+        },
+        "limits": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.limits",
+          "revision": "sha256:130e1be37fa78766dbb4dc9e70363cfed2841637822b00b5e72f8c8056eab2db"
+        },
+        "verification": {
+          "ref": "package:strata.common.llm.controlled_execution_tuning.original.verification",
+          "revision": "sha256:87ba915a7f2a999e1a85d210888ca889750bb882c3ca5744cbc44997ad4e5d76"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.strata.tune-execution-guide.original",
+          "revision": "sha256:47ca2536de0906a4a6eb50568b91bceb0ec1572f0484f46bb14d747193decfbd"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary",
+            "identity-2",
+            "verification"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/strata/sub-skills/tune-execution/SKILL.md": "attachment-1"
+  }
+}

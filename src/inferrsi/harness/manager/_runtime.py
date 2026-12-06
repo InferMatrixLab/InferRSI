@@ -14,9 +14,10 @@ from importlib.util import resolve_name
 from pathlib import Path
 
 _KNOWLEDGE_ROOTS = (
-    "inferrsi.knowledge.context_projection",
-    "inferrsi.knowledge.knowledge_find",
-    "inferrsi.knowledge.ranking_policy",
+    "inferrsi.knowledge.atomic",
+    "inferrsi.knowledge.atomic.delivery",
+    "inferrsi.knowledge.atomic.knowledge_find",
+    "inferrsi.knowledge.atomic.ranking_policy",
 )
 _ROOTS = (
     "inferrsi.harness.manager._session",

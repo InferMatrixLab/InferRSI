@@ -20,8 +20,23 @@ from pathlib import Path
 
 from ... import __version__
 from ...contracts import RunSpec
-from ...knowledge.catalog import BACKENDS, KNOWLEDGE_REPOS, KNOWLEDGE_SCOPES, REPO_TYPES
+from ...knowledge.atomic.source_catalog import (
+    BACKENDS,
+    KNOWLEDGE_REPOS,
+    KNOWLEDGE_SCOPES,
+    REPO_TYPES,
+)
 from .task_input import FIELDS as TASK_FIELDS
+
+# Mirror benchmark.indexer_comparison.INDEXER_METRICS here so parser() stays free
+# of Benchmark imports during ordinary project-optimization CLI execution.
+_INDEXER_METRICS = (
+    "delivery_rate",
+    "hit_at_1",
+    "hit_at_k",
+    "mrr_at_k",
+    "complete_delivery_rate",
+)
 
 
 def _final_score(value: str) -> int | float:
@@ -198,12 +213,18 @@ def _optimization_start(start, *, project):
                            help="Project-relative input file/directory; repeat for dependencies")
         start.add_argument("--protocol", type=Path, required=True)
         start.add_argument("--instructions", type=Path, required=True)
+        start.add_argument("--target-review", type=Path,
+                           help="JSON evidence for baseline noise and attainable gains")
         for name in ("measure-command", "quality-command", "metric-key", "metric-unit",
                      "quality-key", "scope"):
             start.add_argument("--" + name)
+        start.add_argument("--device-scope", help="One-shot calibration device model and topology")
         start.add_argument("--quality-benchmark",
                            help="Dataset identity (including version/split) reported "
                                 "by the quality script")
+        start.add_argument("--quality-order", choices=("before_performance", "after_performance"),
+                           default="before_performance",
+                           help="AB/BA only: skip expensive quality when performance cannot pass")
         start.add_argument("--direction", choices=("minimize", "maximize"))
         start.add_argument("--min-improvement-pct", type=float)
         start.add_argument("--repetitions", type=int)
@@ -248,7 +269,7 @@ def _optimization_start(start, *, project):
     start.add_argument("--condition", default="current-agent" if project else None,
                        required=not project)
     start.add_argument("--knowledge", choices=("on", "off"), default="on")
-    from ...knowledge.ranking_policy import MANAGED_RANKING_POLICIES
+    from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
 
     ranking = start.add_mutually_exclusive_group()
     ranking.add_argument("--ranking-policy", choices=tuple(MANAGED_RANKING_POLICIES),
@@ -294,6 +315,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             stage.add_argument("--bottleneck", required=True)
             stage.add_argument("--evidence", type=Path, required=True,
                                help="UTF-8 profile or measurement summary from this workload")
+            stage.add_argument("--step-results", type=Path, metavar="JSON",
+                               help="Save seven step results for each round using this diagnosis")
         if name == "screen-candidates":
             stage.add_argument("--candidate", dest="candidates", type=Path, action="append",
                                required=True, help="Committed checkout to screen (repeatable)")
@@ -306,9 +329,12 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                                     "benchmark or AB/BA campaign)")
             stage.add_argument("--selection-reason",
                                help="Why this candidate was chosen to try (benchmark or AB/BA)")
-            stage.add_argument("--knowledge-ref", action="append",
-                               help="Cite a read receipt in a benchmark or AB/BA campaign round "
-                               "(path, path#item-ref, or CANNBot receipt; repeatable)")
+            stage.add_argument(
+                "--knowledge-ref", action="append", metavar="RECEIPT",
+                help="Cite a delivered receipt for this round (repeatable). A one-shot "
+                     "benchmark or AB/BA round accepts a path, path#item-ref or CANNBot "
+                     "read receipt; a service-reuse round accepts only a local Read "
+                     "receipt from this session and the current reference epoch")
             stage.add_argument("--mechanism-file", type=Path,
                                help="JSON mechanism with expected region/counter directions")
             if project:
@@ -348,6 +374,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             target.add_argument("--stage-config", type=Path)
             target.add_argument("--drift", action="store_true",
                                 help="Renew stale references without changing conditions")
+            stage.add_argument("--target-review", type=Path,
+                               help="Calibration for the new conditions")
             stage.add_argument("--reason", required=True)
         if name == "resume":
             stage.add_argument("--reason", required=True)
@@ -559,9 +587,13 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
             else parser_class(description=description))
     root.add_argument("--version", action="version", version=__version__)
     commands = root.add_subparsers(dest="command", required=True, parser_class=parser_class)
+    from ..workflows.video_quality import register as add_video_quality_parser
     from .evaluate import add_parser as add_evaluate_parser
+    from .profile import add_parser as add_profile_parser
 
+    add_profile_parser(commands)
     add_evaluate_parser(commands)
+    add_video_quality_parser(commands)
     _search_arguments(commands)
     mindie = commands.add_parser("mindie", help="Use project-approved, local MindIE knowledge")
     mindie_actions = mindie.add_subparsers(dest="mindie_action", required=True)
@@ -661,10 +693,37 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
                      "unsuccessful attempt opens a fresh one and retains the earlier attempt; "
                      "retries are never automatic. No dedicated skill is required."),
     )
-    compare.add_argument("--focus", choices=("knowledge",), default="knowledge")
+    from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
+
+    compare.add_argument(
+        "--focus", choices=("knowledge", "indexer"), default="knowledge",
+        help="Comparison focus: knowledge on/off (default) or indexer candidate vs baseline policy",
+    )
     compare.add_argument("--action", choices=("prepare", "status", "dispatch", "bind", "record",
                                               "collect", "retry", "report"), default="prepare",
                          help="Prepare a new experiment; use its --output for later operations")
+    compare_base = compare.add_mutually_exclusive_group()
+    compare_base.add_argument(
+        "--baseline-ranking-policy", choices=tuple(MANAGED_RANKING_POLICIES),
+        help="Registered baseline H0 ranking policy for --focus indexer (default: default)",
+    )
+    compare_base.add_argument(
+        "--baseline-ranking-policy-file", type=Path,
+        help="Baseline H0 ranking configuration JSON for --focus indexer",
+    )
+    compare_cand = compare.add_mutually_exclusive_group()
+    compare_cand.add_argument(
+        "--candidate-ranking-policy", choices=tuple(MANAGED_RANKING_POLICIES),
+        help="Registered candidate H1 ranking policy for --focus indexer",
+    )
+    compare_cand.add_argument(
+        "--candidate-ranking-policy-file", type=Path,
+        help="Candidate H1 ranking configuration JSON for --focus indexer",
+    )
+    compare.add_argument(
+        "--evolution-report", type=Path,
+        help="Optional indexer_evolution_report JSON to record Evolver search overhead separately",
+    )
     compare.add_argument("--config", type=Path, help="Non-secret project configuration JSON")
     compare.add_argument("--output", type=Path,
                          help="New comparison directory, or existing to resume")
@@ -687,6 +746,159 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     compare.add_argument("--session-id")
     compare.add_argument("--receipt", type=Path, help="Original host creation receipt for bind")
     compare.add_argument("--observation", type=Path, help="Native host observation JSON")
+
+    indexer_compare = actions.add_parser(
+        "indexer-compare",
+        help="Compare two Indexer ranking policies on CPU over a frozen query suite",
+        description=(
+            "Deterministic CPU retrieval and byte-budgeted delivery comparison between "
+            "a baseline and candidate RankingPolicy over a pinned Knowledge corpus and "
+            "frozen query suite. Reports descriptive offline retrieval metrics only; "
+            "establishes no optimization task gain or service-level PASS."
+        ),
+    )
+    indexer_compare.add_argument(
+        "--queries", type=Path, required=True,
+        help="Frozen schema v1 query suite JSON file",
+    )
+    baseline_rule = indexer_compare.add_mutually_exclusive_group()
+    baseline_rule.add_argument(
+        "--baseline", choices=tuple(MANAGED_RANKING_POLICIES), default="default",
+        help="Registered baseline ranking policy (default: default)",
+    )
+    baseline_rule.add_argument(
+        "--baseline-file", type=Path,
+        help="Baseline ranking configuration JSON file",
+    )
+    candidate_rule = indexer_compare.add_mutually_exclusive_group(required=True)
+    candidate_rule.add_argument(
+        "--candidate", choices=tuple(MANAGED_RANKING_POLICIES),
+        help="Registered candidate ranking policy",
+    )
+    candidate_rule.add_argument(
+        "--candidate-file", type=Path,
+        help="Candidate ranking configuration JSON file (unregistered id)",
+    )
+    indexer_compare.add_argument(
+        "--space-file", type=Path,
+        help="Optional frozen RankingSpace JSON; candidate weights must lie inside it",
+    )
+    indexer_compare.add_argument(
+        "--context-bytes", type=int,
+        help="Optional uniform context byte budget override across all cases in both arms",
+    )
+    indexer_compare.add_argument(
+        "--allowed-split", action="append", default=[],
+        help="Restrict allowed case split names (e.g. development); repeatable",
+    )
+    indexer_compare.add_argument(
+        "--metric", action="append", choices=_INDEXER_METRICS, default=[],
+        help="Select metrics for descriptive conclusion; repeatable",
+    )
+    indexer_compare.add_argument(
+        "--tolerance", type=float, default=0.0,
+        help="Finite nonnegative neutral band for descriptive conclusion (default: 0.0)",
+    )
+    _read_sources(indexer_compare)
+    indexer_compare.add_argument(
+        "--output", type=Path,
+        help="Write the JSON comparison report to a new file path",
+    )
+    indexer_evolve = actions.add_parser(
+        "indexer-evolve",
+        help="Run a bounded P1 Indexer evolution loop on CPU (deterministic control or provider)",
+        description=(
+            "Bounded Indexer RankingPolicy evolution within a frozen RankingSpace, with "
+            "verified development-evidence delivery boundaries, agent-session call "
+            "accounting/recovery, mandatory rerun, and optional single-use held-out gate. "
+            "Establishes offline CPU retrieval/software behavior only, never task or "
+            "service-level PASS."
+        ),
+    )
+    indexer_evolve.add_argument(
+        "--dev-queries", type=Path, required=True,
+        help="Frozen development schema v1 query suite JSON",
+    )
+    indexer_evolve.add_argument(
+        "--dev-session", type=Path, action="append", default=[],
+        help="Completed development optimization session directory whose retained trace "
+             "(knowledge captures, rounds, optimization_trace, final, timing) enters "
+             "the Evolver context; repeatable",
+    )
+    indexer_evolve.add_argument(
+        "--heldout-queries", type=Path,
+        help="Optional frozen single-use held-out schema v1 query suite JSON",
+    )
+    indexer_evolve.add_argument(
+        "--space-file", type=Path, required=True,
+        help="Frozen RankingSpace JSON defining editable weight bounds and steps",
+    )
+    evolve_base = indexer_evolve.add_mutually_exclusive_group()
+    evolve_base.add_argument(
+        "--baseline", choices=tuple(MANAGED_RANKING_POLICIES), default="default",
+        help="Registered H0 baseline ranking policy (default: default)",
+    )
+    evolve_base.add_argument(
+        "--baseline-file", type=Path,
+        help="Baseline H0 ranking configuration JSON file",
+    )
+    indexer_evolve.add_argument(
+        "--mode", choices=("deterministic", "provider"), default="deterministic",
+        help="Evolver mode: deterministic coordinate control or external LLM provider",
+    )
+    indexer_evolve.add_argument(
+        "--max-rounds", type=int, default=4,
+        help="Frozen maximum evolution rounds (default: 4)",
+    )
+    indexer_evolve.add_argument(
+        "--budget-units", type=float, default=10.0,
+        help="Frozen total Evolver budget units (default: 10.0)",
+    )
+    indexer_evolve.add_argument(
+        "--call-reservation-units", type=float, default=1.0,
+        help="Hard upper bound reserved per Evolver call (default: 1.0)",
+    )
+    indexer_evolve.add_argument(
+        "--evolver-context-bytes", type=int, default=65536,
+        help="Byte cap on the serialized verified context delivered to each Evolver call",
+    )
+    indexer_evolve.add_argument("--dev-split", default="development")
+    indexer_evolve.add_argument("--heldout-split", default="heldout")
+    indexer_evolve.add_argument(
+        "--allow-case-regressions", action="store_true",
+        help="Allow case-level regressions when aggregate selected metrics improve",
+    )
+    indexer_evolve.add_argument(
+        "--context-bytes", type=int,
+        help="Optional uniform context byte budget override for Indexer evaluation",
+    )
+    indexer_evolve.add_argument(
+        "--metric", action="append", choices=_INDEXER_METRICS, default=[],
+        help="Select metrics for descriptive comparison; repeatable",
+    )
+    indexer_evolve.add_argument("--tolerance", type=float, default=0.0)
+    indexer_evolve.add_argument(
+        "--provider-base-url",
+        help=(
+            "OpenAI-compatible endpoint URL "
+            "(https:// required for remote hosts; plaintext http:// only for loopback endpoints)"
+        ),
+    )
+    indexer_evolve.add_argument("--model", help="Explicit Evolver model ID")
+    indexer_evolve.add_argument("--effort", help="Explicit Evolver effort label")
+    indexer_evolve.add_argument(
+        "--api-key-env", default=None,
+        help=(
+            "Environment variable name holding the provider API key for https:// endpoints "
+            "(defaults to OPENAI_API_KEY on https://; disallowed on plaintext loopback http://; "
+            "never persisted)"
+        ),
+    )
+    _read_sources(indexer_evolve)
+    indexer_evolve.add_argument(
+        "--output", type=Path, required=True,
+        help="New directory for frozen plan, agent sessions, deliveries and report",
+    )
     show = actions.add_parser("show")
     show.add_argument("task", help="Packaged engineering task name")
     run = actions.add_parser("run", help="Run the selected task's benchmark.py")
@@ -940,8 +1152,9 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     reference.add_argument("name")
     reference.add_argument("path")
 
-    knowledge = commands.add_parser("knowledge", help="List or inspect installed catalog records")
+    knowledge = commands.add_parser("knowledge", help="Browse installed Knowledge and records")
     actions = knowledge.add_subparsers(dest="knowledge_action", required=True)
+    actions.add_parser("navigation", help="Show the sealed L0 task and reference directory as JSON")
     listing = actions.add_parser("list", help="List installed catalog records by filter")
     _catalog_filters(listing)
     listing.add_argument("--limit", type=int, default=10)
@@ -1031,6 +1244,27 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     )
     find.add_argument("--json", action="store_true")
 
+    catalog_select = commands.add_parser(
+        "catalog-select", help="Opt-in full catalog selection by the current Agent",
+    )
+    catalog_select.add_argument("query")
+    catalog_select.add_argument("--selection", type=Path,
+                                help="Agent JSON with snapshot_id and selections")
+    catalog_select.add_argument("--projection", choices=("full", "short"), default="full")
+    catalog_select.add_argument("--priority-question", action="append", default=[],
+                                help="Blocking question in priority order (repeatable)")
+    catalog_select.add_argument("--conditions", type=Path, help="Known/unknown conditions JSON")
+    catalog_select.add_argument("--token-budget", type=int, default=262144)
+    catalog_select.add_argument("--tokenizer", help="Optional tiktoken encoding, e.g. o200k_base")
+    catalog_select.add_argument("--reserved-tokens", type=int, default=4096)
+    catalog_select.add_argument("--context-bytes", type=int, default=65536)
+    catalog_select.add_argument("--expansion-depth", type=int, default=1)
+    catalog_select.add_argument("--expansion-items", type=int, default=5)
+    catalog_select.add_argument("--expansion-bytes", type=int, default=32768)
+    catalog_select.add_argument("--backend", choices=BACKENDS)
+    catalog_select.add_argument("--kinds", default="case,skill,record")
+    _read_sources(catalog_select)
+
     collect = commands.add_parser(
         "collect",
         help="Assemble explicit knowledge IDs or list a filtered inventory",
@@ -1080,10 +1314,14 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     read.add_argument("--search-ref", help="Search receipt returned by find --session")
     read.add_argument("--locator", help="External hit locator returned by find --session")
     read.add_argument("--page", type=int, help="External result page (default: 1)")
-    read.add_argument("--layer", choices=("L1",), help="Read a decision card at --revision")
+    read.add_argument(
+        "--layer",
+        choices=("L0", "L1", "L2", "L3"),
+        help="Read a layer at --revision. Legacy sources support L1.",
+    )
     read.add_argument("--compact", action="store_true", help="Read the compact L1 decision card")
-    read.add_argument("--finding", help="L1 Case selector returned by find --decision-cards")
-    read.add_argument("--max-bytes", type=int, help="Maximum canonical UTF-8 L1 card bytes")
+    read.add_argument("--finding", help="Select an L1 Case finding")
+    read.add_argument("--max-bytes", type=int, help="Body byte limit. Legacy: L1 only.")
     read.add_argument("--revision", help="Exact revision returned by collect or read")
     read.add_argument("--material", action="store_true")
     read.add_argument("--byte-range", nargs=2, type=int, metavar=("START", "LENGTH"),

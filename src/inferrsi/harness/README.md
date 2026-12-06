@@ -15,6 +15,8 @@ measurement and assessment rules.
   The [service observation reader](records/service_observations.py) reconstructs settled
   rounds, including older embedded profiles. Service readers and writers share the
   [path, JSON and diagnostic limits](records/service_io.py).
+- [Profiler](profiler/__init__.py) decodes verified traces offline and projects named scope
+  totals for one diagnostic capture.
 - [Manager](manager/__init__.py) exposes `run_session` for typed requests such as
   `StartProjectSession`, `StartBenchmarkSession`, `EvaluateSessionRound` and `RecoverSession`.
   Apps resolves task resources and supplies the ranking policy, knowledge reader and assessor.
@@ -24,9 +26,17 @@ measurement and assessment rules.
   For an ordinary project, `prepare_project` freezes the checks and `execute_ordinary` runs each
   allowed step before the shared deadline. [Evaluator](evaluator/__init__.py) checks each
   completed step before Executor launches the next process.
+- [Evaluator](evaluator/joint_close.py) exposes `replay_joint_close_evidence(evidence_dir)`
+  in `inferrsi.harness.evaluator.joint_close` for a saved parallel round's `runs/joint-close`
+  directory. It reads the frozen inputs and the round's `close.json` to recompute
+  `promote` or `retain` offline.
+  Missing, damaged or mismatched evidence returns `status: refused` with a reason.
+  Replay leaves the recorded files intact.
 - [Skill trials](executor/skill_evaluation.py) execute commands and retain their results.
   The [artifact sandbox](executor/artifact_sandbox.py) captures
   and replays submitted artifacts.
+- [Profiler](profiler/__init__.py) decodes verified traces offline and projects named scope
+  totals for one diagnostic capture.
 - [Manager](manager/__init__.py) exposes the common session loop as
   `from inferrsi.harness.manager import run_experiment`. Apps supplies the
   `execute`, `snapshot`, `assess` and `report` ports. Manager records the
@@ -68,7 +78,7 @@ The agent chooses a hypothesis and edits a candidate between rounds.
   [Manager](manager/__init__.py) records the diagnosis ID, time and condition epoch. The performance-ceiling
   analysis skill lives in Knowledge.
 - **Indexer** [checks managed deliveries](indexer/__init__.py) against the frozen ranking.
-  Apps supplies the Knowledge reader. Knowledge [ranks matches](../knowledge/knowledge_find.py)
+  Apps supplies the Knowledge reader. Knowledge [ranks matches](../knowledge/atomic/knowledge_find.py)
   and reads the pinned resource selected from a Find result. The session retains a search
   receipt and a separate receipt for each read. A new session can use
   `--ranking-policy applicability` to raise the
@@ -105,6 +115,10 @@ body length depend on entries outside the delivered context. The [ranking regres
 runs both policies against the same [complete corpus](../../../tests/fixtures/indexer/ranking-corpus)
 at that Git revision. It also verifies an old capture after an undelivered entry changes
 the score in a fresh search.
+Knowledge's [`verify_replay`](../knowledge/atomic/ranking_replay.py) reproduces a bound Find and
+delivery from its frozen rule, including an unregistered candidate. It reports
+`reproduced` only for the identical corpus and scoring version, separately from capture
+verification.
 
 ## Managed session interfaces
 
@@ -229,6 +243,43 @@ that lineage. The revision, metric and unit must agree with the prior receipt.
 Analyzer can run `replay_profile(root, receipt)` on the
 retained bytes after the service and original files are gone. It verifies the binding
 and digest before decoding. Missing, altered or unsupported evidence fails the replay.
+
+For `kineto-summary-v1`, use `retain_profile(root, source, receipt, decode=decode_profile)`
+with `decode_profile` from `inferrsi.harness.profiler`. The serving collector injects it
+automatically. This version reads one Chrome trace object or event array, plain or gzip,
+within the existing 64 MiB raw limit. Replay returns a JSON-compatible `ProfileSummary`.
+A named scope path belongs to one process and thread. Operator self time excludes nested
+operators on the same lane. Device shares partition the interval from first to last
+observed activity on that device, including concurrent categories and internal idle gaps.
+Host busy shares use each host lane's own observed interval. An explicit
+`host_preparation` category or named host annotation on one observed host process
+allows the decoder to intersect preparation time with device idle gaps on the trace clock.
+The coverage fields report ignored events, partial lanes and output limits.
+
+`project(summary, scopes)` returns elapsed microseconds and counters for one capture.
+For a diagnostic comparison, freeze a JSON manifest before analysis and record the
+SHA-256 of its exact bytes in the workload plan. Each key is the collecting attempt's
+ID from its immutable receipt. The corresponding object contains `capture_id`,
+`revision`, `repetition` (an integer), `comparison`, `workload`, `rank`, `clock`
+and `window`. Include `member` when selecting a named trace inside an archive.
+Use a separate entry for each collecting attempt. The [profiler guide](../../../docs/guides/profiler.md#offline-replay-and-diagnosis)
+describes how to supply the expected digest to the CLI and dashboard.
+
+Pass the baseline and candidate `DiagnosticCapture` lists to
+[`compare_diagnostics`](analyzer/profile_diagnostics.py) with the expected revisions,
+repetition IDs and scope names. Pass the manifest path as `manifest` and the digest
+from the frozen plan as `manifest_sha256`. The reader verifies the manifest bytes
+(up to 1 MiB), finds each binding by the retained receipt's attempt ID and checks its
+capture ID and labels before comparing repetitions. Missing or mismatched bindings
+yield `unavailable`. Named scopes must resolve to
+the same nested path and host or device domain in both arms. Use the decimal rank from
+`distributedInfo.rank` when exported. Elapsed durations can be paired across captures
+with different clock origins. An incomplete or incompatible set returns `unavailable`.
+`explain()` reports `unverifiable` for a declared mechanism. This read-only path
+leaves formal performance and quality samples out of the comparison.
+Analyzer's `compare_manifest(..., include_analysis=True)` adds a versioned report for
+diagnosis and retest planning. Its scope medians and receipt references come from the
+same verified pairs used for the mechanism check.
 
 A service collector can describe immutable raw evidence in the `profile_evidence`
 object of its validated `execution/profile/result.json`. The object carries

@@ -3,12 +3,23 @@
 Use the intent map to choose a command or Python entry point, then follow the
 linked contract for the complete procedure.
 
+For lossy video candidates, [fixed-target video quality](video-quality.md)
+connects `video-quality prepare|run|assess|replay` to the existing project session,
+including optional performance-first evaluation and independent final execution.
+`prepare` and `run` are experiment-executing: they launch managed scoring-context
+probes; `run` also generates and scores media, optionally stopping between batches.
+`assess` and full-result `replay` are read-only and offline.
+
 Effect classes used below:
 
 - **Read-only** — no writes outside caller-chosen output files.
 - **Candidate-writing** — writes only inside one explicitly authorized local store.
 - **Report-generating** — writes an HTML report into the caller-selected run directory.
 - **Experiment-executing** — runs caller-supplied commands under the experiment contract.
+
+Offline `inferrsi profile summarize` and `inferrsi profile compare` replay
+retained diagnostic evidence and can produce a draft for `session diagnose`.
+See the [profiler contract](profiler.md).
 
 ## Intent map
 
@@ -26,8 +37,12 @@ arguments until no continuation remains. Each page records only its returned
 bytes, with UTF-8 boundaries preserved. The continuation keeps the same
 resource, revision and search reference.
 Cite a used read's `reference.path` with `round --knowledge-ref` in a one-shot
-project or benchmark. A service-reuse attempt retains prepared contexts
-automatically. Record any passage that influenced the candidate in its
+project or benchmark. A `service_reuse` round also accepts a local Read receipt
+from the same session and the current reference epoch. The citation is stored
+on that attempt and listed by `session status`; each retry records its own.
+Find receipts, receipts from other sessions and stale receipts are refused
+before the round launches. A successful reference refresh or stage switch
+starts a new epoch. Record any passage that influenced the candidate in its
 hypothesis. If the host clipped an asynchronous round's response, use
 `session status --session DIR --round-receipt N` before closing the archive.
 It reads the verified observation for completed round N.
@@ -39,7 +54,9 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 
 | Intent | Entry | Effect class | Boundary |
 | --- | --- | --- | --- |
-| Verify whether RSI knowledge improves optimization efficiency | CLI `benchmarks compare`; [comparison workflow](../benchmarks/benchmark-comparison.md) | Local experiment records / explicit native handoff / report-generating | Apps freezes two-task on/off plans, returns host actions, verifies retained finals and reports Benchmark comparisons; no hidden Agent launch |
+| Verify whether RSI knowledge or an Indexer policy improves optimization efficiency | CLI `benchmarks compare [--focus knowledge|indexer]`; [comparison workflow](../benchmarks/benchmark-comparison.md) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (knowledge on/off, or Indexer baseline vs candidate `--candidate-ranking-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and `#509` delivery preconditions, and reports Benchmark comparisons; no hidden Agent launch |
+| Compare two Indexer ranking rules on CPU | CLI `benchmarks indexer-compare`; Python `apps.workflows.indexer_comparison.compare_indexer_policies` | Read-only (optional new JSON report via `--output`) | Deterministic CPU retrieval and byte-budgeted delivery comparison over a pinned corpus and frozen query suite; enforces split isolation and optional `RankingSpace` checks; descriptive offline retrieval only, never a task or service `PASS` |
+| Run a bounded P1 Indexer evolution loop on CPU | CLI `benchmarks indexer-evolve`; Python `apps.workflows.indexer_evolution.run_indexer_evolution` | Local evolution records (`--output` directory) | Evolves only the six `RankingPolicy` weights inside a frozen `RankingSpace` using deterministic coordinate search or an external provider routed through Harness `_agent_sessions.py`; enforces verified delivery-boundary citations, budget reservation on interrupted calls, mandatory rerun and single-use held-out gate; offline CPU retrieval only, never a task or service `PASS` |
 | Complete a task optimization in the current Agent | CLI `session start benchmark/round/status/final/recover`, `find --session` / `read` | Experiment-executing / local records | Frozen budget, actual candidates and independent task outcomes. The current Agent drives edits. Real usage is imported explicitly. Recovery collects an existing execution using its [pinned runtime](optimization-workflow-unification.md#release-boundary-recovery) |
 | Optimize an ordinary project in the current Agent | CLI `session start project --reference-guard <json>`, then `baseline/diagnose/round/status/final/recover` | Experiment-executing / local records | The default measures A once per reference epoch, then measures candidates in order. Use `--comparison abba` for paired samples. See [shared workflow](optimization-workflow-unification.md) |
 | Reuse one project service across multi-scenario checks | CLI `session start project --evaluation-config <json>`, then `baseline/round/profile/status/recover/final` | Experiment-executing / local records | The evaluation config contains the explicit reference guard and service commands. `refresh-references --drift` resets stale references after verified cleanup. See [service reuse](service-reuse-campaigns.md) |
@@ -49,10 +66,12 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Execute one packaged task | CLI `benchmarks run`; Python `apps.workflows.benchmark_operations.run_task` | Experiment-executing | Application launches the task entry, supplies the execution callback and preserves arguments and exit status. The task owns its device, measurement and assessment protocol |
 | Run and grade a public-suite task | CLI `benchmarks external list` / `run` / `selfcheck`; Python `apps.workflows.external_benchmark` | Experiment-executing / local records | Lands a reference control, candidate patch or agent command in a [Φ-Bench task](../benchmarks/public-benchmarks.md) and scores it with the suite's own grader. Docker delegates to the suite runner; `rootless` replays the image layout under proot and records its fidelity |
 | Find relevant cases, skills and records | CLI `find` | Read-only standalone / local records with `--session` | Find returns hits with read commands. A scoped read records a delivery for the round |
+| Browse the L0 Knowledge directory | CLI `knowledge navigation` | Read-only | Lists the seven Task entries and supporting material grouped on the installed generation |
 | Inspect the package catalog | CLI `knowledge list` / `knowledge show`; catalog API | Read-only | Filtered inventory and existing catalog scripts. Uses the installed package's tier/repo/backend/scenario filters and IDs |
 | Enter an inference task or discover/read skills | CLI `skills enter` / `list` / `show` / `resource` / `reference` | Read-only | `enter` loads one primary owner's complete procedure before evidence search. `list`/ `show` inspect skill metadata and instructions. `resource`/`reference` resolve paths for your file reader. |
 | Retrieve and cite external round knowledge | CLI `find --session`, then `read --session DIR --search-ref REF --locator LOCATOR` | Local evidence-writing | Requires an explicit `--cannbot-platform` at start and an approved project grant. Retains search and read metadata. Cite a delivered receipt with `round --knowledge-ref`. See [round retrieval](../benchmarks/optimization-benchmarks.md#include-cannbot-in-the-round) |
 | Collect selected knowledge | CLI `collect`; Python `KnowledgeReader.collect` | Read-only | Inventory or batch assembly of known IDs, with revision pins, resources and omissions |
+| Select from a frozen catalog | CLI `catalog-select`; Python `select_catalog_evidence` | Read-only | Presents scoped entries for agent selection, then delivers pinned evidence and optional decision cards within the requested budgets. See [catalog selection](../catalog-selection.md) |
 | Read exact material/resources | CLI `read` / `resource`; Python `KnowledgeReader.read` / `KnowledgeReader.resource` | Read-only | Returns the requested revision or an explicit unavailable/stale error; never substitutes newer bytes |
 | Export legacy cited material | CLI `context` | Read-only | Markdown export of package records selected by filters or explicit IDs |
 | Create/update a store candidate | Python `KnowledgeStore.create` / `KnowledgeStore.update` | Candidate-writing | One explicitly authorized local store; expected-revision updates with reason and evidence; retained history; no promotion and no edits to package/checkout content |
@@ -90,6 +109,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Import a MindIE read | CLI `evidence import-mindie`; [Codex workflow](plugins/codex-plugin.md#mindie-knowledge) | Local evidence-writing | Retains caller-supplied query/explain bytes and hashes, exports delivered graded bodies and a trace context fragment; no activation, model call, transcript capture or automatic caller review |
 | Associate runs with a local campaign | CLI `evidence init` / `evidence record` / `evidence decide`; [offline dashboard](../dashboard.md) | Local evidence-writing | Legacy manual records reference existing artifacts and never start an agent; record/decide cannot mutate a managed optimization campaign |
 | Adapt existing Flare delivery evidence | [Offline qualification adapter](../benchmarks/flare-qualification.md), `python -m inferrsi.benchmark.validators.flare` | Read-only | Existing raw packets and a separate receipt; one HTTP delivery metric, no model/server/device execution |
+| Check a PD trace with the veriserve descriptor observer | [Offline descriptor adapter](../benchmarks/veriserve-qualification.md), `python -m inferrsi.benchmark.validators.veriserve` | Local evidence-writing | Runs the pinned CPU observer in a bounded subprocess and writes a separate receipt; no GPU, RDMA, model, or candidate-code execution |
 | Evaluate selected skill revisions | [Bounded skill-evaluation driver](skill-evaluation/README.md) | Experiment-executing | Explicitly authorized real Codex calls, independent task verdicts and private evidence; separate from numeric engine-performance scoring |
 | Compare skill additions or updates | [Configured skill comparison](skill-evaluation/skill-eval-comparison.md), `python -m tools.skill_eval_compare` | Read-only preparation / experiment-executing / report-generating | Fixed Git snapshots and one shared exam; explicit plan authorization for execution; JSON + Markdown regeneration makes no model calls |
 | Export a cloud-generated parser pair | [Generation-only protocol](skill-evaluation/skill-eval-generation-only.md), `python -m tools.skill_eval_cloud_export` | Local evidence-writing; no execution or publication | Validates frozen inputs and retained sources; writes one bounded inert JSON bundle, never executes parser source |
@@ -146,6 +166,13 @@ in a selected checkout or store.
   backend, engine or kernel path is compatible. compatibility stays unverified.
 - **Example:** inferrsi doctor --repo . --repo-type vllm_omni --backend ascend --device-ids 0 --device-model 910B3
 
+### Browse the installed Knowledge directory
+
+Run `inferrsi knowledge navigation` in an installation with a sealed Knowledge
+generation. The JSON includes the generation ID, each Task's `enter_args`, and
+each supporting entry's pinned `read_args`. Use `skills enter` for the full Task
+procedure and `catalog-select` to select supporting evidence with the Agent.
+
 ### List and inspect package records
 
 `knowledge list` lists installed records in ID order. `--tier`, `--repo-type`,
@@ -173,11 +200,19 @@ inferrsi find "MiniMax-H3 component inventory on Apple Silicon"
 inferrsi find "MLX lazy evaluation and buffer lifetime"
 ```
 
-Open each selected hit using its returned read command. The h3.c audit links
-`references/minimax-h3-profile.json`. Read that resource at the same revision to
-get the model aliases, sourced component roles, full weight inventory link and
-worked example. For an unfamiliar model, establish those facts from its model
-card and selected checkpoint before estimating feasibility.
+Open each selected hit using its returned read command. For the H3 query, select
+the `package:inferrsi.research.minimax-h3-profile` hit. To read the original
+model profile, substitute the revision from that hit's read command below.
+
+```bash
+inferrsi read package:inferrsi.research.minimax-h3-profile \
+  --revision '<profile-revision>' --layer L3 \
+  --resource systems/engines/h3-c/audit-h3-runtime-residency/references/minimax-h3-profile.json
+```
+
+The profile includes model aliases, sourced component roles, the full weight
+inventory link and a worked example. For an unfamiliar model, establish those
+facts from its model card and selected checkpoint before estimating feasibility.
 [Model preparation procedure](../../src/inferrsi/knowledge/data/skill_library/workflows/research/inference-engine-research/references/model-aware-preparation.md) · [h3.c residency audit](../../src/inferrsi/knowledge/data/skill_library/systems/engines/h3-c/audit-h3-runtime-residency/SKILL.md)
 
 During a campaign, add `--session DIR` to each Find and follow its scoped read
@@ -377,6 +412,14 @@ the primary body needs no such bundle. For an exact-ID manual capture, use
 For either exact-ID assembly, `--relevance WORDS` guides optional file selection
 inside the specified bundles.
 See the [assembly rules](../knowledge-operations.md#ranked-discovery-and-budgeted-context).
+
+When bounded Collect assembles zero bytes, the CLI and verified archive view
+show the number of returned items and the empty delivery. The JSON response
+starts with `context_delivery`. If an evaluated item exceeded the budget, the
+retry hint gives the qualified ref and revision of the item with the smallest
+required byte budget. Retry that item alone with its source flags and set
+`--context-bytes` to the reported `required_bytes`. Empty archives carry an
+`empty_context` reference.
 
 #### Collect a pinned body and its L1 decision card
 

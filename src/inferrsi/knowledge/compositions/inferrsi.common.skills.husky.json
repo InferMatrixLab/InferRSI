@@ -1,0 +1,102 @@
+{
+  "authority": "package",
+  "metadata": {
+    "id": "inferrsi.common.skills.husky",
+    "kind": "knowledge",
+    "title": "Released Husky package originals",
+    "origin": [
+      "external"
+    ],
+    "applicability": {
+      "scope": "Original source-limited guide for understanding the reported runtimes, limitations and validation requirements."
+    },
+    "attribution": "InferMatrixLab/InferRSI contributors, with author-reported results attributed to Sigil Wen",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/husky/SKILL.md",
+        "sha256": "dcc95d498466d2591513cbe2845374fd415ea83286b59f2eb99e9d749e0113cd"
+      }
+    ],
+    "state": "candidate",
+    "empirical_validation": "not_run",
+    "limitations": [
+      "Contains only seven InferRSI-authored files released in v0.3.4.",
+      "Publisher implementation, weights, report page and source identity lack verification or license evidence."
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "navigation": {
+          "ref": "package:engine-directory.husky.navigation",
+          "revision": "sha256:9b65c63cb8aeef2b10431a10f23b3b48af1ba967cb0d62249c5bdcde17f70daf"
+        },
+        "guide": {
+          "ref": "package:engine-directory.husky.original",
+          "revision": "sha256:b4346206b73f0af80f81819e0abaff580f0f35adb5114a30570669340e88a5d0"
+        },
+        "author-report": {
+          "ref": "package:engine-directory.husky.author-report.original",
+          "revision": "sha256:d0833f3abf605ebf54ecde3c0fc63f68c41f39a0368b506ba0a10bde7db4f1e9"
+        },
+        "repo-provenance": {
+          "ref": "package:engine-directory.husky.repo-provenance.original",
+          "revision": "sha256:86bc8b14e5ec38ffa4654ff7298ed7fe29c2ec31d56e12773edc896e42961fe1"
+        },
+        "source-availability": {
+          "ref": "package:engine-directory.husky.source-availability.original",
+          "revision": "sha256:f2156af46b6c78ebb9373925f3deb83b094185142e45b5acd6716357e001fb81"
+        },
+        "troubleshooting": {
+          "ref": "package:engine-directory.husky.troubleshooting.original",
+          "revision": "sha256:17f99288437bb75b23779be3bf8c513e4a5960929e0689fe760cc2c6a4a53104"
+        },
+        "verification-protocol": {
+          "ref": "package:engine-directory.husky.verification-protocol.original",
+          "revision": "sha256:949ffb86cbf038099687f007562363bda180a0017842dd141dc06bf3030f6772"
+        },
+        "audit-evidence-card": {
+          "ref": "package:engine-directory.husky.audit-evidence-card.original",
+          "revision": "sha256:3cc293976c4e48da7f5da5d26a48312e454e339abcb72646b896475a65ae80ef"
+        }
+      },
+      "routes": {
+        "navigation": {
+          "layer": "L0",
+          "required": [
+            "navigation"
+          ]
+        },
+        "originals": {
+          "layer": "L3",
+          "required": [
+            "guide",
+            "author-report",
+            "repo-provenance",
+            "source-availability",
+            "troubleshooting",
+            "verification-protocol",
+            "audit-evidence-card"
+          ]
+        }
+      }
+    }
+  },
+  "package_original_resources": {
+    "systems/engines/husky/SKILL.md": "guide",
+    "systems/engines/husky/references/author-report.md": "author-report",
+    "systems/engines/husky/references/repo-provenance.md": "repo-provenance",
+    "systems/engines/husky/references/source-availability.json": "source-availability",
+    "systems/engines/husky/references/troubleshooting.md": "troubleshooting",
+    "systems/engines/husky/references/verification-protocol.md": "verification-protocol",
+    "systems/engines/husky/scripts/audit_evidence_card.py": "audit-evidence-card"
+  }
+}

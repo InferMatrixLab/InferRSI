@@ -298,6 +298,23 @@ def test_package_init_and_host_inspection_load_no_knowledge_body():
     )
 
 
+def test_legacy_knowledge_imports_share_canonical_modules_without_yaml():
+    assert {path.name for path in (ROOT / "knowledge").glob("*.py")} == {"__init__.py"}
+    _fresh(
+        "import sys\n"
+        "from inferrsi.knowledge._knowledge_errors import MissingSkillsExtra\n"
+        "from inferrsi.knowledge.atomic import read_contract\n"
+        "assert MissingSkillsExtra is read_contract.MissingSkillsExtra\n"
+        "import inferrsi.knowledge.knowledge_find as legacy_find\n"
+        "from inferrsi.knowledge.atomic import knowledge_find\n"
+        "from inferrsi.knowledge import atomic_package_bindings, atomic_package_projection\n"
+        "from inferrsi.knowledge.atomic import package_projection\n"
+        "assert legacy_find is knowledge_find\n"
+        "assert atomic_package_bindings is atomic_package_projection is package_projection\n"
+        "assert 'yaml' not in sys.modules\n"
+    )
+
+
 def test_knowledge_closure_is_clean_and_the_final_tree_is_isolated():
     # K01-5: the Knowledge package exists and its closure is clean. R1 cleared the
     # allowlist and the old-run forwarders, A1 the parser entry, R2 the twelve

@@ -10,8 +10,12 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps.cli import main
+from inferrsi.knowledge import atomic_generation, catalog, knowledge_find, knowledge_operations
+from inferrsi.knowledge.atomic_generation import SEAL, digest
 from inferrsi.knowledge.knowledge_operations import Bundle, KnowledgeReader
 from inferrsi.knowledge.knowledge_store import KnowledgeStore
+from tests.knowledge.test_atomic_generation import build_release, make_author_root
+from tests.knowledge.test_atomic_reader import allow
 
 REPO = Path(__file__).resolve().parents[2]
 SKILLS = REPO / "src/inferrsi/knowledge/data/skill_library"
@@ -19,10 +23,10 @@ SOURCE = "calibrate-serving-simulation"
 LOCAL = f"{SOURCE}-local"
 
 
-def run_cli(*argv):
+def run_cli(*argv, bundled_seal=None):
     stdout, stderr = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-        code = main(list(argv))
+        code = main(list(argv), bundled_seal=bundled_seal)
     return code, stdout.getvalue(), stderr.getvalue()
 
 
@@ -35,11 +39,11 @@ def run_cli_error(*argv):
     return stderr.getvalue()
 
 
-def read_pages(*argv):
+def read_pages(*argv, bundled_seal=None):
     pages = []
     received = 0
     while True:
-        code, stdout, stderr = run_cli(*argv)
+        code, stdout, stderr = run_cli(*argv, bundled_seal=bundled_seal)
         assert code == 0, stderr
         page = json.loads(stdout)
         if pages:
@@ -187,6 +191,107 @@ def test_collect_selects_explicit_checkout_identity():
     line = stdout.strip().splitlines()[0].split("\t")
     assert line[0] == f"checkout:{SOURCE}"
     assert line[1].startswith("sha256:")
+
+
+@pytest.mark.parametrize("authority", ["checkout", "store"])
+@pytest.mark.parametrize("exact", [True, False], ids=["exact", "inventory"])
+@pytest.mark.parametrize("selection", ["host", "standalone", "stale-pin", "release-wheel"])
+def test_collect_and_read_explicit_source_use_their_own_authority(
+    authority, exact, selection, capsys, monkeypatch, tmp_path,
+):
+    identity = f"checkout:{SOURCE}"
+    source_args = ["--skill-root", str(SKILLS)]
+    reader = KnowledgeReader(skill_root=SKILLS)
+    source = reader.read(identity)
+    if authority == "store":
+        source = local_candidate(source)
+        store = KnowledgeStore(tmp_path, skill_root=None)
+        store.create(source)
+        reader = KnowledgeReader(store=store)
+        identity = f"store:{LOCAL}"
+        source_args = ["--store", str(tmp_path)]
+
+    target = tmp_path / "_atomic"
+    generation = build_release(make_author_root(tmp_path), target, permits=allow)
+    bundled_seal = digest((target / SEAL).read_bytes()) if selection == "host" else None
+    monkeypatch.setattr(
+        atomic_generation, "__file__", str(tmp_path / "knowledge/atomic/generation.py"),
+    )
+    if selection == "release-wheel":
+        monkeypatch.delenv("INFERRSI_KNOWLEDGE_GENERATION", raising=False)
+        release_pin = tmp_path / atomic_generation.RELEASE_INTAKE_PIN
+        release_pin.write_bytes((generation + "\n").encode("ascii"))
+        monkeypatch.setattr("inferrsi.apps.cli.files", lambda _package: tmp_path)
+    else:
+        monkeypatch.setenv(
+            "INFERRSI_KNOWLEDGE_GENERATION",
+            generation if selection == "standalone" else f"sha256:{'0' * 64}",
+        )
+
+    def missing_records(*_args):
+        pytest.fail("Explicit knowledge commands must not consult the legacy package catalog")
+
+    monkeypatch.setattr(catalog, "knowledge_records", missing_records)
+    monkeypatch.setattr(knowledge_operations, "knowledge_records", missing_records)
+    monkeypatch.setattr(knowledge_operations, "lookup_record", missing_records)
+    monkeypatch.setattr(knowledge_find, "installed_skill_root", lambda: tmp_path / "absent-library")
+    selectors = (
+        ["--id", identity, "--revision", f"{identity}={source.revision}"]
+        if exact else ["--limit", "1"]
+    )
+    assert main(
+        ["collect", *selectors, *source_args, "--json"],
+        bundled_seal=bundled_seal,
+    ) == 0
+    streams = capsys.readouterr()
+    assert not streams.err
+    result = json.loads(streams.out)
+    assert result["retrieval"]["request"]["sources"] == [authority]
+    [item] = result["items"]
+    assert item["authority"] == authority
+    if exact:
+        assert item["ref"] == identity and item["revision"] == source.revision
+    elif item["ref"] != identity:
+        source = reader.read(item["ref"], revision=item["revision"])
+        identity = item["ref"]
+
+    read_args = ["--revision", item["revision"], *source_args]
+    assert main(["read", item["ref"], *read_args], bundled_seal=bundled_seal) == 0
+    streams = capsys.readouterr()
+    assert not streams.err
+    assert json.loads(streams.out) == {**source.view(), "ref": identity}
+
+    path = source.metadata["entrypoint"]
+    pages = read_pages(
+        "read", source.metadata["id"], *read_args, "--resource", path, "--omit-resources",
+        bundled_seal=bundled_seal,
+    )
+    assert all((page["ref"], page["revision"]) == (identity, source.revision) for page in pages)
+    assert all("resources" not in page for page in pages)
+    assert b"".join(page["content"].encode() for page in pages) == source.content[path]
+
+    with pytest.raises(SystemExit) as missing:
+        main(["read", f"package:{SOURCE}", *read_args], bundled_seal=bundled_seal)
+    assert missing.value.code == 2
+    streams = capsys.readouterr()
+    assert not streams.out and f"Unknown identity: package:{SOURCE}" in streams.err
+
+    if exact and selection in {"host", "release-wheel"}:
+        assert main([
+            "find", "calibrate serving simulation", *source_args,
+            "--decision-cards", "--no-external", "--json",
+        ], bundled_seal=bundled_seal) == 0
+        streams = capsys.readouterr()
+        assert not streams.err
+        hits = json.loads(streams.out)["items"]
+        assert all(hit["authority"] == authority for hit in hits)
+        hit, = (hit for hit in hits if (hit.get("decision_card") or {}).get("ref") == identity)
+        assert hit["decision_card"]["revision"] == source.revision
+        assert main(hit["read_args"], bundled_seal=bundled_seal) == 0
+        streams = capsys.readouterr()
+        assert not streams.err
+        found = json.loads(streams.out)
+        assert (found["ref"], found["revision"]) == (identity, source.revision)
 
 
 def test_read_returns_bundle_view_and_rejects_wrong_revision():

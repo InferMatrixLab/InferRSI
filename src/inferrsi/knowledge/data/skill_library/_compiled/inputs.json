@@ -421,7 +421,7 @@
       "description": "Attribute an inference latency, throughput or batch RTF limit to a measured dependency. Use when a profile shows a hotspot but its impact on the target metric is uncertain, or a candidate improves a local signal without moving the objective."
     },
     "files": {
-      "SKILL.md": "19fd01f8183b1ae10c2cc4bf1d863f12b805354331f4a3fb7fda67e3f02d16d2",
+      "SKILL.md": "2c873dd4e1ce583005b78a87e57605e04a79a58905869b6d88c3e4947c32e7b6",
       "references/trace-evidence.md": "8135413a96ddbb35a3bb01bd42f71aeb7ba5bcdaeda419e54778dcba1b4c335e"
     }
   },
@@ -643,7 +643,7 @@
       "description": "Decision guide for writing custom inference kernels: when to write one, which framework to choose (Triton, CuTe DSL, CUDA C++, AscendC/TileIR), universal correctness rules that apply regardless of framework, and the verify-before-benchmark workflow. Use before starting any kernel implementation to avoid common correctness and performance pitfalls.\n"
     },
     "files": {
-      "SKILL.md": "c6a4ef16ca5b0daf3b69221788eceafac33709a063a0885cd2e3dff315c81643",
+      "SKILL.md": "d951ce61f7d5291a1c7511812810f0a58e10b01ad1dc76e6001002be9acc4f9a",
       "cases/causal-conv1d-dispatch-state.md": "2eb67dd522021bb2234616d7f660e6ba99acb43676f48cb23141bc69bf3e0029",
       "cases/hf-qwen35-gdn-binding.md": "b3a55af3f45f01c48e1cb18c8b029e5949a494c3e51dc444a5cccbad9acbba0a",
       "cases/sglang-gdn-source-contract.json": "5237ac437eb76e910bb1d08bfcc364b87dea1b947de5e67eebce511ea1ef1d23",
@@ -970,10 +970,11 @@
       "references/papers-20261015/references/inferencebench.md": "21f47111197a0b7f8d6384ea918d139dc8318a62ca3313ce060048271f50b639",
       "references/papers-20261015/references/prior-coverage.md": "35d47ac078591221fcb666219bcd824f9400fc17aafecdc0499d8336f7178238",
       "references/papers-20261015/references/vidur.md": "d38602af5219f5feeb49e6cd6bf53d66098c77fad141dae676f1d8a6743cf25d",
-      "references/roofline-contract.md": "419ec4bcaec45ac579a133bce083d4f48779f26e664d7a86f720fa65f343b1d1",
+      "references/roofline-contract.md": "e3ca119fe895aa1f0911855cc7f03ebc1099be0d366f0ee75cd399d3a9da0ceb",
       "references/roofline-example.json": "597cd3205df043cff3ae9d15924c77934e8d8eb300c00c4840f6bb2921f90faf",
+      "references/sm90-sm100-operator-sol.json": "eb71f9c350899124a17d7be26c96d1300371bc95fdc57b3bb79a48809644a497",
       "references/xllm-pd-handoff.md": "66226190ab90cab2057cdd867714725a084396fa9ccaa87efab8b14ca021bd2a",
-      "scripts/roofline.py": "524de48a6764401695fe1444f1fa3d38f363069b0cd2fba4715a86ca4b28a5d4"
+      "scripts/roofline.py": "bf64167a3d004cbd4d79e4fa9ea9b853f80e7d9b44628793a07fdeeeeade8923"
     }
   },
   "plan-activation-residency": {
@@ -1071,13 +1072,25 @@
       "sub-skills/training-and-data/scripts/tiny_training.py": "46af58f6ba0c7d69373efc416fcc2ae8dcada717ed29336ac84f84857b1240bb"
     }
   },
+  "reason-blackwell-kernels": {
+    "header": {
+      "name": "reason-blackwell-kernels",
+      "description": "Reason about Blackwell SM100/SM100a CUDA inference kernels using tcgen05 (UMMA) asynchronous execution, Tensor Memory (TMEM) lifetimes and column budgets, 1-CTA vs 2-CTA cluster MMA, Cluster Launch Control (CLC) scheduling, native block-scaled FP8/NVFP4/MXFP4 MMA, and Hopper-to-Blackwell migration pitfalls. Use for a B200/GB200-family kernel diagnosis or an SM90-to-SM100 portability check; candidate guidance with no local GPU validation."
+    },
+    "files": {
+      "SKILL.md": "3591f2b23bdb1e96fbc125b24a14702fb194ab45a44c8883bfb892e7b95072e2",
+      "references/block-scaled-fp4-fp8.md": "d7f676eae44e46197e621954671c19031bc4da8f840b846117401d9ffbcf3ed0",
+      "references/clc-and-scheduling.md": "e85f687961ffec426b5b5ef9a2a38d7ccb2d3389706e96a269ed53273a7b58c1",
+      "references/tcgen05-and-tmem.md": "74fc92bea8627d97d11218be4b1268e4bd9a6c4ab19331c51d68be82642cf6b9"
+    }
+  },
   "reason-hopper-kernels": {
     "header": {
       "name": "reason-hopper-kernels",
       "description": "Reason about Hopper SM90 CUDA GEMM kernels using TMA and mbarrier lifetimes, WGMMA warpgroup participation, register and pipeline budgets, layouts, software scheduling and FP8 scaling. Use for an H100/H200-family kernel diagnosis or a Blackwell-to-Hopper applicability check; source-derived candidate guidance with no local GPU validation."
     },
     "files": {
-      "SKILL.md": "1bbc5031877458f771482d5faf5e2bfa040a2c7f52c63ed43aa847325b7405eb",
+      "SKILL.md": "904f2a1cfa446d949baf67ac247044aaf44e11cb977cc4d3f6603f693317925e",
       "references/fp8.md": "31d9c211c11c2224007abbdcd4059913c4a54833fe2d2f926411c5238fcd3501",
       "references/licenses/cutlass-bsd.md": "42fec630f410aa308f70a51a89fadcd19586fa620f9831a32bee528a9a10000e",
       "references/licenses/deepgemm-mit.md": "6c73a30c14a2938abaa6afe98ebb19e6d81dac5bd4ace0cb05c61c20afa37b85",
