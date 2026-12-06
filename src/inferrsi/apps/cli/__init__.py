@@ -278,7 +278,7 @@ def _box_search_runtime(args):
         raise ValueError("--box-lease-dir requires --box-profile")
     from ...harness.executor.device_lease import DeviceLease, resolve_box_lease_dir
 
-    resolved_lease = resolve_box_lease_dir(lease_dir)
+    resolved_lease = resolve_box_lease_dir(lease_dir, require_env=True)
     profiles = {}
     for path in profile_paths:
         profile = _box_search_profile(path)

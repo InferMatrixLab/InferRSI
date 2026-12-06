@@ -15,12 +15,16 @@ def _validate_lease_dir(path: Path, label: str) -> Path:
     return path.resolve()
 
 
-def resolve_box_lease_dir(explicit: Path | None = None) -> Path:
+def resolve_box_lease_dir(
+    explicit: Path | None = None, *, require_env: bool = True,
+) -> Path:
     """Resolve the shared host-local Box DeviceLease root.
 
     When ``INFERRSI_BOX_LEASE_DIR`` is set by the managed host environment, all CLI
-    and typed-session callers share that namespace; an explicit ``--box-lease-dir``
-    must match it exactly rather than opening a parallel lock/quarantine root.
+    and typed-session callers share that namespace; any explicit directory must match
+    it exactly rather than opening a parallel lock/quarantine root. When
+    ``require_env`` is true (CLI entry), an unset ``INFERRSI_BOX_LEASE_DIR`` fails
+    closed so the CLI cannot create an unshared lease namespace.
     """
     env_raw = os.environ.get(BOX_LEASE_DIR_ENV)
     if env_raw is not None:
@@ -30,10 +34,14 @@ def resolve_box_lease_dir(explicit: Path | None = None) -> Path:
         if explicit is not None:
             explicit_root = _validate_lease_dir(explicit, "--box-lease-dir")
             if explicit_root != env_root:
-                raise ValueError(f"--box-lease-dir does not match {BOX_LEASE_DIR_ENV}")
+                raise ValueError(f"Box lease directory does not match {BOX_LEASE_DIR_ENV}")
         return env_root
+    if require_env:
+        raise ValueError(
+            f"CLI Box search requires {BOX_LEASE_DIR_ENV} to bind the shared host lease root"
+        )
     if explicit is None:
-        raise ValueError(f"--box-profile requires --box-lease-dir or {BOX_LEASE_DIR_ENV}")
+        raise ValueError(f"Box search requires a DeviceLease or {BOX_LEASE_DIR_ENV}")
     return _validate_lease_dir(explicit, "--box-lease-dir")
 
 
