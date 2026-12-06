@@ -216,12 +216,27 @@ def test_group_finalize_drops_retired_references_before_empty_cache(tmp_path, mo
     class Sentinel:
         pass
 
+    reset_observations: list[dict[str, bool]] = []
+
     class UpdatableCaptured(Captured):
         def __init__(self, offset, payload):
             super().__init__(offset)
             self.tasks = [payload, self]
             self.provider_sizes = {payload: offset}
             self.capture_resources = {"payload": payload, "self": self}
+
+        def reset(self):
+            assert self.tasks == []
+            assert self.provider_sizes == {}
+            assert self.capture_resources == {}
+            reset_observations.append(
+                {
+                    "tasks_empty": not self.tasks,
+                    "provider_sizes_empty": not self.provider_sizes,
+                    "capture_resources_empty": not self.capture_resources,
+                }
+            )
+            super().reset()
 
     mod_name = "box_finalize_release_target"
     mod_path = tmp_path / f"{mod_name}.py"
@@ -341,6 +356,13 @@ def test_group_finalize_drops_retired_references_before_empty_cache(tmp_path, mo
         assert service.group_finalize(uninstall_cmd) is True
 
         assert len(empty_cache_snapshots) == 1
+        assert reset_observations == [
+            {
+                "tasks_empty": True,
+                "provider_sizes_empty": True,
+                "capture_resources_empty": True,
+            }
+        ]
         assert empty_cache_snapshots[0] == {
             "baseline_graph": True,
             "baseline_pool": True,
@@ -398,6 +420,18 @@ def test_group_finalize_drops_retired_references_before_empty_cache(tmp_path, mo
         rollback_reply = decode(service.group_rollback(fail_cmd))
         assert rollback_reply["code"] == "rolled_back"
         assert len(empty_cache_snapshots) == 1
+        assert reset_observations == [
+            {
+                "tasks_empty": True,
+                "provider_sizes_empty": True,
+                "capture_resources_empty": True,
+            },
+            {
+                "tasks_empty": True,
+                "provider_sizes_empty": True,
+                "capture_resources_empty": True,
+            },
+        ]
         assert empty_cache_snapshots[0] == {
             "baseline_graph": True,
             "baseline_pool": True,
