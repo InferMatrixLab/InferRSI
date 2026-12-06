@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import subprocess
@@ -175,7 +176,37 @@ def main(scenario: str, params_path: str) -> int:
         run_store._transaction = _exit_before_commit
         store.claim(attempt, digest)
         return 1
+    if scenario == "crash-after-registration":
+        transaction = run_store._transaction
+
+        @contextmanager
+        def exit_after_commit(conn, begin="BEGIN IMMEDIATE"):
+            with transaction(conn, begin):
+                yield
+            _exit()
+
+        run_store._transaction = exit_after_commit
+        store.claim(attempt, digest)
+        return 1
     claim = store.claim(attempt, digest)
+    if scenario == "hold":
+        kind = params["kind"]
+        receipt = None
+        if kind != "none":
+            phase = {"unknown": "running", "recovery": "recovery_required"}.get(kind, kind)
+            payload = make_payload(attempt, digest, 1, phase)
+            if kind == "unknown":
+                payload["side_effect_unknown"] = True
+            committed = claim.commit(payload)
+            receipt = {
+                "record_ref": committed.record_ref,
+                "payload_sha256": hashlib.sha256(committed.payload_bytes).hexdigest(),
+            }
+        (work / "owner-result.json").write_text(json.dumps(receipt), encoding="utf-8")
+        (work / "ready").touch()
+        _wait_for(work / "release")
+        claim.release()
+        return 0
     if scenario == "side-effect":
         (work / "side-effect.txt").write_text("external side effect", encoding="utf-8")
         os._exit(CRASH)
@@ -185,6 +216,16 @@ def main(scenario: str, params_path: str) -> int:
     if scenario == "lost-response":
         claim.commit(make_payload(attempt, digest, 1, "finished"))
         os._exit(CRASH)
+    if scenario == "crash-after-append":
+        append = store._append
+
+        def append_then_exit(*args):
+            append(*args)
+            _exit()
+
+        store._append = append_then_exit
+        claim.commit(make_payload(attempt, digest, 1, "finished"))
+        return 1
     ref = run_store.artifact_ref(params["namespace"], ARTIFACT, ARTIFACT_MEDIA_TYPE)
     payload = make_payload(attempt, digest, 1, "finished", artifact_ref=ref)
     if scenario == "crash-temp":
