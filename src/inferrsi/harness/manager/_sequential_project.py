@@ -14,8 +14,12 @@ from ..evaluator.reference_guard import (
     evaluate_reference_guard_precheck,
 )
 from ..executor import candidates
-from ..executor._ordinary import execute_project_single_side, inspect_short_reference_check
-from ..executor._sequential_receipt import RECEIPT_VERSION, receipt_mismatches
+from ..executor._ordinary import (
+    RECEIPT_VERSION,
+    execute_project_single_side,
+    inspect_short_reference_check,
+    receipt_mismatches,
+)
 from ..records import knowledge_capture
 from ..records.artifact_primitives import digest, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
