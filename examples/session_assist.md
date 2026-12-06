@@ -1,0 +1,61 @@
+# Ask for help inside one optimization session
+
+An optimization Agent can delegate one question and keep working in the same session. This draft Python example provides two optional helpers. The example uses GPT-6.2 Sol with high reasoning effort for either helper. Apps supplies the provider only when the caller opts in. Manager decides what it can see, runs the permitted operations and returns a short suggestion with a citation. Ordinary session commands keep their existing entry points.
+
+| Helper | When the caller asks | What Manager gives the helper | What comes back |
+| --- | --- | --- | --- |
+| Knowledge | After diagnosis in a project that allows knowledge. “Where is CPU quota documented?” | The question. The helper proposes a query, sees up to five local Find previews and selects a hit. Manager runs the pinned Read supplied by that Find. | A suggestion citing bytes from a delivered resource, its revision and the session Read receipt. |
+| Analysis | When the caller has a measurement summary. “Copy took 8 ms and compute took 2 ms. What should I measure next?” | The question and the caller-selected measurement text. The helper can suggest checking overlap and point to the observation it used. | A suggestion citing bytes from that input and its digest. The caller decides whether to record a diagnosis through the existing workflow. |
+
+```mermaid
+flowchart LR
+    P[Current Agent or CLI host] -->|1. Ask one question| M[Session Manager]
+    M -->|2K. Question or previews| K[Knowledge subagent]
+    K -->|3K. Query or chosen hit| M
+    M -->|4K. Scoped Find or pinned Read| R[Knowledge]
+    R -->|5K. Hits or delivered bytes| M
+    M -->|6K. Delivered excerpts| K
+    K -->|7K. Suggestion and quote| M
+    M -->|2A. Measurement excerpt| A[Analysis subagent]
+    A -->|3A. Hypothesis and quote| M
+    M -->|8K or 4A. Checked citation and advice| P
+```
+
+On the knowledge branch, steps 2K–5K run once for Find and once for Read. Manager sends the delivered excerpts to the knowledge helper for its suggestion. On the analysis branch, the measurement can be discussed before the first diagnosis. Only the caller can adopt a suggestion and proceed through diagnosis, candidate edits or a round. For instance, the caller can pass its chosen bottleneck and evidence file to `inferrsi session diagnose`. The existing [Analyzer](../src/inferrsi/harness/analyzer/__init__.py) checks the supplied draft and Manager records it. A matching quote establishes what the helper saw. Its interpretation still needs review.
+
+## Try the two paths
+
+Run the example tests after installing InferRSI's development dependencies:
+
+```bash
+python -m pytest -q tests/apps/test_session_assist.py
+```
+
+The tests create real sessions and use scripted model replies. For live inference, sign into the Codex CLI. From the checkout, point the example at an active session. Each command opts into a single Sol consultation:
+
+```bash
+python -m examples.session_assist_sol --session "$SESSION" \
+  --question "Which cgroup v2 files show CPU quota or throttling?"
+
+python -m examples.session_assist_sol --session "$SESSION" \
+  --question "What should I measure before optimizing copies?" \
+  --measurement "Copy occupied 8 ms and compute occupied 2 ms. Overlap was not recorded."
+```
+
+Python callers can independently pass `provider=sol` to `research` or `analyze`.
+
+The [example adapter](session_assist_sol.py) starts a fresh ephemeral Codex invocation for each call with structured output and a 180-second timeout. The Manager supplies each turn’s inputs and retains the search and read handles. The knowledge adapter handles three calls. For `query` it returns search text. For `select` it receives an ordered list of previews and returns a zero-based index or `None`. For `advise`, both adapters receive the question and a list of excerpt strings. They return `None` to abstain, or an object such as:
+
+```json
+{"excerpt": 0, "quote": "copy 8 ms", "suggestion": "Measure copy/compute overlap before changing the transfer path."}
+```
+
+Omitting a role's provider returns `disabled` before opening the session. An explicit abstention or empty delivery returns `no_evidence`. Manager rejects unknown indices, invented quotes and stale session scope. A provider error propagates to the caller. A knowledge consultation can leave normal Find/Read receipts, even if the model abstains or fails. An analysis consultation creates no diagnosis.
+
+## Scope of the draft
+
+This synchronous prototype targets a single active caller. It bounds the knowledge path to one local Find, one pinned Read and one advice call. Advice can cite up to the first 4 KiB of each of three text resources in the delivery. Offsets are UTF-8 byte offsets in the cited receipt resource or the original measurement text. Analysis evidence is caller-supplied. The digest lets the caller match the input again.
+
+The Manager rechecks session scope between calls and before returning. Durable request IDs, atomic admission across multiple callers, a deadline for the entire consultation, cancellation and cost accounting remain open before exposing a public CLI. A configured provider sees the question and permitted excerpts; Apps owns provider selection, permission to send those data and credentials. The external task Agent, existing Analyzer checks and Evaluator retain their current responsibilities.
+
+[Manager implementation](../src/inferrsi/harness/manager/_session_assist.py) · [Python client](session_assist.py) · [Executable examples](../tests/apps/test_session_assist.py)
