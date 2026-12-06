@@ -726,33 +726,100 @@ def test_native_admission_stage_ledger_commits_before_terminal_response_frame(
 
         # 2. App suspends AFTER terminal 200 frame while client immediately runs finish_stage().
         release_app = asyncio.Event()
-        terminal_delivered = asyncio.Event()
+        app_suspended = asyncio.Event()
 
         async def delayed_return_app(_scope, _receive, send):
             await send({"type": "http.response.start", "status": 200, "headers": []})
             await send({"type": "http.response.body", "body": b"ok", "more_body": False})
+            app_suspended.set()
             await release_app.wait()
 
-        async def client_send(message):
-            if (
-                message.get("type") == "http.response.body"
-                and not message.get("more_body", False)
-            ):
-                terminal_delivered.set()
+        async def noop_send(_message):
+            pass
 
         mw_delayed = BoxAdmissionMiddleware(delayed_return_app)
         gate.begin_stage(
             stage_id="st-delayed", activation_id="act-1", generation=1,
             limit=1, deadline_epoch=time.time() + 10.0,
         )
-        task = asyncio.create_task(mw_delayed(scope, receive, client_send))
-        await terminal_delivered.wait()
+        task = asyncio.create_task(mw_delayed(scope, receive, noop_send))
+        await app_suspended.wait()
         # Client runs finish_stage BEFORE delayed_return_app returns!
         delayed_records = gate.finish_stage("st-delayed")
         release_app.set()
         await task
         assert len(delayed_records) == 1
         assert delayed_records[0]["stage_id"] == "st-delayed"
+
+        # 2b. Concurrent finish_stage() invoked while terminal frame send is still pending waits
+        # boundedly for confirmation and still observes the committed record.
+        import threading
+
+        send_entered = threading.Event()
+        allow_send_return = threading.Event()
+
+        async def slow_send(message):
+            if message.get("type") == "http.response.body" and not message.get("more_body", False):
+                send_entered.set()
+                await asyncio.to_thread(allow_send_return.wait, 5.0)
+
+        gate.begin_stage(
+            stage_id="st-concurrent-finish", activation_id="act-1", generation=1,
+            limit=1, deadline_epoch=time.time() + 10.0,
+        )
+        concurrent_result = {}
+
+        def run_finish():
+            assert send_entered.wait(timeout=5.0)
+            concurrent_result["records"] = gate.finish_stage(
+                "st-concurrent-finish", wait_seconds=2.0,
+            )
+
+        finisher = threading.Thread(target=run_finish)
+        finisher.start()
+        send_task = asyncio.create_task(mw_immediate(scope, receive, slow_send))
+        await asyncio.to_thread(send_entered.wait, 5.0)
+        await asyncio.sleep(0.05)
+        allow_send_return.set()
+        await send_task
+        await asyncio.to_thread(finisher.join, 5.0)
+        assert len(concurrent_result["records"]) == 1
+        assert concurrent_result["records"][0]["stage_id"] == "st-concurrent-finish"
+
+        # 2c. Terminal frame BrokenPipeError MUST NOT consume committed quota; a subsequent
+        # successful 200 request in the same limit=1 window MUST be recorded with its own ID.
+        gate.begin_stage(
+            stage_id="st-broken-then-ok", activation_id="act-1", generation=1,
+            limit=1, deadline_epoch=time.time() + 10.0,
+        )
+        failed_headers = {}
+
+        async def broken_terminal_send(message):
+            if message.get("type") == "http.response.start":
+                for k, v in message["headers"]:
+                    failed_headers[k.decode()] = v.decode()
+            elif (
+                message.get("type") == "http.response.body"
+                and not message.get("more_body", False)
+            ):
+                raise BrokenPipeError("client disconnected on terminal frame")
+
+        with pytest.raises(BrokenPipeError):
+            await mw_immediate(scope, receive, broken_terminal_send)
+        assert "x-inferrsi-box-request-id" in failed_headers
+
+        ok_headers = {}
+
+        async def ok_send(message):
+            if message.get("type") == "http.response.start":
+                for k, v in message["headers"]:
+                    ok_headers[k.decode()] = v.decode()
+
+        await mw_immediate(scope, receive, ok_send)
+        recovered_records = gate.finish_stage("st-broken-then-ok")
+        assert len(recovered_records) == 1
+        assert recovered_records[0]["request_id"] == ok_headers["x-inferrsi-box-request-id"]
+        assert recovered_records[0]["request_id"] != failed_headers["x-inferrsi-box-request-id"]
 
         # 3. Negative controls: 500 error, exception before terminal frame, expired stage, isolated.
         async def failing_app(_scope, _receive, send):

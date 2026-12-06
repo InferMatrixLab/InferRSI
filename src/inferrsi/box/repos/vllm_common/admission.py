@@ -131,15 +131,11 @@ class Admission:
             temporary.write_bytes(payload)
             temporary.replace(self.stage_spec)
 
-    def finish_stage(self, stage_id: str) -> list[dict]:
-        with self._ledger_lock():
-            self.stage_spec.unlink(missing_ok=True)
-            if not self.stage_log.is_file():
-                return []
-            raw = self.stage_log.read_text(encoding="utf-8")
-            self.stage_log.write_bytes(b"")
-        records = []
-        for line in raw.splitlines():
+    def _read_ledger_events_locked(self, stage_id: str) -> list[dict]:
+        if not self.stage_log.is_file():
+            return []
+        events = []
+        for line in self.stage_log.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
             try:
@@ -147,8 +143,46 @@ class Admission:
             except ValueError:
                 continue
             if isinstance(item, dict) and item.get("stage_id") == stage_id:
-                records.append(item)
-        return records
+                events.append(item)
+        return events
+
+    def _summarize_ledger_locked(self, stage_id: str) -> tuple[list[dict], set[str]]:
+        pending_entries: dict[str, dict] = {}
+        committed: list[dict] = []
+        resolved: set[str] = set()
+        for item in self._read_ledger_events_locked(stage_id):
+            req_id = item.get("request_id")
+            if not isinstance(req_id, str) or not req_id:
+                continue
+            event = item.get("event")
+            if event == "pending":
+                pending_entries[req_id] = item
+            elif event == "committed":
+                if req_id not in resolved:
+                    resolved.add(req_id)
+                    base = pending_entries.get(req_id)
+                    entry = {**(base or {}), **item}
+                    entry.pop("event", None)
+                    committed.append(entry)
+            elif event == "aborted":
+                resolved.add(req_id)
+        unresolved = set(pending_entries) - resolved
+        return committed, unresolved
+
+    def finish_stage(self, stage_id: str, *, wait_seconds: float = 2.0) -> list[dict]:
+        with self._ledger_lock():
+            self.stage_spec.unlink(missing_ok=True)
+            committed, unresolved = self._summarize_ledger_locked(stage_id)
+        deadline = time.monotonic() + max(0.0, wait_seconds)
+        while unresolved and time.monotonic() < deadline:
+            sleep(min(0.005, max(0.0, deadline - time.monotonic())))
+            with self._ledger_lock():
+                committed, unresolved = self._summarize_ledger_locked(stage_id)
+        with self._ledger_lock():
+            committed, _ = self._summarize_ledger_locked(stage_id)
+            if self.stage_log.is_file():
+                self.stage_log.write_bytes(b"")
+        return committed
 
     def _active_stage(self) -> dict | None:
         try:
@@ -171,9 +205,10 @@ class Admission:
             "request_id": uuid4().hex,
         }
 
-    def record_stage_request(self, ticket: dict, *, route: str, status: int) -> None:
+    def begin_stage_commit(self, ticket: dict, *, route: str, status: int) -> bool:
+        """Reserve an in-flight terminal-frame handoff without consuming committed quota."""
         if self.isolation.exists():
-            return
+            return False
         with self._ledger_lock():
             spec = self._active_stage()
             if (
@@ -182,21 +217,54 @@ class Admission:
                 or spec.get("activation_id") != ticket["activation_id"]
                 or spec.get("generation") != ticket["generation"]
             ):
-                return
-            existing = 0
-            if self.stage_log.is_file():
-                existing = sum(
-                    1 for line in self.stage_log.read_text(encoding="utf-8").splitlines() if line
-                )
-            if existing >= int(ticket["limit"]):
-                return
+                return False
+            committed, _ = self._summarize_ledger_locked(ticket["stage_id"])
+            if len(committed) >= int(ticket["limit"]):
+                return False
             entry = {
+                "event": "pending",
                 "stage_id": ticket["stage_id"],
                 "activation_id": ticket["activation_id"],
                 "generation": ticket["generation"],
                 "request_id": ticket["request_id"],
                 "route": route,
                 "status": status,
+            }
+            with self.stage_log.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(entry, separators=(",", ":")) + "\n")
+                handle.flush()
+            return True
+
+    def confirm_stage_commit(self, ticket: dict) -> bool:
+        """Finalize a pending handoff as committed after terminal-frame delivery succeeds."""
+        with self._ledger_lock():
+            committed, unresolved = self._summarize_ledger_locked(ticket["stage_id"])
+            if ticket["request_id"] not in unresolved:
+                return False
+            if self.isolation.exists() or len(committed) >= int(ticket["limit"]):
+                event_name = "aborted"
+            else:
+                event_name = "committed"
+            entry = {
+                "event": event_name,
+                "stage_id": ticket["stage_id"],
+                "request_id": ticket["request_id"],
+            }
+            with self.stage_log.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(entry, separators=(",", ":")) + "\n")
+                handle.flush()
+            return event_name == "committed"
+
+    def abort_stage_commit(self, ticket: dict) -> None:
+        """Cancel a pending handoff after terminal-frame delivery fails; consumes zero quota."""
+        with self._ledger_lock():
+            _, unresolved = self._summarize_ledger_locked(ticket["stage_id"])
+            if ticket["request_id"] not in unresolved:
+                return
+            entry = {
+                "event": "aborted",
+                "stage_id": ticket["stage_id"],
+                "request_id": ticket["request_id"],
             }
             with self.stage_log.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(entry, separators=(",", ":")) + "\n")
@@ -313,13 +381,24 @@ class BoxAdmissionMiddleware:
                             and response_status is not None
                             and 200 <= response_status < 300
                         ):
-                            # Commit server-side stage attribution BEFORE delivering the terminal
-                            # HTTP body frame so a client receiving the complete 2xx response
-                            # cannot outrace ledger recording when invoking finish_stage().
-                            self.gate.record_stage_request(
+                            # Two-phase handoff around terminal body frame delivery:
+                            # 1) Mark pending before send so a concurrent finish_stage() waits
+                            #    boundedly rather than clearing the ledger early.
+                            # 2) Confirm committed only after send() succeeds; abort on failure so
+                            #    failed deliveries never consume committed stage quota.
+                            pending = self.gate.begin_stage_commit(
                                 stage_ticket, route=path, status=response_status,
                             )
                             recorded = True
+                            try:
+                                await send(message)
+                            except BaseException:
+                                if pending:
+                                    self.gate.abort_stage_commit(stage_ticket)
+                                raise
+                            if pending:
+                                self.gate.confirm_stage_commit(stage_ticket)
+                            return
                         await send(message)
 
                     await self.app(scope, receive, tracked_send)
