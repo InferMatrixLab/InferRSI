@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -166,6 +166,10 @@ class _ResidentSupervisor:
             else ManagedBoxSearch(self.resident_dir, self.spec, self.settings, None)
         )
         self.managed.service_id = bootstrap["service_id"]
+        if bootstrap.get("lease_id"):
+            self.managed.start_identity = replace(
+                self.managed.start_identity, lease_id=bootstrap["lease_id"],
+            )
         self.state = "awaiting_open"
         self.last_activity = time.monotonic()
         self.parent_restored = False
@@ -972,11 +976,25 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
         or proof.get("domain_empty") is not True
     ):
         raise ValueError("Resident cleanup receipt does not confirm domain_empty cleanup")
-    for field in ("instance_id", "lease_id", "service_id", "device", "lease_dir"):
+    for field in ("lease_id", "service_id", "device", "lease_dir"):
         expected = record.get(field)
         actual = proof.get(field)
         if not isinstance(expected, str) or not expected or actual != expected:
             raise ValueError(f"Resident cleanup receipt mismatch for {field}")
+    recorded_instance = record.get("instance_id")
+    if isinstance(recorded_instance, str) and recorded_instance:
+        if proof.get("instance_id") != recorded_instance:
+            raise ValueError("Resident cleanup receipt mismatch for instance_id")
+    else:
+        recorded_startup = record.get("startup_id")
+        if (
+            not isinstance(recorded_startup, str)
+            or not recorded_startup
+            or proof.get("startup_id") != recorded_startup
+            or proof.get("instance_id") is not None
+            or proof.get("startup_incomplete") is not True
+        ):
+            raise ValueError("Resident cleanup receipt mismatch for startup_id")
     for pgid_key in ("service_pgid", "supervisor_pgid"):
         pgid = record.get(pgid_key)
         if type(pgid) is int and pgid > 0 and process_group_empty(pgid) is not True:
@@ -995,7 +1013,8 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
     except BlockingIOError as error:
         raise ValueError("Recorded resident device lease is still held") from error
     return {
-        "instance_id": record["instance_id"],
+        "instance_id": record.get("instance_id"),
+        "startup_id": record.get("startup_id"),
         "lease_id": record["lease_id"],
         "service_id": record["service_id"],
         "device": device,
@@ -1116,6 +1135,8 @@ def verify_and_acquire_resident(
     socket_path = socket_dir / "sup.sock"
     nonce = uuid4().hex
     service_id = uuid4().hex
+    lease_id = uuid4().hex
+    startup_id = uuid4().hex
     bootstrap_path = resident_dir / "supervisor-bootstrap.json"
     spec_kind = "profile" if isinstance(selected_spec, BoxSearchProfile) else "local"
     atomic_write_json(
@@ -1133,6 +1154,8 @@ def verify_and_acquire_resident(
             "idle_timeout_seconds": idle_timeout_seconds,
             "binding": expected_binding,
             "service_id": service_id,
+            "lease_id": lease_id,
+            "startup_id": startup_id,
         },
     )
     owner_record = {
@@ -1145,6 +1168,8 @@ def verify_and_acquire_resident(
         "supervisor_nonce": nonce,
         "supervisor_socket": str(socket_path),
         "service_id": service_id,
+        "lease_id": lease_id,
+        "startup_id": startup_id,
         "lease_dir": str(lease.directory.resolve()),
         "device": selected_spec.device,
         "enrollment_mode": selected_spec.enrollment_mode,

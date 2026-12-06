@@ -662,3 +662,97 @@ def test_session_recover_requires_matching_cleanup_proof_and_clears_unverified_t
         assert again["status"] == "completed", again
     finally:
         assert retire_resident_box(root, timeout=10.0) is True
+
+
+def test_session_recover_handles_early_startup_interruption_before_instance_id(
+    tmp_path, monkeypatch,
+):
+    """When startup fails after writing the initial starting record and before instance_id is
+    recorded, session recover accepts a proof bound to startup_id + lease_id + service_id
+    without relaxing round/final or skipping binding checks."""
+    from inferrsi.harness.executor.serving import box_resident
+
+    root, _, candidates, profile, profile_path, lease = _resident_campaign(tmp_path)
+
+    # Simulate supervisor process dying immediately before creating the UDS or startup-error file.
+    real_popen = box_resident.subprocess.Popen
+
+    def dead_supervisor(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and any("box_resident" in str(part) for part in cmd):
+            return real_popen(
+                [sys.executable, "-c", "import sys; sys.exit(1)"],
+                cwd=kwargs.get("cwd"),
+                stdin=kwargs.get("stdin"),
+                stdout=kwargs.get("stdout"),
+                stderr=kwargs.get("stderr"),
+                start_new_session=True,
+            )
+        return real_popen(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(box_resident.subprocess, "Popen", dead_supervisor)
+    failed = _op(
+        ScreenServiceCandidates(session=root, candidates=(candidates[0][0],)),
+        box_search_profiles={profile.registration: profile}, box_search_lease=lease,
+    )
+    monkeypatch.setattr(box_resident.subprocess, "Popen", real_popen)
+    assert failed["status"] == "inconclusive", failed
+    assert failed["cleanup_verified"] is False
+
+    record = read_owner_record(root)
+    assert record is not None
+    assert record["state"] == "unverified_terminal"
+    assert record.get("instance_id") is None
+    assert isinstance(record.get("startup_id"), str) and record["startup_id"]
+    assert isinstance(record.get("lease_id"), str) and record["lease_id"]
+    # Also simulate quarantine marker left by early startup failure.
+    lease.quarantine(profile.device, "early startup interrupted")
+
+    # Round, final, and proof-less recover stay blocked.
+    with pytest.raises(ValueError, match="cleanup requires reconciliation"):
+        _op(RecoverSession(session=root))
+    with pytest.raises(ValueError, match="cleanup requires reconciliation"):
+        _op(EvaluateSessionRound(
+            session=root, candidate=candidates[0][0], hypothesis="Still blocked",
+        ))
+    with pytest.raises(ValueError, match="cleanup requires reconciliation"):
+        _op(FinalizeSession(session=root, reason="Still blocked"))
+
+    valid_proof = {
+        "schema_version": 1,
+        "status": "completed",
+        "domain_empty": True,
+        "startup_incomplete": True,
+        "startup_id": record["startup_id"],
+        "instance_id": None,
+        "lease_id": record["lease_id"],
+        "service_id": record["service_id"],
+        "device": record["device"],
+        "lease_dir": record["lease_dir"],
+    }
+
+    # Mismatched startup_id, lease_id, or missing startup_incomplete stay rejected.
+    for name, bad_payload in (
+        ("wrong-startup", {**valid_proof, "startup_id": "wrong-startup"}),
+        ("wrong-lease", {**valid_proof, "lease_id": "wrong-lease"}),
+        ("missing-flag", {**valid_proof, "startup_incomplete": False}),
+        ("fake-instance", {**valid_proof, "instance_id": "invented"}),
+    ):
+        bad_path = tmp_path / f"early-{name}.json"
+        atomic_write_json(bad_path, bad_payload)
+        with pytest.raises(ValueError, match="Resident cleanup receipt"):
+            _op(RecoverSession(session=root, cleanup_receipt=bad_path))
+        assert read_owner_record(root)["state"] == "unverified_terminal"
+        with pytest.raises(LeaseError, match="device quarantined"):
+            lease.acquire(profile.device)
+
+    # Matching early-startup proof clears owner record and quarantine cleanly.
+    proof_path = tmp_path / "early-valid-proof.json"
+    atomic_write_json(proof_path, valid_proof)
+    recovered = _op(RecoverSession(session=root, cleanup_receipt=proof_path))
+    assert recovered["state"] == "active"
+    assert recovered["resident_reconciled"]["startup_id"] == record["startup_id"]
+    assert recovered["resident_reconciled"]["instance_id"] is None
+    assert recovered["resident_reconciled"]["quarantine_cleared"] is True
+    assert not (root / "service-search-owner.json").exists()
+    with lease.acquire(profile.device):
+        pass
