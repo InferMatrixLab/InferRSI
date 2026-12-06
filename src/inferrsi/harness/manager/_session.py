@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ..records import service_io
 from ._requests import (
+    ExcludeSessionMechanism,
     ScreenServiceCandidates,
     SessionRequest,
     StartBenchmarkSession,
@@ -29,6 +30,29 @@ _PROJECT_OPTIONS = (
 
 class MissingManagedReferenceGuard(ValueError):
     """A managed launch has not declared its required guard."""
+
+
+def _declares_direction(request) -> bool:
+    return any(getattr(request, key, None) is not None
+               for key in ("mechanism_id", "direction_receipt"))
+
+
+def _frozen_direction_policy(request) -> dict | None:
+    """Validate a declared direction policy against the start budget before anything is written."""
+    from . import _direction_policy as direction_policy
+
+    path = getattr(request, "direction_policy", None)
+    if path is None:
+        return None
+    if request.round_mode != "up_to":
+        raise ValueError("A direction policy requires --round-mode up_to: its attempt cap ends "
+                         "the search before the round budget")
+    policy = direction_policy.freeze(direction_policy.read(path))
+    needed = policy["plateau"]["window"] + len(policy["mechanisms"])
+    if request.rounds < needed or policy["attempt_cap"] > request.rounds:
+        raise ValueError(f"Declare at least {needed} rounds for the plateau window and one attempt "
+                         f"per mechanism, and an attempt_cap of at most {request.rounds}")
+    return policy
 
 
 def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict | None]:
@@ -169,6 +193,7 @@ def run_session(
             raise ValueError("The session time budget must be finite in seconds")
         if request.round_mode not in ("exact", "up_to") or request.knowledge not in ("on", "off"):
             raise ValueError("Choose a supported round mode and knowledge setting")
+        direction = _frozen_direction_policy(request)
         comparison, lifetime, guard = resolve_project_start(request) if project else (
             "task_protocol", "task_protocol", None,
         )
@@ -337,6 +362,10 @@ def run_session(
         plan["service_lifetime"] = {"scope": "task_protocol"}
         if project and request.allow_final_continuation:
             plan["allow_final_continuation"] = True
+        if direction is not None:
+            from . import _direction_policy as direction_policy
+
+            plan[direction_policy.POLICY_KEY] = direction
         if external_knowledge:
             plan["external_knowledge"] = external_knowledge
             plan["external_knowledge_project"] = external_project
@@ -363,6 +392,15 @@ def run_session(
             result["instructions"] += (
                 " Use the returned read_args for external hits. Cite the delivered "
                 "item or read receipt with --knowledge-ref when submitting a candidate."
+            )
+        if direction is not None:
+            result["instructions"] += (
+                " A direction policy is frozen for this session. Rounds proceed as usual "
+                "while its phase is armed. Once session status reports the policy active, "
+                "each round must cite the current decision with --direction-receipt and "
+                "declare the mechanism it implements with --mechanism-id; one decision "
+                "admits one attempt. If the selected direction cannot be implemented, record "
+                "the evidence with session exclude-mechanism instead of submitting."
             )
         return result
 
@@ -398,6 +436,10 @@ def run_session(
             raise ValueError("External round knowledge requires a benchmark or AB/BA campaign")
         if getattr(request, "mechanism_file", None) is not None:
             raise ValueError("Mechanism checks apply to AB/BA project campaign rounds only")
+        if _declares_direction(request):
+            raise ValueError("Direction declarations apply to packaged benchmark rounds only")
+        if isinstance(request, ExcludeSessionMechanism):
+            raise ValueError("Mechanism exclusions apply to packaged benchmark rounds only")
         if getattr(request, "alternative", None) is not None or getattr(
                 request, "selection_reason", None) is not None:
             raise ValueError("Round decision declarations require a benchmark or AB/BA campaign")
@@ -415,6 +457,10 @@ def run_session(
 
         if getattr(request, "mechanism_file", None) is not None:
             raise ValueError("Mechanism checks apply to AB/BA project campaign rounds only")
+        if _declares_direction(request):
+            raise ValueError("Direction declarations apply to packaged benchmark rounds only")
+        if isinstance(request, ExcludeSessionMechanism):
+            raise ValueError("Mechanism exclusions apply to packaged benchmark rounds only")
         if request.action not in ("diagnose", "knowledge-read"):
             result = sequential.run_command(root, request, ranking_policy_for=ranking_policy_for)
             if request.action in ("round", "recover"):
@@ -458,6 +504,8 @@ def run_session(
     resolve_frozen_analysis_policy(plan, service_mode=False)
     if request.action == "status":
         return state.status(root)
+    if request.action == "exclude-mechanism":
+        return state.exclude_mechanism(root, request.mechanism_id, request.reason)
     if request.action == "diagnose":
         return state.record_diagnosis(root, request.bottleneck, request.evidence,
                                       request.step_results)
@@ -498,6 +546,8 @@ def run_session(
                 f"{len(mechanism['expect'])} expectations need {needed} repetitions under "
                 f"--require-explanation; the campaign froze {settings['repetitions']}. "
                 "Declare fewer expectations")
+    if _declares_direction(request) and plan.get("task_source") != "benchmark":
+        raise ValueError("Direction declarations apply to packaged benchmark rounds only")
     result = state.evaluate_round(
         root, candidate=None if final else request.candidate,
         hypothesis="Independent final of the selected candidate" if final else request.hypothesis,
@@ -510,5 +560,7 @@ def run_session(
         mechanism=mechanism,
         continue_after_final=getattr(request, "continue_after_final", None),
         continuation_reason=getattr(request, "continuation_reason", None),
+        mechanism_id=getattr(request, "mechanism_id", None),
+        direction_receipt=getattr(request, "direction_receipt", None),
     )
     return state.continue_static_round(root, result, assess) if not final else result

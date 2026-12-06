@@ -216,7 +216,8 @@ def _session_request(args):
                      else manager.StartBenchmarkSession)
     else:
         operations = (
-            manager.BaselineSession, manager.DiagnoseSession, manager.EvaluateSessionRound,
+            manager.BaselineSession, manager.DiagnoseSession,
+            manager.EvaluateSessionRound, manager.ExcludeSessionMechanism,
             manager.FinalizeSession, manager.ProfileSession,
             manager.ReadSessionKnowledge, manager.RecoverSession, manager.RefreshSessionReferences,
             manager.ResumeSession, manager.ScreenServiceCandidates, manager.SessionStatus,

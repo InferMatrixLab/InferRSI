@@ -12,6 +12,27 @@
 
 ### Added
 
+- Packaged-task sessions accept an opt-in direction policy (Refs #947):
+  `session start benchmark --direction-policy policy.json --round-mode up_to`. After the
+  Agent-chosen search meets the frozen plateau rule, each `session round` cites the
+  controller's current decision with `--direction-receipt` and declares its mechanism with
+  `--mechanism-id`; one decision admits one attempt. A direction that cannot be implemented is
+  excluded with `session exclude-mechanism --mechanism-id ... --reason ...`: the exclusion is
+  logged, the policy reselects from the remaining declared mechanisms without spending an
+  attempt, and it stops with the incumbent retained when none remains. The rule is UCB: it
+  tries each untried mechanism first, then follows the index, and ties break in declaration
+  order. A conclusive round rewards its mechanism with the relative gain
+  of an adopted candidate, an inconclusive one only spends the attempt cap, and a new
+  diagnosis starts a new statistics epoch. Round records, `session status` and
+  `summary.json` carry the binding and statistics, including the count of effective UCB
+  exposures, which every load recomputes from the retained rounds and checks against the
+  decisions; `summary.json` also replays a round-robin sequence beside the selected
+  one as a diagnostic. `session start benchmark`
+  gains `--round-mode up_to`, which lets `final` run before the round budget with an
+  explicit `--reason`. `tools/direction_alpha_replay.py` shows the scale of the UCB
+  coefficient on synthetic rewards and reproduces the pull patterns published on the
+  governing Issue. See the
+  [direction policy guide](docs/guides/optimization-direction-policy.md).
 - `tools/phibench_ab.py` runs a Φ-Bench A/B batch with one command: it draws
   tasks in the suite's type mix, runs plain Codex and Codex + InferRSI per task
   in an isolated run directory, retries unfinished arms on `--resume`, and

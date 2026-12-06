@@ -60,6 +60,9 @@ cleanup margin; increase all related budgets together when longer queues are exp
 Final evaluation reserves one evaluation timeout from the total budget by
 default; `--final-reserve-seconds` changes that explicit reservation. Use
 `--knowledge off` for a condition that disables managed knowledge retrieval.
+A packaged session runs `exact` rounds unless `--round-mode up_to` lets `final`
+run before the round budget with an explicit stop reason; a
+[direction policy](../guides/optimization-direction-policy.md) requires `up_to`.
 
 ## Diagnose the bottleneck and propose a change
 
@@ -141,6 +144,20 @@ Repeat this operation until the declared round budget is consumed. Use
 `session status --session ./outputs/qwen-rsi` to inspect progress. Each call
 evaluates a newly retained candidate snapshot and returns independent feedback.
 Refresh the diagnosis when new measurements identify a different bottleneck.
+
+### Hand later rounds to a direction policy
+
+After the search has plateaued under a frozen rule, an optional direction policy
+chooses which declared mechanism each later round tests. Start with
+`--direction-policy <policy.json>` and `--round-mode up_to`. While the policy is
+`armed`, rounds proceed as above. Once `session status` reports it `active`, each
+`session round` must cite the current decision with `--direction-receipt` and
+declare the mechanism it implements with `--mechanism-id`; one decision admits
+one attempt. A direction that cannot be implemented is recorded with
+`session exclude-mechanism --mechanism-id ... --reason ...`; the policy then
+reselects without spending an attempt. After the declared attempt cap only
+`final` remains. See the
+[direction policy guide](../guides/optimization-direction-policy.md).
 
 ### A failed experiment can leave a usable best candidate
 

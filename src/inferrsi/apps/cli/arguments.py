@@ -264,7 +264,12 @@ def _optimization_start(start, *, project):
             "--candidate-target-path",
             help="Logical target relative path for single-file candidate pre-check routing",
         )
-        start.set_defaults(round_mode="exact")
+        start.add_argument("--round-mode", choices=("exact", "up_to"), default="exact",
+                           help="up_to lets final run before the round budget with an explicit "
+                                "stop reason; --direction-policy requires it")
+        start.add_argument("--direction-policy", type=Path, metavar="JSON",
+                           help="Freeze a direction-selection policy for this session: "
+                                "declared mechanisms, plateau rule and attempt cap")
     start.add_argument("--session", "--directory", dest="session", type=Path, required=True)
     start.add_argument("--rounds", type=int, required=True)
     start.add_argument("--max-minutes", type=float, required=True)
@@ -321,6 +326,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
     actions = ("status", "diagnose", "round", "final", "recover")
     if not typed_start:
         actions += ("knowledge-read",)
+    if not historical:
+        actions += ("exclude-mechanism",)
     if historical:
         actions += ("knowledge",)
     if project:
@@ -353,6 +360,12 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                 help="Shared host-local directory for exclusive Box DeviceLease locks "
                      "(must match INFERRSI_BOX_LEASE_DIR when set)",
             )
+        if name == "exclude-mechanism":
+            stage.add_argument("--mechanism-id", metavar="ID", required=True,
+                               help="The selected direction that cannot be implemented")
+            stage.add_argument("--reason", required=True,
+                               help="Evidence that the direction is infeasible; the policy "
+                                    "reselects without spending an attempt")
         if name == "round":
             stage.add_argument("--candidate", type=Path, required=True)
             stage.add_argument("--hypothesis", required=True)
@@ -370,6 +383,12 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                      "a local Read receipt from this session and the current reference epoch")
             stage.add_argument("--mechanism-file", type=Path,
                                help="JSON mechanism with expected region/counter directions")
+            stage.add_argument("--mechanism-id", metavar="ID",
+                               help="Declare the mechanism this round implements (every round "
+                                    "of a session with an active direction policy)")
+            stage.add_argument("--direction-receipt", metavar="ID",
+                               help="Cite the current decision of session status; one decision "
+                                    "admits one attempt")
             if project:
                 stage.add_argument("--continue-after-final", metavar="ATTEMPT_ID",
                                    help="Reopen a project campaign after this failed final")

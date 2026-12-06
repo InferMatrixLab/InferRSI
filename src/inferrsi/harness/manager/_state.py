@@ -31,6 +31,7 @@ from ..records.evidence import bounded_record_bytes
 from ..records.usage import normalize_usage, usage_totals
 from . import _attempt_recovery as attempt_recovery
 from . import _diagnosis_trace as diagnosis_trace
+from . import _direction_policy as direction_policy
 from . import _l1_manifest
 from . import _l1_worker as l1_worker
 from . import _service_stages as stages
@@ -91,6 +92,7 @@ def initialize(root: Path, plan: dict) -> dict:
     reserve = plan["final_reserve_seconds"]
     if type(reserve) not in (int, float) or not 0 < reserve < plan["max_seconds"]:
         raise ValueError("Final reserve must fit within the total time budget")
+    policy = direction_policy.frozen(plan)
     started = time.time()
     plan["baseline_sha256"] = candidates.identity(root / plan["baseline_path"])
     atomic_write_json(root / "plan.json", plan)
@@ -102,6 +104,9 @@ def initialize(root: Path, plan: dict) -> dict:
                  "sha256": plan["baseline_sha256"],
                  "score": plan["selection"]["initial_score"], "kind": "baseline"},
     }
+    if policy is not None:
+        state[direction_policy.STATE_KEY] = direction_policy.initial(
+            policy, state, direction_policy.ARMED)
     atomic_write_json(root / "campaign.json", {
         "campaign_id": root.name, "managed_optimization": True,
         "plan_digest": digest(plan), "task": plan["task"],
@@ -216,7 +221,7 @@ def _load(root, *, read_only=False):
         if any(observation.get(key) != record.get(key)
                for key in ("candidate_id", "hypothesis", "strategy", "alternatives",
                            "selection_reason", "static_check", "pre_check",
-                           "continuation", "selected_at_final")):
+                           "continuation", "selected_at_final", direction_policy.STATE_KEY)):
             raise ValueError("Round submission differs from the retained observation")
         if any(observation.get(key) != record.get(key) for key in ("knowledge_refs", "contexts")):
             raise ValueError("Round knowledge attribution differs from the retained observation")
@@ -257,6 +262,8 @@ def _load(root, *, read_only=False):
         _recovery_snapshot(root, gate)
     for reference in state.get("recovery_confirmations", ()):
         attempt_recovery.retained(root, reference, reference["attempt"])
+    if (direction_policy.STATE_KEY in state or direction_policy.POLICY_KEY in plan):
+        direction_policy.verify(state, plan)
     return plan, state
 
 
@@ -389,6 +396,11 @@ def _ordinary_status(root, plan, state):
                        else "search_budget_exhausted_incomplete_session")
     if remaining <= 0 and state["state"] == "active":
         next_action = "deadline_exhausted_incomplete_session"
+    policy, direction = _direction(plan, state)
+    if (direction is not None and direction["phase"] == direction_policy.EXHAUSTED
+            and final_eligible and remaining > 0):
+        # The attempt cap ends the search early; an expired deadline still wins.
+        next_action = "independently_retest_selected_candidate_with_final"
     if state["pending"] is not None:
         next_action = static_round.recovery_action(state["pending"])
     if state["state"] in ("completed", "blocked"):
@@ -434,11 +446,89 @@ def _ordinary_status(root, plan, state):
         **project_continuation, **history,
         **({"external_knowledge": plan["external_knowledge"]} if "external_knowledge" in plan
            else {}),
+        **({direction_policy.STATE_KEY: direction_policy.view(
+            direction, policy, state, plan["selection"]["direction"])}
+           if direction is not None else {}),
         "latest_observation": static_round.latest(state, "rounds"),
         "diagnosis": diagnosis,
         **({"retrieval_guidance": guidance} if guidance is not None else {}),
         "summary": str(root / "summary.json") if state["final"] is not None else None,
     }
+
+
+def _direction(plan, state):
+    """The frozen direction policy and its statistics, when the session carries a policy."""
+    policy = direction_policy.frozen(plan)
+    if policy is None:
+        return None, None
+    return policy, state[direction_policy.STATE_KEY]
+
+
+def _advance_direction(plan, state):
+    """Re-evaluate the direction policy after the session state changed in memory."""
+    policy, direction = _direction(plan, state)
+    if direction is not None:
+        diagnosis = _diagnosis(state)
+        direction_policy.advance(direction, policy, state, plan,
+                                 diagnosis["id"] if diagnosis else None)
+
+
+def _admit_direction(plan, state, number, mechanism_id, receipt_id):
+    """Bind one submission to the outstanding decision before anything is retained or run."""
+    policy, direction = _direction(plan, state)
+    declared = mechanism_id is not None or receipt_id is not None
+    if policy is None:
+        if declared:
+            raise ValueError("Direction declarations require a session with a direction policy")
+        return None
+    if direction["phase"] != direction_policy.ACTIVE:
+        if direction["phase"] == direction_policy.EXHAUSTED:
+            raise ValueError(f"Direction policy stopped: {direction['stop']['reason']}; run "
+                             "session final")
+        if declared:
+            raise ValueError("The direction policy is not active for this round")
+        return None
+    if any(not isinstance(value, str) or not value.strip() for value in (mechanism_id, receipt_id)):
+        raise ValueError("Declare the selected mechanism with --mechanism-id and cite the "
+                         "current decision with --direction-receipt")
+    diagnosis = _diagnosis(state)
+    receipt = direction["receipt"]
+    diagnosis_id = diagnosis["id"] if diagnosis else None
+    if receipt is None or receipt["id"] != receipt_id or not direction_policy.current(
+            receipt, direction_policy.binding(state, number, diagnosis_id), direction["epoch"]):
+        raise ValueError("Stale direction receipt; read session status for the current decision")
+    if mechanism_id != receipt["mechanism_id"]:
+        raise ValueError(f"Declared mechanism {mechanism_id} is not the direction of receipt "
+                         f"{receipt_id}")
+    direction["attempts"] += 1
+    direction["receipt"] = None  # One decision admits one attempt.
+    return {"receipt": receipt_id, "epoch": direction["epoch"], "kind": receipt["kind"],
+            "mechanism_id": mechanism_id, "available": list(receipt["available"]),
+            "excluded": list(receipt["excluded"])}
+
+
+def exclude_mechanism(root: Path, mechanism_id: str, reason: str) -> dict:
+    """Record a verified infeasible direction; the policy reselects within the same budgets."""
+    with _locked(root):
+        plan, state = _load(root)
+        policy, direction = _direction(plan, state)
+        if policy is None:
+            raise ValueError("Mechanism exclusions require a session with a direction policy")
+        _active(state, reserve=plan["final_reserve_seconds"])
+        receipt = direction["receipt"]
+        if direction["phase"] != direction_policy.ACTIVE or receipt is None:
+            raise ValueError("No outstanding direction decision; read session status")
+        if mechanism_id != receipt["mechanism_id"]:
+            raise ValueError(f"Mechanism {mechanism_id} is not the direction of receipt "
+                             f"{receipt['id']}")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("Record the evidence that makes the direction infeasible")
+        direction_policy.exclude(direction, mechanism_id, reason, time.time())
+        # The replacement decision is issued in the same state write; no attempt is spent.
+        _advance_direction(plan, state)
+        atomic_write_json(root / "state.json", state)
+        atomic_write_json(root / "summary.json", _summary(root, plan, state))
+        return status(root)
 
 
 def _active(state, *, reserve=0):
@@ -584,6 +674,7 @@ def _retain_diagnosis(root, plan, state, bottleneck, evidence, step_results):
     if step_results is not None:
         diagnosis.update(trace_paths={}, step_results=read_step_results(step_results))
     state.setdefault("diagnoses", []).append(diagnosis)
+    _advance_direction(plan, state)
     diagnosis_trace.save_state(root, state, atomic_write_json)
     return {"diagnosis": diagnosis}
 
@@ -1041,6 +1132,7 @@ def _summary(root, plan, state):
     rounds = state["rounds"]
     final = state["final"]
     selected = final.get("selected_at_final", state["best"]) if final else state["best"]
+    policy, direction = _direction(plan, state)
     return {
         "schema_version": 1, "task": plan["task"], "condition": plan["condition"],
         "state": state["state"], "planned_rounds": plan["round_limit"],
@@ -1062,6 +1154,8 @@ def _summary(root, plan, state):
         "session_usage_export": final.get("observations") if final else None,
         "knowledge_deliveries": _knowledge_summary(
             state["contexts"], lambda ref: knowledge_capture.read_retained(root, ref)),
+        **({direction_policy.STATE_KEY: direction_policy.report(direction, policy, state)}
+           if direction is not None else {}),
         "curve": [
             {"round": index + 1, "hypothesis": item["hypothesis"],
              "assessment": item["assessment"], "best_score": item["best_after"]["score"],
@@ -1164,6 +1258,9 @@ def _settle(root, plan, state, pending, execution, assess, *, static_rejection=N
                                "score": assessment["score"], "best_score_before": best_score}
         record["best_after"] = dict(state["best"])
         state["rounds"].append(record)
+        if record.get(direction_policy.STATE_KEY) is not None:
+            direction_policy.settle(state[direction_policy.STATE_KEY], record,
+                                    plan["selection"]["direction"])
     else:
         if plan.get("allow_final_continuation"):
             state.setdefault("final_attempts", []).append(record)
@@ -1195,6 +1292,8 @@ def _publish_attempt(root, plan, state, record):
     if state["state"] in ("completed", "blocked"):
         state["settled_at"] = time.time()
     state["pending"] = None
+    # The round records are final, so the next decision is issued in the same state write.
+    _advance_direction(plan, state)
     observation = root / record["path"] / "observation.json"
     durable_write_json(observation, record)
     if not service_io.is_service_record(plan):
@@ -1870,7 +1969,8 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
                    usage: Path | None, execute, assess, final=False, reason=None,
                    strategy=None, knowledge_refs=None, alternatives=None, selection_reason=None,
                    mechanism: dict | None = None, continue_after_final: str | None = None,
-                   continuation_reason: str | None = None) -> dict:
+                   continuation_reason: str | None = None, mechanism_id=None,
+                   direction_receipt=None) -> dict:
     with _locked(root):
         plan, state = _load(root)
         reserve = 0 if final else plan["final_reserve_seconds"]
@@ -1914,6 +2014,9 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
             raise ValueError("Selection reason must be a nonempty declaration")
         if knowledge_refs is not None:
             _validate_knowledge_refs(root, state["contexts"], knowledge_refs)
+        # An opt-in direction policy binds the submission before anything is retained or run.
+        direction = None if final else _admit_direction(
+            plan, state, count + 1, mechanism_id, direction_receipt)
         source = root / state["best"]["path"] if final else Path(candidate)
         if (source.is_symlink() or (plan["candidate_kind"] == "file"
                 and (not source.is_file() or source.suffix != ".py"))
@@ -1946,6 +2049,8 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
                    "mechanism": mechanism, "mechanism_sha256": mechanism_sha256,
                    "candidate_sha256": fingerprint,
                    "contexts": list(state["contexts"]), "started_at": time.time()}
+        if direction is not None:
+            pending[direction_policy.STATE_KEY] = direction
         if alternatives:
             pending["alternatives"] = list(alternatives)
         if selection_reason is not None:
@@ -2112,6 +2217,10 @@ def _interrupted(root, plan, state, pending, reference):
                       "score": None, "best_score_before": state["best"]["score"]},
         "best_after": dict(state["best"]),
     })
+    if record.get(direction_policy.STATE_KEY) is not None:
+        # The admitted attempt consumed its decision and budget without a conclusive result.
+        record[direction_policy.STATE_KEY] = {
+            **record[direction_policy.STATE_KEY], "conclusive": False, "reward": None}
     if pending["kind"] == "round":
         state["rounds"].append(record)
     else:
