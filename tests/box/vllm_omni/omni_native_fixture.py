@@ -24,6 +24,7 @@ from time import monotonic, sleep
 from types import SimpleNamespace
 from uuid import uuid4
 
+from inferrsi.box.protocol import Command
 from inferrsi.box.repos.vllm_omni.admission import OmniBoxAdmissionMiddleware
 from inferrsi.box.repos.vllm_omni.graphs import validate_eager_diffusion_worker
 from inferrsi.box.repos.vllm_omni.worker import DiffusionWorkerExtension
@@ -82,6 +83,25 @@ class FakeAscendDiffusionBackend:
 
 class FixtureDiffusionExtension(DiffusionWorkerExtension):
     box_backend = FakeAscendDiffusionBackend()
+
+    def box_boot(self, identity: dict, config_values: dict) -> dict:
+        reply = super().box_boot(identity, config_values)
+        if "error" in reply or not hasattr(self, "box_service"):
+            return reply
+        service = self.box_service
+        commit = service.group_commit
+
+        def maybe_fault_commit(data):
+            command = Command.parse(data) if isinstance(data, bytes) else data
+            if (
+                os.environ.get("OMNI_FIXTURE_ROLLBACK_COMMIT_RANK") == str(self.rank)
+                and command.payload.get("patch_id") == "p-rollback-fault"
+            ):
+                raise RuntimeError("injected worker commit error")
+            return commit(data)
+
+        service.group_commit = maybe_fault_commit
+        return reply
 
 
 class FakeDevice:

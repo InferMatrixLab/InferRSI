@@ -4,13 +4,14 @@ Box hot-patching adapter for `vllm-omni` Diffusion serving (`vllm serve --omni`)
 on Ascend NPU, built on the shared Box transaction kernel (`SCHEMA_VERSION = 1`)
 with AST first-line witness counting and on-demand dynamic module registration.
 
-## Scope (Pilot — Single-Stage Eager T2VA)
+## Scope (Single-Stage Eager T2VA, Single- and Multi-Rank)
 
-This initial slice covers:
+This adapter covers:
 
-- Single diffusion stage (`stage_id = 0`), single Ascend NPU (`num_gpus = 1`,
-  `TP = PP = DP = SP = CFG = 1`), explicit `distributed_executor_backend = "mp"`,
-  and pure eager execution (`enforce_eager = True`, `diffusion_use_graph = False`).
+- Single diffusion stage (`stage_id = 0`), single-replica Ascend NPU topologies
+  with `num_gpus = PP x TP x SP x CFG` (`data_parallel_size = 1`, HSDP refused),
+  explicit `distributed_executor_backend = "mp"`, and pure eager execution
+  (`enforce_eager = True`, `diffusion_use_graph = False`).
 - Native `vllm serve --omni` HTTP serving via `NativeOmniServeLab`, gating
   public traffic through `OmniBoxAdmissionMiddleware` while exposing a private
   owner-only Unix domain socket inside `StageDiffusionProc` / `DiffusionEngine`.
@@ -21,15 +22,16 @@ This initial slice covers:
     digest, saved artifact path (when requested), and per-target AST witnesses.
   - `GET /v1/models` provides a zero-hit control workload.
 
-Multi-stage / multi-rank switching, DiT ACLGraph recapture, and NPU kernel /
-controlled-config hot-swaps are tracked in follow-up slices under #937 / #863.
+Multi-stage switching, data-parallel replicas, HSDP sharding, DiT ACLGraph
+recapture, and NPU kernel / controlled-config hot-swaps are tracked in follow-up
+slices under #863.
 
 ## Modules
 
 | Module | Role |
 | --- | --- |
 | `config.py` | `VllmOmniConfig` and `parse_omni_workload` for `video_sync` and `models` checks. |
-| `graphs.py` | Fail-closed eager & topology guard (`restart_required` for non-eager, graph capture, `torch.compile`, or multi-rank configs). |
+| `graphs.py` | Fail-closed eager & topology guard (`restart_required` for non-eager, graph capture, `torch.compile`, DP > 1, HSDP, or inconsistent parallel factors). |
 | `backend.py` | `AscendDiffusionBackend` validating `DiffusionWorker`, NPU device context, and synchronization. |
 | `worker.py` | `DiffusionWorkerService` and `AscendDiffusionWorkerExtension` (`worker_extension_cls`) exposing `box_boot` and `box_group_rpc`. |
 | `engine_hook.py` | Opt-in `sitecustomize` import hook injecting `worker_extension_cls`, `distributed_executor_backend`, and `DiffusionEngineHost` into `DiffusionEngine`. |

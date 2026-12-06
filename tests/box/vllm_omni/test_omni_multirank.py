@@ -140,3 +140,34 @@ def test_engine_topology_mismatch_is_refused():
         DiffusionParticipants(_FakeEngine({}, num_gpus=4), _raw(2))
     assert exc_info.value.code == "restart_required"
     assert "engine num_gpus 4" in str(exc_info.value)
+
+
+def test_wait_engine_idle_synchronizes_every_rank(sleepers, tmp_path):
+    from inferrsi.box.repos.vllm_omni.host import DiffusionEngineHost
+
+    synced_ranks: list[int] = []
+
+    class _SyncEngine(_FakeEngine):
+        def collective_rpc(self, method, *, timeout, args=(), kwargs=None, unique_reply_rank=None):
+            if method == "synchronize_device":
+                synced_ranks.append(unique_reply_rank)
+                return None
+            return super().collective_rpc(
+                method,
+                timeout=timeout,
+                args=args,
+                kwargs=kwargs,
+                unique_reply_rank=unique_reply_rank,
+            )
+
+    engine = _SyncEngine(
+        {
+            (0, "box_boot"): _boot_frame(0, sleepers[0], "npu:0"),
+            (1, "box_boot"): _boot_frame(1, sleepers[1], "npu:1"),
+        },
+        num_gpus=2,
+    )
+    host = DiffusionEngineHost(engine, tmp_path / "box.sock")
+    host.participants = DiffusionParticipants(engine, _raw(2))
+    host._wait_engine_idle(monotonic() + 10)
+    assert synced_ranks == [0, 1]

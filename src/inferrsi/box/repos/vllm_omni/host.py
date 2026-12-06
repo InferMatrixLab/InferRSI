@@ -507,12 +507,13 @@ class DiffusionEngineHost:
             while has_requests():
                 remaining(deadline)
                 sleep(min(remaining(deadline), 0.01))
-        self.engine.collective_rpc(
-            "synchronize_device",
-            timeout=remaining(deadline),
-            kwargs={"timeout": remaining(deadline)},
-            unique_reply_rank=0,
-        )
+        for rank in sorted(self.participants.ranks):
+            self.engine.collective_rpc(
+                "synchronize_device",
+                timeout=remaining(deadline),
+                kwargs={"timeout": remaining(deadline)},
+                unique_reply_rank=rank,
+            )
 
     def _serve(self, listener: socket.socket, stopped: Event) -> None:
         while not stopped.is_set():

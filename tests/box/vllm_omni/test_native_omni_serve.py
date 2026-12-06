@@ -587,6 +587,65 @@ def test_two_rank_stage_patches_witnesses_and_rolls_back(tmp_path: Path):
         assert box.close() is True
 
 
+def test_two_rank_partial_commit_error_rolls_back_and_stays_usable(tmp_path: Path):
+    lab, box = _launch(
+        tmp_path, num_gpus=2, extra_env={"OMNI_FIXTURE_ROLLBACK_COMMIT_RANK": "1"}
+    )
+    try:
+        src = box.source(MODULE)
+        parent_source = src["details"]["source"]
+        base_hash = src["details"]["source_hash"]
+        parent_code_hash = src["details"]["bindings"]["minimax_h3_rf_v_to_x0"]["code_hash"]
+
+        base_artifact = tmp_path / "rb-base.mp4"
+        base_check = box.check(
+            "video_sync",
+            {
+                "prompt": "Ori in snowy forest",
+                "fields": {"seed": 1101, "num_inference_steps": 4},
+                "artifact_path": str(base_artifact),
+            },
+        )
+        assert base_check["code"] == "ok"
+        base_payload = _parse_fake_mp4(base_artifact.read_bytes())
+
+        candidate = parent_source.replace(
+            "return xt + sigma_t * v", "return xt + sigma_t * v + 1.25"
+        )
+        rolled = box.install(_patch(box, "p-rollback-fault", base_hash, candidate))
+        assert rolled["code"] == "rolled_back"
+        assert rolled["phase"] == "rolled_back"
+        assert not box.isolated
+        assert sorted(rolled["details"]["participants"]) == ["stage0/rank0", "stage0/rank1"]
+        assert rolled["details"]["commit_errors"] == {"stage0/rank1": "worker_error"}
+
+        after_src = box.source(MODULE)
+        assert after_src["code"] == "ok"
+        assert (
+            after_src["details"]["bindings"]["minimax_h3_rf_v_to_x0"]["code_hash"]
+            == parent_code_hash
+        )
+
+        after_artifact = tmp_path / "rb-after.mp4"
+        after_check = box.check(
+            "video_sync",
+            {
+                "prompt": "Ori in snowy forest",
+                "fields": {"seed": 1101, "num_inference_steps": 4},
+                "artifact_path": str(after_artifact),
+                "witness_policy": "all_ranks",
+            },
+        )
+        assert after_check["code"] == "ok"
+        assert _parse_fake_mp4(after_artifact.read_bytes()) == base_payload
+        assert after_check["details"]["witnesses"][TARGET]["ranks_hit"] == [0, 1]
+
+        followup = box.install(_patch(box, "p-after-rollback", base_hash, candidate))
+        assert followup["code"] == "ok"
+    finally:
+        assert box.close() is True
+
+
 def test_two_rank_partial_commit_failure_isolates_and_recovers(tmp_path: Path):
     lab, box = _launch(
         tmp_path, num_gpus=2, extra_env={"OMNI_FIXTURE_FAIL_COMMIT_RANK": "1"}
