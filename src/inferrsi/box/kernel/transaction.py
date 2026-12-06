@@ -18,15 +18,8 @@ from uuid import uuid4, uuid5
 from ..patch import PatchSpec, install_summary
 from ..protocol import BoxError, source_hash
 from . import jit, syntax
-from .journal import MISSING, Journal, instance_dict, same_mapping, walk_containers
+from .journal import MISSING, Journal, walk_containers
 from .swap import ManagedModule, SourcePlan, _has_alias, _resolve, validate_method_removals
-
-
-def _verify_contents(snapshots):
-    for value, before in snapshots:
-        identities = tuple if type(value) is list else frozenset
-        if identities(map(id, value)) != identities(map(id, before)):
-            raise BoxError("in_doubt", "native effects changed a live container")
 
 
 class RequestState(Protocol):
@@ -244,6 +237,16 @@ class TransactionLog:
             },
             created,
         )
+        if any(change.plan.guarded for change in changes) and any(
+            change.creates
+            or change.plan.removals
+            or change.plan.repairs
+            or change.plan.deleted
+            or any(key[0] != "definition" or code is not None for key, code in change.plan.units)
+            or any(edit.stub is not None for edit in change.plan.codes.values())
+            for change in changes
+        ):
+            syntax.reject("a guarded body edit requires a body-only transaction")
         prospective = {name: (module, None, module.source) for name, module in self.modules.items()}
         prospective.update(
             (change.module.module.__name__, (change.module, change.plan, change.source))
@@ -279,14 +282,37 @@ class TransactionLog:
             if not module.ephemeral or module.module.__name__ in self.modules:
                 module.verify(quiescent=quiescent)
 
+    def _verify_branches(self, changes):
+        for change in changes:
+            branch = change.plan.branch
+            if branch is not None:
+                if change.module.branch is not branch:
+                    raise BoxError("binding_mismatch", "prepared guard evidence changed")
+                branch.verify(change.module.module)
+
     def verify_plan(self, changes, stack):
         try:
             self.verify(quiescent=True, extra=(change.module for change in changes))
+            self._verify_branches(changes)
+            undo = len(stack) < len(self.stack)
+            for change in changes:
+                for capture in change.plan.captures.values():
+                    capture.verify(undo=undo)
+                if not undo:
+                    for target, expected in change.plan.guarded.items():
+                        binding = change.module.bindings[target]
+                        if binding.source_identity() != expected:
+                            raise BoxError(
+                                "binding_mismatch", "prepared guarded definition changed"
+                            )
         except BoxError as exc:
             if (
                 exc.code == "binding_mismatch"
                 and len(stack) < len(self.stack)
-                and any(change.structural for change in changes)
+                and any(
+                    change.structural or change.plan.guarded or change.plan.captures
+                    for change in changes
+                )
             ):
                 raise BoxError("in_doubt", "uninstall could not prove its live bindings") from exc
             raise
@@ -309,14 +335,9 @@ class TransactionLog:
             spaces = (sys.modules, *namespaces, *(() if registry is None else (registry,)))
             containers, instances = (), []
             if any(change.structural for change in changes):
-                visible = (
-                    value
-                    for space in namespaces
-                    for key, value in space.items()
-                    if key != "__builtins__"
-                )
+                visible = (v for s in namespaces for k, v in s.items() if k != "__builtins__")
                 retained = (entry.before for installed in self.stack for entry in installed.undo)
-                # Failed construction must also leave live objects' attribute dicts intact.
+                # Sample live attribute dicts too: commit and reversal must both leave them intact.
                 containers = tuple(
                     value
                     for value, _ in walk_containers(chain(visible, retained), instances=instances)
@@ -348,12 +369,19 @@ class TransactionLog:
             closure.restore(journal, owners)
 
     def _restore(self, checkpoint):
+        mutated = bool(checkpoint.journal.mark())
         try:
             for repair in checkpoint.installed_repairs:
                 repair.revert(Journal(), existing=False)
+            if mutated and checkpoint.closures:
+                for change in checkpoint.changes:
+                    for capture in change.plan.captures.values():
+                        capture.verify(undo=True)
             self._restore_closures(checkpoint.closures, checkpoint, Journal())
         finally:
             checkpoint.journal.undo_to(0)
+        if mutated:
+            self._verify_branches(checkpoint.changes)
         self.state.restore(checkpoint.state)
         self.stack = checkpoint.stack
         self.verify(quiescent=True)
@@ -364,10 +392,7 @@ class TransactionLog:
             or jit.registry() is not checkpoint.registry
         ):
             raise BoxError("in_doubt", "untracked bindings survived reversal")
-        _verify_contents(checkpoint.containers)
-        instances = checkpoint.instances  # Re-read: a replaced __dict__ is not a restore.
-        if not all(instance_dict(o) is d and same_mapping(d, b) for o, d, b in instances):
-            raise BoxError("in_doubt", "native effects changed live object attributes")
+        checkpoint.journal.verify_live(checkpoint.containers, checkpoint.instances, jit.JitSnapshot)
         if self.state.snapshot() != checkpoint.state:
             raise BoxError("in_doubt", "request state reversal did not verify")
 
@@ -527,11 +552,12 @@ class TransactionLog:
                     if exports and _has_alias(exports):
                         raise BoxError("in_doubt", "created module exports escaped the transaction")
             journal.verify_mappings(checkpoint.container_mappings, ordered=True)
-            _verify_contents(checkpoint.containers)
+            journal.verify_live(checkpoint.containers, checkpoint.instances, jit.JitSnapshot)
             reset_items = list(self.state.reset())
             if tuple(reset_items) != self.state.reset_items:
                 raise ValueError("actual reset items do not match the state profile")
             self.verify(quiescent=True)
+            self._verify_branches(changes)
             proof = {**details, **self._proof(stack=stack), "reset_items": reset_items}
             journal.verify_mappings(checkpoint.mappings)
             if sys.modules is not checkpoint.mappings[0][0]:

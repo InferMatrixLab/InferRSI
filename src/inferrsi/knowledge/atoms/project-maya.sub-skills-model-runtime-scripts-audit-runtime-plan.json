@@ -271,7 +271,7 @@
   },
   "content": {
     "audit_runtime_plan.py": {
-      "path": "engines/project-maya/sub-skills-model-runtime-scripts-audit-runtime-plan.py.txt"
+      "source_span": true
     }
   }
 }

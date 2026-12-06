@@ -110,7 +110,7 @@
   },
   "content": {
     "record.json": {
-      "path": "records/qwen3_tts_engine.ascend.audio.graph_batching_state_ownership.json"
+      "source_span": true
     }
   },
   "parts": {

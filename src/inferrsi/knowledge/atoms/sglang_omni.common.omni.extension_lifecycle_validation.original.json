@@ -101,7 +101,7 @@
   },
   "content": {
     "record.json": {
-      "path": "records/sglang_omni.common.omni.extension_lifecycle_validation.json"
+      "source_span": true
     }
   },
   "parts": {

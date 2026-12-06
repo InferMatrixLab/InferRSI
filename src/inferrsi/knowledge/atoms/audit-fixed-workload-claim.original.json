@@ -66,7 +66,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "playbooks/audit-fixed-workload-claim.md"
+      "source_span": true
     }
   },
   "parts": {

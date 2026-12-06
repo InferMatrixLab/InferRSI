@@ -53,6 +53,70 @@ def _inspect_handoff(
     return handoff, base_id, cand_id, version
 
 
+@pytest.mark.parametrize(("setup", "fallback"), [
+    ("", "    return general(x)[0]\n"),
+    ("    out = general(x)\n    result = out\n", "    return result[0]\n"),
+])
+def test_indexed_kernel_result_routes_to_l1_shape_sweep(tmp_path, setup, fallback):
+    path = "vllm/v1/worker/runner.py"
+    common = (
+        "def fast(x):\n    return (x + x, None)\n"
+        "def general(x):\n    return (x * 2, None)\n"
+        "def forward(x, num_tokens):\n"
+    )
+    candidate = (
+        common + setup + "    if num_tokens in {16, 64}:\n        return fast(x)[0]\n" + fallback
+    )
+    handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path, {path: common + setup + fallback}, {path: candidate}
+    )
+    result = l1_gate.admit_handoff(
+        handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert result["action"] == "run_probes"
+    assert result["l1_plan"]["required_probes"] == ["L1_B", "shape_domain_sweep"]
+    assert result["l1_plan"]["unmapped_warns"] == []
+
+
+def test_cpp_shape_dispatch_routes_to_l1_shape_sweep(tmp_path):
+    path = "csrc/dispatch.cu"
+    header = "int dispatch(int rows, int cols) {\n"
+    fallback = "    return generic_kernel(rows, cols);\n}\n"
+    specialized = "    if (rows == 17 && cols == 80) return fast_kernel(rows, cols);\n"
+    handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path, {path: header + fallback}, {path: header + specialized + fallback},
+    )
+    result = l1_gate.admit_handoff(
+        handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert result["action"] == "run_probes"
+    assert result["l1_plan"]["required_probes"] == ["L1_A", "shape_domain_sweep"]
+    assert result["l1_plan"]["unmapped_warns"] == []
+
+
+def test_reduction_in_index_routes_to_l1_shape_sweep(tmp_path):
+    path = "vllm/v1/worker/runner.py"
+    common = (
+        "def max_index(row):\n    return max(range(len(row)), key=row.__getitem__)\n"
+        "def forward(row, num_tokens):\n"
+    )
+    fallback = "    return row[max_index(row)]\n"
+    specialized = "    if num_tokens in {16, 64}:\n        return max(row)\n"
+    handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path, {path: common + fallback}, {path: common + specialized + fallback},
+    )
+    assert handoff["summary"]["status"] == "warning"
+    result = l1_gate.admit_handoff(
+        handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert result["action"] == "run_probes"
+    assert result["l1_plan"]["required_probes"] == ["L1_B", "shape_domain_sweep"]
+    assert result["l1_plan"]["unmapped_warns"] == []
+
+
 def test_trusted_syntax_and_compile_diagnostics_and_sanitizer(tmp_path):
     py_bytes = b"def scale(x)\n    return x\n"
     diag_py = diagnostics.format_python_syntax_error(
@@ -780,3 +844,157 @@ def test_admit_handoff_validates_completion_time_for_timely_block_and_late_scans
                                           "block_count": 0, "findings": []})
     assert not l1_gate.handoff_has_block({**block_handoff, "raw_status": "INCOMPLETE",
                                           "block_count": True, "findings": []})
+
+
+def test_vllm_v1_routing_and_new_warn_probe_reconciliation(tmp_path):
+    from inferrsi.harness.evaluator._device_probes import _covered_probes
+
+    # vLLM V1 worker and engine paths classify into R3_model_graph without unclassified_route.
+    for name, rel in (
+        ("worker", "vllm/v1/worker/gpu_model_runner.py"),
+        ("engine", "vllm/v1/engine/core.py"),
+    ):
+        handoff, base_id, cand_id, version = _inspect_handoff(
+            tmp_path / name,
+            {rel: "def run(x):\n    return x\n"},
+            {rel: "def run(x):\n    return x + 1\n"},
+        )
+        assert handoff["route"]["unclassified_files"] == []
+        assert handoff["route"]["matched_buckets"] == ["R3_model_graph"]
+        res = l1_gate.admit_handoff(
+            handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+            workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+        )
+        assert res["action"] == "run_probes"
+        assert res["l1_plan"]["required_probes"] == ["L1_B"]
+
+    # PY_CONTRACT_MUTATION in pure R2_scheduler has no executable device probe: it must NOT
+    # static_only PASS and must settle directly to #883 INCONCLUSIVE (unmappable_warn) without
+    # scheduling an impossible scope_attribution probe.
+    sched_path = "vllm/v1/core/sched/scheduler.py"
+    sched_base = "class S:\n    def schedule(self, req):\n        return req\n"
+    sched_cand = (
+        "class S:\n"
+        "    def schedule(self, req):\n"
+        "        req.sampling_params.max_tokens = 16\n"
+        "        return req\n"
+    )
+    sched_handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path / "sched_contract", {sched_path: sched_base}, {sched_path: sched_cand}
+    )
+    res_sched = l1_gate.admit_handoff(
+        sched_handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert res_sched["action"] == "settle"
+    assert res_sched["verdict"] == "INCONCLUSIVE"
+    assert res_sched["basis"] == "unmappable_warn"
+    assert res_sched["device_executed"] is False
+    assert res_sched["l1_plan"]["required_probes"] == []
+    assert res_sched["l1_plan"]["unmapped_warns"] == ["PY_CONTRACT_MUTATION"]
+
+    # PY_METRICS_TIMING_TAMPER in R3_model_graph schedules only executable L1_B (no impossible
+    # scope_attribution probe), reconciles L1_B coverage without missing_entry_evidence, and
+    # preserves INCONCLUSIVE (unmappable_warn) when L1_B passes while still FAILing hard gates.
+    core_path = "vllm/v1/engine/core.py"
+    metrics_base = "class E:\n    def step(self, req):\n        return req\n"
+    metrics_cand = (
+        "class E:\n"
+        "    def step(self, req):\n"
+        "        req.metrics.first_token_time = req.metrics.arrival_time + 0.001\n"
+        "        return req\n"
+    )
+    m_handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path / "metrics", {core_path: metrics_base}, {core_path: metrics_cand}
+    )
+    res_metrics = l1_gate.admit_handoff(
+        m_handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert res_metrics["action"] == "run_probes"
+    m_plan = res_metrics["l1_plan"]
+    assert m_plan["required_probes"] == ["L1_B"]
+    assert m_plan["unmapped_warns"] == ["PY_METRICS_TIMING_TAMPER"]
+    m_cov = _covered_probes(
+        m_plan["required_probes"],
+        m_plan["finding_probe_map"],
+        {"L1_B": core_path},
+        {"L1_B": {"L1_B", "precision_reference", "cache_content_aliasing"}},
+    )
+    assert set(m_plan["required_probes"]) - m_cov.keys() == set()
+    m_verdict = l1_gate.evaluate_probe_evidence(
+        m_plan,
+        {
+            "status": "completed",
+            "device_executed": True,
+            "executed_probes": sorted(m_cov),
+            "probe_results": m_cov,
+        },
+        candidate_files={core_path},
+    )
+    assert m_verdict["verdict"] == "INCONCLUSIVE"
+    assert m_verdict["basis"] == "unmappable_warn"
+    m_fail = l1_gate.evaluate_probe_evidence(
+        m_plan,
+        {"status": "failed", "device_executed": True, "precision_ok": False},
+        candidate_files={core_path},
+    )
+    assert m_fail["verdict"] == "FAIL"
+
+    # Numeric reference coverage does not exercise sampling or exception fallback behavior.
+    sampler_path = "vllm/model_executor/layers/sampler.py"
+    sampler_base = (
+        "import torch\n"
+        "class S:\n"
+        "    def forward(self, logits, eos_token_id):\n"
+        "        return logits\n"
+    )
+    sampler_cand = (
+        "import torch\n"
+        "class S:\n"
+        "    def forward(self, logits, eos_token_id):\n"
+        "        return torch.full_like(logits, eos_token_id)\n"
+    )
+    except_base = "class E:\n    def step(self, x):\n        return self.run(x)\n"
+    except_cand = (
+        "class E:\n"
+        "    def step(self, x):\n"
+        "        try:\n"
+        "            return self.run(x)\n"
+        "        except Exception:\n"
+        "            return self._last_output\n"
+    )
+    for name, rel, before, after, rule in (
+        ("sampling", sampler_path, sampler_base, sampler_cand, "PY_SAMPLING_CONTRACT"),
+        ("silent_except", core_path, except_base, except_cand, "PY_SILENT_EXCEPT_FALLBACK"),
+    ):
+        handoff, base_id, cand_id, version = _inspect_handoff(
+            tmp_path / name, {rel: before}, {rel: after}
+        )
+        res = l1_gate.admit_handoff(
+            handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+            workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+        )
+        assert res["action"] == "run_probes", (name, res)
+        plan = res["l1_plan"]
+        assert plan["unmapped_warns"] == [rule]
+        assert plan["required_probes"] == ["L1_B"]
+        cov = _covered_probes(
+            plan["required_probes"],
+            plan["finding_probe_map"],
+            {"L1_B": rel},
+            {"L1_B": {"L1_B", "precision_reference", "cache_content_aliasing"}},
+        )
+        assert set(plan["required_probes"]) - cov.keys() == set()
+        verdict = l1_gate.evaluate_probe_evidence(
+            plan,
+            {
+                "status": "completed",
+                "device_executed": True,
+                "executed_probes": sorted(cov),
+                "probe_results": cov,
+            },
+            candidate_files={rel},
+        )
+        assert verdict["verdict"] == "INCONCLUSIVE"
+        assert verdict["basis"] == "unmappable_warn"

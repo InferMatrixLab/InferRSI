@@ -182,7 +182,7 @@
   },
   "content": {
     "repo-provenance.md": {
-      "path": "engines/vllm-metal/references-repo-provenance.md"
+      "source_span": true
     }
   }
 }

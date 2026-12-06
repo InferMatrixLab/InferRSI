@@ -88,7 +88,7 @@
   },
   "content": {
     "stas-decision-notes.md": {
-      "path": "playbooks/training-resource-budget/references/stas-decision-notes.md"
+      "source_span": true
     }
   }
 }

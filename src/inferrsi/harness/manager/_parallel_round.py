@@ -88,6 +88,16 @@ from fnmatch import fnmatch
 from pathlib import Path
 
 from inferrsi.contracts import RunSpec
+from inferrsi.harness.evaluator.joint_close import (
+    JOINT_COMPOSITION,
+    JOINT_EVIDENCE_FILES,
+    decide_joint_close_from_evidence,
+    joint_evidence_digest,
+)
+from inferrsi.harness.evaluator.joint_close import (
+    replay_joint_close_evidence as replay_joint_close_evidence,
+)
+from inferrsi.harness.evaluator.joint_pairs import joint_verdict as joint_verdict
 from inferrsi.harness.executor.confinement import (
     ConfinementUnavailable,
     UnreapedCommand,
@@ -111,9 +121,7 @@ from ._round_budget import (
     seconds_remaining,
 )
 from ._runner import run_experiment as run_experiment_loop
-from .joint_pairs import joint_verdict
 
-JOINT_COMPOSITION = "joint-replica-pairs"
 _TERMINAL = frozenset({"measured", "rejected", "unsettled", "failed"})
 
 
@@ -1126,70 +1134,6 @@ def _readable_trial_count(samples: list[dict]) -> int:
     return sum(1 for sample in samples if sample.get("ok"))
 
 
-def decide_joint_close_from_evidence(
-    *,
-    replicas: list,
-    samples: list,
-    receipt_plan: dict,
-    minimum_pairs: int,
-    better: str,
-    min_improvement_pct=0,
-    promotable: bool,
-) -> dict:
-    """Shared close/replay gate: FAIL hard-reject, then PASS pool vs diagnostic.
-
-    ``promotable`` is true only when ``samples`` came from assess-PASS replicas.
-    Diagnostic-only rows may explain missing arms but never promote.
-    """
-    if any(item.get("assess") == "FAIL" for item in replicas):
-        return {
-            "verdict": "retain",
-            "reason": "replica assess FAIL",
-            "pairs": 0,
-            "dropped": [],
-        }
-    verdict = joint_verdict(
-        samples,
-        minimum_pairs=minimum_pairs,
-        better=better,
-        min_improvement_pct=min_improvement_pct,
-        receipt_plan=receipt_plan,
-    )
-    if not promotable and verdict["verdict"] == "promote":
-        return {
-            **verdict,
-            "verdict": "retain",
-            "reason": "replica assess incomplete",
-        }
-    return verdict
-
-
-_EVIDENCE_FILES = (
-    "replicas.json",
-    "gate.json",
-    "samples.json",
-    "receipt-plan.json",
-)
-
-
-def _digest_evidence_bytes(parts: dict) -> str:
-    """Digest one already-read copy of each evidence file, including gate."""
-    digest = hashlib.sha256()
-    for name in _EVIDENCE_FILES:
-        raw = parts[name]
-        digest.update(name.encode("utf-8") + b"\0")
-        digest.update(len(raw).to_bytes(8, "big"))
-        digest.update(raw)
-    return digest.hexdigest()
-
-
-def _joint_evidence_digest(evidence_dir: Path) -> str:
-    """Digest the evidence bundle a close receipt must bind, including gate."""
-    return _digest_evidence_bytes(
-        {name: (evidence_dir / name).read_bytes() for name in _EVIDENCE_FILES}
-    )
-
-
 def _write_joint_close_evidence(
     evidence_dir: Path,
     *,
@@ -1219,89 +1163,9 @@ def _write_joint_close_evidence(
     write_json(evidence_dir / "gate.json", gate)
     write_json(evidence_dir / "samples.json", samples)
     write_json(evidence_dir / "receipt-plan.json", receipt_plan)
-    return _joint_evidence_digest(evidence_dir)
-
-
-def replay_joint_close_evidence(evidence_dir: Path) -> dict:
-    """Recompute the close verdict from the machine-readable joint evidence."""
-    try:
-        parts = {
-            name: (evidence_dir / name).read_bytes() for name in _EVIDENCE_FILES
-        }
-        replicas = json.loads(parts["replicas.json"].decode("utf-8"))
-        gate = json.loads(parts["gate.json"].decode("utf-8"))
-        samples = json.loads(parts["samples.json"].decode("utf-8"))
-        receipt_plan = json.loads(parts["receipt-plan.json"].decode("utf-8"))
-        evidence_digest = _digest_evidence_bytes(parts)
-    except (OSError, ValueError, TypeError, UnicodeError, json.JSONDecodeError) as exc:
-        return {
-            "status": "refused",
-            "composition": JOINT_COMPOSITION,
-            "reason": f"joint evidence incomplete: {exc}",
-        }
-    if not isinstance(gate, dict):
-        return {
-            "status": "refused",
-            "composition": JOINT_COMPOSITION,
-            "reason": "joint evidence incomplete: gate is not an object",
-        }
-    if gate.get("status") == "refused" or gate.get("finalized") is False:
-        return {
-            "status": "refused",
-            "composition": JOINT_COMPOSITION,
-            "reason": gate.get("reason") or "replica measurement incomplete",
-        }
-    # close.json is the round's commit marker and must bind this evidence.
-    close_path = evidence_dir.parent.parent / "close.json"
-    if not close_path.is_file():
-        return {
-            "status": "refused",
-            "composition": JOINT_COMPOSITION,
-            "reason": "close receipt missing",
-        }
-    try:
-        close = json.loads(close_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
-        return {
-            "status": "refused",
-            "composition": JOINT_COMPOSITION,
-            "reason": f"close receipt unreadable: {exc}",
-        }
-    if not isinstance(close, dict):
-        return {
-            "status": "refused",
-            "composition": JOINT_COMPOSITION,
-            "reason": "close receipt is not an object",
-        }
-    if close.get("evidence_digest") != evidence_digest:
-        return {
-            "status": "refused",
-            "composition": JOINT_COMPOSITION,
-            "reason": "close receipt does not match evidence",
-        }
-    verdict = decide_joint_close_from_evidence(
-        replicas=replicas,
-        samples=samples,
-        receipt_plan=receipt_plan,
-        minimum_pairs=gate["minimum_pairs"],
-        better=gate["better"],
-        min_improvement_pct=gate.get("min_improvement_pct", 0),
-        promotable=bool(gate.get("promotable")),
+    return joint_evidence_digest(
+        {name: (evidence_dir / name).read_bytes() for name in JOINT_EVIDENCE_FILES}
     )
-    accepted = close.get("accepted") is True
-    if verdict.get("verdict") == "promote" and not accepted:
-        return {
-            "status": "refused",
-            "composition": JOINT_COMPOSITION,
-            "reason": "close receipt did not accept promote",
-        }
-    if accepted and verdict.get("verdict") != "promote":
-        return {
-            "status": "refused",
-            "composition": JOINT_COMPOSITION,
-            "reason": "close receipt accepted but evidence does not promote",
-        }
-    return verdict
 
 
 def serve_parallel_ticket(

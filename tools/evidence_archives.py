@@ -239,6 +239,11 @@ def normalize_manifest(data):
                     "metadata",
                     "Expected finite nonnegative comparison tolerance",
                 )
+            if "receipt_index" in verification:
+                verification = {
+                    **verification,
+                    "receipt_index": safe_name(verification["receipt_index"]),
+                }
         return {
             "schema_version": 2,
             "source_schema_version": version,
@@ -293,8 +298,12 @@ def verify_archive(path, manifest, limits=Limits(), *, capture=None):
             require(size == spec["bytes"], "bad_bytes", "Archive byte count mismatch")
             require(identity.hexdigest() == spec["sha256"], "bad_hash", "Archive SHA-256 mismatch")
             stream.seek(0)
-            names, identities, total, originals, original_bytes = set(), {}, 0, 0, 0
+            names, identities, sizes, total, originals, original_bytes = set(), {}, {}, 0, 0, 0
             captured = {}
+            contract = manifest["verification"]
+            index_name = contract.get("receipt_index") if contract else None
+            index_member = f"{spec['root']}/{index_name}" if spec["root"] else index_name
+            index_bytes = None
             with gzip.GzipFile(fileobj=stream) as uncompressed:
                 bounded = LimitedStream(uncompressed, limits.expanded_bytes, deadline)
                 with tarfile.open(fileobj=bounded, mode="r|") as archive:
@@ -323,12 +332,17 @@ def verify_archive(path, manifest, limits=Limits(), *, capture=None):
                                 deadline_check(deadline)
                                 received += len(block)
                                 member_hash.update(block)
-                                if capture is not None:
+                                if capture is not None or name == index_member:
                                     chunks.append(block)
                         require(received == member.size, "invalid_archive", "Truncated member")
                         identities[name] = member_hash.hexdigest()
-                        if capture is not None:
-                            captured[name] = b"".join(chunks)
+                        sizes[name] = member.size
+                        if capture is not None or name == index_member:
+                            retained = b"".join(chunks)
+                            if name == index_member:
+                                index_bytes = retained
+                            if capture is not None:
+                                captured[name] = retained
                         if not spec["root"] or name.startswith(spec["root"] + "/"):
                             originals += 1
                             original_bytes += received
@@ -356,6 +370,58 @@ def verify_archive(path, manifest, limits=Limits(), *, capture=None):
                 identities[item["path"]] == item["sha256"],
                 "bad_hash",
                 "Verification input SHA-256 mismatch",
+            )
+    if index_name:
+        # The receipt index is the reader's own checksum list; every entry must match
+        # the bytes actually shipped, not the bytes that existed when it was written.
+        require(index_bytes is not None, "missing_file", "Archive is missing the receipt index")
+        try:
+            document = parse_json(index_bytes.decode("utf-8"))
+            entries = document["files"]
+        except (UnicodeDecodeError, KeyError, TypeError) as exc:
+            raise VerificationError("bad_contents", "Unreadable receipt index") from exc
+        require(isinstance(entries, list) and bool(entries), "bad_contents", "Empty receipt index")
+        indexed = set()
+        for entry in entries:
+            require(
+                isinstance(entry, dict)
+                and isinstance(entry.get("path"), str)
+                and type(entry.get("size")) is int
+                and entry["size"] >= 0
+                and isinstance(entry.get("sha256"), str),
+                "bad_contents",
+                "Malformed receipt index entry",
+            )
+            relative = safe_name(entry["path"])
+            member = f"{spec['root']}/{relative}" if spec["root"] else relative
+            require(
+                member in identities, "bad_contents", "Indexed member is missing from the archive"
+            )
+            require(sizes[member] == entry["size"], "bad_bytes", "Indexed member size mismatch")
+            require(
+                identities[member] == entry["sha256"],
+                "bad_hash",
+                "Indexed member SHA-256 mismatch",
+            )
+            indexed.add(member)
+        excluded = document.get("excluded")
+        if excluded is not None:
+            require(
+                isinstance(excluded, list) and all(isinstance(item, str) for item in excluded),
+                "bad_contents",
+                "Malformed receipt index exclusion",
+            )
+            omitted = {
+                f"{spec['root']}/{safe_name(item)}" if spec["root"] else safe_name(item)
+                for item in excluded
+            }
+            # An index cannot list its own bytes; tolerate either convention.
+            omitted.add(index_member)
+            require(not (indexed & omitted), "bad_contents", "Receipt index repeats a file")
+            require(
+                indexed | omitted == names,
+                "bad_contents",
+                "Receipt index does not cover the archive",
             )
     # Replay callers receive the exact authenticated bytes, only after all checks
     # succeed. No second path open, extraction, or archived-code execution.

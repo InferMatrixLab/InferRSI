@@ -61,7 +61,7 @@
   },
   "content": {
     "drama3-rejected-directions.md": {
-      "path": "casebooks/drama3-rejected-directions.md"
+      "source_span": true
     }
   }
 }

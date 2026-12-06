@@ -9,6 +9,7 @@ import pytest
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -40,21 +41,15 @@ def generation(tmp_path_factory):
         bindings = composition["case_resources"]
         assert set(bindings) == set(row["case_aliases"])
         for alias, old_path in row["case_aliases"].items():
-            filename = f"{name}.{bindings[alias]}.json"
-            shutil.copyfile(ATOMS / filename, author / "atoms" / filename)
-            desc = json.loads((ATOMS / filename).read_bytes())
-            (resource,) = desc["content"].values()
-            local = Path(resource["path"])
-            raw = (ATOMS / local).read_bytes()
+            descriptor = ATOMS / f"{name}.{bindings[alias]}.json"
+            raw = stage_library_atom(descriptor, author, pinned)
+            desc = json.loads(descriptor.read_bytes())
             assert {"bytes": len(raw), "sha256": digest(raw)} == BASELINE["files"][old_path]
             source = desc["metadata"]["sources"][0]
             assert (source["commit"], source["path"]) == (
                 RELEASE_COMMIT,
                 (LIBRARY / old_path).as_posix(),
             )
-            for dest in (author / "atoms" / local, pinned / LIBRARY / old_path):
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(raw)
             originals[old_path] = raw
         shutil.copyfile(
             ATOMS.parent / "compositions" / (name + ".json"),

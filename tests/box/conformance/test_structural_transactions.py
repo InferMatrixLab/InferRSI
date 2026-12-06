@@ -13,6 +13,8 @@ import pytest
 
 from inferrsi.box.control import Box
 from inferrsi.box.endpoint import Endpoint
+from inferrsi.box.kernel.jit import JitSnapshot
+from inferrsi.box.kernel.journal import Journal
 from inferrsi.box.kernel.swap import ManagedModule, discover_targets
 from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
 from inferrsi.box.protocol import BoxError, Command, Identity, decode
@@ -168,12 +170,8 @@ def test_signature_docstring_and_super_use_live_class(setup):
         'def value(x=1):\n    """before"""\n    return x + G',
         'def value(x=2, *extra, bias=G, **kw):\n    """after"""\n'
         "    buf = [0]\n    buf[0] = sum(extra)\n"
-        "    return (lambda: buf[0])() + x + bias",
+        "    return (lambda data: data[0])(buf) + x + bias",
     )
-    # The new lambda closes over a variable; retain the outer closure layout in the accepted edit.
-    bad = patch(box, module.__name__, updated)
-    assert box.install(bad)["code"] == "restart_required"
-    updated = updated.replace("(lambda: buf[0])()", "(lambda data: data[0])(buf)")
     updated = updated.replace(
         "def measure(self, scale=DEFAULT):",
         "def measure(self, scale=DEFAULT, *items, bias=DEFAULT, **more):",
@@ -1616,6 +1614,14 @@ def test_checkpoint_sampling_runs_no_metaclass_hooks(setup):
                 reads.append(name)
             return super().__getattribute__(name)
 
+        def __eq__(cls, other):
+            reads.append("__eq__")
+            return super().__eq__(other)
+
+        def __hash__(cls):
+            reads.append("__hash__")
+            return super().__hash__()
+
     class Config(metaclass=Recording):
         def __init__(self):
             self.size = 1
@@ -1624,6 +1630,72 @@ def test_checkpoint_sampling_runs_no_metaclass_hooks(setup):
     reads.clear()
     result = box.install(patch(box, module.__name__, BASE + "\nUNRELATED = 7\n"))
     assert result["code"] == "ok" and module.UNRELATED == 7 and reads == []
+
+
+def test_successful_construction_that_changes_a_live_object_requires_respawn(setup):
+    module, _, _, box = setup
+
+    class Opaque:
+        def __init__(self):
+            self.value = 0
+
+    module.opaque = opaque = Opaque()
+
+    def mutate():
+        opaque.value = 42
+        return 1
+
+    module.mutate = mutate
+    result = box.install(patch(box, module.__name__, BASE + "\nCANDIDATE = mutate()\n"))
+    assert result["code"] == "in_doubt" and box.isolated
+
+
+@pytest.mark.parametrize("conflict", [None, "before", "after", "replaced_dict"])
+def test_commit_verifies_journaled_live_bindings(setup, monkeypatch, conflict):
+    module, _, _, box = setup
+
+    class Opaque:
+        pass
+
+    module.opaque = opaque = Opaque()
+    first, intermediate, final = [], [], []
+    opaque.value = first
+    original_apply = ManagedModule.apply
+
+    def apply(self, plan, source, journal, run):
+        original_apply(self, plan, source, journal, run)
+        if conflict == "before":
+            opaque.value = []
+        journal.attr(opaque, "value", intermediate)
+        journal.mapping(vars(opaque), "value", final)
+        if conflict == "after":
+            opaque.value = []  # Equal by value, but not the journal's final object.
+        if conflict == "replaced_dict":
+            opaque.__dict__ = vars(opaque).copy()
+
+    monkeypatch.setattr(ManagedModule, "apply", apply)
+    result = box.install(patch(box, module.__name__, BASE + "\nCANDIDATE = 1\n"))
+    if conflict is None:
+        assert result["code"] == "ok" and not box.isolated and opaque.value is final
+    else:
+        assert result["code"] == "in_doubt" and box.isolated
+
+
+def test_verify_live_retains_the_jit_snapshot_exemption():
+    class Opaque:
+        pass
+
+    owned, ordinary = Opaque(), Opaque()
+    owned.value = ordinary.value = 0
+    instances = [(obj, vars(obj), vars(obj).copy()) for obj in (owned, ordinary)]
+    snapshot = JitSnapshot(owned, None, (), ((owned, vars(owned).copy()),), ())
+    journal = Journal()
+    journal.change(lambda: snapshot, lambda _: None, lambda: setattr(owned, "value", 1))
+    journal.verify_live((), instances, JitSnapshot)
+
+    ordinary.value = 1
+    with pytest.raises(BoxError, match="live object attributes"):
+        journal.verify_live((), instances, JitSnapshot)
 
 
 def test_failed_construction_that_leaves_a_live_object_unchanged_rolls_back(setup):
@@ -1832,3 +1904,158 @@ def test_uninstall_checks_closure_held_through_a_declaration_container(setup, fa
         assert result["code"] == "ok" and "CALLBACKS" not in vars(module)
         if kept is not None:
             assert kept[0]() == 7
+
+
+@pytest.mark.parametrize("action", ["edit", "create"])
+def test_construction_time_closures_migrate_validate_and_isolate_on_escape(setup, action):
+    module, _, _, box = setup
+    creating = action == "create"
+    target_name = f"{module.__package__}.created_closures" if creating else module.__name__
+    prefix = "" if creating else BASE + "\n"
+    p1_src = (
+        prefix
+        + "def factory(base):\n"
+        + "    def inner(scale=2):\n"
+        + "        return base * scale\n"
+        + "    return inner\n\n"
+        + "def outer(a):\n"
+        + "    def mid(b):\n"
+        + "        def leaf(c=1):\n"
+        + "            return a + b + c\n"
+        + "        return leaf\n"
+        + "    return mid\n\n"
+        + "CALLBACK = factory(3)\n"
+        + "HANDLERS = [factory(4)]\n"
+        + "def run_default(cb=factory(5)):\n"
+        + "    return cb()\n"
+        + "MID = outer(10)\n"
+        + "LEAF = MID(20)\n"
+    )
+    assert box.install(patch(box, target_name, p1_src, name="p1", create=creating))["code"] == "ok"
+
+    p2_src = p1_src.replace("return base * scale", "return base * scale + 1").replace(
+        "return a + b + c", "return a + b + c + 1000"
+    )
+    assert box.install(patch(box, target_name, p2_src, name="p2"))["code"] == "ok"
+
+    target_mod = sys.modules[target_name]
+    assert target_mod.CALLBACK() == 7 and target_mod.factory(3)() == 7
+    assert target_mod.HANDLERS[0]() == 9 and target_mod.run_default() == 11
+    assert target_mod.LEAF() == 1031 and target_mod.MID(20)() == 1031
+
+    bad_inner = p2_src.replace("inner(scale=2)", "inner(scale=3)")
+    assert box.install(patch(box, target_name, bad_inner, name="bad-inner"))["code"] == (
+        "restart_required"
+    )
+    bad_leaf = p2_src.replace("leaf(c=1)", "leaf(c=2)")
+    assert box.install(patch(box, target_name, bad_leaf, name="bad-leaf"))["code"] == (
+        "restart_required"
+    )
+
+    del target_mod
+    assert box.uninstall("p1")["code"] == "ok" and not box.isolated
+    if creating:
+        assert target_name not in sys.modules
+    else:
+        assert {"CALLBACK", "HANDLERS", "LEAF"}.isdisjoint(vars(module))
+
+    assert (
+        box.install(patch(box, target_name, p1_src, name="p1-esc", create=creating))["code"] == "ok"
+    )
+    escaped = sys.modules[target_name].CALLBACK
+    assert box.uninstall("p1-esc")["code"] == "in_doubt" and box.isolated
+    assert escaped() == 6
+
+
+@pytest.mark.parametrize("action", ["edit", "create"])
+def test_construction_time_closures_partial_uninstall_restores_previous_patch(setup, action):
+    module, _, _, box = setup
+    creating = action == "create"
+    target_name = f"{module.__package__}.partial_closures" if creating else module.__name__
+    prefix = "" if creating else BASE + "\n"
+    p1_src = (
+        prefix
+        + "def factory(base):\n"
+        + "    def inner(scale=2):\n"
+        + "        return base * scale\n"
+        + "    return inner\n\n"
+        + "def outer(a):\n"
+        + "    def mid(b):\n"
+        + "        def leaf(c=1):\n"
+        + "            return a + b + c\n"
+        + "        return leaf\n"
+        + "    return mid\n\n"
+        + "CALLBACK = factory(3)\n"
+        + "HANDLERS = [factory(4)]\n"
+        + "def run_default(cb=factory(5)):\n"
+        + "    return cb()\n"
+        + "MID = outer(10)\n"
+        + "LEAF = MID(20)\n"
+    )
+    assert box.install(patch(box, target_name, p1_src, name="p1", create=creating))["code"] == "ok"
+    target_mod = sys.modules[target_name]
+    cb_id = id(target_mod.CALLBACK)
+    handler_id = id(target_mod.HANDLERS[0])
+    leaf_id = id(target_mod.LEAF)
+    assert target_mod.CALLBACK() == 6 and target_mod.HANDLERS[0]() == 8
+    assert target_mod.run_default() == 10 and target_mod.LEAF() == 31
+
+    p2_src = p1_src.replace("return base * scale", "return base * scale + 1").replace(
+        "return a + b + c", "return a + b + c + 1000"
+    )
+    assert box.install(patch(box, target_name, p2_src, name="p2"))["code"] == "ok"
+    assert target_mod.CALLBACK() == 7 and target_mod.HANDLERS[0]() == 9
+    assert target_mod.run_default() == 11 and target_mod.LEAF() == 1031
+
+    partial = box.uninstall("p2")
+    assert partial["code"] == "ok" and partial["details"]["patch_stack"] == ["p1"]
+    assert not box.isolated
+    assert id(target_mod.CALLBACK) == cb_id and target_mod.CALLBACK() == 6
+    assert id(target_mod.HANDLERS[0]) == handler_id and target_mod.HANDLERS[0]() == 8
+    assert target_mod.run_default() == 10
+    assert id(target_mod.LEAF) == leaf_id and target_mod.LEAF() == 31
+    assert target_mod.factory(3)() == 6 and target_mod.factory(5)() == 10
+    assert target_mod.MID(20)() == 31 and target_mod.outer(10)(20)() == 31
+
+    del target_mod
+    assert box.uninstall("p1")["code"] == "ok" and not box.isolated
+    if creating:
+        assert target_name not in sys.modules
+    else:
+        assert {"CALLBACK", "HANDLERS", "LEAF"}.isdisjoint(vars(module))
+
+
+@pytest.mark.parametrize("action", ["edit", "create"])
+def test_failed_construction_leaking_new_closure_isolates(setup, action):
+    module, _, _, box = setup
+    creating = action == "create"
+    target_name = f"{module.__package__}.failing_closures" if creating else module.__name__
+    leaked = []
+    module.sink = leaked.append
+
+    header = "from .model import sink\n" if creating else BASE + "\n"
+    body = (
+        header
+        + "def factory(base):\n"
+        + "    def inner(scale=2):\n"
+        + "        return base * scale\n"
+        + "    return inner\n\n"
+        + "CALLBACK = factory(3)\n"
+    )
+    clean_fail = patch(
+        box, target_name, body + "BOOM = 1 / 0\n", name="clean-fail", create=creating
+    )
+    assert box.install(clean_fail)["code"] == "rolled_back" and not box.isolated
+    if creating:
+        assert target_name not in sys.modules
+    else:
+        assert "CALLBACK" not in vars(module)
+
+    leak_fail = patch(
+        box,
+        target_name,
+        body + "LEAKED = sink(CALLBACK)\nBOOM = 1 / 0\n",
+        name="leak-fail",
+        create=creating,
+    )
+    assert box.install(leak_fail)["code"] == "in_doubt" and box.isolated and len(leaked) == 1

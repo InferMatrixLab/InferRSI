@@ -147,7 +147,7 @@
   },
   "content": {
     "justgoal-evaluation-contracts.md": {
-      "path": "playbooks/inference-benchmark-design/references/justgoal-evaluation-contracts.md"
+      "source_span": true
     }
   }
 }

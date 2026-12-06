@@ -107,6 +107,50 @@ def file_bytes(root: Path):
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
+def use_pinned_source(root: Path, atom: str) -> Path:
+    path = root / "atoms" / f"{atom}.json"
+    author = json.loads(path.read_bytes())
+    resource, local = next(iter(author["content"].items()))
+    (path.parent / local["path"]).unlink()
+    author["content"][resource] = {"source_span": True}
+    write_json(path, author)
+    return path
+
+
+def test_pinned_source_bindings_preserve_complete_file_and_fragment(author_root, tmp_path):
+    baseline = tmp_path / "baseline"
+    expected = build_release(author_root, baseline, permits=allow)
+
+    use_pinned_source(author_root, "ceiling-l1")
+    use_pinned_source(author_root, "ceiling-l3")
+    derived = tmp_path / "derived"
+    assert build_release(author_root, derived, permits=allow) == expected
+    assert file_bytes(derived) == file_bytes(baseline)
+
+
+@pytest.mark.parametrize("failure", ["missing-root", "range", "digest"])
+def test_pinned_source_binding_rejects_bad_inputs(author_root, tmp_path, failure):
+    path = use_pinned_source(author_root, "ceiling-l1")
+    author = json.loads(path.read_bytes())
+    span = author["metadata"]["atom"]["source_span"]
+    roots = {RELEASE: RELEASE_ROOT}
+    if failure == "missing-root":
+        roots.clear()
+        message = "Missing pinned source root"
+    elif failure == "range":
+        span["byte_range"][1] = (RELEASE_ROOT / span["path"]).stat().st_size + 1
+        message = "Atom source range exceeds the pinned file"
+    else:
+        span["sha256"] = "0" * 64
+        message = "Atom does not match the declared source digest"
+    write_json(path, author)
+
+    target = tmp_path / "installed"
+    with pytest.raises(ValueError, match=message):
+        build_generation(author_root, target, source_roots=roots, permits=allow)
+    assert not target.exists()
+
+
 def test_selected_skill_registry_requires_its_exact_original(author_root, tmp_path):
     write_json(author_root / "skill-registry.json", {
         "ref": "package:skill-library.index", "revision": "sha256:" + "0" * 64,

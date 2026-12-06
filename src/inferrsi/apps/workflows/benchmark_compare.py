@@ -35,9 +35,9 @@ from inferrsi.harness.manager import session_runtime_identity
 from inferrsi.harness.records.artifact_primitives import digest, file_lock, sha256
 from inferrsi.harness.records.atomic_json import atomic_write_json
 from inferrsi.harness.records.knowledge_capture import verify_capture
-from inferrsi.knowledge.catalog import SCENARIO_ALIASES
-from inferrsi.knowledge.context_projection import assemble_context_text
-from inferrsi.knowledge.knowledge_operations import KnowledgeReader
+from inferrsi.knowledge.atomic.delivery import assemble_context_text
+from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader
+from inferrsi.knowledge.atomic.source_catalog import SCENARIO_ALIASES
 
 from ..delivery import project
 from ..delivery.benchmark_usage import terminal_token_usage, update_metrics

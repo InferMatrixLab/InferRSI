@@ -175,7 +175,7 @@
   },
   "content": {
     "ownership-and-termination.md": {
-      "path": "engines/mlx-swift-lm/sub-skills-generation-lifecycle-references-ownership-and-termination.md"
+      "source_span": true
     }
   }
 }

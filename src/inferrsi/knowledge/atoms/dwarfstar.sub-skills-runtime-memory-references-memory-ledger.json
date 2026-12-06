@@ -152,7 +152,7 @@
   },
   "content": {
     "memory-ledger.md": {
-      "path": "engines/dwarfstar/sub-skills-runtime-memory-references-memory-ledger.md"
+      "source_span": true
     }
   }
 }

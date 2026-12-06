@@ -69,7 +69,7 @@
   },
   "content": {
     "qwen38_h200_tp4.py": {
-      "path": "playbooks/model-sol-analysis/scripts/qwen38_h200_tp4.py"
+      "source_span": true
     }
   }
 }

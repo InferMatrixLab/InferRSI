@@ -210,7 +210,7 @@
   },
   "content": {
     "source-identity.json": {
-      "path": "engines/splash/references-source-identity.json"
+      "source_span": true
     }
   }
 }

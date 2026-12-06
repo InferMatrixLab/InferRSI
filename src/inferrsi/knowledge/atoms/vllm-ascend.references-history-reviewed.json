@@ -236,7 +236,7 @@
   },
   "content": {
     "history-reviewed.json": {
-      "path": "engines/vllm-ascend/references-history-reviewed.json"
+      "source_span": true
     }
   }
 }

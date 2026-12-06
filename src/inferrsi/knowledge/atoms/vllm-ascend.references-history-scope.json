@@ -236,7 +236,7 @@
   },
   "content": {
     "history-scope.md": {
-      "path": "engines/vllm-ascend/references-history-scope.md"
+      "source_span": true
     }
   }
 }

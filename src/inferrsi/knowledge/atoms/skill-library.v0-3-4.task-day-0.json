@@ -45,7 +45,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "library-snapshot/v0.3.4-tasks/task-day-0.md"
+      "source_span": true
     }
   }
 }

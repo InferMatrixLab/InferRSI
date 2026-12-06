@@ -20,7 +20,12 @@ from pathlib import Path
 
 from ... import __version__
 from ...contracts import RunSpec
-from ...knowledge.catalog import BACKENDS, KNOWLEDGE_REPOS, KNOWLEDGE_SCOPES, REPO_TYPES
+from ...knowledge.atomic.source_catalog import (
+    BACKENDS,
+    KNOWLEDGE_REPOS,
+    KNOWLEDGE_SCOPES,
+    REPO_TYPES,
+)
 from .task_input import FIELDS as TASK_FIELDS
 
 # Mirror benchmark.indexer_comparison.INDEXER_METRICS here so parser() stays free
@@ -208,9 +213,12 @@ def _optimization_start(start, *, project):
                            help="Project-relative input file/directory; repeat for dependencies")
         start.add_argument("--protocol", type=Path, required=True)
         start.add_argument("--instructions", type=Path, required=True)
+        start.add_argument("--target-review", type=Path,
+                           help="JSON evidence for baseline noise and attainable gains")
         for name in ("measure-command", "quality-command", "metric-key", "metric-unit",
                      "quality-key", "scope"):
             start.add_argument("--" + name)
+        start.add_argument("--device-scope", help="One-shot calibration device model and topology")
         start.add_argument("--quality-benchmark",
                            help="Dataset identity (including version/split) reported "
                                 "by the quality script")
@@ -261,7 +269,7 @@ def _optimization_start(start, *, project):
     start.add_argument("--condition", default="current-agent" if project else None,
                        required=not project)
     start.add_argument("--knowledge", choices=("on", "off"), default="on")
-    from ...knowledge.ranking_policy import MANAGED_RANKING_POLICIES
+    from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
 
     ranking = start.add_mutually_exclusive_group()
     ranking.add_argument("--ranking-policy", choices=tuple(MANAGED_RANKING_POLICIES),
@@ -366,6 +374,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             target.add_argument("--stage-config", type=Path)
             target.add_argument("--drift", action="store_true",
                                 help="Renew stale references without changing conditions")
+            stage.add_argument("--target-review", type=Path,
+                               help="Calibration for the new conditions")
             stage.add_argument("--reason", required=True)
         if name == "resume":
             stage.add_argument("--reason", required=True)
@@ -579,7 +589,9 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     commands = root.add_subparsers(dest="command", required=True, parser_class=parser_class)
     from ..workflows.video_quality import register as add_video_quality_parser
     from .evaluate import add_parser as add_evaluate_parser
+    from .profile import add_parser as add_profile_parser
 
+    add_profile_parser(commands)
     add_evaluate_parser(commands)
     add_video_quality_parser(commands)
     _search_arguments(commands)
@@ -681,7 +693,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
                      "unsuccessful attempt opens a fresh one and retains the earlier attempt; "
                      "retries are never automatic. No dedicated skill is required."),
     )
-    from ...knowledge.ranking_policy import MANAGED_RANKING_POLICIES
+    from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
 
     compare.add_argument(
         "--focus", choices=("knowledge", "indexer"), default="knowledge",

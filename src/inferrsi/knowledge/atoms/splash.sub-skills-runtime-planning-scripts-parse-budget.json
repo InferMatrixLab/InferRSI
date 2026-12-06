@@ -210,7 +210,7 @@
   },
   "content": {
     "parse_budget.py": {
-      "path": "engines/splash/sub-skills-runtime-planning-scripts-parse-budget.py.txt"
+      "source_span": true
     }
   }
 }

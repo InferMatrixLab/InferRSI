@@ -220,7 +220,7 @@
   },
   "content": {
     "tensor_contracts.py": {
-      "path": "frameworks/pytorch/sub-skills-tensor-dispatch-autograd-scripts-tensor-contracts.py.txt"
+      "source_span": true
     }
   }
 }

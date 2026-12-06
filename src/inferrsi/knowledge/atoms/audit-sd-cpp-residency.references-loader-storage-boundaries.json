@@ -134,7 +134,7 @@
   },
   "content": {
     "loader-storage-boundaries.md": {
-      "path": "engines/audit-sd-cpp-residency/references-loader-storage-boundaries.md"
+      "source_span": true
     }
   }
 }

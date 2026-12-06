@@ -59,7 +59,7 @@
   },
   "content": {
     "mechanisms.md": {
-      "path": "platforms/diagnose-attention-bottlenecks/references/mechanisms.md"
+      "source_span": true
     }
   }
 }

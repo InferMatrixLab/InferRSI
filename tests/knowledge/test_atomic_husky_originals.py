@@ -10,6 +10,7 @@ import pytest
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import PUBLIC_TASKS, InstalledGeneration
 from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import RELEASE, allow
 
@@ -20,7 +21,6 @@ IDENTITY_PREFIX = "engine-directory.husky"
 PACKAGE_ID = "inferrsi.common.skills.husky"
 TOTAL_BYTES = 22_586
 NAVIGATION_DESCRIPTOR = f"{IDENTITY_PREFIX}.navigation.json"
-NAVIGATION_SOURCE = "engines/husky/navigation.md"
 
 # Original source paths, byte counts and digests from both v0.3.4 package receipts.
 ORIGINALS = (
@@ -46,30 +46,22 @@ def husky_package_originals(tmp_path_factory):
     authors = make_author_root(root)
     release = root / "release"
     shutil.copytree(RELEASE_ROOT, release)
-    for suffix, original, _, _ in ORIGINALS:
+    for suffix, _, length, digest in ORIGINALS:
         descriptor = f"{IDENTITY_PREFIX}{suffix}.original.json"
-        author = json.loads((ATOMS / descriptor).read_bytes())
-        entrypoint = author["metadata"]["entrypoint"]
-        relative = author["content"][entrypoint]["path"]
-        raw = (ATOMS / relative).read_bytes()
-        shutil.copyfile(ATOMS / descriptor, authors / "atoms" / descriptor)
-        for path in (authors / "atoms" / relative, release / SOURCE / original):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(raw)
+        raw = stage_library_atom(ATOMS / descriptor, authors, release)
+        assert (len(raw), hashlib.sha256(raw).hexdigest()) == (length, digest)
 
-    shutil.copyfile(ATOMS / NAVIGATION_DESCRIPTOR, authors / "atoms" / NAVIGATION_DESCRIPTOR)
-    shutil.copyfile(ATOMS / NAVIGATION_SOURCE, authors / "atoms" / NAVIGATION_SOURCE)
-    navigation = json.loads((ATOMS / NAVIGATION_DESCRIPTOR).read_bytes())["metadata"]["sources"][0]
-    navigation_snapshot = root / "navigation-source" / navigation["path"]
-    navigation_snapshot.parent.mkdir(parents=True)
-    shutil.copyfile(ATOMS / NAVIGATION_SOURCE, navigation_snapshot)
+    descriptor = ATOMS / NAVIGATION_DESCRIPTOR
+    navigation = json.loads(descriptor.read_bytes())["metadata"]["sources"][0]
+    navigation_snapshot = root / "navigation-source"
+    stage_library_atom(descriptor, authors, navigation_snapshot)
     composition = f"{PACKAGE_ID}.json"
     shutil.copyfile(KNOWLEDGE / "compositions" / composition,
                     authors / "compositions" / composition)
     target = root / "installed"
     generation = build_generation(
         authors, target,
-        source_roots={RELEASE: release, navigation["commit"]: root / "navigation-source"},
+        source_roots={RELEASE: release, navigation["commit"]: navigation_snapshot},
         permits=allow,
     )
     installed = InstalledGeneration(target, expected=generation)

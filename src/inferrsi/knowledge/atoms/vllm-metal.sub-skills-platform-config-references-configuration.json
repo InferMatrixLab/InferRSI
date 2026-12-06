@@ -182,7 +182,7 @@
   },
   "content": {
     "configuration.md": {
-      "path": "engines/vllm-metal/sub-skills-platform-config-references-configuration.md"
+      "source_span": true
     }
   }
 }

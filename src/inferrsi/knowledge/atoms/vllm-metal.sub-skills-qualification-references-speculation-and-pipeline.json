@@ -182,7 +182,7 @@
   },
   "content": {
     "speculation-and-pipeline.md": {
-      "path": "engines/vllm-metal/sub-skills-qualification-references-speculation-and-pipeline.md"
+      "source_span": true
     }
   }
 }

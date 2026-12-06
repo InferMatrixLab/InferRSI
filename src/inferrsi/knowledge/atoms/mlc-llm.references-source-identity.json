@@ -177,7 +177,7 @@
   },
   "content": {
     "source-identity.json": {
-      "path": "engines/mlc-llm/references-source-identity.json"
+      "source_span": true
     }
   }
 }

@@ -271,7 +271,7 @@
   },
   "content": {
     "source-identity.json": {
-      "path": "engines/project-maya/references-source-identity.json"
+      "source_span": true
     }
   }
 }

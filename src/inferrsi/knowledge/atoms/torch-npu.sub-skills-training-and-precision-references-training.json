@@ -203,7 +203,7 @@
   },
   "content": {
     "training.md": {
-      "path": "frameworks/torch-npu/sub-skills-training-and-precision-references-training.md"
+      "source_span": true
     }
   }
 }

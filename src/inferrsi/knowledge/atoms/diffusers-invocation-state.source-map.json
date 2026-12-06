@@ -88,7 +88,7 @@
   },
   "content": {
     "source-map.md": {
-      "path": "frameworks/diffusers-invocation-state/references/source-map.md"
+      "source_span": true
     }
   }
 }

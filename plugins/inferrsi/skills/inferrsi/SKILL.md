@@ -14,9 +14,8 @@ and `--help` for setup. The core bundle needs no pip install. If the launcher
 or interpreter is missing, repair the installed bundle or select a compatible
 interpreter before continuing.
 
-In DSH remote mode, call `inferrsi_remote` with the tested
-`remote.connectionId`, operation `cli` and CLI arguments in `args`. Verify
-remote setup with `--version` and `--help`. `--plugin-info` is local-only.
+For DSH, follow the [remote startup procedure](references/dsh-remote.md#cli-and-startup).
+
 Run in the target workspace. For setup, check readiness without benchmarking
 or probing hardware. Use `doctor` only when the task needs hardware inspection.
 
@@ -57,6 +56,13 @@ Wait for actual replies, record each with
 or `--unknown`, then re-evaluate. Confirm performance and quality targets
 with direction, numeric bounds or tolerances and units. Confirm baseline,
 benchmark versions and splits, workload, concurrency, profiling and budget.
+
+Before freezing any project performance goal, apply the performance-ceiling-analysis
+procedure to evaluate the proposed target against comparable baseline variation
+and calibrated end-to-end headroom. Preserve the source of each target. Pass the
+calibration and rationale to `session start project --target-review <file>`; the Harness
+computes the feasibility decision before freezing. Revisit unsupported goals or
+collect missing evidence without silently relaxing a user requirement.
 
 For measurements, prepare the actual launch options with
 `session start project --prepare-intake --intake <record.json>` before the
@@ -145,12 +151,9 @@ existing process and evidence before retrying after an interruption.
 Use the existing campaign or run directory. Locally run
 `dashboard --input "<dir>" --live --port 0` and use the returned `dashboard`
 URL. For offline HTML use `dashboard --input "<dir>" --output "<output.html>"`.
-In DSH call `inferrsi_remote` with operation `dashboard`, the tested
-`remote.connectionId` and `path`. Use the returned Host loopback `url` in a
-separate page. Forward the port through the authorized connection if needed.
+For DSH, follow the [remote dashboard procedure](references/dsh-remote.md#dashboard-and-cleanup).
 Reuse an owned server for the same input. Retain its process or connection
-identity for cleanup. DSH `close` also releases other active operations on that
-connection. Keep it open during an authorized measurement.
+identity for cleanup.
 
 ## Inspect and explain
 

@@ -154,7 +154,7 @@
   },
   "content": {
     "repo-routing-metadata.json": {
-      "path": "engines/mistral-rs/references-repo-routing-metadata.json"
+      "source_span": true
     }
   }
 }

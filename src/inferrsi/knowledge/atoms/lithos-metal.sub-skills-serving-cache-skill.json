@@ -117,7 +117,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "engines/lithos-metal/sub-skills-serving-cache-skill.md"
+      "source_span": true
     }
   }
 }

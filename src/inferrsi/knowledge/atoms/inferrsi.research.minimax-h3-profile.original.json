@@ -50,7 +50,7 @@
   },
   "content": {
     "minimax-h3-profile.json": {
-      "path": "engines/h3-c/audit-h3-runtime-residency/references/minimax-h3-profile.json"
+      "source_span": true
     }
   },
   "parts": {

@@ -22,7 +22,7 @@ from inferrsi.apps.workflows.improvement import (
 from inferrsi.benchmark.improvement import SelectionPolicy
 from inferrsi.harness.executor.skill_evaluation import CodexClient
 from inferrsi.harness.records.usage import usage_totals
-from inferrsi.knowledge.knowledge_operations import KnowledgeReader, safe_path
+from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader, safe_path
 from tools import skill_eval_compare as compare
 
 CONTROLLERS = (*compare.CONTROLLERS, "tools/skill_eval_improve.py",

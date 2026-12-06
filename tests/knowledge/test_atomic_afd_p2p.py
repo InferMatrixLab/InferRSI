@@ -10,6 +10,7 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -44,13 +45,8 @@ def afd_installation(tmp_path_factory):
     for logical, label in spec["directory_resources"].items():
         ref = nodes[label]["ref"]
         atom = ATOMS / f"{ref.removeprefix('checkout:')}.json"
-        shutil.copyfile(atom, author / "atoms" / atom.name)
-        (resource,) = json.loads(atom.read_bytes())["content"].values()
-        raw = (ATOMS / resource["path"]).read_bytes()
+        raw = stage_library_atom(atom, author, release)
         assert digest(raw) == RELEASE["resources"][logical]
-        for destination in (author / "atoms" / resource["path"], release / LIBRARY / logical):
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(raw)
 
     target = root / "installed"
     generation = build_generation(

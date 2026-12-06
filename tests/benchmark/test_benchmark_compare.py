@@ -730,6 +730,8 @@ def test_full_pair_collects_independent_finals_trace_and_report(experiment):
     assert off["eligible"] and off["knowledge_deliveries"] == []
     report = operation(experiment, "report")
     assert report["assessment"]["counts"]["eligible_pairs"] == 1
+    pair, = report["assessment"]["pairs"]
+    assert pair["campaign_overlap"] == {"status": "disjoint", "seconds": 0}
     assert all(Path(path).is_file() for path in report["reports"].values())
     assert report["next_action"]["operation"] == "completed"
     assert operation(experiment, "status")["next_action"]["operation"] == "completed"

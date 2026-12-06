@@ -68,7 +68,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "playbooks/assess-split-backward-schedule.md"
+      "source_span": true
     }
   },
   "parts": {

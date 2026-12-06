@@ -152,7 +152,7 @@
   },
   "content": {
     "repo-provenance.md": {
-      "path": "engines/dwarfstar/references-repo-provenance.md"
+      "source_span": true
     }
   }
 }

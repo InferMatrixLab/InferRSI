@@ -21,6 +21,7 @@ from inferrsi.knowledge.atomic_package_projection import (
     PackageProjection,
 )
 from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
+from tests.knowledge.pinned_library_fixtures import read_v034_library_original
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import RELEASE, allow
 
@@ -62,18 +63,9 @@ def snapshot(tmp_path_factory):
     authors = make_author_root(root)
     release = root / "release"
     shutil.copytree(RELEASE_ROOT, release)
-    for identity, original, entrypoint, length, digest in (*ORIGINALS, ROUTE):
+    for identity, original, _, length, digest in (*ORIGINALS, ROUTE):
         descriptor = identity + ".json"
-        author = json.loads((ATOMS / descriptor).read_bytes())
-        body = author["content"][entrypoint]
-        if "path" in body:
-            relative = body["path"]
-            raw = (ATOMS / relative).read_bytes()
-            path = authors / "atoms" / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(raw)
-        else:
-            raw = body["text"].encode("utf-8")
+        raw = read_v034_library_original(original)
         assert len(raw) == length and hashlib.sha256(raw).hexdigest() == digest
         shutil.copyfile(ATOMS / descriptor, authors / "atoms" / descriptor)
         path = release / SOURCE / original

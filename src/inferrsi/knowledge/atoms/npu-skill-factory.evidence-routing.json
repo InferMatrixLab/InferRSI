@@ -90,7 +90,7 @@
   },
   "content": {
     "evidence-routing.md": {
-      "path": "workflows/npu-skill-factory/references/papers-20261015/knowledge/evidence-routing.md"
+      "source_span": true
     }
   }
 }

@@ -27,9 +27,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "17939c60c85f01015715cb5a74a795aa77576827",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/scripts/roofline.py",
-        "sha256": "524de48a6764401695fe1444f1fa3d38f363069b0cd2fba4715a86ca4b28a5d4"
+        "sha256": "bf64167a3d004cbd4d79e4fa9ea9b853f80e7d9b44628793a07fdeeeeade8923"
       }
     ],
     "id": "performance-ceiling-analysis.roofline",
@@ -49,15 +49,15 @@
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/scripts/roofline.py",
         "byte_range": [
           0,
-          9004
+          13439
         ],
-        "sha256": "524de48a6764401695fe1444f1fa3d38f363069b0cd2fba4715a86ca4b28a5d4"
+        "sha256": "bf64167a3d004cbd4d79e4fa9ea9b853f80e7d9b44628793a07fdeeeeade8923"
       }
     }
   },
   "content": {
     "roofline.py": {
-      "path": "playbooks/performance-ceiling-analysis/scripts/roofline.py"
+      "source_span": true
     }
   }
 }

@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from ...knowledge.channels import ChannelRegistry
+from ...knowledge.atomic.channels import ChannelRegistry
 from .cannbot import CHANNEL_NAME, CannbotChannel, project
 from .project_binding import checkout_identity, matches_checkout
 

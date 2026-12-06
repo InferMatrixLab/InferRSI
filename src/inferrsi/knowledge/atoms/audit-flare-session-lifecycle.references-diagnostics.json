@@ -124,7 +124,7 @@
   },
   "content": {
     "diagnostics.md": {
-      "path": "engines/audit-flare-session-lifecycle/references-diagnostics.md"
+      "source_span": true
     }
   }
 }

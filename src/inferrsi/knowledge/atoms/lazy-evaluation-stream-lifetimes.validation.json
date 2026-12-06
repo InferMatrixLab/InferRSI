@@ -107,7 +107,7 @@
   },
   "content": {
     "validation.md": {
-      "path": "frameworks/lazy-evaluation-stream-lifetimes/references/validation.md"
+      "source_span": true
     }
   }
 }

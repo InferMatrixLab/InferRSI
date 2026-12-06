@@ -147,6 +147,27 @@ def _index(trials, tasks, repeats, *, arms=("on", "off")):
     return indexed
 
 
+def _campaign_overlap(trials):
+    """Describe the intersection of the selected attempts' half-open campaign windows."""
+    unknown = {"status": "unknown", "seconds": None}
+    windows = []
+    for trial in trials:
+        window = trial.get("campaign_window") if trial is not None else None
+        if not isinstance(window, dict):
+            return unknown
+        start, end = window.get("started_at"), window.get("ended_at")
+        if not _number(start) or not _number(end) or end < start:
+            return unknown
+        windows.append((start, end))
+
+    (first_start, first_end), (second_start, second_end) = windows
+    start, end = max(first_start, second_start), min(first_end, second_end)
+    if end <= start:
+        return {"status": "disjoint", "seconds": 0}
+    seconds = end - start
+    return {"status": "overlap", "seconds": seconds} if _number(seconds) else unknown
+
+
 def _pair(indexed, task, repeat, policy, *, arms=("on", "off")):
     treatment, reference = arms
     sides = {condition: indexed.get((task, repeat, condition)) for condition in arms}
@@ -168,7 +189,8 @@ def _pair(indexed, task, repeat, policy, *, arms=("on", "off")):
     return {"task": task, "repeat": repeat,
             treatment: sides[treatment]["id"] if sides[treatment] else None,
             reference: sides[reference]["id"] if sides[reference] else None,
-            "eligible": not gaps, "metrics": metrics, "gaps": gaps}
+            "eligible": not gaps, "metrics": metrics, "gaps": gaps,
+            "campaign_overlap": _campaign_overlap(sides.values())}
 
 
 def summarize(trials: list[dict], tasks, repeats: int, policy: dict,

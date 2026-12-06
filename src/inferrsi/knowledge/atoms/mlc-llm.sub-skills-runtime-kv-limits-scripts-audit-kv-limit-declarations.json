@@ -177,7 +177,7 @@
   },
   "content": {
     "audit_kv_limit_declarations.py": {
-      "path": "engines/mlc-llm/sub-skills-runtime-kv-limits-scripts-audit-kv-limit-declarations.py.txt"
+      "source_span": true
     }
   }
 }

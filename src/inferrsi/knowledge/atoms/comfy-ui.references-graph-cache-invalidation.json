@@ -120,7 +120,7 @@
   },
   "content": {
     "graph-cache-invalidation.md": {
-      "path": "engines/comfy-ui/references-graph-cache-invalidation.md"
+      "source_span": true
     }
   }
 }

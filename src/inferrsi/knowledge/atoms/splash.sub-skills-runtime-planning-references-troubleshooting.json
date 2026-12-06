@@ -210,7 +210,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/splash/sub-skills-runtime-planning-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

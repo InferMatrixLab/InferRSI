@@ -2,10 +2,15 @@
 
 import json
 import time
+from pathlib import Path
 
 import pytest
 
+from inferrsi.apps.cli import main, task_intake
 from inferrsi.apps.delivery import project
+from inferrsi.harness.evaluator import service_trial_gate
+from inferrsi.harness.manager import _service_stages
+from tests.fixtures.campaign_intake import approved_start
 from tests.fixtures.service_reuse import begin, call, diagnose, settings, submit
 from tests.fixtures.service_reuse import campaign as campaign
 
@@ -38,6 +43,88 @@ def configure(campaign, *, limit=5, boundaries=(3,), pause=False):
         initial_stage_id="quick", formal_stage_id="formal", transitions=rows
     )
     campaign["config"].write_text(json.dumps(quick))
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "expected"),
+    [
+        ("absolute", 90, "throughput >= 90 requests/s"),
+        (
+            "relative_improvement_pct",
+            10,
+            "throughput: improve by at least 10% over the baseline remeasured for the final retest",
+        ),
+    ],
+)
+def test_approval_uses_each_stages_ranked_metric(campaign, kind, value, expected):
+    configure(campaign)
+    start = campaign["start"]
+    mode = start.index("--evaluation-mode")
+    del start[mode : mode + 2]
+    quick = json.loads(campaign["config"].read_text())
+    quick["reference_guard"] = {"max_rounds_without_refresh": 8}
+    quick["objectives"][0].update(threshold_type="absolute", gain_threshold=1)
+    campaign["config"].write_text(json.dumps(quick))
+    objectives = settings()["objectives"]
+    objectives[0]["final_min_improvement_pct"] = 0
+    objectives[1].update(
+        key="throughput", unit="requests/s", direction="maximize", final_min_improvement_pct=4
+    )
+    change_formal(campaign, ranking=["b"], objectives=objectives)
+
+    args = approved_start(
+        start,
+        overrides={
+            "protocol.target_kind": kind,
+            "protocol.target_value": value,
+            "acceptance.min_improvement_pct": 10,
+        },
+    )
+    assert main(args) == 0
+    campaign["capsys"].readouterr()
+    gate, _ = task_intake.campaign_gate(Path(args[-1]))
+    lines = task_intake.render(gate).splitlines()
+    target_line = (
+        f"Performance target: Independent final retest: {expected} "
+        "(stage formal, objective b, higher is better)"
+    )
+    reference = "the baseline remeasured for the final retest"
+    assert lines[lines.index(target_line) + 1 : lines.index("Stage quick")] == [
+        f"Required for final retest: a (latency): improve by at least 0% over {reference}",
+        f"Required for final retest: b (throughput): improve by at least 4% over {reference}",
+    ]
+    for stage_id, metric in (("quick", "a (latency)"), ("formal", "b (throughput)")):
+        first = lines.index(f"Stage {stage_id}")
+        assert lines[first + 1].startswith("Candidate gain (at least one):")
+        assert lines[first + 2] == (
+            f"Additional candidate prefilter: {metric}: at least 10% improvement "
+            "over the current comparison parent before quality evaluation"
+        )
+
+    root = campaign["root"]
+    plan = json.loads((root / "plan.json").read_text())
+    row = plan["stage_transitions"][-1]
+    formal = _service_stages.settings_for(
+        root, plan, {**row, "stage_protocol": "frozen/protocol/" + row["evaluation_config"]}
+    )
+    attempt = {
+        "parent": {"measurements": {"values": {"a": 100, "b": 80}}},
+        "initial": {"measurements": {"values": {"a": 100, "b": 50}}},
+    }
+    below = {"values": {"a": 87, "b": 87}}
+    rejected = service_trial_gate(formal, {**attempt, "role": "candidate"}, below)
+    assert all(metric["gain_passed"] for metric in rejected["metrics"].values())
+    assert not rejected["passed"]
+    measured = {"values": {"a": 87, "b": 88}}
+    assert service_trial_gate(formal, {**attempt, "role": "candidate"}, measured)["passed"]
+    baseline = {"measurements": {"values": {"a": 100, "b": 84}}}
+    final = {**attempt, "role": "final"}
+    assert service_trial_gate(formal, final, measured, final_baseline=baseline)["reason"] == (
+        "final_performance_target_not_met"
+    )
+    assert service_trial_gate(
+        formal, final, {"values": {"a": 87, "b": 93}}, final_baseline=baseline
+    )["passed"]
 
 
 @pytest.mark.parametrize("limit,boundaries", [(3, (3,)), (5, (2, 2)), (5, (3, 2)), (5, (True,))])

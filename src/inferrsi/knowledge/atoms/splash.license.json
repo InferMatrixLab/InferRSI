@@ -217,7 +217,7 @@
   },
   "content": {
     "LICENSE": {
-      "path": "engines/splash/license.txt"
+      "source_span": true
     }
   }
 }

@@ -58,7 +58,7 @@
   },
   "content": {
     "overview.md": {
-      "path": "workflows/inference-engine-research/references/overview.md"
+      "source_span": true
     }
   }
 }

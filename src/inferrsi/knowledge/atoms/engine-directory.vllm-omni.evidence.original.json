@@ -63,7 +63,7 @@
   },
   "content": {
     "evidence.md": {
-      "path": "engines/vllm-omni/references/evidence.md"
+      "source_span": true
     }
   }
 }

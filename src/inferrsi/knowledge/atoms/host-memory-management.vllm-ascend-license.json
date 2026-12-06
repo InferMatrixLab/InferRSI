@@ -92,7 +92,7 @@
   },
   "content": {
     "vllm-ascend-LICENSE.md": {
-      "path": "platforms/host-memory-management/references/vllm-ascend-LICENSE.md"
+      "source_span": true
     }
   }
 }

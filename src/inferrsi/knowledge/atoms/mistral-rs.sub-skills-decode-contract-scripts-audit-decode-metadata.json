@@ -154,7 +154,7 @@
   },
   "content": {
     "audit_decode_metadata.py": {
-      "path": "engines/mistral-rs/sub-skills-decode-contract-scripts-audit-decode-metadata.py.txt"
+      "source_span": true
     }
   }
 }

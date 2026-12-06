@@ -69,7 +69,7 @@
   },
   "content": {
     "qwen38-h200-tp4.json": {
-      "path": "playbooks/model-sol-analysis/references/qwen38-h200-tp4.json"
+      "source_span": true
     }
   }
 }

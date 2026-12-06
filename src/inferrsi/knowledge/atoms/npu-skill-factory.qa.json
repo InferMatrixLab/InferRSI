@@ -90,7 +90,7 @@
   },
   "content": {
     "QA.md": {
-      "path": "workflows/npu-skill-factory/references/papers-20261015/QA.md"
+      "source_span": true
     }
   }
 }

@@ -63,7 +63,7 @@
   },
   "content": {
     "runtime.md": {
-      "path": "engines/sglang-omni/sub-skills/sglang-omni-architecture/references/runtime.md"
+      "source_span": true
     }
   }
 }

@@ -63,7 +63,7 @@
   },
   "content": {
     "snapshot.md": {
-      "path": "engines/sglang-omni/references/snapshot.md"
+      "source_span": true
     }
   }
 }

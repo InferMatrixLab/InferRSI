@@ -182,7 +182,7 @@
   },
   "content": {
     "cache-and-offload.md": {
-      "path": "engines/vllm-metal/sub-skills-cache-lifecycle-references-cache-and-offload.md"
+      "source_span": true
     }
   }
 }

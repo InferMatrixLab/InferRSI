@@ -68,7 +68,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "playbooks/choose-parallel-training-plan/references/source-notes.md"
+      "source_span": true
     }
   }
 }

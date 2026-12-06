@@ -18,8 +18,9 @@ class ProfileSummary(TypedDict):
 
 def project(summary: ProfileSummary, scopes: Sequence[str]) -> dict:
     """Project unambiguous named scope totals (microseconds) from one capture."""
-    if summary["decoder_version"] != DecoderVersion.KINETO_SUMMARY:
-        raise ValueError("projection requires kineto-summary-v1")
+    if summary["decoder_version"] not in (DecoderVersion.KINETO_SUMMARY, DecoderVersion.NSYS,
+                                          DecoderVersion.TORCH_NPU):
+        raise ValueError("projection requires one selected trace")
     if isinstance(scopes, str) or any(not isinstance(name, str) or not name for name in scopes):
         raise ValueError("expected a sequence of scope names")
     if len(set(scopes)) != len(scopes):

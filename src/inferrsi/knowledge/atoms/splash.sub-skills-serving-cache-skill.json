@@ -210,7 +210,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "engines/splash/sub-skills-serving-cache-skill.md"
+      "source_span": true
     }
   }
 }

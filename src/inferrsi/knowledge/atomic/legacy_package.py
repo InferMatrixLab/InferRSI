@@ -12,11 +12,11 @@ from pathlib import Path
 from .composition import AtomPin
 from .generation import InstalledGeneration, owned_path
 from .legacy_derivation import COMPILED, LegacyDerivation
-from .package_bindings import PackageOriginal
 from .package_projection import (
     DerivedPackageCaller,
     FrozenPackageCaller,
     FrozenPackageMaterial,
+    PackageOriginal,
     PackageProjection,
 )
 

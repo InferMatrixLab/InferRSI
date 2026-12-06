@@ -63,7 +63,7 @@
   },
   "content": {
     "runtime-and-invariants.md": {
-      "path": "engines/vllm/sub-skills/architecture-search-space/references/runtime-and-invariants.md"
+      "source_span": true
     }
   }
 }

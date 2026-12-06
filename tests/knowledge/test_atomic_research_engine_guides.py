@@ -14,10 +14,12 @@ from inferrsi.apps.cli.atomic_knowledge import AtomicKnowledgeCLI
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import RELEASE, allow
 
-ATOMS = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/atoms"
+ROOT = Path(__file__).resolve().parents[2]
+ATOMS = ROOT / "src/inferrsi/knowledge/atoms"
 COMPOSITIONS = ATOMS.parent / "compositions"
 LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
 RESEARCH = "workflows/research/inference-engine-research"
@@ -49,15 +51,9 @@ def reference(engine):
     return f"package:engine-directory.{engine}.original"
 
 
-def copy_original(source, release, descriptor, original, checksum):
-    author = json.loads((ATOMS / descriptor).read_bytes())
-    local = author["content"]["guide.md"]["path"]
-    body = (ATOMS / local).read_bytes()
+def copy_original(source, release, descriptor, checksum):
+    body = stage_library_atom(ATOMS / descriptor, source, release)
     assert hashlib.sha256(body).hexdigest() == checksum
-    shutil.copyfile(ATOMS / descriptor, source / "atoms" / descriptor)
-    for path in (source / "atoms" / local, release / LIBRARY / original):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(body)
     return body
 
 
@@ -70,12 +66,9 @@ def guides(tmp_path_factory):
     bodies = []
     for engine, checksum in RELEASED.items():
         descriptor = reference(engine).split(":")[1] + ".json"
-        bodies.append(copy_original(
-            source, release, descriptor, f"systems/engines/{engine}/SKILL.md", checksum,
-        ))
-    copy_original(
-        source, release, "inference-engine-research.original.json", f"{RESEARCH}/SKILL.md",
-        RESEARCH_SHA,
+        bodies.append(copy_original(source, release, descriptor, checksum))
+    research_guide = copy_original(
+        source, release, "inference-engine-research.original.json", RESEARCH_SHA,
     )
     caller = LEGACY_REF.removeprefix("package:") + ".json"
     shutil.copyfile(COMPOSITIONS / caller, source / "compositions" / caller)
@@ -87,12 +80,12 @@ def guides(tmp_path_factory):
     for engine in RELEASED:
         ref = reference(engine)
         uses.append(AtomUse(AtomPin(ref, installed.catalog[ref]["revision"]), (ref,)))
-    return installed, uses, tuple(bodies)
+    return installed, uses, tuple(bodies), research_guide
 
 
 def test_research_links_deliver_the_released_targets_and_attribution(guides):
-    installed, uses, bodies = guides
-    guide = (ATOMS / "workflows/inference-engine-research/guide.md").read_text(encoding="utf-8")
+    installed, uses, bodies, research_guide = guides
+    guide = research_guide.decode("utf-8")
     links = re.findall(r"\]\(([^)]+/systems/engines/[^)]+/SKILL\.md)\)", guide)
     assert [normpath(f"{RESEARCH}/{link}") for link in links] == [
         f"systems/engines/{engine}/SKILL.md" for engine in RELEASED
@@ -136,7 +129,7 @@ def test_research_links_deliver_the_released_targets_and_attribution(guides):
 
 
 def test_each_target_retains_its_own_authorization_revision_and_byte_budget(guides):
-    installed, uses, bodies = guides
+    installed, uses, bodies, _ = guides
     reader = AtomicReader(installed, permits=allow)
     short = reader.read_group(uses, max_bytes=33_587, context={})
     assert short.bodies == ()
@@ -159,7 +152,7 @@ def test_each_target_retains_its_own_authorization_revision_and_byte_budget(guid
 def test_frozen_public_package_calls_follow_the_released_research_links(
     guides, monkeypatch, capsys,
 ):
-    installed, uses, bodies = guides
+    installed, uses, bodies, _ = guides
     cli = AtomicKnowledgeCLI(installed)
     monkeypatch.setattr(AtomicKnowledgeCLI, "installed", classmethod(lambda cls, **_options: cli))
     frozen = ["read", LEGACY_REF, "--revision", LEGACY_REV,

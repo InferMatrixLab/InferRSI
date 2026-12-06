@@ -104,7 +104,7 @@
   },
   "content": {
     "pplx-gdn-caller-context.json": {
-      "path": "playbooks/kernel-writing-guide/references/pplx-gdn-caller-context.json"
+      "source_span": true
     }
   }
 }
