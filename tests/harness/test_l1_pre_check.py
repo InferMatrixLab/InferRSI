@@ -767,6 +767,165 @@ def test_cpu_verdict_engine_shapes_cliffs_degradation_and_hard_gates():
         assert res["verdict"] == "FAIL" and res["allow_downstream"] is False
 
 
+def _shape_rows(lengths: list[int], width: int = 64) -> list[dict]:
+    return [
+        {
+            "shape": [1, n, width],
+            "stride": [n * width, width, 1],
+            "dtype": "float16",
+            "quantization": "none",
+            "tp_local_width": width,
+            "baseline_time_share": 0.02,
+        }
+        for n in lengths
+    ]
+
+
+def test_extract_lookup_integers_filters_small_and_non_positive_keys(tmp_path):
+    keys = [32, 64, 128, 256, 512, 1024]
+    cases = (
+        (
+            "py_table",
+            "kernels/norm.py",
+            "def forward(op, x):\n    return op(x)\n",
+            "TABLE = {-1: 0, 0: 0, 1: 1, 16: 2, "
+            "32: 3, 64: 4, 128: 5, 256: 6, 512: 7, 1024: 8}\n"
+            "def forward(op, x):\n    return op(x)\n",
+        ),
+        (
+            "cpp_array",
+            "csrc/norm.cpp",
+            "int pick(int n) { return n; }\n",
+            "static const int kLens[] = {-1, 0, 1, 16, 32, 64, 128, 256, 512, 1024};\n"
+            "int pick(int n) { return kLens[n % 10]; }\n",
+        ),
+    )
+    for name, rel, before, after in cases:
+        handoff, base_id, cand_id, version = _inspect_handoff(
+            tmp_path / name, {rel: before}, {rel: after}
+        )
+        admitted = l1_gate.admit_handoff(
+            handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+            workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+        )
+        assert admitted["action"] == "run_probes"
+        assert "lookup_neighbor_pair" in admitted["l1_plan"]["required_probes"]
+        assert admitted["l1_plan"]["lookup_integers"] == keys
+
+
+def test_l0_lookup_table_handoff_selects_all_pairs_within_budget(tmp_path):
+    from inferrsi.harness.evaluator._qwen2_replay import select_shapes
+
+    keys = [32, 64, 128, 256, 512, 1024]
+    neighbors = [k + 1 for k in keys]
+    py_path = "kernels/norm.py"
+    py_base = "def forward(op, x):\n    return op(x)\n"
+    py_cand = (
+        "TABLE = {32: 1, 64: 2, 128: 3, 256: 4, 512: 5, 1024: 6}\n"
+        "def forward(op, x):\n"
+        "    return op(x)\n"
+    )
+    handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path / "six_keys", {py_path: py_base}, {py_path: py_cand}
+    )
+    plan = l1_gate.admit_handoff(
+        handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )["l1_plan"]
+    assert plan["lookup_integers"] == keys
+
+    corpus = {
+        "schema_version": 1,
+        "real": _shape_rows([*keys, *range(100, 120)]),
+        "non_aligned": _shape_rows([*neighbors, *range(201, 231)]),
+        "holdout": _shape_rows(list(range(300, 315))),
+    }
+    sample = select_shapes(
+        corpus, plan["lookup_integers"], 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, False
+    )
+    assert set(keys) | set(neighbors) <= {row["shape"][1] for row in sample["shapes"]}
+    assert sample["counts"] == {
+        "real": 14, "non_aligned": 14, "clues": 12, "holdout_backfill": 0,
+    }
+    assert len(sample["shapes"]) == 40
+
+    spiked = select_shapes(
+        corpus, plan["lookup_integers"], 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, True
+    )
+    assert set(keys) | set(neighbors) <= {row["shape"][1] for row in spiked["shapes"]}
+    assert spiked["counts"]["clues"] == 12
+    assert spiked["counts"]["real"] >= 1 and spiked["counts"]["non_aligned"] >= 1
+    assert len(spiked["shapes"]) <= 50
+
+    # Maximally packed 6-key table [32, 34, 36, 38, 40, 42] shares 3 neighbors -> 9 paired rows.
+    packed_keys = [32, 34, 36, 38, 40, 42]
+    packed_neighbors = [33, 37, 41]
+    packed_cand = (
+        "TABLE = {32: 1, 34: 2, 36: 3, 38: 4, 40: 5, 42: 6}\n"
+        "def forward(op, x):\n"
+        "    return op(x)\n"
+    )
+    packed_handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path / "packed", {py_path: py_base}, {py_path: packed_cand}
+    )
+    packed_plan = l1_gate.admit_handoff(
+        packed_handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )["l1_plan"]
+    assert packed_plan["lookup_integers"] == packed_keys
+    packed_corpus = {
+        "schema_version": 1,
+        "real": _shape_rows([*packed_keys, *range(100, 120)]),
+        "non_aligned": _shape_rows([*packed_neighbors, *range(201, 225)]),
+        "holdout": _shape_rows(list(range(300, 315))),
+    }
+    packed_sample = select_shapes(
+        packed_corpus, packed_plan["lookup_integers"], 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, False
+    )
+    assert set(packed_keys) | set(packed_neighbors) <= {
+        row["shape"][1] for row in packed_sample["shapes"]
+    }
+    assert packed_sample["counts"] == {
+        "real": 15, "non_aligned": 16, "clues": 9, "holdout_backfill": 0,
+    }
+
+
+def test_lookup_neighbor_pair_fails_closed_when_neighbor_missing_or_over_budget():
+    from inferrsi.harness.evaluator._qwen2_replay import select_shapes
+    from inferrsi.harness.evaluator._tensor_entry import CoverageGap
+
+    keys = [32, 64, 128, 256, 512, 1024]
+    missing_neighbor_corpus = {
+        "schema_version": 1,
+        "real": _shape_rows([*keys, *range(100, 120)]),
+        "non_aligned": _shape_rows([33, 65, 129, 257, 513, *range(201, 225)]),
+        "holdout": _shape_rows(list(range(300, 315))),
+    }
+    with pytest.raises(CoverageGap, match="lookup_neighbors_outside_sampled_domain"):
+        select_shapes(
+            missing_neighbor_corpus, keys, 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, False
+        )
+
+    huge_keys = [40 + i * 4 for i in range(20)]  # 20 distinct keys -> 40 paired rows (> 38 cap)
+    huge_neighbors = [k + 1 for k in huge_keys]
+    huge_corpus = {
+        "schema_version": 1,
+        "real": _shape_rows([*huge_keys, *range(500, 520)]),
+        "non_aligned": _shape_rows([*huge_neighbors, *range(600, 620)]),
+        "holdout": _shape_rows(list(range(700, 715))),
+    }
+    with pytest.raises(CoverageGap, match="lookup_neighbors_outside_sampled_domain"):
+        select_shapes(huge_corpus, huge_keys, 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, False)
+
+    capped = l1_gate.sample_op_shapes(
+        {"real": list(range(20)), "non_aligned": list(range(20)), "holdout": list(range(10))},
+        target_count=40,
+        l0_clues=[f"clue-{i}" for i in range(45)],
+    )
+    assert capped["counts"] == {"real": 1, "non_aligned": 1, "clues": 38, "holdout_backfill": 0}
+    assert len(capped["shapes"]) == 40
+
+
 def test_admit_handoff_validates_completion_time_for_timely_block_and_late_scans(tmp_path):
     block_handoff, base_id, cand_id, version = _inspect_handoff(
         tmp_path / "block",
