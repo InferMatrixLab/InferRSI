@@ -1,6 +1,6 @@
 ---
 name: reason-blackwell-kernels
-description: Reason about Blackwell SM100/SM100a CUDA inference kernels using tcgen05 (UMMA) asynchronous execution, Tensor Memory (TMEM) lifetimes and column budgets, 1-CTA vs 2-CTA cluster MMA, Cluster Launch Control (CLC) scheduling, native block-scaled FP8/NVFP4/MXFP4 MMA, and Hopper-to-Blackwell migration pitfalls. Use for a B200/GB200-family kernel diagnosis or an SM90-to-SM100 portability check; candidate guidance with no local GPU validation.
+description: Reason about Blackwell SM100/SM100a CUDA inference kernels using tcgen05 (UMMA) asynchronous execution, Tensor Memory (TMEM) lifetimes and column budgets, 1-CTA vs 2-CTA cluster MMA, Cluster Launch Control (CLC) scheduling, native dense block scaling (FP8/NVFP4/MXFP4 MMA), and Hopper-to-Blackwell migration pitfalls. Use for a B200/GB200-family kernel diagnosis or an SM90-to-SM100 portability check; candidate guidance with no local GPU validation.
 metadata:
   inferrsi: |
     {
@@ -30,6 +30,7 @@ metadata:
         "MXFP4",
         "MXFP8",
         "block-scaled-mma",
+        "dense-block-scaling",
         "CUTLASS",
         "CuTeDSL",
         "kernel"
@@ -51,7 +52,7 @@ metadata:
         }
       ],
       "applicability": {
-        "scope": "Blackwell SM100/SM100a CUDA kernel reasoning for tcgen05/UMMA, TMEM budgets and lifetimes, 1-CTA and 2-CTA cluster MMA, CLC dynamic tile scheduling, native hardware block-scaled FP8/FP4 MMA, and Hopper SM90-to-SM100 migration diagnosis. CUDA categorization does not certify other GPU architectures, installed libraries, or a combined runtime stack.",
+        "scope": "Blackwell SM100/SM100a CUDA kernel reasoning for tcgen05/UMMA, TMEM budgets and lifetimes, 1-CTA and 2-CTA cluster MMA, CLC dynamic tile scheduling, native hardware dense block scaling (FP8/FP4 MMA), and Hopper SM90-to-SM100 migration diagnosis. CUDA categorization does not certify other GPU architectures, installed libraries, or a combined runtime stack.",
         "architectures": [
           "sm100",
           "sm100a"
@@ -94,6 +95,7 @@ metadata:
       ],
       "references": [
         "../reason-hopper-kernels/SKILL.md",
+        "../reason-moe-kernels/SKILL.md",
         "../diagnose-attention-bottlenecks/SKILL.md",
         "../../../../playbooks/optimization/kernel-writing-guide/SKILL.md"
       ],
@@ -151,8 +153,12 @@ is not executable on SM100).
 
 For attention-specific online softmax, mask, KV-cache and quality contracts,
 start with
-[diagnose-attention-bottlenecks](../diagnose-attention-bottlenecks/SKILL.md) and
-use these references only for the underlying SM100 execution primitives.
+[diagnose-attention-bottlenecks](../diagnose-attention-bottlenecks/SKILL.md);
+for Fused MoE grouped GEMM layout variants, mixed TMA+CPASYNC decode loading,
+MoE-grouped SF layouts, modular dispatch/padding, and DeepEP SM-budget/skew
+boundaries, route to [reason-moe-kernels](../reason-moe-kernels/SKILL.md). Use
+this owner's references for dense SM100 execution and dense block scaling
+primitives.
 
 ## Return a reviewable hypothesis
 

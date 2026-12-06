@@ -237,8 +237,12 @@ thread-block clusters and TMA multicast are separate capabilities.
 
 For attention, start with
 [diagnose-attention-bottlenecks](../diagnose-attention-bottlenecks/SKILL.md) for
-online-softmax, mask, forward/backward and quality obligations; use this owner's
-references only for the selected Hopper mechanism. General kernel lifecycle and
+online-softmax, mask, forward/backward and quality obligations; for Fused MoE
+grouped layouts, MoE-grouped scaling factors, modular prepare/experts/finalize
+padding, and DeepEP SM-budget/skew boundaries, route to
+[reason-moe-kernels](../reason-moe-kernels/SKILL.md). Use this owner's
+references for the underlying dense Hopper mechanism and general grouped
+scheduling concepts. General kernel lifecycle and
 measurement remain with
 [kernel-writing-guide](../../../../playbooks/optimization/kernel-writing-guide/SKILL.md).
 

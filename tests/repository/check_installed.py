@@ -207,7 +207,7 @@ def _inventory(root, prefix):
 
 def check_legacy_knowledge(checkout):
     records = knowledge_records()
-    assert len(records) == 139, "Knowledge is missing from the installation"
+    assert len(records) == 140, "Knowledge is missing from the installation"
     assert resource("data/skill_library/records/README.md").is_file()
     assert repository_pack("vllm_rlt")["id"] == "vllm_rlt"
     assert search_knowledge(repo="vllm_omni", backend="ascend")
@@ -230,7 +230,7 @@ def check_legacy_knowledge(checkout):
             "package:" + record["id"], mlx_document, revision=bundle.revision
         ) == resource(mlx_document).read_bytes()
     skill_index = search_knowledge(repo="inferrsi", limit=100)
-    assert len(skill_index) == 91, "Missing installed skill abstracts"
+    assert len(skill_index) == 92, "Missing installed skill abstracts"
     assert all(record["index_type"] == "packaged-skill" for record in skill_index)
     ascend_rc = KnowledgeReader().read("inferrsi.ascend.skills.vllm_ascend")
     for note in ("plugin-registration", "minimax-cache", "dspark-pd", "sources",
@@ -344,6 +344,20 @@ def check_legacy_knowledge(checkout):
     )
     for relative in ("SKILL.md", *blackwell_refs):
         assert blackwell_prefix + relative in blackwell_bundle.content
+    moe_identity = "inferrsi.cuda.skills.reason_moe_kernels"
+    moe_bundle = KnowledgeReader().read(moe_identity)
+    moe_prefix = "data/skill_library/systems/platforms/cuda/reason-moe-kernels/"
+    moe_metadata = owner_fields(moe_bundle.content[moe_prefix + "SKILL.md"])
+    assert moe_metadata["status"] == "candidate"
+    assert moe_metadata["empirical_validation"] == "not_run"
+    moe_refs = (
+        "references/grouped-gemm-layouts-and-scaling.md",
+        "references/moe-dispatch-and-ep-overlap.md",
+        "references/sources.md",
+        "references/source-inventory.json",
+    )
+    for relative in ("SKILL.md", *moe_refs):
+        assert moe_prefix + relative in moe_bundle.content
     # Check installed RLT resources without importing the upstream backend.
     rlt_identity = "inferrsi.common.skills.audit_recurrent_kv_finalization"
     rlt_bundle = KnowledgeReader().read(rlt_identity)
@@ -380,6 +394,7 @@ def check_legacy_knowledge(checkout):
     for query, identity, backend in (
         ("MiniMax-H3", h3_identity, None), ("AFD", afd_identity, "cuda"),
         ("WGMMA", hopper_identity, "cuda"), ("tcgen05", blackwell_identity, "cuda"),
+        ("MGroupedMasked", moe_identity, "cuda"),
     ):
         assert any(item["id"] == identity for item in find_records(
             query, repo="inferrsi", backend=backend, limit=100,
@@ -433,7 +448,7 @@ def check_legacy_knowledge(checkout):
             assert digest == expected_hash, relative
     skill_index_path = library.joinpath("skill-index.json")
     registry = json.loads(skill_index_path.read_text(encoding="utf-8"))["skills"]
-    assert len(registry) == 91
+    assert len(registry) == 92
     for entry in registry.values():
         assert library.joinpath(*entry["path"].split("/"), "SKILL.md").is_file()
     # The default wheel opens every primary procedure before an agent searches for evidence.
@@ -636,6 +651,32 @@ def check_legacy_knowledge(checkout):
         assert ref_read["content"] == resource(blackwell_prefix + relative).read_text(
             encoding="utf-8"
         )
+    moe_hit, = cli_json(
+        "find", "MoE grouped GEMM MGroupedMasked DeepEP", "--repo-type", "inferrsi",
+        "--backend", "cuda", "--limit", "1", "--json",
+    )["items"]
+    assert moe_hit["id"] == moe_identity
+    moe_read = cli_json(*moe_hit["read_args"])
+    assert moe_read["content_resource"] == moe_prefix + "SKILL.md"
+    assert moe_read["content"]
+    moe_args = moe_hit["read_args"][:]
+    if "--resource" in moe_args:
+        at = moe_args.index("--resource")
+        del moe_args[at:at + 2]
+    for relative in moe_refs:
+        ref_read = cli_json(*moe_args, "--resource", relative)
+        assert ref_read["revision"] == moe_read["revision"]
+        assert ref_read["content_resource"] == moe_prefix + relative
+        ref_chunks = [ref_read["content"]]
+        page = ref_read
+        while continuation := page.get("next_read_args"):
+            page = cli_json(*continuation)
+            assert page["revision"] == moe_read["revision"]
+            assert page["content_resource"] == moe_prefix + relative
+            ref_chunks.append(page["content"])
+        assert "".join(ref_chunks) == resource(moe_prefix + relative).read_text(
+            encoding="utf-8"
+        )
     assert not inference_modules & sys.modules.keys()
     print(
         f"Installed package: {inferrsi.__file__}; "
@@ -785,13 +826,15 @@ def check_legacy_knowledge(checkout):
         **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
         **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
     }
-    assert len(inventory) == 787, f"installed resource count is {len(inventory)}, expected 787"
+    assert len(inventory) == 792, f"installed resource count is {len(inventory)}, expected 792"
     assert (
         "knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/"
         "references/sm90-sm100-operator-sol.json"
     ) in inventory
     for relative in ("SKILL.md", *blackwell_refs):
         assert f"knowledge/{blackwell_prefix}{relative}" in inventory
+    for relative in ("SKILL.md", *moe_refs):
+        assert f"knowledge/{moe_prefix}{relative}" in inventory
     assert (
         "knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/"
         "references/trace-evidence.md"

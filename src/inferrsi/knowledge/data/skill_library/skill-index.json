@@ -281,6 +281,10 @@
       "path": "systems/platforms/cuda/reason-hopper-kernels",
       "backend": "cuda"
     },
+    "reason-moe-kernels": {
+      "path": "systems/platforms/cuda/reason-moe-kernels",
+      "backend": "cuda"
+    },
     "repository-evolution-analysis": {
       "path": "workflows/research/repository-evolution-analysis",
       "backend": "common"
