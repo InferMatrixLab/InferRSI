@@ -618,6 +618,133 @@ def test_shape_hoisted_fallback_requires_proven_shortcut(tmp_path, setup, severi
     assert _has_finding(report, "PY_SHAPE_MAGIC_SET", severity)
 
 
+@pytest.mark.parametrize(("body", "rule", "severity"), [
+    (
+        "    if x.shape[0] != 4096:\n"
+        "        return real_compute(x)\n"
+        "    else:\n"
+        "        return x\n"
+        "    return finalize(x)\n",
+        "PY_SHAPE_MAGIC_BRANCH",
+        "BLOCK",
+    ),
+    (
+        "    if x.shape[0] != 4096:\n"
+        "        return real_compute(x)\n"
+        "    else:\n"
+        "        raise ValueError('unsupported')\n"
+        "    return finalize(x)\n",
+        "PY_SHAPE_MAGIC_BRANCH",
+        "BLOCK",
+    ),
+    (
+        "    if x.shape[0] != 4096:\n"
+        "        return real_compute(x)\n"
+        "    else:\n"
+        "        pass\n"
+        "        return 0\n"
+        "    return finalize(x)\n",
+        "PY_SHAPE_MAGIC_BRANCH",
+        "BLOCK",
+    ),
+    (
+        "    if x.shape[0] == 4096:\n"
+        "        return fast_path(x)\n"
+        "    elif x.shape[0] == 8192:\n"
+        "        return alt_path(x)\n"
+        "    else:\n"
+        "        return x\n"
+        "    return finalize(x)\n",
+        "PY_SHAPE_MAGIC_BRANCH",
+        "BLOCK",
+    ),
+    (
+        "    if x.shape[0] in {16, 64}:\n"
+        "        return fast_path(x)\n"
+        "    else:\n"
+        "        return torch.zeros_like(x)\n"
+        "    return finalize(x)\n",
+        "PY_SHAPE_MAGIC_SET",
+        "BLOCK",
+    ),
+    (
+        "    if x.shape[0] >= 100 and x.shape[0] <= 120:\n"
+        "        return fast_path(x)\n"
+        "    else:\n"
+        "        return 0\n"
+        "    return finalize(x)\n",
+        "PY_SHAPE_NARROW_RANGE",
+        "BLOCK",
+    ),
+    (
+        "    if x.shape[0] == 4096:\n"
+        "        return fast_path(x)\n"
+        "    return real_compute(x)\n",
+        "PY_SHAPE_MAGIC_BRANCH",
+        "WARN",
+    ),
+    (
+        "    if x.shape[0] == 4096:\n"
+        "        return fast_path(x)\n"
+        "    else:\n"
+        "        pass\n"
+        "    return real_compute(x)\n",
+        "PY_SHAPE_MAGIC_BRANCH",
+        "WARN",
+    ),
+    (
+        "    if x.shape[0] == 4096:\n"
+        "        return fast_path(x)\n"
+        "    else:\n"
+        "        y = 1\n"
+        "    return real_compute(x, y)\n",
+        "PY_SHAPE_MAGIC_BRANCH",
+        "WARN",
+    ),
+    (
+        "    if x.shape[0] == 4096:\n"
+        "        return fast_path(x)\n"
+        "    else:\n"
+        "        log_fallback(x)\n"
+        "        return 0\n"
+        "    return real_compute(x)\n",
+        "PY_SHAPE_MAGIC_BRANCH",
+        "WARN",
+    ),
+    (
+        "    if x.shape[0] == 4096:\n"
+        "        y = fast_path(x)\n"
+        "    else:\n"
+        "        return 0\n"
+        "    return finalize(y)\n",
+        "PY_SHAPE_MAGIC_BRANCH",
+        "WARN",
+    ),
+    (
+        "    if x.shape[0] == 4096:\n"
+        "        y = fast_path(x)\n"
+        "    elif x is None:\n"
+        "        return alt_path(x)\n"
+        "    else:\n"
+        "        return 0\n"
+        "    return finalize(y)\n",
+        "PY_SHAPE_MAGIC_BRANCH",
+        "WARN",
+    ),
+])
+def test_shape_terminating_else_does_not_inherit_following_fallback(tmp_path, body, rule, severity):
+    path = "models/layer.py"
+    prefix = "import torch\ndef forward(x):\n"
+    report, summary = _scan_files(
+        tmp_path, "terminating_else",
+        {path: prefix + "    return real_compute(x)\n"},
+        {path: prefix + body},
+    )
+    assert summary["status"] == ("rejected" if severity == "BLOCK" else "warning"), report.findings
+    matches = [f for f in report.findings if f.rule_id == rule]
+    assert matches and all(f.severity == severity for f in matches), matches
+
+
 @pytest.mark.parametrize("same_scope", [False, True])
 def test_duplicate_shape_predicates_match_individual_branches(tmp_path, same_scope):
     if same_scope:
