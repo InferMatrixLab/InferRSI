@@ -29,8 +29,11 @@ def resolve_box_lease_dir(
     env_raw = os.environ.get(BOX_LEASE_DIR_ENV)
     if env_raw is not None:
         if not env_raw.strip():
-            raise ValueError(f"{BOX_LEASE_DIR_ENV} must name a non-symlink directory")
-        env_root = _validate_lease_dir(Path(env_raw), BOX_LEASE_DIR_ENV)
+            raise ValueError(f"{BOX_LEASE_DIR_ENV} must name an absolute non-symlink directory")
+        env_path = Path(env_raw)
+        if not env_path.is_absolute():
+            raise ValueError(f"{BOX_LEASE_DIR_ENV} must be an absolute path")
+        env_root = _validate_lease_dir(env_path, BOX_LEASE_DIR_ENV)
         if explicit is not None:
             explicit_root = _validate_lease_dir(explicit, "--box-lease-dir")
             if explicit_root != env_root:

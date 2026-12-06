@@ -917,3 +917,58 @@ def test_cli_and_typed_session_share_device_lease_lock_and_quarantine(
     assert cli_quarantine["cleanup_verified"] is False
     with pytest.raises(LeaseError, match="device quarantined"):
         q_lease.acquire(q_profile.device)
+
+
+def test_box_lease_dir_rejects_relative_env_and_shares_lock_across_cwds(
+    tmp_path, capsys, monkeypatch,
+):
+    root, _, candidates, profile, lease = campaign(tmp_path)
+    profile_path = tmp_path / "box-profile.json"
+    profile_path.write_text(json.dumps(asdict(profile)) + "\n", encoding="utf-8")
+    cwd_a = tmp_path / "cwd-a"
+    cwd_b = tmp_path / "cwd-b"
+    cwd_a.mkdir()
+    cwd_b.mkdir()
+    base = [
+        "session", "screen-candidates",
+        "--session", str(root),
+        "--candidate", str(candidates[0][0]),
+        "--box-profile", str(profile_path),
+    ]
+
+    # Relative INFERRSI_BOX_LEASE_DIR fails closed in both CLI and typed session.
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", "relative-leases")
+    monkeypatch.chdir(cwd_a)
+    with pytest.raises(SystemExit) as exc:
+        cli_main(base)
+    assert exc.value.code == 2
+    assert "must be an absolute path" in capsys.readouterr().err
+
+    monkeypatch.chdir(cwd_b)
+    with pytest.raises(ValueError, match="must be an absolute path"):
+        screen(root, [candidates[0]], profile, None)
+
+    # Absolute INFERRSI_BOX_LEASE_DIR shares the exact lock and quarantine across different CWDs.
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease.directory))
+    monkeypatch.chdir(cwd_a)
+    with lease.acquire(profile.device):
+        monkeypatch.chdir(cwd_b)
+        assert cli_main(base) == 0
+        busy = json.loads(capsys.readouterr().out)
+        assert busy["status"] == "inconclusive"
+        assert "device busy" in busy["error"]
+
+    monkeypatch.chdir(cwd_a)
+    lease.quarantine(profile.device, "cross-cwd quarantine")
+    monkeypatch.chdir(cwd_b)
+    assert cli_main(base) == 0
+    quarantined = json.loads(capsys.readouterr().out)
+    assert quarantined["status"] == "inconclusive"
+    assert "device quarantined" in quarantined["error"]
+    lease._marker(profile.device).unlink()
+
+    assert cli_main(base) == 0
+    ok = json.loads(capsys.readouterr().out)
+    assert ok["status"] == "completed", ok
+    assert ok["source"] == "box_hot_search"
+    assert ok["cleanup_verified"] is True
