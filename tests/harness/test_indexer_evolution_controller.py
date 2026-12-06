@@ -2343,6 +2343,7 @@ def test_invalid_provider_reply_fails_before_settlement_and_preserves_recovery(t
             "usage": {"input_tokens": 100, "output_tokens": 10, "cached_input_tokens": 101},
         },
         {"session_id": "sess-1", "state": "completed", "usage": "invalid-usage"},
+        {"session_id": "sess-1", "budget_units_used": 1.0},
         {"session_id": "sess-1", "state": "bogus"},
         {"session_id": "sess-1", "state": ["completed"]},
         {"session_id": "sess-1", "state": "completed", "host": ""},
@@ -2395,6 +2396,42 @@ def test_invalid_provider_reply_fails_before_settlement_and_preserves_recovery(t
     assert b["reserved_units"] == pytest.approx(0.0)
     assert b["total_input_tokens"] == 300
     assert b["total_output_tokens"] == 120
+
+    run_missing_state = tmp_path / "missing_state_submit"
+    c_missing = IndexerEvolutionController.prepare(
+        run_missing_state,
+        config=config,
+        h0_receipt=H0_RECEIPT,
+        space_document=SPACE.document(),
+        space_sha256=SPACE.digest(),
+    )
+    with pytest.raises(ValueError, match="terminal provider state"):
+        c_missing.run_round(
+            evidence_inputs=evidence,
+            validate_proposal_fn=_validate_prop,
+            build_candidate_fn=_build_cand,
+            evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
+            select_dev_fn=select_development_candidate,
+            check_rerun_fn=check_rerun_agreement,
+            provider_submit_fn=lambda jid, handoff, receipt: {
+                "job_id": jid,
+                "session_id": "sess-no-state",
+                "budget_units_used": 1.0,
+            },
+        )
+    ms_job_dir = run_missing_state / "evolver_jobs" / "round_001" / "session"
+    ms_settlement = run_missing_state / "evolver_jobs" / "round_001" / "settlement.json"
+    assert not ms_settlement.exists()
+    assert agent_session_status(ms_job_dir)["state"] == "dispatching"
+    assert c_missing.status()["budget"]["reserved_units"] == pytest.approx(6.0)
+    assert c_missing.status()["budget"]["spent_units"] == pytest.approx(0.0)
+    ms_rec = c_missing.reconcile_uncertain_calls(
+        reconcile_fn=lambda jid: {"job_id": jid, "creation_outcome": "not_created"},
+    )
+    assert ms_rec["reconciled"][0]["status"] == "not_created"
+    assert ms_rec["state"]["budget"]["reserved_units"] == pytest.approx(0.0)
+    assert ms_rec["state"]["budget"]["spent_units"] == pytest.approx(0.0)
+    assert ms_rec["state"]["budget"]["evolver_calls_not_created"] == 1
 
     run_bound = tmp_path / "bound_session_checks"
     c_bound = IndexerEvolutionController.prepare(

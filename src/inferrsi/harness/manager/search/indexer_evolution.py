@@ -185,7 +185,7 @@ def _validate_native_session_for_settlement(
             raise ValueError("Unbound job requires a definite not_created failure receipt")
         return
 
-    terminal_state = settlement_doc.get("terminal_state", "completed")
+    terminal_state = settlement_doc.get("terminal_state")
     if not isinstance(terminal_state, str) or terminal_state not in AGENT_TERMINAL_STATES:
         raise ValueError(f"Settlement requires a terminal provider state, got {terminal_state!r}")
     session_id = _validate_bounded_text(settlement_doc.get("session_id"), "session_id")
@@ -1616,7 +1616,7 @@ class IndexerEvolutionController:
                 atomic_write_json(proposal_path, proposal)
                 artifacts.append(proposal_path)
 
-            terminal_state = settlement_doc.get("terminal_state", "completed")
+            terminal_state = settlement_doc.get("terminal_state")
             if not isinstance(terminal_state, str) or terminal_state not in AGENT_TERMINAL_STATES:
                 raise ValueError(
                     f"Settlement requires a terminal provider state, got {terminal_state!r}"
@@ -1812,7 +1812,7 @@ class IndexerEvolutionController:
                     f"Provider reply job_id {reply['job_id']!r} "
                     f"does not match dispatched {job_id!r}"
                 )
-            reply_state = reply.get("state", "completed")
+            reply_state = reply.get("state")
             if (
                 reply.get("creation_outcome") != "not_created"
                 and isinstance(reply_state, str)
@@ -1897,7 +1897,7 @@ class IndexerEvolutionController:
             self._apply_settlement_to_budget(budget, job_id, settlement_doc)
             return {"status": "not_created", "charged_units": 0.0}
 
-        terminal_state = reply.get("state", "completed")
+        terminal_state = reply.get("state")
         if not isinstance(terminal_state, str) or terminal_state not in AGENT_TERMINAL_STATES:
             raise ValueError(
                 f"Settlement requires a terminal provider state, got {terminal_state!r}"
@@ -2168,7 +2168,7 @@ class IndexerEvolutionController:
                     round_record["provider_error"] = type(exc).__name__
 
                 in_flight_state = (
-                    reply.get("state", "completed")
+                    reply.get("state")
                     if isinstance(reply, Mapping) and reply.get("creation_outcome") != "not_created"
                     else None
                 )
