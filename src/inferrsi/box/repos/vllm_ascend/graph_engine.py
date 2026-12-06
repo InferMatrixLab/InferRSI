@@ -8,7 +8,7 @@ from dataclasses import replace
 
 from ...protocol import BoxError
 from ..vllm_common.graph_guard import StaleGraphReplayError
-from .graphs import _is_none_mode
+from .graphs import _has_populated_entries, _is_none_mode
 
 _GRAPH_FIELDS = (
     "graphs",
@@ -25,6 +25,17 @@ _GRAPH_FIELDS = (
 )
 _PARAMS_FIELDS = ("events", "workspaces", "handles", "attn_params")
 _MISSING = object()
+
+
+def _has_captured_speculator_graphs(runner) -> bool:
+    """Return True if an unmanaged speculator graph manager holds captured graphs."""
+    speculator = getattr(runner, "speculator", None)
+    spec_manager = getattr(speculator, "cudagraph_manager", None)
+    if spec_manager is None:
+        return False
+    return bool(getattr(spec_manager, "_graphs_captured", False)) or _has_populated_entries(
+        getattr(spec_manager, "graphs", None)
+    )
 
 
 class AscendGraphEngine:
@@ -45,6 +56,10 @@ class AscendGraphEngine:
         encoder = getattr(state, "encoder_runner", None)
         inner = getattr(type(state), "capture_inner_cudagraphs", None)
         compilation = worker.vllm_config.compilation_config
+        if _has_captured_speculator_graphs(self.runner):
+            raise BoxError(
+                "restart_required", "unmanaged speculator graph manager requires restart"
+            )
         if (
             not _is_none_mode(compilation.mode)
             or compilation.cudagraph_mode != CUDAGraphMode.FULL_DECODE_ONLY
@@ -79,6 +94,10 @@ class AscendGraphEngine:
 
     def verify(self):
         self.backend.validate_worker(self.worker, self.config, allow_graph=True)
+        if _has_captured_speculator_graphs(self.runner):
+            raise BoxError(
+                "restart_required", "unmanaged speculator graph manager requires restart"
+            )
         if self.runner.cudagraph_manager is not self.manager or self.manager.pool is not self.pool:
             raise BoxError("in_doubt", "the enrolled ACLGraph manager or pool changed")
 
