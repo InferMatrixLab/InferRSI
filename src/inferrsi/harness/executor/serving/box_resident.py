@@ -798,7 +798,7 @@ class ResidentBoxProxy:
         return _RemoteProcess(reply["pid"], self._socket, self._nonce), reply["owner"]
 
     def begin_stage(self, name, deadline):
-        remaining = max(0.5, deadline - time.monotonic())
+        remaining = max(0.0, deadline - time.monotonic())
         reply = self._call(
             "begin_stage", timeout=remaining + 5.0, name=name, remaining_seconds=remaining,
         )
@@ -806,7 +806,7 @@ class ResidentBoxProxy:
         return tuple(scope) if scope is not None else None
 
     def finish_stage(self, scope, document, deadline, definition):
-        remaining = max(0.5, deadline - time.monotonic())
+        remaining = max(0.0, deadline - time.monotonic())
         reply = _rpc(
             self._socket,
             {
@@ -1193,6 +1193,14 @@ def verify_and_acquire_resident(
         )
     finally:
         stderr_log.close()
+
+    if getattr(proc, "pid", None):
+        owner_record = {
+            **owner_record,
+            "supervisor_pid": int(proc.pid),
+            "supervisor_pgid": int(proc.pid),
+        }
+        write_owner_record(root, owner_record)
 
     startup_error_path = resident_dir / "supervisor-startup-error.json"
     deadline = time.monotonic() + 15.0

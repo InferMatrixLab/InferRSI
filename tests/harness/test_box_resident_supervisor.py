@@ -704,6 +704,8 @@ def test_session_recover_handles_early_startup_interruption_before_instance_id(
     assert record.get("instance_id") is None
     assert isinstance(record.get("startup_id"), str) and record["startup_id"]
     assert isinstance(record.get("lease_id"), str) and record["lease_id"]
+    assert isinstance(record.get("supervisor_pid"), int) and record["supervisor_pid"] > 0
+    assert record.get("supervisor_pgid") == record["supervisor_pid"]
     # Also simulate quarantine marker left by early startup failure.
     lease.quarantine(profile.device, "early startup interrupted")
 
