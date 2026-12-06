@@ -1,5 +1,6 @@
 """CPU integration of one-shot sequential measurements and their retained evidence."""
 
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -7,6 +8,7 @@ import pytest
 
 from inferrsi.harness import manager
 from inferrsi.harness.evaluator.project import assess_project_sequential
+from inferrsi.harness.executor import _ordinary
 from inferrsi.harness.manager import _sequential_project as sequential
 from inferrsi.knowledge.ranking_policy import managed_ranking_policy
 from tests.fixtures.diagnosis import diagnosis_evidence, diagnosis_steps
@@ -24,9 +26,11 @@ def one_shot(tmp_path):
     guard_metric.write_text('{"status":"completed","metric":10,"unit":"ms"}')
     offset = tmp_path / "offset.txt"
     offset.write_text("0")
+    quality_delay = tmp_path / "quality-delay.txt"
+    quality_delay.write_text("0")
     timeline = tmp_path / "timeline.jsonl"
     (protocol / "evaluate.py").write_text(f"""
-import json, sys
+import json, sys, time
 from pathlib import Path
 
 mode, supplied_source, result = sys.argv[1:]
@@ -38,6 +42,7 @@ with Path({str(timeline)!r}).open('a') as stream:
 if mode == 'short':
     data = json.loads(Path({str(guard_metric)!r}).read_bytes())
 elif mode == 'quality':
+    time.sleep(float(Path({str(quality_delay)!r}).read_text()))
     data = {{'correct': data.get('correct', True), 'dataset': 'fixture'}}
 elif 'metric' in data:
     data['metric'] += float(Path({str(offset)!r}).read_text())
@@ -82,13 +87,188 @@ Path(result).write_text(json.dumps(data))
 
     source("A", 10)
     return SimpleNamespace(root=root, start=start, run=run, diagnose=diagnose, submit=submit,
-                           events=events, guard_metric=guard_metric, offset=offset)
+                           events=events, guard_metric=guard_metric, offset=offset,
+                           quality_delay=quality_delay)
 
 
 def _short_check():
     return {"command": ["{python}", "{protocol}/evaluate.py", "short", "{baseline}", "{result}"],
             "metric_key": "metric", "unit": "ms", "max_drift_pct": 5,
             "check_point": "before_comparison"}
+
+
+@pytest.mark.parametrize("timeout", [False, True], ids=["complete", "timeout"])
+def test_cpu_execution_receipt_binds_phases_and_cleanup(one_shot, timeout):
+    c = one_shot
+    c.start(warmups=1, evaluation_timeout_seconds=3)
+    if timeout:
+        c.quality_delay.write_text("30")
+
+    attempt = c.run(manager.BaselineSession)["latest_observation"]
+    directory = c.root / attempt["path"]
+    execution = attempt["execution"]
+    receipt = execution["execution_receipt"]
+    phases = ["quality"] if timeout else ["quality", "warmup", "measurement"]
+    assert receipt["schema_version"] == attempt["execution_receipt_version"] == 1
+    assert receipt["attempt_id"] == attempt["attempt_id"]
+    assert receipt["scope"]["device_scope"] == "synthetic CPU"
+    assert receipt["scope"]["measurement_scope"] == "cpu"
+    _, state, _ = manager.read_session_records(c.root)
+    assert receipt["scope"]["plan_sha256"] == state["plan_digest"]
+    assert [row["phase"] for row in receipt["steps"]] == phases
+    assert [row["id"] for row in receipt["steps"]] == [step["id"] for step in execution["steps"]]
+    assert execution["status"] == ("failed" if timeout else "completed")
+    assert [step["status"] for step in execution["steps"]] == (
+        ["timeout"] if timeout else ["completed"] * 3
+    )
+    assert c.events("measure") == ([] if timeout else ["A", "A"])
+
+    for row, step in zip(receipt["steps"], execution["steps"]):
+        assert row["cleanup_observation"] == "recorded_empty"
+        assert row["process"]["pid"] == step["pid"]
+        launch = directory / row["launch"]["path"]
+        assert row["launch"]["sha256"] == hashlib.sha256(launch.read_bytes()).hexdigest()
+        result = directory / row["result"]["path"]
+        expected = None if timeout else hashlib.sha256(result.read_bytes()).hexdigest()
+        assert row["result"]["sha256"] == expected
+
+
+def _interrupt_after_execution(monkeypatch):
+    execute = sequential.execute_project_single_side
+
+    def interrupted(*args):
+        execute(*args)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(sequential, "execute_project_single_side", interrupted)
+
+
+@pytest.mark.parametrize("state", ["file_absent", "too_large"])
+def test_short_check_uses_bounded_result_evidence(one_shot, monkeypatch, state):
+    c = one_shot
+    c.start({"max_age_seconds": 120, "short_check": _short_check()})
+    if state == "file_absent":
+        c.guard_metric.unlink()
+    else:
+        c.guard_metric.write_text(json.dumps({
+            "status": "completed", "metric": 10, "unit": "ms", "payload": "x" * (1024 * 1024),
+        }), encoding="utf-8")
+
+    sha256 = _ordinary.sha256
+
+    def reject_full_probe_hash(path):
+        assert path.parent.name != "short-check"
+        return sha256(path)
+
+    monkeypatch.setattr(_ordinary, "sha256", reject_full_probe_hash)
+    view = c.run(manager.BaselineSession)
+    if state == "file_absent":
+        assert view["pending"] is None
+        attempt = view["latest_observation"]
+        assert attempt["assessment"]["reason"] == "reference_check_unavailable"
+        execution = attempt["execution"]
+    else:
+        pending = view["pending"]
+        assert view["cleanup_unconfirmed"]["stages"] == ["launch-short-check"]
+        execution = json.loads((c.root / pending["path"] / "execution/execution.json").read_bytes())
+        assert c.run(manager.RecoverSession)["pending"]["attempt_id"] == pending["attempt_id"]
+        settled = c.run(manager.RecoverSession, confirm_domain_empty=True)
+        assert settled["pending"] is None
+        assert settled["latest_observation"]["assessment"]["status"] == "interrupted"
+    assert execution["short_check"]["receipt_sha256"] is None
+    row, = execution["execution_receipt"]["steps"]
+    assert row["cleanup_observation"] == "recorded_empty"
+    assert row["result"] == {"path": "execution/short-check/result.json",
+                             "sha256": None, "state": state}
+    assert c.events("short") == ["A"] and c.events("quality") == []
+
+
+@pytest.mark.parametrize(("target", "damage", "blocked_stage"), [
+    ("launch-quality-baseline.json", "delete", "launch-quality-baseline"),
+    ("launch-quality-baseline.json", "append", "launch-quality-baseline"),
+    ("quality-baseline/result.json", "append", "launch-quality-baseline"),
+    ("quality-baseline/result.json", "delete", "launch-quality-baseline"),
+    ("execution.json", "other_attempt", "execution-receipt"),
+    ("execution.json", "remove_receipt", "execution-receipt"),
+    ("launch-short-check.json", "delete", "launch-short-check"),
+    ("short-check/result.json", "oversize", "launch-short-check"),
+])
+def test_recovery_requires_the_bound_evidence(one_shot, monkeypatch, target, damage, blocked_stage):
+    c = one_shot
+    short_only = blocked_stage == "launch-short-check"
+    c.start({"max_age_seconds": 120, "short_check": _short_check()} if short_only else None)
+    if short_only:
+        c.guard_metric.write_text("{}")
+    _interrupt_after_execution(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        c.run(manager.BaselineSession)
+
+    pending = c.run(manager.SessionStatus)["pending"]
+    output = c.root / pending["path"] / "execution"
+    if short_only:
+        execution = json.loads((output / "execution.json").read_bytes())
+        assert execution["steps"] == [] and execution["status"] == "skipped"
+        probe, = execution["execution_receipt"]["steps"]
+        assert probe["id"] == probe["phase"] == "short-check"
+        assert probe["cleanup_observation"] == "recorded_empty"
+        assert probe["result"]["state"] == "present"
+        assert probe["result"]["sha256"] == execution["short_check"]["receipt_sha256"]
+
+    path = output / target
+    original = path.read_bytes()
+    if damage == "delete":
+        path.unlink()
+    elif damage == "append":
+        path.write_bytes(original + b"\n")
+    elif damage == "oversize":
+        path.write_bytes(b"x" * (1024 * 1024 + 1))
+    else:
+        execution = json.loads(original)
+        if damage == "other_attempt":
+            execution["execution_receipt"]["attempt_id"] = "different-attempt"
+        else:
+            del execution["execution_receipt"]
+        path.write_text(json.dumps(execution), encoding="utf-8")
+    events = c.events()
+    blocked = c.run(manager.RecoverSession)
+    assert blocked["pending"]["attempt_id"] == pending["attempt_id"]
+    assert blocked["cleanup_unconfirmed"]["stages"] == [blocked_stage]
+
+    if damage == "other_attempt":
+        recovered = c.run(manager.RecoverSession, confirm_domain_empty=True)
+        assert recovered["latest_observation"]["execution"] is None
+        assert recovered["latest_observation"]["assessment"]["status"] == "interrupted"
+    else:
+        path.write_bytes(original)
+        recovered = c.run(manager.RecoverSession)
+    assert recovered["pending"] is None
+    assert recovered["latest_observation"]["attempt_id"] == pending["attempt_id"]
+    assert c.run(manager.RecoverSession)["latest_observation"] == recovered["latest_observation"]
+    assert c.events() == events
+
+
+def test_recovery_reads_pre_receipt_execution(one_shot, monkeypatch):
+    c = one_shot
+    c.start()
+    _interrupt_after_execution(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        c.run(manager.BaselineSession)
+
+    pending = c.run(manager.SessionStatus)["pending"]
+    path = c.root / pending["path"] / "execution/execution.json"
+    legacy = json.loads(path.read_bytes())
+    del legacy["execution_receipt"]
+    path.write_text(json.dumps(legacy), encoding="utf-8")
+    state_path = c.root / "state.json"
+    state = json.loads(state_path.read_bytes())
+    del state["pending"]["execution_receipt_version"]
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+
+    observation = c.run(manager.RecoverSession)["latest_observation"]
+    assert observation["attempt_id"] == pending["attempt_id"]
+    assert observation["assessment"]["verdict"] == "PASS"
+    assert observation["execution"] == legacy
+    manager.read_session_records(c.root)
 
 
 def test_failed_review_preserves_concurrent_output_and_original_error(one_shot, monkeypatch):

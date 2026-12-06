@@ -1,5 +1,7 @@
 """Durable launch facts for recoverable optimization attempts."""
 
+import hashlib
+import json
 import os
 import sys
 from datetime import datetime, timezone
@@ -8,6 +10,12 @@ from pathlib import Path
 
 from ..records.artifact_primitives import digest
 from ..records.atomic_json import durable_write_json
+from ..records.evidence import bounded_record_bytes
+
+_FIELDS = (
+    "state", "argv_sha256", "platform", "intent_at", "boot_id", "pid_namespace",
+    "spawned", "pid", "process_group_id", "started_at", "ended_at", "status", "domain_empty",
+)
 
 
 def linux_process_domain() -> tuple[str | None, str | None]:
@@ -91,3 +99,24 @@ def observe(record: dict) -> str:
     except OSError:
         return "unobservable"
     return "live"
+
+
+def inspect_launch_record(root: Path, path: str) -> dict:
+    """Read, hash and observe the same bounded launch record."""
+    raw, state = bounded_record_bytes(root, path, 16 * 1024)
+    stage = Path(path).stem
+    result = {"path": path, "stage": stage, "sha256": None, "observation": state}
+    if raw is None:
+        return result
+    result["sha256"] = hashlib.sha256(raw).hexdigest()
+    try:
+        record = json.loads(raw)
+        if (not isinstance(record, dict) or record.get("schema_version") != 1
+                or record.get("stage") != stage):
+            raise ValueError("Invalid launch record")
+    except (ValueError, RecursionError):
+        result["observation"] = "invalid_record"
+    else:
+        result["record"] = {key: record[key] for key in _FIELDS if key in record}
+        result["observation"] = observe(record)
+    return result
