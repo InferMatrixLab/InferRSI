@@ -150,7 +150,7 @@ class ScreenServiceCandidates(_Session):
 
 
 @dataclass(frozen=True, kw_only=True)
-class FinalizeSession(_Session):
+class FinalizeSession(_Retryable):
     end_search: bool = False
     action: ClassVar[str] = "final"
     usage_export: Path | None = None

@@ -723,3 +723,302 @@ def test_end_search_leaves_retained_final_evidence(one_shot):
     assert summary["current_final_attempt_id"] is None and summary["final_assessment"] is None
     assert summary["retained_final_attempt_id"] == final["attempt_id"]
     assert c.events("measure") == ["A", "B", "B"]
+
+
+def test_final_short_check_blocks_aa_drift_and_binds_receipt(one_shot):
+    """A/A drift over limit on final returns INCONCLUSIVE; valid A/B binds receipt and passes."""
+    c = one_shot
+    c.start({"max_age_seconds": 120, "short_check": _short_check()}, repetitions=3)
+    baseline = c.run(manager.BaselineSession)["initial_reference"]
+    c.diagnose()
+    c.offset.write_text("0.4")
+    c.guard_metric.write_text('{"status":"completed","metric":10.4,"unit":"ms"}')
+    observed = c.run(
+        manager.EvaluateSessionRound, candidate=c.root.parent / "source", hypothesis="A/A"
+    )["latest_observation"]
+    assert observed["candidate_sha256"] == baseline["sha256"] and observed["selected"]
+
+    c.offset.write_text("2")
+    c.guard_metric.write_text('{"status":"completed","metric":12,"unit":"ms"}')
+    blocked = c.run(manager.FinalizeSession, reason="Confirm the selected input")
+    final = blocked["final"]
+    assert blocked["state"] == "blocked"
+    assert blocked["reference_block_reason"] == "reference_drift_exceeded"
+    assert final["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert final["assessment"]["reason"] == "reference_drift_exceeded"
+    assert final["reference_epoch"] == 0 and final["short_check_anchor"] == 10
+    assert final["execution"]["steps"] == []
+    assert final["execution"]["short_check"]["current"] == 12
+    assert final["assessment"]["reference_guard"]["reason"] == "reference_drift_exceeded"
+    assert "execution/short-check/result.json" in final["assessment"]["evidence_files"]
+    assert c.events("measure") == ["A"] * 6
+    _, _, summary = manager.read_session_records(c.root)
+    assert summary["optimization_speedup"] is None
+    assert summary["final_attempts"][0]["reference_epoch"] == 0
+    with pytest.raises(ValueError, match="Cannot resume"):
+        c.run(manager.ResumeSession, reason="Cannot bypass final drift")
+    with pytest.raises(ValueError, match="Stale references must be refreshed"):
+        c.run(manager.FinalizeSession, retry_of=final["attempt_id"], reason="Cannot retry drift")
+
+
+def test_final_valid_ab_binds_short_check_receipt_and_passes(one_shot):
+    """Positive control: valid A/B final executes short_check, binds receipt, and passes."""
+    c = one_shot
+    c.start(
+        {"max_age_seconds": 120, "max_rounds_without_refresh": 1, "short_check": _short_check()},
+        repetitions=2,
+    )
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 12)
+    c.guard_metric.write_text('{"status":"completed","metric":10.2,"unit":"ms"}')
+    done = c.run(manager.FinalizeSession, reason="Valid A/B confirmation")
+    final = done["final"]
+    assert done["state"] == "completed" and done["reference_block_reason"] is None
+    assert final["assessment"]["verdict"] == "PASS"
+    assert final["reference_epoch"] == 0 and final["short_check_anchor"] == 10
+    assert final["assessment"]["reference_guard"]["current"] == 10.2
+    assert "execution/short-check/result.json" in final["assessment"]["evidence_files"]
+    assert c.events("short") == ["A", "A", "A"]
+    assert c.events("measure") == ["A", "A", "B", "B", "B", "B"]
+    _, _, summary = manager.read_session_records(c.root)
+    assert summary["optimization_speedup"] == pytest.approx(1.2)
+
+
+@pytest.mark.parametrize("cause", ["age", "missing_anchor"])
+def test_final_precheck_blocks_without_dispatching_measurement(one_shot, cause, monkeypatch):
+    """Expired reference or missing anchor stops final pre-dispatch without running final."""
+    from inferrsi.harness.records.artifact_primitives import sha256
+
+    c = one_shot
+    guard = {"max_age_seconds": 15, "short_check": _short_check()}
+    c.start(guard)
+    baseline = c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 12)
+    shorts_before = len(c.events("short"))
+    measures_before = len(c.events("measure"))
+
+    if cause == "age":
+        at = baseline["reference_guard_state"]["established_at"]
+        monkeypatch.setattr(sequential, "time", SimpleNamespace(time=lambda: at + 16))
+        expected = "reference_age_exceeded"
+    else:
+        state_path = c.root / "state.json"
+        state = json.loads(state_path.read_bytes())
+        base_attempt = state["attempts"][0]
+        obs_path = c.root / base_attempt["path"] / "observation.json"
+        obs = json.loads(obs_path.read_bytes())
+        obs["assessment"].pop("reference_guard", None)
+        obs_path.write_text(json.dumps(obs))
+        base_attempt["assessment"].pop("reference_guard", None)
+        base_attempt["observation_sha256"] = sha256(obs_path)
+        state["reference_guard_state"]["short_check_anchor"] = None
+        state_path.write_text(json.dumps(state))
+        expected = "reference_check_unavailable"
+
+    blocked = c.run(manager.FinalizeSession, reason="Final with invalid reference state")
+    final = blocked["final"]
+    assert blocked["state"] == "blocked" and blocked["reference_block_reason"] == expected
+    assert final["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert final["assessment"]["reason"] == expected
+    assert final["execution"]["steps"] == [] and "short_check" not in final["execution"]
+    assert len(c.events("short")) == shorts_before
+    assert len(c.events("measure")) == measures_before
+    assert len(blocked["final_attempts"]) == 1
+    manager.read_session_records(c.root)
+
+
+def test_final_unavailable_probe_supports_explicit_retry_of(one_shot):
+    """Unavailable/invalid probe on final blocks measurement and allows final --retry-of."""
+    c = one_shot
+    c.start({"max_age_seconds": 120, "short_check": _short_check()})
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 12)
+
+    c.guard_metric.write_text('{"status":"completed","metric":10,"unit":"wrong_unit"}')
+    blocked = c.run(manager.FinalizeSession, reason="Final with bad probe")
+    failed = blocked["final"]
+    assert blocked["state"] == "blocked"
+    assert blocked["reference_block_reason"] == "reference_check_unavailable"
+    assert blocked["blocked_action"] == "retry_reference_check_or_refresh"
+    assert failed["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert failed["execution"]["steps"] == [] and c.events("measure") == ["A", "B"]
+
+    with pytest.raises(ValueError, match="Explicitly retry"):
+        c.run(manager.ResumeSession, reason="Cannot resume past unavailable probe")
+    with pytest.raises(ValueError, match="Cannot combine --end-search"):
+        c.run(manager.FinalizeSession, end_search=True, retry_of=failed["attempt_id"], reason="Bad")
+    with pytest.raises(ValueError, match="Cannot finalize campaign"):
+        c.run(manager.FinalizeSession, reason="Missing retry_of")
+
+    from inferrsi.apps.cli import _session_request
+    from inferrsi.apps.cli.arguments import parser as cli_parser
+
+    parsed = cli_parser().parse_args(
+        ["session", "final", "--session", str(c.root), "--retry-of", failed["attempt_id"]]
+    )
+    assert _session_request(parsed) == manager.FinalizeSession(
+        session=c.root, retry_of=failed["attempt_id"]
+    )
+
+    c.guard_metric.write_text('{"status":"completed","metric":10,"unit":"ms"}')
+    retried = c.run(manager.FinalizeSession, retry_of=failed["attempt_id"])
+    final = retried["final"]
+    assert retried["state"] == "completed" and retried["reference_block_reason"] is None
+    assert final["retry_of"] == failed["attempt_id"]
+    assert final["stop_reason"] == "Final with bad probe"
+    assert final["assessment"]["verdict"] == "PASS"
+    assert len(retried["final_attempts"]) == 2
+    _, _, summary = manager.read_session_records(c.root)
+    assert summary["optimization_speedup"] == pytest.approx(1.2)
+
+
+def test_post_final_drift_refresh_allows_single_new_epoch_final_when_budget_spent(one_shot):
+    """After final drift on an exhausted budget, explicit refresh + final retry works cleanly."""
+    c = one_shot
+    c.start(
+        {"max_age_seconds": 120, "short_check": _short_check()},
+        rounds=1,
+        round_mode="exact",
+    )
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 15)
+
+    # Before final hits drift, refresh is rejected when round_limit is spent.
+    with pytest.raises(ValueError, match="remaining round"):
+        c.run(manager.RefreshSessionReferences, drift=True, reason="No final drift yet")
+
+    c.offset.write_text("2")
+    c.guard_metric.write_text('{"status":"completed","metric":12,"unit":"ms"}')
+    blocked = c.run(manager.FinalizeSession)
+    assert blocked["state"] == "blocked" and blocked["reference_epoch"] == 0
+    assert blocked["reference_block_reason"] == "reference_drift_exceeded"
+    assert blocked["completed_rounds"] == 1
+
+    refreshed = c.run(manager.RefreshSessionReferences, drift=True, reason="Re-measure after drift")
+    assert refreshed["state"] == "active" and refreshed["reference_epoch"] == 1
+    assert not refreshed["requires_current_conditions_acceptance"]
+    assert refreshed["can_finalize"]
+    assert refreshed["next_action"] == "independently_retest_selected_candidate_with_final"
+    assert refreshed["reference_guard_state"]["short_check_anchor"]["value"] == 12
+    assert refreshed["initial_reference"]["score"] == 12
+    assert refreshed["best"]["score"] == 17
+
+    confirmed = c.run(manager.FinalizeSession)
+    final = confirmed["final"]
+    assert confirmed["state"] == "completed" and confirmed["completed_rounds"] == 1
+    assert final["reference_epoch"] == 1 and final["short_check_anchor"] == 12
+    assert final["assessment"]["verdict"] == "PASS"
+    assert len(confirmed["final_attempts"]) == 2
+    assert [a["reference_epoch"] for a in confirmed["final_attempts"]] == [0, 1]
+    _, _, summary = manager.read_session_records(c.root)
+    assert summary["optimization_speedup"] == pytest.approx(17 / 12)
+
+
+def test_legacy_final_without_short_check_remains_readable(one_shot):
+    """Pre-#1051 retained final records without short_check remain readable and unlabelled."""
+    from inferrsi.harness.records.artifact_primitives import sha256
+
+    c = one_shot
+    c.start({"max_age_seconds": 120, "short_check": _short_check()})
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 12)
+    done = c.run(manager.FinalizeSession, reason="Done")
+    final = done["final"]
+
+    # Rewrite final record to match pre-#1051 layout (no short_check / reference_guard).
+    final_dir = c.root / final["path"]
+    exec_path = final_dir / "execution/execution.json"
+    exec_data = json.loads(exec_path.read_bytes())
+    exec_data.pop("short_check", None)
+    exec_path.write_text(json.dumps(exec_data))
+
+    obs_path = final_dir / "observation.json"
+    obs_data = json.loads(obs_path.read_bytes())
+    obs_data.pop("short_check_anchor", None)
+    obs_data["execution"].pop("short_check", None)
+    obs_data["execution_sha256"] = sha256(exec_path)
+    obs_data["assessment"].pop("reference_guard", None)
+    obs_data["assessment"]["evidence_files"].pop("execution/short-check/result.json", None)
+    obs_path.write_text(json.dumps(obs_data))
+
+    state_path = c.root / "state.json"
+    state = json.loads(state_path.read_bytes())
+    obs_sha = sha256(obs_path)
+    updated = {**obs_data, "observation_sha256": obs_sha}
+    state["attempts"][-1] = updated
+    state["final"] = updated
+    state_path.write_text(json.dumps(state))
+
+    _, loaded_state, loaded_summary = manager.read_session_records(c.root)
+    assert loaded_state["final"]["assessment"]["verdict"] == "PASS"
+    assert loaded_summary["optimization_speedup"] == pytest.approx(1.2)
+    assert c.run(manager.SessionStatus)["state"] == "completed"
+
+
+def test_abba_final_rejects_retry_options(one_shot):
+    """AB/BA final rejects retry options cleanly without altering AB/BA behavior."""
+    c = one_shot
+    c.start(comparison="abba", reference_guard=None)
+    c.diagnose()
+    c.submit("B", 12)
+    with pytest.raises(ValueError, match="retry operations"):
+        c.run(manager.FinalizeSession, retry_of="attempt-1", reason="Not supported in AB/BA")
+
+
+def test_post_final_refresh_final_keeps_min_improvement_gate(one_shot):
+    """After a post-final refresh, final must still beat the refreshed initial reference."""
+    c = one_shot
+    c.start({"max_age_seconds": 120, "short_check": _short_check()}, rounds=1, round_mode="exact")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 15)
+    c.offset.write_text("2")
+    c.guard_metric.write_text('{"status":"completed","metric":12,"unit":"ms"}')
+    c.run(manager.FinalizeSession)
+    refreshed = c.run(manager.RefreshSessionReferences, drift=True, reason="Re-measure after drift")
+    assert refreshed["initial_reference"]["score"] == 12
+
+    c.offset.write_text("-2.95")  # 12.05 against the refreshed 12 is below the 1% gate
+    done = c.run(manager.FinalizeSession)
+    final = done["final"]
+    assert final["parent"]["attempt_id"] == refreshed["initial_reference"]["attempt_id"]
+    assert final["assessment"]["verdict"] == "FAIL"
+    assert final["assessment"]["reason"] == "performance_gate_not_met"
+    _, _, summary = manager.read_session_records(c.root)
+    assert summary["optimization_speedup"] is None
+
+
+@pytest.mark.parametrize("round_mode", ["exact", "up_to"])
+def test_post_final_refresh_exemption_is_single_use(one_shot, round_mode):
+    """A second final drift cannot reuse the post-final refresh exemption."""
+    c = one_shot
+    rounds = 1 if round_mode == "exact" else 5
+    c.start({"max_age_seconds": 120, "short_check": _short_check()},
+            rounds=rounds, round_mode=round_mode)
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 15)
+    c.offset.write_text("2")
+    c.guard_metric.write_text('{"status":"completed","metric":12,"unit":"ms"}')
+    c.run(manager.FinalizeSession, reason="Stop after one round")
+    first = c.run(manager.RefreshSessionReferences, drift=True, reason="First post-final refresh")
+    assert not first["requires_current_conditions_acceptance"]
+
+    c.guard_metric.write_text('{"status":"completed","metric":20,"unit":"ms"}')
+    blocked = c.run(manager.FinalizeSession, reason="Stop after one round")
+    assert blocked["reference_block_reason"] == "reference_drift_exceeded"
+    if round_mode == "exact":
+        with pytest.raises(ValueError, match="remaining round"):
+            c.run(manager.RefreshSessionReferences, drift=True, reason="Second refresh")
+        ended = c.run(manager.FinalizeSession, end_search=True, reason="Drift persists")
+        assert ended["terminal_inconclusive"] == "reference_drift_exceeded"
+    else:
+        second = c.run(manager.RefreshSessionReferences, drift=True, reason="Second refresh")
+        assert second["requires_current_conditions_acceptance"]
+        assert not second["can_finalize"]
+    manager.read_session_records(c.root)
