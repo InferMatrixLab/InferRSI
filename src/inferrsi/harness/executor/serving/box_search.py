@@ -821,15 +821,22 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         ):
             raise BoxSearchError("Box check did not prove the current workload and target")
         evidence["drain_window_verification"] = {
-            "mode": "native_admission_window",
+            "mode": "native_admission_stage_ledger",
             "window_header": "x-inferrsi-box-window",
             "check_transaction_id": check["transaction_id"],
             "activation_id": self._stage_identity.activation_id,
-            "verified": True,
+            "verified": False,
             "stages": [],
         }
         evidence["ready_seconds"] = time.monotonic() - started
         return self.process, self.owner
+
+    def _stage_admission(self):
+        from inferrsi.box.repos.vllm_common.admission import Admission
+
+        if self._lab is None or self._lab._socket is None:
+            raise BoxSearchError("native Box admission channel is unavailable")
+        return Admission(self._lab._socket.parent)
 
     def begin_stage(self, name, deadline):
         phase = name.split("-", 1)[0]
@@ -839,26 +846,91 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         self._assert_admission_open()
         if self.box is None or self.box.identity != self._stage_identity:
             raise BoxSearchError("native Box activation identity drifted before stage")
-        return uuid4().hex, name
+        if phase == "warmup":
+            required = self.profile.warmup_requests
+        elif phase == "quality":
+            required = self.settings["quality"]["samples"]
+        else:
+            required = sum(row["requests"] for row in self.settings["scenarios"])
+        stage_id = uuid4().hex
+        remaining_seconds = max(0.5, min(deadline, self.end) - time.monotonic())
+        self._stage_admission().begin_stage(
+            stage_id=stage_id,
+            activation_id=self._stage_identity.activation_id,
+            generation=self._stage_identity.generation,
+            limit=required,
+            deadline_epoch=time.time() + remaining_seconds,
+        )
+        return stage_id, name, required
 
     def finish_stage(self, scope, document, deadline, definition):
-        self.require_owner()
         if scope is None:
+            self.require_owner()
             return
-        stage_id, stage_name = scope
+        stage_id, stage_name, required = scope
+        trusted = self._stage_admission().finish_stage(stage_id)
+        self.require_owner()
         self._assert_admission_open()
         if self.box is None or self.box.isolated or self.box.identity != self._stage_identity:
             raise BoxSearchError("native Box admission window was isolated or activation drifted")
-        audit = {
+        claimed = document.get("box_requests") if isinstance(document, dict) else None
+        definition["box_request_audit"] = {
             "stage": stage_name,
             "stage_id": stage_id,
             "activation_id": self._stage_identity.activation_id,
+            "requests": trusted,
+        }
+        if (
+            not isinstance(claimed, list)
+            or len(claimed) != required
+            or len(trusted) != required
+            or not all(isinstance(row, dict) for row in claimed)
+        ):
+            raise BoxSearchError(
+                "incomplete native Box stage window or request attribution evidence"
+            )
+        claimed_by_id = {
+            row.get("request_id"): row
+            for row in claimed
+            if isinstance(row.get("request_id"), str) and row.get("request_id")
+        }
+        if len(claimed_by_id) != required:
+            raise BoxSearchError("ambiguous native Box request identities in stage result")
+        ids = set()
+        expected_activation = self._stage_identity.activation_id
+        expected_generation = self._stage_identity.generation
+        for row in trusted:
+            request_id = row.get("request_id")
+            matched = claimed_by_id.get(request_id)
+            if (
+                not isinstance(request_id, str)
+                or not request_id
+                or request_id in ids
+                or request_id in self._observed_requests
+                or row.get("stage_id") != stage_id
+                or row.get("activation_id") != expected_activation
+                or row.get("generation") != expected_generation
+                or matched is None
+                or matched.get("stage_id") != stage_id
+                or matched.get("activation_id") != expected_activation
+            ):
+                raise BoxSearchError("stale or mismatched native Box request attribution evidence")
+            ids.add(request_id)
+        self._observed_requests.update(ids)
+        audit = {
+            "stage": stage_name,
+            "stage_id": stage_id,
+            "activation_id": expected_activation,
+            "requests_verified": required,
+            "server_ledger_verified": True,
             "gate_isolated": False,
             "verified": True,
         }
-        definition["box_request_audit"] = audit
+        definition["box_request_audit"]["verified"] = True
         if self._current_evidence is not None:
-            self._current_evidence["drain_window_verification"]["stages"].append(audit)
+            dwv = self._current_evidence["drain_window_verification"]
+            dwv["stages"].append(audit)
+            dwv["verified"] = True
 
     def restored(self, evidence):
         self._assert_admission_open()

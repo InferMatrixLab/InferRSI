@@ -310,7 +310,8 @@ def _post(url, body):
         headers={"Content-Type": "application/json"},
     )
     with urlopen(req, timeout=5) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        headers = {k.lower(): v for k, v in resp.headers.items()}
+        return json.loads(resp.read().decode("utf-8")), headers
 
 
 def main():
@@ -349,7 +350,27 @@ def main():
             "status": "completed", "binding": binding, "cleanup_complete": True,
         })
         return
-    resp = _post(endpoint, {
+    if phase == "measure" and os.environ.get("TEST_NATIVE_SKIP_MEASURE_HTTP") == "1":
+        body = {
+            "status": "completed",
+            "binding": binding,
+            "scenarios": {"a": {
+                "workload": "synthetic",
+                "requests": 1,
+                "successes": 1,
+                "latency": 80.0,
+                "units": {"latency": "ms"},
+            }},
+        }
+        if os.environ.get("TEST_NATIVE_FORGE_BOX_REQUESTS") == "1":
+            body["box_requests"] = [{
+                "stage_id": "forged-stage",
+                "activation_id": "forged-activation",
+                "request_id": "forged-request",
+            }]
+        atomic_write_json(result_path, body)
+        return
+    resp, headers = _post(endpoint, {
         "prompt": "graph-narrow",
         "max_tokens": 2,
         "return_token_ids": True,
@@ -359,6 +380,12 @@ def main():
     # Candidate shifts render_token output from [1, 2] to [6, 7], lowering synthetic latency.
     latency = 80.0 if tokens == [6, 7] else 100.0
     body = {"status": "completed", "binding": binding}
+    if "x-inferrsi-box-request-id" in headers:
+        body["box_requests"] = [{
+            "stage_id": headers["x-inferrsi-box-stage-id"],
+            "activation_id": headers["x-inferrsi-box-activation-id"],
+            "request_id": headers["x-inferrsi-box-request-id"],
+        }]
     if phase == "measure":
         body["scenarios"] = {"a": {
             "workload": "synthetic",
@@ -572,12 +599,17 @@ def test_ad_hoc_local_native_vllm_serve_lab_multi_rank_recapture(tmp_path):
         "captured_sizes"
     ] == [1, 2]
     dwv = cand_box["drain_window_verification"]
-    assert dwv["mode"] == "native_admission_window"
+    assert dwv["mode"] == "native_admission_stage_ledger"
     assert dwv["window_header"] == "x-inferrsi-box-window"
     assert dwv["verified"] is True
     assert len(dwv["stages"]) >= 3
-    assert all(stage["verified"] is True and stage["gate_isolated"] is False
-               for stage in dwv["stages"])
+    assert all(
+        stage["verified"] is True
+        and stage["server_ledger_verified"] is True
+        and stage["requests_verified"] == 1
+        and stage["gate_isolated"] is False
+        for stage in dwv["stages"]
+    )
     assert not (root / "service-search-owner.json").exists()
     with lease.acquire("cpu-native-device"):
         pass
@@ -605,6 +637,39 @@ def test_native_vllm_box_search_fails_closed_when_admission_gate_isolated(tmp_pa
     assert failed["assessment"]["verdict"] == "INCONCLUSIVE"
     assert failed["assessment"]["eligible"] is False
     assert "admission window is isolated" in failed["assessment"]["reason"]
+    batch = (root / result["attempts"][0]["path"]).parent
+    assert service_io.read(batch / "service/owner.json")["domain_empty"] is True
+    with lease.acquire("cpu-native-device"):
+        assert not (root / "service-search-owner.json").exists()
+
+
+@pytest.mark.parametrize("forge", [False, True])
+def test_native_vllm_box_search_inconclusive_when_check_passes_but_stage_lacks_window_evidence(
+    tmp_path, monkeypatch, forge,
+):
+    """Box.check() succeeding with gate_isolated=False must NOT verify a stage lacking server
+    ledger request attribution or carrying forged box_requests."""
+    root, _, (candidate, _), lease = _native_campaign(tmp_path)
+    monkeypatch.setenv("TEST_NATIVE_SKIP_MEASURE_HTTP", "1")
+    if forge:
+        monkeypatch.setenv("TEST_NATIVE_FORGE_BOX_REQUESTS", "1")
+    result = _op(
+        ScreenServiceCandidates(session=root, candidates=(candidate,)),
+        box_search_profiles=None, box_search_lease=lease,
+    )
+    assert result["status"] == "inconclusive", result
+    assert result["source"] == "box_hot_search"
+    assert result["enrollment_mode"] == ENROLLMENT_AD_HOC_LOCAL
+    assert result["cleanup_verified"] is True
+    failed = result["attempts"][0]["execution"]
+    assert failed["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert failed["assessment"]["eligible"] is False
+    assert "native Box" in failed["assessment"]["reason"]
+    assert failed["box"]["check"]["code"] == "ok"
+    assert not any(
+        stage.get("stage", "").startswith("measure-") and stage.get("verified") is True
+        for stage in failed["box"]["drain_window_verification"]["stages"]
+    )
     batch = (root / result["attempts"][0]["path"]).parent
     assert service_io.read(batch / "service/owner.json")["domain_empty"] is True
     with lease.acquire("cpu-native-device"):
