@@ -117,6 +117,7 @@ from ._round_budget import (
     advance,
     empty_ledger,
     ensure_open,
+    parse_deadline,
     seconds_remaining,
 )
 from ._runner import run_experiment as run_experiment_loop
@@ -528,8 +529,10 @@ def prepare_parallel_round(spec: dict, incumbent: Path, round_dir: Path) -> dict
             raise RoundPlanError("a lane needs path globs")
         if type(lane.get("cap")) is not int or type(lane.get("per_attempt_worst_case")) is not int:
             raise RoundPlanError("cap and per-attempt cost must come from the plan")
-        if not isinstance(lane.get("deadline_utc"), str):
-            raise RoundPlanError("each lane needs a deadline")
+        try:
+            parse_deadline(lane.get("deadline_utc"))
+        except BudgetError as exc:
+            raise RoundPlanError("each lane needs a timezone-aware deadline") from exc
         count = lane.get("device_count", 1)
         if type(count) is not int or count < 1:
             raise RoundPlanError(f"{lane_id} device_count must be a positive integer")
@@ -1600,8 +1603,8 @@ def _close_round_holding_lock(
 
     composed = [{"ticket": body["ticket"], "lane_id": body["lane_id"]} for body in selected]
     lanes = [_lane(plan, body["lane_id"]) for body in selected]
-    deadline_utc = min(lane["deadline_utc"] for lane in lanes)
     try:
+        deadline_utc = min((lane["deadline_utc"] for lane in lanes), key=parse_deadline)
         ensure_open(deadline_utc, current())
     except BudgetError as exc:
         return finish(reason=str(exc), composed=composed)

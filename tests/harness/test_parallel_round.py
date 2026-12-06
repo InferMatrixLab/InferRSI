@@ -3034,3 +3034,97 @@ def test_close_promotes_huge_finite_pairs_without_json_inf(tmp_path):
     body = json.loads((round_dir / "close.json").read_text(encoding="utf-8"))
     assert body["incumbent"] == 1.7e308
     assert body["candidate"] == 1.6e308
+
+
+@requires_posix_round_storage
+def test_prepare_validates_lane_deadlines(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _tree(incumbent, "10")
+    for invalid in (
+        None,
+        "",
+        "not-a-timestamp",
+        "2099-01-01T00:00:00",
+        "2099-02-30T00:00:00Z",
+        "20991030T000000+0000",
+    ):
+        bad = _spec()
+        bad["lanes"][0]["deadline_utc"] = invalid
+        with pytest.raises(RoundPlanError, match="deadline"):
+            prepare(bad, incumbent, tmp_path / "round-bad-deadline")
+    spec = _spec()
+    spec["lanes"][0]["deadline_utc"] = "2099-01-01T00:00:00Z"
+    plan = prepare(spec, incumbent, tmp_path / "round-z-deadline")
+    assert plan["lanes"][0]["deadline_utc"] == "2099-01-01T00:00:00Z"
+
+
+@requires_posix_round_storage
+@pytest.mark.parametrize(
+    ("l1_deadline", "l2_deadline", "close_at"),
+    [
+        (
+            "2099-10-30T01:00:00+08:00",
+            "2099-10-30T00:00:00+00:00",
+            datetime(2099, 10, 29, 20, 0, tzinfo=timezone.utc),
+        ),
+        (
+            "2099-10-29T17:00:00Z",
+            "2099-10-29T17:00:00.5Z",
+            datetime(2099, 10, 29, 17, 0, 0, 250000, tzinfo=timezone.utc),
+        ),
+    ],
+)
+def test_close_enforces_earliest_chronological_lane_deadline(
+    tmp_path, l1_deadline, l2_deadline, close_at
+):
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    spec = _sum_spec()
+    spec["lanes"][0]["deadline_utc"] = l1_deadline
+    spec["lanes"][1]["deadline_utc"] = l2_deadline
+    round_dir = tmp_path / "round"
+    prepare(spec, incumbent, round_dir)
+    before = datetime(2099, 10, 29, 16, 0, tzinfo=timezone.utc)
+    for lane_id, a, b in (("L1", "5", "10"), ("L2", "10", "5")):
+        work = tmp_path / f"work-{lane_id}"
+        _sum_tree(work, a, b)
+        ticket = submit(round_dir, lane_id, incumbent, work, now=before)["ticket"]
+        served = serve_ticket(
+            round_dir, ticket, incumbent, backend=FixtureBackend(), clock=lambda: before
+        )
+        assert served["verdict"] == "PASS"
+
+    closed = close_round(
+        round_dir, incumbent, backend=FixtureBackend(), clock=lambda: close_at
+    )
+    assert closed["status"] == "closed"
+    assert closed["accepted"] is False
+    assert closed["reason"] == "lane deadline passed"
+    assert closed["successor"] is None
+
+
+@requires_posix_round_storage
+def test_serve_at_exact_deadline_rejects_without_charging_budget(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _tree(incumbent, "10")
+    spec = _spec()
+    spec["lanes"][0]["deadline_utc"] = "2099-10-30T00:00:00Z"
+    round_dir = tmp_path / "round"
+    prepare(spec, incumbent, round_dir)
+    work = tmp_path / "work"
+    _tree(work, "8")
+    before = datetime(2099, 10, 29, 23, 59, 59, tzinfo=timezone.utc)
+    cutoff = datetime(2099, 10, 30, 0, 0, tzinfo=timezone.utc)
+    ticket = submit(round_dir, "L1", incumbent, work, now=before)["ticket"]
+
+    moments = [before, cutoff]
+    rejected = serve_ticket(
+        round_dir,
+        ticket,
+        incumbent,
+        backend=FixtureBackend(),
+        clock=lambda: moments.pop(0) if len(moments) > 1 else moments[0],
+    )
+    assert rejected["status"] == "rejected"
+    assert rejected["reason"] == "lane deadline passed"
+    assert not (round_dir / "ledgers" / "L1.json").exists()
