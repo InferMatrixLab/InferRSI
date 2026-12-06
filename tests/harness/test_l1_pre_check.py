@@ -1077,6 +1077,28 @@ def test_complexity_spike_fails_closed_when_unreplayed_file_or_malformed_increas
     )
     plan = admitted["l1_plan"]
     assert [entry["file"] for entry in plan["finding_probe_map"]] == [replayed, unreplayed]
+    full_cov = _covered_probes(
+        plan["required_probes"],
+        plan["finding_probe_map"],
+        {"L1_A": replayed, "L1_B": unreplayed},
+        {
+            "L1_A": {"L1_A", "shape_domain_sweep"},
+            "L1_B": {"L1_B", "shape_domain_sweep"},
+        },
+    )
+    assert set(full_cov) == {"L1_A", "shape_domain_sweep"}
+    full_verdict = l1_gate.evaluate_probe_evidence(
+        plan,
+        {
+            "status": "completed",
+            "device_executed": True,
+            "executed_probes": sorted(full_cov),
+            "probe_results": full_cov,
+        },
+        candidate_files={replayed, unreplayed},
+    )
+    assert full_verdict["verdict"] == "PASS"
+
     partial_cov = _covered_probes(
         plan["required_probes"],
         plan["finding_probe_map"],
@@ -1085,13 +1107,13 @@ def test_complexity_spike_fails_closed_when_unreplayed_file_or_malformed_increas
     )
     assert set(partial_cov) == {"L1_A"}
 
-    # Missing, empty, or malformed production_complexity_increases must fail closed.
     malformed_values: list[object] = [
         None,
         {},
         ["kernels/norm.py"],
         {"../escape.py": 13},
         {"<diff_summary>": 13},
+        {replayed: 8, "kernels/outside.py": 3},
         {replayed: 0},
         {replayed: -5},
         {replayed: True},
@@ -1114,7 +1136,24 @@ def test_complexity_spike_fails_closed_when_unreplayed_file_or_malformed_increas
         bad_cov = _covered_probes(
             bad_plan["required_probes"],
             bad_plan["finding_probe_map"],
-            {"L1_A": replayed},
-            {"L1_A": {"L1_A", "shape_domain_sweep"}},
+            {"L1_A": replayed, "L1_B": unreplayed},
+            {
+                "L1_A": {"L1_A", "shape_domain_sweep"},
+                "L1_B": {"L1_B", "shape_domain_sweep"},
+            },
         )
         assert "shape_domain_sweep" not in bad_cov
+
+    for bad_candidates in (None, ["../escape.py"]):
+        bad_cand_handoff = {**handoff}
+        if bad_candidates is None:
+            bad_cand_handoff.pop("candidate_files", None)
+        else:
+            bad_cand_handoff["candidate_files"] = bad_candidates
+        direct_plan = l1_gate.plan_l1(bad_cand_handoff)["l1_plan"]
+        assert direct_plan["finding_probe_map"] == [{
+            "file": "<diff_summary>",
+            "line": 0,
+            "rule_id": "COMPLEXITY_SPIKE",
+            "probe": "shape_domain_sweep",
+        }]
