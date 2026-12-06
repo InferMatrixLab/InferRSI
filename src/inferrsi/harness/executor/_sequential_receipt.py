@@ -6,6 +6,7 @@ from ..records.artifact_primitives import digest, sha256
 from ..records.service_io import safe_path
 from .launch_records import inspect_launch_record
 
+RECEIPT_VERSION = 1
 _LIVE_OBSERVATIONS = ("observed_empty", "live", "unobservable")
 _PROCESS_FIELDS = (
     ("pid", "pid"), ("process_group_id", "process_group_id"), ("status", "status"),
@@ -27,7 +28,7 @@ def project_execution_steps(settings, pending):
 def _binding(plan, pending):
     context = plan.get("target_review", {}).get("context", {})
     return {
-        "schema_version": 1,
+        "schema_version": RECEIPT_VERSION,
         "attempt_id": pending["attempt_id"],
         "scope": {
             "plan_sha256": digest(plan),
@@ -102,9 +103,10 @@ def _matches_step(directory, row, step_id, phase, process, launch):
 
 def receipt_mismatches(directory, plan, pending, execution, launches):
     """Return unbound launch paths, or None when the receipt envelope is invalid."""
-    receipt = execution["execution_receipt"]
+    receipt = execution.get("execution_receipt")
     binding = _binding(plan, pending)
-    if (not isinstance(receipt, dict) or type(receipt.get("schema_version")) is not int
+    if (pending.get("execution_receipt_version", RECEIPT_VERSION) != RECEIPT_VERSION
+            or not isinstance(receipt, dict) or type(receipt.get("schema_version")) is not int
             or any(receipt.get(key) != value for key, value in binding.items())):
         return None
 

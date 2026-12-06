@@ -15,7 +15,7 @@ from ..evaluator.reference_guard import (
 )
 from ..executor import candidates
 from ..executor._ordinary import execute_project_single_side, inspect_short_reference_check
-from ..executor._sequential_receipt import receipt_mismatches
+from ..executor._sequential_receipt import RECEIPT_VERSION, receipt_mismatches
 from ..records import knowledge_capture
 from ..records.artifact_primitives import digest, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
@@ -567,7 +567,9 @@ def _read_execution(root, pending):
 
 
 def _receipt_bound(root, plan, pending, execution, launches):
-    if execution is None or "execution_receipt" not in execution:
+    if execution is None:
+        return True
+    if "execution_receipt_version" not in pending and "execution_receipt" not in execution:
         return True
     mismatches = receipt_mismatches(root / pending["path"], plan, pending, execution, launches)
     if mismatches is None:
@@ -753,6 +755,7 @@ def _attempt(root, plan, state, request, kind, *, deadline, previous):
     if started >= deadline:
         raise ValueError("Optimization deadline exhausted during snapshot preparation")
     pending = {"kind": kind, "attempt_id": ident, "reference_epoch": epoch, "path": relative,
+               "execution_receipt_version": RECEIPT_VERSION,
                "candidate_id": candidate_id, "candidate_sha256": fingerprint,
                "round_number": number, "started_at": started, "initial": initial,
                "parent": parent, "observations": observations, "contexts": list(state["contexts"]),

@@ -108,7 +108,7 @@ def test_cpu_execution_receipt_binds_phases_and_cleanup(one_shot, timeout):
     execution = attempt["execution"]
     receipt = execution["execution_receipt"]
     phases = ["quality"] if timeout else ["quality", "warmup", "measurement"]
-    assert receipt["schema_version"] == 1
+    assert receipt["schema_version"] == attempt["execution_receipt_version"] == 1
     assert receipt["attempt_id"] == attempt["attempt_id"]
     assert receipt["scope"]["device_scope"] == "synthetic CPU"
     assert receipt["scope"]["measurement_scope"] == "cpu"
@@ -148,6 +148,7 @@ def _interrupt_after_execution(monkeypatch):
     ("quality-baseline/result.json", "append", "launch-quality-baseline"),
     ("quality-baseline/result.json", "delete", "launch-quality-baseline"),
     ("execution.json", "other_attempt", "execution-receipt"),
+    ("execution.json", "remove_receipt", "execution-receipt"),
     ("launch-short-check.json", "delete", "launch-short-check"),
 ])
 def test_recovery_requires_the_bound_evidence(one_shot, monkeypatch, target, damage, blocked_stage):
@@ -178,7 +179,10 @@ def test_recovery_requires_the_bound_evidence(one_shot, monkeypatch, target, dam
         path.write_bytes(original + b"\n")
     else:
         execution = json.loads(original)
-        execution["execution_receipt"]["attempt_id"] = "different-attempt"
+        if damage == "other_attempt":
+            execution["execution_receipt"]["attempt_id"] = "different-attempt"
+        else:
+            del execution["execution_receipt"]
         path.write_text(json.dumps(execution), encoding="utf-8")
     events = c.events()
     blocked = c.run(manager.RecoverSession)
@@ -210,6 +214,10 @@ def test_recovery_reads_pre_receipt_execution(one_shot, monkeypatch):
     legacy = json.loads(path.read_bytes())
     del legacy["execution_receipt"]
     path.write_text(json.dumps(legacy), encoding="utf-8")
+    state_path = c.root / "state.json"
+    state = json.loads(state_path.read_bytes())
+    del state["pending"]["execution_receipt_version"]
+    state_path.write_text(json.dumps(state), encoding="utf-8")
 
     observation = c.run(manager.RecoverSession)["latest_observation"]
     assert observation["attempt_id"] == pending["attempt_id"]
