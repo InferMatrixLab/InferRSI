@@ -267,17 +267,47 @@ def _box_search_profile(path: Path):
     )
 
 
+def _session_box_enrollment_mode(session: Path | None) -> str | None:
+    if session is None:
+        return None
+    plan_path = session / "plan.json"
+    if plan_path.is_symlink() or not plan_path.is_file():
+        return None
+    try:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(plan, dict):
+        return None
+    settings = plan.get("evaluation_settings")
+    if not isinstance(settings, dict):
+        return None
+    mode = settings.get("box_enrollment_mode")
+    return mode if isinstance(mode, str) else None
+
+
 def _box_search_runtime(args):
     if getattr(args, "session_action", None) != "screen-candidates":
         return None, None
     profile_paths = getattr(args, "box_profiles", None)
     lease_dir = getattr(args, "box_lease_dir", None)
+    enrollment_mode = _session_box_enrollment_mode(getattr(args, "session", None))
+    from ...harness.executor.device_lease import (
+        BOX_LEASE_DIR_ENV,
+        DeviceLease,
+        resolve_box_lease_dir,
+    )
+
+    if enrollment_mode == "ad_hoc_local_search_only":
+        if profile_paths:
+            raise ValueError("--box-profile cannot be combined with ad_hoc_local_search_only")
+        if lease_dir is None and os.environ.get(BOX_LEASE_DIR_ENV) is None:
+            return None, None
+        return None, DeviceLease(resolve_box_lease_dir(lease_dir, require_env=True))
     if not profile_paths and lease_dir is None:
         return None, None
     if not profile_paths:
         raise ValueError("--box-lease-dir requires --box-profile")
-    from ...harness.executor.device_lease import DeviceLease, resolve_box_lease_dir
-
     resolved_lease = resolve_box_lease_dir(lease_dir, require_env=True)
     profiles = {}
     for path in profile_paths:
