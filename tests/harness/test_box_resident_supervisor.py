@@ -452,3 +452,213 @@ def test_supervisor_tears_down_service_on_idle_retire_error_and_stuck_busy_owner
 
     assert service_io.read(resident_owner_json)["domain_empty"] is True
     assert read_owner_record(root)["state"] == "unverified_terminal"
+
+
+def test_live_busy_batch_crossing_idle_timeout_is_not_interrupted(tmp_path):
+    """A live busy batch holding .session.lock past idle_timeout must not be torn down."""
+    from inferrsi.harness.executor.serving.box_resident import _rpc
+    from inferrsi.harness.records.artifact_primitives import file_lock
+
+    root, _, candidates, profile, profile_path, lease = _resident_campaign(
+        tmp_path, idle_timeout_seconds=0.35,
+    )
+    try:
+        first = _run_cli_screen(root, candidates[0][0], profile_path, lease.directory)
+        assert first["status"] == "completed", first
+        owner = read_owner_record(root)
+        assert owner is not None and owner["state"] == "idle_ready"
+
+        with file_lock(root / ".session.lock"):
+            acq = _rpc(
+                owner["supervisor_socket"],
+                {
+                    "action": "verify_and_acquire",
+                    "nonce": owner["supervisor_nonce"],
+                    "instance_id": owner["instance_id"],
+                    "lease_id": owner["lease_id"],
+                    "service_pid": owner["service_pid"],
+                    "service_pgid": owner["service_pgid"],
+                    "expected_binding": owner["binding"],
+                },
+                timeout=5.0,
+            )
+            assert acq["ok"] is True and acq["acquired"] is True
+            # Sleep longer than idle_timeout while holding .session.lock (active batch).
+            time.sleep(0.65)
+            ping = _rpc(
+                owner["supervisor_socket"],
+                {"action": "ping", "nonce": owner["supervisor_nonce"]},
+                timeout=5.0,
+            )
+            assert ping["ok"] is True and ping["state"] == "busy"
+            done = _rpc(
+                owner["supervisor_socket"],
+                {
+                    "action": "end_batch",
+                    "nonce": owner["supervisor_nonce"],
+                    "keep_alive": True,
+                    "client_cleanup_verified": True,
+                },
+                timeout=5.0,
+            )
+            assert done["ok"] is True and done["state"] == "idle_ready"
+
+        # Subsequent CLI call still reuses the uninterrupted resident service.
+        second = _run_cli_screen(root, candidates[1][0], profile_path, lease.directory)
+        assert second["status"] == "completed", second
+        assert second["resident_reused"] is True
+        assert second["service_id"] == first["service_id"]
+    finally:
+        assert retire_resident_box(root, timeout=10.0) is True
+    with lease.acquire(profile.device):
+        pass
+
+
+def test_abandoned_busy_grant_reclaims_service_boundedly_without_cold_fallback(tmp_path):
+    """If Manager disconnects after verify_and_acquire without end_batch, supervisor reclaims
+    the live service boundedly and records unverified_terminal so cold fallback stays blocked."""
+    from inferrsi.harness.executor.serving.box_resident import _rpc
+    from inferrsi.harness.records.artifact_primitives import file_lock
+
+    root, _, candidates, profile, profile_path, lease = _resident_campaign(
+        tmp_path, idle_timeout_seconds=300.0,
+    )
+    first = _run_cli_screen(root, candidates[0][0], profile_path, lease.directory)
+    assert first["status"] == "completed", first
+    owner = read_owner_record(root)
+    assert owner is not None and owner["state"] == "idle_ready"
+    sup_pid = owner["supervisor_pid"]
+    resident_owner_json = root / owner["path"] / "service/owner.json"
+
+    # Acquire busy grant under .session.lock, then release lock WITHOUT calling end_batch.
+    with file_lock(root / ".session.lock"):
+        acq = _rpc(
+            owner["supervisor_socket"],
+            {
+                "action": "verify_and_acquire",
+                "nonce": owner["supervisor_nonce"],
+                "instance_id": owner["instance_id"],
+                "lease_id": owner["lease_id"],
+                "service_pid": owner["service_pid"],
+                "service_pgid": owner["service_pgid"],
+                "expected_binding": owner["binding"],
+            },
+            timeout=5.0,
+        )
+        assert acq["ok"] is True and acq["acquired"] is True
+
+    # Supervisor must reclaim the abandoned busy service well before the 300s idle timeout.
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        try:
+            os.kill(sup_pid, 0)
+            time.sleep(0.05)
+        except ProcessLookupError:
+            break
+    else:
+        pytest.fail("supervisor did not reclaim abandoned busy grant within bounded time")
+
+    assert service_io.read(resident_owner_json)["domain_empty"] is True
+    record = read_owner_record(root)
+    assert record is not None and record["state"] == "unverified_terminal"
+    assert record["domain_empty"] is True
+    # Subsequent screen-candidates MUST NOT cold-start until explicit recovery.
+    with pytest.raises(ValueError, match="cleanup requires reconciliation"):
+        _op(
+            ScreenServiceCandidates(session=root, candidates=(candidates[1][0],)),
+            box_search_profiles={profile.registration: profile}, box_search_lease=lease,
+        )
+
+
+def test_session_recover_requires_matching_cleanup_proof_and_clears_unverified_terminal(tmp_path):
+    """session recover clears unverified_terminal + device quarantine ONLY with a matching
+    instance_id/lease_id cleanup proof; round/final remain strictly fail-closed beforehand."""
+    root, _, candidates, profile, profile_path, lease = _resident_campaign(tmp_path)
+    first = _run_cli_screen(root, candidates[0][0], profile_path, lease.directory)
+    assert first["status"] == "completed", first
+    owner = read_owner_record(root)
+    assert owner is not None
+    sup_pid, srv_pid = owner["supervisor_pid"], owner["service_pid"]
+
+    # Force unverified_terminal + quarantined DeviceLease.
+    os.kill(sup_pid, signal.SIGKILL)
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        try:
+            os.kill(sup_pid, 0)
+            time.sleep(0.02)
+        except ProcessLookupError:
+            break
+    try:
+        os.kill(srv_pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    # Wait briefly for service PID to vanish.
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        try:
+            os.kill(srv_pid, 0)
+            time.sleep(0.02)
+        except ProcessLookupError:
+            break
+
+    # Trigger unverified_terminal via failed screen-candidates.
+    failed = _run_cli_screen(root, candidates[1][0], profile_path, lease.directory)
+    assert failed["status"] == "inconclusive"
+    assert read_owner_record(root)["state"] == "unverified_terminal"
+    with pytest.raises(LeaseError, match="device quarantined"):
+        lease.acquire(profile.device)
+
+    # 1. Recover without proof stays blocked, as do round and final.
+    with pytest.raises(ValueError, match="cleanup requires reconciliation"):
+        _op(RecoverSession(session=root))
+    with pytest.raises(ValueError, match="cleanup requires reconciliation"):
+        _op(EvaluateSessionRound(
+            session=root, candidate=candidates[0][0], hypothesis="Still blocked",
+        ))
+    with pytest.raises(ValueError, match="cleanup requires reconciliation"):
+        _op(FinalizeSession(session=root, reason="Still blocked"))
+
+    valid_proof = {
+        "schema_version": 1,
+        "status": "completed",
+        "domain_empty": True,
+        "instance_id": owner["instance_id"],
+        "lease_id": owner["lease_id"],
+        "service_id": owner["service_id"],
+        "device": owner["device"],
+        "lease_dir": owner["lease_dir"],
+    }
+
+    # 2. Mismatched instance_id / lease_id / domain_empty proofs stay rejected.
+    for name, bad_payload in (
+        ("wrong-instance", {**valid_proof, "instance_id": "wrong-instance"}),
+        ("wrong-lease", {**valid_proof, "lease_id": "wrong-lease"}),
+        ("not-empty", {**valid_proof, "domain_empty": False}),
+    ):
+        bad_path = tmp_path / f"{name}.json"
+        atomic_write_json(bad_path, bad_payload)
+        with pytest.raises(ValueError, match="Resident cleanup receipt"):
+            _op(RecoverSession(session=root, cleanup_receipt=bad_path))
+        assert read_owner_record(root)["state"] == "unverified_terminal"
+        with pytest.raises(LeaseError, match="device quarantined"):
+            lease.acquire(profile.device)
+
+    # 3. Valid matching proof clears service-search-owner.json and DeviceLease quarantine.
+    proof_path = tmp_path / "valid-proof.json"
+    atomic_write_json(proof_path, valid_proof)
+    recovered = _op(RecoverSession(session=root, cleanup_receipt=proof_path))
+    assert recovered["state"] == "active"
+    assert recovered["resident_reconciled"]["instance_id"] == owner["instance_id"]
+    assert recovered["resident_reconciled"]["lease_id"] == owner["lease_id"]
+    assert recovered["resident_reconciled"]["quarantine_cleared"] is True
+    assert not (root / "service-search-owner.json").exists()
+    with lease.acquire(profile.device):
+        pass
+
+    # Campaign can screen again cleanly after verified recovery.
+    try:
+        again = _run_cli_screen(root, candidates[1][0], profile_path, lease.directory)
+        assert again["status"] == "completed", again
+    finally:
+        assert retire_resident_box(root, timeout=10.0) is True

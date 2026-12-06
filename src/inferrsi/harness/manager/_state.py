@@ -3256,6 +3256,7 @@ def service_command(root, request, *, ranking_policy_for=None):
         cleanup_error,
         cleanup_pending,
         cleanup_status,
+        reconcile_resident_owner,
         retire_idle_resident,
     )
 
@@ -3274,6 +3275,13 @@ def service_command(root, request, *, ranking_policy_for=None):
     _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
         retire_idle_resident(root)
+        if action == "recover" and getattr(request, "cleanup_receipt", None) is not None:
+            reconciled = reconcile_resident_owner(root, request.cleanup_receipt)
+            if reconciled is not None:
+                plan, state = _control(root)
+                plan, state = _service_load(root, plan, state)
+                result = _service_status_with_rounds(root, plan, state)
+                return {**result, "resident_reconciled": reconciled}
         if cleanup_pending(root):
             raise cleanup_error()
         plan, state = _control(root)

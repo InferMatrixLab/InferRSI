@@ -273,6 +273,56 @@ class _ResidentSupervisor:
             self._exit_code = 1
             self._should_exit = True
 
+    def _reclaim_abandoned_busy(self) -> None:
+        """Reclaim a busy grant only after proving Manager no longer holds .session.lock.
+
+        While a live batch runs (even longer than idle_timeout), Manager holds .session.lock,
+        so nonblocking file_lock raises BlockingIOError and the active batch is never interrupted.
+        If Manager exits or disconnects after verify_and_acquire without sending end_batch, the OS
+        releases .session.lock; this method tears down the exact instance/lease, keeps quarantine
+        whenever domain_empty cannot be proven, and records unverified_terminal so later calls
+        cannot silently cold-start without explicit recovery.
+        """
+        record: dict | None = None
+        try:
+            with file_lock(self.root / ".session.lock"):
+                record = read_owner_record(self.root)
+                self.isolated = True
+                verified, domain_empty, error = self._teardown()
+                reason = (
+                    "caller lost while resident supervisor was busy; service domain torn down"
+                    if (verified and domain_empty)
+                    else (error or "abandoned busy resident cleanup unverified")
+                )
+                if is_resident_record(record) and record.get("supervisor_nonce") == self.nonce:
+                    write_owner_record(
+                        self.root,
+                        {
+                            **record,
+                            "state": "unverified_terminal",
+                            "domain_empty": domain_empty,
+                            "cleanup_verified": verified and domain_empty,
+                            "terminal_reason": service_io.error_excerpt(reason),
+                        },
+                    )
+                self._exit_code = 1
+                self._should_exit = True
+        except BlockingIOError:
+            # Manager still holds .session.lock; the active batch is genuinely live.
+            return
+        except Exception as error:
+            self.isolated = True
+            self._teardown()
+            if is_resident_record(record) and record.get("supervisor_nonce") == self.nonce:
+                try:
+                    _mark_unverified_terminal(
+                        self.root, record, f"abandoned busy reclamation failed: {error}"
+                    )
+                except OSError:
+                    pass
+            self._exit_code = 1
+            self._should_exit = True
+
     def _handle(self, req: dict) -> dict:
         token = req.get("nonce")
         if not isinstance(token, str) or not hmac.compare_digest(token, self.nonce):
@@ -555,6 +605,8 @@ class _ResidentSupervisor:
                                     and time.monotonic() - self.last_activity >= self.idle_timeout
                                 ):
                                     self._idle_retire()
+                                elif self.state == "busy":
+                                    self._reclaim_abandoned_busy()
                                 continue
                             except OSError:
                                 continue
@@ -877,6 +929,79 @@ def retire_resident_box(root: Path, *, timeout: float = 20.0) -> bool:
     reason = reply.get("cleanup_error") or reply.get("error") or "resident domain_empty unverified"
     _mark_unverified_terminal(root, record, reason)
     return False
+
+
+def _pid_is_alive(pid: object) -> bool:
+    if type(pid) is not int or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None:
+    """Verify a resource-owner cleanup proof bound to instance_id/lease_id for session recover.
+
+    Caller MUST hold ``_locked(root)``. Never relaxes non-recover actions. Returns None when no
+    resident owner record needs reconciliation; raises ValueError on any missing, mismatched, or
+    unverified proof while leaving ``service-search-owner.json`` and device quarantine intact.
+    """
+    from .. import process_group_empty
+
+    record = read_owner_record(root)
+    if record is None or not is_resident_record(record):
+        return None
+    if record.get("state") == "idle_ready":
+        return None
+    receipt_path = Path(cleanup_receipt)
+    if receipt_path.is_symlink() or not receipt_path.is_file():
+        raise ValueError("Resident cleanup receipt must be a regular JSON file")
+    try:
+        proof = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as error:
+        raise ValueError("Resident cleanup receipt is unreadable") from error
+    if not isinstance(proof, dict):
+        raise ValueError("Resident cleanup receipt must be a JSON object")
+    if (
+        proof.get("schema_version") != 1
+        or proof.get("status") != "completed"
+        or proof.get("domain_empty") is not True
+    ):
+        raise ValueError("Resident cleanup receipt does not confirm domain_empty cleanup")
+    for field in ("instance_id", "lease_id", "service_id", "device", "lease_dir"):
+        expected = record.get(field)
+        actual = proof.get(field)
+        if not isinstance(expected, str) or not expected or actual != expected:
+            raise ValueError(f"Resident cleanup receipt mismatch for {field}")
+    for pgid_key in ("service_pgid", "supervisor_pgid"):
+        pgid = record.get(pgid_key)
+        if type(pgid) is int and pgid > 0 and process_group_empty(pgid) is not True:
+            raise ValueError("Recorded resident process domain is still live or unobservable")
+    for pid_key in ("service_pid", "supervisor_pid"):
+        if _pid_is_alive(record.get(pid_key)):
+            raise ValueError("Recorded resident process is still live")
+
+    lease_dir = Path(record["lease_dir"])
+    device = record["device"]
+    lease = DeviceLease(lease_dir)
+    try:
+        with file_lock(lease_dir / device):
+            lease._marker(device).unlink(missing_ok=True)
+            (root / OWNER_RECORD_NAME).unlink(missing_ok=True)
+    except BlockingIOError as error:
+        raise ValueError("Recorded resident device lease is still held") from error
+    return {
+        "instance_id": record["instance_id"],
+        "lease_id": record["lease_id"],
+        "service_id": record["service_id"],
+        "device": device,
+        "domain_empty": True,
+        "quarantine_cleared": True,
+    }
 
 
 def verify_and_acquire_resident(

@@ -28,6 +28,13 @@ def retire_idle_resident(root):
     return retire_resident_box(root)
 
 
+def reconcile_resident_owner(root, cleanup_receipt):
+    """Verify and clear an unverified_terminal resident record during explicit session recover."""
+    from ..executor.serving.box_resident import reconcile_resident_cleanup
+
+    return reconcile_resident_cleanup(root, cleanup_receipt)
+
+
 def cleanup_status(root, status):
     from ..executor.serving.box_resident import is_resident_record, read_owner_record
     from ._state import _locked
