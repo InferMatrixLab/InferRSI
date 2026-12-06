@@ -416,7 +416,7 @@ def sample_op_shapes(
     l0_clues: list | tuple = (),
     complexity_spike: bool = False,
 ) -> dict:
-    """Sample 30-50 legal shapes with 40%/40%/20% real/non-aligned/clue ratios."""
+    """Sample 30-50 shapes with 40%/40%/20% ratios; over-quota clues draw from real down to 50%."""
     if type(target_count) is not int or not 30 <= target_count <= 50:
         raise ValueError("L1-A shape sample count must be between 30 and 50")
     real_pool = list(corpus.get("real") or ())
@@ -434,13 +434,10 @@ def sample_op_shapes(
     # Keep the denser non-aligned sweep and the clue quota within the 50-shape budget.
     real_target = min(real_target, 50 - non_aligned_target - clue_target)
     if len(clue_pool) > clue_target:
-        budget = real_target + non_aligned_target + clue_target
-        clue_target = min(len(clue_pool), budget - 2)
-        remaining = budget - clue_target
-        other_total = real_target + non_aligned_target
-        scaled_non_aligned = round(remaining * non_aligned_target / other_total)
-        non_aligned_target = max(1, min(remaining - 1, scaled_non_aligned))
-        real_target = remaining - non_aligned_target
+        min_real = max(1, real_target // 2)
+        extra = min(len(clue_pool) - clue_target, real_target - min_real)
+        clue_target += extra
+        real_target -= extra
 
     real_selected = real_pool[:real_target]
     non_aligned_selected = non_aligned_pool[:non_aligned_target]

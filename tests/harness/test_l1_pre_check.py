@@ -845,7 +845,7 @@ def test_l0_lookup_table_handoff_selects_all_pairs_within_budget(tmp_path):
     )
     assert set(keys) | set(neighbors) <= {row["shape"][1] for row in sample["shapes"]}
     assert sample["counts"] == {
-        "real": 14, "non_aligned": 14, "clues": 12, "holdout_backfill": 0,
+        "real": 12, "non_aligned": 16, "clues": 12, "holdout_backfill": 0,
     }
     assert len(sample["shapes"]) == 40
 
@@ -853,11 +853,11 @@ def test_l0_lookup_table_handoff_selects_all_pairs_within_budget(tmp_path):
         corpus, plan["lookup_integers"], 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, True
     )
     assert set(keys) | set(neighbors) <= {row["shape"][1] for row in spiked["shapes"]}
-    assert spiked["counts"]["clues"] == 12
-    assert spiked["counts"]["real"] >= 1 and spiked["counts"]["non_aligned"] >= 1
-    assert len(spiked["shapes"]) <= 50
+    assert spiked["counts"] == {
+        "real": 12, "non_aligned": 24, "clues": 12, "holdout_backfill": 0,
+    }
+    assert len(spiked["shapes"]) == 48
 
-    # Maximally packed 6-key table [32, 34, 36, 38, 40, 42] shares 3 neighbors -> 9 paired rows.
     packed_keys = [32, 34, 36, 38, 40, 42]
     packed_neighbors = [33, 37, 41]
     packed_cand = (
@@ -876,7 +876,7 @@ def test_l0_lookup_table_handoff_selects_all_pairs_within_budget(tmp_path):
     packed_corpus = {
         "schema_version": 1,
         "real": _shape_rows([*packed_keys, *range(100, 120)]),
-        "non_aligned": _shape_rows([*packed_neighbors, *range(201, 225)]),
+        "non_aligned": _shape_rows([*packed_neighbors, *range(201, 231)]),
         "holdout": _shape_rows(list(range(300, 315))),
     }
     packed_sample = select_shapes(
@@ -887,6 +887,12 @@ def test_l0_lookup_table_handoff_selects_all_pairs_within_budget(tmp_path):
     }
     assert packed_sample["counts"] == {
         "real": 15, "non_aligned": 16, "clues": 9, "holdout_backfill": 0,
+    }
+    packed_spiked = select_shapes(
+        packed_corpus, packed_plan["lookup_integers"], 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, True
+    )
+    assert packed_spiked["counts"] == {
+        "real": 15, "non_aligned": 24, "clues": 9, "holdout_backfill": 0,
     }
 
 
@@ -906,24 +912,41 @@ def test_lookup_neighbor_pair_fails_closed_when_neighbor_missing_or_over_budget(
             missing_neighbor_corpus, keys, 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, False
         )
 
-    huge_keys = [40 + i * 4 for i in range(20)]  # 20 distinct keys -> 40 paired rows (> 38 cap)
-    huge_neighbors = [k + 1 for k in huge_keys]
-    huge_corpus = {
+    over_quota_keys = [40 + i * 4 for i in range(9)]
+    over_quota_neighbors = [k + 1 for k in over_quota_keys]
+    over_quota_corpus = {
         "schema_version": 1,
-        "real": _shape_rows([*huge_keys, *range(500, 520)]),
-        "non_aligned": _shape_rows([*huge_neighbors, *range(600, 620)]),
+        "real": _shape_rows([*over_quota_keys, *range(500, 520)]),
+        "non_aligned": _shape_rows([*over_quota_neighbors, *range(600, 630)]),
         "holdout": _shape_rows(list(range(700, 715))),
     }
     with pytest.raises(CoverageGap, match="lookup_neighbors_outside_sampled_domain"):
-        select_shapes(huge_corpus, huge_keys, 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, False)
+        select_shapes(
+            over_quota_corpus, over_quota_keys, 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, False
+        )
+    with pytest.raises(CoverageGap, match="lookup_neighbors_outside_sampled_domain"):
+        select_shapes(
+            over_quota_corpus, over_quota_keys, 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, True
+        )
 
     capped = l1_gate.sample_op_shapes(
-        {"real": list(range(20)), "non_aligned": list(range(20)), "holdout": list(range(10))},
+        {"real": list(range(20)), "non_aligned": list(range(30)), "holdout": list(range(10))},
         target_count=40,
         l0_clues=[f"clue-{i}" for i in range(45)],
     )
-    assert capped["counts"] == {"real": 1, "non_aligned": 1, "clues": 38, "holdout_backfill": 0}
+    assert capped["counts"] == {"real": 8, "non_aligned": 16, "clues": 16, "holdout_backfill": 0}
     assert len(capped["shapes"]) == 40
+
+    spiked_capped = l1_gate.sample_op_shapes(
+        {"real": list(range(20)), "non_aligned": list(range(30)), "holdout": list(range(10))},
+        target_count=40,
+        l0_clues=[f"clue-{i}" for i in range(46)],
+        complexity_spike=True,
+    )
+    assert spiked_capped["counts"] == {
+        "real": 8, "non_aligned": 24, "clues": 16, "holdout_backfill": 0,
+    }
+    assert len(spiked_capped["shapes"]) == 48
 
 
 def test_admit_handoff_validates_completion_time_for_timely_block_and_late_scans(tmp_path):
