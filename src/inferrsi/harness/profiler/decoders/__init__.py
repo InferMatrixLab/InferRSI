@@ -13,7 +13,7 @@ from .archive import (
     torch_npu_v2,
 )
 from .kineto import summarize
-from .nsys import nsys
+from .nsys import nsys, nsys_v2
 
 _DECODERS = {
     DecoderVersion.CHROME_JSON: partial(chrome_trace_overview, compressed=False),
@@ -21,6 +21,7 @@ _DECODERS = {
     DecoderVersion.KINETO_SUMMARY: summarize,
     DecoderVersion.KINETO_DIRECTORY: kineto_directory,
     DecoderVersion.NSYS: nsys,
+    DecoderVersion.NSYS_V2: nsys_v2,
     DecoderVersion.MSPROF: msprof,
     DecoderVersion.TORCH_NPU: torch_npu,
     DecoderVersion.TORCH_NPU_DIRECTORY: torch_npu_directory,
