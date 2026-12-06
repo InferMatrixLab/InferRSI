@@ -1,0 +1,354 @@
+"""Cross-process CPU contract tests for Resident Supervisor & Manager-locked state machine."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+
+from inferrsi.apps.workflows.session import run
+from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
+from inferrsi.harness.executor.serving.box_resident import read_owner_record, retire_resident_box
+from inferrsi.harness.executor.serving.box_search import (
+    BoxSearchProfile,
+    conditions_digest,
+    protocol_digest,
+)
+from inferrsi.harness.manager import (
+    BaselineSession,
+    DiagnoseSession,
+    EvaluateSessionRound,
+    FinalizeSession,
+    RecoverSession,
+    ScreenServiceCandidates,
+    SessionStatus,
+    StartProjectSession,
+)
+from inferrsi.harness.records import service_io
+from inferrsi.harness.records.atomic_json import atomic_write_json
+from tests.fixtures.diagnosis import diagnosis_evidence
+from tests.fixtures.service_reuse import settings
+from tests.fixtures.target_review import service_review
+
+pytestmark = pytest.mark.skipif(
+    os.name != "posix" or not hasattr(socket, "AF_UNIX"),
+    reason="private Unix socket and flock fixture",
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _git(repo, *argv):
+    return subprocess.check_output(
+        [
+            "git", "-C", str(repo), "-c", "user.name=Fixture",
+            "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", *argv,
+        ],
+        text=True,
+    ).strip()
+
+
+def _commit(repo, source):
+    (repo / "engine.py").write_text("def predict(value):\n    return " + source + "\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "Synthetic service version")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _op(request, **options):
+    return run(request, project=None, **options)
+
+
+def _resident_campaign(tmp_path, *, idle_timeout_seconds=60.0, fault=None):
+    repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
+    repo.mkdir(parents=True)
+    protocol.mkdir(parents=True)
+    _git(repo, "init", "-q")
+    baseline = _commit(repo, "value + 1, 100")
+    candidates = []
+    for name, source in (("cand-a", "1 + value, 80"), ("cand-b", "value + 0 + 1, 75")):
+        candidate = tmp_path / name
+        _git(repo, "worktree", "add", "--quiet", "--detach", str(candidate), baseline)
+        candidates.append((candidate, _commit(candidate, source)))
+
+    configuration = settings()
+    configuration["commands"].pop("profile")
+    configuration["conditions"]["effective_config"] = {"fault": fault}
+    configuration["sampling"]["stage_timeout_seconds"] = 10.0
+    configuration["scenarios"] = [
+        {"id": "a", "workload": "synthetic", "requests": 2, "required_successes": 2}
+    ]
+    configuration["objectives"] = [{**configuration["objectives"][0], "id": "latency"}]
+    configuration["ranking"] = ["latency"]
+    configuration["box_resident"] = {
+        "enabled": True,
+        "idle_timeout_seconds": idle_timeout_seconds,
+    }
+    shutil.copyfile(REPO_ROOT / "tests/fixtures/box_serving_protocol.py", protocol / "protocol.py")
+    profile = BoxSearchProfile(
+        id="cpu-resident-fixture", qualification="synthetic-cpu-conformance",
+        device="cpu-resident-device",
+        conditions_digest=conditions_digest(configuration["conditions"]),
+        protocol_digest=protocol_digest(
+            protocol, configuration, python=sys.executable, prefix=[],
+        ),
+        module="engine", module_path="engine.py", targets=("predict",),
+        workload="predict", workload_input=1, reset_items=("requests",),
+        warmup_requests=1, participant="cpu-resident-process",
+    )
+    configuration["box_search_profile"] = profile.registration
+    config_path = tmp_path / "evaluation.json"
+    atomic_write_json(config_path, configuration)
+    instructions = tmp_path / "TASK.md"
+    instructions.write_text("Resident Box fixture.\n", encoding="utf-8")
+    review = service_review(
+        root, configuration["conditions"], baseline, configuration, protocol,
+        python=sys.executable, evaluation_prefix=[],
+    )
+    _op(StartProjectSession(
+        target_review=Path(review),
+        session=root, repo=repo, include=["engine.py"], protocol=protocol,
+        instructions=instructions, evaluation_config=config_path,
+        evaluation_mode="service_reuse",
+        condition="CPU resident fixture", rounds=3, max_minutes=4,
+        evaluation_timeout_seconds=15, final_reserve_seconds=30, python=sys.executable,
+        evaluation_prefix="",
+    ))
+    _op(BaselineSession(session=root))
+    _op(DiagnoseSession(
+        session=root, bottleneck="Synthetic op", evidence=diagnosis_evidence(root),
+    ))
+    lease_dir = tmp_path / "leases"
+    lease_dir.mkdir()
+    profile_path = tmp_path / "box-profile.json"
+    profile_path.write_text(json.dumps(asdict(profile)) + "\n", encoding="utf-8")
+    return root, baseline, candidates, profile, profile_path, DeviceLease(lease_dir)
+
+
+def _run_cli_screen(root, candidate_path, profile_path, lease_dir):
+    env = {
+        **os.environ,
+        "INFERRSI_BOX_LEASE_DIR": str(lease_dir),
+        "PYTHONPATH": str(REPO_ROOT / "src")
+        + (os.pathsep + os.environ["PYTHONPATH"] if os.environ.get("PYTHONPATH") else ""),
+    }
+    completed = subprocess.run(
+        [
+            sys.executable, "-m", "inferrsi",
+            "session", "screen-candidates",
+            "--session", str(root),
+            "--candidate", str(candidate_path),
+            "--box-profile", str(profile_path),
+            "--box-lease-dir", str(lease_dir),
+        ],
+        env=env, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    return json.loads(completed.stdout)
+
+
+def test_cross_process_cli_reuses_resident_box_and_retires_before_round(tmp_path):
+    root, baseline, candidates, profile, profile_path, lease = _resident_campaign(tmp_path)
+    try:
+        # Process 1 starts resident supervisor and exits leaving service in idle_ready.
+        first = _run_cli_screen(root, candidates[0][0], profile_path, lease.directory)
+        assert first["status"] == "completed", first
+        assert first["source"] == "box_hot_search"
+        assert first["resident_reused"] is False
+        assert first["resident_state"] == "idle_ready"
+        assert first["cleanup_verified"] is True
+
+        owner_after_first = read_owner_record(root)
+        assert owner_after_first["mode"] == "resident"
+        assert owner_after_first["state"] == "idle_ready"
+        first_pid = owner_after_first["service_pid"]
+
+        status = _op(SessionStatus(session=root))
+        assert status["box_resident_state"] == "idle_ready"
+        assert status["box_search_cleanup_pending"] is False
+
+        # Lease stays exclusively held by the resident supervisor across CLI exits.
+        with pytest.raises(LeaseError, match="device busy"):
+            lease.acquire(profile.device)
+
+        # Process 2 verifies full identity via Supervisor UDS and reuses the exact same service.
+        second = _run_cli_screen(root, candidates[1][0], profile_path, lease.directory)
+        assert second["status"] == "completed", second
+        assert second["source"] == "box_hot_search"
+        assert second["resident_reused"] is True
+        assert second["resident_state"] == "idle_ready"
+        assert second["cleanup_verified"] is True
+        assert second["service_id"] == first["service_id"]
+        assert second["instance_id"] == first["instance_id"]
+        assert second["lease_id"] == first["lease_id"]
+        owner_after_second = read_owner_record(root)
+        assert owner_after_second["service_pid"] == first_pid
+
+        # Formal session round automatically retires the resident Box and verifies cleanup first.
+        _op(EvaluateSessionRound(
+            session=root, candidate=candidates[0][0], hypothesis="Independent formal round",
+        ))
+        assert not (root / "service-search-owner.json").exists()
+        with lease.acquire(profile.device):
+            pass
+        (attempt_dir,) = (root / "rounds/round-01").glob("attempt-*")
+        round_exec = service_io.read(attempt_dir / "execution/execution.json")
+        assert round_exec["assessment"]["verdict"] == "PASS"
+        assert round_exec["cleanup_verified"] is True
+        ready = next(step["result"] for step in round_exec["steps"] if step["id"] == "ready")
+        assert ready["owner_pid"] != first_pid
+    finally:
+        retire_resident_box(root)
+
+
+def test_resident_box_refuses_reuse_on_parent_revision_drift(tmp_path):
+    root, _, candidates, profile, profile_path, lease = _resident_campaign(tmp_path)
+    try:
+        first = _run_cli_screen(root, candidates[0][0], profile_path, lease.directory)
+        assert first["status"] == "completed", first
+        owner_before = read_owner_record(root)
+        first_service_id = first["service_id"]
+        first_pid = owner_before["service_pid"]
+
+        # Simulate parent revision drift in state.json (e.g. a new incumbent became parent)
+        # while the resident supervisor is still bound to the old baseline parent.
+        state_path = root / "state.json"
+        state_data = service_io.read(state_path)
+        state_data["comparison_parent"]["revision"] = candidates[0][1]
+        state_data["comparison_parent"]["source_repo"] = str(candidates[0][0])
+        atomic_write_json(state_path, state_data)
+
+        second = _run_cli_screen(root, candidates[1][0], profile_path, lease.directory)
+        assert second["status"] == "completed", second
+        assert second["resident_reused"] is False
+        assert second["service_id"] != first_service_id
+        owner_after = read_owner_record(root)
+        assert owner_after["service_pid"] != first_pid
+        assert owner_after["binding"]["parent_revision"] == candidates[0][1]
+    finally:
+        retire_resident_box(root)
+
+
+def test_resident_box_unverified_terminal_blocks_reuse_and_cold_fallback(tmp_path):
+    root, _, candidates, profile, profile_path, lease = _resident_campaign(tmp_path)
+    first = _run_cli_screen(root, candidates[0][0], profile_path, lease.directory)
+    assert first["status"] == "completed", first
+    owner = read_owner_record(root)
+    sup_pid = owner["supervisor_pid"]
+    srv_pid = owner["service_pid"]
+
+    # Kill the supervisor abruptly (SIGKILL) so domain_empty cannot be confirmed and lease stays
+    # quarantined.
+    os.kill(sup_pid, signal.SIGKILL)
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        try:
+            os.kill(sup_pid, 0)
+            time.sleep(0.02)
+        except ProcessLookupError:
+            break
+    # Also clean up the orphaned fixture service process after verifying supervisor loss.
+    try:
+        os.kill(srv_pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+    # Next screen-candidates MUST fail closed: no reuse, no cold replacement, lease quarantined.
+    failed = _run_cli_screen(root, candidates[1][0], profile_path, lease.directory)
+    assert failed["status"] == "inconclusive", failed
+    assert failed["cleanup_verified"] is False
+    assert failed["attempts"] == []
+    assert "unverified_terminal" in failed.get("error", "")
+
+    record = read_owner_record(root)
+    assert record["state"] == "unverified_terminal"
+    status = _op(SessionStatus(session=root))
+    assert status["state"] == "blocked"
+    assert status["box_search_cleanup_state"] == "unverified_terminal"
+
+    with pytest.raises(LeaseError, match="device quarantined"):
+        lease.acquire(profile.device)
+    with pytest.raises(ValueError, match="cleanup requires reconciliation"):
+        _op(EvaluateSessionRound(
+            session=root, candidate=candidates[0][0], hypothesis="Must remain blocked",
+        ))
+    with pytest.raises(ValueError, match="cleanup requires reconciliation"):
+        _op(FinalizeSession(session=root, reason="Must remain blocked"))
+    with pytest.raises(ValueError, match="This campaign cannot resume"):
+        _op(RecoverSession(session=root))
+    with pytest.raises(ValueError, match="cleanup requires reconciliation"):
+        _op(
+            ScreenServiceCandidates(session=root, candidates=(candidates[0][0],)),
+            box_search_profiles={profile.registration: profile}, box_search_lease=lease,
+        )
+
+
+def test_resident_supervisor_independently_retires_on_idle_timeout(tmp_path):
+    root, _, candidates, profile, profile_path, lease = _resident_campaign(
+        tmp_path, idle_timeout_seconds=1.2,
+    )
+    first = _run_cli_screen(root, candidates[0][0], profile_path, lease.directory)
+    assert first["status"] == "completed", first
+    assert first["resident_state"] == "idle_ready"
+    owner = read_owner_record(root)
+    assert owner is not None and owner["state"] == "idle_ready"
+    resident_owner_json = root / owner["path"] / "service/owner.json"
+
+    # Without ANY second CLI call, the Resident Supervisor independently retires after idle timeout.
+    deadline = time.monotonic() + 12.0
+    while time.monotonic() < deadline and (root / "service-search-owner.json").exists():
+        time.sleep(0.1)
+
+    assert not (root / "service-search-owner.json").exists()
+    assert service_io.read(resident_owner_json)["domain_empty"] is True
+    with lease.acquire(profile.device):
+        pass
+    status = _op(SessionStatus(session=root))
+    assert status["state"] == "active"
+    assert "box_search_cleanup_pending" not in status
+
+
+def test_sync_retire_while_watchdog_races_for_session_lock_completes_cleanly_once(tmp_path):
+    """Manager-locked sync retire must never deadlock when idle watchdog also fires."""
+    from inferrsi.harness.records.artifact_primitives import file_lock
+
+    root, _, candidates, profile, profile_path, lease = _resident_campaign(
+        tmp_path, idle_timeout_seconds=0.3,
+    )
+    first = _run_cli_screen(root, candidates[0][0], profile_path, lease.directory)
+    assert first["status"] == "completed", first
+    owner = read_owner_record(root)
+    assert owner is not None and owner["state"] == "idle_ready"
+    sup_pid = owner["supervisor_pid"]
+    resident_owner_json = root / owner["path"] / "service/owner.json"
+
+    # Hold .session.lock across the idle_timeout window so the supervisor watchdog
+    # repeatedly hits BlockingIOError and yields without crashing or blocking the RPC loop.
+    with file_lock(root / ".session.lock"):
+        time.sleep(0.6)
+        assert read_owner_record(root)["state"] == "idle_ready"
+        assert retire_resident_box(root, timeout=10.0) is True
+
+    assert not (root / "service-search-owner.json").exists()
+    assert service_io.read(resident_owner_json)["domain_empty"] is True
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        try:
+            os.kill(sup_pid, 0)
+            time.sleep(0.05)
+        except ProcessLookupError:
+            break
+    with lease.acquire(profile.device):
+        pass
+    status = _op(SessionStatus(session=root))
+    assert status["state"] == "active"
+    assert "box_search_cleanup_pending" not in status

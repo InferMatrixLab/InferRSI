@@ -1012,6 +1012,16 @@ def execute_service_search(
     }
 
     ownership_started = False
+    resident_cfg = plan["evaluation_settings"].get("box_resident")
+    resident_enabled = isinstance(resident_cfg, dict) and resident_cfg.get("enabled") is True
+    resident_idle_timeout = (
+        float(resident_cfg.get("idle_timeout_seconds", 300.0))
+        if resident_enabled else None
+    )
+    if resident_enabled and (
+        not service_io.positive_number(resident_idle_timeout)
+    ):
+        raise ValueError("box_resident.idle_timeout_seconds must be a positive number")
 
     def before_runtime():
         nonlocal ownership_started
@@ -1089,9 +1099,110 @@ def execute_service_search(
         ):
             fallback_reason = "candidate_delta_outside_enrolled_module"
         if fallback_reason is not None:
+            from .box_resident import read_owner_record, retire_resident_box
+
+            if read_owner_record(root) is not None and not retire_resident_box(root):
+                result["cleanup_verified"] = False
+                raise BoxSearchError(
+                    "resident Box retirement is unverified; refusing independent cold start"
+                )
             result["fallback_reason"] = fallback_reason
             run()
+        elif resident_enabled:
+            from .box_resident import (
+                OWNER_RECORD_NAME,
+                verify_and_acquire_resident,
+                write_owner_record,
+            )
+
+            ownership_started = True
+            result["cleanup_verified"] = False
+            try:
+                proxy, owner_record = verify_and_acquire_resident(
+                    root, plan, parent, selected_spec, lease,
+                    idle_timeout_seconds=resident_idle_timeout,
+                )
+            except LeaseError:
+                from .box_resident import read_owner_record
+
+                if read_owner_record(root) is None:
+                    result["cleanup_verified"] = True
+                raise
+            result.update(
+                source="box_hot_search",
+                enrollment_mode=selected_spec.enrollment_mode,
+                resident_reused=proxy.reused,
+                service_id=proxy.service_id,
+                instance_id=proxy.start_identity.instance_id,
+                lease_id=proxy.start_identity.lease_id,
+            )
+            if isinstance(selected_spec, BoxSearchProfile):
+                result.update(
+                    profile=selected_spec.registration,
+                    qualification_reference=selected_spec.qualification,
+                )
+            else:
+                result.update(
+                    profile=None,
+                    local_spec_digest=selected_spec.registration,
+                    conditions_digest=selected_spec.conditions_digest,
+                    protocol_digest=selected_spec.protocol_digest,
+                )
+            batch_failed = False
+            try:
+                run(proxy)
+            except BaseException:
+                batch_failed = True
+                raise
+            finally:
+                result["instance_id"] = proxy.start_identity.instance_id
+                result["lease_id"] = proxy.start_identity.lease_id
+                keep_alive = (
+                    not batch_failed
+                    and len(result["attempts"]) == len(candidates) + 1
+                    and all(
+                        row["execution"]["assessment"]["verdict"] != "INCONCLUSIVE"
+                        for row in result["attempts"]
+                    )
+                    and proxy.client_cleanup_verified is True
+                )
+                summary = proxy.finish_batch(keep_alive=keep_alive)
+                result["resident_state"] = summary["state"]
+                result["cleanup_verified"] = summary["cleanup_verified"] is True
+                if summary.get("cleanup_error") is not None:
+                    result["cleanup_error"] = summary["cleanup_error"]
+                if summary["state"] == "idle_ready" and result["cleanup_verified"]:
+                    write_owner_record(
+                        root,
+                        {
+                            **owner_record,
+                            "state": "idle_ready",
+                            "service_pid": summary["service_pid"],
+                            "service_pgid": summary["service_pgid"],
+                            "instance_id": summary["instance_id"],
+                            "lease_id": summary["lease_id"],
+                        },
+                    )
+                elif summary["state"] == "absent" and result["cleanup_verified"]:
+                    (root / OWNER_RECORD_NAME).unlink(missing_ok=True)
+                else:
+                    write_owner_record(
+                        root,
+                        {
+                            **owner_record,
+                            "state": "unverified_terminal",
+                            "terminal_reason": (
+                                summary.get("cleanup_error")
+                                or "resident batch cleanup unverified"
+                            ),
+                        },
+                    )
         else:
+            from .box_resident import read_owner_record, retire_resident_box
+
+            if read_owner_record(root) is not None and not retire_resident_box(root):
+                result["cleanup_verified"] = False
+                raise BoxSearchError("resident Box retirement is unverified")
             if (
                 isinstance(selected_spec, LocalBoxSearchSpec)
                 and selected_spec.adapter == "native_vllm_serve"
@@ -1165,6 +1276,11 @@ def execute_service_search(
                 atomic_write_json(attempt_dir / "execution/execution.json", execution)
             atomic_write_json(directory / "search.json", result)
         finally:
-            if result["cleanup_verified"] and ownership_started and end_ownership is not None:
+            if (
+                result["cleanup_verified"]
+                and ownership_started
+                and result.get("resident_state") != "idle_ready"
+                and end_ownership is not None
+            ):
                 end_ownership()
     return result
