@@ -102,6 +102,18 @@ def test_report_shows_campaign_overlap_and_renders_legacy_pair(tmp_path):
     ).read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("overlap", ["malformed", {"status": ["overlap"], "seconds": 2}])
+def test_report_renders_malformed_campaign_overlap_as_unknown(tmp_path, overlap):
+    value = report()
+    value["assessment"]["pairs"][0]["campaign_overlap"] = overlap
+
+    paths = write_comparison_report(value, tmp_path)
+    markdown = Path(paths["markdown"]).read_text(encoding="utf-8")
+    html = Path(paths["html"]).read_text(encoding="utf-8")
+    assert "| task | 1 | Unknown | unknown |" in markdown
+    assert "<td>task</td><td>1</td><td>Unknown</td><td>unknown</td>" in html
+
+
 def test_imported_narrative_is_text_in_html_and_markdown(tmp_path):
     value = report()
     malicious = '<script>alert(1)</script> | [click](javascript:alert(2))\n# Heading'

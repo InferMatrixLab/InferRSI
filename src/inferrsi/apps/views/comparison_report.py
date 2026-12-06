@@ -112,9 +112,12 @@ _ACCOUNTING_REASONS = (("success_wall_seconds", "successful campaign wall"),
 def _campaign_overlap_rows(pairs):
     rows = []
     for pair in pairs:
-        overlap = pair.get("campaign_overlap") or {}
-        rows.append((pair["task"], pair["repeat"], overlap.get("status", "unknown").capitalize(),
-                     overlap.get("seconds")))
+        stored = pair.get("campaign_overlap")
+        overlap = stored if isinstance(stored, dict) else {}
+        status, seconds = overlap.get("status"), overlap.get("seconds")
+        if status not in ("overlap", "disjoint"):
+            status, seconds = "unknown", None
+        rows.append((pair["task"], pair["repeat"], status.capitalize(), seconds))
     return rows
 
 
