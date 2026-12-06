@@ -111,6 +111,13 @@ def screen_candidates(root, sources, *, ranking_policy_for, profiles, lease, can
             })
         registration = plan["evaluation_settings"].get("box_search_profile")
         profile = (profiles or {}).get(registration) if isinstance(registration, str) else None
+        if (
+            profile is None
+            and plan["evaluation_settings"].get("box_enrollment_mode")
+            == "ad_hoc_local_search_only"
+            and profiles
+        ):
+            profile = next(iter(profiles.values()))
         marker = root / "service-search-owner.json"
 
         def begin_ownership():

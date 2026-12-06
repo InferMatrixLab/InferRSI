@@ -6,9 +6,11 @@ import os
 import socket
 import subprocess
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 from pathlib import Path
+from subprocess import TimeoutExpired
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
@@ -23,6 +25,13 @@ from ...records.atomic_json import atomic_write_json
 from ..candidates import members
 from ..device_lease import DeviceLease, LeaseError
 from ..local_process import supervised_service
+
+ENROLLMENT_REGISTERED = "registered_profile"
+ENROLLMENT_AD_HOC_LOCAL = "ad_hoc_local_search_only"
+ENROLLMENT_QUALIFIED_RESULT = "qualified_profile"
+_LOCAL_ADAPTERS = frozenset({"attached_serving", "native_vllm_serve"})
+_NATIVE_BACKENDS = frozenset({"vllm", "vllm_ascend"})
+_ALLOWED_REBUILD = frozenset({"recapture"})
 
 
 class BoxSearchError(RuntimeError):
@@ -52,11 +61,18 @@ class BoxSearchProfile:
     participant: str
 
     @property
+    def enrollment_mode(self) -> str:
+        return ENROLLMENT_QUALIFIED_RESULT
+
+    @property
     def registration(self):
         return "sha256:" + source_hash(encode(asdict(self)).decode("ascii"))
 
     def supports(self, root, plan, parent, candidates):
         settings = plan["evaluation_settings"]
+        mode = settings.get("box_enrollment_mode", ENROLLMENT_REGISTERED)
+        if mode != ENROLLMENT_REGISTERED:
+            return False
         protocol = service_io.safe_path(root, parent["protocol_path"])
         configuration = (
             service_io.safe_path(root, parent["stage_protocol"])
@@ -80,6 +96,197 @@ class BoxSearchProfile:
                 configuration=configuration,
             )
         )
+
+
+@dataclass(frozen=True)
+class LocalBoxSearchSpec:
+    """Frozen ad-hoc local Box specification derived only under explicit search_only approval.
+
+    Results produced under this spec are always tagged ``ad_hoc_local_search_only`` and
+    ``qualification: search_only``; they never qualify as enrolled profile evidence.
+    """
+
+    device: str
+    conditions_digest: str
+    protocol_digest: str
+    module: str
+    module_path: str
+    targets: tuple[str, ...]
+    workload: str
+    workload_input: object
+    reset_items: tuple[str, ...]
+    warmup_requests: int
+    participant: str
+    adapter: str = "attached_serving"
+    rebuild: tuple[str, ...] = ()
+    sizes: tuple[int, ...] | None = None
+    native_serve: dict | None = None
+
+    @property
+    def enrollment_mode(self) -> str:
+        return ENROLLMENT_AD_HOC_LOCAL
+
+    @property
+    def registration(self) -> str:
+        return "sha256:" + source_hash(encode(asdict(self)).decode("ascii"))
+
+    def supports(self, root, plan, parent, candidates) -> bool:
+        settings = plan["evaluation_settings"]
+        protocol = service_io.safe_path(root, parent["protocol_path"])
+        configuration = (
+            service_io.safe_path(root, parent["stage_protocol"])
+            if "stage_protocol" in parent else None
+        )
+        return (
+            os.name == "posix"
+            and hasattr(socket, "AF_UNIX")
+            and settings.get("box_enrollment_mode") == ENROLLMENT_AD_HOC_LOCAL
+            and "box_search_profile" not in settings
+            and (plan.get("comparison") or {}).get("protocol") == "reference_then_candidate"
+            and plan.get("service_lifetime") == {"scope": "attempt"}
+            and "reference_path" not in settings["quality"]
+            and self.conditions_digest == conditions_digest(parent["conditions"])
+            and all(
+                job["conditions"] == parent["conditions"]
+                and job["protocol_path"] == parent["protocol_path"] for job in candidates
+            )
+            and self.protocol_digest == protocol_digest(
+                protocol, settings, python=plan["python"], prefix=plan["evaluation_prefix"],
+                configuration=configuration,
+            )
+        )
+
+
+def _nonempty_str(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _parse_native_serve(raw: object) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    allowed = {
+        "backend", "model", "executable", "drain",
+        "engine_args", "serve_args", "env", "default_sampling_params",
+    }
+    if not set(raw).issubset(allowed):
+        return None
+    backend = raw.get("backend", "vllm")
+    model = raw.get("model")
+    executable = raw.get("executable", "vllm")
+    drain = raw.get("drain", "quiesce")
+    engine_args = raw.get("engine_args", {})
+    serve_args = raw.get("serve_args", [])
+    env = raw.get("env", {})
+    sampling = raw.get("default_sampling_params", {})
+    if (
+        backend not in _NATIVE_BACKENDS
+        or not _nonempty_str(model)
+        or not _nonempty_str(executable)
+        or drain not in {"quiesce", "step_gap"}
+        or not isinstance(engine_args, dict)
+        or not isinstance(serve_args, list)
+        or any(not isinstance(item, str) for item in serve_args)
+        or not isinstance(env, dict)
+        or any(not isinstance(k, str) or not isinstance(v, str) for k, v in env.items())
+        or not isinstance(sampling, dict)
+    ):
+        return None
+    return {
+        "backend": backend,
+        "model": model,
+        "executable": executable,
+        "drain": drain,
+        "engine_args": dict(engine_args),
+        "serve_args": list(serve_args),
+        "env": dict(env),
+        "default_sampling_params": dict(sampling),
+    }
+
+
+def local_box_search_spec(root, plan, parent, candidates) -> LocalBoxSearchSpec | None:
+    """Derive a validated LocalBoxSearchSpec strictly from frozen ad_hoc_local_search_only plan."""
+    settings = plan["evaluation_settings"]
+    if settings.get("box_enrollment_mode") != ENROLLMENT_AD_HOC_LOCAL:
+        return None
+    raw = settings.get("box_local_spec")
+    if not isinstance(raw, dict):
+        return None
+    required = {
+        "device", "module", "module_path", "targets", "workload", "workload_input",
+        "reset_items", "warmup_requests", "participant",
+    }
+    optional = {"adapter", "rebuild", "sizes", "native_serve"}
+    if not required.issubset(raw) or not set(raw).issubset(required | optional):
+        return None
+    for key in ("device", "module", "module_path", "workload", "participant"):
+        if not _nonempty_str(raw[key]):
+            return None
+    targets = raw["targets"]
+    if (
+        not isinstance(targets, list)
+        or not targets
+        or any(not _nonempty_str(item) for item in targets)
+    ):
+        return None
+    reset_items = raw["reset_items"]
+    if not isinstance(reset_items, list) or any(not _nonempty_str(item) for item in reset_items):
+        return None
+    warmup = raw["warmup_requests"]
+    if type(warmup) is not int or warmup < 0:
+        return None
+    adapter = raw.get("adapter", "attached_serving")
+    if adapter not in _LOCAL_ADAPTERS:
+        return None
+    rebuild_raw = raw.get("rebuild", [])
+    if (
+        not isinstance(rebuild_raw, list)
+        or any(item not in _ALLOWED_REBUILD for item in rebuild_raw)
+    ):
+        return None
+    sizes_raw = raw.get("sizes")
+    sizes = None
+    if sizes_raw is not None:
+        if (
+            "recapture" not in rebuild_raw
+            or not isinstance(sizes_raw, list)
+            or not sizes_raw
+            or any(type(item) is not int or item <= 0 for item in sizes_raw)
+        ):
+            return None
+        sizes = tuple(sizes_raw)
+    native_serve = None
+    if adapter == "native_vllm_serve":
+        native_serve = _parse_native_serve(raw.get("native_serve"))
+        if native_serve is None:
+            return None
+    elif raw.get("native_serve") is not None:
+        return None
+    protocol = service_io.safe_path(root, parent["protocol_path"])
+    configuration = (
+        service_io.safe_path(root, parent["stage_protocol"])
+        if "stage_protocol" in parent else None
+    )
+    spec = LocalBoxSearchSpec(
+        device=raw["device"],
+        conditions_digest=conditions_digest(parent["conditions"]),
+        protocol_digest=protocol_digest(
+            protocol, settings, python=plan["python"], prefix=plan["evaluation_prefix"],
+            configuration=configuration,
+        ),
+        module=raw["module"],
+        module_path=raw["module_path"],
+        targets=tuple(targets),
+        workload=raw["workload"],
+        workload_input=raw["workload_input"],
+        reset_items=tuple(reset_items),
+        warmup_requests=warmup,
+        participant=raw["participant"],
+        adapter=adapter,
+        rebuild=tuple(rebuild_raw),
+        sizes=sizes,
+        native_serve=native_serve,
+    )
+    return spec if spec.supports(root, plan, parent, candidates) else None
 
 
 def conditions_digest(conditions):
@@ -199,6 +406,7 @@ class ManagedBoxSearch:
         self.loaded_root = self.loaded_revision = self.parent_hash = None
         self._observed_requests = set()
         self._provenance = None
+        self._current_evidence = None
 
     def provenance(self, revision, artifact, identity):
         return {
@@ -305,7 +513,15 @@ class ManagedBoxSearch:
             ):
                 raise BoxSearchError("Box install did not prove the materialized candidate")
         self._provenance = self.provenance(revision, artifact, self.box.identity)
+        self._current_evidence = evidence
+        evidence["enrollment_mode"] = self.profile.enrollment_mode
         evidence["activation"] = self._provenance
+        evidence["drain_window_verification"] = {
+            "mode": "serving_admission_stage_ledger",
+            "activation_id": self._provenance["identity"]["activation_id"],
+            "verified": True,
+            "stages": [],
+        }
         check = self.box.check(
             self.profile.workload, self.profile.workload_input, cancellation=self.cancellation
         )
@@ -420,6 +636,14 @@ class ManagedBoxSearch:
                 raise BoxSearchError("stale or incompatible Box request evidence")
             ids.add(request_id)
         self._observed_requests.update(ids)
+        if self._current_evidence is not None:
+            self._current_evidence["drain_window_verification"]["stages"].append({
+                "stage": definition["id"],
+                "stage_id": stage_id,
+                "activation_id": self._provenance["identity"]["activation_id"],
+                "requests_verified": required,
+                "verified": True,
+            })
 
     def close(self):
         if self._sealed:
@@ -447,6 +671,234 @@ class ManagedBoxSearch:
                     self.owner["domain_empty"] is True and external is True
                     and self.client_cleanup_verified
                 )
+        self._scratch.cleanup()
+        return self.cleanup_verified
+
+
+class NativeVllmBoxSearch(ManagedBoxSearch):
+    """Manage one local NativeVllmServeLab domain for single-module ad_hoc_local_search_only."""
+
+    def __init__(self, directory, spec: LocalBoxSearchSpec, settings, cancellation):
+        super().__init__(directory, spec, settings, cancellation)
+        self._lab = None
+        self._stage_identity = None
+
+    def _build_lab(self, workspace, environment, expected, on_launch_rejected):
+        from inferrsi.box.repos.vllm_ascend import VllmAscendConfig
+        from inferrsi.box.repos.vllm_common import NativeVllmServeLab, VllmConfig
+
+        native = self.profile.native_serve
+        cfg_cls = VllmAscendConfig if native["backend"] == "vllm_ascend" else VllmConfig
+        native_env = dict(native["env"])
+        base_env = dict(environment)
+        extra_pythonpath = native_env.pop("PYTHONPATH", "")
+        if extra_pythonpath:
+            existing = base_env.get("PYTHONPATH", "")
+            base_env["PYTHONPATH"] = (
+                f"{existing}{os.pathsep}{extra_pythonpath}" if existing else extra_pythonpath
+            )
+        config = cfg_cls(
+            model=native["model"],
+            engine_args=dict(native["engine_args"]),
+            allowed_modules=(self.profile.module,),
+            allowed_targets=tuple(f"{self.profile.module}:{t}" for t in self.profile.targets),
+            env=native_env,
+            default_sampling_params=dict(native["default_sampling_params"]),
+        )
+
+        @contextmanager
+        def launch(argv, _count):
+            def launch_rejected():
+                self._launch_unconfirmed = False
+                on_launch_rejected()
+
+            self._launch_unconfirmed = True
+            with supervised_service(
+                argv, workspace, base_env, self.directory / "service", expected,
+                on_launch_rejected=launch_rejected,
+            ) as domain:
+                process, _ = domain
+                try:
+                    yield domain
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=4)
+                        except TimeoutExpired:
+                            pass
+
+        return NativeVllmServeLab(
+            config,
+            self.start_identity.lease_id,
+            launch,
+            executable=native["executable"],
+            serve_args=tuple(native["serve_args"]),
+            drain=native["drain"],
+        )
+
+    def _assert_admission_open(self):
+        if self._lab is None or self._lab._socket is None:
+            raise BoxSearchError("native Box admission channel is unavailable")
+        if (self._lab._socket.parent / "gate.isolated").exists():
+            raise BoxSearchError("native Box admission window is isolated")
+
+    def open(
+        self, workspace, argv, environment, expected, pending, end, close_external, evidence,
+        *, on_launch_rejected,
+    ):
+        self.end = end
+        started = time.monotonic()
+        if self.process is None:
+            self.loaded_root = workspace.resolve()
+            self.loaded_revision = expected["revision"]
+            parent_source = self.module_source(workspace)
+            self.parent_hash = source_hash(parent_source)
+            self._close_external = close_external
+            self._lab = self._build_lab(workspace, environment, expected, on_launch_rejected)
+            self.box = Box(self._lab, timeout=self._timeout)
+            self.process = self._lab._process
+            self.owner = self._lab._owner
+            self.start_identity = self.box.identity
+            atomic_write_json(
+                self.service_receipt,
+                {
+                    "endpoint": self._lab.base_url,
+                    "owner_pid": self.process.pid,
+                    "loaded_root": str(self.loaded_root),
+                    "loaded_revision": self.loaded_revision,
+                },
+            )
+            self._parent_source = self.read_source(evidence, "parent_source")
+            evidence["startup_seconds"] = time.monotonic() - started
+            if self._parent_source["source_hash"] != self.parent_hash:
+                raise BoxSearchError("loaded Box module differs from materialized parent")
+        self.require_owner()
+        self._assert_admission_open()
+        self._prove_parent(evidence, key="source_before")
+        revision, artifact = self.loaded_revision, self.parent_hash
+        if pending["role"] == "candidate":
+            revision = expected["revision"]
+            source = self.module_source(workspace)
+            artifact = source_hash(source)
+            identity = self.box.identity
+            patch = PatchSpec(
+                uuid4().hex, self.profile.module, identity.instance_id, identity.generation,
+                self.parent_hash, self.profile.targets, source, self.loaded_revision, revision,
+                role="worker",
+            )
+            evidence["patch_id"] = patch.patch_id
+            install_kwargs = {"cancellation": self.cancellation}
+            if self.profile.rebuild:
+                install_kwargs["rebuild"] = list(self.profile.rebuild)
+            if self.profile.sizes is not None:
+                install_kwargs["sizes"] = list(self.profile.sizes)
+            details = self._receipt(evidence, "install", self.box.install(patch, **install_kwargs))
+            if (
+                details.get("patch_stack") != [patch.patch_id]
+                or details.get("source_hashes", {}).get(self.profile.module) != artifact
+                or details.get("baseline_revision") != self.loaded_revision
+                or details.get("candidate_revision") != revision
+            ):
+                raise BoxSearchError("Box install did not prove the materialized candidate")
+        self._stage_identity = self.box.identity
+        self._provenance = self.provenance(revision, artifact, self._stage_identity)
+        self._current_evidence = evidence
+        evidence["enrollment_mode"] = self.profile.enrollment_mode
+        evidence["activation"] = self._provenance
+        check = self.box.check(
+            self.profile.workload, self.profile.workload_input, cancellation=self.cancellation
+        )
+        details = self._receipt(evidence, "check", check)
+        if not self.box.accept_evidence(check) or (
+            pending["role"] == "candidate"
+            and not all(
+                details.get("witnesses", {}).get(
+                    f"{self.profile.module}:{target}", {}
+                ).get("hit") is True
+                for target in self.profile.targets
+            )
+        ):
+            raise BoxSearchError("Box check did not prove the current workload and target")
+        evidence["drain_window_verification"] = {
+            "mode": "native_admission_window",
+            "window_header": "x-inferrsi-box-window",
+            "check_transaction_id": check["transaction_id"],
+            "activation_id": self._stage_identity.activation_id,
+            "verified": True,
+            "stages": [],
+        }
+        evidence["ready_seconds"] = time.monotonic() - started
+        return self.process, self.owner
+
+    def begin_stage(self, name, deadline):
+        phase = name.split("-", 1)[0]
+        if phase not in ("warmup", "screening", "measure", "quality"):
+            return None
+        self.require_owner()
+        self._assert_admission_open()
+        if self.box is None or self.box.identity != self._stage_identity:
+            raise BoxSearchError("native Box activation identity drifted before stage")
+        return uuid4().hex, name
+
+    def finish_stage(self, scope, document, deadline, definition):
+        self.require_owner()
+        if scope is None:
+            return
+        stage_id, stage_name = scope
+        self._assert_admission_open()
+        if self.box is None or self.box.isolated or self.box.identity != self._stage_identity:
+            raise BoxSearchError("native Box admission window was isolated or activation drifted")
+        audit = {
+            "stage": stage_name,
+            "stage_id": stage_id,
+            "activation_id": self._stage_identity.activation_id,
+            "gate_isolated": False,
+            "verified": True,
+        }
+        definition["box_request_audit"] = audit
+        if self._current_evidence is not None:
+            self._current_evidence["drain_window_verification"]["stages"].append(audit)
+
+    def restored(self, evidence):
+        self._assert_admission_open()
+        super().restored(evidence)
+        self._assert_admission_open()
+
+    def close(self):
+        if self._sealed:
+            return self.cleanup_verified
+        self._sealed = True
+        if self.box is None:
+            if self._lab is not None:
+                if self._lab.cleanup_proof is None:
+                    try:
+                        self._lab.cleanup(time.monotonic() + self._timeout)
+                    except (OSError, BoxError, KeyboardInterrupt) as error:
+                        self.cleanup_error = service_io.error_excerpt(
+                            str(error) or "native Box cleanup interrupted"
+                        )
+                proof = getattr(self._lab, "cleanup_proof", None) or {}
+                self.cleanup_verified = (
+                    (proof.get("domain_empty") is True or not self._launch_unconfirmed)
+                    and self.client_cleanup_verified
+                )
+            else:
+                self.cleanup_verified = (
+                    not self._launch_unconfirmed and self.client_cleanup_verified
+                )
+        else:
+            closed = False
+            try:
+                closed = bool(self.box.close())
+            except (OSError, BoxError, KeyboardInterrupt) as error:
+                self.cleanup_error = service_io.error_excerpt(
+                    str(error) or "native Box cleanup interrupted"
+                )
+            proof = getattr(self._lab, "cleanup_proof", None) or {}
+            self.cleanup_verified = (
+                closed and proof.get("domain_empty") is True and self.client_cleanup_verified
+            )
         self._scratch.cleanup()
         return self.cleanup_verified
 
@@ -531,37 +983,79 @@ def execute_service_search(
                 }
 
     try:
-        supported = profile is not None and lease is not None and profile.supports(
-            root, plan, parent, candidates
-        )
+        settings = plan["evaluation_settings"]
+        enrollment_policy = settings.get("box_enrollment_mode", ENROLLMENT_REGISTERED)
         fallback_reason = None
-        if not supported:
-            fallback_reason = "profile_or_frozen_policy_not_enrolled"
-        elif any(job["revision"] == parent["revision"] for job in candidates):
+        selected_spec = None
+        if enrollment_policy == ENROLLMENT_REGISTERED:
+            if (
+                profile is not None and lease is not None
+                and profile.supports(root, plan, parent, candidates)
+            ):
+                selected_spec = profile
+            else:
+                fallback_reason = "profile_or_frozen_policy_not_enrolled"
+        elif enrollment_policy == ENROLLMENT_AD_HOC_LOCAL:
+            if profile is not None or "box_search_profile" in settings:
+                fallback_reason = "conflicting_box_enrollment_policy"
+            elif lease is None:
+                fallback_reason = "box_lease_unavailable"
+            else:
+                selected_spec = local_box_search_spec(root, plan, parent, candidates)
+                if selected_spec is None:
+                    fallback_reason = "local_box_spec_not_admitted"
+        else:
+            fallback_reason = "invalid_box_enrollment_mode"
+
+        if fallback_reason is None and any(
+            job["revision"] == parent["revision"] for job in candidates
+        ):
             fallback_reason = "candidate_matches_parent_revision"
-        elif not all(
-            _complete_delta(parent, job, profile.module_path, deadline) for job in candidates
+        elif fallback_reason is None and not all(
+            _complete_delta(parent, job, selected_spec.module_path, deadline) for job in candidates
         ):
             fallback_reason = "candidate_delta_outside_enrolled_module"
         if fallback_reason is not None:
             result["fallback_reason"] = fallback_reason
             run()
         else:
-            managed = ManagedBoxSearch(
-                directory, profile, plan["evaluation_settings"], cancellation,
-            )
+            if (
+                isinstance(selected_spec, LocalBoxSearchSpec)
+                and selected_spec.adapter == "native_vllm_serve"
+            ):
+                managed = NativeVllmBoxSearch(
+                    directory, selected_spec, settings, cancellation,
+                )
+            else:
+                managed = ManagedBoxSearch(
+                    directory, selected_spec, settings, cancellation,
+                )
             try:
-                with lease.guard(profile.device) as reservation:
+                with lease.guard(selected_spec.device) as reservation:
                     result.update(
-                        source="box_hot_search", profile=profile.registration,
-                        qualification_reference=profile.qualification,
+                        source="box_hot_search",
+                        enrollment_mode=selected_spec.enrollment_mode,
                         service_id=managed.service_id,
                         instance_id=managed.start_identity.instance_id,
                         lease_id=managed.start_identity.lease_id,
                     )
+                    if isinstance(selected_spec, BoxSearchProfile):
+                        result.update(
+                            profile=selected_spec.registration,
+                            qualification_reference=selected_spec.qualification,
+                        )
+                    else:
+                        result.update(
+                            profile=None,
+                            local_spec_digest=selected_spec.registration,
+                            conditions_digest=selected_spec.conditions_digest,
+                            protocol_digest=selected_spec.protocol_digest,
+                        )
                     try:
                         run(managed)
                     finally:
+                        result["instance_id"] = managed.start_identity.instance_id
+                        result["lease_id"] = managed.start_identity.lease_id
                         result["cleanup_verified"] = False
                         result["cleanup_verified"] = managed.close()
                         if managed.cleanup_error is not None:
