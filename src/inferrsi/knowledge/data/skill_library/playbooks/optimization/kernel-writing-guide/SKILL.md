@@ -455,7 +455,10 @@ TMA, warpgroup register budgets), consult
 [reason-hopper-kernels](../../../systems/platforms/cuda/reason-hopper-kernels/SKILL.md);
 for Blackwell SM100/SM100a (`tcgen05.mma`, TMEM, 2-CTA MMA, CLC, native
 block-scaled FP8/NVFP4/MXFP4), consult
-[reason-blackwell-kernels](../../../systems/platforms/cuda/reason-blackwell-kernels/SKILL.md).
+[reason-blackwell-kernels](../../../systems/platforms/cuda/reason-blackwell-kernels/SKILL.md);
+for CUDA Fused MoE grouped GEMM layouts, MoE-grouped scaling factors, modular
+prepare/experts/finalize padding, and DeepEP SM-budget/skew boundaries, consult
+[reason-moe-kernels](../../../systems/platforms/cuda/reason-moe-kernels/SKILL.md).
 Study the example's structure; do not copy it verbatim since shapes, dtypes,
 and problem dimensions differ.
 

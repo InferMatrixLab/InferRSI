@@ -4,9 +4,9 @@
     "matrix_path": "docs/searchspace-matrix.md",
     "catalog_path": "src/inferrsi/knowledge/data/skill_library/skill-index.json",
     "skill_root": "src/inferrsi/knowledge/data/skill_library",
-    "matrix_sha256": "20071b07de42fcca9e82b2e6c15df3cbe5c7a91ce06896849f570f5b0bc2708a",
-    "catalog_sha256": "40f03f5addbbe7a3efadee1c00299d0b001eeb528b882daae27a8c9978e4472e",
-    "metadata_sha256": "2f4a81e10bf7628f36b20cb91701fdc20a7a0fa211e6ed46e511f394c612993e"
+    "matrix_sha256": "6118fec66f4e53da7c24b59c05383426626a327adf9b9a1534a9de0b1455b4a6",
+    "catalog_sha256": "46fe69bca7413e45a9910602b336d697f0cd195021b7269e299eda9db375b006",
+    "metadata_sha256": "f6aecc52bb871fd3363ab0ba47d1dc280e0c0ff58fd30d09c7b8bff6cc66080c"
   },
   "skills": {
     "ascend-aclgraph-capture-replay": {"path": "systems/platforms/ascend/ascend-aclgraph-capture-replay/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
@@ -79,6 +79,7 @@
     "pytorch": {"path": "systems/frameworks/pytorch/pytorch/SKILL.md", "state": "supplementary", "coordinates": []},
     "reason-blackwell-kernels": {"path": "systems/platforms/cuda/reason-blackwell-kernels/SKILL.md", "state": "supplementary", "coordinates": []},
     "reason-hopper-kernels": {"path": "systems/platforms/cuda/reason-hopper-kernels/SKILL.md", "state": "supplementary", "coordinates": []},
+    "reason-moe-kernels": {"path": "systems/platforms/cuda/reason-moe-kernels/SKILL.md", "state": "supplementary", "coordinates": []},
     "repository-evolution-analysis": {"path": "workflows/research/repository-evolution-analysis/SKILL.md", "state": "covered", "coordinates": [["OS", "Configure"], ["OS", "Diagnose"], ["OS", "Verify"]]},
     "rsi-evidence": {"path": "workflows/governance/rsi-evidence/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Verify"]]},
     "skill-evolution-playbook": {"path": "workflows/maintenance/skill-evolution-playbook/SKILL.md", "state": "not-applicable", "coordinates": [], "exclusion_reason": "SKILL.md §§ When should one trajectory update a skill?, How large should a skill edit be?, and When should skills split or merge? govern skill-text evolution and held-out evaluation, not hardware-resource state or control."},
