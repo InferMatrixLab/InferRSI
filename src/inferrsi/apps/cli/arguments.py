@@ -320,6 +320,15 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
         if name == "screen-candidates":
             stage.add_argument("--candidate", dest="candidates", type=Path, action="append",
                                required=True, help="Committed checkout to screen (repeatable)")
+            stage.add_argument(
+                "--box-profile", dest="box_profiles", type=Path, action="append",
+                help="JSON file describing an enrolled BoxSearchProfile (repeatable)",
+            )
+            stage.add_argument(
+                "--box-lease-dir", type=Path,
+                help="Shared host-local directory for exclusive Box DeviceLease locks "
+                     "(must match INFERRSI_BOX_LEASE_DIR when set)",
+            )
         if name == "round":
             stage.add_argument("--candidate", type=Path, required=True)
             stage.add_argument("--hypothesis", required=True)

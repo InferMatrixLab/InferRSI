@@ -200,8 +200,100 @@ def _ranking_configuration(path: Path) -> dict:
     return configuration
 
 
-def _optimization_session(args, *, complete_project=None):
+def _box_search_profile(path: Path):
+    """Read and validate one enrolled BoxSearchProfile JSON file."""
+    from ...harness.executor.serving.box_search import BoxSearchProfile
+
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("--box-profile must name a regular JSON file")
+    with path.open("rb") as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("--box-profile exceeds 64 KiB")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
+        raise ValueError("--box-profile must contain a UTF-8 JSON object") from error
+    if not isinstance(payload, dict):
+        raise ValueError("--box-profile must contain a UTF-8 JSON object")
+    expected = {field.name for field in fields(BoxSearchProfile)}
+    if set(payload) != expected:
+        missing = sorted(expected - set(payload))
+        extra = sorted(set(payload) - expected)
+        detail = []
+        if missing:
+            detail.append("missing " + ", ".join(missing))
+        if extra:
+            detail.append("unexpected " + ", ".join(extra))
+        raise ValueError("--box-profile fields do not match BoxSearchProfile ("
+                         + "; ".join(detail) + ")")
+    for key in (
+        "id", "qualification", "device", "conditions_digest", "protocol_digest",
+        "module", "module_path", "workload", "participant",
+    ):
+        value = payload[key]
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"--box-profile field {key!r} must be a non-empty string")
+    targets = payload["targets"]
+    if (
+        not isinstance(targets, list)
+        or not targets
+        or any(not isinstance(item, str) or not item.strip() for item in targets)
+    ):
+        raise ValueError("--box-profile field 'targets' must be a non-empty string list")
+    reset_items = payload["reset_items"]
+    if (
+        not isinstance(reset_items, list)
+        or any(not isinstance(item, str) or not item.strip() for item in reset_items)
+    ):
+        raise ValueError("--box-profile field 'reset_items' must be a string list")
+    warmup = payload["warmup_requests"]
+    if type(warmup) is not int or warmup < 0:
+        raise ValueError("--box-profile field 'warmup_requests' must be a nonnegative integer")
+    return BoxSearchProfile(
+        id=payload["id"],
+        qualification=payload["qualification"],
+        device=payload["device"],
+        conditions_digest=payload["conditions_digest"],
+        protocol_digest=payload["protocol_digest"],
+        module=payload["module"],
+        module_path=payload["module_path"],
+        targets=tuple(targets),
+        workload=payload["workload"],
+        workload_input=payload["workload_input"],
+        reset_items=tuple(reset_items),
+        warmup_requests=warmup,
+        participant=payload["participant"],
+    )
+
+
+def _box_search_runtime(args):
+    if getattr(args, "session_action", None) != "screen-candidates":
+        return None, None
+    profile_paths = getattr(args, "box_profiles", None)
+    lease_dir = getattr(args, "box_lease_dir", None)
+    if not profile_paths and lease_dir is None:
+        return None, None
+    if not profile_paths:
+        raise ValueError("--box-lease-dir requires --box-profile")
+    from ...harness.executor.device_lease import DeviceLease, resolve_box_lease_dir
+
+    resolved_lease = resolve_box_lease_dir(lease_dir, require_env=True)
+    profiles = {}
+    for path in profile_paths:
+        profile = _box_search_profile(path)
+        profiles[profile.registration] = profile
+    return profiles, DeviceLease(resolved_lease)
+
+
+def _optimization_session(
+    args, *, complete_project=None,
+    box_search_profiles=None, box_search_lease=None, cancellation=None,
+):
     from ..workflows.session import run
+
+    if box_search_profiles is None and box_search_lease is None:
+        box_search_profiles, box_search_lease = _box_search_runtime(args)
 
     with warnings.catch_warnings(record=True) as emitted:
         warnings.simplefilter("always", DeprecationWarning)
@@ -210,6 +302,9 @@ def _optimization_session(args, *, complete_project=None):
             round_receipt=getattr(args, "round_receipt", None),
             cannbot_platform=getattr(args, "cannbot_platform", None),
             complete_project=complete_project,
+            box_search_profiles=box_search_profiles,
+            box_search_lease=box_search_lease,
+            cancellation=cancellation,
         )
     for warning in emitted:
         if issubclass(warning.category, DeprecationWarning):

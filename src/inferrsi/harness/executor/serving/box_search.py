@@ -470,10 +470,10 @@ def execute_service_search(
     if "short_check" in (comparison or {}).get("reference_guard", {}):
         raise ValueError("Use session round for the frozen reference short-check")
     candidates = tuple(candidates)
-    if len(candidates) < 2 or parent["role"] != "baseline" or any(
+    if len(candidates) < 1 or parent["role"] != "baseline" or any(
         job["role"] != "candidate" for job in candidates
     ) or any(job["kind"] != "search" for job in (parent, *candidates)):
-        raise ValueError("service search needs a diagnostic parent and at least two candidates")
+        raise ValueError("service search needs a diagnostic parent and at least one candidate")
     if len({job["attempt_id"] for job in (parent, *candidates)}) != 1 + len(candidates):
         raise ValueError("search attempt IDs must be unique")
     if directory.exists():

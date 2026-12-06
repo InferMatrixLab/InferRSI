@@ -47,8 +47,8 @@ def screen_candidates(root, sources, *, ranking_policy_for, profiles, lease, can
     from ..executor.serving.box_search import execute_service_search
     from . import _state as control
 
-    if len(sources) < 2:
-        raise ValueError("Provide at least two committed service candidates")
+    if len(sources) < 1:
+        raise ValueError("Provide at least one committed service candidate")
     with control._locked(root):
         if cleanup_pending(root):
             raise cleanup_error()
