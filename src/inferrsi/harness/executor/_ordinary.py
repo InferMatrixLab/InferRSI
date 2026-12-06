@@ -181,15 +181,18 @@ def execute_short_reference_check(root, directory, plan, end, *, check, anchor=N
 
 
 def execute_project_single_side(root, directory, plan, deadline, pending):
-    from inferrsi.harness.evaluator.project import inspect_project_step, project_side_steps
+    from inferrsi.harness.evaluator.project import inspect_project_step
     from inferrsi.harness.executor.candidates import identity, members, retain
     from inferrsi.harness.records.atomic_json import atomic_write_json
+
+    from ._sequential_receipt import capture_step, execution_receipt, project_execution_steps
 
     kind = pending["kind"]
     output = directory / "execution"
     workspace = output / "workspace"
     workspace.mkdir(parents=True)
     record = {"status": "completed", "returncode": 0, "steps": [], "source_checks": []}
+    receipt_steps = []
     started = time.monotonic()
     end = started + min(plan["evaluation_timeout_seconds"], max(0, deadline - time.time()))
     guard_reason = pending.get("reference_block_reason")
@@ -199,6 +202,9 @@ def execute_project_single_side(root, directory, plan, deadline, pending):
             root, directory, plan, end, check=check, anchor=pending.get("short_check_anchor"),
         )
         record["short_check"] = observation
+        receipt_steps.append(
+            capture_step(directory, "short-check", "short-check", observation["process"]),
+        )
         guard_reason = observation["reason"]
     if guard_reason:
         record.update(status="skipped", reference_block_reason=guard_reason)
@@ -206,15 +212,12 @@ def execute_project_single_side(root, directory, plan, deadline, pending):
         settings = plan["evaluation_settings"]
         baseline, candidate = workspace / "baseline", workspace / "candidate"
         source = directory / plan["candidate_name"]
-        side = "baseline" if kind in ("baseline", "refresh") else "candidate"
+        side, steps = project_execution_steps(settings, pending)
         retain(source if side == "baseline" else root / plan["baseline_path"], baseline)
-        steps = project_side_steps(settings, side)
         sources = {"baseline": baseline}
         if side == "candidate" or pending.get("parent_sha256") is not None:
             retain(directory / "parent" if kind == "refresh" else source, candidate)
             sources["candidate"] = candidate
-            if kind == "refresh":
-                steps.extend(project_side_steps(settings, "candidate", prefix="parent-"))
         declared = {key: list(members(source)) for key, source in sources.items()}
         expected = {key: identity(source) for key, source in sources.items()}
         for step in steps:
@@ -223,6 +226,7 @@ def execute_project_single_side(root, directory, plan, deadline, pending):
                                    baseline, sequential=True)
             record["steps"].append({"id": step["id"], "started_at": step_start,
                                     "ended_at": time.time(), **result})
+            receipt_steps.append(capture_step(directory, step["id"], step["phase"], result))
             try:
                 actual = {key: identity(source, declared[key]) for key, source in sources.items()}
             except (OSError, ValueError):
@@ -236,5 +240,6 @@ def execute_project_single_side(root, directory, plan, deadline, pending):
             if inspect_project_step(directory, settings, step, result)["status"] != "completed":
                 break
     record["elapsed_seconds"] = time.monotonic() - started
+    record["execution_receipt"] = execution_receipt(plan, pending, receipt_steps)
     atomic_write_json(output / "execution.json", record)
     return record

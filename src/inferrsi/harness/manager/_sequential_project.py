@@ -15,6 +15,7 @@ from ..evaluator.reference_guard import (
 )
 from ..executor import candidates
 from ..executor._ordinary import execute_project_single_side, inspect_short_reference_check
+from ..executor._sequential_receipt import receipt_mismatches
 from ..records import knowledge_capture
 from ..records.artifact_primitives import digest, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
@@ -565,6 +566,20 @@ def _read_execution(root, pending):
     return execution
 
 
+def _receipt_bound(root, plan, pending, execution, launches):
+    if execution is None or "execution_receipt" not in execution:
+        return True
+    mismatches = receipt_mismatches(root / pending["path"], plan, pending, execution, launches)
+    if mismatches is None:
+        launches.append({"path": None, "stage": "execution-receipt", "sha256": None,
+                         "observation": "receipt_mismatch"})
+        return False
+    for entry in launches:
+        if entry["path"] in mismatches and entry["observation"] in attempt_recovery._CLEAR:
+            entry["observation"] = "receipt_mismatch"
+    return not mismatches
+
+
 def _recover(
     root, plan, state, *, manual=False, execution=None,
     cancel_static_check=None, from_runtime=False,
@@ -601,6 +616,7 @@ def _recover(
         earlier.extend({"path": f"{attempt}/execution/launch-{stage}.json"} for stage in stages)
     launches = attempt_recovery.scan(root, attempt, receipt_present=persisted is not None,
                                      earlier=earlier)
+    receipt_bound = _receipt_bound(root, plan, pending, persisted, launches)
     blocked = attempt_recovery.unconfirmed(root, state, attempt, launches)
     reference = None
     if gate is None and (blocked or persisted is None):
@@ -619,7 +635,7 @@ def _recover(
         reference = {"path": gate["path"], "sha256": gate["recovery_sha256"]}
         del state["cleanup_unconfirmed"]
         durable_write_json(root / "state.json", state)
-    return _settle(root, plan, state, persisted, recovery=reference)
+    return _settle(root, plan, state, persisted if receipt_bound else None, recovery=reference)
 
 
 def _require_reason(value, message):
