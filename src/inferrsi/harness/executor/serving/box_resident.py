@@ -225,14 +225,27 @@ class _ResidentSupervisor:
     def _idle_retire(self) -> None:
         """Spontaneous idle-timeout retirement: nonblocking session lock yields to active RPCs."""
         owner_path = self.root / OWNER_RECORD_NAME
+        record: dict | None = None
         try:
             with file_lock(self.root / ".session.lock"):
                 record = read_owner_record(self.root)
                 if (
                     not is_resident_record(record)
                     or record.get("supervisor_nonce") != self.nonce
-                    or record.get("state") != "idle_ready"
                 ):
+                    return
+                if record.get("state") != "idle_ready":
+                    # Manager crashed after end_batch before updating owner record to idle_ready:
+                    # fail closed (unverified_terminal) AND still tear down the live service.
+                    verified, domain_empty, error = self._teardown()
+                    reason = (
+                        f"owner record stuck in {record.get('state')!r} at idle timeout"
+                        if (verified and domain_empty)
+                        else (error or "idle retirement cleanup unverified")
+                    )
+                    _mark_unverified_terminal(self.root, record, reason)
+                    self._exit_code = 1
+                    self._should_exit = True
                     return
                 write_owner_record(self.root, {**record, "state": "retiring"})
                 verified, domain_empty, error = self._teardown()
@@ -248,6 +261,17 @@ class _ResidentSupervisor:
         except BlockingIOError:
             # Manager holds .session.lock; yield immediately so synchronous RPCs never deadlock.
             return
+        except Exception as error:
+            self._teardown()
+            if is_resident_record(record):
+                try:
+                    _mark_unverified_terminal(
+                        self.root, record, f"idle retirement failed: {error}"
+                    )
+                except OSError:
+                    pass
+            self._exit_code = 1
+            self._should_exit = True
 
     def _handle(self, req: dict) -> dict:
         token = req.get("nonce")
@@ -516,40 +540,59 @@ class _ResidentSupervisor:
             with self.lease.guard(self.device) as reservation:
                 self._reservation = reservation
                 self.socket_path.unlink(missing_ok=True)
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
-                    server.bind(str(self.socket_path))
-                    os.chmod(self.socket_path, 0o600)
-                    server.listen(4)
-                    server.settimeout(0.1)
-                    while not self._should_exit:
-                        try:
-                            conn, _ = server.accept()
-                        except TimeoutError:
-                            if (
-                                self.state == "idle_ready"
-                                and time.monotonic() - self.last_activity >= self.idle_timeout
-                            ):
-                                self._idle_retire()
-                            continue
-                        with conn:
-                            conn.settimeout(30.0)
-                            with conn.makefile("rb") as stream:
-                                line = stream.readline(_MAX_RPC_BYTES + 2)
-                            if not line.endswith(b"\n"):
+                try:
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+                        server.bind(str(self.socket_path))
+                        os.chmod(self.socket_path, 0o600)
+                        server.listen(4)
+                        server.settimeout(0.1)
+                        while not self._should_exit:
+                            try:
+                                conn, _ = server.accept()
+                            except TimeoutError:
+                                if (
+                                    self.state == "idle_ready"
+                                    and time.monotonic() - self.last_activity >= self.idle_timeout
+                                ):
+                                    self._idle_retire()
+                                continue
+                            except OSError:
                                 continue
                             try:
-                                req = json.loads(line[:-1].decode("utf-8"))
-                                reply = self._handle(req)
-                            except Exception as error:
-                                reply = {"ok": False, "error": str(error)}
-                            try:
-                                conn.sendall(
-                                    (json.dumps(reply, separators=(",", ":")) + "\n").encode(
-                                        "utf-8"
+                                with conn:
+                                    conn.settimeout(30.0)
+                                    with conn.makefile("rb") as stream:
+                                        line = stream.readline(_MAX_RPC_BYTES + 2)
+                                    if not line.endswith(b"\n"):
+                                        continue
+                                    try:
+                                        req = json.loads(line[:-1].decode("utf-8"))
+                                        reply = self._handle(req)
+                                    except Exception as error:
+                                        reply = {"ok": False, "error": str(error)}
+                                    conn.sendall(
+                                        (json.dumps(reply, separators=(",", ":")) + "\n").encode(
+                                            "utf-8"
+                                        )
                                     )
+                            except (OSError, TimeoutError):
+                                continue
+                finally:
+                    if self.managed.process is not None and self._teardown_result is None:
+                        _, _, error = self._teardown()
+                        try:
+                            record = read_owner_record(self.root)
+                            if (
+                                is_resident_record(record)
+                                and record.get("supervisor_nonce") == self.nonce
+                            ):
+                                _mark_unverified_terminal(
+                                    self.root,
+                                    record,
+                                    error or "resident supervisor exited unexpectedly",
                                 )
-                            except OSError:
-                                pass
+                        except OSError:
+                            pass
         except LeaseError as error:
             atomic_write_json(
                 startup_error_path,
@@ -861,6 +904,15 @@ def verify_and_acquire_resident(
                     root, record, f"resident owner found in state {record.get('state')!r}"
                 )
             raise BoxSearchError("resident Box cleanup is unverified_terminal")
+        # Verify lease namespace and device match BEFORE acquiring on the supervisor.
+        if (
+            record.get("lease_dir") != str(lease.directory.resolve())
+            or record.get("device") != selected_spec.device
+        ):
+            _mark_unverified_terminal(
+                root, record, "resident supervisor lease namespace or device mismatch"
+            )
+            raise BoxSearchError("resident Box identity mismatch (unverified_terminal)")
         # Atomically verify live supervisor identity and acquire idle_ready -> busy in one RPC.
         try:
             verified = _rpc(

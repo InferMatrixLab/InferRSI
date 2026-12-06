@@ -352,3 +352,103 @@ def test_sync_retire_while_watchdog_races_for_session_lock_completes_cleanly_onc
     status = _op(SessionStatus(session=root))
     assert status["state"] == "active"
     assert "box_search_cleanup_pending" not in status
+
+
+def test_supervisor_isolates_broken_client_connections_without_orphaning_service(tmp_path):
+    """Truncated or reset UDS clients must not terminate the supervisor or orphan the service."""
+    import socket
+
+    root, _, candidates, profile, profile_path, lease = _resident_campaign(tmp_path)
+    try:
+        first = _run_cli_screen(root, candidates[0][0], profile_path, lease.directory)
+        assert first["status"] == "completed", first
+        owner = read_owner_record(root)
+        assert owner is not None and owner["state"] == "idle_ready"
+        sock_path = owner["supervisor_socket"]
+
+        # 1. Connect and immediately close without sending a frame.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect(sock_path)
+
+        # 2. Connect, send truncated invalid UTF-8 / JSON, and close.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect(sock_path)
+            client.sendall(b"{not-json\n")
+            _ = client.recv(1024)
+
+        # Supervisor must remain healthy and reuse the live service on the next CLI call.
+        second = _run_cli_screen(root, candidates[1][0], profile_path, lease.directory)
+        assert second["status"] == "completed", second
+        assert second["resident_reused"] is True
+        assert second["service_id"] == first["service_id"]
+    finally:
+        assert retire_resident_box(root, timeout=10.0) is True
+    with lease.acquire(profile.device):
+        pass
+
+
+def test_supervisor_tears_down_service_on_idle_retire_error_and_stuck_busy_owner(
+    tmp_path, monkeypatch,
+):
+    """Both _idle_retire I/O failures and stuck-busy owner records must still tear down the lab."""
+    from inferrsi.harness.executor.serving import box_resident
+
+    # Part A: injected OSError during _idle_retire still triggers _teardown() and marks exit.
+    teardown_calls = []
+    fake_root = tmp_path / "fake-session"
+    fake_root.mkdir()
+    nonce = "test-nonce-123"
+    box_resident.write_owner_record(
+        fake_root, {"mode": "resident", "state": "idle_ready", "supervisor_nonce": nonce},
+    )
+    sup = object.__new__(box_resident._ResidentSupervisor)
+    sup.root = fake_root
+    sup.nonce = nonce
+    sup._should_exit = False
+    sup._exit_code = 0
+
+    def fake_teardown():
+        teardown_calls.append(True)
+        return True, True, None
+
+    sup._teardown = fake_teardown
+    original_write = box_resident.write_owner_record
+    calls = {"n": 0}
+
+    def fail_first_write(root_arg, record_arg):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("injected disk error")
+        return original_write(root_arg, record_arg)
+
+    monkeypatch.setattr(box_resident, "write_owner_record", fail_first_write)
+    sup._idle_retire()
+    assert teardown_calls == [True]
+    assert sup._should_exit is True
+    assert sup._exit_code == 1
+    assert read_owner_record(fake_root)["state"] == "unverified_terminal"
+    monkeypatch.setattr(box_resident, "write_owner_record", original_write)
+
+    # Part B: live supervisor with owner record stuck in "busy" (simulated Manager crash after
+    # end_batch) still tears down the service cleanly on idle_timeout and marks unverified_terminal.
+    root, _, candidates, profile, profile_path, lease = _resident_campaign(
+        tmp_path / "live", idle_timeout_seconds=0.5,
+    )
+    first = _run_cli_screen(root, candidates[0][0], profile_path, lease.directory)
+    assert first["status"] == "completed", first
+    owner = read_owner_record(root)
+    assert owner is not None and owner["state"] == "idle_ready"
+    sup_pid = owner["supervisor_pid"]
+    resident_owner_json = root / owner["path"] / "service/owner.json"
+    box_resident.write_owner_record(root, {**owner, "state": "busy"})
+
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        try:
+            os.kill(sup_pid, 0)
+            time.sleep(0.05)
+        except ProcessLookupError:
+            break
+
+    assert service_io.read(resident_owner_json)["domain_empty"] is True
+    assert read_owner_record(root)["state"] == "unverified_terminal"
