@@ -6,10 +6,10 @@ import argparse
 import hashlib
 import json
 import platform
-import re
-import shutil
 import sqlite3
 import subprocess
+import sys
+import uuid
 from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,8 +20,13 @@ from inferrsi.contracts import json_v1
 from inferrsi.harness.api import PublicError
 from inferrsi.harness.records import RunStore, _run_store
 from inferrsi.harness.records._run_store import Claim, CommittedRecord
+from inferrsi.harness.records.artifact_primitives import file_lock, sha256
+from inferrsi.harness.records.atomic_json import atomic_write_json
 from tests.harness.run_store_child import (
+    CHILD,
     CRASH,
+    FIXTURES,
+    REPO,
     _wait_for,
     make_attempt,
     make_digest,
@@ -29,18 +34,10 @@ from tests.harness.run_store_child import (
     run_child,
     start_child,
 )
+from tools.run_store_reentry import model
 
-MODEL = Path(__file__).with_name("run_store_reentry")
-MODULE = "RunStoreReentry"
-CONFIG = f"{MODULE}.cfg"
-SPEC = f"{MODULE}.tla"
 NAMESPACE = "runstore-reentry"
-SEARCH_ARGS = ("-workers", "1", "-seed", "1", "-fp", "0")
-PROJECTION_FIELDS = (
-    "checkpoint", "latest_kind", "lock", "digest", "outcome",
-    "before_version", "ref_version", "after_version",
-    "before_registrations", "after_registrations", "owner",
-)
+SCHEMA = "inferrsi-runstore-reentry-receipt-v2"
 CRASH_CASES = (
     ("crash-claim", "crash-before-registration", None),
     ("crash-after-registration", "crash-after-registration", None),
@@ -143,7 +140,9 @@ def observe(
     }
 
 
-def setup(work: Path, kind: str = "none") -> tuple[RunStore, dict, Path]:
+def setup(
+    work: Path, kind: str = "none", *, advance_to_finished: bool = False,
+) -> tuple[RunStore, dict, Path]:
     work.mkdir()
     store = RunStore(work / "store", NAMESPACE)
     attempt = make_attempt()
@@ -151,12 +150,29 @@ def setup(work: Path, kind: str = "none") -> tuple[RunStore, dict, Path]:
     params.write_text(json.dumps({
         "root": str(store.root), "namespace": NAMESPACE, "work": str(work),
         "attempt": attempt, "digest": make_digest(attempt), "kind": kind,
+        "advance_to_finished": advance_to_finished,
     }), encoding="utf-8")
     return store, attempt, params
 
 
-def capture(root: Path) -> dict[str, dict]:
-    observations = {}
+def observe_held(
+    store: RunStore, attempt: dict, work: Path, kind: str, version: int, marker: str,
+) -> dict:
+    _wait_for(work / marker)
+    current = snapshot(store)
+    if (current.kind, current.version) != (kind, version):
+        raise ValueError(f"{marker}: live fixture did not reach {kind} version {version}")
+    receipt = json.loads((work / "owner-result.json").read_text(encoding="utf-8"))
+    if version:
+        original = store.committed(attempt["attempt_id"], version)
+        digest = hashlib.sha256(original.payload_bytes).hexdigest()
+        if (receipt["record_ref"], receipt["payload_sha256"]) != (original.record_ref, digest):
+            raise ValueError(f"{kind}: child response differs from the stored record")
+    return observe(store, attempt, "ref-issued" if version else "claimed")
+
+
+def capture(root: Path) -> dict[str, dict[str, dict]]:
+    traces = {}
     for scenario, checkpoint, phase in CRASH_CASES:
         store, attempt, params = setup(root / scenario)
         result = run_child(scenario, params)
@@ -169,26 +185,22 @@ def capture(root: Path) -> dict[str, dict]:
             expected = ((1, json_v1.encode(payload)),)
         if retained.records != expected:
             raise ValueError(f"{scenario}: interrupted append retained unexpected bytes")
-        observations[scenario] = observe(store, attempt, checkpoint)
+        traces[scenario] = {scenario: observe(store, attempt, checkpoint)}
 
-    for kind in ("none", "running", "unknown", "recovery", "finished"):
-        work = root / f"hold-{kind}"
-        store, attempt, params = setup(work, kind)
+    for case in ("none", "running", "unknown", "recovery", "finished", "running-to-finished"):
+        advance = case == "running-to-finished"
+        kind = "running" if advance else case
+        work = root / f"hold-{case}"
+        store, attempt, params = setup(work, kind, advance_to_finished=advance)
+        observations = {}
         child = start_child("hold", params)
         try:
-            _wait_for(work / "ready")
-            if snapshot(store).kind != kind:
-                raise ValueError(f"{kind}: live fixture did not reach its requested phase")
-            receipt = json.loads((work / "owner-result.json").read_text(encoding="utf-8"))
-            if kind != "none":
-                original = store.committed(attempt["attempt_id"])
-                digest = hashlib.sha256(original.payload_bytes).hexdigest()
-                returned = (receipt["record_ref"], receipt["payload_sha256"])
-                if returned != (original.record_ref, digest):
-                    raise ValueError(f"{kind}: child response differs from the stored record")
+            version = int(kind != "none")
+            observations[f"held-{case}"] = observe_held(
+                store, attempt, work, kind, version, "ready",
+            )
             checkpoint = "claimed" if kind == "none" else "ref-issued"
-            observations[f"held-{kind}"] = observe(store, attempt, checkpoint)
-            if kind == "running":
+            if case == "running":
                 observations["unconfirmed-lock"] = observe(
                     store, attempt, checkpoint, unknown_lock=True,
                 )
@@ -196,7 +208,18 @@ def capture(root: Path) -> dict[str, dict]:
                 observations["conflicting-digest"] = observe(
                     store, attempt, checkpoint, different_digest=True,
                 )
+            if advance:
+                prior = snapshot(store)
+                (work / "advance").touch()
+                observations["held-finished-v2"] = observe_held(
+                    store, attempt, work, "finished", 2, "finished",
+                )
+                current = snapshot(store)
+                if current.owner != prior.owner or current.records[:-1] != prior.records:
+                    raise ValueError("version 2 changed the owner or its earlier record")
         finally:
+            if advance:
+                (work / "advance").touch()
             (work / "release").touch()
             try:
                 _, stderr = child.communicate(timeout=20)
@@ -206,86 +229,111 @@ def capture(root: Path) -> dict[str, dict]:
                 raise
         if child.returncode != 0:
             raise RuntimeError(f"owner fixture exited {child.returncode}: {stderr}")
-        observations[f"released-{kind}"] = observe(store, attempt, "released")
-    return observations
+        observations[f"released-{case}"] = observe(store, attempt, "released")
+        traces[f"hold-{case}"] = observations
+    return traces
 
 
-def run_model(root: Path, jar: Path, mode: str, violation: str | None = None) -> tuple[dict, set]:
-    run_dir = root / mode
-    run_dir.mkdir()
-    shutil.copyfile(MODEL / SPEC, run_dir / SPEC)
-    config = (MODEL / CONFIG).read_text(encoding="utf-8")
-    (run_dir / CONFIG).write_text(
-        config.replace('Mode = "Reference"', f'Mode = "{mode}"'), encoding="utf-8",
-    )
-    result = subprocess.run(
-        ["java", f"-Djava.io.tmpdir={run_dir}", "-XX:+UseParallelGC", "-cp", str(jar),
-         "tlc2.TLC", *SEARCH_ARGS, MODULE],
-        cwd=run_dir, capture_output=True, text=True, timeout=90,
-    )
-    output = result.stdout + result.stderr
-    invariant = re.search(r"^Error: Invariant (\w+) is violated\.", output, re.MULTILINE)
-    counts = re.search(r"(\d+) states generated, (\d+) distinct states found", output)
-    depth = re.search(r"The depth of the complete state graph search is (\d+)", output)
-    if violation is None:
-        finished = result.returncode == 0 and "Model checking completed." in output
-    else:
-        finished = result.returncode != 0
-    detected = invariant[1] if invariant else None
-    if not finished or detected != violation or not counts:
-        raise RuntimeError(f"TLC did not produce the expected {mode} result:\n{output[-4000:]}")
-    projections = {
-        tuple(json.loads(f"[{row}]"))
-        for row in re.findall(r'^<<\s*"D021",([^>]+)>>\s*$', output, re.MULTILINE)
-    }
+def input_identity(jar: Path) -> dict:
+    runtime = Path(_run_store.__file__).resolve()
+    expected = REPO / "src/inferrsi/harness/records/_run_store.py"
+    if runtime != expected.resolve():
+        raise ValueError("load RunStore from the fixture checkout using an editable install")
+    try:
+        revision = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"], cwd=REPO,
+            capture_output=True, text=True, check=True, timeout=5,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        revision = None
     return {
-        "tool": output.splitlines()[0],
-        "generated_states": int(counts[1]),
-        "distinct_states": int(counts[2]),
-        "depth": int(depth[1]) if depth else None,
-        "violated_invariant": detected,
-        "counterexample_actions": re.findall(r"^State \d+: <([^>]+)>", output, re.MULTILINE),
-    }, projections
+        "checkout_revision": revision,
+        "observer_sha256": sha256(__file__),
+        "model_driver_sha256": sha256(model.__file__),
+        "fixture_sha256": sha256(CHILD),
+        "record_fixture_sha256": sha256(FIXTURES / "record-payload.json"),
+        "run_store_sha256": sha256(runtime),
+        "spec_sha256": sha256(model.MODEL / model.SPEC),
+        "config_sha256": sha256(model.MODEL / model.CONFIG),
+        "trace_spec_sha256": sha256(model.MODEL / f"{model.TRACE_MODULE}.tla"),
+        "tlc_jar_sha256": sha256(jar),
+        "tlc_args": model.SEARCH_ARGS,
+    }
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--tlc-jar", required=True, type=Path)
-    parser.add_argument("--output", required=True, type=Path)
-    args = parser.parse_args()
-    jar = args.tlc_jar.resolve(strict=True)
-    with TemporaryDirectory(prefix="runstore-reentry-") as directory:
-        root = Path(directory)
-        reference, allowed = run_model(root, jar, "Reference")
-        mutation, _ = run_model(root, jar, "MutReclaimFreeLock", "OneRegistration")
-        historical, _ = run_model(root, jar, "BugLockBeforeUnknown", "UnknownBeforeLock")
-        traces = capture(root)
-    unmatched = sorted(
-        scenario for scenario, actual in traces.items()
-        if tuple(actual[field] for field in PROJECTION_FIELDS) not in allowed
-    )
-    receipt = {
-        "schema": "inferrsi-runstore-reentry-receipt-v1",
-        "scope": {"store_roots": 1, "attempts": 1, "callers": 2, "max_record_versions": 2},
-        "observer": {"python": platform.python_version(), "os": platform.system()},
-        "inputs": {
-            "spec_sha256": hashlib.sha256((MODEL / SPEC).read_bytes()).hexdigest(),
-            "config_sha256": hashlib.sha256((MODEL / CONFIG).read_bytes()).hexdigest(),
-            "tlc_jar_sha256": hashlib.sha256(jar.read_bytes()).hexdigest(),
-            "tlc_args": SEARCH_ARGS,
-        },
+def evaluate(root: Path, jar: Path) -> dict:
+    reference = model.run_model(root, jar, "Reference")
+    mutation = model.run_model(root, jar, "MutReclaimFreeLock", "OneRegistration")
+    historical = model.run_model(root, jar, "BugLockBeforeUnknown", "UnknownBeforeLock")
+    traces = capture(root)
+    sequences = [list(trace.values()) for trace in traces.values()]
+    reversed_control = list(reversed(traces["hold-finished"].values()))
+    conformance, matches = model.check_traces(root, jar, sequences + [reversed_control])
+    if len(sequences) + 1 in matches:
+        raise ValueError("ordered trace checker accepted the reversed release control")
+    return {
         "reference_model": reference,
         "model_mutation": mutation,
         "historical_model": historical,
-        "observations": traces,
-        "unmatched_observations": unmatched,
+        "trace_conformance": {**conformance, "reversed_release_control": "rejected"},
+        "traces": {name: list(trace) for name, trace in traces.items()},
+        "observations": {
+            name: result for trace in traces.values() for name, result in trace.items()
+        },
+        "unmatched_traces": [name for i, name in enumerate(traces, start=1) if i not in matches],
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tlc-jar", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args(argv)
+    jar, output = args.tlc_jar.resolve(), args.output.resolve()
+    lock = output.with_name(f"{output.name}.lock")
+    if jar in {output, lock}:
+        parser.error("the TLC jar, receipt, and receipt lock require distinct paths")
+    receipt = {
+        "schema": SCHEMA,
+        "run_id": uuid.uuid4().hex,
+        "status": "running",
+        "receipt_valid": False,
+        "property_result": "INCONCLUSIVE",
+        "scope": {"store_roots": 1, "attempts": 1, "callers": 2, "max_record_versions": 2},
+        "observer": {
+            "python": platform.python_version(), "os": platform.system(),
+            "sqlite": sqlite3.sqlite_version,
+        },
         "uncovered": [
             "H02 lifecycle", "external side effects", "network filesystems", "power loss",
         ],
-        "receipt_valid": not unmatched,
     }
-    args.output.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"{len(traces) - len(unmatched)}/{len(traces)} RunStore observations matched")
+    try:
+        with file_lock(lock):
+            atomic_write_json(output, receipt)
+            print(f"RunStore receipt run {receipt['run_id']}", flush=True)
+            stage = "input_identity"
+            try:
+                receipt["inputs"] = input_identity(jar)
+                stage = "evaluation"
+                with TemporaryDirectory(prefix="runstore-reentry-") as directory:
+                    receipt.update(evaluate(Path(directory), jar))
+            except Exception as exc:
+                receipt.update(status="error", error={"stage": stage, "type": type(exc).__name__})
+                atomic_write_json(output, receipt)
+                print(str(exc), file=sys.stderr)
+                return 2
+            unmatched = receipt["unmatched_traces"]
+            receipt.update(
+                status="complete", receipt_valid=True,
+                property_result="FAIL" if unmatched else "PASS",
+            )
+            atomic_write_json(output, receipt)
+    except OSError as exc:
+        print(f"Could not publish the RunStore receipt: {exc}", file=sys.stderr)
+        return 2
+    count = len(receipt["traces"])
+    print(f"{count - len(unmatched)}/{count} ordered RunStore traces matched")
     if unmatched:
         print("Unmatched: " + ", ".join(unmatched))
     return int(bool(unmatched))
