@@ -1,5 +1,6 @@
 """Graph identity, selective replay, and multi-rank rollback contracts."""
 
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -7,8 +8,12 @@ from native_fixture import Captured, FakeCudaBackend, FakeDescriptor, FakeGraphE
 from test_native_serve import MODULE, TARGET, _assert_ok, _launch, _patch, _status
 
 from inferrsi.box.kernel.witness import WitnessWindow, capture_scope, record_hit
+from inferrsi.box.patch import PatchSpec
+from inferrsi.box.protocol import Command, Identity, decode, source_hash
+from inferrsi.box.repos.vllm_common.config import VllmConfig
 from inferrsi.box.repos.vllm_common.graph_guard import GraphReplayGuard, StaleGraphReplayError
 from inferrsi.box.repos.vllm_common.recapture import Recapture
+from inferrsi.box.repos.vllm_common.worker_base import WorkerService
 
 
 def test_graph_guard_distinguishes_replay_and_capture_without_epoch_reuse():
@@ -201,3 +206,214 @@ def test_native_jit_witness_and_graph_recapture(tmp_path, graphs):
     finally:
         assert box.close()
         assert lab.cleanup_proof["domain_empty"]
+
+
+def test_group_finalize_drops_retired_references_before_empty_cache(tmp_path, monkeypatch):
+    import importlib
+    import sys
+    from time import monotonic
+
+    class Sentinel:
+        pass
+
+    class UpdatableCaptured(Captured):
+        def __init__(self, offset, payload):
+            super().__init__(offset)
+            self.tasks = [payload, self]
+            self.provider_sizes = {payload: offset}
+            self.capture_resources = {"payload": payload, "self": self}
+
+    mod_name = "box_finalize_release_target"
+    mod_path = tmp_path / f"{mod_name}.py"
+    base_source = "def step(value):\n    return value + 1\n"
+    mod_path.write_text(base_source, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.import_module(mod_name)
+    try:
+        tracked: dict[str, weakref.ref] = {}
+        empty_cache_snapshots: list[dict[str, bool]] = []
+
+        def record_empty_cache():
+            empty_cache_snapshots.append({name: ref() is not None for name, ref in tracked.items()})
+
+        class TrackingBackend(FakeCudaBackend):
+            @property
+            def npu(self):
+                return SimpleNamespace(
+                    graph_pool_handle=Sentinel,
+                    empty_cache=record_empty_cache,
+                )
+
+        class TrackingGraphEngine(FakeGraphEngine):
+            def __init__(self, backend, worker):
+                super().__init__(backend, worker)
+                self.manager.pool = Sentinel()
+                self.pool = self.manager.pool
+                self.manager.hidden_states = Sentinel()
+                self.params.workspaces = {1: Sentinel(), 2: Sentinel()}
+                self.fail_after_first = False
+                self.last_payload = None
+
+            def capture(self, desc):
+                payload = Sentinel()
+                graph = UpdatableCaptured(desc.num_tokens, payload)
+                self.manager.graphs[desc] = graph
+                self.manager.hidden_states = Sentinel()
+                self.params.workspaces[desc.num_tokens] = Sentinel()
+                self.params.events[desc.num_tokens].append(Sentinel())
+                self.manager._graphs_captured = True
+                self.last_payload = payload
+                if self.fail_after_first:
+                    raise RuntimeError("injected capture failure")
+
+        worker = SimpleNamespace(
+            rank=0,
+            device=SimpleNamespace(type="cuda", index=0),
+            model_runner=SimpleNamespace(execute_model_state=None),
+            vllm_config=SimpleNamespace(cache_config=SimpleNamespace(enable_prefix_caching=False)),
+            synchronize_device=lambda: None,
+        )
+        backend = TrackingBackend()
+        engine = TrackingGraphEngine(backend, worker)
+        graphs = Recapture(engine)
+        identity = Identity("inst-release", "lease-0", "workers/rank0", 0, "act-0")
+        config = VllmConfig(
+            model="fixture",
+            allowed_modules=(mod_name,),
+            allowed_targets=(f"{mod_name}:step",),
+            source_roots={mod_name: str(tmp_path)},
+        )
+        service = WorkerService(
+            worker,
+            backend,
+            config,
+            identity,
+            native_http=True,
+            graphs=graphs,
+            prefix_cache_enabled=False,
+        )
+
+        baseline_desc, baseline_graph = next(iter(engine.graphs.items()))
+        baseline_pool = engine.manager.pool
+        baseline_hidden = engine.manager.hidden_states
+        tracked["baseline_graph"] = weakref.ref(baseline_graph)
+        tracked["baseline_pool"] = weakref.ref(baseline_pool)
+        tracked["baseline_hidden"] = weakref.ref(baseline_hidden)
+        del baseline_graph, baseline_pool, baseline_hidden
+
+        def make_command(op, op_id, payload, expected):
+            return Command(op, op_id, f"txn-{op_id}", monotonic() + 5, expected, payload)
+
+        patch_payload = {
+            **PatchSpec(
+                patch_id="p1",
+                module=mod_name,
+                instance_id=identity.instance_id,
+                generation=identity.generation,
+                base_hash=source_hash(base_source),
+                targets=("step",),
+                source=base_source.replace("+ 1", "+ 2"),
+            ).payload(),
+            "rebuild": ["recapture"],
+            "sizes": [1],
+        }
+        install_cmd = make_command("install", "op-install", patch_payload, identity)
+        assert "authorized" in service.prepare(install_cmd, grouped=True)
+        install_reply = decode(service.group_commit(install_cmd, False))
+        assert install_reply["code"] == "ok"
+        assert service.group_finalize(install_cmd) is True
+        assert empty_cache_snapshots == []
+
+        cand_graph = next(iter(engine.graphs.values()))
+        tracked["cand_graph"] = weakref.ref(cand_graph)
+        tracked["cand_payload"] = weakref.ref(engine.last_payload)
+        tracked["cand_pool"] = weakref.ref(engine.manager.pool)
+        tracked["cand_hidden"] = weakref.ref(engine.manager.hidden_states)
+        tracked["cand_workspace"] = weakref.ref(engine.params.workspaces[1])
+        engine.last_payload = None
+        del cand_graph
+
+        installed_id = Identity.parse(install_reply["identity"])
+        uninstall_cmd = make_command("uninstall", "op-uninstall", {"patch_id": None}, installed_id)
+        assert "authorized" in service.prepare(uninstall_cmd, grouped=True)
+        uninstall_reply = decode(service.group_commit(uninstall_cmd, False))
+        assert uninstall_reply["code"] == "ok"
+        assert service.group_finalize(uninstall_cmd) is True
+
+        assert len(empty_cache_snapshots) == 1
+        assert empty_cache_snapshots[0] == {
+            "baseline_graph": True,
+            "baseline_pool": True,
+            "baseline_hidden": True,
+            "cand_graph": False,
+            "cand_payload": False,
+            "cand_pool": False,
+            "cand_hidden": False,
+            "cand_workspace": False,
+        }
+        assert engine.manager.run_fullgraph(baseline_desc) == 1
+
+        # A no-graph mutation (reset_state) must not spuriously invoke empty_cache.
+        empty_cache_snapshots.clear()
+        restored_id = Identity.parse(uninstall_reply["identity"])
+        reset_cmd = make_command("reset_state", "op-reset", {}, restored_id)
+        assert "authorized" in service.prepare(reset_cmd, grouped=True)
+        reset_reply = decode(service.group_commit(reset_cmd, False))
+        assert reset_reply["code"] == "ok"
+        assert service.group_finalize(reset_cmd) is True
+        assert empty_cache_snapshots == []
+
+        # Rollback after a failed capture must free partial graphs & state before empty_cache.
+        empty_cache_snapshots.clear()
+        restored_id = Identity.parse(reset_reply["identity"])
+        fail_payload = {
+            **PatchSpec(
+                patch_id="p2",
+                module=mod_name,
+                instance_id=restored_id.instance_id,
+                generation=restored_id.generation,
+                base_hash=source_hash(base_source),
+                targets=("step",),
+                source=base_source.replace("+ 1", "+ 3"),
+            ).payload(),
+            "rebuild": ["recapture"],
+            "sizes": [1],
+        }
+        fail_cmd = make_command("install", "op-fail", fail_payload, restored_id)
+        assert "authorized" in service.prepare(fail_cmd, grouped=True)
+        engine.fail_after_first = True
+        with pytest.raises(Exception):
+            service.group_commit(fail_cmd, False)
+        engine.fail_after_first = False
+
+        failed_graph = next(iter(engine.graphs.values()))
+        tracked["failed_graph"] = weakref.ref(failed_graph)
+        tracked["failed_payload"] = weakref.ref(engine.last_payload)
+        tracked["failed_pool"] = weakref.ref(engine.manager.pool)
+        tracked["failed_hidden"] = weakref.ref(engine.manager.hidden_states)
+        tracked["failed_workspace"] = weakref.ref(engine.params.workspaces[1])
+        engine.last_payload = None
+        del failed_graph
+
+        rollback_reply = decode(service.group_rollback(fail_cmd))
+        assert rollback_reply["code"] == "rolled_back"
+        assert len(empty_cache_snapshots) == 1
+        assert empty_cache_snapshots[0] == {
+            "baseline_graph": True,
+            "baseline_pool": True,
+            "baseline_hidden": True,
+            "cand_graph": False,
+            "cand_payload": False,
+            "cand_pool": False,
+            "cand_hidden": False,
+            "cand_workspace": False,
+            "failed_graph": False,
+            "failed_payload": False,
+            "failed_pool": False,
+            "failed_hidden": False,
+            "failed_workspace": False,
+        }
+        assert engine.manager.run_fullgraph(baseline_desc) == 1
+    finally:
+        sys.modules.pop(mod_name, None)
+        importlib.invalidate_caches()

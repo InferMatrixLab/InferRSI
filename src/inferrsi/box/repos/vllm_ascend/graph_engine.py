@@ -207,11 +207,22 @@ class AscendGraphEngine:
             }
 
     def release(self, graphs):
+        pending = list(graphs)
+        if isinstance(graphs, list):
+            graphs.clear()
         with self.backend.device_context(self.worker):
             self.backend.synchronize(self.worker)
-            for graph in graphs:
+            while pending:
+                graph = pending.pop()
+                for attr in ("tasks", "provider_sizes", "capture_resources"):
+                    container = getattr(graph, attr, None)
+                    clear = getattr(container, "clear", None)
+                    if callable(clear):
+                        clear()
+                    container = clear = None
                 reset = getattr(graph, "reset", None)
                 if callable(reset):
                     reset()
+                graph = reset = None
             gc.collect()
             self.backend.npu.empty_cache()
