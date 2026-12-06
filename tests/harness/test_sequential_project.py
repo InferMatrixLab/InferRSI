@@ -8,6 +8,7 @@ import pytest
 
 from inferrsi.harness import manager
 from inferrsi.harness.evaluator.project import assess_project_sequential
+from inferrsi.harness.executor import _ordinary
 from inferrsi.harness.manager import _sequential_project as sequential
 from inferrsi.knowledge.ranking_policy import managed_ranking_policy
 from tests.fixtures.diagnosis import diagnosis_evidence, diagnosis_steps
@@ -142,6 +143,46 @@ def _interrupt_after_execution(monkeypatch):
     monkeypatch.setattr(sequential, "execute_project_single_side", interrupted)
 
 
+@pytest.mark.parametrize("state", ["file_absent", "too_large"])
+def test_short_check_uses_bounded_result_evidence(one_shot, monkeypatch, state):
+    c = one_shot
+    c.start({"max_age_seconds": 120, "short_check": _short_check()})
+    if state == "file_absent":
+        c.guard_metric.unlink()
+    else:
+        c.guard_metric.write_text(json.dumps({
+            "status": "completed", "metric": 10, "unit": "ms", "payload": "x" * (1024 * 1024),
+        }), encoding="utf-8")
+
+    sha256 = _ordinary.sha256
+
+    def reject_full_probe_hash(path):
+        assert path.parent.name != "short-check"
+        return sha256(path)
+
+    monkeypatch.setattr(_ordinary, "sha256", reject_full_probe_hash)
+    view = c.run(manager.BaselineSession)
+    if state == "file_absent":
+        assert view["pending"] is None
+        attempt = view["latest_observation"]
+        assert attempt["assessment"]["reason"] == "reference_check_unavailable"
+        execution = attempt["execution"]
+    else:
+        pending = view["pending"]
+        assert view["cleanup_unconfirmed"]["stages"] == ["launch-short-check"]
+        execution = json.loads((c.root / pending["path"] / "execution/execution.json").read_bytes())
+        assert c.run(manager.RecoverSession)["pending"]["attempt_id"] == pending["attempt_id"]
+        settled = c.run(manager.RecoverSession, confirm_domain_empty=True)
+        assert settled["pending"] is None
+        assert settled["latest_observation"]["assessment"]["status"] == "interrupted"
+    assert execution["short_check"]["receipt_sha256"] is None
+    row, = execution["execution_receipt"]["steps"]
+    assert row["cleanup_observation"] == "recorded_empty"
+    assert row["result"] == {"path": "execution/short-check/result.json",
+                             "sha256": None, "state": state}
+    assert c.events("short") == ["A"] and c.events("quality") == []
+
+
 @pytest.mark.parametrize(("target", "damage", "blocked_stage"), [
     ("launch-quality-baseline.json", "delete", "launch-quality-baseline"),
     ("launch-quality-baseline.json", "append", "launch-quality-baseline"),
@@ -150,6 +191,7 @@ def _interrupt_after_execution(monkeypatch):
     ("execution.json", "other_attempt", "execution-receipt"),
     ("execution.json", "remove_receipt", "execution-receipt"),
     ("launch-short-check.json", "delete", "launch-short-check"),
+    ("short-check/result.json", "oversize", "launch-short-check"),
 ])
 def test_recovery_requires_the_bound_evidence(one_shot, monkeypatch, target, damage, blocked_stage):
     c = one_shot
@@ -169,6 +211,7 @@ def test_recovery_requires_the_bound_evidence(one_shot, monkeypatch, target, dam
         probe, = execution["execution_receipt"]["steps"]
         assert probe["id"] == probe["phase"] == "short-check"
         assert probe["cleanup_observation"] == "recorded_empty"
+        assert probe["result"]["state"] == "present"
         assert probe["result"]["sha256"] == execution["short_check"]["receipt_sha256"]
 
     path = output / target
@@ -177,6 +220,8 @@ def test_recovery_requires_the_bound_evidence(one_shot, monkeypatch, target, dam
         path.unlink()
     elif damage == "append":
         path.write_bytes(original + b"\n")
+    elif damage == "oversize":
+        path.write_bytes(b"x" * (1024 * 1024 + 1))
     else:
         execution = json.loads(original)
         if damage == "other_attempt":

@@ -12,6 +12,7 @@ from ..records.artifact_primitives import digest, sha256
 from . import _benchmark_child
 
 RECEIPT_VERSION = 1
+_SHORT_CHECK_RESULT = "execution/short-check/result.json"
 _LIVE_OBSERVATIONS = ("observed_empty", "live", "unobservable")
 _PROCESS_FIELDS = (
     ("pid", "pid"), ("process_group_id", "process_group_id"), ("status", "status"),
@@ -136,12 +137,21 @@ def _project_step(root, output, plan, end, step, source, baseline, *, sequential
                          launch_path=output / f"launch-{step['id']}.json")
 
 
+def _read_short_check_result(directory):
+    from ..records.evidence import bounded_record_bytes
+
+    raw, state = bounded_record_bytes(directory, _SHORT_CHECK_RESULT, 1024 * 1024)
+    return raw, {
+        "path": _SHORT_CHECK_RESULT,
+        "sha256": hashlib.sha256(raw).hexdigest() if raw is not None else None,
+        "state": state,
+    }
+
+
 def inspect_short_reference_check(root, directory, check, short_check, *, anchor=None):
     from inferrsi.harness.evaluator.reference_guard import evaluate_short_check_result
-    from inferrsi.harness.records.evidence import bounded_record_bytes
 
-    relative = "execution/short-check/result.json"
-    raw, _ = bounded_record_bytes(directory, relative, 1024 * 1024)
+    raw, reference = _read_short_check_result(directory)
     try:
         result = json.loads(raw) if raw is not None else None
     except (ValueError, RecursionError):
@@ -154,8 +164,8 @@ def inspect_short_reference_check(root, directory, check, short_check, *, anchor
     return {**short_check, "reason": reason, "value": value, "current": value,
             "unit": check["unit"], "metric_key": check["metric_key"], "anchor": anchor,
             "drift_pct": drift, "max_drift_pct": check["max_drift_pct"],
-            "receipt_path": (directory / relative).relative_to(root).as_posix(),
-            "receipt_sha256": hashlib.sha256(raw).hexdigest() if raw is not None else None}
+            "receipt_path": (directory / reference["path"]).relative_to(root).as_posix(),
+            "receipt_sha256": reference["sha256"]}
 
 
 def execute_short_reference_check(root, directory, plan, end, *, check, anchor=None):
@@ -221,6 +231,9 @@ def _execution_receipt(plan, pending, steps):
 def _result_reference(directory, step_id):
     from ..records.service_io import safe_path
 
+    if step_id == "short-check":
+        _, reference = _read_short_check_result(directory)
+        return reference
     relative = f"execution/{step_id}/result.json"
     try:
         path = safe_path(directory, relative)
@@ -228,7 +241,6 @@ def _result_reference(directory, step_id):
             return None
         checksum = sha256(path)
     except FileNotFoundError:
-        # Timeouts and rejected launches may leave no result to bind.
         checksum = None
     except (OSError, ValueError, RuntimeError):
         return None
@@ -269,10 +281,9 @@ def _matches_step(directory, row, step_id, phase, process, launch):
             or launch is None or not _matches_process(launch, process)):
         return False
     current = _step_receipt(directory, step_id, phase, process, launch)
-    if current["result"] is None:
+    result = current["result"]
+    if result is None or result.get("state") not in (None, "present", "file_absent"):
         return False
-    # The current scanner decides cleanup. The original group observation can
-    # differ when a group empties or recovery runs from another namespace.
     recorded = row.get("cleanup_observation")
     if current["cleanup_observation"] in _LIVE_OBSERVATIONS and recorded in _LIVE_OBSERVATIONS:
         current["cleanup_observation"] = recorded
