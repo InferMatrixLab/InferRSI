@@ -15,9 +15,7 @@ from ..records.atomic_json import atomic_write_json
 # Cancellation handles are polled at this interval; without one, wait is unchanged.
 _POLL_SECONDS = 0.05
 # Bound for confirming that a terminated process domain holds no live member.
-# A multi-rank NPU worker set releases its device contexts well after SIGKILL:
-# eight ranks still held the process group open 10 s after the kill.
-_DRAIN_SECONDS = 30.0
+_DRAIN_SECONDS = 10.0
 
 
 class _Cancelled(Exception):
@@ -139,9 +137,10 @@ class _WindowsJob:
             return None
         return info.ActiveProcesses
 
-    def _drain(self) -> bool | None:
+    def _drain(self, drain_seconds: float | None = None) -> bool | None:
         """Terminate remaining members until the Job holds none; None when unobservable."""
-        deadline = time.monotonic() + _DRAIN_SECONDS
+        bound = _DRAIN_SECONDS if drain_seconds is None else drain_seconds
+        deadline = time.monotonic() + bound
         while True:
             active = self._active_processes()
             if active is None:
@@ -156,17 +155,23 @@ class _WindowsJob:
                 return None
             time.sleep(_POLL_SECONDS)
 
-    def close(self) -> None:
+    def close(self, *, drain_seconds: float | None = None) -> None:
         if self.handle:
-            self.emptied = self._drain()
+            self.emptied = self._drain(drain_seconds)
             self.kernel.CloseHandle(self.handle)
             self.handle = None
 
 
-def _stop_tree(process: subprocess.Popen, windows_job: _WindowsJob | None = None) -> None:
+def _stop_tree(
+    process: subprocess.Popen,
+    windows_job: _WindowsJob | None = None,
+    *,
+    drain_seconds: float | None = None,
+) -> None:
     """Best-effort tree stop. A leader still alive after the drain bound does not raise."""
+    bound = _DRAIN_SECONDS if drain_seconds is None else drain_seconds
     if windows_job is not None:
-        windows_job.close()
+        windows_job.close(drain_seconds=bound)
     elif os.name != "nt":
         try:
             os.killpg(process.pid, signal.SIGKILL)
@@ -175,18 +180,19 @@ def _stop_tree(process: subprocess.Popen, windows_job: _WindowsJob | None = None
     try:
         if process.poll() is None:
             process.kill()
-        process.wait(timeout=_DRAIN_SECONDS)
+        process.wait(timeout=bound)
     except (ProcessLookupError, subprocess.TimeoutExpired):
         # The caller records domain_empty from the Job or process group, not by exception.
         return
 
 
-def _group_empty(group: int) -> bool | None:
+def _group_empty(group: int, *, drain_seconds: float | None = None) -> bool | None:
     """Confirm a POSIX process group has no member left; None when unobservable."""
     killpg = getattr(os, "killpg", None)
     if killpg is None:
         return None
-    deadline = time.monotonic() + _DRAIN_SECONDS
+    bound = _DRAIN_SECONDS if drain_seconds is None else drain_seconds
+    deadline = time.monotonic() + bound
     while True:
         try:
             killpg(group, 0)
@@ -217,8 +223,22 @@ def _wait(process: subprocess.Popen, deadline: float, cancellation) -> None:
 
 
 @contextmanager
-def supervised_service(argv, cwd, environment, directory, owner, *, on_launch_rejected=None):
+def supervised_service(
+    argv,
+    cwd,
+    environment,
+    directory,
+    owner,
+    *,
+    on_launch_rejected=None,
+    drain_seconds: float | None = None,
+):
     """Own a foreground service and retain positive proof when its exec is rejected."""
+    if drain_seconds is not None and (
+        isinstance(drain_seconds, bool) or not isinstance(drain_seconds, (int, float))
+        or drain_seconds <= 0
+    ):
+        raise ValueError(f"drain_seconds must be a positive number, got {drain_seconds!r}")
     directory.mkdir(parents=True)
     receipt = {**owner, "argv": argv, "cwd": str(cwd), "pid": None,
                "process_group_id": None, "started_at": None, "ended_at": None,
@@ -251,11 +271,16 @@ def supervised_service(argv, cwd, environment, directory, owner, *, on_launch_re
             yield process, receipt
     finally:
         if process is not None:
-            _stop_tree(process, job)
-            receipt.update(returncode=process.poll(), ended_at=_utc_now(),
-                           domain_empty=job.emptied if job else _group_empty(process.pid))
+            _stop_tree(process, job, drain_seconds=drain_seconds)
+            receipt.update(
+                returncode=process.poll(),
+                ended_at=_utc_now(),
+                domain_empty=(
+                    job.emptied if job else _group_empty(process.pid, drain_seconds=drain_seconds)
+                ),
+            )
         elif job is not None:
-            job.close()
+            job.close(drain_seconds=drain_seconds)
         if launch_rejected:
             receipt.update(launch_status="not_spawned", ended_at=_utc_now(), domain_empty=True)
         atomic_write_json(path, receipt)

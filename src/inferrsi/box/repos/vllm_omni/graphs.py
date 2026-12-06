@@ -98,10 +98,13 @@ def _parallel_dimension(parallel: Any, name: str) -> int:
 def diffusion_parallel_dimensions(od_config: Any) -> dict[str, int]:
     """Return the vLLM-Omni parallelism factors that multiply to the world size.
 
-    vLLM-Omni resolves ``num_gpus`` as ``PP x DP x TP x SP x CFG``, where SP is
-    ``ulysses_degree x ring_degree`` or ``allgather_degree`` when AllGather-KV is
-    enabled. Reading the same factors keeps the guard aligned with the engine
-    instead of hard-coding a device count.
+    Pinned to vLLM-Omni ``06a28821`` (``vllm_omni/diffusion/data.py``):
+    ``num_gpus == PP x DP x TP x SP x CFG``, where
+    ``SP == ulysses_degree x ring_degree x allgather_degree``.
+    ``allgather_degree > 1`` composes with ``ulysses_degree > 1`` when
+    ``ring_degree == 1``, and is mutually exclusive with ``ring_degree > 1``.
+    ``sequence_parallel_size`` defaults to ``None`` on ``DiffusionParallelConfig``
+    and is resolved in ``__post_init__`` to that product.
     """
     parallel = getattr(od_config, "parallel_config", None)
     if parallel is None:
@@ -109,13 +112,18 @@ def diffusion_parallel_dimensions(od_config: Any) -> dict[str, int]:
     allgather = _parallel_dimension(parallel, "allgather_degree")
     ulysses = _parallel_dimension(parallel, "ulysses_degree")
     ring = _parallel_dimension(parallel, "ring_degree")
-    sequence = allgather if allgather > 1 else ulysses * ring
+    if allgather > 1 and ring > 1:
+        raise BoxError(
+            "restart_required",
+            f"diffusion allgather_degree={allgather} cannot be composed with ring_degree={ring}",
+        )
+    sequence = ulysses * ring * allgather
     declared = getattr(parallel, "sequence_parallel_size", None)
     if declared is not None and declared != sequence:
         raise BoxError(
             "restart_required",
             f"diffusion sequence_parallel_size {declared} disagrees with Ulysses "
-            f"{ulysses} x Ring {ring} / AllGather {allgather} = {sequence}",
+            f"{ulysses} x Ring {ring} x AllGather {allgather} = {sequence}",
         )
     dimensions = {name: _parallel_dimension(parallel, name) for name in _NON_DP_FACTORS}
     dimensions["sequence_parallel_size"] = sequence

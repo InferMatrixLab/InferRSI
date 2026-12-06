@@ -142,15 +142,32 @@ def test_engine_topology_mismatch_is_refused():
     assert "engine num_gpus 4" in str(exc_info.value)
 
 
-def test_wait_engine_idle_synchronizes_every_rank(sleepers, tmp_path):
+def test_wait_engine_idle_synchronizes_every_rank_once(sleepers, tmp_path):
+    """Verify _wait_engine_idle executes synchronize_device once per rank under
+    the pinned vLLM-Omni 06a28821 collective_rpc contract
+    (multiproc_executor.py:799-826, diffusion_worker.py:2108-2126).
+    """
     from inferrsi.box.repos.vllm_omni.host import DiffusionEngineHost
 
-    synced_ranks: list[int] = []
+    executions = {0: 0, 1: 0}
 
     class _SyncEngine(_FakeEngine):
-        def collective_rpc(self, method, *, timeout, args=(), kwargs=None, unique_reply_rank=None):
+        def collective_rpc(
+            self,
+            method,
+            *,
+            timeout,
+            args=(),
+            kwargs=None,
+            unique_reply_rank=None,
+            exec_all_ranks=False,
+        ):
             if method == "synchronize_device":
-                synced_ranks.append(unique_reply_rank)
+                # Mirror MultiprocDiffusionExecutor.collective_rpc & DiffusionWorker._execute_rpc
+                execute_all = unique_reply_rank is None or exec_all_ranks
+                targets = sorted(executions) if execute_all else [unique_reply_rank]
+                for rank in targets:
+                    executions[rank] += 1
                 return None
             return super().collective_rpc(
                 method,
@@ -169,5 +186,6 @@ def test_wait_engine_idle_synchronizes_every_rank(sleepers, tmp_path):
     )
     host = DiffusionEngineHost(engine, tmp_path / "box.sock")
     host.participants = DiffusionParticipants(engine, _raw(2))
-    host._wait_engine_idle(monotonic() + 10)
-    assert synced_ranks == [0, 1]
+    synced = host._wait_engine_idle(monotonic() + 10)
+    assert synced == [0, 1]
+    assert executions == {0: 1, 1: 1}

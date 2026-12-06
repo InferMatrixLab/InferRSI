@@ -26,18 +26,22 @@ def _worker(**overrides):
     num_gpus = overrides.pop("num_gpus", 1)
     tensor_size = overrides.pop("tp", 1)
     pipeline_size = overrides.pop("pp", 1)
+    ulysses = overrides.pop("usp", 1)
+    ring = overrides.pop("ring", 1)
+    allgather = overrides.pop("allgather", 1)
     sequence_size = overrides.pop("sp", 1)
+    resolved_sp = ulysses * ring * allgather if sequence_size is None else sequence_size
     cfg = overrides.pop("cfg", 1)
     parallel = SimpleNamespace(
         data_parallel_size=overrides.pop(
-            "dp", max(1, num_gpus // (pipeline_size * tensor_size * sequence_size * cfg))
+            "dp", max(1, num_gpus // (pipeline_size * tensor_size * resolved_sp * cfg))
         ),
         tensor_parallel_size=tensor_size,
         pipeline_parallel_size=pipeline_size,
         sequence_parallel_size=sequence_size,
-        ulysses_degree=overrides.pop("usp", 1),
-        ring_degree=overrides.pop("ring", 1),
-        allgather_degree=overrides.pop("allgather", 1),
+        ulysses_degree=ulysses,
+        ring_degree=ring,
+        allgather_degree=allgather,
         cfg_parallel_size=cfg,
         use_hsdp=overrides.pop("hsdp", False),
     )
@@ -127,10 +131,13 @@ def test_topology_guard_admits_single_replica_multi_rank():
         {"num_gpus": 1},
         {"num_gpus": 2, "tp": 2},
         {"num_gpus": 2, "usp": 2, "sp": 2},
+        {"num_gpus": 2, "usp": 2, "sp": None},
         {"num_gpus": 4, "tp": 2, "usp": 2, "sp": 2},
         {"num_gpus": 4, "usp": 4, "sp": 4},
         {"num_gpus": 4, "ring": 2, "usp": 2, "sp": 4},
         {"num_gpus": 4, "allgather": 4, "sp": 4},
+        {"num_gpus": 4, "usp": 2, "allgather": 2, "sp": 4},
+        {"num_gpus": 4, "usp": 2, "allgather": 2, "sp": None},
         {"num_gpus": 8, "tp": 8},
         {"num_gpus": 8, "tp": 4, "usp": 2, "sp": 2},
         {"num_gpus": 8, "pp": 2, "tp": 4},
@@ -155,6 +162,11 @@ def test_topology_guard_refuses_layouts_outside_single_replica_scope():
         ({"num_gpus": 4, "tp": 2}, "data_parallel_size 2 is not admitted"),
         ({"num_gpus": 8, "usp": 2, "sp": 2}, "data_parallel_size 4 is not admitted"),
         ({"num_gpus": 2, "usp": 2, "sp": 1}, "sequence_parallel_size 1 disagrees"),
+        ({"num_gpus": 4, "ring": 2, "allgather": 2, "sp": 4}, "cannot be composed with ring"),
+        (
+            {"num_gpus": 8, "usp": 2, "ring": 2, "allgather": 2, "sp": 8},
+            "cannot be composed with ring",
+        ),
         ({"num_gpus": 2, "hsdp": True}, "HSDP shards weights"),
         ({"num_gpus": 4, "dp": 1}, "does not match num_gpus"),
     )

@@ -545,6 +545,7 @@ def test_two_rank_stage_patches_witnesses_and_rolls_back(tmp_path: Path):
         )
         installed = box.install(_patch(box, "p-two", base_hash, patched))
         assert installed["code"] == "ok"
+        assert installed["details"]["drain_window"]["idle_synced_ranks"] == [0, 1]
         participants = installed["details"]["participants"]
         assert sorted(participants) == ["stage0/rank0", "stage0/rank1"]
         assert all(item["code"] == "ok" for item in participants.values())
