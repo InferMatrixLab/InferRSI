@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -46,8 +47,6 @@ def test_json_markdown_and_offline_html_describe_one_snapshot(tmp_path):
     }
     paths = write_comparison_report(value, tmp_path / "report")
     assert set(paths) == {"json", "markdown", "html"}
-    from pathlib import Path
-
     raw = Path(paths["json"]).read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     assert json.loads(raw) == value
@@ -76,6 +75,31 @@ def test_json_markdown_and_offline_html_describe_one_snapshot(tmp_path):
     assert "<details><summary>Usage and evidence</summary>" in html
     assert "<td>compact</td><td>10.5</td><td>5.25</td><td>2.000×</td><td>2</td>" in html
     assert "<pre>" not in html
+
+
+def test_report_shows_campaign_overlap_and_renders_legacy_pair(tmp_path):
+    value = report()
+    on, off = value["trials"]
+    on["campaign_window"] = {"started_at": 104, "ended_at": 110}
+    off["campaign_window"] = {"started_at": 100, "ended_at": 106.125}
+    value["assessment"] = summarize(value["trials"], value["tasks"], 1, DEFAULT_POLICY)
+
+    paths = write_comparison_report(value, tmp_path)
+    pair, = json.loads(Path(paths["json"]).read_bytes())["assessment"]["pairs"]
+    assert pair["campaign_overlap"] == {"status": "overlap", "seconds": 2.125}
+    markdown = Path(paths["markdown"]).read_text(encoding="utf-8")
+    html = Path(paths["html"]).read_text(encoding="utf-8")
+    assert "| task | 1 | Overlap | 2.125 |" in markdown
+    assert "<td>task</td><td>1</td><td>Overlap</td><td>2.125</td>" in html
+    for document in (markdown, html):
+        assert document.index("Campaign window overlap") < document.index("Attempts and wall time")
+
+    del value["assessment"]["pairs"][0]["campaign_overlap"]
+    paths = write_comparison_report(value, tmp_path)
+    assert "| task | 1 | Unknown | unknown |" in Path(paths["markdown"]).read_text(encoding="utf-8")
+    assert "<td>task</td><td>1</td><td>Unknown</td><td>unknown</td>" in Path(
+        paths["html"],
+    ).read_text(encoding="utf-8")
 
 
 def test_imported_narrative_is_text_in_html_and_markdown(tmp_path):
