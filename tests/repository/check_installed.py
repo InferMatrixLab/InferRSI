@@ -207,7 +207,7 @@ def _inventory(root, prefix):
 
 def check_legacy_knowledge(checkout):
     records = knowledge_records()
-    assert len(records) == 138, "Knowledge is missing from the installation"
+    assert len(records) == 139, "Knowledge is missing from the installation"
     assert resource("data/skill_library/records/README.md").is_file()
     assert repository_pack("vllm_rlt")["id"] == "vllm_rlt"
     assert search_knowledge(repo="vllm_omni", backend="ascend")
@@ -230,7 +230,7 @@ def check_legacy_knowledge(checkout):
             "package:" + record["id"], mlx_document, revision=bundle.revision
         ) == resource(mlx_document).read_bytes()
     skill_index = search_knowledge(repo="inferrsi", limit=100)
-    assert len(skill_index) == 90, "Missing installed skill abstracts"
+    assert len(skill_index) == 91, "Missing installed skill abstracts"
     assert all(record["index_type"] == "packaged-skill" for record in skill_index)
     ascend_rc = KnowledgeReader().read("inferrsi.ascend.skills.vllm_ascend")
     for note in ("plugin-registration", "minimax-cache", "dspark-pd", "sources",
@@ -331,6 +331,19 @@ def check_legacy_knowledge(checkout):
         "references/licenses/cutlass-bsd.md",
     ):
         assert hopper_prefix + relative in hopper_bundle.content
+    blackwell_identity = "inferrsi.cuda.skills.reason_blackwell_kernels"
+    blackwell_bundle = KnowledgeReader().read(blackwell_identity)
+    blackwell_prefix = "data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/"
+    blackwell_metadata = owner_fields(blackwell_bundle.content[blackwell_prefix + "SKILL.md"])
+    assert blackwell_metadata["status"] == "candidate"
+    assert blackwell_metadata["empirical_validation"] == "not_run"
+    blackwell_refs = (
+        "references/tcgen05-and-tmem.md",
+        "references/clc-and-scheduling.md",
+        "references/block-scaled-fp4-fp8.md",
+    )
+    for relative in ("SKILL.md", *blackwell_refs):
+        assert blackwell_prefix + relative in blackwell_bundle.content
     # Check installed RLT resources without importing the upstream backend.
     rlt_identity = "inferrsi.common.skills.audit_recurrent_kv_finalization"
     rlt_bundle = KnowledgeReader().read(rlt_identity)
@@ -366,7 +379,7 @@ def check_legacy_knowledge(checkout):
     # Text ranking uses Find's frontmatter reader when the optional parser is installed.
     for query, identity, backend in (
         ("MiniMax-H3", h3_identity, None), ("AFD", afd_identity, "cuda"),
-        ("WGMMA", hopper_identity, "cuda"),
+        ("WGMMA", hopper_identity, "cuda"), ("tcgen05", blackwell_identity, "cuda"),
     ):
         assert any(item["id"] == identity for item in find_records(
             query, repo="inferrsi", backend=backend, limit=100,
@@ -420,7 +433,7 @@ def check_legacy_knowledge(checkout):
             assert digest == expected_hash, relative
     skill_index_path = library.joinpath("skill-index.json")
     registry = json.loads(skill_index_path.read_text(encoding="utf-8"))["skills"]
-    assert len(registry) == 90
+    assert len(registry) == 91
     for entry in registry.values():
         assert library.joinpath(*entry["path"].split("/"), "SKILL.md").is_file()
     # The default wheel opens every primary procedure before an agent searches for evidence.
@@ -604,6 +617,25 @@ def check_legacy_knowledge(checkout):
     assert mlx_hit["id"] == "inferrsi.common.skills.lazy_evaluation_stream_lifetimes"
     mlx_read = cli_json(*mlx_hit["read_args"])
     assert mlx_read["content_resource"] == mlx_document and mlx_read["content"]
+    blackwell_hit, = cli_json(
+        "find", "Blackwell tcgen05 TMEM block-scaled NVFP4", "--repo-type", "inferrsi",
+        "--backend", "cuda", "--limit", "1", "--json",
+    )["items"]
+    assert blackwell_hit["id"] == blackwell_identity
+    blackwell_read = cli_json(*blackwell_hit["read_args"])
+    assert blackwell_read["content_resource"] == blackwell_prefix + "SKILL.md"
+    assert blackwell_read["content"]
+    blackwell_args = blackwell_hit["read_args"][:]
+    if "--resource" in blackwell_args:
+        at = blackwell_args.index("--resource")
+        del blackwell_args[at:at + 2]
+    for relative in blackwell_refs:
+        ref_read = cli_json(*blackwell_args, "--resource", relative)
+        assert ref_read["revision"] == blackwell_read["revision"]
+        assert ref_read["content_resource"] == blackwell_prefix + relative
+        assert ref_read["content"] == resource(blackwell_prefix + relative).read_text(
+            encoding="utf-8"
+        )
     assert not inference_modules & sys.modules.keys()
     print(
         f"Installed package: {inferrsi.__file__}; "
@@ -753,11 +785,13 @@ def check_legacy_knowledge(checkout):
         **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
         **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
     }
-    assert len(inventory) == 783, f"installed resource count is {len(inventory)}, expected 783"
+    assert len(inventory) == 787, f"installed resource count is {len(inventory)}, expected 787"
     assert (
         "knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/"
         "references/sm90-sm100-operator-sol.json"
     ) in inventory
+    for relative in ("SKILL.md", *blackwell_refs):
+        assert f"knowledge/{blackwell_prefix}{relative}" in inventory
     assert (
         "knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/"
         "references/trace-evidence.md"
