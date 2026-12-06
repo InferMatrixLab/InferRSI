@@ -1,5 +1,6 @@
 """Drive Box through the owning managed session and its ordinary evaluator."""
 
+import json
 import os
 import shlex
 import shutil
@@ -8,11 +9,13 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from inferrsi.apps.cli import main as cli_main
 from inferrsi.apps.workflows.session import run
 from inferrsi.box.protocol import SCHEMA_VERSION, Identity, decode, encode
 from inferrsi.box.serving import ServingAdmission
@@ -677,3 +680,156 @@ def test_attached_lab_start_retries_connection_refused_between_bind_and_listen(t
         assert owner.control_calls == 0
     finally:
         hung.close()
+
+
+def test_single_candidate_managed_box_search_and_empty_rejection(tmp_path):
+    root, baseline, candidates, profile, lease = campaign(tmp_path)
+    with pytest.raises(ValueError, match="Provide at least one committed service candidate"):
+        screen(root, [], profile, lease)
+
+    result = screen(root, [candidates[0]], profile, lease)
+    assert result["status"] == "completed", result
+    assert result["source"] == "box_hot_search"
+    assert result["qualification"] == "search_only"
+    assert result["cleanup_verified"] is True
+    assert [row["revision"] for row in result["attempts"]] == [baseline, candidates[0][1]]
+    executions = [row["execution"] for row in result["attempts"]]
+    assert [row["measurements"]["values"]["latency"] for row in executions] == [100, 80]
+    assert [row["assessment"]["verdict"] for row in executions] == ["PASS", "PASS"]
+    assert all(not row["assessment"]["eligible"] for row in executions)
+    assert all(row["box"]["parent_restored"] is True for row in executions)
+    assert all(row["box"]["source_after"]["details"]["patch_stack"] == [] for row in executions)
+    assert len({row["binding"]["service_id"] for row in executions}) == 1
+    assert len({
+        row["box"]["activation"]["identity"]["activation_id"] for row in executions
+    }) == 2
+    assert not (root / "service-search-owner.json").exists()
+    with lease.acquire(profile.device):
+        pass
+
+
+def test_cli_screen_candidates_forwards_box_profile_and_lease(tmp_path, capsys):
+    root, baseline, candidates, profile, _ = campaign(tmp_path)
+    profile_path = tmp_path / "box-profile.json"
+    profile_path.write_text(json.dumps(asdict(profile)) + "\n", encoding="utf-8")
+    lease_dir = tmp_path / "cli-leases"
+
+    # Single-candidate hot screening through CLI.
+    assert cli_main([
+        "session", "screen-candidates",
+        "--session", str(root),
+        "--candidate", str(candidates[0][0]),
+        "--box-profile", str(profile_path),
+        "--box-lease-dir", str(lease_dir),
+    ]) == 0
+    single = json.loads(capsys.readouterr().out)
+    assert single["status"] == "completed", single
+    assert single["source"] == "box_hot_search"
+    assert single["qualification"] == "search_only"
+    assert single["profile"] == profile.registration
+    assert single["cleanup_verified"] is True
+    assert [row["revision"] for row in single["attempts"]] == [baseline, candidates[0][1]]
+    assert len({row["execution"]["binding"]["service_id"] for row in single["attempts"]}) == 1
+    assert not (root / "service-search-owner.json").exists()
+
+    # Multi-candidate hot screening through CLI.
+    assert cli_main([
+        "session", "screen-candidates",
+        "--session", str(root),
+        "--candidate", str(candidates[0][0]),
+        "--candidate", str(candidates[1][0]),
+        "--box-profile", str(profile_path),
+        "--box-lease-dir", str(lease_dir),
+    ]) == 0
+    multi = json.loads(capsys.readouterr().out)
+    assert multi["status"] == "completed", multi
+    assert multi["source"] == "box_hot_search"
+    assert multi["profile"] == profile.registration
+    assert multi["cleanup_verified"] is True
+    assert [row["revision"] for row in multi["attempts"]] == [
+        baseline, candidates[0][1], candidates[1][1],
+    ]
+    assert len({row["execution"]["binding"]["service_id"] for row in multi["attempts"]}) == 1
+
+    # Default CLI without --box-profile / --box-lease-dir preserves independent_search.
+    assert cli_main([
+        "session", "screen-candidates",
+        "--session", str(root),
+        "--candidate", str(candidates[0][0]),
+    ]) == 0
+    independent = json.loads(capsys.readouterr().out)
+    assert independent["status"] == "completed", independent
+    assert independent["source"] == "independent_search"
+    assert independent["fallback_reason"] == "profile_or_frozen_policy_not_enrolled"
+    assert len({row["execution"]["binding"]["service_id"] for row in independent["attempts"]}) == 2
+
+    # Mismatched enrolled profile registration falls back cleanly to independent_search.
+    other_profile = {**asdict(profile), "id": "other-profile"}
+    other_path = tmp_path / "other-profile.json"
+    other_path.write_text(json.dumps(other_profile) + "\n", encoding="utf-8")
+    assert cli_main([
+        "session", "screen-candidates",
+        "--session", str(root),
+        "--candidate", str(candidates[0][0]),
+        "--box-profile", str(other_path),
+        "--box-lease-dir", str(lease_dir),
+    ]) == 0
+    mismatched = json.loads(capsys.readouterr().out)
+    assert mismatched["status"] == "completed", mismatched
+    assert mismatched["source"] == "independent_search"
+    assert mismatched["fallback_reason"] == "profile_or_frozen_policy_not_enrolled"
+
+
+def test_cli_screen_candidates_rejects_invalid_box_runtime_options(tmp_path, capsys):
+    root, _, candidates, profile, _ = campaign(tmp_path)
+    profile_path = tmp_path / "box-profile.json"
+    valid_payload = asdict(profile)
+    profile_path.write_text(json.dumps(valid_payload) + "\n", encoding="utf-8")
+    lease_dir = tmp_path / "cli-leases"
+    lease_dir.mkdir()
+    base = [
+        "session", "screen-candidates",
+        "--session", str(root),
+        "--candidate", str(candidates[0][0]),
+    ]
+
+    with pytest.raises(SystemExit) as exc:
+        cli_main([*base, "--box-profile", str(profile_path)])
+    assert exc.value.code == 2
+    assert "must be supplied together" in capsys.readouterr().err
+
+    with pytest.raises(SystemExit) as exc:
+        cli_main([*base, "--box-lease-dir", str(lease_dir)])
+    assert exc.value.code == 2
+    assert "must be supplied together" in capsys.readouterr().err
+
+    symlink_profile = tmp_path / "symlink-profile.json"
+    symlink_profile.symlink_to(profile_path)
+    with pytest.raises(SystemExit) as exc:
+        cli_main([
+            *base, "--box-profile", str(symlink_profile), "--box-lease-dir", str(lease_dir),
+        ])
+    assert exc.value.code == 2
+    assert "regular JSON file" in capsys.readouterr().err
+
+    symlink_lease = tmp_path / "symlink-leases"
+    symlink_lease.symlink_to(lease_dir)
+    with pytest.raises(SystemExit) as exc:
+        cli_main([
+            *base, "--box-profile", str(profile_path), "--box-lease-dir", str(symlink_lease),
+        ])
+    assert exc.value.code == 2
+    assert "non-symlink directory" in capsys.readouterr().err
+
+    for name, bad_payload, expected_msg in (
+        ("extra", {**valid_payload, "extra": 1}, "unexpected extra"),
+        ("missing", {k: v for k, v in valid_payload.items() if k != "module"}, "missing module"),
+        ("bool_warmup", {**valid_payload, "warmup_requests": True}, "nonnegative integer"),
+        ("empty_targets", {**valid_payload, "targets": []}, "non-empty string list"),
+    ):
+        bad_path = tmp_path / f"bad-{name}.json"
+        bad_path.write_text(json.dumps(bad_payload) + "\n", encoding="utf-8")
+        with pytest.raises(SystemExit) as exc:
+            cli_main([*base, "--box-profile", str(bad_path), "--box-lease-dir", str(lease_dir)])
+        assert exc.value.code == 2
+        assert expected_msg in capsys.readouterr().err

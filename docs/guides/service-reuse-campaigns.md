@@ -216,15 +216,16 @@ before search when zero-capable metrics need those transitions.
 
 ## Managed candidate search
 
-Supply at least two committed checkouts in screening order. Candidate screening
+Supply one or more committed checkouts in screening order. Candidate screening
 uses the campaign search budget and records diagnostics under `search/`.
 
 ```text
-inferrsi session screen-candidates --session <campaign> --candidate <first-checkout> --candidate <second-checkout>
+inferrsi session screen-candidates --session <campaign> --candidate <first-checkout> [--candidate <second-checkout> ...]
 ```
 
-The default runs independent service attempts. A host can supply a registry
-of qualified Box search profiles and a shared host-local device lease to the
+The default runs independent service attempts. A host can supply enrolled Box
+search profiles and a shared host-local device lease either via CLI
+(`--box-profile <profile.json> --box-lease-dir <dir>`) or directly to the
 typed session operation. The frozen evaluation settings identify the enrollment
 through `box_search_profile`. Admission matches the enrolled conditions,
 launcher and collectors, and the frozen sequential comparison and attempt
