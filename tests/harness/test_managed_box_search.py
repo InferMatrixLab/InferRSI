@@ -780,7 +780,8 @@ def test_cli_screen_candidates_forwards_box_profile_and_lease(tmp_path, capsys):
     assert mismatched["fallback_reason"] == "profile_or_frozen_policy_not_enrolled"
 
 
-def test_cli_screen_candidates_rejects_invalid_box_runtime_options(tmp_path, capsys):
+def test_cli_screen_candidates_rejects_invalid_box_runtime_options(tmp_path, capsys, monkeypatch):
+    monkeypatch.delenv("INFERRSI_BOX_LEASE_DIR", raising=False)
     root, _, candidates, profile, _ = campaign(tmp_path)
     profile_path = tmp_path / "box-profile.json"
     valid_payload = asdict(profile)
@@ -796,12 +797,12 @@ def test_cli_screen_candidates_rejects_invalid_box_runtime_options(tmp_path, cap
     with pytest.raises(SystemExit) as exc:
         cli_main([*base, "--box-profile", str(profile_path)])
     assert exc.value.code == 2
-    assert "must be supplied together" in capsys.readouterr().err
+    assert "requires --box-lease-dir or INFERRSI_BOX_LEASE_DIR" in capsys.readouterr().err
 
     with pytest.raises(SystemExit) as exc:
         cli_main([*base, "--box-lease-dir", str(lease_dir)])
     assert exc.value.code == 2
-    assert "must be supplied together" in capsys.readouterr().err
+    assert "--box-lease-dir requires --box-profile" in capsys.readouterr().err
 
     symlink_profile = tmp_path / "symlink-profile.json"
     symlink_profile.symlink_to(profile_path)
@@ -833,3 +834,67 @@ def test_cli_screen_candidates_rejects_invalid_box_runtime_options(tmp_path, cap
             cli_main([*base, "--box-profile", str(bad_path), "--box-lease-dir", str(lease_dir)])
         assert exc.value.code == 2
         assert expected_msg in capsys.readouterr().err
+
+
+def test_cli_and_typed_session_share_device_lease_lock_and_quarantine(
+    tmp_path, capsys, monkeypatch,
+):
+    root, _, candidates, profile, lease = campaign(tmp_path)
+    profile_path = tmp_path / "box-profile.json"
+    profile_path.write_text(json.dumps(asdict(profile)) + "\n", encoding="utf-8")
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease.directory))
+    base = [
+        "session", "screen-candidates",
+        "--session", str(root),
+        "--candidate", str(candidates[0][0]),
+        "--box-profile", str(profile_path),
+    ]
+
+    # 1. A different --box-lease-dir cannot bypass INFERRSI_BOX_LEASE_DIR.
+    other_dir = tmp_path / "other-leases"
+    other_dir.mkdir()
+    with pytest.raises(SystemExit) as exc:
+        cli_main([*base, "--box-lease-dir", str(other_dir)])
+    assert exc.value.code == 2
+    assert "does not match INFERRSI_BOX_LEASE_DIR" in capsys.readouterr().err
+
+    # 2. A lock held by the typed session blocks CLI on the same device.
+    with lease.acquire(profile.device):
+        assert cli_main(base) == 0
+        busy = json.loads(capsys.readouterr().out)
+        assert busy["status"] == "inconclusive"
+        assert "device busy" in busy["error"]
+
+    # 3. A quarantine marker recorded by the typed session blocks CLI.
+    lease.quarantine(profile.device, "typed session unverified cleanup")
+    assert cli_main(base) == 0
+    quarantined = json.loads(capsys.readouterr().out)
+    assert quarantined["status"] == "inconclusive"
+    assert "device quarantined" in quarantined["error"]
+    lease._marker(profile.device).unlink()
+
+    # 4. Once cleared, CLI using INFERRSI_BOX_LEASE_DIR succeeds without --box-lease-dir.
+    assert cli_main(base) == 0
+    ok = json.loads(capsys.readouterr().out)
+    assert ok["status"] == "completed", ok
+    assert ok["source"] == "box_hot_search"
+    assert ok["cleanup_verified"] is True
+
+    # 5. An unverified CLI cleanup quarantines the same device for typed-session callers.
+    q_dir = tmp_path / "q"
+    q_dir.mkdir()
+    q_root, _, q_cands, q_profile, q_lease = campaign(q_dir, "unknown_cleanup")
+    q_profile_path = tmp_path / "q-profile.json"
+    q_profile_path.write_text(json.dumps(asdict(q_profile)) + "\n", encoding="utf-8")
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(q_lease.directory))
+    assert cli_main([
+        "session", "screen-candidates",
+        "--session", str(q_root),
+        "--candidate", str(q_cands[0][0]),
+        "--box-profile", str(q_profile_path),
+    ]) == 0
+    cli_quarantine = json.loads(capsys.readouterr().out)
+    assert cli_quarantine["status"] == "inconclusive"
+    assert cli_quarantine["cleanup_verified"] is False
+    with pytest.raises(LeaseError, match="device quarantined"):
+        q_lease.acquire(q_profile.device)

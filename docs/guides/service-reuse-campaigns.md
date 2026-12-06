@@ -225,8 +225,11 @@ inferrsi session screen-candidates --session <campaign> --candidate <first-check
 
 The default runs independent service attempts. A host can supply enrolled Box
 search profiles and a shared host-local device lease either via CLI
-(`--box-profile <profile.json> --box-lease-dir <dir>`) or directly to the
-typed session operation. The frozen evaluation settings identify the enrollment
+(`--box-profile <profile.json>` with `INFERRSI_BOX_LEASE_DIR` or matching
+`--box-lease-dir <dir>`) or directly to the typed session operation. When
+`INFERRSI_BOX_LEASE_DIR` is set, CLI and typed callers share that lock and
+quarantine namespace, and a mismatched `--box-lease-dir` is rejected. The frozen
+evaluation settings identify the enrollment
 through `box_search_profile`. Admission matches the enrolled conditions,
 launcher and collectors, and the frozen sequential comparison and attempt
 lifetime. Candidates at the parent revision run independently. Each hot

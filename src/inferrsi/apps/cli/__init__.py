@@ -274,17 +274,16 @@ def _box_search_runtime(args):
     lease_dir = getattr(args, "box_lease_dir", None)
     if not profile_paths and lease_dir is None:
         return None, None
-    if not profile_paths or lease_dir is None:
-        raise ValueError("--box-profile and --box-lease-dir must be supplied together")
-    if lease_dir.is_symlink() or (lease_dir.exists() and not lease_dir.is_dir()):
-        raise ValueError("--box-lease-dir must name a non-symlink directory")
-    from ...harness.executor.device_lease import DeviceLease
+    if not profile_paths:
+        raise ValueError("--box-lease-dir requires --box-profile")
+    from ...harness.executor.device_lease import DeviceLease, resolve_box_lease_dir
 
+    resolved_lease = resolve_box_lease_dir(lease_dir)
     profiles = {}
     for path in profile_paths:
         profile = _box_search_profile(path)
         profiles[profile.registration] = profile
-    return profiles, DeviceLease(lease_dir.resolve())
+    return profiles, DeviceLease(resolved_lease)
 
 
 def _optimization_session(

@@ -326,7 +326,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             )
             stage.add_argument(
                 "--box-lease-dir", type=Path,
-                help="Host-local directory for exclusive Box DeviceLease locks",
+                help="Shared host-local directory for exclusive Box DeviceLease locks "
+                     "(must match INFERRSI_BOX_LEASE_DIR when set)",
             )
         if name == "round":
             stage.add_argument("--candidate", type=Path, required=True)

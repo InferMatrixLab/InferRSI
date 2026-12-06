@@ -6,6 +6,36 @@ from pathlib import Path, PureWindowsPath
 
 from ..records.artifact_primitives import file_lock
 
+BOX_LEASE_DIR_ENV = "INFERRSI_BOX_LEASE_DIR"
+
+
+def _validate_lease_dir(path: Path, label: str) -> Path:
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        raise ValueError(f"{label} must name a non-symlink directory")
+    return path.resolve()
+
+
+def resolve_box_lease_dir(explicit: Path | None = None) -> Path:
+    """Resolve the shared host-local Box DeviceLease root.
+
+    When ``INFERRSI_BOX_LEASE_DIR`` is set by the managed host environment, all CLI
+    and typed-session callers share that namespace; an explicit ``--box-lease-dir``
+    must match it exactly rather than opening a parallel lock/quarantine root.
+    """
+    env_raw = os.environ.get(BOX_LEASE_DIR_ENV)
+    if env_raw is not None:
+        if not env_raw.strip():
+            raise ValueError(f"{BOX_LEASE_DIR_ENV} must name a non-symlink directory")
+        env_root = _validate_lease_dir(Path(env_raw), BOX_LEASE_DIR_ENV)
+        if explicit is not None:
+            explicit_root = _validate_lease_dir(explicit, "--box-lease-dir")
+            if explicit_root != env_root:
+                raise ValueError(f"--box-lease-dir does not match {BOX_LEASE_DIR_ENV}")
+        return env_root
+    if explicit is None:
+        raise ValueError(f"--box-profile requires --box-lease-dir or {BOX_LEASE_DIR_ENV}")
+    return _validate_lease_dir(explicit, "--box-lease-dir")
+
 
 class LeaseError(RuntimeError):
     """The device identity cannot be used for a lease."""
