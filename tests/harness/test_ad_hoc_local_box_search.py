@@ -876,3 +876,77 @@ def test_native_admission_stage_ledger_commits_before_terminal_response_frame(
         assert gate.finish_stage("st-isolated") == []
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("tighter", ["stage", "attempt"])
+def test_native_box_search_finish_stage_caps_wait_to_stage_and_attempt_deadlines(
+    tmp_path, tighter,
+):
+    """finish_stage must cap pending-handoff wait to min(stage_deadline, attempt_end) and reject
+    commits that complete after the frozen deadline."""
+    import time
+    from types import SimpleNamespace
+
+    from inferrsi.box.repos.vllm_common.admission import Admission
+    from inferrsi.harness.executor.serving.box_search import BoxSearchError
+
+    gate = Admission(tmp_path)
+    gate.initialize()
+
+    identity = SimpleNamespace(activation_id="act-near", generation=1)
+    search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+    search._lab = SimpleNamespace(_socket=tmp_path / "control.sock")
+    search._stage_identity = identity
+    search.box = SimpleNamespace(identity=identity, isolated=False)
+    search._observed_requests = set()
+    search.require_owner = lambda: None
+    search._assert_admission_open = lambda: None
+    search.profile = SimpleNamespace(warmup_requests=1)
+    search.settings = {"scenarios": [{"requests": 1}], "quality": {"samples": 1}}
+
+    now = time.monotonic()
+    if tighter == "stage":
+        stage_deadline = now + 0.08
+        search.end = now + 30.0
+    else:
+        stage_deadline = now + 30.0
+        search.end = now + 0.08
+
+    scope = search.begin_stage("measure-a", stage_deadline)
+    stage_id = scope[0]
+    ticket = gate.admit_stage_request()
+    assert ticket is not None and not ticket.get("reject")
+    assert gate.begin_stage_commit(ticket, route="/v1/completions", status=200) is True
+
+    definition = {}
+    started = time.monotonic()
+    with pytest.raises(BoxSearchError, match="incomplete native Box stage window"):
+        search.finish_stage(
+            scope,
+            {
+                "box_requests": [{
+                    "stage_id": stage_id,
+                    "activation_id": identity.activation_id,
+                    "request_id": ticket["request_id"],
+                }],
+            },
+            stage_deadline,
+            definition,
+        )
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.8, f"finish_stage waited {elapsed:.3f}s past remaining budget"
+    assert definition["box_request_audit"]["requests"] == []
+    assert gate.confirm_stage_commit(ticket) is False
+
+    # Late confirm after deadline_epoch must also abort even before finish_stage clears the log.
+    gate.begin_stage(
+        stage_id="st-late-confirm", activation_id="act-near", generation=1,
+        limit=1, deadline_epoch=time.time() + 0.05,
+    )
+    late_ticket = gate.admit_stage_request()
+    assert late_ticket is not None and not late_ticket.get("reject")
+    assert gate.begin_stage_commit(late_ticket, route="/v1/completions", status=200) is True
+    time.sleep(0.08)
+    assert gate.confirm_stage_commit(late_ticket) is False
+    assert gate.finish_stage("st-late-confirm", wait_seconds=0.0) == []
+

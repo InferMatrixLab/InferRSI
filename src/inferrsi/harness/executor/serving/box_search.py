@@ -853,7 +853,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         else:
             required = sum(row["requests"] for row in self.settings["scenarios"])
         stage_id = uuid4().hex
-        remaining_seconds = max(0.5, min(deadline, self.end) - time.monotonic())
+        remaining_seconds = max(0.0, min(deadline, self.end) - time.monotonic())
         self._stage_admission().begin_stage(
             stage_id=stage_id,
             activation_id=self._stage_identity.activation_id,
@@ -868,7 +868,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             self.require_owner()
             return
         stage_id, stage_name, required = scope
-        trusted = self._stage_admission().finish_stage(stage_id)
+        wait_seconds = min(2.0, max(0.0, min(deadline, self.end) - time.monotonic()))
+        trusted = self._stage_admission().finish_stage(stage_id, wait_seconds=wait_seconds)
         self.require_owner()
         self._assert_admission_open()
         if self.box is None or self.box.isolated or self.box.identity != self._stage_identity:

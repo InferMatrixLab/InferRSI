@@ -195,13 +195,15 @@ class Admission:
         spec = self._active_stage()
         if spec is None:
             return None
-        if time.time() > float(spec.get("deadline_epoch", 0.0)):
+        deadline_epoch = float(spec.get("deadline_epoch", 0.0))
+        if time.time() > deadline_epoch:
             return {"reject": True}
         return {
             "stage_id": str(spec["stage_id"]),
             "activation_id": str(spec["activation_id"]),
             "generation": int(spec["generation"]),
             "limit": int(spec["limit"]),
+            "deadline_epoch": deadline_epoch,
             "request_id": uuid4().hex,
         }
 
@@ -216,6 +218,7 @@ class Admission:
                 or spec.get("stage_id") != ticket["stage_id"]
                 or spec.get("activation_id") != ticket["activation_id"]
                 or spec.get("generation") != ticket["generation"]
+                or time.time() > float(spec.get("deadline_epoch", 0.0))
             ):
                 return False
             committed, _ = self._summarize_ledger_locked(ticket["stage_id"])
@@ -241,7 +244,9 @@ class Admission:
             committed, unresolved = self._summarize_ledger_locked(ticket["stage_id"])
             if ticket["request_id"] not in unresolved:
                 return False
-            if self.isolation.exists() or len(committed) >= int(ticket["limit"]):
+            deadline_epoch = ticket.get("deadline_epoch")
+            expired = deadline_epoch is not None and time.time() > float(deadline_epoch)
+            if self.isolation.exists() or expired or len(committed) >= int(ticket["limit"]):
                 event_name = "aborted"
             else:
                 event_name = "committed"
@@ -381,11 +386,6 @@ class BoxAdmissionMiddleware:
                             and response_status is not None
                             and 200 <= response_status < 300
                         ):
-                            # Two-phase handoff around terminal body frame delivery:
-                            # 1) Mark pending before send so a concurrent finish_stage() waits
-                            #    boundedly rather than clearing the ledger early.
-                            # 2) Confirm committed only after send() succeeds; abort on failure so
-                            #    failed deliveries never consume committed stage quota.
                             pending = self.gate.begin_stage_commit(
                                 stage_ticket, route=path, status=response_status,
                             )
