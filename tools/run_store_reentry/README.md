@@ -56,13 +56,20 @@ an optional development check.
 | Model mutation `MutReclaimFreeLock` | A commits registration and exits. B retries the same digest with a free lock. | A second Claim violates `OneRegistration`. The reference implementation returns `RecoveryRequired`. |
 | Historical ordering `BugLockBeforeUnknown` | A appends a running record with `side_effect_unknown=true` and keeps holding the lock. B retries the same digest. | `AttemptInProgress` violates `UnknownBeforeLock`. The fixed implementation returns `RecoveryRequired` with the original latest Ref. |
 
-Fetch the before and after revisions from the accepted decision on #403 and
-check them out in separate worktrees. From the after worktree, run the test
-from that tree against each revision's source. Setting an empty pytest config
-prevents the after checkout from inserting its own `src` into the import
-path ahead of the selected revision.
+Create worktrees at the two historical H01 revisions from the accepted
+decision on #403. The fixed historical revision, `12ade596`, supplies the
+test at `tests/test_harness_run_store.py`. Run that test twice from the
+`12ade596` worktree and switch the imported `src` through `PYTHONPATH`.
+The empty pytest config keeps the fixed worktree from overriding that choice.
 
 ```bash
+before=25e30ac0fa69ff6dd4c3bb7f55c3d99f2b02f666
+after=12ade59689e568bd8f577420d0fa38ebdde285a2
+git fetch https://github.com/InferMatrixLab/InferRSI.git "$before" "$after"
+git worktree add --detach /path/to/before "$before"
+git worktree add --detach /path/to/after "$after"
+cd /path/to/after
+
 historical_test=tests/test_harness_run_store.py::test_reentry_of_unknown_side_effect_is_recovery_required_even_with_owner_lock
 PYTHONPATH=/path/to/before/src python -m pytest -c /dev/null -q "$historical_test"
 PYTHONPATH=/path/to/after/src python -m pytest -c /dev/null -q "$historical_test"

@@ -120,9 +120,12 @@ def observe(
     after = snapshot(store)
     if before.records != after.records:
         raise ValueError(f"{checkpoint}: a re-entry modified committed records")
-    if ref is not None and (latest is None or ref != latest.record_ref):
+    record_hash = hashlib.sha256(before.records[-1][1]).hexdigest() if before.records else None
+    reply_hash = ref["artifact"]["sha256"] if ref is not None else None
+    if ref is not None and (
+        latest is None or ref != latest.record_ref or reply_hash != record_hash
+    ):
         raise ValueError(f"{checkpoint}: a re-entry returned a different RecordRef")
-    record_bytes = before.records[-1][1] if before.records else None
     return {
         "checkpoint": checkpoint,
         "latest_kind": before.kind,
@@ -135,8 +138,8 @@ def observe(
         "before_registrations": int(before.owner is not None),
         "after_registrations": int(after.owner is not None),
         "owner": "same" if before.owner == after.owner else "new",
-        "record_sha256": hashlib.sha256(record_bytes).hexdigest() if record_bytes else None,
-        "reply_ref_sha256": ref["artifact"]["sha256"] if ref else None,
+        "record_sha256": record_hash,
+        "reply_ref_sha256": reply_hash,
     }
 
 
