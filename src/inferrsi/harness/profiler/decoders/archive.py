@@ -7,18 +7,26 @@ from decimal import Decimal
 from pathlib import PurePosixPath
 
 from ...records.profile_evidence import MAX_PLANNED_RAW_BYTES, DecoderVersion
-from ...records.profile_timeline import iter_profile_events
-from .kineto import _read_events, trace_summary
+from .kineto import (
+    COMPRESSED_PROFILE_ERRORS,
+    _read_events,
+    iter_compressed_profile_events,
+    trace_summary,
+)
 
 MAX_TRACES = 32
 _MSPROF_TIMESTAMP = re.compile(r"-?[0-9]{1,18}(?:\.[0-9]{1,9})?")
+
+
+def _is_pid(value):
+    return isinstance(value, (str, int)) and not isinstance(value, bool)
 
 
 def torch_npu(raw):
     """Read CANN Chrome timelines, including lanes identified by process metadata."""
 
     def events():
-        return iter_profile_events(raw, raw.startswith(b"\x1f\x8b"), metadata={})
+        return iter_compressed_profile_events(raw, metadata={})
 
     hardware = set()
     origin = None
@@ -30,9 +38,14 @@ def torch_npu(raw):
                 and isinstance(ts, str) and _MSPROF_TIMESTAMP.fullmatch(ts)):
             origin = int(Decimal(ts))
         if event.get("ph") == "M" and event.get("name") == "process_name":
-            label = event.get("args", {}).get("name", "")
-            if str(label).lower().startswith(("ascend hardware", "device hardware")):
-                hardware.add(event.get("pid"))
+            args = event.get("args")
+            label = args.get("name", "") if isinstance(args, dict) else ""
+            pid = event.get("pid")
+            if (
+                str(label).lower().startswith(("ascend hardware", "device hardware"))
+                and _is_pid(pid)
+            ):
+                hardware.add(pid)
 
     def normalized():
         for event in events():
@@ -43,8 +56,9 @@ def torch_npu(raw):
                 elif type(ts) in (int, float) and -1e18 < ts < 1e18:
                     event = {**event, "ts": ts - origin}
             category = str(event.get("cat", "")).lower()
+            pid = event.get("pid")
             if category in ("kernel", "ai_core", "aicore", "aicpu", "ai_cpu") or (
-                event.get("pid") in hardware and event.get("ph") == "X"
+                _is_pid(pid) and pid in hardware and event.get("ph") == "X"
             ):
                 name = str(event.get("name", "")).lower()
                 if name in {"profiling_enable", "profiling_disable", "place_holder_sqe"}:
@@ -91,7 +105,7 @@ def _directory(raw, version, decoder):
                     raise ValueError("invalid profile archive member")
                 with archive.extractfile(member) as stream:
                     traces[member.name] = decoder(stream.read(member.size))
-    except (tarfile.TarError, EOFError) as error:
+    except (tarfile.TarError, *COMPRESSED_PROFILE_ERRORS) as error:
         raise ValueError("malformed profile archive") from error
     if not traces:
         raise ValueError("empty profile archive")

@@ -338,16 +338,23 @@ def summarize(raw: bytes) -> ProfileSummary:
     return trace_summary(raw)
 
 
-def trace_summary(raw):
+COMPRESSED_PROFILE_ERRORS = (EOFError, gzip.BadGzipFile, zlib.error)
+
+
+def iter_compressed_profile_events(raw, *, metadata):
     try:
-        metadata = {"distributedInfo": None}
-        events = iter_profile_events(raw, raw.startswith(b"\x1f\x8b"), metadata=metadata)
-        summary = _read_events(events)
-        info = metadata["distributedInfo"]
-        rank = info.get("rank") if isinstance(info, dict) else None
-        if rank is not None and (type(rank) is not int or rank < 0):
-            raise ValueError("invalid distributed trace rank")
-        summary["coverage"]["rank"] = rank
-        return summary
-    except (EOFError, gzip.BadGzipFile, zlib.error) as exc:
+        yield from iter_profile_events(raw, raw.startswith(b"\x1f\x8b"), metadata=metadata)
+    except COMPRESSED_PROFILE_ERRORS as exc:
         raise ValueError("invalid compressed profile") from exc
+
+
+def trace_summary(raw):
+    metadata = {"distributedInfo": None}
+    events = iter_compressed_profile_events(raw, metadata=metadata)
+    summary = _read_events(events)
+    info = metadata["distributedInfo"]
+    rank = info.get("rank") if isinstance(info, dict) else None
+    if rank is not None and (type(rank) is not int or rank < 0):
+        raise ValueError("invalid distributed trace rank")
+    summary["coverage"]["rank"] = rank
+    return summary
