@@ -440,6 +440,7 @@ def test_dynamic_module_registration_and_arbitrary_target(tmp_path, monkeypatch)
         pkg=strict_pkg,
         allowed_modules=(f"{strict_pkg}.runner", f"{strict_pkg}.layers"),
         allowed_targets=(f"{strict_pkg}.layers:bias",),
+        create_module_prefixes=(strict_pkg,),
     )
     strict_box = Box(strict_lab)
     try:
@@ -450,7 +451,13 @@ def test_dynamic_module_registration_and_arbitrary_target(tmp_path, monkeypatch)
         assert _hit_hook_count(runner_cls.step_tokens.__code__) == 0
         assert _hit_hook_count(runner_cls.pool.__code__) == 0
         assert _ok(strict_box.source(s_runner), "restart_required")
-        assert _ok(strict_box.source(s_extra), "restart_required")
+        assert _ok(strict_box.source(s_extra), "binding_mismatch")
+        outsider = PatchSpec(
+            "outside", s_extra, strict_box.identity.instance_id, strict_box.identity.generation,
+            source_hash(EXTRA_SOURCE), ("helper",), EXTRA_SOURCE.replace("100", "200"),
+        )
+        assert _ok(strict_box.install(outsider), "restart_required")
+        assert sys.modules[s_extra].helper(1) == 101
 
         # Layers module registered ONLY bias; non-target functions stay out of bindings/__code__.
         assert set(strict_lab.service.endpoint.log.modules[s_layers].bindings) == {"bias"}

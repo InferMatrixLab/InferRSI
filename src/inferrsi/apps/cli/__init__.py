@@ -202,7 +202,11 @@ def _ranking_configuration(path: Path) -> dict:
 
 def _box_search_profile(path: Path):
     """Read and validate one enrolled BoxSearchProfile JSON file."""
-    from ...harness.executor.serving.box_search import BoxSearchProfile
+    from ...harness.executor.serving.box_search import (
+        BoxSearchProfile,
+        CompoundBoxSearchProfile,
+        compound_module_fields,
+    )
 
     if path.is_symlink() or not path.is_file():
         raise ValueError("--box-profile must name a regular JSON file")
@@ -216,9 +220,12 @@ def _box_search_profile(path: Path):
         raise ValueError("--box-profile must contain a UTF-8 JSON object") from error
     if not isinstance(payload, dict):
         raise ValueError("--box-profile must contain a UTF-8 JSON object")
-    expected = {field.name for field in fields(BoxSearchProfile)}
-    if set(payload) != expected:
-        missing = sorted(expected - set(payload))
+    compound = "modules" in payload
+    cls = CompoundBoxSearchProfile if compound else BoxSearchProfile
+    optional = {"create_module_roots", "companion_test_paths"} if compound else set()
+    expected = {field.name for field in fields(cls)}
+    if set(payload) - expected or expected - optional - set(payload):
+        missing = sorted(expected - optional - set(payload))
         extra = sorted(set(payload) - expected)
         detail = []
         if missing:
@@ -229,18 +236,22 @@ def _box_search_profile(path: Path):
                          + "; ".join(detail) + ")")
     for key in (
         "id", "qualification", "device", "conditions_digest", "protocol_digest",
-        "module", "module_path", "workload", "participant",
+        "workload", "participant", *(() if compound else ("module", "module_path")),
     ):
         value = payload[key]
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"--box-profile field {key!r} must be a non-empty string")
-    targets = payload["targets"]
-    if (
-        not isinstance(targets, list)
-        or not targets
-        or any(not isinstance(item, str) or not item.strip() for item in targets)
-    ):
-        raise ValueError("--box-profile field 'targets' must be a non-empty string list")
+    if compound:
+        payload.update(compound_module_fields(payload))
+    else:
+        targets = payload["targets"]
+        if (
+            not isinstance(targets, list)
+            or not targets
+            or any(not isinstance(item, str) or not item.strip() for item in targets)
+        ):
+            raise ValueError("--box-profile field 'targets' must be a non-empty string list")
+        payload["targets"] = tuple(targets)
     reset_items = payload["reset_items"]
     if (
         not isinstance(reset_items, list)
@@ -250,21 +261,7 @@ def _box_search_profile(path: Path):
     warmup = payload["warmup_requests"]
     if type(warmup) is not int or warmup < 0:
         raise ValueError("--box-profile field 'warmup_requests' must be a nonnegative integer")
-    return BoxSearchProfile(
-        id=payload["id"],
-        qualification=payload["qualification"],
-        device=payload["device"],
-        conditions_digest=payload["conditions_digest"],
-        protocol_digest=payload["protocol_digest"],
-        module=payload["module"],
-        module_path=payload["module_path"],
-        targets=tuple(targets),
-        workload=payload["workload"],
-        workload_input=payload["workload_input"],
-        reset_items=tuple(reset_items),
-        warmup_requests=warmup,
-        participant=payload["participant"],
-    )
+    return cls(**{**payload, "reset_items": tuple(reset_items)})
 
 
 def _session_box_enrollment_mode(session: Path | None) -> str | None:

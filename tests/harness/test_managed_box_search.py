@@ -17,12 +17,21 @@ import pytest
 
 from inferrsi.apps.cli import main as cli_main
 from inferrsi.apps.workflows.session import run
-from inferrsi.box.protocol import SCHEMA_VERSION, Identity, decode, encode
+from inferrsi.box.protocol import (
+    SCHEMA_VERSION,
+    Identity,
+    decode,
+    encode,
+    runtime_manifest_digest,
+    source_hash,
+)
 from inferrsi.box.serving import ServingAdmission
 from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
 from inferrsi.harness.executor.serving import _attempt, box_search
 from inferrsi.harness.executor.serving.box_search import (
     BoxSearchProfile,
+    CompoundBoxSearchProfile,
+    EnrolledModule,
     conditions_digest,
     protocol_digest,
 )
@@ -63,27 +72,73 @@ def commit(repo, source):
     return git(repo, "rev-parse", "HEAD")
 
 
+def compound_revisions(tmp_path, repo):
+    engine = (
+        "from scoring import ops\n\ndef predict(value):\n"
+        "    result, delta = ops.adjust(value)\n    return result, {} + delta\n"
+    )
+    baseline_files = {
+        "engine.py": engine.format(100), "scoring/__init__.py": "",
+        "scoring/ops.py": "def adjust(x):\n    return x + 1, 0\n",
+        "tests/check.py": "case = 'baseline'\n",
+    }
+
+    def write_version(path, files):
+        for name, source in files.items():
+            (path / name).parent.mkdir(exist_ok=True)
+            (path / name).write_text(source, encoding="utf-8")
+        git(path, "add", ".")
+        git(path, "commit", "-qm", "Compound fixture")
+        return git(path, "rev-parse", "HEAD")
+
+    baseline = write_version(repo, baseline_files)
+    candidates = []
+    for name, files in [
+        ("companion", {"engine.py": engine.format(90), "tests/check.py": "case = 'candidate'\n"}),
+        ("two-edits", {
+            "engine.py": engine.format(80),
+            "scoring/ops.py": "def adjust(x):\n    return 1 + x, 0\n",
+        }),
+        ("bad-second", {
+            "engine.py": engine.format(40), "scoring/ops.py": "raise RuntimeError('prepare')\n",
+        }),
+        ("helper", {
+            "scoring/ops.py": "from .extra import shift\n\ndef adjust(x):\n    return shift(x)\n",
+            "scoring/extra.py": "def shift(x):\n    return 1 + x, -30\n",
+        }),
+    ]:
+        path = tmp_path / name
+        git(repo, "worktree", "add", "--quiet", "--detach", str(path), baseline)
+        candidates.append((path, write_version(path, files)))
+    return baseline, candidates
+
+
 def operation(request, **options):
     return run(request, project=None, **options)
 
 
 def campaign(
     tmp_path, fault=None, *, static_check=False, pre_check=None, staged=False, launcher=None,
-    guard=None,
+    guard=None, compound=False, resident=False,
 ):
     repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
     repo.mkdir()
     protocol.mkdir()
     git(repo, "init", "-q")
-    baseline = commit(repo, "value + 1, 100")
-    candidates = []
-    for name, source in (("equivalent", "1 + value, 80"), ("distinct", "value + 9, 70")):
-        candidate = tmp_path / name
-        git(repo, "worktree", "add", "--quiet", "--detach", str(candidate), baseline)
-        candidates.append((candidate, commit(candidate, source)))
+    if compound:
+        baseline, candidates = compound_revisions(tmp_path, repo)
+    else:
+        baseline = commit(repo, "value + 1, 100")
+        candidates = []
+        for name, source in (("equivalent", "1 + value, 80"), ("distinct", "value + 9, 70")):
+            candidate = tmp_path / name
+            git(repo, "worktree", "add", "--quiet", "--detach", str(candidate), baseline)
+            candidates.append((candidate, commit(candidate, source)))
     prefix = [str(launcher)] if launcher is not None else []
     configuration = settings()
     configuration["commands"].pop("profile")
+    if resident:
+        configuration["box_resident"] = {"enabled": True, "idle_timeout_seconds": 60.0}
     if guard is not None:
         configuration["reference_guard"] = guard
     configuration["conditions"]["effective_config"] = {"fault": fault}
@@ -98,14 +153,25 @@ def campaign(
     cpu_protocol = Path(__file__).resolve().parents[1] / "fixtures/box_serving_protocol.py"
     shutil.copyfile(cpu_protocol, protocol / "protocol.py")
     def enroll(config, config_path=None):
-        profile = BoxSearchProfile(
+        if compound:
+            profile_type = CompoundBoxSearchProfile
+            fields = {
+                "modules": (EnrolledModule("engine", "engine.py", ("predict",)),
+                            EnrolledModule("scoring.ops", "scoring/ops.py")),
+                "create_module_roots": (("scoring", "scoring"),),
+                "companion_test_paths": ("tests/",),
+            }
+        else:
+            profile_type = BoxSearchProfile
+            fields = {"module": "engine", "module_path": "engine.py", "targets": ("predict",)}
+        profile = profile_type(
             id="cpu-fixture", qualification="synthetic-cpu-conformance",
             device="cpu-fixture-device",
             conditions_digest=conditions_digest(config["conditions"]),
             protocol_digest=protocol_digest(
                 protocol, config, python=sys.executable, prefix=prefix, configuration=config_path,
             ),
-            module="engine", module_path="engine.py", targets=("predict",),
+            **fields,
             workload="predict", workload_input=1, reset_items=("requests",),
             warmup_requests=1, participant="cpu-fixture-process",
         )
@@ -135,7 +201,8 @@ def campaign(
                             python=sys.executable, evaluation_prefix=prefix)
     operation(StartProjectSession(
         target_review=Path(review),
-        session=root, repo=repo, include=["engine.py"], protocol=protocol,
+        session=root, repo=repo, protocol=protocol,
+        include=["engine.py", "scoring", "tests"] if compound else ["engine.py"],
         instructions=instructions, evaluation_config=configuration_path,
         evaluation_mode="service_reuse" if guard is None else None,
         condition="CPU fixture", rounds=2, max_minutes=4,
@@ -242,6 +309,198 @@ def test_managed_box_search_uses_one_parent_and_keeps_round_and_final_independen
         assert ready["loaded_revision"] == revision
         assert ready["loaded_root"] == str(attempted[0] / "workspace")
         assert "box" not in execution
+
+
+def test_legacy_registration_digests():
+    fields = dict(
+        device="cpu", conditions_digest="conditions", protocol_digest="protocol",
+        workload="work", workload_input=1, reset_items=(), warmup_requests=0,
+        participant="worker", module="pkg.a", module_path="pkg/a.py", targets=("run",),
+    )
+    profile = BoxSearchProfile(id="fixture", qualification="cpu", **fields)
+    assert profile.registration == (
+        "sha256:672a5f7d4e28d298af7f0d6f4253dd13afa09a5e1602bdc5c38267698a241011"
+    )
+    assert box_search.LocalBoxSearchSpec(**fields).registration == (
+        "sha256:ff942f144c8406d42cbd4684943dd5429245490fcf1cef5e9d6991276a2ca227"
+    )
+
+
+def test_compound_profile_cli_enrollment(tmp_path):
+    from inferrsi.apps.cli import _box_search_profile
+
+    payload = dict(
+        id="fixture", qualification="cpu", device="cpu", conditions_digest="conditions",
+        protocol_digest="protocol", workload="work", workload_input=1, reset_items=[],
+        warmup_requests=0, participant="worker",
+        modules=[{"module": "engine", "module_path": "engine.py", "targets": ["predict"]}],
+        companion_test_paths=["tests/"], create_module_roots={"pkg": "src/pkg"},
+    )
+    path = tmp_path / "profile.json"
+    atomic_write_json(path, payload)
+    profile = _box_search_profile(path)
+    assert profile.runtime_modules == (
+        box_search.EnrolledModule("engine", "engine.py", ("predict",)),
+    )
+    atomic_write_json(path, asdict(profile))
+    assert _box_search_profile(path).registration == profile.registration
+    for overrides in (
+        {"module": "engine"}, {"modules": []}, {"modules": payload["modules"] * 2},
+        {"companion_test_paths": ["engine.py"]}, {"companion_test_paths": ["src"]},
+        {"modules": [{**payload["modules"][0], "module_path": "../engine.py"}]},
+        {"modules": [{**payload["modules"][0], "role": "core"}]},
+    ):
+        atomic_write_json(path, {**payload, **overrides})
+        with pytest.raises(ValueError):
+            _box_search_profile(path)
+
+
+@pytest.mark.parametrize("change", [
+    "unknown", "delete", "rename", "mode", "symlink", "submodule", "init", "bad-name",
+    "tests-only", "exact-path-descendant",
+])
+def test_compound_delta_rejects_ineligible_git_changes(tmp_path, change):
+    repo = tmp_path
+    git(repo, "init", "-q")
+    parent = commit(repo, "value")
+    module = box_search.EnrolledModule("engine", "engine.py", ("predict",))
+    spec = box_search.CompoundBoxSearchProfile(
+        id="fixture", qualification="cpu", device="cpu", conditions_digest="conditions",
+        protocol_digest="protocol", modules=(module,), workload="work", workload_input=1,
+        reset_items=(), warmup_requests=0, participant="worker",
+        companion_test_paths=("tests",) if change == "exact-path-descendant" else ("tests/",),
+        create_module_roots=(("pkg", "pkg"),),
+    )
+    engine = repo / "engine.py"
+    (repo / "pkg").mkdir()
+    (repo / "tests").mkdir()
+    if change != "tests-only":
+        engine.write_text("def predict(value): return value + 1\n")
+    if change == "unknown":
+        (repo / "tests-extra").write_text("outside enrolled paths")
+    elif change == "delete":
+        engine.unlink()
+    elif change == "rename":
+        engine.rename(repo / "pkg/moved.py")
+    elif change == "mode":
+        engine.chmod(0o755)
+    elif change == "symlink":
+        (repo / "tests/link").symlink_to(engine)
+    elif change == "init":
+        (repo / "pkg/__init__.py").touch()
+    elif change == "bad-name":
+        (repo / "pkg/has.dots.py").touch()
+    elif change in ("tests-only", "exact-path-descendant"):
+        (repo / "tests/test_engine.py").touch()
+    git(repo, "add", ".")
+    if change == "submodule":
+        git(repo, "update-index", "--add", "--cacheinfo", f"160000,{parent},tests/link")
+        git(repo, "config", "diff.ignoreSubmodules", "all")
+    git(repo, "commit", "-qm", "fixture change")
+    candidate = {"source_repo": str(repo), "revision": git(repo, "rev-parse", "HEAD")}
+    delta, reason = box_search._classify_candidate_delta(
+        {"revision": parent}, candidate, spec, time.time() + 10,
+    )
+    assert delta is None
+    assert reason == (
+        "candidate_delta_has_no_runtime_change" if change == "tests-only"
+        else "candidate_delta_outside_enrolled_modules"
+    )
+
+
+def test_compound_search_is_atomic_across_rejected_candidate_and_helper(tmp_path):
+    root, baseline, candidates, profile, lease = campaign(tmp_path, compound=True)
+    result = screen(root, candidates, profile, lease)
+    assert result["source"] == "box_hot_search" and result["cleanup_verified"] is True, result
+    rows = [row["execution"] for row in result["attempts"]]
+    assert [r["assessment"]["verdict"] for r in rows] == [
+        "PASS", "PASS", "PASS", "INCONCLUSIVE", "PASS",
+    ], [(r["assessment"], r.get("box")) for r in rows]
+    assert len({r["binding"]["service_id"] for r in rows}) == 1
+    parent_modules = rows[0]["box"]["activation"]["modules"]
+    precheck = next(step for step in rows[1]["steps"] if step["id"] == "precheck")
+    assert precheck["result"]["companion"] == "candidate"
+    retained = service_io.read(root / result["attempts"][1]["path"] / "execution/execution.json")
+    assert retained["box"]["delta"]["companion_tests"] == ["tests/check.py"]
+    assert [e["module"] for e in rows[1]["box"]["install"]["details"]["edits"]] == ["engine"]
+    failed = rows[3]["box"]
+    assert failed["install"]["phase"] == "rejected" and failed["parent_restored"] is True
+    assert {
+        key: r["details"]["source_hash"] for key, r in failed["source_after"].items()
+    } == parent_modules
+    seen = set()
+    for i in (0, 1, 2, 4):
+        box = rows[i]["box"]
+        activation = box["activation"]
+        source = tmp_path / "repo" if i == 0 else candidates[i - 1][0]
+        enrolled = {"engine": "engine.py", "scoring.ops": "scoring/ops.py"}
+        if i == 4:
+            enrolled["scoring.extra"] = "scoring/extra.py"
+        modules = {key: source_hash((source / path).read_text()) for key, path in enrolled.items()}
+        assert activation["modules"] == modules
+        assert activation["revision"] == (baseline if i == 0 else candidates[i - 1][1])
+        assert activation["artifact_id"] == "sha256:" + runtime_manifest_digest(modules)
+        if i:
+            assert box["install"]["details"]["source_hashes"] == modules
+            assert box["uninstall"]["details"]["source_hashes"] == parent_modules
+        assert box["parent_restored"] is True
+        assert {
+            key: r["details"]["source_hash"] for key, r in box["source_after"].items()
+        } == parent_modules
+        assert all(v["details"]["patch_stack"] == [] for v in box["source_after"].values())
+        targets = {"engine:predict", "scoring.ops:adjust"}
+        if i == 4:
+            targets.add("scoring.extra:shift")
+        audits = [step["box_request_audit"] for step in rows[i]["steps"]
+                  if "box_request_audit" in step]
+        assert audits
+        for stage in audits:
+            for request in stage["requests"]:
+                request_id = request["request_id"]
+                assert request_id not in seen
+                seen.add(request_id)
+                assert request == {
+                    **activation, "stage_id": stage["stage_id"], "request_id": request_id,
+                    "witnesses": {target: {"hit": True, "calls": 1} for target in targets},
+                }
+    batch = (root / result["attempts"][0]["path"]).parent
+    assert service_io.read(batch / "helper-cleanup.json") == {
+        "registered": False, "imported": False, "package_attribute": False,
+    }
+
+    operation(EvaluateSessionRound(
+        session=root, candidate=candidates[3][0], hypothesis="Independently run helper candidate",
+    ))
+    operation(FinalizeSession(session=root, reason="Independent confirmation"))
+    for phase in ("rounds/round-01", "final"):
+        (attempt,) = (root / phase).glob("attempt-*")
+        execution = service_io.read(attempt / "execution/execution.json")
+        assert execution["assessment"]["verdict"] == "PASS" and "box" not in execution
+        assert execution["binding"]["service_id"] != rows[0]["binding"]["service_id"]
+
+
+def test_compound_check_and_first_request_cannot_cover_second_request(tmp_path, monkeypatch):
+    root, _, candidates, profile, lease = campaign(tmp_path, compound=True)
+    control = box_search.ManagedBoxSearch.control
+
+    def omit_second_witness(managed, message, deadline):
+        reply = control(managed, message, deadline)
+        requests = reply.get("requests", [])
+        if len(requests) == 2 and "scoring.extra:shift" in requests[1]["witnesses"]:
+            del requests[1]["witnesses"]["scoring.extra:shift"]
+        return reply
+
+    monkeypatch.setattr(box_search.ManagedBoxSearch, "control", omit_second_witness)
+    result = screen(root, candidates[3:], profile, lease)
+    failed = result["attempts"][-1]["execution"]
+    check = failed["box"]["check"]["details"]["witnesses"]
+    assert check["scoring.extra:shift"]["hit"] is True
+    assert "lacks an enrolled target witness" in failed["assessment"]["reason"]
+    step = next(step for step in failed["steps"] if step["id"] == failed["failed_stage"])
+    first, second = step["box_request_audit"]["requests"]
+    assert first["witnesses"]["scoring.extra:shift"]["hit"] is True
+    assert second["witnesses"]["scoring.ops:adjust"]["hit"] is True
+    assert "scoring.extra:shift" not in second["witnesses"]
 
 
 def test_unenrolled_profile_uses_independent_search(tmp_path):

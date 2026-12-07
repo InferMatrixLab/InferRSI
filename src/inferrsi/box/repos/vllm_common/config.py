@@ -85,6 +85,9 @@ class VllmConfig:
     expected_versions: Mapping[str, str] | None = None
     observed_distributions: tuple[str, ...] = DEFAULT_DISTRIBUTIONS
     reuse_graph_pool: bool = field(default=False, kw_only=True)
+    create_module_prefixes: tuple[str, ...] = ()
+    # An explicit core list enrolls both roles with exact preloads.
+    preload_core_modules: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():
@@ -114,6 +117,13 @@ class VllmConfig:
             ),
             "preload_modules": _normalize_tuple(
                 self.preload_modules, field_name="preload_modules", allow_empty=True
+            ),
+            "create_module_prefixes": _normalize_tuple(
+                self.create_module_prefixes, field_name="create_module_prefixes", allow_empty=True
+            ),
+            "preload_core_modules": _normalize_tuple(
+                self.preload_core_modules, field_name="preload_core_modules",
+                allow_empty=True, optional=True,
             ),
             "source_roots": _normalize_mapping(
                 self.source_roots, field_name="source_roots", optional=True, ident_values=True
@@ -168,7 +178,12 @@ class VllmConfig:
     def reset_items(self) -> tuple[str, ...]:
         return ("requests", "prefix_cache") if self.prefix_caching_enabled else ("requests",)
 
-    def is_module_allowed(self, module_name: str) -> bool:
+    def _in_create_root(self, module_name: str) -> bool:
+        return any(module_name.startswith(prefix + ".") for prefix in self.create_module_prefixes)
+
+    def is_module_allowed(self, module_name: str, *, create: bool = False) -> bool:
+        if create and self._in_create_root(module_name):
+            return True
         if self.allowed_modules is not None:
             return module_name in self.allowed_modules
         return any(
@@ -180,7 +195,12 @@ class VllmConfig:
         if self.allowed_targets is None:
             return True
         qualified = f"{module_name}:{target_name}"
-        return qualified in self.allowed_targets or target_name in self.allowed_targets
+        if self._in_create_root(module_name) and module_name not in (self.allowed_modules or ()):
+            return True
+        return (
+            qualified in self.allowed_targets or target_name in self.allowed_targets
+            or f"{module_name}:*" in self.allowed_targets
+        )
 
     def module_may_have_allowed_targets(self, module_name: str) -> bool:
         """Return False when allowed_targets is fully qualified and never names module_name."""
@@ -271,6 +291,10 @@ class VllmConfig:
                 list(self.allowed_targets) if self.allowed_targets is not None else None
             ),
             "preload_modules": list(self.preload_modules),
+            "create_module_prefixes": list(self.create_module_prefixes),
+            "preload_core_modules": (
+                list(self.preload_core_modules) if self.preload_core_modules is not None else None
+            ),
             "source_roots": dict(self.source_roots) if self.source_roots is not None else None,
             "expected_versions": (
                 dict(self.expected_versions) if self.expected_versions is not None else None
@@ -301,6 +325,8 @@ class VllmConfig:
                 allowed_modules=tuple(allowed_modules) if allowed_modules is not None else None,
                 allowed_targets=tuple(allowed_targets) if allowed_targets is not None else None,
                 preload_modules=tuple(data.get("preload_modules") or ()),
+                create_module_prefixes=data.get("create_module_prefixes", ()),
+                preload_core_modules=data.get("preload_core_modules"),
                 source_roots=data.get("source_roots"),
                 expected_versions=data.get("expected_versions"),
                 observed_distributions=tuple(
