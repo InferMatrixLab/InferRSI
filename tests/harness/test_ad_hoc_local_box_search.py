@@ -461,6 +461,7 @@ def _native_campaign(
     *,
     compound=False,
     release_old=False,
+    resident=False,
 ):
     repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
     repo.mkdir(parents=True)
@@ -585,6 +586,11 @@ def _native_campaign(
     configuration["quality"]["samples"] = 1
     configuration["objectives"] = [{**configuration["objectives"][0], "id": "latency"}]
     configuration["ranking"] = ["latency"]
+    if resident:
+        configuration["box_resident"] = {
+            "enabled": True,
+            "idle_timeout_seconds": 60.0,
+        }
     configuration["box_enrollment_mode"] = ENROLLMENT_AD_HOC_LOCAL
     configuration["box_local_spec"] = {
         "device": "cpu-native-device",
@@ -592,7 +598,7 @@ def _native_campaign(
         "module_path": "native_fixture.py",
         "targets": ["render_token"],
         "workload": "generate",
-        "workload_input": {"prompt": "eager", "sampling_params": {"max_tokens": 2}},
+        "workload_input": {"prompt": "graph-narrow", "sampling_params": {"max_tokens": 2}},
         "reset_items": ["kv_cache"],
         "warmup_requests": 1,
         "participant": "worker-0",
@@ -1103,7 +1109,7 @@ def test_local_box_search_spec_release_old_validation_forwarding_and_rejects_reu
         "module_path": "native_fixture.py",
         "targets": ["render_token"],
         "workload": "generate",
-        "workload_input": {"prompt": "eager", "sampling_params": {"max_tokens": 2}},
+        "workload_input": {"prompt": "graph-narrow", "sampling_params": {"max_tokens": 2}},
         "reset_items": ["kv_cache"],
         "warmup_requests": 1,
         "participant": "worker-0",
@@ -1235,6 +1241,59 @@ def test_native_vllm_box_search_release_old_uninstall_recapture_and_core_only_sk
     assert "release_old" not in un0
     assert un0["captured_sizes"] == [1, 2]
     assert un0["eager_sizes"] == []
+
+    # 1b. Resident NativeVllmBoxSearch with release_old=True and graph-narrow:
+    #     after candidate uninstall recaptures parent bucket [1], the follow-up batch reuses the
+    #     same live service and replays the recaptured parent graph (replay_buckets={"1": 2},
+    #     2 replay calls per rank / 4 aggregated, eager_calls=0, latency=100.0) instead of
+    #     falling back to eager mode.
+    from inferrsi.harness.executor.serving.box_resident import retire_resident_box
+
+    res_dir = tmp_path / "resident_release_old_replay"
+    res_dir.mkdir()
+    root_res, _, (cand_res, _), lease_res = _native_campaign(
+        res_dir, release_old=True, resident=True,
+    )
+    try:
+        batch1 = _op(
+            ScreenServiceCandidates(session=root_res, candidates=(cand_res,)),
+            box_search_profiles=None,
+            box_search_lease=lease_res,
+        )
+        assert batch1["status"] == "completed", batch1
+        assert batch1["resident_state"] == "idle_ready"
+        b1_uninstall = batch1["attempts"][1]["execution"]["box"]["uninstall"]["details"][
+            "participants"
+        ]["workers/rank0"]["graphs"]
+        assert b1_uninstall["release_old"] is True
+        assert b1_uninstall["captured_sizes"] == [1]
+        assert b1_uninstall["eager_sizes"] == [2]
+        assert "graphs_released" not in b1_uninstall
+
+        batch2 = _op(
+            ScreenServiceCandidates(session=root_res, candidates=(cand_res,)),
+            box_search_profiles=None,
+            box_search_lease=lease_res,
+        )
+        assert batch2["status"] == "completed", batch2
+        assert batch2["resident_reused"] is True
+        assert batch2["instance_id"] == batch1["instance_id"]
+        b2_parent_exec = batch2["attempts"][0]["execution"]
+        assert b2_parent_exec["measurements"]["values"]["latency"] == 100.0
+        b2_parent_check = b2_parent_exec["box"]["check"]["details"]
+        assert b2_parent_check["replay_buckets"] == {"1": 2}
+        b2_witness = b2_parent_check["witnesses"]["native_fixture:render_token"]
+        assert b2_witness["hit"] is True
+        assert b2_witness["replay_calls"] == 4
+        assert b2_witness["eager_calls"] == 0
+        for rank in ("workers/rank0", "workers/rank1"):
+            gw = b2_parent_check["participants"][rank]["graph_witnesses"][
+                "native_fixture:render_token"
+            ]
+            assert gw["replay_calls"] == 2
+            assert gw["eager_calls"] == 0
+    finally:
+        retire_resident_box(root_res)
 
     # 2. Compound NativeVllmBoxSearch with release_old=True:
     #    - Core-only candidate (workers abstain -> no graphs released on install) skips uninstall
@@ -1369,6 +1428,9 @@ def test_native_vllm_box_search_release_old_uninstall_recapture_and_core_only_sk
              "targets": ["core_value"]},
         ],
         "workload": "generate",
+        # Compound parent check validates all enrolled targets on epoch 0, where FakeManager's
+        # startup graphs have no Box capture records yet; _NATIVE_PROTOCOL_SCRIPT still sends
+        # "graph-narrow" for measure/quality requests.
         "workload_input": {"prompt": "eager", "sampling_params": {"max_tokens": 2}},
         "reset_items": ["kv_cache"],
         "warmup_requests": 1,
@@ -1454,8 +1516,8 @@ def test_native_vllm_box_search_release_old_uninstall_recapture_and_core_only_sk
     assert "pool_reused" not in w_uninstall
     assert worker_box["parent_restored"] is True
 
-    # Follow-up core-only attempt right after worker uninstall replays the recaptured parent graph
-    # (latency 100.0) and again skips uninstall recapture cleanly.
+    # Follow-up core-only attempt right after worker uninstall sees parent latency (100.0)
+    # on its graph-narrow measure request and again skips uninstall recapture cleanly.
     after_exec = res["attempts"][3]["execution"]
     assert after_exec["measurements"]["values"]["latency"] == 100.0
     after_box = after_exec["box"]

@@ -52,7 +52,14 @@ def _has_captured_speculator_graphs(runner, *, managed_managers: Iterable[Any] =
 
 
 def _draft_workspace_context(runner: Any):
-    """Enter vLLM's draft workspace lane when configured on the model runner."""
+    """Enter vLLM's draft workspace lane when configured on the model runner.
+
+    When ``vllm.v1.worker.workspace`` is absent (older vLLM builds without workspace lanes),
+    lane ``0`` degrades to ``nullcontext()`` while any non-zero lane fails closed with
+    ``rebuild_failed``. If the module is present but ``use_workspace_lane`` is not callable,
+    fail closed for any configured lane (including ``0``) because the upstream API shape is
+    unexpected.
+    """
     draft_lane = getattr(runner, "_draft_workspace_lane", None)
     if draft_lane is None:
         return nullcontext()
