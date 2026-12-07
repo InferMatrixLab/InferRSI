@@ -9,6 +9,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -1113,3 +1114,205 @@ def test_batch1_failure_persists_updated_post_launch_instance_id_matching_search
     assert persisted["service_pid"] == 424242
     assert persisted["service_pgid"] == 424242
     assert persisted["instance_id"] == live_instance_id
+
+
+def test_reconcile_resident_cleanup_allows_missing_service_owner_and_blocks_nonregular(tmp_path):
+    from inferrsi.harness.executor.serving import box_resident
+
+    root, _, _, profile, _, lease = _resident_campaign(tmp_path)
+    exited_sup = subprocess.Popen(
+        [sys.executable, "-c", "pass"],
+        start_new_session=True,
+    )
+    exited_sup.wait(timeout=5.0)
+    resident_rel = "search/resident-pre-spawn"
+    resident_dir = root / resident_rel
+    service_dir = resident_dir / "service"
+    service_dir.mkdir(parents=True)
+    service_owner_path = service_dir / "owner.json"
+    lease.quarantine(profile.device, "spawn failed before creating service owner")
+    box_resident.write_owner_record(
+        root,
+        {
+            "schema_version": box_resident.RESIDENT_SCHEMA_VERSION,
+            "mode": box_resident.RESIDENT_MODE,
+            "state": "unverified_terminal",
+            "path": resident_rel,
+            "supervisor_nonce": "pre-spawn-nonce",
+            "supervisor_pid": exited_sup.pid,
+            "supervisor_pgid": exited_sup.pid,
+            "service_id": "pre-spawn-service",
+            "instance_id": "pre-spawn-instance",
+            "lease_id": "pre-spawn-lease",
+            "device": profile.device,
+            "lease_dir": str(lease.directory.resolve()),
+        },
+    )
+    proof_path = tmp_path / "pre-spawn-proof.json"
+    atomic_write_json(
+        proof_path,
+        {
+            "schema_version": 1,
+            "status": "completed",
+            "domain_empty": True,
+            "instance_id": "pre-spawn-instance",
+            "lease_id": "pre-spawn-lease",
+            "service_id": "pre-spawn-service",
+            "device": profile.device,
+            "lease_dir": str(lease.directory.resolve()),
+        },
+    )
+
+    service_owner_path.mkdir()
+    with pytest.raises(ValueError, match="regular JSON file"):
+        _op(RecoverSession(session=root, cleanup_receipt=proof_path))
+    assert read_owner_record(root)["state"] == "unverified_terminal"
+    service_owner_path.rmdir()
+
+    service_owner_path.symlink_to(tmp_path / "missing-target-owner.json")
+    with pytest.raises(ValueError, match="Symbolic"):
+        _op(RecoverSession(session=root, cleanup_receipt=proof_path))
+    assert read_owner_record(root)["state"] == "unverified_terminal"
+    service_owner_path.unlink()
+
+    service_owner_path.write_text("{corrupt", encoding="utf-8")
+    with pytest.raises(ValueError, match="unreadable"):
+        _op(RecoverSession(session=root, cleanup_receipt=proof_path))
+    assert read_owner_record(root)["state"] == "unverified_terminal"
+
+    service_owner_path.write_text("[" * 2000 + "]" * 2000, encoding="utf-8")
+    with pytest.raises(ValueError, match="unreadable"):
+        _op(RecoverSession(session=root, cleanup_receipt=proof_path))
+    assert read_owner_record(root)["state"] == "unverified_terminal"
+
+    deep_proof_path = tmp_path / "deep-proof.json"
+    deep_proof_path.write_text("[" * 2000 + "]" * 2000, encoding="utf-8")
+    with pytest.raises(ValueError, match="unreadable"):
+        _op(RecoverSession(session=root, cleanup_receipt=deep_proof_path))
+    assert read_owner_record(root)["state"] == "unverified_terminal"
+
+    shutil.rmtree(service_dir)
+    service_dir.write_text("not-a-directory", encoding="utf-8")
+    with pytest.raises(ValueError, match="unreadable"):
+        _op(RecoverSession(session=root, cleanup_receipt=proof_path))
+    assert read_owner_record(root)["state"] == "unverified_terminal"
+    service_dir.unlink()
+
+    assert not service_owner_path.exists()
+    recovered = _op(RecoverSession(session=root, cleanup_receipt=proof_path))
+    assert recovered["state"] == "active"
+    assert recovered["resident_reconciled"]["quarantine_cleared"] is True
+    assert not (root / "service-search-owner.json").exists()
+    with lease.acquire(profile.device):
+        pass
+
+
+def test_retire_resident_box_waits_for_supervisor_lease_release_and_fails_closed(
+    tmp_path, monkeypatch,
+):
+    from inferrsi.harness.executor.serving import box_resident
+
+    root, _, _, profile, _, lease = _resident_campaign(tmp_path)
+    exited_sup = subprocess.Popen(
+        [sys.executable, "-c", "pass"],
+        start_new_session=True,
+    )
+    exited_sup.wait(timeout=5.0)
+    monkeypatch.setattr(
+        box_resident,
+        "_rpc",
+        lambda *_args, **_kwargs: {
+            "ok": True,
+            "retired": True,
+            "cleanup_verified": True,
+            "domain_empty": True,
+        },
+    )
+
+    def _write_idle(**overrides) -> None:
+        record = {
+            "schema_version": box_resident.RESIDENT_SCHEMA_VERSION,
+            "mode": box_resident.RESIDENT_MODE,
+            "state": "idle_ready",
+            "path": "search/resident-retire-wait",
+            "supervisor_nonce": "retire-wait-nonce",
+            "supervisor_socket": str(tmp_path / "fake.sock"),
+            "supervisor_pid": exited_sup.pid,
+            "supervisor_pgid": exited_sup.pid,
+            "service_id": "retire-wait-service",
+            "instance_id": "retire-wait-instance",
+            "lease_id": "retire-wait-lease",
+            "device": profile.device,
+            "lease_dir": str(lease.directory.resolve()),
+        }
+        record.update(overrides)
+        box_resident.write_owner_record(root, record)
+
+    _write_idle()
+    acquired = threading.Event()
+    released = threading.Event()
+
+    def _hold_temporarily() -> None:
+        with lease.acquire(profile.device):
+            acquired.set()
+            time.sleep(0.2)
+        released.set()
+
+    holder = threading.Thread(target=_hold_temporarily, daemon=True)
+    holder.start()
+    try:
+        assert acquired.wait(timeout=5.0)
+        assert retire_resident_box(root, timeout=5.0) is True
+        assert released.is_set()
+    finally:
+        holder.join(timeout=5.0)
+    assert not (root / "service-search-owner.json").exists()
+    with lease.acquire(profile.device):
+        pass
+
+    zombie_holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import subprocess, sys, time; "
+                "p = subprocess.Popen([sys.executable, '-c', 'pass']); "
+                "time.sleep(0.15); "
+                "print(p.pid, flush=True); "
+                "time.sleep(30)"
+            ),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert zombie_holder.stdout is not None
+        zombie_pid = int(zombie_holder.stdout.readline().strip())
+        _write_idle(supervisor_pid=zombie_pid, supervisor_pgid=zombie_pid)
+        assert retire_resident_box(root, timeout=2.0) is True
+        assert not (root / "service-search-owner.json").exists()
+    finally:
+        zombie_holder.kill()
+        zombie_holder.wait(timeout=5.0)
+
+    _write_idle()
+    with lease.acquire(profile.device):
+        assert retire_resident_box(root, timeout=0.15) is False
+    stuck = read_owner_record(root)
+    assert stuck is not None
+    assert stuck["state"] == "unverified_terminal"
+    assert "release device lease" in stuck.get("terminal_reason", "")
+
+    symlink_lease_dir = tmp_path / "lease-link"
+    symlink_lease_dir.symlink_to(lease.directory)
+    for bad_fields in (
+        {"lease_dir": None},
+        {"device": None},
+        {"lease_dir": str(tmp_path / "nonexistent-lease-dir")},
+        {"lease_dir": str(symlink_lease_dir)},
+    ):
+        _write_idle(**bad_fields)
+        assert retire_resident_box(root, timeout=0.2) is False
+        failed_rec = read_owner_record(root)
+        assert failed_rec is not None
+        assert failed_rec["state"] == "unverified_terminal"

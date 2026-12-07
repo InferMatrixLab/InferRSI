@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -110,15 +111,24 @@ def _persist_live_owner_identity(
 
 
 def _read_service_owner_receipt(root: Path, record: dict) -> dict | None:
-    resident_dir = service_io.safe_path(root, record.get("path"))
-    owner_path = service_io.safe_path(resident_dir, "service/owner.json")
-    if not owner_path.exists():
+    try:
+        resident_dir = service_io.safe_path(root, record.get("path"))
+        owner_path = service_io.safe_path(resident_dir, "service/owner.json")
+    except OSError as error:
+        raise ValueError("Recorded resident service owner receipt is unreadable") from error
+    try:
+        st = owner_path.lstat()
+    except FileNotFoundError:
         return None
-    if not owner_path.is_file():
+    except OSError as error:
+        raise ValueError("Recorded resident service owner receipt is unreadable") from error
+    if not stat.S_ISREG(st.st_mode):
         raise ValueError("Recorded resident service owner receipt must be a regular JSON file")
+    if st.st_size > service_io.JSON_SIZE_LIMIT:
+        raise ValueError("Recorded resident service owner receipt exceeds size limit")
     try:
         data = json.loads(owner_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as error:
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as error:
         raise ValueError("Recorded resident service owner receipt is unreadable") from error
     if not isinstance(data, dict):
         raise ValueError("Recorded resident service owner receipt must be a JSON object")
@@ -1075,6 +1085,47 @@ def resident_binding(
     }
 
 
+def _reap_child_nonblocking(pid: int) -> None:
+    waitpid = getattr(os, "waitpid", None)
+    wnohang = getattr(os, "WNOHANG", None)
+    if waitpid is None or wnohang is None or pid == os.getpid():
+        return
+    try:
+        waitpid(pid, wnohang)
+    except OSError:
+        pass
+
+
+def _wait_supervisor_release(record: dict, deadline: float) -> bool:
+    sup_pid = _positive_int(record.get("supervisor_pid"))
+    lease_dir_raw = _nonempty_str(record.get("lease_dir"))
+    device = _nonempty_str(record.get("device"))
+    if lease_dir_raw is None or device is None:
+        return False
+    lease_dir = Path(lease_dir_raw)
+    try:
+        if lease_dir.is_symlink() or not lease_dir.is_dir():
+            return False
+    except OSError:
+        return False
+    lease = DeviceLease(lease_dir)
+    while True:
+        if sup_pid is not None:
+            _reap_child_nonblocking(sup_pid)
+        try:
+            with lease.acquire(device):
+                if sup_pid is not None:
+                    _reap_child_nonblocking(sup_pid)
+                return True
+        except LeaseError:
+            pass
+        except OSError:
+            return False
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
+
+
 def retire_resident_box(root: Path, *, timeout: float = 20.0) -> bool:
     """Synchronously retire an idle_ready resident Box under the caller's session lock.
 
@@ -1094,6 +1145,7 @@ def retire_resident_box(root: Path, *, timeout: float = 20.0) -> bool:
                 root, record, f"resident owner found in non-idle state {state!r}"
             )
         return False
+    deadline = time.monotonic() + max(0.1, timeout)
     write_owner_record(root, {**record, "state": "retiring"})
     try:
         reply = _rpc(
@@ -1104,7 +1156,7 @@ def retire_resident_box(root: Path, *, timeout: float = 20.0) -> bool:
                 "instance_id": record.get("instance_id"),
                 "lease_id": record.get("lease_id"),
             },
-            timeout=timeout,
+            timeout=max(0.1, deadline - time.monotonic()),
         )
     except (OSError, BoxSearchError, ValueError, KeyError) as error:
         _mark_unverified_terminal(root, record, f"resident supervisor unreachable: {error}")
@@ -1114,6 +1166,13 @@ def retire_resident_box(root: Path, *, timeout: float = 20.0) -> bool:
         and reply.get("cleanup_verified") is True
         and reply.get("domain_empty") is True
     ):
+        if not _wait_supervisor_release(record, deadline):
+            _mark_unverified_terminal(
+                root,
+                record,
+                "resident supervisor did not release device lease before timeout",
+            )
+            return False
         owner_path.unlink(missing_ok=True)
         return True
     reason = reply.get("cleanup_error") or reply.get("error") or "resident domain_empty unverified"
@@ -1148,11 +1207,17 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
     if record.get("state") == "idle_ready":
         return None
     receipt_path = Path(cleanup_receipt)
-    if receipt_path.is_symlink() or not receipt_path.is_file():
+    try:
+        receipt_stat = receipt_path.lstat()
+    except OSError as error:
+        raise ValueError("Resident cleanup receipt must be a regular JSON file") from error
+    if not stat.S_ISREG(receipt_stat.st_mode):
         raise ValueError("Resident cleanup receipt must be a regular JSON file")
+    if receipt_stat.st_size > service_io.JSON_SIZE_LIMIT:
+        raise ValueError("Resident cleanup receipt exceeds size limit")
     try:
         proof = json.loads(receipt_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as error:
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as error:
         raise ValueError("Resident cleanup receipt is unreadable") from error
     if not isinstance(proof, dict):
         raise ValueError("Resident cleanup receipt must be a JSON object")

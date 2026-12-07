@@ -1113,6 +1113,7 @@ def execute_service_search(
                 OWNER_RECORD_NAME,
                 _merge_owner_identity,
                 _read_service_owner_receipt,
+                _wait_supervisor_release,
                 is_resident_record,
                 read_owner_record,
                 verify_and_acquire_resident,
@@ -1201,7 +1202,22 @@ def execute_service_search(
                         },
                     )
                 elif summary["state"] == "absent" and result["cleanup_verified"]:
-                    (root / OWNER_RECORD_NAME).unlink(missing_ok=True)
+                    if _wait_supervisor_release(merged_owner, time.monotonic() + 10.0):
+                        (root / OWNER_RECORD_NAME).unlink(missing_ok=True)
+                    else:
+                        result["resident_state"] = "unverified_terminal"
+                        result["cleanup_verified"] = False
+                        result["cleanup_error"] = (
+                            "resident supervisor did not release device lease before timeout"
+                        )
+                        write_owner_record(
+                            root,
+                            {
+                                **merged_owner,
+                                "state": "unverified_terminal",
+                                "terminal_reason": result["cleanup_error"],
+                            },
+                        )
                 else:
                     if (
                         merged_owner.get("service_pid") is None
