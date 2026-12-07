@@ -133,6 +133,108 @@ def _conflicts(conditions, expected, args, *, lifetime):
     return conflicts
 
 
+def _plan_stages(plan):
+    settings = plan["evaluation_settings"]
+    transitions = plan.get("stage_transitions", [])
+    initial_id = (
+        settings.get("staged_evaluation", {}).get("initial_stage_id")
+        if transitions else None
+    ) or "initial"
+    return [(initial_id, settings), *((row["stage_id"], row["settings"]) for row in transitions)]
+
+
+def _stage_box_state(stage):
+    if not any(key.startswith("box_") for key in stage):
+        return None
+    raw_mode = stage.get("box_enrollment_mode")
+    has_profile = "box_search_profile" in stage
+    profile = stage.get("box_search_profile")
+    valid_profile = isinstance(profile, str) and bool(profile.strip())
+    has_local_spec = "box_local_spec" in stage
+    local_spec = stage.get("box_local_spec")
+    valid_local_spec = isinstance(local_spec, dict) and bool(local_spec)
+
+    if "box_enrollment_mode" not in stage:
+        if has_local_spec:
+            return "conflicting_box_enrollment_policy"
+        if valid_profile:
+            return "registered_profile"
+        return "incomplete_box_configuration"
+    if raw_mode == "registered_profile":
+        if has_local_spec:
+            return "conflicting_box_enrollment_policy"
+        if valid_profile:
+            return "registered_profile"
+        return "missing_box_search_profile"
+    if raw_mode == "ad_hoc_local_search_only":
+        if has_profile:
+            return "conflicting_box_enrollment_policy"
+        if valid_local_spec:
+            return "ad_hoc_local_search_only"
+        return "missing_box_local_spec"
+    return (
+        raw_mode
+        if isinstance(raw_mode, str) and raw_mode.strip()
+        else "invalid_box_enrollment_mode"
+    )
+
+
+def _box_conflicts(plan, conditions, *, lifetime):
+    approved_box = conditions.get(intake.HOT_RELOAD_BOX, "off")
+    stages = _plan_stages(plan)
+    if approved_box != "screen_only":
+        conflicts = []
+        for stage_id, stage in stages:
+            state = _stage_box_state(stage)
+            if state is not None:
+                conflicts.append({
+                    "field": intake.HOT_RELOAD_BOX,
+                    "approved": approved_box,
+                    "actual": state,
+                    "stage": stage_id,
+                })
+        return conflicts
+
+    if (
+        lifetime != "attempt"
+        or plan.get("comparison", {}).get("protocol") != "reference_then_candidate"
+    ):
+        return [{
+            "field": intake.HOT_RELOAD_BOX,
+            "approved": "screen_only",
+            "actual": "off",
+        }]
+
+    approved_mode = conditions.get(intake.BOX_ENROLLMENT_MODE)
+    conflicts = []
+    initial_id, initial_stage = stages[0]
+    initial_state = _stage_box_state(initial_stage)
+    if initial_state is None:
+        conflicts.append({
+            "field": intake.HOT_RELOAD_BOX,
+            "approved": "screen_only",
+            "actual": "off",
+            "stage": initial_id,
+        })
+    elif initial_state != approved_mode:
+        conflicts.append({
+            "field": intake.BOX_ENROLLMENT_MODE,
+            "approved": approved_mode,
+            "actual": initial_state,
+            "stage": initial_id,
+        })
+    for stage_id, stage in stages[1:]:
+        state = _stage_box_state(stage)
+        if state is not None and state != approved_mode:
+            conflicts.append({
+                "field": intake.BOX_ENROLLMENT_MODE,
+                "approved": approved_mode,
+                "actual": state,
+                "stage": stage_id,
+            })
+    return conflicts
+
+
 def _legacy_launch_conflict():
     return _blocked(
         "launch_conflict",
@@ -208,6 +310,7 @@ def _approval_handler(args, path, record, gate, destination):
         lifetime = plan["service_lifetime"]["scope"]
         launch, expected = _execution(plan, args, staged, conditions, legacy_service=legacy_service)
         conflicts = _conflicts(conditions, expected, args, lifetime=lifetime)
+        conflicts.extend(_box_conflicts(plan, conditions, lifetime=lifetime))
         if conflicts:
             if lifetime == "attempt" and any(
                 item["field"] == "acceptance.min_improvement_pct" for item in conflicts

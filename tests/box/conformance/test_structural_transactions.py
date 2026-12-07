@@ -3,6 +3,7 @@
 import importlib
 import linecache
 import sys
+import zipfile
 from contextlib import closing
 from pathlib import Path
 from time import monotonic
@@ -2059,3 +2060,157 @@ def test_failed_construction_leaking_new_closure_isolates(setup, action):
         create=creating,
     )
     assert box.install(leak_fail)["code"] == "in_doubt" and box.isolated and len(leaked) == 1
+
+
+def test_unloaded_package_from_import_enforces_allowed_import_policy(setup, tmp_path, monkeypatch):
+    module, _, endpoint, box = setup
+    suffix = uuid4().hex[:8]
+    pkg = f"allowed_pkg_{suffix}"
+    ns_pkg = f"ns_pkg_{suffix}"
+    zip_pkg = f"zip_pkg_{suffix}"
+    rel_pkg = f"{module.__package__}.rel_sub"
+    marker = tmp_path / "import_executed.txt"
+    touch_marker = (
+        f"from pathlib import Path\n"
+        f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\n"
+    )
+
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text(touch_marker + "PUBLIC = 7\n", encoding="utf-8")
+    (pkg_dir / "forbidden.py").write_text(touch_marker + "SECRET = 99\n", encoding="utf-8")
+    sub_dir = pkg_dir / "sub"
+    sub_dir.mkdir()
+    (sub_dir / "__init__.py").write_text(touch_marker + "SUB_PUBLIC = 11\n", encoding="utf-8")
+    (sub_dir / "forbidden.py").write_text(touch_marker + "SUB_SECRET = 88\n", encoding="utf-8")
+    ns_sub_dir = pkg_dir / "ns_sub"
+    ns_sub_dir.mkdir()
+    (ns_sub_dir / "forbidden.py").write_text(
+        touch_marker + "NS_SUB_SECRET = 77\n", encoding="utf-8"
+    )
+
+    ns_dir = tmp_path / ns_pkg
+    ns_dir.mkdir()
+    (ns_dir / "forbidden.py").write_text(touch_marker + "NS_SECRET = 66\n", encoding="utf-8")
+    (ns_dir / "allowed_mod.py").write_text("NS_PUBLIC = 17\n", encoding="utf-8")
+
+    archive = tmp_path / f"{zip_pkg}.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr(f"{zip_pkg}/__init__.py", touch_marker + "ZIP_PUBLIC = 19\n")
+        bundle.writestr(f"{zip_pkg}/forbidden.py", touch_marker + "ZIP_SECRET = 44\n")
+
+    rel_dir = Path(module.__file__).parent / "rel_sub"
+    rel_dir.mkdir()
+    (rel_dir / "__init__.py").write_text(touch_marker + "REL_PUBLIC = 13\n", encoding="utf-8")
+    (rel_dir / "forbidden.py").write_text(touch_marker + "REL_SECRET = 55\n", encoding="utf-8")
+
+    monkeypatch.syspath_prepend(str(archive))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    endpoint.log.allowed_import = {
+        pkg,
+        f"{pkg}.sub",
+        f"{pkg}.ns_sub",
+        ns_pkg,
+        f"{ns_pkg}.allowed_mod",
+        zip_pkg,
+        rel_pkg,
+    }.__contains__
+
+    try:
+        before_cache = dict(sys.path_importer_cache)
+        denied_cases = [
+            (f"from {pkg} import forbidden\n", (pkg, f"{pkg}.forbidden")),
+            (f"from {pkg}.sub import forbidden\n", (pkg, f"{pkg}.sub", f"{pkg}.sub.forbidden")),
+            (
+                f"from {pkg}.ns_sub import forbidden\n",
+                (pkg, f"{pkg}.ns_sub", f"{pkg}.ns_sub.forbidden"),
+            ),
+            (f"from {ns_pkg} import forbidden\n", (ns_pkg, f"{ns_pkg}.forbidden")),
+            (f"from {zip_pkg} import forbidden\n", (zip_pkg, f"{zip_pkg}.forbidden")),
+            ("from .rel_sub import forbidden\n", (rel_pkg, f"{rel_pkg}.forbidden")),
+        ]
+        for index, (stmt, unloaded) in enumerate(denied_cases):
+            candidate = patch(box, module.__name__, stmt + BASE, name=f"deny-{index}")
+            assert box.install(candidate)["code"] == "restart_required"
+            assert all(mod_name not in sys.modules for mod_name in unloaded)
+            assert not marker.exists()
+        assert sys.path_importer_cache == before_cache
+
+        ok_top = patch(
+            box,
+            module.__name__,
+            f"from {pkg} import PUBLIC\n" + BASE.replace("return x + G", "return x + PUBLIC"),
+            name="allow-top",
+        )
+        assert box.install(ok_top)["code"] == "ok" and module.value(1) == 8
+        assert marker.exists()
+        assert box.uninstall()["code"] == "ok" and pkg not in sys.modules
+
+        ok_sub = patch(
+            box,
+            module.__name__,
+            f"from {pkg}.sub import SUB_PUBLIC\n"
+            + BASE.replace("return x + G", "return x + SUB_PUBLIC"),
+            name="allow-sub",
+        )
+        assert box.install(ok_sub)["code"] == "ok" and module.value(1) == 12
+        assert box.uninstall()["code"] == "ok" and f"{pkg}.sub" not in sys.modules
+
+        ok_ns = patch(
+            box,
+            module.__name__,
+            f"from {ns_pkg} import allowed_mod\n"
+            + BASE.replace("return x + G", "return x + allowed_mod.NS_PUBLIC"),
+            name="allow-ns",
+        )
+        assert box.install(ok_ns)["code"] == "ok" and module.value(1) == 18
+        assert (
+            box.uninstall()["code"] == "ok"
+            and ns_pkg not in sys.modules
+            and f"{ns_pkg}.allowed_mod" not in sys.modules
+        )
+
+        ok_zip = patch(
+            box,
+            module.__name__,
+            f"from {zip_pkg} import ZIP_PUBLIC\n"
+            + BASE.replace("return x + G", "return x + ZIP_PUBLIC"),
+            name="allow-zip",
+        )
+        assert box.install(ok_zip)["code"] == "ok" and module.value(1) == 20
+        assert box.uninstall()["code"] == "ok" and zip_pkg not in sys.modules
+
+        std_pkg, std_sub = next(
+            pair
+            for pair in (("wsgiref", "headers"), ("xmlrpc", "client"), ("pydoc_data", "topics"))
+            if pair[0] not in sys.modules
+        )
+        ok_std = patch(
+            box,
+            module.__name__,
+            f"from {std_pkg} import {std_sub}\n"
+            + BASE.replace("return x + G", f"return x + int({std_sub} is not None)"),
+            name="allow-stdlib",
+        )
+        assert box.install(ok_std)["code"] == "ok" and module.value(1) == 2
+        assert (
+            box.uninstall()["code"] == "ok"
+            and std_pkg not in sys.modules
+            and f"{std_pkg}.{std_sub}" not in sys.modules
+        )
+    finally:
+        for key in list(sys.modules):
+            if (
+                key == pkg
+                or key.startswith(f"{pkg}.")
+                or key == ns_pkg
+                or key.startswith(f"{ns_pkg}.")
+                or key == zip_pkg
+                or key.startswith(f"{zip_pkg}.")
+                or key == rel_pkg
+                or key.startswith(f"{rel_pkg}.")
+            ):
+                sys.modules.pop(key, None)
+        sys.path_importer_cache.pop(str(archive), None)
+        sys.path_importer_cache.pop(str(tmp_path), None)
+        importlib.invalidate_caches()

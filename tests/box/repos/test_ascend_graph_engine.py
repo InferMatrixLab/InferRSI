@@ -167,3 +167,25 @@ def test_verify_fails_closed_if_speculator_captures_graphs_after_init(monkeypatc
     ) as exc:
         engine.verify()
     assert exc.value.code == "restart_required"
+
+
+def test_synchronize_fails_closed_when_stream_still_capturing(monkeypatch):
+    _install_vllm_stubs(monkeypatch)
+    worker = _make_worker()
+    sync_calls = []
+
+    class _CapturingBackend(_FakeBackend):
+        def device_context(self, _worker):
+            return nullcontext()
+
+        def is_stream_capturing(self):
+            return True
+
+        def synchronize(self, _worker):
+            sync_calls.append(True)
+
+    engine = AscendGraphEngine(_CapturingBackend(), worker, config=SimpleNamespace())
+    with pytest.raises(BoxError, match="ACLGraph stream is still capturing") as exc:
+        engine.synchronize()
+    assert exc.value.code == "in_doubt"
+    assert sync_calls == []

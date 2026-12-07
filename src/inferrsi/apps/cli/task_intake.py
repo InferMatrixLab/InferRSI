@@ -321,6 +321,8 @@ def _render_brief(view: dict) -> list[str]:
             *(f"Required for final retest: {minimum}" for minimum in brief.get("final_minima", [])),
             *candidate_lines,
             f"Accuracy on {brief['benchmark']}: {brief['quality_gate']}",
+            *([f"Box screening: {brief['box_screening']['summary']}"]
+              if "box_screening" in brief else []),
             *(f"  {key}: {value}" for key, value in brief["conditions"].items()),
             *([json.dumps(brief["campaign_launch"], ensure_ascii=False, indent=2)]
               if "campaign_launch" in brief else [])]

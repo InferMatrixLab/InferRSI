@@ -67,6 +67,13 @@ collect missing evidence without silently relaxing a user requirement.
 For measurements, prepare the actual launch options with
 `session start project --prepare-intake --intake <record.json>` before the
 final brief. Resolve reported mismatches. Preparation starts no measurements.
+Omit optional `protocol.hot_reload_box` (default `off`) unless the user
+explicitly asks for Box screening so non-Box cards and briefs stay unchanged;
+explicit `screen_only` requires user confirmation of
+`protocol.box_enrollment_mode` (`registered_profile` or
+`ad_hoc_local_search_only`) and read-back of `task_brief.box_screening`
+(`qualification: search_only`, no silent downgrade, mandatory cold baseline
+and final).
 At `brief_review: awaiting_confirmation`, read back the complete
 `task_brief.conditions` and prepared `campaign_launch`. Use a separate native
 card to ask for explicit approval even when the initial request was complete.
@@ -91,7 +98,13 @@ starting line in a separate tool call before the first `find`. When the frozen
 knowledge condition allows retrieval, follow the
 [managed-round evidence workflow](references/evidence-and-attribution.md#for-managed-rounds).
 Submit each hypothesis and candidate with `session round`, read feedback and
-retain failed rounds. For a Codex rollout, close the search archive after each round
+retain failed rounds. When the approved brief enables Box `screen_only`,
+`session screen-candidates` may screen `>= 1` committed single-module candidates
+under an absolute `INFERRSI_BOX_LEASE_DIR` (`--box-profile` and optional
+matching `--box-lease-dir` for `registered_profile`; frozen local spec without
+`--box-profile` for `ad_hoc_local_search_only`) with no silent downgrade;
+screening records stay `search_only` and require independent cold `session round`
+and `session final`. For a Codex rollout, close the search archive after each round
 using the linked procedure. Collect profiles within the approved scope.
 Use `up_to` for a limit or `exact` for fixed rounds. Reserve time for independent
 `session final`. For early stop, supply `--reason <why>` to retest the retained

@@ -7,13 +7,10 @@ from typing import Any
 
 from ...protocol import BoxError
 
-_PARALLEL_ATTRS = (
-    "data_parallel_size",
-    "tensor_parallel_size",
+_NON_DP_FACTORS = (
     "pipeline_parallel_size",
+    "tensor_parallel_size",
     "sequence_parallel_size",
-    "ulysses_degree",
-    "ring_degree",
     "cfg_parallel_size",
 )
 
@@ -86,6 +83,95 @@ def detect_diffusion_graph_mode(worker: Any) -> str | None:
     return None
 
 
+def _parallel_dimension(parallel: Any, name: str) -> int:
+    value = getattr(parallel, name, 1)
+    if value is None:
+        return 1
+    if type(value) is not int or value < 1:
+        raise BoxError(
+            "restart_required",
+            f"diffusion parallel {name} must be a positive integer, got {value!r}",
+        )
+    return value
+
+
+def diffusion_parallel_dimensions(od_config: Any) -> dict[str, int]:
+    """Return the vLLM-Omni parallelism factors that multiply to the world size.
+
+    Pinned to vLLM-Omni ``06a28821`` (``vllm_omni/diffusion/data.py``):
+    ``num_gpus == PP x DP x TP x SP x CFG``, where
+    ``SP == ulysses_degree x ring_degree x allgather_degree``.
+    ``allgather_degree > 1`` composes with ``ulysses_degree > 1`` when
+    ``ring_degree == 1``, and is mutually exclusive with ``ring_degree > 1``.
+    ``sequence_parallel_size`` defaults to ``None`` on ``DiffusionParallelConfig``
+    and is resolved in ``__post_init__`` to that product.
+    """
+    parallel = getattr(od_config, "parallel_config", None)
+    if parallel is None:
+        return dict.fromkeys(("data_parallel_size", *_NON_DP_FACTORS), 1)
+    allgather = _parallel_dimension(parallel, "allgather_degree")
+    ulysses = _parallel_dimension(parallel, "ulysses_degree")
+    ring = _parallel_dimension(parallel, "ring_degree")
+    if allgather > 1 and ring > 1:
+        raise BoxError(
+            "restart_required",
+            f"diffusion allgather_degree={allgather} cannot be composed with ring_degree={ring}",
+        )
+    sequence = ulysses * ring * allgather
+    declared = getattr(parallel, "sequence_parallel_size", None)
+    if declared is not None and declared != sequence:
+        raise BoxError(
+            "restart_required",
+            f"diffusion sequence_parallel_size {declared} disagrees with Ulysses "
+            f"{ulysses} x Ring {ring} x AllGather {allgather} = {sequence}",
+        )
+    dimensions = {name: _parallel_dimension(parallel, name) for name in _NON_DP_FACTORS}
+    dimensions["sequence_parallel_size"] = sequence
+    dimensions["data_parallel_size"] = _parallel_dimension(parallel, "data_parallel_size")
+    return dimensions
+
+
+def validate_diffusion_topology(od_config: Any, expected_num_gpus: int) -> dict[str, int]:
+    """Refuse topologies outside single-stage single-replica scope; return the factors."""
+    parallel = getattr(od_config, "parallel_config", None)
+    if parallel is None:
+        if expected_num_gpus != 1:
+            raise BoxError(
+                "restart_required",
+                f"diffusion stage has no parallel config but num_gpus={expected_num_gpus}",
+            )
+        return diffusion_parallel_dimensions(od_config)
+    if bool(getattr(parallel, "use_hsdp", False)):
+        raise BoxError(
+            "restart_required",
+            "HSDP shards weights across ranks, so the eager patch pilot cannot assume "
+            "full weights on every rank",
+        )
+    dimensions = diffusion_parallel_dimensions(od_config)
+    non_dp = 1
+    for name in _NON_DP_FACTORS:
+        non_dp *= dimensions[name]
+    if expected_num_gpus % non_dp:
+        raise BoxError(
+            "restart_required",
+            f"num_gpus {expected_num_gpus} is not a multiple of PP x TP x SP x CFG = {non_dp}",
+        )
+    replica = expected_num_gpus // non_dp
+    if dimensions["data_parallel_size"] != replica:
+        raise BoxError(
+            "restart_required",
+            f"data_parallel_size {dimensions['data_parallel_size']} does not match "
+            f"num_gpus // (PP x TP x SP x CFG) = {replica}",
+        )
+    if replica != 1:
+        raise BoxError(
+            "restart_required",
+            f"data_parallel_size {replica} is not admitted: one stage patches one replica, "
+            "so request routing and the witness policy stay single-replica",
+        )
+    return dimensions
+
+
 def validate_eager_diffusion_worker(
     worker: Any,
     *,
@@ -113,21 +199,7 @@ def validate_eager_diffusion_worker(
             f"diffusion worker num_gpus {num_gpus} differs from expected {expected_num_gpus}",
         )
 
-    if expected_num_gpus != 1:
-        raise BoxError(
-            "restart_required",
-            "eager diffusion pilot admits single-device num_gpus=1 only",
-        )
-
-    parallel = getattr(od_config, "parallel_config", None)
-    if parallel is not None:
-        for attr in _PARALLEL_ATTRS:
-            value = getattr(parallel, attr, 1)
-            if value is not None and value != 1:
-                raise BoxError(
-                    "restart_required",
-                    f"eager diffusion pilot requires {attr}=1, got {value}",
-                )
+    validate_diffusion_topology(od_config, expected_num_gpus)
 
     device = getattr(worker, "device", None)
     device_type = getattr(device, "type", None) or str(device).split(":", 1)[0]

@@ -140,7 +140,7 @@ def module_role(key: str) -> tuple[str, str]:
     return ("core", key[5:]) if key.startswith("core@") else ("worker", key)
 
 
-def install_rebuild(payload: dict) -> tuple[bool, tuple[int, ...] | None]:
+def _parse_rebuild_options(payload: dict) -> tuple[bool, tuple[int, ...] | None]:
     actions = payload.get("rebuild", ())
     if not isinstance(actions, (tuple, list)) or tuple(actions) not in ((), ("recapture",)):
         raise BoxError("invalid_request", "rebuild must be empty or contain recapture")
@@ -158,9 +158,33 @@ def install_rebuild(payload: dict) -> tuple[bool, tuple[int, ...] | None]:
     return True, tuple(sizes)
 
 
+def install_rebuild(payload: dict) -> tuple[bool, tuple[int, ...] | None, bool]:
+    rebuild, sizes = _parse_rebuild_options(payload)
+    release_old = payload.get("release_old", False)
+    if type(release_old) is not bool:
+        raise BoxError("invalid_request", "release_old must be a boolean")
+    if release_old and not rebuild:
+        raise BoxError("invalid_request", "release_old requires rebuild=['recapture']")
+    return rebuild, sizes, release_old
+
+
+def uninstall_rebuild(payload: dict) -> tuple[bool, tuple[int, ...] | None]:
+    if (
+        not isinstance(payload, dict)
+        or "patch_id" not in payload
+        or not set(payload) <= {"patch_id", "rebuild", "sizes"}
+    ):
+        raise BoxError("invalid_request", "unexpected object fields")
+    return _parse_rebuild_options(payload)
+
+
 def install_specs(payload: dict) -> tuple[str, tuple[PatchSpec, ...]]:
     install_rebuild(payload)
-    payload = {key: value for key, value in payload.items() if key not in {"rebuild", "sizes"}}
+    payload = {
+        key: value
+        for key, value in payload.items()
+        if key not in {"rebuild", "sizes", "release_old"}
+    }
     if "edits" not in payload:
         patch = PatchSpec.parse(payload)
         return patch.patch_id, (patch,)
@@ -179,9 +203,8 @@ def install_specs(payload: dict) -> tuple[str, tuple[PatchSpec, ...]]:
     return patch_id, edits
 
 
-def install_summary(payload: dict) -> dict:
-    patch_id, edits = install_specs(payload)
-    entries = [
+def edit_summaries(edits: tuple[PatchSpec, ...]) -> list[dict]:
+    return [
         {
             "module": module_key(role, edit.module),
             "targets": list(edit.targets),
@@ -193,6 +216,11 @@ def install_summary(payload: dict) -> dict:
         for edit in edits
         for role in (("worker", "core") if edit.role == "all" else (edit.role,))
     ]
+
+
+def install_summary(payload: dict) -> dict:
+    patch_id, edits = install_specs(payload)
+    entries = edit_summaries(edits)
     if "edits" not in payload and len(entries) == 1:
         return {"patch_id": patch_id, **entries[0]}
     return {"patch_id": patch_id, "edits": entries}

@@ -502,6 +502,22 @@ alignment padding, and DeepEP V2.6 SM-budget / EPLB hot-expert skew guidance
 remain Accelerator / MoE-pipeline guidance only; zero RAM/Host, SSD, Network or
 OS-control coverage credit is claimed.
 
+## MLA, FlashMLA, and sparse-MLA (DSA) kernel reasoning (candidate)
+
+| Resource | Stage / named mechanism | Canonical owner | Evidence boundary |
+| --- | --- | --- | --- |
+| Accelerator | Observe / Diagnose / Configure / Verify: absorbed-KV FP8/FP4 format generations (legacy Hopper V3.2 `656 B/token` vs DeepSeek-V4.1 SM100 `528 B`/`288 B`), token-level top-k DeepSeek Sparse Attention (DSA) prefill/decode API guards and transposed LSE, split-KV gating/metadata planning and partial-LSE reduction, FlashInfer Batch-MLA 9-backend auto policy and declarative `MLAPlanCapabilities` rejection guards (`skip_softmax` + `lse`, packed vs split views), SM90 all-FP8 decode, and `mla_kv_pack` FP8 packing | [reason-mla-kernels](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-mla-kernels/SKILL.md), with [KV formats and DSA contracts](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-mla-kernels/references/mla-kv-formats-and-dsa-contracts.md), [split-KV scheduling and dispatch](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-mla-kernels/references/split-kv-scheduling-and-dispatch.md) and [sources](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-mla-kernels/references/sources.md) | Source-derived CUDA SM90/SM100/SM103 candidate guidance (`empirical_validation=not_run`); MLA / FlashMLA / token-level top-k DSA delta only. `FlashMLA/csrc/ascend_kernels/` exists upstream at `98cea922` and is excluded as a readset boundary; 3-branch NSA training kernels and multi-kernel PDL/GDC overlap internals are excluded. No GPU compilation, numerical parity, profiling, or benchmark run. |
+
+This adds conditional CUDA MLA / FlashMLA / DeepSeek Sparse Attention (token-level
+top-k) reasoning guidance without new measured or green coverage. Foundational
+dense FlashAttention 1/2/3 paper principles stay with
+`diagnose-attention-bottlenecks`, dense Hopper SM90 mechanics stay with
+`reason-hopper-kernels`, dense Blackwell SM100 mechanics stay with
+`reason-blackwell-kernels`, and Fused MoE / grouped GEMM contracts stay with
+`reason-moe-kernels`. Historical dependency cards remain untouched. Device KV
+formats, tile scheduling, and backend dispatch remain Accelerator guidance only;
+zero Ascend/NPU, RAM/Host, SSD, Network, or OS-control coverage credit is claimed.
+
 ## DwarfStar source-derived execution/state graph
 
 | Resource | Stage / named mechanism | Canonical owner | Evidence boundary |

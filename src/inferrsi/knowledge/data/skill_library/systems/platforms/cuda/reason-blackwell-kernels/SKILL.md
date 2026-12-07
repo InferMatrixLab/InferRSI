@@ -96,6 +96,7 @@ metadata:
       "references": [
         "../reason-hopper-kernels/SKILL.md",
         "../reason-moe-kernels/SKILL.md",
+        "../reason-mla-kernels/SKILL.md",
         "../diagnose-attention-bottlenecks/SKILL.md",
         "../../../../playbooks/optimization/kernel-writing-guide/SKILL.md"
       ],
@@ -112,7 +113,9 @@ kernel or certify installed library support. All operational tuning steps are
 
 For Hopper SM90/SM90a kernels (`wgmma`, warpgroup register accumulators, SM90
 software persistent scheduling), use
-[reason-hopper-kernels](../reason-hopper-kernels/SKILL.md) instead. General
+[reason-hopper-kernels](../reason-hopper-kernels/SKILL.md) instead. For CUDA
+MLA, FlashMLA V4.1, and token-level top-k DeepSeek Sparse Attention (DSA)
+contracts, use [reason-mla-kernels](../reason-mla-kernels/SKILL.md). General
 kernel lifecycle and verification discipline remain in
 [kernel-writing-guide](../../../../playbooks/optimization/kernel-writing-guide/SKILL.md).
 

@@ -250,6 +250,11 @@ def _build_config(
     *,
     enforce_eager: bool = True,
     extra_env: dict[str, str] | None = None,
+    num_gpus: int = 1,
+    ulysses_degree: int = 1,
+    ring_degree: int = 1,
+    init_timeout: int | None = None,
+    stage_init_timeout: int | None = None,
 ) -> VllmOmniConfig:
     env = {
         "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
@@ -260,17 +265,26 @@ def _build_config(
         "PYTORCH_NPU_ALLOC_CONF": "expandable_segments:True",
         **(extra_env or {}),
     }
+    engine_args: dict[str, Any] = {
+        "enforce_eager": enforce_eager,
+        "num_gpus": num_gpus,
+        "distributed_executor_backend": "mp",
+        "task_type": "fl2va",
+        "trust_remote_code": True,
+        "diffusion_offload_config": {"mode": "layer", "components": ["dit", "text_encoder"]},
+        "diffusion_attention_backend": "FLASH_ATTN",
+    }
+    if ulysses_degree > 1:
+        engine_args["ulysses_degree"] = ulysses_degree
+    if ring_degree > 1:
+        engine_args["ring_degree"] = ring_degree
+    if init_timeout is not None:
+        engine_args["init_timeout"] = init_timeout
+    if stage_init_timeout is not None:
+        engine_args["stage_init_timeout"] = stage_init_timeout
     return VllmOmniConfig(
         model=model_path,
-        engine_args={
-            "enforce_eager": enforce_eager,
-            "num_gpus": 1,
-            "distributed_executor_backend": "mp",
-            "task_type": "fl2va",
-            "trust_remote_code": True,
-            "diffusion_offload_config": {"mode": "layer", "components": ["dit", "text_encoder"]},
-            "diffusion_attention_backend": "FLASH_ATTN",
-        },
+        engine_args=engine_args,
         default_request_fields=dict(DEFAULT_REQUEST),
         allowed_modules=(TARGET_MODULE,),
         allowed_targets=(QUALIFIED_TARGET, ZERO_TARGET),
@@ -279,7 +293,7 @@ def _build_config(
     )
 
 
-def _make_launcher(work_dir: Path):
+def _make_launcher(work_dir: Path, *, drain_seconds: float | None = None):
     @contextmanager
     def launch(argv: list[str], count: int):
         env = dict(os.environ)
@@ -289,6 +303,7 @@ def _make_launcher(work_dir: Path):
             env,
             work_dir / f"owned-{count}",
             {"kind": "omni-npu-pilot"},
+            drain_seconds=drain_seconds,
         ) as domain:
             process, _ = domain
             try:
@@ -336,10 +351,26 @@ def run_cold_arm(
     *,
     request_fields: dict[str, Any],
     timeout_s: float = 2400.0,
+    num_gpus: int = 1,
+    ulysses_degree: int = 1,
+    ring_degree: int = 1,
+    init_timeout: int | None = None,
+    stage_init_timeout: int | None = None,
+    drain_seconds: float | None = None,
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    cfg = _build_config(model_path, enforce_eager=True)
-    lab = NativeOmniServeLab(cfg, f"omni-{arm_name}", _make_launcher(out_dir))
+    cfg = _build_config(
+        model_path,
+        enforce_eager=True,
+        num_gpus=num_gpus,
+        ulysses_degree=ulysses_degree,
+        ring_degree=ring_degree,
+        init_timeout=init_timeout,
+        stage_init_timeout=stage_init_timeout,
+    )
+    lab = NativeOmniServeLab(
+        cfg, f"omni-{arm_name}", _make_launcher(out_dir, drain_seconds=drain_seconds)
+    )
     t0 = monotonic()
     box = Box(lab, timeout=timeout_s)
     startup_s = monotonic() - t0
@@ -393,10 +424,26 @@ def run_hot_arm(
     *,
     request_fields: dict[str, Any],
     timeout_s: float = 2400.0,
+    num_gpus: int = 1,
+    ulysses_degree: int = 1,
+    ring_degree: int = 1,
+    init_timeout: int | None = None,
+    stage_init_timeout: int | None = None,
+    drain_seconds: float | None = None,
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    cfg = _build_config(model_path, enforce_eager=True)
-    lab = NativeOmniServeLab(cfg, "omni-hot", _make_launcher(out_dir))
+    cfg = _build_config(
+        model_path,
+        enforce_eager=True,
+        num_gpus=num_gpus,
+        ulysses_degree=ulysses_degree,
+        ring_degree=ring_degree,
+        init_timeout=init_timeout,
+        stage_init_timeout=stage_init_timeout,
+    )
+    lab = NativeOmniServeLab(
+        cfg, "omni-hot", _make_launcher(out_dir, drain_seconds=drain_seconds)
+    )
     t0 = monotonic()
     box = Box(lab, timeout=timeout_s)
     startup_s = monotonic() - t0
@@ -612,11 +659,30 @@ def run_hot_arm(
 
 
 def run_graph_refusal_arm(
-    model_path: str, out_dir: Path, *, timeout_s: float = 900.0
+    model_path: str,
+    out_dir: Path,
+    *,
+    timeout_s: float = 900.0,
+    num_gpus: int = 1,
+    ulysses_degree: int = 1,
+    ring_degree: int = 1,
+    init_timeout: int | None = None,
+    stage_init_timeout: int | None = None,
+    drain_seconds: float | None = None,
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    cfg = _build_config(model_path, enforce_eager=False)
-    lab = NativeOmniServeLab(cfg, "omni-graph-refusal", _make_launcher(out_dir))
+    cfg = _build_config(
+        model_path,
+        enforce_eager=False,
+        num_gpus=num_gpus,
+        ulysses_degree=ulysses_degree,
+        ring_degree=ring_degree,
+        init_timeout=init_timeout,
+        stage_init_timeout=stage_init_timeout,
+    )
+    lab = NativeOmniServeLab(
+        cfg, "omni-graph-refusal", _make_launcher(out_dir, drain_seconds=drain_seconds)
+    )
     refused_code = None
     refused_reason = None
     try:
@@ -648,10 +714,26 @@ def run_fault_isolation_arm(
     *,
     request_fields: dict[str, Any],
     timeout_s: float = 2400.0,
+    num_gpus: int = 1,
+    ulysses_degree: int = 1,
+    ring_degree: int = 1,
+    init_timeout: int | None = None,
+    stage_init_timeout: int | None = None,
+    drain_seconds: float | None = None,
 ) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    cfg = _build_config(model_path, enforce_eager=True)
-    lab = NativeOmniServeLab(cfg, "omni-fault-isolation", _make_launcher(out_dir))
+    cfg = _build_config(
+        model_path,
+        enforce_eager=True,
+        num_gpus=num_gpus,
+        ulysses_degree=ulysses_degree,
+        ring_degree=ring_degree,
+        init_timeout=init_timeout,
+        stage_init_timeout=stage_init_timeout,
+    )
+    lab = NativeOmniServeLab(
+        cfg, "omni-fault-isolation", _make_launcher(out_dir, drain_seconds=drain_seconds)
+    )
     box = Box(lab, timeout=timeout_s)
     try:
         src = box.source(TARGET_MODULE)
@@ -731,6 +813,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--duration", type=float, default=4.0)
     parser.add_argument("--seed", type=int, default=1101)
     parser.add_argument("--timeout", type=float, default=2400.0)
+    parser.add_argument("--num-gpus", type=int, default=1)
+    parser.add_argument("--ulysses-degree", type=int, default=1)
+    parser.add_argument("--ring-degree", type=int, default=1)
+    parser.add_argument("--init-timeout", type=int, default=None)
+    parser.add_argument("--stage-init-timeout", type=int, default=None)
+    parser.add_argument("--drain-seconds", type=float, default=None)
     args = parser.parse_args(argv)
 
     req = {
@@ -741,15 +829,27 @@ def main(argv: list[str] | None = None) -> int:
         "seed": args.seed,
         "extra_params": {"task": "t2va", "duration": args.duration},
     }
+    topo_kwargs: dict[str, Any] = {
+        "num_gpus": args.num_gpus,
+        "ulysses_degree": args.ulysses_degree,
+        "ring_degree": args.ring_degree,
+        "init_timeout": args.init_timeout,
+        "stage_init_timeout": args.stage_init_timeout,
+        "drain_seconds": args.drain_seconds,
+    }
     out = Path(args.output)
     if args.arm in ("cold-parent-1", "cold-parent-2", "cold-candidate"):
-        run_cold_arm(args.model, out, args.arm, request_fields=req, timeout_s=args.timeout)
+        run_cold_arm(
+            args.model, out, args.arm, request_fields=req, timeout_s=args.timeout, **topo_kwargs
+        )
     elif args.arm == "hot":
-        run_hot_arm(args.model, out, request_fields=req, timeout_s=args.timeout)
+        run_hot_arm(args.model, out, request_fields=req, timeout_s=args.timeout, **topo_kwargs)
     elif args.arm == "graph-refusal":
-        run_graph_refusal_arm(args.model, out, timeout_s=args.timeout)
+        run_graph_refusal_arm(args.model, out, timeout_s=args.timeout, **topo_kwargs)
     elif args.arm == "fault-isolation":
-        run_fault_isolation_arm(args.model, out, request_fields=req, timeout_s=args.timeout)
+        run_fault_isolation_arm(
+            args.model, out, request_fields=req, timeout_s=args.timeout, **topo_kwargs
+        )
     return 0
 
 

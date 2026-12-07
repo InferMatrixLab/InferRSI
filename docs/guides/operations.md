@@ -54,9 +54,9 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 
 | Intent | Entry | Effect class | Boundary |
 | --- | --- | --- | --- |
-| Verify whether RSI knowledge or an Indexer policy improves optimization efficiency | CLI `benchmarks compare [--focus knowledge|indexer]`; [comparison workflow](../benchmarks/benchmark-comparison.md) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (knowledge on/off, or Indexer baseline vs candidate `--candidate-ranking-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and `#509` delivery preconditions, and reports Benchmark comparisons; no hidden Agent launch |
-| Compare two Indexer ranking rules on CPU | CLI `benchmarks indexer-compare`; Python `apps.workflows.indexer_comparison.compare_indexer_policies` | Read-only (optional new JSON report via `--output`) | Deterministic CPU retrieval and byte-budgeted delivery comparison over a pinned corpus and frozen query suite; enforces split isolation and optional `RankingSpace` checks; descriptive offline retrieval only, never a task or service `PASS` |
-| Run a bounded P1 Indexer evolution loop on CPU | CLI `benchmarks indexer-evolve`; Python `apps.workflows.indexer_evolution.run_indexer_evolution` | Local evolution records (`--output` directory) | Evolves only the six `RankingPolicy` weights inside a frozen `RankingSpace` using deterministic coordinate search or an external provider routed through Harness `_agent_sessions.py`; enforces verified delivery-boundary citations, budget reservation on interrupted calls, mandatory rerun and single-use held-out gate; offline CPU retrieval only, never a task or service `PASS` |
+| Verify whether RSI knowledge or an Indexer policy improves optimization efficiency | CLI `benchmarks compare [--focus knowledge|indexer]`; [comparison workflow](../benchmarks/benchmark-comparison.md); [Indexer guide](indexer-evolution.md#paired-end-to-end-comparison-benchmarks-compare---focus-indexer) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (knowledge on/off, or Indexer baseline vs candidate `--candidate-ranking-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and `#509` delivery preconditions, and reports Benchmark comparisons; no hidden Agent launch |
+| Compare two Indexer ranking rules on CPU | CLI `benchmarks indexer-compare`; Python `apps.workflows.indexer_comparison.compare_indexer_policies`; [Indexer guide](indexer-evolution.md#offline-cpu-comparison-benchmarks-indexer-compare) | Read-only (optional new JSON report via `--output`) | Deterministic CPU retrieval and byte-budgeted delivery comparison over a pinned corpus and frozen query suite; enforces split isolation and optional `RankingSpace` checks; descriptive offline retrieval only, never a task or service `PASS` |
+| Run a bounded P1 Indexer evolution loop on CPU | CLI `benchmarks indexer-evolve`; Python `apps.workflows.indexer_evolution.run_indexer_evolution`; [Indexer guide](indexer-evolution.md#bounded-evolution-loop-benchmarks-indexer-evolve) | Local evolution records (`--output` directory) | Evolves only the six `RankingPolicy` weights inside a frozen `RankingSpace` using deterministic coordinate search or an external provider routed through Harness `_agent_sessions.py`; enforces verified delivery-boundary citations, budget reservation on interrupted calls, mandatory rerun and single-use held-out gate; offline CPU retrieval only, never a task or service `PASS` |
 | Complete a task optimization in the current Agent | CLI `session start benchmark/round/status/final/recover`, `find --session` / `read` | Experiment-executing / local records | Frozen budget, actual candidates and independent task outcomes. The current Agent drives edits. Real usage is imported explicitly. Recovery collects an existing execution using its [pinned runtime](optimization-workflow-unification.md#release-boundary-recovery) |
 | Optimize an ordinary project in the current Agent | CLI `session start project --reference-guard <json>`, then `baseline/diagnose/round/status/final/recover` | Experiment-executing / local records | The default measures A once per reference epoch, then measures candidates in order. Use `--comparison abba` for paired samples. See [shared workflow](optimization-workflow-unification.md) |
 | Reuse one project service across multi-scenario checks | CLI `session start project --evaluation-config <json>`, then `baseline/round/profile/status/recover/final` | Experiment-executing / local records | The evaluation config contains the explicit reference guard and service commands. `refresh-references --drift` resets stale references after verified cleanup. See [service reuse](service-reuse-campaigns.md) |
@@ -375,8 +375,11 @@ to regenerate the index, then retry.
 #### External channels are not installed with this package
 
 `find` can also query separately enabled read-only channels. A fresh install
-searches the packaged corpus. See [fresh-install output and setup](knowledge/external-channels.md#a-fresh-install-has-no-external-channel)
-for the explicit per-checkout grant and source access requirements.
+searches the packaged corpus. See
+[fresh-install output and setup](knowledge/external-channels.md#a-fresh-install-has-no-external-channel)
+and [verification steps](knowledge/external-channels.md#verify-the-installation)
+for the explicit per-checkout grant, recovery guidance and source access
+requirements.
 
 Ordinary Find can query CANNBot and MindIE together. MindIE requires a separate
 checkout grant with `mindie enable --domain operators --default-find --backend ascend`.
@@ -385,9 +388,11 @@ before enabling default queries in a project. Existing grants still support
 `find --external-source mindie-agent --backend ascend` for explicit MindIE navigation.
 
 - **Inputs:** `--backend <name>` declares the task backend; **without it and
-  without an approved grant, no channel is searched** and each one reports
-  its gate status. Conflicting grant backends require an explicit `--backend`.
-  `--no-external` skips all channels for CI and offline runs.
+  without an approved grant, no channel is searched**; `cannbot-knowledge`
+  reports `not_enabled` with setup guidance, while a channel without a more
+  specific availability hint reports `backend_unknown`. Conflicting grant
+  backends require an explicit `--backend`. `--no-external` skips all channels
+  and setup suggestions for CI and offline runs.
   `--external-limit <N>` overrides the per-channel cap (`cannbot-knowledge` 100,
   `mindie-agent` 5). `--external-timeout <S>` bounds discovery and search
   under one deadline (8s default). `--platform` overrides the CANNBot grant's platform.

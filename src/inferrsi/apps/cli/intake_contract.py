@@ -32,6 +32,8 @@ COMPARISON = "protocol.comparison"
 REFERENCE_GUARD = "protocol.reference_guard"
 EXECUTION_PROTOCOL = "protocol.execution_protocol"
 SERVICE_LIFECYCLE = "protocol.service_lifecycle"
+HOT_RELOAD_BOX = "protocol.hot_reload_box"
+BOX_ENROLLMENT_MODE = "protocol.box_enrollment_mode"
 
 STAGES = (
     "read_only_preparation",
@@ -157,6 +159,16 @@ def validate_spec(spec: object) -> list[dict]:
             bad(f"{where}.options", "must be an array of {value, hint} objects")
         if "user_choice" in field and type(field["user_choice"]) is not bool:
             bad(f"{where}.user_choice", "must be a boolean")
+        if "optional" in field and type(field["optional"]) is not bool:
+            bad(f"{where}.optional", "must be a boolean")
+        if "default" in field:
+            if not field.get("optional"):
+                bad(f"{where}.default", "requires optional: true")
+            elif not any(item["field"].startswith(f"{where}.") for item in problems):
+                try:
+                    _typed_value(field, field["default"])
+                except IntakeError as exc:
+                    bad(f"{where}.default", str(exc))
         when = field.get("required_when")
         if when is not None and (
             not isinstance(when, dict) or not isinstance(when.get("field"), str)
@@ -522,6 +534,9 @@ def _applicable(record: dict, field: dict) -> bool:
         entry = _entry(record, when["field"])
         if entry.get("value") != when.get("equals"):
             return False
+        return True
+    if field.get("optional") and field["path"] not in record["fields"]:
+        return False
     return True
 
 
@@ -691,6 +706,21 @@ def _performance_brief(record: dict, spec: dict) -> dict:
     brief = {"record_id": record["record_id"], "revision": record["revision"],
              "task": record["task"], "performance_target": performance, "quality_gate": quality,
              "benchmark": values["protocol.quality_benchmark"], "conditions": values}
+    if values.get(HOT_RELOAD_BOX) == "screen_only":
+        enrollment_mode = values[BOX_ENROLLMENT_MODE]
+        brief["box_screening"] = {
+            "mode": "screen_only",
+            "enrollment_mode": enrollment_mode,
+            "qualification": "search_only",
+            "no_silent_downgrade": True,
+            "cold_baseline_required": True,
+            "cold_final_required": True,
+            "summary": (
+                f"Box hot-reload screening ({enrollment_mode}) is limited to search_only "
+                "candidate screening with no silent downgrade; independent cold baseline, "
+                "round confirmation and final retest remain mandatory."
+            ),
+        }
     if "campaign_launch" in record:
         brief["campaign_launch"] = record["campaign_launch"]
         service_quality = _bound_service_quality(record)
@@ -910,6 +940,7 @@ def answer(record: dict, spec: dict, *, question_id: str, value: object = None,
 
 def summary(record: dict, spec: dict, *, frozen: dict | None = None) -> dict:
     """A readable confirmation summary: sources, proposals, unknowns and next steps."""
+    record = reconcile_record(record, spec)
     spec = _record_spec(record, spec)
     view = evaluate(record, spec, frozen=frozen)
     confirmed, proposed, unknown = {}, {}, []
@@ -917,6 +948,8 @@ def summary(record: dict, spec: dict, *, frozen: dict | None = None) -> dict:
         path = field["path"]
         entry = view["fields"].get(path, {})
         status = entry.get("status", "unknown")
+        if field.get("optional") and not _applicable(record, field):
+            continue
         if status == "confirmed":
             confirmed[path] = entry.get("value")
         elif status in ("proposed", "assumed"):

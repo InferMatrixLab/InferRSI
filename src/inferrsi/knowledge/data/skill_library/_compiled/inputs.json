@@ -403,7 +403,7 @@
       "description": "Diagnose the next attention-kernel bottleneck after IO reduction using evidence about HBM traffic, work ownership, parallelism, scalar work, asynchronous scheduling and precision. Produce a bounded optimization hypothesis and correctness-first verification plan; do not infer current library support or NPU portability from GPU papers."
     },
     "files": {
-      "SKILL.md": "dabb1e8f06875a72dfa78c4d684fb4bf380667d34151dbc1a6355b355a432df9",
+      "SKILL.md": "9b5e366134a7700fbe8a3b1fb9dc95aa78eccb3428c51c298383c98c774433bc",
       "references/mechanisms.md": "fe08b2292fa587be3874774ddf41063b84c579a0085df422ec6710d8aa90b8b7",
       "references/papers-20261015/INTEGRATION_NOTES.md": "371b01ee201ef51fecbfd6da892d517aaba295930b9395025f03f34e21c030a1",
       "references/papers-20261015/NEXT_GATE_LEADS.md": "35b8b58ae5db02b2df51ccbe5cdf870a7383d17f345f9ee5eb7b0a4146dfc74b",
@@ -643,7 +643,7 @@
       "description": "Decision guide for writing custom inference kernels: when to write one, which framework to choose (Triton, CuTe DSL, CUDA C++, AscendC/TileIR), universal correctness rules that apply regardless of framework, and the verify-before-benchmark workflow. Use before starting any kernel implementation to avoid common correctness and performance pitfalls.\n"
     },
     "files": {
-      "SKILL.md": "edf03d1433511053c1604da7533c432702499dce92bbc2b2bf96dc94f4bf0d78",
+      "SKILL.md": "1b865210e57a7533575dd88555b083e3ad3c3a1d0a0a0cc09b6078af5a1a0379",
       "cases/causal-conv1d-dispatch-state.md": "2eb67dd522021bb2234616d7f660e6ba99acb43676f48cb23141bc69bf3e0029",
       "cases/hf-qwen35-gdn-binding.md": "b3a55af3f45f01c48e1cb18c8b029e5949a494c3e51dc444a5cccbad9acbba0a",
       "cases/sglang-gdn-source-contract.json": "5237ac437eb76e910bb1d08bfcc364b87dea1b947de5e67eebce511ea1ef1d23",
@@ -1078,7 +1078,7 @@
       "description": "Reason about Blackwell SM100/SM100a CUDA inference kernels using tcgen05 (UMMA) asynchronous execution, Tensor Memory (TMEM) lifetimes and column budgets, 1-CTA vs 2-CTA cluster MMA, Cluster Launch Control (CLC) scheduling, native dense block scaling (FP8/NVFP4/MXFP4 MMA), and Hopper-to-Blackwell migration pitfalls. Use for a B200/GB200-family kernel diagnosis or an SM90-to-SM100 portability check; candidate guidance with no local GPU validation."
     },
     "files": {
-      "SKILL.md": "87c120c7b0d1d5a5591eb1d8252aa2c689d3dede766ab1865c83831627c32509",
+      "SKILL.md": "16992b486c394a48109f50925645508ada6e8828933ba045f37086946d0f7eec",
       "references/block-scaled-fp4-fp8.md": "d7f676eae44e46197e621954671c19031bc4da8f840b846117401d9ffbcf3ed0",
       "references/clc-and-scheduling.md": "e85f687961ffec426b5b5ef9a2a38d7ccb2d3389706e96a269ed53273a7b58c1",
       "references/tcgen05-and-tmem.md": "74fc92bea8627d97d11218be4b1268e4bd9a6c4ab19331c51d68be82642cf6b9"
@@ -1090,7 +1090,7 @@
       "description": "Reason about Hopper SM90 CUDA GEMM kernels using TMA and mbarrier lifetimes, WGMMA warpgroup participation, register and pipeline budgets, layouts, software scheduling and FP8 scaling. Use for an H100/H200-family kernel diagnosis or a Blackwell-to-Hopper applicability check; source-derived candidate guidance with no local GPU validation."
     },
     "files": {
-      "SKILL.md": "4480909e2c180893029eb8be521b583aad9c7ff05d10c5f7221113763a18299d",
+      "SKILL.md": "41ae3d90b200d72e1047c6872d827ffd7321ca3fc47b43eec93873541efadcbc",
       "references/fp8.md": "31d9c211c11c2224007abbdcd4059913c4a54833fe2d2f926411c5238fcd3501",
       "references/licenses/cutlass-bsd.md": "42fec630f410aa308f70a51a89fadcd19586fa620f9831a32bee528a9a10000e",
       "references/licenses/deepgemm-mit.md": "6c73a30c14a2938abaa6afe98ebb19e6d81dac5bd4ace0cb05c61c20afa37b85",
@@ -1102,13 +1102,26 @@
       "references/synchronization.md": "4322f6b3c0e4368bf8c192b4ec752529767f50d19c0c38dad8fdf9cd781e41d9"
     }
   },
+  "reason-mla-kernels": {
+    "header": {
+      "name": "reason-mla-kernels",
+      "description": "Reason about CUDA Multi-Head Latent Attention (MLA), FlashMLA, DeepSeek Sparse Attention (DSA, token-level top-k sparse MLA), and FlashInfer planned Batch-MLA kernels on Hopper SM90 and Blackwell SM100/SM103: absorbed-KV FP8/FP4 format generations (legacy Hopper 656 B/token vs V4.1 SM100 528 B/288 B), DSA prefill/decode API guards and transposed LSE, split-KV scheduling and partial-LSE reduction, FlashInfer 9-backend auto policy and declarative MLAPlanCapabilities rejection guards (including combined skip_softmax with LSE), SM90 all-FP8 decode, and mla_kv_pack. Source-derived candidate guidance with empirical_validation not_run."
+    },
+    "files": {
+      "SKILL.md": "01036747ba4d8a7a9bd8bea320f9e8edda3e0a3ca7e2853d528d197dee3c52af",
+      "references/mla-kv-formats-and-dsa-contracts.md": "a8d0b83c23ccbbb398eb2a607eeebc028ea84d970565543186349494a993adaf",
+      "references/source-inventory.json": "bd7b33d79f27236c2f86c68b76223808bf2b997fceaa2afbd5c36f984c05ee8b",
+      "references/sources.md": "d431fc62ee5513267185250fddbbfb88d26c20d78452371af09743a1f270f063",
+      "references/split-kv-scheduling-and-dispatch.md": "1a6e110d16c04ab4bb7fa82aa51bb5b914a10c604d8ebbf0a111c6af41a24480"
+    }
+  },
   "reason-moe-kernels": {
     "header": {
       "name": "reason-moe-kernels",
       "description": "Reason about CUDA Fused MoE and grouped GEMM inference kernels on Hopper SM90 and Blackwell SM100: MoE grouped layout variants (MGroupedContiguous, PSUM layout with swap_ab, zero-host-sync MGroupedMasked, KGroupedContiguous), mixed TMA+CPASYNC decode loading, MoE-grouped scaling-factor layouts, modular prepare/experts/finalize padding and EP -1 masking, and DeepEP V2.6 SM-budget contention and EPLB skew. Source-derived candidate guidance with empirical_validation not_run and zero Network coverage credit."
     },
     "files": {
-      "SKILL.md": "b86fd38ceaf133a169a21d3547c0ba7ed4eecadb28437dcd48668263c60902c9",
+      "SKILL.md": "f60117c120d206cdcd33752c88498e7162cede5929567c727075977643193227",
       "references/grouped-gemm-layouts-and-scaling.md": "9b7023bf2cb2e6185f50dcaab1da8e86179856338969697f988d1ccbdd0cf848",
       "references/moe-dispatch-and-ep-overlap.md": "1165ce930d10a48942c3746524cc403b0e2ea356b0cbcffc26f97b1cbc7c870c",
       "references/source-inventory.json": "2a0b1e57ef86cd1398241552d0483a72ad18a7ecbc49bb8ed881ad3acbe8b6a1",
@@ -1244,8 +1257,8 @@
       "description": "Use when a correct inference baseline misses a latency, throughput, memory or cost target. Compare compatible changes under the user's workload and quality gate."
     },
     "files": {
-      "SKILL.md": "73a3df020feb505d93c93bcf6c4f75137647c70d3158c18d232846ec72346b2b",
-      "intake.json": "4f5c00ceb11d48fcdf576efb8eb94c2da11123d0bac25f69b28d38e729349210"
+      "SKILL.md": "5848e89d493d4006cdb2e1fc47eb3cf1e18e378ee949ee0a230a9f3a6f8b4aed",
+      "intake.json": "b39a68bc2605953f6928344948762fda59a99933958ebb563f465c489e1849fb"
     }
   },
   "task-version-alignment": {

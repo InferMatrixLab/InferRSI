@@ -82,8 +82,11 @@ class DiffusionParticipants:
         od_config = getattr(engine, "od_config", None)
         args = self.config.effective_engine_args()
         world_size = int(args.get("num_gpus", 1))
-        if world_size != 1:
-            raise BoxError("restart_required", "eager diffusion pilot admits num_gpus=1 only")
+        if world_size < 1:
+            raise BoxError(
+                "restart_required",
+                f"diffusion num_gpus {world_size} is not a positive world size",
+            )
         if od_config is not None and getattr(od_config, "num_gpus", 1) != world_size:
             raise BoxError(
                 "restart_required",
@@ -122,10 +125,21 @@ class DiffusionParticipants:
                 and type(value.get("pid")) is int
                 and value["pid"] > 0
                 and os.getpgid(value["pid"]) == self.process_group
+                and isinstance(value.get("device"), str)
+                and value["device"]
                 and Identity.parse(value["identity"]) == expected,
                 "diffusion worker did not prove boot ownership or stage identity",
             )
             boot[rank] = value
+        devices = [value["device"] for value in boot.values()]
+        _require(len(set(devices)) == len(devices), "diffusion workers share one device")
+        pids = [value["pid"] for value in boot.values()]
+        _require(len(set(pids)) == len(pids), "diffusion workers share one PID")
+        if len(boot) > 1:
+            _require(
+                os.getpid() not in pids,
+                "a multi-rank diffusion stage cannot host a worker in the engine process",
+            )
         return boot
 
     def call(self, action: str, command: Command, *args, valid_identities: tuple[dict, ...]):
@@ -486,19 +500,28 @@ class DiffusionEngineHost:
                 pass
             self._listener = None
 
-    def _wait_engine_idle(self, deadline: float) -> None:
+    def _wait_engine_idle(self, deadline: float) -> list[int]:
         scheduler = getattr(self.engine, "scheduler", None)
         has_requests = getattr(scheduler, "has_requests", None)
         if callable(has_requests):
             while has_requests():
                 remaining(deadline)
                 sleep(min(remaining(deadline), 0.01))
-        self.engine.collective_rpc(
-            "synchronize_device",
-            timeout=remaining(deadline),
-            kwargs={"timeout": remaining(deadline)},
-            unique_reply_rank=0,
-        )
+        # Pinned to vLLM-Omni 06a28821 (multiproc_executor.py:799-826,
+        # diffusion_worker.py:2108-2126): collective_rpc sets
+        # execute_all_ranks = (unique_reply_rank is None or exec_all_ranks),
+        # so passing unique_reply_rank with the default exec_all_ranks=False
+        # executes synchronize_device on that single rank only.
+        synced_ranks: list[int] = []
+        for rank in sorted(self.participants.ranks):
+            self.engine.collective_rpc(
+                "synchronize_device",
+                timeout=remaining(deadline),
+                kwargs={"timeout": remaining(deadline)},
+                unique_reply_rank=rank,
+            )
+            synced_ranks.append(rank)
+        return synced_ranks
 
     def _serve(self, listener: socket.socket, stopped: Event) -> None:
         while not stopped.is_set():
@@ -565,7 +588,7 @@ class DiffusionEngineHost:
         drain_started_monotonic = monotonic()
         with self.gate.drain(command.deadline):
             drain_acquired_monotonic = monotonic()
-            self._wait_engine_idle(command.deadline)
+            idle_synced_ranks = self._wait_engine_idle(command.deadline)
             reply, settled = self.participants.mutate(command, self.gate.isolation.exists)
             settled_monotonic = monotonic()
         doc = decode(reply)
@@ -573,6 +596,7 @@ class DiffusionEngineHost:
             "started_monotonic": drain_started_monotonic,
             "leases_drained_monotonic": drain_acquired_monotonic,
             "settled_monotonic": settled_monotonic,
+            "idle_synced_ranks": idle_synced_ranks,
         }
         return encode(doc), settled
 

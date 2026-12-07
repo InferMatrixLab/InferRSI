@@ -283,7 +283,8 @@ class Participants:
             if label not in rejected:
                 _require(
                     frame["result"].get("authorized") == command.transaction_id
-                    and set(frame["result"]) <= {"authorized", "capture_plan"},
+                    and set(frame["result"]) <= {"authorized", "capture_plan", "release_old"}
+                    and type(frame["result"].get("release_old", False)) is bool,
                     "participant did not authorize this transaction",
                 )
         if rejected:
@@ -296,7 +297,9 @@ class Participants:
             return result, command.expected
 
         plans = [
-            f["result"].get("capture_plan") for f in prepared.values() if f["role"] == "worker"
+            (f["result"].get("capture_plan"), f["result"].get("release_old", False))
+            for f in prepared.values()
+            if f["role"] == "worker"
         ]
         _require(all(p == plans[0] for p in plans), "workers did not agree on the recapture plan")
         remaining(command.deadline)
@@ -356,7 +359,13 @@ class Participants:
                     participants[label][extra] = proof[extra]
             sig = (
                 proof["source_hashes"],
-                (graph["captured_sizes"], graph["eager_sizes"]) if graph else None,
+                (
+                    graph["captured_sizes"],
+                    graph["eager_sizes"],
+                    bool(graph.get("graphs_released", False)),
+                )
+                if graph
+                else None,
                 {name: _fingerprints(items) for name, items in proof["bindings"].items()},
                 proof.get("structure_hashes", {}),
             )

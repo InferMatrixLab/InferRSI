@@ -281,6 +281,10 @@
       "path": "systems/platforms/cuda/reason-hopper-kernels",
       "backend": "cuda"
     },
+    "reason-mla-kernels": {
+      "path": "systems/platforms/cuda/reason-mla-kernels",
+      "backend": "cuda"
+    },
     "reason-moe-kernels": {
       "path": "systems/platforms/cuda/reason-moe-kernels",
       "backend": "cuda"
