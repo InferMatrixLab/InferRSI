@@ -31,7 +31,7 @@ flowchart LR
 | Bounded evolution loop (P1-S2) | `inferrsi benchmarks indexer-evolve` | Dev query suite + `RankingSpace` (+ optional `--dev-session`, `--heldout-queries`) → `--output` dir (`plan.json`, `state.json`, `deliveries/`, `candidate_policy.json`, optional `selected_policy.json`, `report.json`) | **Yes**, once, only when `--heldout-queries` is supplied (`holdout_claim.json`) | **No** (descriptive offline retrieval only) |
 | Candidate rule freezing | `inferrsi session start ... --ranking-policy-file` | Frozen unregistered policy JSON → session records (`plan.json`, Search/Read receipts); inspect/resume with `session status` | No | **No** (freezes rule only; task outcome comes from session evaluation) |
 | Paired E2E comparison (P1-S3) | `inferrsi benchmarks compare --focus indexer` | Config profile + task(s) with `knowledge_delivery` + H0/H1 policies (+ optional `--evolution-report`) → experiment dir + JSON/MD/HTML reports | No | Paired descriptive task comparison only; formal `PASS` requires acceptance issue + frozen gates |
-| Exact ranking replay | `inferrsi.knowledge.ranking_replay` (Python) | Replay binding (`replay_binding`) + retained output + pinned `Corpus` (+ `pack` for delivery) → `reproduced` / `differs` / `corpus_changed` / `scoring_changed` | No | **No** (audit reproducibility check only) |
+| Exact ranking replay | `inferrsi.knowledge.atomic.ranking_replay` (Python; lazy alias `inferrsi.knowledge.ranking_replay`) | Replay binding (`replay_binding`) + retained output + pinned `Corpus` (+ `pack` for delivery) → `reproduced` / `differs` / `corpus_changed` / `scoring_changed` | No | **No** (audit reproducibility check only) |
 
 **Evidence and claim boundaries:**
 
@@ -78,7 +78,7 @@ inferrsi benchmarks compare --help
 
 Lexical ranking uses **six finite, nonnegative float field weights**
 (`RANKING_VERSION = 1`), validated by `RankingPolicy.from_configuration` in
-[`src/inferrsi/knowledge/ranking_policy.py`](../../src/inferrsi/knowledge/ranking_policy.py)
+[`src/inferrsi/knowledge/atomic/ranking_policy.py`](../../src/inferrsi/knowledge/atomic/ranking_policy.py)
 and `_resolve_policy` in
 [`src/inferrsi/apps/workflows/indexer_comparison.py`](../../src/inferrsi/apps/workflows/indexer_comparison.py):
 
@@ -127,7 +127,7 @@ Validation rules:
 
 `RankingSpace` freezes inclusive `[min, max, step]` bounds for editable
 weights, validated by `RankingSpace` in
-[`src/inferrsi/knowledge/ranking_policy.py`](../../src/inferrsi/knowledge/ranking_policy.py)
+[`src/inferrsi/knowledge/atomic/ranking_policy.py`](../../src/inferrsi/knowledge/atomic/ranking_policy.py)
 and `_space_from_document` in
 [`src/inferrsi/apps/workflows/indexer_comparison.py`](../../src/inferrsi/apps/workflows/indexer_comparison.py).
 Fields absent from `bounds` remain fixed at the `base` policy's effective
@@ -318,17 +318,20 @@ Calls an OpenAI-compatible `<base_url>/chat/completions` endpoint through
 Harness session accounting:
 
 ```bash
-export OPENAI_API_KEY="<your-api-key>"
+export OPENAI_API_KEY="replace-with-api-key"
+MODEL_ID="replace-with-model-id"
+DEV_SESSION_DIR="completed-dev-session"
+HELDOUT_QUERIES="frozen-heldout.json"
 
 inferrsi benchmarks indexer-evolve \
   --mode provider \
   --provider-base-url https://api.example.com/v1 \
-  --model "<model-id>" \
+  --model "$MODEL_ID" \
   --effort medium \
   --api-key-env OPENAI_API_KEY \
   --dev-queries tests/fixtures/indexer/development.json \
-  --dev-session <completed-dev-session-dir> \
-  --heldout-queries <frozen-heldout.json> \
+  --dev-session "$DEV_SESSION_DIR" \
+  --heldout-queries "$HELDOUT_QUERIES" \
   --space-file space.json \
   --baseline default \
   --max-rounds 4 \
@@ -458,18 +461,24 @@ held-out claim and does not establish a task or service `PASS`. See
 [rule slots](rule-slots.md) for ordinary vs `service_reuse` freezing shapes:
 
 ```bash
+TARGET_REPO="path/to/target-repo"
+TARGET_INCLUDE="path/to/target_module.py"
+PROTOCOL_JSON="protocol.json"
+INSTRUCTIONS_MD="instructions.md"
+CANDIDATE_POLICY="accepted-h1-policy.json"
+
 # Project optimization session (requires --repo, --include, --protocol, --instructions)
 inferrsi session start project \
-  --repo <target-repo> \
-  --include <relative-source-path> \
-  --protocol <protocol.json> \
-  --instructions <instructions.md> \
+  --repo "$TARGET_REPO" \
+  --include "$TARGET_INCLUDE" \
+  --protocol "$PROTOCOL_JSON" \
+  --instructions "$INSTRUCTIONS_MD" \
   --session ./my-session \
   --rounds 4 \
   --max-minutes 30 \
   --evaluation-timeout-seconds 300 \
   --knowledge on \
-  --ranking-policy-file <accepted-h1-policy.json>
+  --ranking-policy-file "$CANDIDATE_POLICY"
 
 # Inspect / resume the existing session: resolves the frozen candidate by value
 # from plan.json (ranking_policy_source: "configuration") with no registry lookup
@@ -484,7 +493,7 @@ inferrsi session start benchmark qwen21-denoise-npu \
   --evaluation-timeout-seconds 1200 \
   --evaluation-args "--pairs 2 --samples 3 --warmups 1" \
   --knowledge on \
-  --ranking-policy-file <accepted-h1-policy.json>
+  --ranking-policy-file "$CANDIDATE_POLICY"
 ```
 
 ## Paired end-to-end comparison (`benchmarks compare --focus indexer`)
@@ -522,41 +531,53 @@ zero writes). The `--config <bench-profile.json>` profile (or
 creating an experiment directory.
 
 ```bash
-# 0. Gate the entire paired H1 vs H0 workflow on accept_h1 so retain_h0 reaches
-#    none of prepare, dispatch, bind, record, collect, retry, or report.
+BENCH_PROFILE="bench-profile.json"
+COMPARE_OUTPUT="indexer-compare-e2e"
+# Replace the per-trial placeholders below with actual values returned by
+# status/dispatch and your native host tool at each manual handoff step.
+TRIAL_ID="replace-with-trial-id"
+HOST_NAME="replace-with-host-name"
+SESSION_ID="replace-with-unique-session-id"
+HOST_RECEIPT="host-receipt.json"
+HOST_OBSERVATION="host-observation.json"
+
+# 0-1. Gate prepare AND all downstream handoff commands on BOTH accept_h1 AND
+#      successful creation of a new experiment directory. On retain_h0 (or null),
+#      zero commands run. On a rerun where $COMPARE_OUTPUT already exists,
+#      prepare exits nonzero and status/dispatch/bind/record/collect/report do
+#      not touch the previous experiment.
 if python3 -c '
 import json, sys
 r = json.load(open("evo-llm-run/report.json"))
 d = (r.get("holdout_decision") or {}).get("decision")
 if d != "accept_h1":
     sys.exit(f"Stop at H0 (holdout_decision={d!r}); do not run selected_policy.json as H1.")
-'; then
-  # 1. Prepare and freeze the paired H1 vs H0 plan
-  inferrsi benchmarks compare \
-    --focus indexer \
-    --action prepare \
-    --config <bench-profile.json> \
-    --task qwen21-denoise-npu \
-    --baseline-ranking-policy default \
-    --candidate-ranking-policy-file evo-llm-run/selected_policy.json \
-    --evolution-report evo-llm-run/report.json \
-    --output indexer-compare-e2e
-
-  # 2. Drive trials using the native host handoff sequence
-  inferrsi benchmarks compare --action status --output indexer-compare-e2e
-  inferrsi benchmarks compare --action dispatch --output indexer-compare-e2e --trial <TRIAL_ID>
-  inferrsi benchmarks compare --action bind --output indexer-compare-e2e --trial <TRIAL_ID> \
-    --host <HOST_NAME> --session-id <UNIQUE_SESSION_ID> --receipt <host-receipt.json>
-  inferrsi benchmarks compare --action record --output indexer-compare-e2e --trial <TRIAL_ID> \
-    --observation <host-observation.json>
-  inferrsi benchmarks compare --action collect --output indexer-compare-e2e --trial <TRIAL_ID>
-
-  # Optional explicit retry after a collected unsuccessful/incomplete attempt
-  inferrsi benchmarks compare --action retry --output indexer-compare-e2e --trial <TRIAL_ID>
-
+' && inferrsi benchmarks compare \
+  --focus indexer \
+  --action prepare \
+  --config "$BENCH_PROFILE" \
+  --task qwen21-denoise-npu \
+  --baseline-ranking-policy default \
+  --candidate-ranking-policy-file evo-llm-run/selected_policy.json \
+  --evolution-report evo-llm-run/report.json \
+  --output "$COMPARE_OUTPUT"; then
+  # 2. Drive each trial via native host handoff (each step runs only if the
+  #    previous step succeeds; fill TRIAL_ID, SESSION_ID, and receipts from the
+  #    real host output between manual steps).
+  inferrsi benchmarks compare --action status --output "$COMPARE_OUTPUT" &&
+  inferrsi benchmarks compare --action dispatch --output "$COMPARE_OUTPUT" --trial "$TRIAL_ID" &&
+  inferrsi benchmarks compare --action bind --output "$COMPARE_OUTPUT" --trial "$TRIAL_ID" \
+    --host "$HOST_NAME" --session-id "$SESSION_ID" --receipt "$HOST_RECEIPT" &&
+  inferrsi benchmarks compare --action record --output "$COMPARE_OUTPUT" --trial "$TRIAL_ID" \
+    --observation "$HOST_OBSERVATION" &&
+  inferrsi benchmarks compare --action collect --output "$COMPARE_OUTPUT" --trial "$TRIAL_ID" &&
   # 3. Render JSON / Markdown / offline HTML report ("Indexer ranking comparison")
-  inferrsi benchmarks compare --action report --output indexer-compare-e2e
+  inferrsi benchmarks compare --action report --output "$COMPARE_OUTPUT"
 fi
+
+# Optional explicit retry ONLY after collecting an unsuccessful/incomplete attempt
+# (never valid on a collected eligible completed result):
+# inferrsi benchmarks compare --action retry --output "$COMPARE_OUTPUT" --trial "$TRIAL_ID"
 ```
 
 Key `--focus indexer` flags and checks:
@@ -583,7 +604,7 @@ Key `--focus indexer` flags and checks:
 
 ## Exact replay of retained `Find` rankings (`ranking_replay`)
 
-[`ranking_replay.py`](../../src/inferrsi/knowledge/ranking_replay.py) keeps two
+[`ranking_replay.py`](../../src/inferrsi/knowledge/atomic/ranking_replay.py) keeps two
 checks distinct:
 
 - **Archival verification (`verify_capture`)** proves retained delivered bytes
@@ -594,9 +615,9 @@ checks distinct:
   `corpus_sha256`.
 
 ```python
-from inferrsi.knowledge.knowledge_find import find, load_corpus
-from inferrsi.knowledge.ranking_policy import DEFAULT_RANKING_POLICY
-from inferrsi.knowledge.ranking_replay import (
+from inferrsi.knowledge.atomic.knowledge_find import find, load_corpus
+from inferrsi.knowledge.atomic.ranking_policy import DEFAULT_RANKING_POLICY
+from inferrsi.knowledge.atomic.ranking_replay import (
     delivery_difference,
     replay_binding,
     verify_replay,
@@ -639,6 +660,9 @@ print(check["state"], check["mismatches"], diff)
 ## End-to-end quickstart
 
 ```bash
+HELDOUT_QUERIES="frozen-heldout.json"
+BENCH_PROFILE="bench-profile.json"
+
 # 1. Baseline CPU retrieval check (read-only; no held-out claim; not a task/service PASS)
 inferrsi benchmarks indexer-compare \
   --queries tests/fixtures/indexer/development.json \
@@ -652,15 +676,15 @@ inferrsi benchmarks indexer-compare \
 inferrsi benchmarks indexer-evolve \
   --mode deterministic \
   --dev-queries tests/fixtures/indexer/development.json \
-  --heldout-queries <frozen-heldout.json> \
+  --heldout-queries "$HELDOUT_QUERIES" \
   --space-file space.json \
   --baseline default \
   --max-rounds 4 \
   --installed-library \
-  --output evo-run
-
-# 3. Inspect gate decision and proceed to H1 vs H0 compare ONLY on accept_h1
-#    (on retain_h0, selected_policy.json holds H0: stop at H0; label any H0/H0 check as A/A)
+  --output evo-run &&
+# 3. Inspect gate decision and proceed to H1 vs H0 compare ONLY when step 2 succeeded
+#    and decision is accept_h1 (on retain_h0, selected_policy.json holds H0: stop at H0;
+#    label any H0/H0 check as A/A)
 python3 -c '
 import json, sys
 r = json.load(open("evo-run/report.json"))
@@ -671,7 +695,7 @@ if decision != "accept_h1":
 ' && inferrsi benchmarks compare \
   --focus indexer \
   --action prepare \
-  --config <bench-profile.json> \
+  --config "$BENCH_PROFILE" \
   --task qwen21-denoise-npu \
   --baseline-ranking-policy default \
   --candidate-ranking-policy-file evo-run/selected_policy.json \
@@ -701,8 +725,8 @@ if decision != "accept_h1":
 - [Operation guide](operations.md)
 - [Benchmark comparison workflow](../benchmarks/benchmark-comparison.md)
 - [Harness rule slots](rule-slots.md)
-- [`src/inferrsi/knowledge/ranking_policy.py`](../../src/inferrsi/knowledge/ranking_policy.py)
-- [`src/inferrsi/knowledge/ranking_replay.py`](../../src/inferrsi/knowledge/ranking_replay.py)
+- [`src/inferrsi/knowledge/atomic/ranking_policy.py`](../../src/inferrsi/knowledge/atomic/ranking_policy.py)
+- [`src/inferrsi/knowledge/atomic/ranking_replay.py`](../../src/inferrsi/knowledge/atomic/ranking_replay.py)
 - [`src/inferrsi/benchmark/indexer_comparison.py`](../../src/inferrsi/benchmark/indexer_comparison.py) and [`src/inferrsi/apps/workflows/indexer_comparison.py`](../../src/inferrsi/apps/workflows/indexer_comparison.py)
 - [`src/inferrsi/benchmark/indexer_evolution.py`](../../src/inferrsi/benchmark/indexer_evolution.py), [`src/inferrsi/harness/manager/search/indexer_evolution.py`](../../src/inferrsi/harness/manager/search/indexer_evolution.py), and [`src/inferrsi/apps/workflows/indexer_evolution.py`](../../src/inferrsi/apps/workflows/indexer_evolution.py)
 - [`src/inferrsi/apps/workflows/benchmark_compare.py`](../../src/inferrsi/apps/workflows/benchmark_compare.py) and [`src/inferrsi/apps/views/comparison_report.py`](../../src/inferrsi/apps/views/comparison_report.py)
