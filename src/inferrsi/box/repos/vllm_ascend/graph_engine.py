@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import gc
-import importlib
 import inspect
 import sys
 from collections.abc import Callable, Iterable, Mapping
@@ -65,7 +64,7 @@ def _draft_workspace_context(runner: Any):
     if draft_lane is None:
         return nullcontext()
     try:
-        workspace_mod = importlib.import_module("vllm.v1.worker.workspace")
+        import vllm.v1.worker.workspace as workspace_mod
     except ModuleNotFoundError as exc:
         if (
             exc.name in ("vllm.v1.worker.workspace", "vllm.v1.worker", "vllm.v1", "vllm")

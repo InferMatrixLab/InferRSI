@@ -1379,17 +1379,17 @@ def test_flash_dfly_speculator_draft_workspace_lane_context_and_fail_closed(monk
     assert spec_mgr._capture_descs == orig_descs
 
     # Module import failing on an internal dependency fails closed even for lane 0.
-    import importlib
+    import builtins
 
-    real_import_module = importlib.import_module
+    real_import = builtins.__import__
 
-    def fail_internal_dep(name, package=None):
+    def fail_internal_dep(name, globals=None, locals=None, fromlist=(), level=0):
         if name == "vllm.v1.worker.workspace":
             raise ModuleNotFoundError("No module named 'internal_dep'", name="internal_dep")
-        return real_import_module(name, package=package)
+        return real_import(name, globals, locals, fromlist, level)
 
     with monkeypatch.context() as mp:
-        mp.setattr(importlib, "import_module", fail_internal_dep)
+        mp.setattr(builtins, "__import__", fail_internal_dep)
         worker.model_runner._draft_workspace_lane = 0
         with pytest.raises(BoxError) as exc:
             graphs.rebuild((d6,), (), monotonic() + 5)
