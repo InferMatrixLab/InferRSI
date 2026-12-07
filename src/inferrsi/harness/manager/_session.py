@@ -68,8 +68,11 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
         raise ValueError("One-shot projects require metric, quality, command and sampling options")
     if comparison != "abba" and (request.decision != "point" or request.require_explanation):
         raise ValueError("--decision paired and --require-explanation apply to AB/BA campaigns")
-    if request.allow_final_continuation and (not managed or request.round_mode != "up_to"):
-        raise ValueError("Final continuation requires an up-to-budget service-reuse campaign")
+    if request.allow_final_continuation and (
+        request.round_mode != "up_to" or (not managed and comparison != "abba")
+    ):
+        raise ValueError("Final continuation requires an up-to-budget project using AB/BA "
+                         "or service reuse")
     limit = request.cumulative_regression_limit
     if not service_io.finite_number(limit) or limit < 0:
         raise ValueError("An explicit finite nonnegative cumulative regression limit is required")
@@ -319,6 +322,8 @@ def run_session(
             plan["comparison"].update(decision=request.decision,
                                       require_explanation=request.require_explanation)
         plan["service_lifetime"] = {"scope": "task_protocol"}
+        if project and request.allow_final_continuation:
+            plan["allow_final_continuation"] = True
         if external_knowledge:
             plan["external_knowledge"] = external_knowledge
             plan["external_knowledge_project"] = external_project
@@ -423,8 +428,6 @@ def run_session(
         or getattr(request, "repair_reason", None)
         or getattr(request, "cleanup_receipt", None)
         or getattr(request, "repair_protocol", None)
-        or getattr(request, "continue_after_final", None) is not None
-        or getattr(request, "continuation_reason", None) is not None
     ):
         raise ValueError("Service lifecycle/retry operations require a service-reuse campaign")
     if plan["runtime_identity"] != session_runtime_identity():
@@ -484,5 +487,7 @@ def run_session(
         selection_reason=getattr(request, "selection_reason", None),
         knowledge_refs=getattr(request, "knowledge_ref", None),
         mechanism=mechanism,
+        continue_after_final=getattr(request, "continue_after_final", None),
+        continuation_reason=getattr(request, "continuation_reason", None),
     )
     return state.continue_static_round(root, result, assess) if not final else result
