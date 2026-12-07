@@ -1356,6 +1356,78 @@ if atomic_release:
     ))
     assert stale_bw["status"] == "unavailable_revision"
     assert "content" not in stale_bw
+    moe_ref = "checkout:reason-moe-kernels"
+    assert atomic.catalog[moe_ref]["skill_registration"] == {
+        "name": "reason-moe-kernels",
+        "path": "systems/platforms/cuda/reason-moe-kernels",
+        "backend": "cuda",
+    }
+    moe_collect = json.loads(subprocess.check_output(
+        [*argv, "collect", "--id", moe_ref, "--limit", "1", "--json"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert moe_collect["knowledge_generation"] == expected
+    (moe_item,) = moe_collect["items"]
+    assert moe_item["ref"] == moe_ref
+    moe_rev = moe_item["revision"]
+    moe_prefix = "systems/platforms/cuda/reason-moe-kernels/"
+    moe_find_cuda = json.loads(subprocess.check_output(
+        [*argv, "find", "MoE grouped GEMM MGroupedMasked DeepEP",
+         "--kinds", "skill", "--backend", "cuda", "--limit", "10", "--json"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert any(
+        hit.get("ref") == moe_ref or hit.get("id") == "reason-moe-kernels"
+        for hit in moe_find_cuda["items"]
+    ), moe_find_cuda["items"]
+    for non_cuda in ("ascend", "cpu"):
+        moe_find_other = json.loads(subprocess.check_output(
+            [*argv, "find", "MoE grouped GEMM MGroupedMasked",
+             "--kinds", "skill", "--backend", non_cuda, "--limit", "50", "--json"],
+            env=env, text=True, encoding="utf-8",
+        ))
+        assert all(
+            hit.get("ref") != moe_ref and hit.get("id") != "reason-moe-kernels"
+            for hit in moe_find_other["items"]
+        )
+    for rel in (
+        "SKILL.md",
+        "references/grouped-gemm-layouts-and-scaling.md",
+        "references/moe-dispatch-and-ep-overlap.md",
+        "references/sources.md",
+        "references/source-inventory.json",
+    ):
+        moe_path = moe_prefix + rel
+        moe_payload = json.loads(subprocess.check_output(
+            [*argv, "read", moe_ref, "--revision", moe_rev,
+             "--layer", "L3", "--resource", moe_path],
+            env=env, text=True, encoding="utf-8",
+        ))
+        assert moe_payload["status"] == "delivered"
+        assert moe_payload["revision"] == moe_rev
+        assert moe_payload["knowledge_generation"] == expected
+        assert moe_payload["content_resource"] == moe_path
+        (moe_row,) = moe_payload["receipt"]["delivered"]
+        assert moe_row["source_range_verification"] == "verified_at_build"
+        assert moe_row["source"]["commit"] == "363c551f4922444c328b2bf4c4805b27dadd5873"
+        assert moe_row["source"]["sha256"] == hashlib.sha256(
+            moe_payload["content"].encode("utf-8")
+        ).hexdigest()
+        if rel == "SKILL.md":
+            moe_meta = owner_fields(moe_payload["content"].encode("utf-8"))
+            assert moe_meta["status"] == "candidate"
+            assert moe_meta["empirical_validation"] == "not_run"
+        if rel == "references/source-inventory.json":
+            moe_inv = json.loads(moe_payload["content"])
+            assert moe_inv["zero_network_coverage_credit"] is True
+            assert sum(len(r["files"]) for r in moe_inv["repositories"]) == 23
+    stale_moe = json.loads(subprocess.check_output(
+        [*argv, "read", moe_ref, "--revision", "sha256:" + "0" * 64,
+         "--layer", "L3", "--resource", moe_prefix + "SKILL.md"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert stale_moe["status"] == "unavailable_revision"
+    assert "content" not in stale_moe
     check_installed_indexer_compare(checkout, expected_generation=expected)
     inventory = {
         **_inventory(package / "knowledge/data", "knowledge/data"),
