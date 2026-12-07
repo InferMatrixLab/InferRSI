@@ -1462,6 +1462,78 @@ def test_unapproved_box_config_blocked_in_initial_and_transition_stage(
     assert not campaign["root"].exists()
 
 
+@pytest.mark.parametrize("stage_target", ["initial", "transition"])
+@pytest.mark.parametrize("box_choice", [None, "off"])
+@pytest.mark.parametrize(("box_patch", "expected_actual"), [
+    ({"box_enrollment_mode": None}, "invalid_box_enrollment_mode"),
+    (
+        {"box_enrollment_mode": None, "box_resident_idle_timeout_seconds": 60},
+        "invalid_box_enrollment_mode",
+    ),
+    ({"box_enrollment_mode": "unknown_mode"}, "unknown_mode"),
+])
+def test_null_and_unknown_box_enrollment_mode_blocked_without_opt_in(
+    campaign, capsys, stage_target, box_choice, box_patch, expected_actual,  # noqa: F811
+):
+    arguments, initial_path, formal_path = _managed_sequential_start(campaign, staged=True)
+    target_path = formal_path if stage_target == "transition" else initial_path
+    target = json.loads(target_path.read_text(encoding="utf-8"))
+    target.update(box_patch)
+    target_path.write_text(json.dumps(target), encoding="utf-8")
+
+    arguments = calibrated_start(arguments)
+    overrides = {intake.HOT_RELOAD_BOX: box_choice} if box_choice is not None else None
+    record = write_start_record(arguments, overrides=overrides)
+    assert cli.main([*arguments, "--intake", str(record), "--prepare-intake"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "blocked"
+    assert result["reason"] == "launch_conflict"
+    assert result["conflicts"] == [{
+        "field": intake.HOT_RELOAD_BOX,
+        "approved": "off",
+        "actual": expected_actual,
+        "stage": "formal" if stage_target == "transition" else "quick",
+    }]
+    assert not campaign["root"].exists()
+
+
+@pytest.mark.parametrize("box_choice", [None, "off"])
+def test_absent_box_keys_on_staged_configs_preserve_zero_disturbance(
+    campaign, capsys, box_choice,  # noqa: F811
+):
+    arguments, initial_path, formal_path = _managed_sequential_start(campaign, staged=True)
+    for path in (initial_path, formal_path):
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+        assert not any(key.startswith("box_") for key in cfg)
+
+    arguments = calibrated_start(arguments)
+    overrides = {intake.HOT_RELOAD_BOX: box_choice} if box_choice is not None else None
+    record = write_start_record(arguments, overrides=overrides)
+    assert cli.main([*arguments, "--intake", str(record), "--prepare-intake"]) == 0
+    prepared = json.loads(capsys.readouterr().out)
+    assert prepared["status"] == "prepared"
+    assert prepared["execution"] == "not started"
+    assert prepared["brief_review"] == "awaiting_confirmation"
+    assert prepared["conflicts"] == []
+    assert prepared["blockers"] == [
+        {
+            "stage": stage,
+            "blocked_by": [{"field": "task_brief", "status": "awaiting_confirmation"}],
+        }
+        for stage in ("baseline_measurement", "candidate_search")
+    ]
+    brief = prepared["task_brief"]
+    assert [q["id"] for q in prepared["questions"]] == [brief["id"]]
+    assert "box_screening" not in brief
+    assert intake.BOX_ENROLLMENT_MODE not in brief["conditions"]
+    if box_choice is None:
+        assert intake.HOT_RELOAD_BOX not in brief["conditions"]
+    else:
+        assert brief["conditions"][intake.HOT_RELOAD_BOX] == "off"
+    assert "Box screening:" not in task_intake.render(prepared)
+    assert not campaign["root"].exists()
+
+
 @pytest.mark.parametrize("mode", ["registered_profile", "ad_hoc_local_search_only"])
 def test_explicit_box_screen_only_requires_enrollment_mode_and_discloses_in_brief(mode):
     spec = spec_for()
