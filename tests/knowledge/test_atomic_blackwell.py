@@ -44,7 +44,14 @@ def installed_blackwell(tmp_path_factory):
     snapshot = _io_path(root / "snapshot")
     shutil.copyfile(SPEC_FILE, author / "compositions" / SPEC_FILE.name)
     shutil.copyfile(REGISTRY_FILE, author / "skill-registry.json")
-    stage_library_atom(INDEX_ATOM, author, snapshot)
+    reg_ref = json.loads(REGISTRY_FILE.read_bytes())["ref"]
+    reg_atom = ATOMS / (reg_ref.removeprefix("package:") + ".json")
+    reg_commit = json.loads(reg_atom.read_bytes())["metadata"]["sources"][0]["commit"]
+    source_roots = {RELEASE_COMMIT: RELEASE_ROOT, SOURCE_COMMIT: snapshot}
+    reg_root = source_roots.setdefault(reg_commit, _io_path(root / "registry-snapshot"))
+    stage_library_atom(reg_atom, author, reg_root)
+    if reg_atom != INDEX_ATOM:
+        stage_library_atom(INDEX_ATOM, author, snapshot)
     spec = json.loads(SPEC_FILE.read_bytes())
     assert spec["metadata"]["sources"][0]["commit"] == SOURCE_COMMIT
     nodes = spec["metadata"]["composition"]["nodes"]
@@ -57,7 +64,7 @@ def installed_blackwell(tmp_path_factory):
         author,
         target,
         permits=allow,
-        source_roots={RELEASE_COMMIT: RELEASE_ROOT, SOURCE_COMMIT: snapshot},
+        source_roots=source_roots,
     )
     return InstalledGeneration(target, expected=seal), staged_bytes
 

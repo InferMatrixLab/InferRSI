@@ -1,0 +1,51 @@
+{
+  "authority": "package",
+  "metadata": {
+    "id": "skill-library.363c551f.index",
+    "kind": "knowledge",
+    "title": "Registered InferRSI Skills at 363c551f",
+    "entrypoint": "skill-index.json",
+    "applicability": {
+      "scope": "InferRSI registered Skill directory and backend discovery."
+    },
+    "limitations": [
+      "Registration records identify Skills. Their compositions determine which material a reader can access."
+    ],
+    "state": "candidate",
+    "empirical_validation": "not_run",
+    "attribution": "InferMatrixLab/InferRSI contributors",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "363c551f4922444c328b2bf4c4805b27dadd5873",
+        "path": "src/inferrsi/knowledge/data/skill_library/skill-index.json",
+        "sha256": "46fe69bca7413e45a9910602b336d697f0cd195021b7269e299eda9db375b006"
+      }
+    ],
+    "atom": {
+      "layer": "L3",
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/skill-index.json",
+        "byte_range": [
+          0,
+          11592
+        ],
+        "sha256": "46fe69bca7413e45a9910602b336d697f0cd195021b7269e299eda9db375b006"
+      }
+    }
+  },
+  "content": {
+    "skill-index.json": {
+      "source_span": true
+    }
+  }
+}
