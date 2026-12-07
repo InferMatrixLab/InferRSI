@@ -1500,6 +1500,7 @@ def test_recapture_extend_preserves_pool_validates_plan_and_drops_atomically():
             self.start_calls = 0
             self.fail_on_size: int | None = None
             self.stick_on_fail = False
+            self.replace_existing_desc: FakeDescriptor | None = None
 
         def start(self, descriptors, sizes, *, allow_pool_reuse: bool = False):
             self.start_calls += 1
@@ -1510,6 +1511,8 @@ def test_recapture_extend_preserves_pool_validates_plan_and_drops_atomically():
                 if self.stick_on_fail:
                     self.stream_stuck = True
                 raise RuntimeError(f"injected capture failure on size {desc.num_tokens}")
+            if self.replace_existing_desc is not None:
+                self.manager.graphs[self.replace_existing_desc] = Captured(999)
             self.manager.graphs[desc] = Captured(10 + desc.num_tokens)
             self.params.events[desc.num_tokens].append(object())
             self.manager._graphs_captured = True
@@ -1545,7 +1548,10 @@ def test_recapture_extend_preserves_pool_validates_plan_and_drops_atomically():
         assert exc.value.code == "invalid_request"
 
     # 2. Extend [2] keeps self.pool & [1] intact and NEVER calls start().
-    r_ext2 = graphs.extend(graphs.plan_extend([2]), (TARGET,), monotonic() + 5)
+    r_ext2, ext2_state = graphs.extend(graphs.plan_extend([2]), (TARGET,), monotonic() + 5)
+    assert isinstance(ext2_state, ExtendState)
+    assert ext2_state.descriptors == (desc_2,)
+    assert ext2_state.sizes == (2,)
     assert engine.start_calls == 1
     assert pool_allocations == 1
     assert engine.pool is active_pool and engine.manager.pool is active_pool
@@ -1562,18 +1568,41 @@ def test_recapture_extend_preserves_pool_validates_plan_and_drops_atomically():
     assert engine.manager.run_fullgraph(desc_2) == 12
     assert graphs.plan_extend(None) == (desc_4,)
 
-    # 3. Explicit drop_extend([2]) drops ONLY [2] (returns to omitted, invalidates stamp),
+    # 2b. Rollback ownership: raw descriptor iterables and forged ExtendState naming the
+    #     pre-existing bucket [1] are rejected without disturbing [1] or its replay stamp.
+    with pytest.raises(BoxError) as exc:
+        graphs.drop_extend((desc_1,))  # type: ignore[arg-type]
+    assert exc.value.code == "invalid_request"
+    forged_state = ExtendState(
+        descriptors=(desc_1,),
+        sizes=(1,),
+        code_epoch=graphs.guard.code_epoch,
+        pool_epochs=tuple(graphs.guard.pool_epochs.items()),
+        _matchers=((desc_1, lambda current: current is g1),),
+    )
+    with pytest.raises(BoxError, match="stale or unknown") as exc:
+        graphs.drop_extend(forged_state)
+    assert exc.value.code == "invalid_request"
+    assert engine.graphs[desc_1] is g1 and engine.manager.run_fullgraph(desc_1) == 11
+    assert engine.manager.run_fullgraph(desc_2) == 12
+
+    # 3. Explicit drop_extend(ext2_state) drops ONLY [2] (returns to omitted, invalidates stamp),
     #    releases [2]'s graph before empty_cache(), and keeps [1] + pool live.
     g2_ref = weakref.ref(engine.graphs[desc_2])
     tracked["g2"] = g2_ref
     empty_cache_snapshots.clear()
-    after_drop = graphs.drop_extend(ExtendState((desc_2,), (2,)))
+    after_drop = graphs.drop_extend(ext2_state)
     assert after_drop["captured_sizes"] == [1]
     assert after_drop["eager_sizes"] == [2, 4]
     assert empty_cache_snapshots == [{"g2": False}]
     assert desc_2 in engine.omitted and desc_2 not in engine.graphs
     assert engine.manager.dispatch(2, 2).cg_mode == "NONE"
     assert engine.pool is active_pool and engine.manager.pool is active_pool
+    assert engine.graphs[desc_1] is g1 and engine.manager.run_fullgraph(desc_1) == 11
+    # Re-dropping an already-consumed ExtendState fails closed without touching [1].
+    with pytest.raises(BoxError, match="stale or unknown") as exc:
+        graphs.drop_extend(ext2_state)
+    assert exc.value.code == "invalid_request"
     assert engine.graphs[desc_1] is g1 and engine.manager.run_fullgraph(desc_1) == 11
     # Re-inserting stale graph for dropped bucket 2 MUST raise StaleGraphReplayError.
     engine.manager.graphs[desc_2] = Captured(12)
@@ -1598,11 +1627,13 @@ def test_recapture_extend_preserves_pool_validates_plan_and_drops_atomically():
         engine.manager.run_fullgraph(desc_2)
     engine.manager.graphs.pop(desc_2)
 
-    # 5. Extend remaining [2, 4] completely -> plan_extend(None) rejects when nothing omitted.
-    r_all = graphs.extend(graphs.plan_extend(None), (TARGET,), monotonic() + 5)
-    assert r_all["captured_sizes"] == [1, 2, 4]
-    assert r_all["extended_sizes"] == [2, 4]
-    assert r_all["eager_sizes"] == []
+    # 5. Extend remaining [2] then [4] -> plan_extend(None) rejects when nothing omitted.
+    r_ext2_again, ext2_again_state = graphs.extend((desc_2,), (TARGET,), monotonic() + 5)
+    assert r_ext2_again["captured_sizes"] == [1, 2]
+    r_ext4, ext4_state = graphs.extend(graphs.plan_extend(None), (TARGET,), monotonic() + 5)
+    assert r_ext4["captured_sizes"] == [1, 2, 4]
+    assert r_ext4["extended_sizes"] == [4]
+    assert r_ext4["eager_sizes"] == []
     assert engine.start_calls == 1
     assert pool_allocations == 1
     assert engine.manager.run_fullgraph(desc_4) == 14
@@ -1610,8 +1641,9 @@ def test_recapture_extend_preserves_pool_validates_plan_and_drops_atomically():
         graphs.plan_extend(None)
     assert exc.value.code == "invalid_request"
 
-    # 6. Stream stuck in capturing state -> fail-closed in_doubt and skips unsafe release().
-    graphs.drop_extend((desc_4,))
+    # 6. Stream stuck in capturing state -> fail-closed in_doubt, skips unsafe release(),
+    #    drops failed descriptor stamp, and leaves surviving bucket [1] replayable.
+    graphs.drop_extend(ext4_state)
     releases_before = len(release_calls)
     engine.fail_on_size = 4
     engine.stick_on_fail = True
@@ -1619,16 +1651,43 @@ def test_recapture_extend_preserves_pool_validates_plan_and_drops_atomically():
         graphs.extend((desc_4,), (TARGET,), monotonic() + 5)
     assert exc.value.code == "in_doubt"
     assert len(release_calls) == releases_before
+    engine.manager.graphs[desc_4] = Captured(14)
+    with pytest.raises(StaleGraphReplayError):
+        engine.manager.run_fullgraph(desc_4)
+    engine.manager.graphs.pop(desc_4)
+    assert engine.graphs[desc_1] is g1 and engine.manager.run_fullgraph(desc_1) == 11
 
     with pytest.raises(BoxError, match="ACLGraph stream is still capturing") as exc:
-        graphs.drop_extend((desc_2,))
+        graphs.drop_extend(ext2_again_state)
     assert exc.value.code == "in_doubt"
     assert len(release_calls) == releases_before
 
-    # 7. After teardown (pool is None), extend rejects fail-closed with invalid_request.
+    # 7. Stale ExtendState from a prior activation cannot drop a bucket after a new rebuild.
     engine.stream_stuck = False
     engine.fail_on_size = None
     engine.stick_on_fail = False
+    graphs.rebuild(graphs.plan([1, 2]), (TARGET,), monotonic() + 5)
+    new_g1, new_g2 = engine.graphs[desc_1], engine.graphs[desc_2]
+    with pytest.raises(BoxError, match="stale or unknown") as exc:
+        graphs.drop_extend(ext2_again_state)
+    assert exc.value.code == "invalid_request"
+    assert engine.graphs[desc_1] is new_g1 and engine.manager.run_fullgraph(desc_1) == 11
+    assert engine.graphs[desc_2] is new_g2 and engine.manager.run_fullgraph(desc_2) == 12
+
+    # 8. Pre-existing graph object replaced under the same descriptor key MUST fail closed
+    #    with in_doubt rather than reporting success with a stale retained stamp.
+    engine.replace_existing_desc = desc_1
+    with pytest.raises(BoxError, match="replaced or removed a previously captured graph") as exc:
+        graphs.extend((desc_4,), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "in_doubt"
+    engine.replace_existing_desc = None
+    assert engine.graphs[desc_1] is not new_g1
+    with pytest.raises(StaleGraphReplayError):
+        engine.manager.run_fullgraph(desc_1)
+    with pytest.raises(StaleGraphReplayError):
+        engine.manager.run_fullgraph(desc_4)
+
+    # 9. After teardown (pool is None), extend rejects fail-closed with invalid_request.
     graphs.teardown()
     assert engine.pool is None and engine.manager.pool is None
     with pytest.raises(BoxError, match="without an active graph pool") as exc:
@@ -1712,16 +1771,22 @@ def test_recapture_extend_uninstall_releases_initial_and_extended_graphs(tmp_pat
             "sizes": [1],
         }
         _, ident = run_op("install", "ext-1", p1_payload, ident)
-        graphs.extend(graphs.plan_extend([2]), (f"{mod_name}:step",), monotonic() + 5)
+        _, ext1_state = graphs.extend(
+            graphs.plan_extend([2]), (f"{mod_name}:step",), monotonic() + 5
+        )
         tracked["p1_init"] = weakref.ref(engine.graphs[desc_1])
         tracked["p1_ext"] = weakref.ref(engine.graphs[desc_2])
         empty_cache_events.clear()
 
+        # Holding ext1_state locally must not pin the extended graph past uninstall.
         r_u1, ident = run_op("uninstall", "ext-u1", {"patch_id": "ext-p1"}, ident)
         assert r_u1["details"]["graphs"]["captured_sizes"] == [1, 2]
         assert empty_cache_events == [{"p1_init": False, "p1_ext": False}]
         assert engine.manager.run_fullgraph(desc_1) == 1
         assert engine.manager.run_fullgraph(desc_2) == 1
+        with pytest.raises(BoxError, match="stale or unknown") as exc:
+            graphs.drop_extend(ext1_state)
+        assert exc.value.code == "invalid_request"
         tracked.clear()
 
         # Path B (released=True): install release_old=True sizes=[1] -> extend([2]) ->
@@ -1741,7 +1806,9 @@ def test_recapture_extend_uninstall_releases_initial_and_extended_graphs(tmp_pat
             "release_old": True,
         }
         _, ident = run_op("install", "ext-2", p2_payload, ident)
-        graphs.extend(graphs.plan_extend([2]), (f"{mod_name}:step",), monotonic() + 5)
+        _, ext2_state = graphs.extend(
+            graphs.plan_extend([2]), (f"{mod_name}:step",), monotonic() + 5
+        )
         tracked["p2_init"] = weakref.ref(engine.graphs[desc_1])
         tracked["p2_ext"] = weakref.ref(engine.graphs[desc_2])
         empty_cache_events.clear()
@@ -1751,6 +1818,9 @@ def test_recapture_extend_uninstall_releases_initial_and_extended_graphs(tmp_pat
         assert r_u2["details"]["graphs"]["freed_graphs_count"] == 2
         assert empty_cache_events == [{"p2_init": False, "p2_ext": False}]
         assert engine.pool is None and engine.manager.pool is None
+        with pytest.raises(BoxError, match="stale or unknown") as exc:
+            graphs.drop_extend(ext2_state)
+        assert exc.value.code == "invalid_request"
     finally:
         sys.modules.pop(mod_name, None)
         importlib.invalidate_caches()

@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import weakref
+from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from ...kernel.witness import capture_scope, capture_snapshot
 from ...protocol import BoxError
 from .core_hook import remaining
-from .graph_guard import GraphReplayGuard
+from .graph_guard import GraphReplayGuard, StaleGraphReplayError
 
 
 class GraphEngine(Protocol):
@@ -52,10 +53,22 @@ class GraphState:
     released: bool = False
 
 
+def _graph_identity_matcher(graph: object) -> Callable[[object], bool]:
+    try:
+        ref = weakref.ref(graph)
+    except TypeError:
+        return lambda current: current is graph
+    return lambda current: (target := ref()) is not None and current is target
+
+
 @dataclass(frozen=True)
 class ExtendState:
     descriptors: tuple[Any, ...]
     sizes: tuple[int, ...]
+    code_epoch: int
+    pool_epochs: tuple[tuple[Any, int], ...]
+    _matchers: tuple[tuple[Any, Callable[[object], bool]], ...] = field(repr=False)
+    _token: object = field(default_factory=object, repr=False)
 
 
 class Recapture:
@@ -66,6 +79,7 @@ class Recapture:
             sorted(engine.graphs, key=lambda desc: (-desc.num_tokens, repr(desc)))
         )
         self.sizes = {desc.num_tokens for desc in self.descriptors}
+        self._active_extends: dict[object, ExtendState] = {}
         for descriptor, graph in engine.graphs.items():
             self.guard.stamp(descriptor.cg_mode, descriptor, graph)
         engine.attach(self.guard)
@@ -116,6 +130,7 @@ class Recapture:
     def restore(self, state: GraphState):
         if state.released or state.native is None:
             raise BoxError("in_doubt", "cannot restore a released graph snapshot")
+        self._active_extends.clear()
         self.engine.synchronize()
         self.engine.restore(state.native)
         self.guard.restore(state.guard)
@@ -126,6 +141,7 @@ class Recapture:
     def teardown(
         self, extra_graphs: Iterable[object] = (), *, keep_pool: bool = False
     ) -> dict[str, Any]:
+        self._active_extends.clear()
         self.engine.synchronize()
         self.guard.advance({desc.cg_mode for desc in self.descriptors})
         return self.engine.teardown(extra_graphs, self.sizes, keep_pool=keep_pool)
@@ -140,6 +156,7 @@ class Recapture:
         extra_graphs: Iterable[object] = (),
         allow_pool_reuse: bool = False,
     ):
+        self._active_extends.clear()
         sizes = {desc.num_tokens for desc in descriptors}
         keep_pool = bool(allow_pool_reuse and getattr(self.engine, "reuse_graph_pool", False))
         teardown_info: dict[str, Any] = {}
@@ -197,12 +214,13 @@ class Recapture:
             result["release_old"] = True
         return result
 
-    def extend(self, descriptors, targets, deadline):
+    def extend(self, descriptors, targets, deadline) -> tuple[dict[str, Any], ExtendState]:
         selected = tuple(descriptors)
         engine_descriptors = getattr(self.engine, "descriptors", frozenset(self.descriptors))
         if not selected or len(set(selected)) != len(selected):
             raise BoxError("invalid_request", "extend descriptors must be non-empty and unique")
-        before_captured = set(self.engine.graphs)
+        before_graphs = dict(self.engine.graphs)
+        before_captured = set(before_graphs)
         if any(desc not in engine_descriptors for desc in selected):
             raise BoxError(
                 "invalid_request", "extend descriptors must belong to initial graph buckets"
@@ -240,19 +258,38 @@ class Recapture:
                             "rebuild_failed", "extend capture did not publish descriptor"
                         )
                     self.guard.stamp(desc.cg_mode, desc, self.engine.graphs[desc], entered)
-            current = set(self.engine.graphs)
-            if not before_captured <= current:
-                raise BoxError(
-                    "in_doubt", "extend capture disturbed previously captured descriptors"
-                )
-            if current != (before_captured | set(selected)):
+            for prev_desc, prev_graph in before_graphs.items():
+                if self.engine.graphs.get(prev_desc) is not prev_graph:
+                    raise BoxError(
+                        "in_doubt",
+                        "extend capture replaced or removed a previously captured graph",
+                    )
+                try:
+                    self.guard.check_before_replay(prev_desc.cg_mode, prev_desc, prev_graph)
+                except StaleGraphReplayError as exc:
+                    raise BoxError(
+                        "in_doubt",
+                        "extend capture invalidated a previously captured graph stamp",
+                    ) from exc
+            prev_desc = prev_graph = None
+            if set(self.engine.graphs) != (before_captured | set(selected)):
                 raise BoxError(
                     "rebuild_failed", "extend capture did not publish the selected descriptors"
                 )
         except Exception as exc:
             self.guard.drop(selected)
+            disturbed = any(
+                self.engine.graphs.get(prev_desc) is not prev_graph
+                for prev_desc, prev_graph in before_graphs.items()
+            )
+            before_graphs.clear()
             if isinstance(exc, BoxError) and exc.code == "in_doubt":
                 raise
+            if disturbed:
+                raise BoxError(
+                    "in_doubt",
+                    "extend capture replaced or removed a previously captured graph",
+                ) from exc
             self.engine.synchronize()
             extra_new = tuple(
                 dict.fromkeys(
@@ -264,8 +301,19 @@ class Recapture:
             if isinstance(exc, TimeoutError):
                 raise
             raise BoxError("rebuild_failed", "graph extend did not complete") from exc
+        before_graphs.clear()
+        state = ExtendState(
+            descriptors=selected,
+            sizes=tuple(sorted(sizes)),
+            code_epoch=self.guard.code_epoch,
+            pool_epochs=tuple(self.guard.pool_epochs.items()),
+            _matchers=tuple(
+                (desc, _graph_identity_matcher(self.engine.graphs[desc])) for desc in selected
+            ),
+        )
+        self._active_extends[state._token] = state
         captured_sizes = {desc.num_tokens for desc in self.engine.graphs}
-        return {
+        receipt = {
             "captured_sizes": sorted(captured_sizes),
             "extended_sizes": sorted(sizes),
             "eager_sizes": sorted(self.sizes - captured_sizes),
@@ -276,15 +324,44 @@ class Recapture:
             "memory_before": before,
             "memory_after": self.engine.memory(),
         }
+        return receipt, state
 
-    def drop_extend(self, state: ExtendState | Iterable[Any]) -> dict[str, Any]:
-        descriptors = tuple(state.descriptors) if isinstance(state, ExtendState) else tuple(state)
+    def drop_extend(self, state: ExtendState) -> dict[str, Any]:
+        if not isinstance(state, ExtendState):
+            raise BoxError("invalid_request", "drop_extend requires an ExtendState from extend()")
+        if self._active_extends.get(state._token) is not state:
+            raise BoxError("invalid_request", "extend state is stale or unknown")
         engine_descriptors = getattr(self.engine, "descriptors", frozenset(self.descriptors))
-        if not descriptors or any(desc not in engine_descriptors for desc in descriptors):
+        if not state.descriptors or any(
+            desc not in engine_descriptors for desc in state.descriptors
+        ):
             raise BoxError("invalid_request", "drop_extend requires valid engine graph descriptors")
+        if (
+            self.guard.code_epoch != state.code_epoch
+            or self.guard.pool_epochs != dict(state.pool_epochs)
+        ):
+            raise BoxError(
+                "invalid_request", "extend state does not match active graph generation"
+            )
+        for desc, matches in state._matchers:
+            current = self.engine.graphs.get(desc)
+            if current is None or not matches(current):
+                raise BoxError(
+                    "invalid_request",
+                    "extend state no longer matches captured graph identity",
+                )
+            try:
+                self.guard.check_before_replay(desc.cg_mode, desc, current)
+            except StaleGraphReplayError as exc:
+                raise BoxError(
+                    "invalid_request",
+                    "extend state no longer matches active replay stamp",
+                ) from exc
+        current = None
         self.engine.synchronize()
-        self.guard.drop(descriptors)
-        self.engine.drop_descriptors(descriptors)
+        self._active_extends.pop(state._token, None)
+        self.guard.drop(state.descriptors)
+        self.engine.drop_descriptors(state.descriptors)
         self.engine.synchronize()
         return self.describe()
 
