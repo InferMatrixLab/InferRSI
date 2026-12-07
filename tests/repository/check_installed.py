@@ -1471,6 +1471,78 @@ if atomic_release:
     ))
     assert stale_moe["status"] == "unavailable_revision"
     assert "content" not in stale_moe
+    mla_ref = "checkout:reason-mla-kernels"
+    assert atomic.catalog[mla_ref]["skill_registration"] == {
+        "name": "reason-mla-kernels",
+        "path": "systems/platforms/cuda/reason-mla-kernels",
+        "backend": "cuda",
+    }
+    mla_collect = json.loads(subprocess.check_output(
+        [*argv, "collect", "--id", mla_ref, "--limit", "1", "--json"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert mla_collect["knowledge_generation"] == expected
+    (mla_item,) = mla_collect["items"]
+    assert mla_item["ref"] == mla_ref
+    mla_rev = mla_item["revision"]
+    mla_prefix = "systems/platforms/cuda/reason-mla-kernels/"
+    mla_find_cuda = json.loads(subprocess.check_output(
+        [*argv, "find", "FlashMLA sparse MLA DSA Batch-MLA skip_softmax LSE",
+         "--kinds", "skill", "--backend", "cuda", "--limit", "10", "--json"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert any(
+        hit.get("ref") == mla_ref or hit.get("id") == "reason-mla-kernels"
+        for hit in mla_find_cuda["items"]
+    ), mla_find_cuda["items"]
+    for non_cuda in ("ascend", "cpu"):
+        mla_find_other = json.loads(subprocess.check_output(
+            [*argv, "find", "FlashMLA sparse MLA DSA Batch-MLA",
+             "--kinds", "skill", "--backend", non_cuda, "--limit", "50", "--json"],
+            env=env, text=True, encoding="utf-8",
+        ))
+        assert all(
+            hit.get("ref") != mla_ref and hit.get("id") != "reason-mla-kernels"
+            for hit in mla_find_other["items"]
+        )
+    for rel in (
+        "SKILL.md",
+        "references/mla-kv-formats-and-dsa-contracts.md",
+        "references/split-kv-scheduling-and-dispatch.md",
+        "references/sources.md",
+        "references/source-inventory.json",
+    ):
+        mla_path = mla_prefix + rel
+        mla_payload = json.loads(subprocess.check_output(
+            [*argv, "read", mla_ref, "--revision", mla_rev,
+             "--layer", "L3", "--resource", mla_path],
+            env=env, text=True, encoding="utf-8",
+        ))
+        assert mla_payload["status"] == "delivered"
+        assert mla_payload["revision"] == mla_rev
+        assert mla_payload["knowledge_generation"] == expected
+        assert mla_payload["content_resource"] == mla_path
+        (mla_row,) = mla_payload["receipt"]["delivered"]
+        assert mla_row["source_range_verification"] == "verified_at_build"
+        assert mla_row["source"]["commit"] == "196dcd68c63905b65038be6c2d240782ef5497d7"
+        assert mla_row["source"]["sha256"] == hashlib.sha256(
+            mla_payload["content"].encode("utf-8")
+        ).hexdigest()
+        if rel == "SKILL.md":
+            mla_meta = owner_fields(mla_payload["content"].encode("utf-8"))
+            assert mla_meta["status"] == "candidate"
+            assert mla_meta["empirical_validation"] == "not_run"
+        if rel == "references/source-inventory.json":
+            mla_inv = json.loads(mla_payload["content"])
+            assert mla_inv["cuda_readset_boundary_excludes_ascend_kernels"] is True
+            assert sum(len(r["files"]) for r in mla_inv["repositories"]) == 22
+    stale_mla = json.loads(subprocess.check_output(
+        [*argv, "read", mla_ref, "--revision", "sha256:" + "0" * 64,
+         "--layer", "L3", "--resource", mla_prefix + "SKILL.md"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert stale_mla["status"] == "unavailable_revision"
+    assert "content" not in stale_mla
     check_installed_indexer_compare(checkout, expected_generation=expected)
     inventory = {
         **_inventory(package / "knowledge/data", "knowledge/data"),

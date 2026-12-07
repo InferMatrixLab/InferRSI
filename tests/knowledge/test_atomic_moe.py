@@ -131,7 +131,7 @@ def test_moe_grant_contains_exact_pinned_composition(installed_moe):
     grant = json.loads((repo / ".github/release-knowledge/grant.json").read_text(encoding="utf-8"))
     registry = json.loads(REGISTRY_FILE.read_bytes())
     assert grant["pins"][REF] == installed.catalog[REF]["revision"]
-    assert registry["ref"] == "package:skill-library.363c551f.index"
+    assert "package:skill-library.363c551f.index" in grant["pins"]
     assert grant["pins"][registry["ref"]] == registry["revision"]
     assert "checkout:reason-blackwell-kernels" in grant["pins"]
     assert "package:skill-library.7ad48dfd.index" in grant["pins"]

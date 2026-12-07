@@ -1,0 +1,229 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "reason-mla-kernels.original",
+    "kind": "knowledge",
+    "entrypoint": "guide.md",
+    "title": "Reason about CUDA Multi-Head Latent Attention (MLA), FlashMLA, DeepSeek Sparse Attention (DSA, token-level top-k sparse MLA), and FlashInfer planned Batch-MLA kernels on Hopper SM90 and Blackwell SM100/SM103: absorbed-KV FP8/FP4 format generations (legacy Hopper 656 B/token vs V4.1 SM100 528 B/288 B), DSA prefill/decode API guards and transposed LSE, split-KV scheduling and partial-LSE reduction, FlashInfer 9-backend auto policy and declarative MLAPlanCapabilities rejection guards (including combined skip_softmax with LSE), SM90 all-FP8 decode, and mla_kv_pack. Source-derived candidate guidance with empirical_validation not_run.",
+    "origin": [
+      "external"
+    ],
+    "applicability": {
+      "scope": "CUDA-only Multi-Head Latent Attention (MLA), FlashMLA, DeepSeek Sparse Attention (DSA, token-level top-k sparse MLA), and FlashInfer planned Batch-MLA kernel reasoning on SM90/SM90a and SM100/SM100a/SM103/SM103a: absorbed-KV FP8/FP4 format generations, DSA API guard contracts, split-KV scheduling and partial-LSE reduction, Batch-MLA 9-backend auto dispatch and MLAPlanCapabilities guards (including skip_softmax with LSE), SM90 specialized FP8 decode, and mla_kv_pack. Excludes csrc/ascend_kernels/ as a readset boundary and excludes 3-branch Native Sparse Attention (NSA) training kernels.",
+      "architectures": [
+        "sm90",
+        "sm90a",
+        "sm100",
+        "sm100a",
+        "sm103",
+        "sm103a"
+      ],
+      "excluded_mechanisms": [
+        "AscendC/TileIR",
+        "FlashMLA csrc/ascend_kernels (Ascend 950 / CANN readset exclusion)",
+        "ROCm/HIP attention",
+        "3-branch Native Sparse Attention (NSA) training kernels",
+        "multi-kernel PDL/GDC overlap internals"
+      ],
+      "prerequisites": "Confirm the GPU compute capability and CUDA toolkit version (13.1 vs 13.2+ for native cvt.rn.bf16x2), library revision (pre- vs post-2026.09.30 FlashMLA), execution phase (prefill vs decode vs CUDA-graph decode), MLA head/KV format (656 B legacy V3.2 fp8_ds_mla vs 528 B V4.1 FP8 vs 288 B V4.1 FP4 extra_k_cache vs 576 B packed FP8), top-k sparsity regime, LSE/sink capability flags, and frozen numerical and timing boundaries.",
+      "input_contract": "GPU architecture and CUDA version, pinned FlashMLA/FlashInfer/CUTLASS revision, batch/s_q/kv_len or topk/extra_topk lengths, head counts (h_q, h_kv), absorbed latent + RoPE dimensions, KV-cache bytes_per_token and stride(1), page_size and metadata layout (pre-encoded indices vs CSR/block_tables), query/KV packing (packed vs independent-split), lse_mode/skip_softmax/attn_sink/enable_pdl flags, CUDA-graph mode, correctness oracle and end-to-end measurement boundary.",
+      "produced_artifact": "A source-qualified, reviewable hypothesis naming one bounded MLA KV-format, DSA guard, split-KV schedule, Batch-MLA backend/capability, or KV-packing change, its memory/dequant/launch/accuracy trade-off, an explicit counter-signal, a stop condition, and the next correctness-first verification step.",
+      "failure_modes": [
+        "Conflating legacy Hopper V3.2 656 B/token fp8_ds_mla KV rows (512 e4m3 + 4 fp32 + 64 bf16 RoPE; FlashMLA commit ba89a346 and FlashInfer _sparse_mla_sm90.py) with current FlashMLA@98cea922 V4.1 SM100 528 B/token FP8 or 288 B/token FP4 rows, or passing V41_FP4 as primary k_cache instead of extra_k_cache",
+        "Reusing FlashMLASchedMeta after topk_length or extra_topk_length tensor values change (not checked at runtime, silently replaying stale split-KV partitions), passing out-of-range positive decode indices (only -1 is treated as invalid, causing OOB TMA reads), or assuming block_table/cache_seqlens are read by FlashMLA decode",
+        "Ignoring transposed FlashMLA decode softmax_lse [b, h_q, s_q] vs out [b, s_q, h_q, d_v], non-multiple-of-64 topk in batchless sparse_prefill_fwd, or the CUDA-only ahead-of-time q_b_proj/wv_proj weight permutation required by the fused norm+RoPE+attn+O-RoPE+cast kernel",
+        "Assuming combined skip_softmax and non-none lse_mode work across all FlashInfer Batch-MLA backends without checking declarative MLAPlanCapabilities.supports_skip_softmax_with_lse (_capabilities.py#L96-L122), or letting a CUDA-graph replan switch backend family or silently invalidate captured metadata buffers",
+        "Assuming __ldg loads are safe in PDL-chained split-KV combine kernels (combine.cu#L97 avoids __ldg for PDL compatibility), or overlooking odd cluster-divisor sm_count fallbacks in CUTLASS Sm100MlaPersistentTileScheduler"
+      ],
+      "refusal_point": "Declines to propose an MLA kernel or dispatch rewrite until the exact FlashMLA/FlashInfer revision, GPU architecture, KV-cache byte layout, sparsity/index encoding, and Batch-MLA capability flags (lse_mode, skip_softmax, sinks, packed vs independent-split) are established; refuses to conflate token-level top-k DeepSeek Sparse Attention (DSA) with 3-branch NSA training kernels, claim Ascend support from this CUDA readset, or present upstream author TFLOPS as local validation."
+    },
+    "state": "candidate",
+    "limitations": [
+      "Source-derived candidate with empirical_validation=not_run; no GPU compilation, numerical parity, ncu/nsys profiling, Skill Eval, performance, or service benchmark was executed.",
+      "FlashMLA csrc/ascend_kernels/ exists upstream at 98cea922 (Ascend 950 / CANN 9.2.0+) and is explicitly excluded as a readset boundary; CUDA categorization establishes no Ascend/NPU support.",
+      "DeepSeek Sparse Attention (DSA) here refers strictly to token-level top-k sparse MLA; 3-branch Native Sparse Attention (NSA) training kernels (compressed + selected + sliding window) are absent from this readset and out of scope.",
+      "Historical dependency cards listed in references/sources.md remain untouched; the three pinned upstream snapshots (FlashMLA, FlashInfer, CUTLASS) are independently verified source anchors, not a certified combined runtime stack.",
+      "Checkout-only local skill; no automatic execution or promotion.",
+      "Only declared references are required; other cross-skill links are navigation.",
+      "Historical revisions require a matching checkout or a retained store."
+    ],
+    "empirical_validation": "not_run",
+    "attribution": [
+      {
+        "type": "git",
+        "url": "https://github.com/deepseek-ai/FlashMLA",
+        "commit": "98cea9223f942d0dac14e19a7151da860207d169",
+        "paths": [
+          "LICENSE",
+          "README.md",
+          "flash_mla/flash_mla_interface.py",
+          "csrc/api/dense_fwd.cpp",
+          "csrc/api/sparse_decode.cpp",
+          "csrc/api/sparse_prefill.cpp",
+          "csrc/cuda_kernels/kv_cache_format.h",
+          "csrc/cuda_kernels/smxx/decode/get_decoding_sched_meta/get_decoding_sched_meta.cu",
+          "csrc/cuda_kernels/smxx/decode/combine/combine.cu",
+          "docs/20250929-hopper-fp8-sparse-deep-dive.md"
+        ],
+        "readset": "references/sources.md",
+        "identity": "references/source-inventory.json",
+        "license": "MIT",
+        "scope": "Bounded CUDA-only readset of FlashMLA DeepSeek-V4.1 SM100/SM103 token-level top-k DeepSeek Sparse Attention (DSA) APIs, KV-cache formats, split-KV metadata/combine kernels, and retained historical Hopper V3.2 deep-dive; csrc/ascend_kernels/ exists upstream at this commit and is excluded as a readset boundary. No build or GPU run."
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/flashinfer-ai/flashinfer",
+        "commit": "e50e8b05f39ba231a03d93dbf38dd8b60a53d591",
+        "paths": [
+          "LICENSE",
+          "flashinfer/mla/_batch_mla/_auto_policy.py",
+          "flashinfer/mla/_batch_mla/_planning.py",
+          "flashinfer/mla/_batch_mla/_contracts.py",
+          "flashinfer/mla/_batch_mla/_backends/_capabilities.py",
+          "flashinfer/mla/_batch_mla/_decode_fp8_sm90.py",
+          "flashinfer/mla/_sparse_mla_sm90.py",
+          "flashinfer/mla_kv_pack.py"
+        ],
+        "readset": "references/sources.md",
+        "identity": "references/source-inventory.json",
+        "license": "Apache-2.0",
+        "scope": "Bounded inspection of FlashInfer planned Batch-MLA 9-backend auto policy, CSR validation, declarative MLAPlanCapabilities guards, SM90 specialized all-FP8 decode, SM90 sparse-MLA (656 B/token fp8_ds_mla), and SM100/SM103 mla_kv_pack FP8 packing. No runtime or GPU run."
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/NVIDIA/cutlass",
+        "commit": "fec108a57c92430cf2802ca970302ba12fe01e5d",
+        "paths": [
+          "LICENSE.txt",
+          "examples/77_blackwell_fmha/77_blackwell_mla.cu",
+          "examples/77_blackwell_fmha/kernel/sm100_mla_tile_scheduler.hpp",
+          "examples/77_blackwell_fmha/kernel/sm100_fmha_mla_reduction.hpp"
+        ],
+        "readset": "references/sources.md",
+        "identity": "references/source-inventory.json",
+        "license": "BSD-3-Clause",
+        "scope": "Selected Blackwell SM100 MLA sample options, individual and persistent tile schedulers, and split-KV reduction kernel header directly inspected. No compilation or GPU run."
+      }
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "196dcd68c63905b65038be6c2d240782ef5497d7",
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-mla-kernels/SKILL.md",
+        "sha256": "01036747ba4d8a7a9bd8bea320f9e8edda3e0a3ca7e2853d528d197dee3c52af"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/deepseek-ai/FlashMLA",
+        "commit": "98cea9223f942d0dac14e19a7151da860207d169",
+        "paths": [
+          "LICENSE",
+          "README.md",
+          "flash_mla/flash_mla_interface.py",
+          "csrc/api/dense_fwd.cpp",
+          "csrc/api/sparse_decode.cpp",
+          "csrc/api/sparse_prefill.cpp",
+          "csrc/cuda_kernels/kv_cache_format.h",
+          "csrc/cuda_kernels/smxx/decode/get_decoding_sched_meta/get_decoding_sched_meta.cu",
+          "csrc/cuda_kernels/smxx/decode/combine/combine.cu",
+          "docs/20250929-hopper-fp8-sparse-deep-dive.md"
+        ],
+        "readset": "references/sources.md",
+        "identity": "references/source-inventory.json",
+        "license": "MIT",
+        "scope": "Bounded CUDA-only readset of FlashMLA DeepSeek-V4.1 SM100/SM103 token-level top-k DeepSeek Sparse Attention (DSA) APIs, KV-cache formats, split-KV metadata/combine kernels, and retained historical Hopper V3.2 deep-dive; csrc/ascend_kernels/ exists upstream at this commit and is excluded as a readset boundary. No build or GPU run.",
+        "revision_precision": "full"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/flashinfer-ai/flashinfer",
+        "commit": "e50e8b05f39ba231a03d93dbf38dd8b60a53d591",
+        "paths": [
+          "LICENSE",
+          "flashinfer/mla/_batch_mla/_auto_policy.py",
+          "flashinfer/mla/_batch_mla/_planning.py",
+          "flashinfer/mla/_batch_mla/_contracts.py",
+          "flashinfer/mla/_batch_mla/_backends/_capabilities.py",
+          "flashinfer/mla/_batch_mla/_decode_fp8_sm90.py",
+          "flashinfer/mla/_sparse_mla_sm90.py",
+          "flashinfer/mla_kv_pack.py"
+        ],
+        "readset": "references/sources.md",
+        "identity": "references/source-inventory.json",
+        "license": "Apache-2.0",
+        "scope": "Bounded inspection of FlashInfer planned Batch-MLA 9-backend auto policy, CSR validation, declarative MLAPlanCapabilities guards, SM90 specialized all-FP8 decode, SM90 sparse-MLA (656 B/token fp8_ds_mla), and SM100/SM103 mla_kv_pack FP8 packing. No runtime or GPU run.",
+        "revision_precision": "full"
+      },
+      {
+        "type": "git",
+        "url": "https://github.com/NVIDIA/cutlass",
+        "commit": "fec108a57c92430cf2802ca970302ba12fe01e5d",
+        "paths": [
+          "LICENSE.txt",
+          "examples/77_blackwell_fmha/77_blackwell_mla.cu",
+          "examples/77_blackwell_fmha/kernel/sm100_mla_tile_scheduler.hpp",
+          "examples/77_blackwell_fmha/kernel/sm100_fmha_mla_reduction.hpp"
+        ],
+        "readset": "references/sources.md",
+        "identity": "references/source-inventory.json",
+        "license": "BSD-3-Clause",
+        "scope": "Selected Blackwell SM100 MLA sample options, individual and persistent tile schedulers, and split-KV reduction kernel header directly inspected. No compilation or GPU run.",
+        "revision_precision": "full"
+      }
+    ],
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-mla-kernels/SKILL.md",
+        "byte_range": [
+          0,
+          21036
+        ],
+        "sha256": "01036747ba4d8a7a9bd8bea320f9e8edda3e0a3ca7e2853d528d197dee3c52af"
+      }
+    }
+  },
+  "content": {
+    "guide.md": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "navigation": {
+      "skill_section": "navigation",
+      "layer": "L0",
+      "byte_range": [
+        0,
+        681
+      ],
+      "sha256": "57d7be7b9ed8be7ac8f4631d56b16093a4a125c71f135bc8801d0472645afbc5"
+    },
+    "decision": {
+      "skill_section": "decision",
+      "layer": "L1",
+      "byte_range": [
+        0,
+        12063
+      ],
+      "sha256": "a918b52e7f1e9149ef6e4fac844f91b639f7af61bc42ed7246eb74b166f1da43"
+    },
+    "procedure": {
+      "skill_section": "procedure",
+      "layer": "L2",
+      "byte_range": [
+        12063,
+        21036
+      ],
+      "sha256": "315e296f3fdf7e0ee251863f3dc09895cfa69e205507e2f718719179d0cf7544"
+    }
+  }
+}
