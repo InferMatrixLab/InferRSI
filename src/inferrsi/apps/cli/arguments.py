@@ -1254,6 +1254,18 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
 
     _session_arguments(commands)
 
+    assist = stages.add_parser("assist", help="Ask Sol for advice in an active session")
+    roles = assist.add_subparsers(dest="assist_role", required=True)
+    for role, description in (
+        ("knowledge", "Search and read local knowledge using the session's frozen policy"),
+        ("analysis", "Interpret a caller-supplied measurement and cite the evidence"),
+    ):
+        consult = roles.add_parser(role, help=description)
+        consult.add_argument("--session", type=Path, required=True)
+        consult.add_argument("--question", required=True)
+        if role == "analysis":
+            consult.add_argument("--measurement", required=True, help="Measurement summary text")
+
     evidence = commands.add_parser("evidence", help="Manage manual optimization evidence")
     actions = evidence.add_subparsers(dest="evidence_action", required=True)
     _evidence_actions(actions)
