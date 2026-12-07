@@ -194,3 +194,95 @@ def prepare_find(
     delivery = prepare_delivery(request=request, items=items, display=display)
     external_search = {**external, **settings} if external is not None else None
     return PreparedFind(delivery, external_search)
+
+
+_READ_DISPLAY = (
+    "id", "ref", "revision", "kind", "title", "entrypoint", "content_resource",
+    "body_resource", "content_view", "content_range", "next_byte_range",
+    "sources", "limitations", "applicability",
+)
+
+
+class PreparedRead(NamedTuple):
+    delivery: dict
+
+
+def prepare_read(
+    ticket, registered_find, selection, *, reader, plan, prepare_delivery, prepare_pinned,
+    retained_source_for=None, sealed_source_for=None,
+) -> PreparedRead:
+    """Read one pinned hit from a registered Find and prepare its delivery."""
+    location = selection["search_ref"]
+    hit = next(
+        (row for row in registered_find["items"] if row.get("material_ref") == selection["ref"]),
+        None,
+    )
+    if not hit or not hit.get("revision") or hit["revision"] != selection["revision"]:
+        raise ValueError("Read requires a hit and revision returned by this Find")
+    material_args = hit["material_read_args"]
+    for flag in ("--skill-root", "--store", "--installed-library"):
+        if (flag in material_args) != (flag in selection["source_flags"]):
+            raise ValueError("Use the source arguments returned by the original Find")
+    generation = registered_find["request"].get("knowledge_generation")
+    if generation is not None:
+        sealed = sealed_source_for() if sealed_source_for is not None else None
+        if sealed is None or sealed.generation != generation:
+            raise ValueError("Use the original Find generation for this session Read")
+        if (selection.get("byte_range") is not None or selection.get("material")
+                or selection.get("omit_resources")):
+            raise ValueError(
+                "Sealed session Read accepts --layer, --resource, --finding and --max-bytes"
+            )
+        resource = selection.get("resource")
+        layer = selection.get("layer") or ("L3" if resource is not None else "L0")
+        budget = selection.get("max_bytes")
+        if budget is None:
+            budget = knowledge_capture.MAX_CONTEXT_CAPTURE_BYTES
+        delivery = prepare_pinned(
+            reader=sealed.retaining_reader(),
+            reference=hit["ref"], revision=hit["revision"], layer=layer, resource=resource,
+            finding=selection.get("finding"), max_bytes=budget, context={}, search_ref=location,
+            knowledge_generation=generation,
+        )
+        return PreparedRead(delivery)
+    if any(selection.get(key) is not None for key in ("layer", "finding", "max_bytes")):
+        raise ValueError("Session Find supports a pinned body or --resource read")
+    retained_source = None
+    if retained_source_for is not None:
+        snapshot = f"knowledge/sources/{registered_find['context_id']}"
+        if registered_find.get("source_snapshot") != snapshot:
+            raise ValueError("This Find has no retained source bytes; run Find again "
+                             "before reading")
+        retained_source = retained_source_for(snapshot, hit["id"])
+    resource = selection.get("resource")
+    byte_range = selection.get("byte_range")
+    view, context = reader.read_hit(
+        hit, resource=resource, byte_range=byte_range, retained_source=retained_source,
+    )
+    delivered, = context["resources"]
+    if (context["ref"] != hit["ref"] or context["revision"] != hit["revision"]
+            or delivered["path"] != view["content_resource"]
+            or delivered["content"] != view["content"]
+            or context["content_bytes"] != len(delivered["content"].encode("utf-8"))):
+        raise ValueError("Read did not deliver the pinned resource bytes")
+    request = {
+        **registered_find["request"], "search_ref": location, "resource": view["content_resource"],
+    }
+    if byte_range is not None:
+        request["byte_range"] = byte_range
+    request.pop("context_bytes", None)  # An earlier manual Find may carry a packing budget.
+    check_context_ranking(plan, {"request": request})
+    display = {key: value for key, value in view.items() if key in _READ_DISPLAY}
+    if "next_byte_range" in view:
+        argv = list(material_args)
+        if resource is not None:
+            argv.extend(("--resource", resource))
+        display["next_read_args"] = [
+            *argv, "--session", ".", "--search-ref", location,
+            "--byte-range", *map(str, view["next_byte_range"]),
+        ]
+    item = {key: hit[key] for key in ("ref", "revision", "title", "kind") if key in hit}
+    delivery = prepare_delivery(
+        request=request, items=[item], display=display, contexts=[context],
+    )
+    return PreparedRead(delivery)

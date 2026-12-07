@@ -582,85 +582,6 @@ def _open_knowledge_search(root, campaign, state, step, location):
     return search
 
 
-def _read_scoped(root, reader, campaign, plan, state, step, options, *,
-                 assemble_context, context_id, sealed_source_for):
-    location = options["search_ref"]
-    search = _open_knowledge_search(root, campaign, state, step, location)
-    hit = next((row for row in search["items"] if row.get("material_ref") == options["ref"]), None)
-    if not hit or not hit.get("revision") or hit["revision"] != options["revision"]:
-        raise ValueError("Read requires a hit and revision returned by this Find")
-    material_args = hit["material_read_args"]
-    for flag in ("--skill-root", "--store", "--installed-library"):
-        if (flag in material_args) != (flag in options["source_flags"]):
-            raise ValueError("Use the source arguments returned by the original Find")
-    generation = search["request"].get("knowledge_generation")
-    if generation is not None:
-        sealed = sealed_source_for() if sealed_source_for is not None else None
-        if sealed is None or sealed.generation != generation:
-            raise ValueError("Use the original Find generation for this session Read")
-        if (options["byte_range"] is not None or options.get("material")
-                or options.get("omit_resources")):
-            raise ValueError(
-                "Sealed session Read accepts --layer, --resource, --finding and --max-bytes"
-            )
-        resource = options["resource"]
-        layer = options.get("layer") or ("L3" if resource is not None else "L0")
-        budget = options.get("max_bytes")
-        if budget is None:
-            budget = knowledge_capture.MAX_CONTEXT_CAPTURE_BYTES
-        return indexer.pinned_delivery(
-            root, plan, context_id=context_id, binding=step[1] if step else None,
-            reader=sealed.retaining_reader(), assemble_text=assemble_context,
-            reference=hit["ref"], revision=hit["revision"], layer=layer, resource=resource,
-            finding=options.get("finding"), max_bytes=budget, context={}, search_ref=location,
-            knowledge_generation=generation,
-        )
-    if any(options.get(key) is not None for key in ("layer", "finding", "max_bytes")):
-        raise ValueError("Session Find supports a pinned body or --resource read")
-    retained_source = None
-    if campaign.get("evaluation_mode") == "service_reuse":
-        snapshot = f"knowledge/sources/{search['context_id']}"
-        if search.get("source_snapshot") != snapshot:
-            raise ValueError("This Find has no retained source bytes; run Find again "
-                             "before reading")
-        retained_source = service_io.safe_path(root, snapshot + "/" + hit["id"])
-    resource = options.get("resource")
-    byte_range = options.get("byte_range")
-    view, context = reader.read_hit(
-        hit, resource=resource, byte_range=byte_range, retained_source=retained_source,
-    )
-    delivered, = context["resources"]
-    if (context["ref"] != hit["ref"] or context["revision"] != hit["revision"]
-            or delivered["path"] != view["content_resource"]
-            or delivered["content"] != view["content"]
-            or context["content_bytes"] != len(delivered["content"].encode("utf-8"))):
-        raise ValueError("Read did not deliver the pinned resource bytes")
-    request = {**search["request"], "search_ref": location, "resource": view["content_resource"]}
-    if byte_range is not None:
-        request["byte_range"] = byte_range
-    request.pop("context_bytes", None)  # An earlier manual Find may carry a packing budget.
-    indexer.check_context_ranking(plan, {"request": request})
-    display = {key: value for key, value in view.items() if key in (
-        "id", "ref", "revision", "kind", "title", "entrypoint", "content_resource",
-        "body_resource", "content_view", "content_range", "next_byte_range",
-        "sources", "limitations", "applicability",
-    )}
-    if "next_byte_range" in view:
-        argv = list(material_args)
-        if resource is not None:
-            argv.extend(("--resource", resource))
-        display["next_read_args"] = [
-            *argv, "--session", ".", "--search-ref", location,
-            "--byte-range", *map(str, view["next_byte_range"]),
-        ]
-    item = {key: hit[key] for key in ("ref", "revision", "title", "kind") if key in hit}
-    return _prepare_scoped_knowledge(
-        campaign, step, context_id=context_id,
-        action="read", request=request, items=[item], display=display,
-        contexts=[context], assemble_context=assemble_context,
-    )
-
-
 def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                         default_policy, ranking_policy_for, assemble_context,
                         external_provider_for, sealed_source_for=None) -> dict:
@@ -702,10 +623,10 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                 )) / context_id
             if not service and action == "find" and sealed_source_for is not None:
                 sealed = sealed_source_for()
+        if ticket is None:
+            ticket = _KnowledgeRequest(context_id, None, None, time.time(), None)
         external = None
         if action == "find":
-            if ticket is None:
-                ticket = _KnowledgeRequest(context_id, None, None, time.time(), None)
             delivery, external = indexer.prepare_find(
                 ticket, options, options["query"], reader=reader,
                 campaign_backend=campaign.get("backend"), plan=plan, policy=policy,
@@ -718,10 +639,24 @@ def knowledge_operation(root: Path, reader, action: str, options: dict, *,
                 retained_source=retained_source, sealed=sealed,
             )
         else:
-            delivery = _read_scoped(
-                root, reader, campaign, plan, state, step, options,
-                assemble_context=assemble_context, context_id=context_id,
-                sealed_source_for=sealed_source_for,
+            registered_find = _open_knowledge_search(
+                root, campaign, state, step, options["search_ref"],
+            )
+            retained_source_for = (
+                (lambda snapshot, hit_id: service_io.safe_path(root, snapshot + "/" + hit_id))
+                if campaign.get("evaluation_mode") == "service_reuse" else None
+            )
+            delivery, = indexer.prepare_read(
+                ticket, registered_find, options, reader=reader, plan=plan,
+                prepare_delivery=partial(
+                    _prepare_scoped_knowledge, campaign, step, context_id=ticket.context_id,
+                    action="read", assemble_context=assemble_context,
+                ),
+                prepare_pinned=partial(
+                    indexer.pinned_delivery, root, plan, context_id=ticket.context_id,
+                    binding=ticket.binding, assemble_text=assemble_context,
+                ),
+                retained_source_for=retained_source_for, sealed_source_for=sealed_source_for,
             )
         if state is None:
             knowledge_capture.store_capture(root, delivery["context"])
