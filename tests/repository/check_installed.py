@@ -1289,6 +1289,73 @@ if atomic_release:
     ))
     assert stale_ceiling["status"] == "unavailable_revision"
     assert "content" not in stale_ceiling
+    bw_ref = "checkout:reason-blackwell-kernels"
+    assert atomic.catalog[bw_ref]["skill_registration"] == {
+        "name": "reason-blackwell-kernels",
+        "path": "systems/platforms/cuda/reason-blackwell-kernels",
+        "backend": "cuda",
+    }
+    bw_collect = json.loads(subprocess.check_output(
+        [*argv, "collect", "--id", bw_ref, "--limit", "1", "--json"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert bw_collect["knowledge_generation"] == expected
+    (bw_item,) = bw_collect["items"]
+    assert bw_item["ref"] == bw_ref
+    bw_rev = bw_item["revision"]
+    bw_prefix = "systems/platforms/cuda/reason-blackwell-kernels/"
+    bw_find_cuda = json.loads(subprocess.check_output(
+        [*argv, "find", "Blackwell tcgen05 TMEM block-scaled NVFP4",
+         "--kinds", "skill", "--backend", "cuda", "--limit", "10", "--json"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert any(
+        hit.get("ref") == bw_ref or hit.get("id") == "reason-blackwell-kernels"
+        for hit in bw_find_cuda["items"]
+    ), bw_find_cuda["items"]
+    for non_cuda in ("ascend", "cpu"):
+        bw_find_other = json.loads(subprocess.check_output(
+            [*argv, "find", "Blackwell tcgen05 TMEM",
+             "--kinds", "skill", "--backend", non_cuda, "--limit", "50", "--json"],
+            env=env, text=True, encoding="utf-8",
+        ))
+        assert all(
+            hit.get("ref") != bw_ref and hit.get("id") != "reason-blackwell-kernels"
+            for hit in bw_find_other["items"]
+        )
+    for rel in (
+        "SKILL.md",
+        "references/tcgen05-and-tmem.md",
+        "references/clc-and-scheduling.md",
+        "references/block-scaled-fp4-fp8.md",
+    ):
+        bw_path = bw_prefix + rel
+        bw_payload = json.loads(subprocess.check_output(
+            [*argv, "read", bw_ref, "--revision", bw_rev,
+             "--layer", "L3", "--resource", bw_path],
+            env=env, text=True, encoding="utf-8",
+        ))
+        assert bw_payload["status"] == "delivered"
+        assert bw_payload["revision"] == bw_rev
+        assert bw_payload["knowledge_generation"] == expected
+        assert bw_payload["content_resource"] == bw_path
+        (bw_row,) = bw_payload["receipt"]["delivered"]
+        assert bw_row["source_range_verification"] == "verified_at_build"
+        assert bw_row["source"]["commit"] == "7ad48dfd939de5df84430aaf3b8f09414941911e"
+        assert bw_row["source"]["sha256"] == hashlib.sha256(
+            bw_payload["content"].encode("utf-8")
+        ).hexdigest()
+        if rel == "SKILL.md":
+            bw_meta = owner_fields(bw_payload["content"].encode("utf-8"))
+            assert bw_meta["status"] == "candidate"
+            assert bw_meta["empirical_validation"] == "not_run"
+    stale_bw = json.loads(subprocess.check_output(
+        [*argv, "read", bw_ref, "--revision", "sha256:" + "0" * 64,
+         "--layer", "L3", "--resource", bw_prefix + "SKILL.md"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert stale_bw["status"] == "unavailable_revision"
+    assert "content" not in stale_bw
     check_installed_indexer_compare(checkout, expected_generation=expected)
     inventory = {
         **_inventory(package / "knowledge/data", "knowledge/data"),
