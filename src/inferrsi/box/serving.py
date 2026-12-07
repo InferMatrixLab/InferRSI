@@ -14,10 +14,9 @@ from typing import Protocol
 from uuid import uuid4
 
 from .kernel.witness import request_witness_scope
-from .patch import PatchSpec, install_specs, install_summary
+from .patch import PatchSpec, edit_summaries, install_specs
 from .protocol import (
     MAX_MESSAGE_BYTES,
-    MUTATIONS,
     SCHEMA_VERSION,
     BoxError,
     Command,
@@ -144,7 +143,7 @@ class ServingAdmission:
         self._active = 0
         self._stage_active = 0
         self._stage = None
-        self._stage_accepting = False
+        self._stage_phase = None
         self._stage_incomplete = False
         self._completed = {}
         self._stage_limit = 0
@@ -163,7 +162,7 @@ class ServingAdmission:
             if self._blocked or (self._stage is not None and stage_id is None):
                 raise BoxError("unsafe_point", "service request admission is closed")
             if stage_id is not None and (
-                self._stage != stage_id or not self._stage_accepting
+                self._stage != stage_id or self._stage_phase != "accepting"
                 or self._stage_active + len(self._completed) >= self._stage_limit
             ):
                 raise BoxError("stale_instance", "request does not belong to the active stage")
@@ -222,27 +221,32 @@ class ServingAdmission:
         revisions = {(edit.baseline_revision, edit.candidate_revision) for edit in edits}
         if first.candidate_revision is None or len(revisions) != 1:
             raise BoxError("invalid_request", "serving edits require shared revisions")
+        modules = self._candidate["modules"]
         for edit in edits:
             if edit.role != "worker" or (edit.action == "edit" and not is_sha256(edit.base_hash)):
                 raise BoxError("invalid_request", "serving requires worker edits with valid bases")
+            if edit.action == "create":
+                if edit.module in modules:
+                    raise BoxError("conflict", "cannot create an active runtime module")
+            elif edit.module not in modules:
+                raise BoxError("invalid_request", "edit is outside the active runtime manifest")
+            elif edit.base_hash != modules[edit.module]:
+                raise BoxError("base_mismatch", "edit base does not match the active manifest")
         return edits
 
     def _fail_in_doubt(self, reason: str) -> None:
         self._isolated = self._blocked = True
         raise BoxError("in_doubt", reason)
 
-    def _installed_candidate(self, payload, edits, details):
+    def _installed_candidate(self, edits, details):
         edit = edits[0]
         sources = details.get("source_hashes")
         if self._allow_compound:
             # JSON distinguishes repair values such as true and 1 that compare equal in Python.
-            if encode(details.get("edits")) != encode(install_summary(payload)["edits"]):
+            if encode(details.get("edits")) != encode(edit_summaries(edits)):
                 self._fail_in_doubt("Box install did not prove the requested edits")
             modules = self._candidate["modules"].copy()
             for item in edits:
-                # A create has no base and must introduce a previously absent module.
-                if modules.get(item.module) != item.base_hash:
-                    self._fail_in_doubt("Box install did not match the active module base")
                 modules[item.module] = source_hash(item.source)
             if sources != modules:
                 self._fail_in_doubt("Box install did not prove the complete runtime manifest")
@@ -300,12 +304,14 @@ class ServingAdmission:
             code, details = result["code"], result["details"]
             if code == "in_doubt":
                 self._fail_in_doubt("Box command outcome is in doubt")
-            if command.operation in MUTATIONS and code == "rolled_back":
+            if code == "rolled_back" or (
+                self._allow_compound and command.operation == "reset_state" and code == "ok"
+            ):
                 if details.get("patch_stack") != self._stack:
-                    self._fail_in_doubt("Box rollback did not preserve the patch stack")
+                    self._fail_in_doubt("Box mutation did not preserve the patch stack")
                 sources = details.get("source_hashes")
                 if self._allow_compound and sources != self._candidate["modules"]:
-                    self._fail_in_doubt("Box rollback did not restore the runtime manifest")
+                    self._fail_in_doubt("Box mutation did not preserve the runtime manifest")
             elif command.operation in ("install", "uninstall") and code == "ok":
                 stack = details.get("patch_stack")
                 if not isinstance(stack, list) or not all(isinstance(item, str) for item in stack):
@@ -317,7 +323,7 @@ class ServingAdmission:
                         or stack != [*self._stack, patch_id]
                     ):
                         self._fail_in_doubt("Box install did not prove the requested patch stack")
-                    candidate = self._installed_candidate(command.payload, edits, details)
+                    candidate = self._installed_candidate(edits, details)
                     self._stack = list(stack)
                     self._candidates[patch_id] = self._candidate = candidate
                 else:
@@ -371,25 +377,30 @@ class ServingAdmission:
             self._blocked = True
             self._wait(lambda: self._active, message["deadline"])
             self._stage = stage_id
-            self._stage_accepting = True
+            self._stage_phase = "accepting"
             self._blocked = False
             self._stage_limit = limit
         return {"stage_id": stage_id}
 
-    def _finish(self, stage_id, deadline):
+    def _finish(self, stage_id, deadline) -> bytes:
         with self._condition:
-            if self._blocked or self._stage != stage_id or not self._stage_accepting:
+            if (
+                self._blocked or self._stage != stage_id
+                or self._stage_phase not in ("accepting", "drained")
+            ):
                 raise BoxError("stale_instance", "stage is no longer active")
             # Close sampled admission while existing responses finish delivery.
-            self._stage_accepting = False
+            self._stage_phase = "draining"
             self._wait(lambda: self._stage_active, deadline)
             if self._stage_incomplete:
                 self._isolated = self._blocked = True
                 raise BoxError("in_doubt", "a sampled request did not complete delivery")
-            self._stage = None
+            self._stage_phase = "drained"
             reply = {"stage_id": stage_id, "requests": list(self._completed.values())}
+            wire = encode({"schema_version": SCHEMA_VERSION, "result": reply})
             self._completed.clear()
-            return reply
+            self._stage = self._stage_phase = None
+            return wire
 
     def handle(self, data: bytes) -> bytes:
         try:
@@ -405,7 +416,7 @@ class ServingAdmission:
             elif action == "begin":
                 result = self._begin(message["stage"])
             elif action == "finish":
-                result = self._finish(message["stage_id"], message["deadline"])
+                return self._finish(message["stage_id"], message["deadline"])
             else:
                 raise BoxError("invalid_request", "unrecognized managed Box control action")
         except BoxError as error:

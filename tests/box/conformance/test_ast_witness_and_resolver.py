@@ -214,6 +214,17 @@ def test_request_witness_scope_propagation_and_restoration():
     assert nested == {"nested": 1}
 
 
+def test_copied_context_stops_counting_when_request_exits():
+    window = WitnessWindow(["target"])
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with request_witness_scope() as hits:
+            child = copy_context()
+            pool.submit(child.run, record_hit, "target").result()
+        pool.submit(child.run, record_hit, "target").result()
+    assert hits == {"target": 1}
+    assert window.finish()[1]["target"] == {"hit": True, "calls": 2}
+
+
 def test_ast_witness_rejects_live_code_tampering_and_hook_spoofing(tmp_path, monkeypatch):
     source = "def target(x):\n    return x + 1\n"
     mod_name = f"ast_witness_sec_{uuid4().hex[:8]}"

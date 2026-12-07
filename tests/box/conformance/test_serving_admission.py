@@ -7,6 +7,7 @@ import sys
 import time
 from collections import UserDict
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import asdict, replace
 from pathlib import Path
 from threading import Event
@@ -325,7 +326,8 @@ def test_compound_baseline_hash_and_modules_use_the_same_snapshot(serving_fixtur
 
 @pytest.mark.parametrize("kind", [
     "baseline-revision", "candidate-revision", "no-revisions", "create-base", "create-target",
-    "bad-edit-base", "single", "rebuild", "sizes", "core", "all",
+    "bad-edit-base", "unregistered-edit", "stale-base", "create-existing",
+    "single", "rebuild", "sizes", "core", "all",
 ])
 def test_compound_prevalidation_rejects_invalid_payloads(
     compound, serving_fixture, edits, kind, monkeypatch,
@@ -338,6 +340,9 @@ def test_compound_prevalidation_rejects_invalid_payloads(
         "create-base": _group(first, replace(helper, base_hash=first.base_hash)),
         "create-target": _group(first, replace(helper, targets=("double",))),
         "bad-edit-base": _group(first, replace(second, base_hash="bad")),
+        "unregistered-edit": _group(first, replace(second, module=helper.module)),
+        "stale-base": _group(first, replace(second, base_hash="0" * 64)),
+        "create-existing": _group(first, replace(helper, module=second.module)),
         "single": first.payload(),
         "rebuild": {**_group(first), "rebuild": ["recapture"]},
         "sizes": {**_group(first), "sizes": None},
@@ -345,10 +350,13 @@ def test_compound_prevalidation_rejects_invalid_payloads(
         "all": _group(first, replace(second, role="all")),
     }[kind]
     endpoint = serving_fixture["endpoint"]
+    expected = {"stale-base": "base_mismatch", "create-existing": "conflict"}
     with monkeypatch.context() as guard:
         guard.setattr(endpoint, "handle", lambda _: pytest.fail("reached endpoint"))
         guard.setattr(compound, "_wait", lambda *_: pytest.fail("began drain"))
-        assert _tx(compound, endpoint, "install", payload)["error"] == "invalid_request"
+        assert _tx(compound, endpoint, "install", payload)["error"] == expected.get(
+            kind, "invalid_request"
+        )
     startup = _control(compound, {"action": "startup"})["result"]
     assert startup["identity"]["generation"] == endpoint.identity.generation == 0
     with compound.request() as req:
@@ -395,6 +403,7 @@ def test_compound_install_partial_and_full_uninstall_provenance(compound, servin
         created.module: source_hash(created.source),
     }
     assert_mutation("install", _group(updated, created), modules_b, "rev-B", ["patch-A", "patch-B"])
+    assert_mutation("reset_state", {}, modules_b, "rev-B", ["patch-A", "patch-B"])
     package = sys.modules[f["mod_a"].__package__]
     assert package.extra is sys.modules[helper.module]
     assert (f["mod_a"].run(1), package.extra.double(3)) == (21, 6)
@@ -411,6 +420,7 @@ def test_compound_install_partial_and_full_uninstall_provenance(compound, servin
 @pytest.mark.parametrize("kind", [
     "summary", "missing-module", "extra-module", "untouched-drift", "missing-structures",
     "structure-keys", "structure-digest", "uninstall-helper", "uninstall-missing-hashes",
+    "reset-stack", "reset-manifest",
 ])
 def test_compound_forged_receipt_isolates_as_in_doubt(
     compound, serving_fixture, edits, kind, monkeypatch,
@@ -421,6 +431,9 @@ def test_compound_forged_receipt_isolates_as_in_doubt(
     if kind.startswith("uninstall"):
         assert _tx(compound, endpoint, op, payload)["result"]["code"] == "ok"
         op, payload = "uninstall", {"patch_id": first.patch_id}
+    elif kind.startswith("reset"):
+        assert _tx(compound, endpoint, op, payload)["result"]["code"] == "ok"
+        op, payload = "reset_state", {}
     handle = endpoint.handle
 
     def forge(wire):
@@ -443,6 +456,10 @@ def test_compound_forged_receipt_isolates_as_in_doubt(
             details["structure_hashes"][helper.module] = "invalid"
         elif kind == "uninstall-helper":
             details["source_hashes"][helper.module] = source_hash(helper.source)
+        elif kind == "reset-stack":
+            details["patch_stack"] = []
+        elif kind == "reset-manifest":
+            details["source_hashes"][first.module] = first.base_hash
         else:
             del details["source_hashes"]
         return encode(reply)
@@ -538,7 +555,7 @@ def test_inflight_three_phase_atomic_visibility_and_per_request_witness(
             assert f["mod_b"].helper(2) == 6
             assert sys.modules[helper.module].double(3) == 6
             req.complete()
-            return req
+            return req, copy_context()
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         parent = pool.submit(parent_request)
@@ -566,8 +583,9 @@ def test_inflight_three_phase_atomic_visibility_and_per_request_witness(
         assert _control(compound, {"action": "begin", "stage": stage})["result"] == {
             "stage_id": "candidate",
         }
-        new = pool.submit(candidate_request).result(timeout=5)
+        new, finished_context = pool.submit(candidate_request).result(timeout=5)
 
+    finished_context.run(f["mod_a"].run, 2)
     modules = {edit.module: source_hash(edit.source) for edit in edits}
     _assert_manifest(new.lineage, modules, "rev-A")
     assert new.lineage["identity"] == reply["identity"]
@@ -582,6 +600,37 @@ def test_inflight_three_phase_atomic_visibility_and_per_request_witness(
         compound, {"action": "finish", "stage_id": "candidate", "deadline": deadline},
     )
     assert finished["result"]["requests"] == [{**new.lineage, "witnesses": witnesses}]
+
+
+def test_oversize_finish_preserves_closed_stage_for_retry(compound, serving_fixture, monkeypatch):
+    provenance = _control(compound, {"action": "startup"})["result"]
+    del provenance["pid"]
+    stage = {
+        "stage_id": "batch", "provenance": provenance, "limit": 3, "deadline": time.monotonic() + 5,
+    }
+    begin = {"action": "begin", "stage": stage}
+    finish = {"action": "finish", "stage_id": "batch", "deadline": stage["deadline"]}
+    assert _control(compound, begin)["result"] == {"stage_id": "batch"}
+    rows = []
+    for _ in range(2):
+        with compound.request("batch") as request:
+            serving_fixture["mod_a"].run(1)
+            request.complete()
+        rows.append({**request.lineage, "witnesses": request.witnesses})
+    expected = {"schema_version": SCHEMA_VERSION, "result": {"stage_id": "batch", "requests": rows}}
+    with monkeypatch.context() as limit:
+        limit.setattr("inferrsi.box.protocol.MAX_MESSAGE_BYTES", len(encode(expected)) - 1)
+        assert _control(compound, finish)["error"] == "oversize"
+        with pytest.raises(BoxError) as error, compound.request("batch"):
+            pytest.fail("closing stage accepted another request")
+        assert error.value.code == "stale_instance"
+    assert _control(compound, finish) == expected
+    assert _control(compound, finish)["error"] == "stale_instance"
+    next_stage = {**stage, "stage_id": "next"}
+    assert _control(compound, {"action": "begin", "stage": next_stage})["result"] == {
+        "stage_id": "next",
+    }
+    assert _control(compound, {**finish, "stage_id": "next"})["result"]["requests"] == []
 
 
 def test_unknown_patch_after_uninstall_isolates_admission(tmp_path: Path):
