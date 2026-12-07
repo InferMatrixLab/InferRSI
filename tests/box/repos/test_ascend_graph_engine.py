@@ -1369,7 +1369,35 @@ def test_flash_dfly_speculator_draft_workspace_lane_context_and_fail_closed(monk
         assert spec_mgr.capture == orig_capture
         assert spec_mgr._capture_descs == orig_descs
 
-    # Missing vllm.v1.worker.workspace fails closed for non-zero lane, degrades for lane 0.
+    # Module present without use_workspace_lane export fails closed even for lane 0.
+    worker.model_runner._draft_workspace_lane = 0
+    monkeypatch.delattr(workspace_mod, "use_workspace_lane")
+    with pytest.raises(BoxError) as exc:
+        graphs.rebuild((d6,), (), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    assert spec_mgr.capture == orig_capture
+    assert spec_mgr._capture_descs == orig_descs
+
+    # Module import failing on an internal dependency fails closed even for lane 0.
+    import importlib
+
+    real_import_module = importlib.import_module
+
+    def fail_internal_dep(name, package=None):
+        if name == "vllm.v1.worker.workspace":
+            raise ModuleNotFoundError("No module named 'internal_dep'", name="internal_dep")
+        return real_import_module(name, package=package)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(importlib, "import_module", fail_internal_dep)
+        worker.model_runner._draft_workspace_lane = 0
+        with pytest.raises(BoxError) as exc:
+            graphs.rebuild((d6,), (), monotonic() + 5)
+        assert exc.value.code == "rebuild_failed"
+        assert spec_mgr.capture == orig_capture
+        assert spec_mgr._capture_descs == orig_descs
+
+    # Genuinely absent vllm.v1.worker.workspace fails closed for non-zero lane, degrades for lane 0.
     monkeypatch.setitem(sys.modules, "vllm.v1.worker.workspace", None)
     worker.model_runner._draft_workspace_lane = 1
     with pytest.raises(BoxError) as exc:

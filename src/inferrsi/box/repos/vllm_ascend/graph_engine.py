@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import importlib
 import inspect
 import sys
 from collections.abc import Callable, Iterable, Mapping
@@ -28,7 +29,6 @@ _GRAPH_FIELDS = (
     "use_aux_hidden_state_outputs",
 )
 _PARAMS_FIELDS = ("events", "workspaces", "handles", "attn_params")
-_MISSING = object()
 _OPTIONAL_MODEL_MANAGER_RESET_FIELDS = (
     ("hidden_states", None),
     ("aux_hidden_states", ()),
@@ -55,25 +55,35 @@ def _has_captured_speculator_graphs(runner, *, managed_managers: Iterable[Any] =
 def _draft_workspace_context(runner: Any):
     """Enter vLLM's draft workspace lane when configured on the model runner.
 
-    When ``vllm.v1.worker.workspace`` is absent (older vLLM builds without workspace lanes),
-    lane ``0`` degrades to ``nullcontext()`` while any non-zero lane fails closed with
-    ``rebuild_failed``. If the module is present but ``use_workspace_lane`` is not callable,
-    fail closed for any configured lane (including ``0``) because the upstream API shape is
-    unexpected.
+    When ``vllm.v1.worker.workspace`` itself is absent (older vLLM builds without workspace
+    lanes), lane ``0`` degrades to ``nullcontext()`` while any non-zero lane fails closed with
+    ``rebuild_failed``. If the module fails to import an internal dependency or exists without
+    a callable ``use_workspace_lane`` export, fail closed for any configured lane (including
+    ``0``) because the upstream API shape is unexpected.
     """
     draft_lane = getattr(runner, "_draft_workspace_lane", None)
     if draft_lane is None:
         return nullcontext()
     try:
-        from vllm.v1.worker.workspace import use_workspace_lane
+        workspace_mod = importlib.import_module("vllm.v1.worker.workspace")
+    except ModuleNotFoundError as exc:
+        if (
+            exc.name in ("vllm.v1.worker.workspace", "vllm.v1.worker", "vllm.v1", "vllm")
+            and type(draft_lane) is int
+            and draft_lane == 0
+        ):
+            return nullcontext()
+        raise BoxError(
+            "rebuild_failed",
+            "runner._draft_workspace_lane requires vllm.v1.worker.workspace.use_workspace_lane",
+        ) from exc
     except ImportError as exc:
-        if draft_lane:
-            raise BoxError(
-                "rebuild_failed",
-                "runner._draft_workspace_lane requires vllm.v1.worker.workspace.use_workspace_lane",
-            ) from exc
-        return nullcontext()
-    if not callable(use_workspace_lane):
+        raise BoxError(
+            "rebuild_failed",
+            "failed to import vllm.v1.worker.workspace for runner._draft_workspace_lane",
+        ) from exc
+    use_workspace_lane = getattr(workspace_mod, "use_workspace_lane", _MISSING)
+    if use_workspace_lane is _MISSING or not callable(use_workspace_lane):
         raise BoxError(
             "rebuild_failed",
             "vllm.v1.worker.workspace.use_workspace_lane must be callable",
