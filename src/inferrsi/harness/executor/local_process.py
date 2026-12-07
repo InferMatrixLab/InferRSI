@@ -1,3 +1,4 @@
+import math
 import os
 import signal
 import subprocess
@@ -137,9 +138,10 @@ class _WindowsJob:
             return None
         return info.ActiveProcesses
 
-    def _drain(self) -> bool | None:
+    def _drain(self, drain_seconds: float | None = None) -> bool | None:
         """Terminate remaining members until the Job holds none; None when unobservable."""
-        deadline = time.monotonic() + _DRAIN_SECONDS
+        bound = _DRAIN_SECONDS if drain_seconds is None else drain_seconds
+        deadline = time.monotonic() + bound
         while True:
             active = self._active_processes()
             if active is None:
@@ -154,17 +156,23 @@ class _WindowsJob:
                 return None
             time.sleep(_POLL_SECONDS)
 
-    def close(self) -> None:
+    def close(self, *, drain_seconds: float | None = None) -> None:
         if self.handle:
-            self.emptied = self._drain()
+            self.emptied = self._drain(drain_seconds)
             self.kernel.CloseHandle(self.handle)
             self.handle = None
 
 
-def _stop_tree(process: subprocess.Popen, windows_job: _WindowsJob | None = None) -> None:
+def _stop_tree(
+    process: subprocess.Popen,
+    windows_job: _WindowsJob | None = None,
+    *,
+    drain_seconds: float | None = None,
+) -> None:
     """Best-effort tree stop. A leader still alive after the drain bound does not raise."""
+    bound = _DRAIN_SECONDS if drain_seconds is None else drain_seconds
     if windows_job is not None:
-        windows_job.close()
+        windows_job.close(drain_seconds=bound)
     elif os.name != "nt":
         try:
             os.killpg(process.pid, signal.SIGKILL)
@@ -173,18 +181,19 @@ def _stop_tree(process: subprocess.Popen, windows_job: _WindowsJob | None = None
     try:
         if process.poll() is None:
             process.kill()
-        process.wait(timeout=_DRAIN_SECONDS)
+        process.wait(timeout=bound)
     except (ProcessLookupError, subprocess.TimeoutExpired):
         # The caller records domain_empty from the Job or process group, not by exception.
         return
 
 
-def _group_empty(group: int) -> bool | None:
+def _group_empty(group: int, *, drain_seconds: float | None = None) -> bool | None:
     """Confirm a POSIX process group has no member left; None when unobservable."""
     killpg = getattr(os, "killpg", None)
     if killpg is None:
         return None
-    deadline = time.monotonic() + _DRAIN_SECONDS
+    bound = _DRAIN_SECONDS if drain_seconds is None else drain_seconds
+    deadline = time.monotonic() + bound
     while True:
         try:
             killpg(group, 0)
@@ -214,16 +223,42 @@ def _wait(process: subprocess.Popen, deadline: float, cancellation) -> None:
                 raise
 
 
+def _normalize_drain_seconds(drain_seconds: float | None) -> float | None:
+    if drain_seconds is None:
+        return None
+    if isinstance(drain_seconds, bool) or not isinstance(drain_seconds, (int, float)):
+        raise ValueError(f"drain_seconds must be a finite positive number, got {drain_seconds!r}")
+    try:
+        bound = float(drain_seconds)
+    except OverflowError as exc:
+        raise ValueError(
+            f"drain_seconds must be a finite positive number, got {drain_seconds!r}"
+        ) from exc
+    if not math.isfinite(bound) or bound <= 0:
+        raise ValueError(f"drain_seconds must be a finite positive number, got {drain_seconds!r}")
+    return bound
+
+
 @contextmanager
-def supervised_service(argv, cwd, environment, directory, owner):
-    """Own a foreground service until every client stage has finished."""
+def supervised_service(
+    argv,
+    cwd,
+    environment,
+    directory,
+    owner,
+    *,
+    on_launch_rejected=None,
+    drain_seconds: float | None = None,
+):
+    """Own a foreground service and retain positive proof when its exec is rejected."""
+    bound = _normalize_drain_seconds(drain_seconds)
     directory.mkdir(parents=True)
     receipt = {**owner, "argv": argv, "cwd": str(cwd), "pid": None,
                "process_group_id": None, "started_at": None, "ended_at": None,
                "domain_empty": None, "returncode": None}
     path = directory / "owner.json"
     atomic_write_json(path, receipt)
-    process, job = None, None
+    process, job, launch_rejected = None, None, False
     try:
         if os.name == "nt":
             job = _WindowsJob()
@@ -232,8 +267,15 @@ def supervised_service(argv, cwd, environment, directory, owner):
         with (directory / "stdout.log").open("wb") as stdout, (
             directory / "stderr.log"
         ).open("wb") as stderr:
-            process = subprocess.Popen(argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
-                                       stdout=stdout, stderr=stderr, shell=False, **options)
+            try:
+                process = subprocess.Popen(
+                    argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
+                    stdout=stdout, stderr=stderr, shell=False, **options,
+                )
+            except (FileNotFoundError, NotADirectoryError, PermissionError):
+                # Popen reports these exec failures before a service can start.
+                launch_rejected = True
+                raise
             if job is not None:
                 job.attach(process)
             receipt.update(pid=process.pid, started_at=_utc_now(),
@@ -242,12 +284,21 @@ def supervised_service(argv, cwd, environment, directory, owner):
             yield process, receipt
     finally:
         if process is not None:
-            _stop_tree(process, job)
-            receipt.update(returncode=process.poll(), ended_at=_utc_now(),
-                           domain_empty=job.emptied if job else _group_empty(process.pid))
+            _stop_tree(process, job, drain_seconds=bound)
+            receipt.update(
+                returncode=process.poll(),
+                ended_at=_utc_now(),
+                domain_empty=(
+                    job.emptied if job else _group_empty(process.pid, drain_seconds=bound)
+                ),
+            )
         elif job is not None:
-            job.close()
+            job.close(drain_seconds=bound)
+        if launch_rejected:
+            receipt.update(launch_status="not_spawned", ended_at=_utc_now(), domain_empty=True)
         atomic_write_json(path, receipt)
+        if launch_rejected and on_launch_rejected is not None:
+            on_launch_rejected()
 
 
 def _supervise(
@@ -261,6 +312,7 @@ def _supervise(
     cancellation=None,
     step_limited: bool = False,
     launch=None,
+    before_spawn=None,
 ) -> dict:
     """Run one command inside its own process domain and return the observed facts.
 
@@ -309,6 +361,8 @@ def _supervise(
                 if time.monotonic() >= deadline:
                     run.update(status="timeout", error=timeout_before_launch)
                     return run
+                if before_spawn is not None:
+                    before_spawn()
                 spawned = None
                 process = subprocess.Popen(
                     argv,
@@ -393,9 +447,26 @@ def _supervise(
     return run
 
 
+def run_device_allocation(child, cwd, work, deadline, *, scheduler_prefix, cancellation):
+    """Run one private device probe under the operator's single-device scheduler."""
+    prefix = scheduler_prefix or ["gpu", "run", "--gpus", "1", "--"]
+    environment = dict(os.environ)
+    for selector in ("ASCEND_RT_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
+        environment.pop(selector, None)
+    for name in ("CUDA_CACHE_PATH", "TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR",
+                 "ASCEND_CACHE_PATH"):
+        cache = work / name
+        cache.mkdir()
+        environment[name] = str(cache)
+    return _supervise(
+        [*prefix, *child], cwd, environment, work / "stdout.log", work / "stderr.log",
+        deadline, cancellation=cancellation,
+    )
+
+
 def execute_command(command: tuple[str, ...], cwd: Path, trial_dir: Path, deadline: float, *,
                     environment: dict | None = None, include_cleanup: bool = False,
-                    record_launch=None) -> dict:
+                    record_launch=None, cancellation=None, before_spawn=None) -> dict:
     """Execute argv under a whole-run deadline, optionally recording the expanded command."""
     trial_dir.mkdir(parents=True)
     result_path = trial_dir / "result.json"
@@ -414,9 +485,11 @@ def execute_command(command: tuple[str, ...], cwd: Path, trial_dir: Path, deadli
     environment = os.environ.copy() if environment is None else environment.copy()
     environment["INFERRSI_RESULT_PATH"] = str(result_path)
     options = {"launch": record_launch(argv)} if record_launch is not None else {}
+    if before_spawn is not None:
+        options["before_spawn"] = before_spawn
     run = _supervise(
         argv, cwd, environment, trial_dir / "stdout.log", trial_dir / "stderr.log", deadline,
-        **options,
+        cancellation=cancellation, **options,
     )
     # Same keys, order and values as the record built before H02.
     record.update(status=run["status"], returncode=run["returncode"])

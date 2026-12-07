@@ -153,6 +153,98 @@ def test_verified_content_never_executes_or_extracts(bundle, tmp_path):
     assert list(tmp_path.iterdir()) == before
 
 
+def indexed_payloads(**overrides):
+    payloads = {
+        "sample/control.jsonl": b'{"id":"failed","status":"failed"}\n',
+        "sample/config.json": b'{"samples":3}\n',
+        "sample/recompute.py": b'raise RuntimeError("must never execute")\n',
+        "sample/results/trials.jsonl": b'{"id":"hot","artifact":"v2"}\n',
+    }
+    payloads.update(overrides)
+    return payloads
+
+
+def write_indexed_archive(path, manifest, payloads, excluded=("receipt_index.json",)):
+    """Package payloads with a receipt index over them; return the index document."""
+    entries = [
+        {
+            "path": name.split("/", 1)[1],
+            "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        }
+        for name, data in sorted(payloads.items())
+    ]
+    document = json.dumps({"files": entries, "excluded": list(excluded)}, sort_keys=True)
+    members = {**payloads, "sample/receipt_index.json": document.encode()}
+    make_tar(path, [(name, data, tarfile.REGTYPE) for name, data in sorted(members.items())])
+    manifest["archive"]["files"] = len(members)
+    manifest["archive"]["uncompressed_bytes"] = sum(len(data) for data in members.values())
+    manifest["verification"]["receipt_index"] = "receipt_index.json"
+    identity(path, manifest)
+    return document
+
+
+def test_receipt_index_matches_shipped_bytes(bundle):
+    path, manifest = bundle
+    write_indexed_archive(path, manifest, indexed_payloads())
+    result = archive.verify_archive(path, archive.normalize_manifest(manifest))
+    assert result["content"] == "verified"
+    assert result["original_files"] == 5
+
+
+def test_receipt_index_need_not_list_itself(bundle):
+    path, manifest = bundle
+    write_indexed_archive(path, manifest, indexed_payloads(), excluded=())
+    result = archive.verify_archive(path, archive.normalize_manifest(manifest))
+    assert result["content"] == "verified"
+
+
+def test_stale_receipt_index_digest_is_rejected(bundle):
+    path, manifest = bundle
+    document = write_indexed_archive(path, manifest, indexed_payloads())
+    shipped = indexed_payloads(**{"sample/results/trials.jsonl": b'{"id":"hot","artifact":"v3"}\n'})
+    members = {**shipped, "sample/receipt_index.json": document.encode()}
+    make_tar(path, [(name, data, tarfile.REGTYPE) for name, data in sorted(members.items())])
+    manifest["archive"]["uncompressed_bytes"] = sum(len(data) for data in members.values())
+    identity(path, manifest)
+    with pytest.raises(archive.VerificationError) as caught:
+        archive.verify_archive(path, archive.normalize_manifest(manifest))
+    assert caught.value.code == "bad_hash"
+    assert "Indexed member SHA-256" in str(caught.value)
+
+
+def test_receipt_index_must_cover_every_member(bundle):
+    path, manifest = bundle
+    document = write_indexed_archive(path, manifest, indexed_payloads())
+    shipped = indexed_payloads(**{"sample/late.log": b"appended after the index\n"})
+    members = {**shipped, "sample/receipt_index.json": document.encode()}
+    make_tar(path, [(name, data, tarfile.REGTYPE) for name, data in sorted(members.items())])
+    manifest["archive"]["files"] = len(members)
+    manifest["archive"]["uncompressed_bytes"] = sum(len(data) for data in members.values())
+    identity(path, manifest)
+    with pytest.raises(archive.VerificationError) as caught:
+        archive.verify_archive(path, archive.normalize_manifest(manifest))
+    assert caught.value.code == "bad_contents"
+    assert "does not cover" in str(caught.value)
+
+
+def test_receipt_index_cannot_name_an_absent_member(bundle):
+    path, manifest = bundle
+    write_indexed_archive(path, manifest, indexed_payloads())
+    document = {"files": [{"path": "results/absent.jsonl", "size": 1, "sha256": "0" * 64}]}
+    members = {
+        **indexed_payloads(),
+        "sample/receipt_index.json": json.dumps(document).encode(),
+    }
+    make_tar(path, [(name, data, tarfile.REGTYPE) for name, data in sorted(members.items())])
+    manifest["archive"]["uncompressed_bytes"] = sum(len(data) for data in members.values())
+    identity(path, manifest)
+    with pytest.raises(archive.VerificationError) as caught:
+        archive.verify_archive(path, archive.normalize_manifest(manifest))
+    assert caught.value.code == "bad_contents"
+    assert "missing from the archive" in str(caught.value)
+
+
 @pytest.mark.parametrize(
     "key,value,code", [("bytes", 1, "bad_bytes"), ("sha256", "0" * 64, "bad_hash")]
 )
@@ -415,8 +507,12 @@ def test_inventory_format_validation_and_budget_projection_are_offline(monkeypat
     assert report["unavailable"]
     view = budget_assets(ROOT)
     assert set(view["bundles"]) == {
-        "minicpm-vllm-seedtts", "h3-image-ascend",
-        "h3-ref2va-910c-4logical-20261101-297", "qwen38-h20-fp8-single-request-vllm032",
+        "deepseek-v41-flash-service-reuse-20261124",
+        "minicpm-vllm-seedtts",
+        "h3-image-ascend",
+        "h3-ref2va-910c-4logical-20261101-297",
+        "qwen38-h20-fp8-single-request-vllm032",
+        "box-vllm-omni-910b1-937",
     }
     for campaign, value in view["bundles"].items():
         original = archive.read_json(ROOT / "evidence" / campaign / "results/artifacts.json")

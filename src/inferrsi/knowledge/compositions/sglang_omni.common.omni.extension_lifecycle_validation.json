@@ -1,0 +1,196 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "SGLang-Omni extension ownership and lifecycle validation",
+    "summary": "Place model, request-builder, scheduler, runner and communication changes at their actual owners and test completion plus abort/streaming failures.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "sgl-project/sglang-omni source snapshot 2cfb3b67becb437b70751defe37e63d3af4eedb0"
+      ],
+      "conditions": [
+        "Fix architecture, checkpoint, endpoint and input/output behavior before selecting a similar pipeline.",
+        "Choose the reference pipeline by scheduling and state requirements rather than modality alone."
+      ]
+    },
+    "limitations": [
+      "Mocked or CPU lifecycle tests do not validate the real model, accelerator or media quality.",
+      "A factory or registry import failure should be diagnosed at its consumer rather than hidden or silently ignored.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "sglang_omni",
+    "backend": "common",
+    "scenario": "omni.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/sglang_omni.common.omni.extension_lifecycle_validation.json",
+        "sha256": "561346497fe5e6032c22cd5df3930cd2f340aea6a3500e372307b912a688d0ac"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_model_integration.md",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/prepared_request_queue.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/tests/unit_test/scheduling/test_prepared_request_queue.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/docs/developer_reference/tts_model_integration.md",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/sglang_omni/scheduling/prepared_request_queue.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/sgl-project/sglang-omni/blob/2cfb3b67becb437b70751defe37e63d3af4eedb0/tests/unit_test/scheduling/test_prepared_request_queue.py",
+        "type": "source",
+        "commit": "2cfb3b67becb437b70751defe37e63d3af4eedb0",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "sglang_omni.common.omni.extension_lifecycle_validation",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/sglang-omni/sub-skills/sglang-omni-extension/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original",
+          "revision": "sha256:fb8aee1818fccb21489e1a78596a4008fe731ccc6d3ff193145bbdfc927311b3"
+        },
+        "identity": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.identity",
+          "revision": "sha256:893e9a2d0071554244e621607273f1672f124b30add13ce158442504cca5159f"
+        },
+        "status": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.status",
+          "revision": "sha256:81c75c499469e47ffa8d944dea0ae2c45cc68057fc122595e63bb3f43df3d565"
+        },
+        "summary": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.summary",
+          "revision": "sha256:c74da3e84ebcf00eb01af2e5f1f689924573903f6df7a9b850c9eab8abca6e2c"
+        },
+        "translation": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.translation",
+          "revision": "sha256:2a9b77e4dbc9359b73de2276340a8dee4f405db398c6f59f74f80b32dfea92f6"
+        },
+        "identity-2": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.identity-2",
+          "revision": "sha256:16162c6a8220718116744ffd31ced96291f064b822bc400890ff4555d96c07f6"
+        },
+        "sources": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.sources",
+          "revision": "sha256:73e21ef1f18fcf1058877fc8e2413a94c7f5f0484a30774646b4646698114cdd"
+        },
+        "skill-documents": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.skill-documents",
+          "revision": "sha256:d10447c9d0b4694ef8f52641ef9f1ef8fb9203214a156179b60b425cd73fa9a7"
+        },
+        "scope": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.scope",
+          "revision": "sha256:ebbbca730c71d9f85912ff326299095b642d261fc0107abc02d6b6c9902e1330"
+        },
+        "actions": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.actions",
+          "revision": "sha256:cdf7075b31455ad5a8d2385ac8620312c6e84ac7eda23ccb8426dc0b0943ccf7",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "validation": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.validation",
+          "revision": "sha256:d4e5aecc4c5a5f9427bf446bdc21e4912c8976c69cf7f31481fe9fd8a5c79f73"
+        },
+        "limits": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.limits",
+          "revision": "sha256:34439c7d8e47004fde6aa4cbc518817ccdbd0daadaff1f9f8269e0c5e3eaf483"
+        },
+        "verification": {
+          "ref": "package:sglang_omni.common.omni.extension_lifecycle_validation.original.verification",
+          "revision": "sha256:753cc21d0d7bc1227ebd16a267203e82753e49776b85d65d4f4abf2a7cfb3946"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.sglang-omni.extension-guide.original",
+          "revision": "sha256:2bfd47806aee47acc7b783495ceb5c5e74f23aad20f4ba14fb2d5b2baf757172"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary",
+            "identity-2",
+            "verification"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/sglang-omni/sub-skills/sglang-omni-extension/SKILL.md": "attachment-1"
+  }
+}

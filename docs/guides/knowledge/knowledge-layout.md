@@ -4,6 +4,127 @@ The diagrams and counts record the layout migration in [#516](https://github.com
 
 To reproduce the #516 search comparison, use the baseline and candidate checkouts from that migration on the same machine. The [search comparison](../../../tools/compare_find_layouts.py) checks ordered results across both trees and times the end-to-end CLI. The [task queries and acceptance criteria](../../../tests/fixtures/find/layout-queries.json) define the workload.
 
+## Atomic library for domain authors and Apps
+
+The atomic library accepts JSON descriptors for atoms and compositions. Pin
+existing bodies from `src/inferrsi/knowledge/data/skill_library/` in `atoms/`.
+Use `compositions/` to select and order the pinned atoms. For a
+clean build, pass that Knowledge root and a separate, new installation directory
+to `inferrsi.knowledge.atomic.build.build_generation(source, target, permits=...,
+source_roots=...)`. Supply physical source snapshots keyed by the exact Git commit
+or, for a content-addressed source, the complete file SHA-256. Use the original
+source paths within each snapshot. A release wheel can be staged under the
+corresponding repository paths after verifying its release digest.
+The installed wheel and plugin load the sealed library published with their release.
+
+Each descriptor carries normalized Bundle `metadata`, optional in-bundle
+`dependencies`, and a `content` mapping. An Atom resource can use
+`{"source_span": true}` to derive its bytes from the pinned source and range in
+`metadata.atom.source_span`. Independently authored resources can use
+`{"text": "..."}` or `{"path": "inputs/file"}` relative to the descriptor.
+The default authority is `package`. An explicit `authority` preserves a different
+source's identity and requires its own grants. A navigation composition can omit its
+entrypoint and content. The builder derives its navigation record. A Case
+provides the original `case.json` so a finding can be reopened by stable ID or
+by its JSON pointer at the requested revision.
+
+To update an Atom backed by InferRSI Git history, land the source edit on `main`
+first. The release builder requires the pinned commit to be an ancestor of the
+release commit. A squash merge gives the source edit a new commit SHA.
+
+Open the Atom update from `main` and use the landed commit and the file's
+SHA-256 in the selected `metadata.sources` entry. Set the half-open byte range
+and slice SHA-256 in `metadata.atom.source_span`. For a full file use `[0, size]`
+in bytes and the same digest for the file and the slice. Refresh any composition
+pins and publication grant that reference the new Bundle revision. In a clean
+worktree at a simulated squash onto the current `main`, run
+`python tools/stage_release_knowledge.py --commit <squash-sha> --destination <new-dir>`.
+Existing revisions resolve to their original bytes in sealed snapshots.
+
+For a Case backed by released files, `case_resources` maps each public resource
+name to a pinned L3 node. The builder derives the entrypoint and required
+resource order from the original `case.json`, checks relative paths against the
+same source snapshot, and retains both names when the release exposed its JSON
+under two names. The public L1 route takes one finding and delivers its source
+span with the Case's original applicability, state, limits, credit and sources.
+L0 opens the Case's navigation, L2 its guide, and L3 both complete originals.
+The [Case migration tests](../../../tests/knowledge/test_atomic_casebooks.py)
+replay the released Reader's decision cards through the installed public refs.
+
+A self-contained Record derives its released JSON bytes from a pinned file under
+`data/skill_library/records/`.
+Its L3 descriptor can declare named `parts`, each with a layer, source JSON
+pointers, a half-open byte range and a digest. The builder seals each part as
+an individually addressable atom using the original source and grants. The
+public Record composition pins the full original and its parts. A
+`record.json` entrypoint with `{"record_node": "original"}` derives the canonical
+resource from that complete L3 node. L1 routes include the Record's original
+scope, limitations, verification, status, recommendations and validation plan
+alongside its claims and sources. L3 reopens the original file byte for byte.
+Records declaring linked skill documents need their full relative resource set.
+The [Record migration checks](../../../tests/knowledge/test_atomic_records.py)
+compare the candidate with decision cards captured from the released wheel.
+
+- `metadata.atom` declares its L0–L3 layer, applicability (`when`), license,
+  separate read/retain/redistribute grants, and a `source_span` with source
+  index, path, half-open byte range and SHA-256. Publication checks the whole
+  file against `sources[index].sha256` and compares the declared slice with the
+  atom's actual bytes. A content-addressed atom containing its complete file at
+  offset zero carries its own snapshot. The reader records `verified_at_build`
+  for each atom whose range the build compared with a separately supplied file
+  and whose installed generation matches the caller's trusted release ID.
+  Without either check the receipt records `declared`. Its Bundle revision
+  covers metadata and resources.
+- `metadata.composition` declares named `nodes` (qualified ref, exact revision,
+  required prerequisite nodes), `routes` (layer, required and optional roots,
+  conditions, finding, conflicts and superseded routes), and its grants and
+  license. An exportable composition adds `skill` with `name`, `description`,
+  an L0 node called out by `body`, and a mapping from public relative resource
+  paths to pinned nodes. For a host that loads a complete procedure, list its
+  additional pinned text nodes in `skill.sections` in reading order. The
+  builder appends their original bytes, including whitespace, to the L0 body.
+  A Reader request for L0 still returns the composition's L0 route. Each of
+  the seven public task names has one owner.
+  To preserve native host fields during migration, `skill.frontmatter` can
+  name a content resource in the pinned composition. The builder verifies its
+  name and description, requires exactly one header with no procedure text,
+  and emits its original bytes, including invocation settings and attribution.
+  The [executable authoring example](../../../tests/knowledge/test_atomic_generation.py)
+  builds all seven entries and a supporting skill.
+- For the task-domain migration, read the [v0.3.4 owner and byte
+  map](../../../tests/fixtures/atomic-reader/task-domain-v0.3.4.json). Run
+  `inferrsi skills --root <generation>/skills enter task-debug` against a
+  built candidate to open the complete primary procedure. Use the same root
+  with `resource inference-task-router references/routes/debug.json` for its
+  original routing card. The card's candidate skill IDs identify owners to
+  consult in the other domains.
+- The installer writes `knowledge/{atoms,compositions}/`, the generated catalog
+  and file digests in `knowledge/generation.json`, and `skills/<name>/SKILL.md`
+  with the declared references, assets and scripts. Two builds of the same
+  input yield the same generation ID. `InstalledGeneration(root)` verifies the
+  complete tree against its own seal before exposing `tasks`, `skills`,
+  `catalog` or `read_resolved`. To attest the build, obtain the expected ID
+  independently of the installation (for example from the trusted release
+  record) and open `InstalledGeneration(root, expected=release_id)`. An ID
+  mismatch refuses the open. A prior generation can reopen its own receipts.
+- Ordinary callers use `apps.workflows.knowledge.read_selection(source, ref,
+  permits=..., revision=..., layer=..., finding=..., context=..., max_bytes=...)`.
+  Managed optimization uses `apps.workflows.campaign.capture_selection(root,
+  source, ref, ...)` with the same selection and the additional retain grant.
+  The response binds original bytes, digests, source ranges and dependency
+  paths to the chosen revision. A required-group refusal delivers zero
+  bodies. Optional omissions carry a reason.
+
+Project-service reuse has a separate receipt format that excludes content
+fingerprints. The pinned-finding capture above covers ordinary managed
+optimization. For `evaluation_mode=service_reuse`, use the service's own
+receipt path. In the [#709 CLI](https://github.com/InferMatrixLab/InferRSI/pull/709),
+`find --session` retains the source at search time and its returned `read_args`
+open and page that retained version, including relative resources. The new
+pinned capture rejects this mode before reading or writing session state.
+Atomic finding selection for this mode needs a service-compatible receipt
+and belongs to the subsequent Reader adaptation.
+
 ## 1. Task layers and evidence
 
 ```mermaid
@@ -35,7 +156,7 @@ flowchart LR
     L --> S["80 supporting owners in systems/, playbooks/, workflows/, casebooks/"]
     P & H & S --> O["One SKILL.md owns procedure and typed fields · 88 registered IDs"]
     L --> F["records/&lt;stable-id&gt;.json · 48 authored findings"]
-    L --> CFG["config/ · aliases and research profiles"]
+    L --> CFG["config/ · query aliases"]
     L --> REG["skill-index.json · stable ID → owner and backend"]
     L --> BUILD["_compiled/ · inputs.json and _provenance.json"]
     O & REG -.->|fingerprint resources and compile host headers at the source commit| BUILD
@@ -51,22 +172,20 @@ flowchart TB
     P --> R["Capture actual run, acceptance gates and search budget"]
     R --> D["Observation triggers a supporting question"]
     D -->|Known owner| I["Explicit read / resource / capture by ID and revision"]
-    D -->|Unknown owner| F["Find lexical ranker · ranked Collect / campaign capture share selector"]
-    D -->|Need catalog scope| C["knowledge search · filter by repo, backend, scenario or tier"]
-    C -->|Query| F
-    C -->|No query| B["Catalog by ID · 48 findings + 88 skill views at #516<br/>default limit 10 · 136 entries in that snapshot"]
+    D -->|Question| F["find QUERY · add --session DIR to record the hits for a round"]
+    D -->|Need inventory| B["knowledge list · filter catalog by repo, backend, scenario or tier"]
     F --> A["Rank the existing searchable fields and procedure text<br/>Exclude 7 primary skills and legacy router before IDF and limits<br/>default 135 evidence owners · 80 skills + 48 findings + 7 cases"]
     I -->|Authored finding| E["Validate selected record and its dependencies<br/>retain linked-library bundle and pin checks when skill documents are declared"]
     I -->|Other exact owner| V["Check revision, device, model, flags and measurement against this run"]
     A --> H["Find card · limited caveats and withheld count<br/>next_read_content_bytes measures content at Find time"]
     E & H & B --> V
-    V --> Z["Read the procedure and structured metadata, or Collect within budget<br/>Pinned resource read returns original SKILL.md bytes"]
+    V --> Z["Run the selected read · open supporting files by resource path as needed<br/>A scoped read retains the material delivered for the round"]
     Z --> X["Meets gates → cite reproducible evidence and scope"]
     V --> G["Gap → name missing evidence; test the next distinction or record exhausted budget"]
     G -.->|budget remains| D
 ```
 
-![Search paths and evidence delivery (Chinese)](../../assets/knowledge-layout/03-search-and-delivery.png)
+[Search and delivery diagram from the #516 snapshot (Chinese)](../../assets/knowledge-layout/03-search-and-delivery.png)
 
 ## 4. Before and after
 
@@ -104,6 +223,8 @@ Claude reads `disable-model-invocation` from the native YAML header. Across this
 
 Edit the owner's `SKILL.md` for a procedure, including its `metadata.inferrsi` fields. Keep supporting examples and scripts with that owner. Add a new owner's ID, path and backend to `skill-index.json` and regenerate the two `_compiled/` files from committed sources. Author a separate `records/<stable-id>.json` for an independent finding.
 
+The MiniMax-H3 component profile now lives beside the weight inventory and worked example under the [h3.c audit's references](../../../src/inferrsi/knowledge/data/skill_library/systems/engines/h3-c/audit-h3-runtime-residency/references/minimax-h3-profile.json). The before-and-after diagram above describes the earlier #516 migration.
+
 This migration folds the fields from 107 paired files into their procedures, including 19 nested procedures. The 19 remain resources of their registered parents. The 48 JSON findings each represent independently addressable evidence. Query aliases, route cards, case records and test inputs retain their own file formats.
 
 ## Seven deliverables
@@ -129,7 +250,7 @@ LLM, Omni, TTS, Diffusion and RLT describe workload conditions. CUDA, ROCm, Asce
 ```bash
 inferrsi skills enter task-accuracy
 inferrsi find "TTS quality regression after engine upgrade"
-inferrsi knowledge search --tier peer --repo-type qwen3_tts_engine --backend ascend --json
+inferrsi knowledge list --tier peer --repo-type qwen3_tts_engine --backend ascend --json
 inferrsi knowledge show flashinfer.cuda.llm.paged_decode_dispatch
 ```
 
@@ -137,7 +258,7 @@ For an inference task, run `inferrsi skills enter <task-id>` and read its return
 
 For an exact read of an authored finding, the reader validates the selected record and the inputs of its bundle. A stale metadata edit in an unrelated skill cannot block a standalone finding such as FlashInfer paged decode. A record that declares linked skill documents retains its library dependencies and bundle revision checks. Changes to those dependencies can invalidate a pinned read.
 
-Find skips incidental system files such as `.DS_Store` beside the records and still validates record JSON. It ranks each eligible evidence owner once. A scoped catalog query reuses Find; a catalog listing without a query includes the eight task entries. Ranked Collect and managed campaign capture use the same evidence selector, and explicit IDs can still capture a task owner. Check revision, applicability and verification before using a result. Propose a reusable finding for human review with its source, scoped conclusion and retry condition.
+Find skips incidental system files such as `.DS_Store` beside the records and still validates record JSON. It ranks each eligible evidence owner once. `knowledge list` includes task entries in the inventory. A scoped Find records the ranked hits for the round. Execute the selected read to receive and retain its body. Exact IDs can still capture a task owner. Check revision, applicability and verification before using a result. Propose a reusable finding for human review with its source, scoped conclusion and retry condition.
 
 ## Design choices and benefits
 

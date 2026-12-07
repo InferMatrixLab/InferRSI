@@ -4,10 +4,10 @@ import hashlib
 import json
 import sys
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
-from inferrsi.apps import cli
 from inferrsi.apps.cli import main
 from inferrsi.harness.executor import _task_protocol
 from inferrsi.harness.manager import _state as optimization
@@ -35,12 +35,11 @@ def managed_session(request):
     campaign = request.getfixturevalue("campaign")
     service.call(campaign, "start")
     service.diagnose(campaign)
-    return campaign["root"], ["campaign"]
+    return campaign["root"], ["session"]
 
 
-def query_knowledge(root, command, capsys):
-    assert main([*command, "knowledge", "--session", str(root), "--query", "cgroupv2",
-                 "--limit", "1", "--context-bytes", "65536"]) == 0
+def find_knowledge(root, capsys):
+    assert main(["find", "cgroupv2", "--session", str(root), "--limit", "1"]) == 0
     return json.loads(capsys.readouterr().out)
 
 
@@ -59,8 +58,8 @@ def test_managed_redelivery_and_two_intentional_queries(managed_session, capsys,
         return ticket
 
     monkeypatch.setattr(optimization, "_knowledge_request", dispatch)
-    first = query_knowledge(root, command, capsys)
-    second = query_knowledge(root, command, capsys)
+    first = find_knowledge(root, capsys)
+    second = find_knowledge(root, capsys)
     a, b = dispatched
     assert a.context_id != b.context_id and a.diagnosis_id == b.diagnosis_id
     assert first["reference"]["path"] != second["reference"]["path"]
@@ -69,126 +68,176 @@ def test_managed_redelivery_and_two_intentional_queries(managed_session, capsys,
         f"knowledge/{a.context_id}.json", f"knowledge/{b.context_id}.json",
     ]
     assert all(item["diagnosis_id"] == a.diagnosis_id for item in references)
-    if command == ["campaign"]:
-        assert first["reference"]["prepared_not_consumed"] is True
+    record = read(root / first["reference"]["path"])
+    assert record["contexts"] == [] and first["context_bytes_used"] == 0
+    if command == ["session"]:
+        assert record["prepared_not_consumed"] is True
         service_io.no_fingerprints(first)
     else:
         assert first["reference"]["sha256"]
-        assert first["context"]["retrieval"]["selection"]["ranking_policy"] == (
+        assert record["retrieval"]["selection"]["ranking_policy"] == (
             read(root / "plan.json")["ranking_policy"]
         )
+    delivery = {"reference": first["reference"], "context": record}
     before = session_bytes(root)
     with optimization._locked(root):
-        assert optimization._commit_knowledge(root, a, first) == first
-        conflicting = {**first, "context": {**first["context"], "contexts": []}}
+        assert optimization._commit_knowledge(root, a, delivery) == delivery
+        conflicting = {**delivery, "context": {**record, "items": []}}
         with pytest.raises(ValueError, match="Conflicting knowledge delivery"):
             optimization._commit_knowledge(root, a, conflicting)
     assert session_bytes(root) == before
 
 
-def test_uncommitted_delivery_must_match_current_diagnosis_and_epoch(managed_session, capsys,
-                                                                   monkeypatch):
+@pytest.mark.parametrize("stale", ["binding", "diagnosis", "epoch", "round"])
+def test_uncommitted_delivery_must_match_current_ticket(managed_session, capsys, monkeypatch,
+                                                       stale):
     root, command = managed_session
     pending = []
 
-    def defer(root, ticket, delivery):
+    def defer(root, ticket, delivery, **options):
         pending.append((ticket, delivery))
         return delivery
 
     before_dispatch = session_bytes(root)
     with monkeypatch.context() as dispatch:
         dispatch.setattr(optimization, "_commit_knowledge", defer)
-        query_knowledge(root, command, capsys)
+        find_knowledge(root, capsys)
     (ticket, delivery), = pending
     assert session_bytes(root) == before_dispatch
     assert not read(root / "state.json")["contexts"]
 
-    def refused(request, binding):
-        candidate = {**delivery, "context": {**delivery["context"], "diagnosis_binding": binding}}
-        before = session_bytes(root)
-        with optimization._locked(root):
-            with pytest.raises(ValueError, match="diagnosis or condition epoch"):
-                optimization._commit_knowledge(root, request, candidate)
-        assert session_bytes(root) == before
+    binding = ticket.binding
+    message = "diagnosis or condition epoch"
+    if stale == "binding":
+        binding = {**binding, "diagnosis_id": "different-diagnosis"}
+    elif stale == "diagnosis":
+        assert main(diagnosis_args(root, *command)) == 0
+        latest = json.loads(capsys.readouterr().out)["diagnosis"]
+        assert latest["reference_epoch"] == ticket.reference_epoch
+        assert latest["id"] != ticket.diagnosis_id
+    elif stale == "epoch":
+        ticket = replace(ticket, reference_epoch=(ticket.reference_epoch or 0) - 1)
+        binding = ticket.binding
+    else:
+        monkeypatch.setattr(optimization, "_next_knowledge_round",
+                            lambda *_: ticket.round_number + 1)
+        message = "earlier round"
 
-    refused(ticket, {**ticket.binding, "diagnosis_id": "different-diagnosis"})
-    wrong_epoch = replace(ticket, reference_epoch=(ticket.reference_epoch or 0) + 1)
-    refused(wrong_epoch, wrong_epoch.binding)
-
-    assert main(diagnosis_args(root, *command)) == 0
-    latest = json.loads(capsys.readouterr().out)["diagnosis"]
-    assert latest["reference_epoch"] == ticket.reference_epoch
-    assert latest["id"] != ticket.diagnosis_id
-    refused(ticket, ticket.binding)
+    candidate = {**delivery, "context": {**delivery["context"], "diagnosis_binding": binding}}
+    before = session_bytes(root)
+    directories = {path.relative_to(root) for path in root.rglob("*") if path.is_dir()}
+    with optimization._locked(root):
+        with pytest.raises(ValueError, match=message):
+            optimization._commit_knowledge(root, ticket, candidate)
+    assert session_bytes(root) == before
+    assert {path.relative_to(root) for path in root.rglob("*") if path.is_dir()} == directories
 
 
 def test_returned_ranking_mismatch_does_not_register_a_delivery(managed_session, capsys,
                                                               monkeypatch):
-    root, command = managed_session
-    is_service = command == ["campaign"]
-    method = "collect_service_context" if is_service else "collect"
-    collect = getattr(KnowledgeReader, method)
+    root, _ = managed_session
+    find = KnowledgeReader.find
 
     def changed_ranking(*args, **kwargs):
-        result = collect(*args, **kwargs)
-        ranking = result["request"] if is_service else result["retrieval"]["selection"]
-        ranking["ranking_policy"] = {**ranking["ranking_policy"], "version": True}
+        result = find(*args, **kwargs)
+        result["ranking_policy"] = {**result["ranking_policy"], "version": True}
         return result
 
-    monkeypatch.setattr(KnowledgeReader, method, changed_ranking)
+    monkeypatch.setattr(KnowledgeReader, "find", changed_ranking)
     before = session_bytes(root)
     with pytest.raises(SystemExit) as error:
-        query_knowledge(root, command, capsys)
+        find_knowledge(root, capsys)
     assert error.value.code == 2 and "ranking policy" in capsys.readouterr().err.lower()
     assert session_bytes(root) == before
 
 
-def test_ordinary_receipt_matches_dispatch_before_retention(session, capsys, monkeypatch):
-    root = session
-    command = ["benchmarks", "session"]
-    prepare = cli.prepare_context
-    collect = KnowledgeReader.collect
+def test_find_receipt_matches_dispatch_before_retention(managed_session, capsys, monkeypatch):
+    root, _ = managed_session
+    find = KnowledgeReader.find
     before = session_bytes(root)
     directories = {p.relative_to(root) for p in root.rglob("*") if p.is_dir()}
 
-    def reject():
-        with pytest.raises(SystemExit) as rejected:
-            query_knowledge(root, command, capsys)
+    for change in (
+        lambda result: result.update(query="other query"),
+        lambda result: result.update(items=result["items"] * 2),
+    ):
+        def different_result(*args, **kwargs):
+            result = find(*args, **kwargs)
+            change(result)
+            return result
+
+        with monkeypatch.context() as reader:
+            reader.setattr(KnowledgeReader, "find", different_result)
+            with pytest.raises(SystemExit) as rejected:
+                find_knowledge(root, capsys)
         assert rejected.value.code == 2 and "dispatched request" in capsys.readouterr().err
         assert session_bytes(root) == before
         assert {p.relative_to(root) for p in root.rglob("*") if p.is_dir()} == directories
 
-    def different_capture(*args, **kwargs):
-        context = prepare(*args, **kwargs)
-        context["request"]["relevance"] = "other cue"
-        return context
+    found = find_knowledge(root, capsys)
+    assert main(found["items"][0]["read_args"]) == 0
+    response = json.loads(capsys.readouterr().out)
+    retained = read(root / response["reference"]["path"])
+    assert retained["request"]["ranking_policy"] == read(root / "plan.json")["ranking_policy"]
+    assert retained["request"]["query"] == "cgroupv2" and retained["request"]["limit"] == 1
+    assert retained["request"]["search_ref"] == found["reference"]["path"]
+    assert "context_bytes" not in retained["request"]
+    assert len(read(root / "state.json")["contexts"]) == 2
 
-    with monkeypatch.context() as callback:
-        callback.setattr(cli, "prepare_context", different_capture)
-        reject()
-    for attr, value in (("relevance", "other cue"), ("query", "other query"),
-                        ("relevance_method", "other method"), ("scenario", "other scenario"),
-                        ("limit", True), ("context_bytes", 1)):
-        def different_observation(*args, **kwargs):
-            result = collect(*args, **kwargs)
-            result["retrieval"]["request"][attr] = value
-            return result
 
-        with monkeypatch.context() as reader:
-            reader.setattr(KnowledgeReader, "collect", different_observation)
-            reject()
+def test_find_cannot_commit_after_final_reserve_starts(managed_session, capsys, monkeypatch):
+    root, _ = managed_session
+    plan = read(root / "plan.json")
+    state = read(root / "state.json")
+    if plan.get("evaluation_mode") == "service_reuse":
+        deadline = optimization._service_deadline(state)
+    else:
+        deadline = state["deadline"]
+    reserve_start = deadline - plan["final_reserve_seconds"]
+    clock = optimization.time
+    now = clock.time()
+    assert now < reserve_start
+    find = KnowledgeReader.find
+
+    def finish_at_reserve(reader, *args, **kwargs):
+        nonlocal now
+        result = find(reader, *args, **kwargs)
+        assert result["items"]
+        retained_source = kwargs.get("retained_source")
+        if retained_source is not None:
+            assert any(retained_source.iterdir())
+        now = reserve_start
+        return result
+
+    monkeypatch.setattr(optimization, "time", SimpleNamespace(
+        time=lambda: now, monotonic=clock.monotonic, sleep=clock.sleep,
+    ))
+    before = session_bytes(root)
+    directories = {path.relative_to(root) for path in root.rglob("*") if path.is_dir()}
+    with monkeypatch.context() as reader:
+        reader.setattr(KnowledgeReader, "find", finish_at_reserve)
+        with pytest.raises(SystemExit) as rejected:
+            find_knowledge(root, capsys)
+    assert rejected.value.code == 2
+    assert "final evaluation is incomplete" in capsys.readouterr().err
+    assert session_bytes(root) == before
+    assert {path.relative_to(root) for path in root.rglob("*") if path.is_dir()} == directories
+
+    now = clock.time()
+    found = find_knowledge(root, capsys)
+    assert found["items"] and (root / found["reference"]["path"]).is_file()
 
 
 def test_retry_after_capture_linked_before_state_commit(session, capsys, monkeypatch):
     pending = []
 
-    def defer(root, ticket, delivery):
+    def defer(root, ticket, delivery, **options):
         pending.append((ticket, delivery))
         return delivery
 
     with monkeypatch.context() as dispatch:
         dispatch.setattr(optimization, "_commit_knowledge", defer)
-        query_knowledge(session, ["benchmarks", "session"], capsys)
+        find_knowledge(session, capsys)
     (ticket, delivery), = pending
     state = session / "state.json"
     original = state.read_bytes()
@@ -213,55 +262,17 @@ def test_retry_after_capture_linked_before_state_commit(session, capsys, monkeyp
     assert session_bytes(session) == committed
 
 
-def test_service_receipt_must_match_dispatched_query_and_budget(campaign, capsys, monkeypatch):
-    service.call(campaign, "start")
-    service.diagnose(campaign)
-    root = campaign["root"]
-    args = ["campaign", "knowledge", "--session", str(root), "--query", "cgroupv2",
-            "--limit", "1", "--context-bytes", "65536"]
-    collect = KnowledgeReader.collect_service_context
-    ranking = read(root / "plan.json")["ranking_policy"]
-    before = session_bytes(root)
-
-    for changes in ({"relevance": "another query"}, {"relevance_method": "other-method"},
-                    {"limit": 5}, {"context_bytes": 999}, {"limit": True},
-                    {"context_bytes": 65536.0}):
-        def different_request(*args, **kwargs):
-            context = collect(*args, **kwargs)
-            assert context["request"]["ranking_policy"] == ranking
-            context["request"].update(changes)
-            return context
-
-        with monkeypatch.context() as reader:
-            reader.setattr(KnowledgeReader, "collect_service_context", different_request)
-            with pytest.raises(SystemExit) as rejected:
-                main(args)
-        assert rejected.value.code == 2
-        assert "dispatched request" in capsys.readouterr().err
-        assert session_bytes(root) == before
-
-    for flags in ([], ["--relevance-method", "find-lexical-v1"]):
-        assert main([*args, *flags]) == 0
-        delivered = json.loads(capsys.readouterr().out)
-        retained = read(root / delivered["reference"]["path"])
-        assert retained["request"] == {
-            "relevance": "cgroupv2", "relevance_method": "find-lexical-v1",
-            "ranking_policy": ranking, "limit": 1, "context_bytes": 65536,
-        }
-    assert len(read(root / "state.json")["contexts"]) == 2
-
-
 @pytest.mark.parametrize("lane", ["abba", "benchmark", "service_reuse"])
 def test_managed_policy_binds_delivery_and_guards_resume(lane, request, tmp_path, capsys,
                                                        monkeypatch):
     rule = ranking_policy.managed_ranking_policy("applicability")
-    command = ["campaign"]
+    command = ["session"]
     if lane == "abba":
         project = request.getfixturevalue("project")
         root = project[-1]
         project_cli.start(project, capsys, extra=("--ranking-policy", rule.policy_id))
         expected = rule.receipt()
-        operation = ["campaign", "round", "--session", str(root), "--candidate", str(project[0]),
+        operation = ["session", "round", "--session", str(root), "--candidate", str(project[0]),
                      "--hypothesis", "fixed candidate"]
     elif lane == "benchmark":
         task = request.getfixturevalue("task")
@@ -282,14 +293,17 @@ def test_managed_policy_binds_delivery_and_guards_resume(lane, request, tmp_path
         service.call(campaign, "start")
         service.diagnose(campaign)
         expected = rule.configuration()
-        operation = ["campaign", "baseline", "--session", str(root)]
+        operation = ["session", "baseline", "--session", str(root)]
 
     plan_path = root / "plan.json"
     plan = read(plan_path)
     assert plan["ranking_policy"] == expected
-    assert main([*command, "knowledge", "--session", str(root), "--query", "cgroupv2",
-                 "--limit", "1", "--context-bytes", "65536"]) == 0
-    context = json.loads(capsys.readouterr().out)["context"]
+    assert main(["find", "cgroupv2", "--session", str(root),
+                 "--limit", "1"]) == 0
+    found = json.loads(capsys.readouterr().out)
+    assert main(found["items"][0]["read_args"]) == 0
+    returned = json.loads(capsys.readouterr().out)
+    context = read(root / returned["reference"]["path"])
     assert context["request"]["ranking_policy"] == expected
     assert context["contexts"]
     retained = read(root / read(root / "state.json")["contexts"][0]["path"])
@@ -398,7 +412,8 @@ def test_project_assessor_uses_the_same_measurements_quality_and_threshold(proje
         assert assessment["verdict"] == "PASS" and assessment["quality_passed"]
         directory = arm[-1] / read(arm[-1] / "state.json")["rounds"][0]["path"]
         samples = {p.parent.name: read(p) for p in (directory / "execution").glob("*/result.json")}
-        assert {"metric": 20} in samples.values() and {"correct": True} in samples.values()
+        assert {"metric": 20} in samples.values()
+        assert {"correct": True, "dataset": "fixture-exact-v1"} in samples.values()
         evidence.append((read(arm[-1] / "plan.json")["evaluation_settings"], samples,
                          assessment["verdict"], assessment["score"], assessment["quality_passed"]))
     assert evidence[0] == evidence[1]

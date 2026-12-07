@@ -10,17 +10,17 @@ This is the **default and intended state**, not a missing installation step.
 
 ```bash
 $ inferrsi find "CeilDivision 向上取整"
-no_match    135 entries searched; rephrase, or search the corpus directly with rg
+local_no_match    135 entries searched; try another query or scope
 
 external (not locally verified; scores are not comparable across channels)
   cannbot-knowledge  [not_enabled]  cannbot knowledge is not enabled for this project
-     fix: inferrsi cannbot enable --checkout <path> --python <interpreter>
+     fix: For Ascend tasks, install cannbot-knowledge if needed (checkout, Python environment and index), then enable it: inferrsi cannbot enable --checkout <path> --python <interpreter> --backend ascend --platform <platform>. Latest installation and verification guide: https://github.com/InferMatrixLab/InferRSI/blob/main/docs/guides/knowledge/external-channels.md#setting-one-up . For local-only search, use inferrsi find <query> --no-external.
 ```
 
-`no_match` there is honest: the packaged corpus really holds nothing for that
-query. The `not_enabled` line says an external source exists, was not approved
-for this checkout, and how to approve it. Without that line a caller would
-conclude the knowledge does not exist anywhere, which would be wrong.
+`local_no_match` describes the packaged corpus. Each external source reports
+its own status. In JSON, an external hit makes `no_match` false even when
+`items` is empty. If an attempted source did not answer and no other source
+found a hit, `no_match` is null. `matched` counts local matches.
 
 On `main` `6c7e2379`, the packaged corpus holds **6 Ascend content cards and 0
 per-API cards**. The external cannbot-knowledge corpus holds **10,550 cards,
@@ -36,15 +36,21 @@ terms for your intended use before enabling it. Keeping the content outside the
 package does not establish permission to use, transmit or redistribute it;
 that organisational decision remains open in #476 Q1.
 
-Nothing from an external checkout is ever copied into `src/inferrsi/knowledge/data/`,
-a wheel, or `evidence/`.
+An external lookup does not add upstream content to the packaged corpus.
+Managed CANNBot receipts retain metadata. For MindIE, a caller can explicitly
+archive native query and explain returns with `evidence import-mindie`.
 
 ## Setting one up
 
 You supply a checkout, an interpreter, and the backend it serves. The `git`
-executable must be available for read-time revision checks:
+executable must be available for read-time revision checks. Use Python 3.10+
+and an interpreter with PyYAML. The following POSIX shell example uses `a2`;
+replace it with the confirmed target platform. If an authorized checkout,
+environment and index already exist locally, reuse them and proceed to `enable`
+in the target Git project:
 
 ```bash
+mkdir -p ~/src ~/venvs
 git clone https://gitcode.com/cann/cannbot-knowledge.git ~/src/cannbot-knowledge
 python3 -m venv ~/venvs/cannbot && ~/venvs/cannbot/bin/pip install pyyaml
 
@@ -72,14 +78,54 @@ already could have fixed.
 | `--backend` | Default task backend; explicit `find --backend` takes precedence. Cannbot serves Ascend only. |
 | `--platform` | Default upstream platform (`a2`, `a3`, `950`, `310p`, `910`, …) |
 
-Check it:
+### Verify the installation
+
+Run these checks from the same target Git project that was enabled. Choose a
+platform supported by the task; the example below uses `a2`.
+
+**1. Check discovery and configuration.**
 
 ```bash
 $ inferrsi cannbot describe
 {"state": "ok", "revision": "92dc2607...", "cards": 10550,
  "index": {"schema": "cannbot-knowledge-index.v1", "version": 3,
-           "content_fingerprint": "75ef3269..."}}
+           "content_fingerprint": "75ef3269..."}, "platforms": ["a2"]}
 ```
+
+Require `state: "ok"` and a source `revision`. A successful `enable` or process
+exit code 0 alone is insufficient. `platforms` reports the grant's default
+platforms, not every platform the checkout can answer: check that list when
+relying on the default platform, and verify an explicit target (`--platform`)
+in steps 2 and 3 rather than re-enabling unnecessarily.
+
+**2. Check integrated search.**
+
+```bash
+inferrsi find "CeilDivision" --backend ascend --platform a2 --external-limit 1 --json
+```
+
+Inspect the `cannbot-knowledge` entry in `external[]`: require `state: "ok"`,
+its `revision` and at least one result with an `open` command. Local
+`local_no_match` does not make this check fail. If the source answers with zero
+hits, discovery worked but search-to-read verification is still incomplete; use
+a term known to exist on the selected platform. A timeout or `index_stale`
+needs repair first.
+
+**3. Open the returned card with its identity.**
+
+Run the exact `open` command returned by step 2. Its shape is:
+
+```bash
+inferrsi cannbot read <locator> --sha256 <card_sha256> --revision <revision>
+```
+
+Require `state: "ok"`, non-empty `text`, and a `card_sha256` and `revision`
+matching the search result. If another page is needed, append `--page 2` to the
+same command, preserving both identity flags. A drift rejection requires a new
+search; do not drop the flags to make verification succeed. This verifies the
+delivery path, not the card's technical claims, source-use authorization or
+campaign evidence eligibility. Do not copy the returned body into shared logs
+or `evidence/`.
 
 Revoke it with `inferrsi cannbot disable`. The grant lives at
 `~/.config/inferrsi/cannbot-projects/<sha256(checkout)>.json` and is bound to the
@@ -115,7 +161,7 @@ Or declare it per call:
 
 ```bash
 inferrsi find "AscendC tiling 参数怎么算" --backend ascend --platform a2
-inferrsi cannbot search "CeilDivision 向上取整" --platform a2 --limit 100
+inferrsi find "CeilDivision 向上取整" --backend ascend --platform a2 --external-limit 100
 inferrsi cannbot read ops/ascendc/apis/utils_api/cpp_stdlib/math_functions/ceil_division
 ```
 
@@ -158,7 +204,7 @@ register owned resources. Python cannot forcibly stop arbitrary in-process threa
 | --- | --- |
 | `ascend` | Eligible CANNBot and opted-in MindIE grants, plus any platform-neutral channel |
 | `cuda`, `mlx`, `rocm`, `cpu` | none — an Ascend source must not answer a CUDA task |
-| not declared, no grant | none; each channel reports `backend_unknown` |
+| not declared, no grant | none; `cannbot-knowledge` reports `not_enabled` with setup guidance (channels without a more specific availability hint report `backend_unknown`) |
 
 The backend is never inferred from the query text. A query containing "asc" is
 not evidence that the task is an Ascend task, and a wrong inference would be
@@ -231,12 +277,13 @@ conclusion.
 
 | Capability | State |
 | --- | --- |
-| `cannbot enable / disable / describe / search / read` | implemented |
-| `find` integration with gating, budgets, per-channel states | implemented |
-| Managed CANNBot benchmark and AB/BA round query, read and Dashboard attribution | implemented |
-| MindIE native navigation | Project default or per-call selection in [standalone Find](../plugins/codex-plugin.md#find-navigation) under an approved Ascend project. Returns versioned references and condition exclusion counts. |
+| CANNBot project grant | `cannbot enable`, `cannbot describe`, `cannbot disable` |
+| CANNBot navigation and pinned card reads | `find QUERY --backend ascend` queries the approved source. Use the hit's `cannbot read` command for a pinned page. |
+| Managed CANNBot benchmark and AB/BA retrieval | `find QUERY --session DIR` follows the frozen source rule. Run the external hit's `read_args` with `inferrsi` to open the selected page and get its receipt for round attribution. |
+| MindIE project grant and navigation | `mindie enable`, `mindie describe`, `mindie disable`. Standalone `find` uses an opted-in project default or `--backend ascend --external-source mindie-agent`. It returns versioned refs and condition exclusion counts. Use `find --input FILE` for native requests. [Find navigation](../plugins/codex-plugin.md#find-navigation) |
+| MindIE card reads and evidence | `mindie explain` reads selected units. `evidence import-mindie` retains the supplied query and explain returns. [MindIE workflow](../plugins/codex-plugin.md#mindie-knowledge) |
 | `cannbot serve` (stdio MCP proxying `discover` / `search` / `read_card`) | not yet |
-| `campaign import-cannbot` (receipts into evidence) | not yet |
+| Import retained CANNBot receipts into evidence | not yet |
 | Automatic clone, index build or deployment | deliberately absent |
 | In-memory discovery cache | deferred; discovery and search share the current call’s budget |
 

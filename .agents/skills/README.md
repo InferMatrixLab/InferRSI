@@ -4,12 +4,14 @@
 
 Use one skill for the step you are carrying out.
 
+- [Review an Issue decision](shape-issue/SKILL.md#review-an-issue-decision) — assess a proposal on the Issue where you were asked.
 - [shape-issue](shape-issue/SKILL.md) — discuss an Issue's direction, record an accepted scope, or split accepted work into native sub-issues.
 - [claim-work](claim-work/SKILL.md) — verify acceptance, ownership and existing claims before starting or taking over a slice.
 - [open-pr](open-pr/SKILL.md) — open a PR for a claimed slice or update its head.
 - [review-pr](review-pr/SKILL.md) — independently review a specific PR revision.
 - [merge-pr](merge-pr/SKILL.md) — check merge readiness and integrate when authorized.
 - [red-main](red-main/SKILL.md) — recover when a merge breaks `main`.
+- [submit-optimization-record](submit-optimization-record/SKILL.md) — submit a redacted run trace, a reusable prompt case, or both.
 
 To accept a delivered Issue or close it, see the
 [closure rules](../../docs/agent-collaboration.md#closure-authorization).

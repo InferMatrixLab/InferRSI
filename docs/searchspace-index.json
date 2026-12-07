@@ -4,9 +4,9 @@
     "matrix_path": "docs/searchspace-matrix.md",
     "catalog_path": "src/inferrsi/knowledge/data/skill_library/skill-index.json",
     "skill_root": "src/inferrsi/knowledge/data/skill_library",
-    "matrix_sha256": "8e47da7aa4824d160710dee6ec63e91011f399def948b25a6bf74abe1bc45db9",
-    "catalog_sha256": "d243e2ae44c7badc8e68788153de35fe6ac31de618b7499fef6339eadf396871",
-    "metadata_sha256": "f4399276c8389f33ad81a2a25ccd0ff4392a37635ae9c53943ece4995c84d246"
+    "matrix_sha256": "7b078a8645de1488a5a28fb5876dc7d6caa24643236505b408ff1850bfc1648e",
+    "catalog_sha256": "784c44596eef487bd6a3d9b0114b70ea4ee22fc2d8a5aaa3398ff92c076b8b96",
+    "metadata_sha256": "0aed5c7005176831c82391f53ffd681bdbb3b4977adc3e15cbf77f9e57eb4484"
   },
   "skills": {
     "ascend-aclgraph-capture-replay": {"path": "systems/platforms/ascend/ascend-aclgraph-capture-replay/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
@@ -46,6 +46,7 @@
     "dcp-async-save-performance": {"path": "systems/frameworks/pytorch/dcp-async-save-performance/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["RAM/Host", "Configure"], ["RAM/Host", "Observe"], ["RAM/Host", "Optimize"], ["RAM/Host", "Profile"], ["RAM/Host", "Verify"], ["SSD", "Configure"], ["SSD", "Observe"], ["SSD", "Optimize"], ["SSD", "Profile"], ["SSD", "Verify"]]},
     "dense-performance-evidence": {"path": "playbooks/measurement/dense-performance-evidence/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Observe"], ["Accelerator", "Profile"], ["Accelerator", "Verify"], ["RAM/Host", "Verify"], ["Network", "Verify"]]},
     "diagnose-attention-bottlenecks": {"path": "systems/platforms/cuda/diagnose-attention-bottlenecks/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
+    "diagnose-inference-bottleneck": {"path": "playbooks/measurement/diagnose-inference-bottleneck/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Diagnose"], ["Accelerator", "Verify"]]},
     "diagnose-vllm-admission-pressure": {"path": "systems/engines/vllm/diagnose-vllm-admission-pressure/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Observe"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
     "diffusers-invocation-state": {"path": "systems/frameworks/diffusers/diffusers-invocation-state/SKILL.md", "state": "supplementary", "coordinates": []},
     "draft-acceptance-issue": {"path": "workflows/governance/draft-acceptance-issue/SKILL.md", "state": "not-applicable", "coordinates": [], "exclusion_reason": "SKILL.md §§ Steps and Output prepare an acceptance issue, RunSpec, frozen gates and evidence paths; device identifiers are campaign metadata rather than a hardware-resource mechanism."},
@@ -76,7 +77,10 @@
     "plan-activation-residency": {"path": "playbooks/planning/plan-activation-residency/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
     "project-maya": {"path": "systems/engines/project-maya/SKILL.md", "state": "supplementary", "coordinates": []},
     "pytorch": {"path": "systems/frameworks/pytorch/pytorch/SKILL.md", "state": "supplementary", "coordinates": []},
+    "reason-blackwell-kernels": {"path": "systems/platforms/cuda/reason-blackwell-kernels/SKILL.md", "state": "supplementary", "coordinates": []},
     "reason-hopper-kernels": {"path": "systems/platforms/cuda/reason-hopper-kernels/SKILL.md", "state": "supplementary", "coordinates": []},
+    "reason-mla-kernels": {"path": "systems/platforms/cuda/reason-mla-kernels/SKILL.md", "state": "supplementary", "coordinates": []},
+    "reason-moe-kernels": {"path": "systems/platforms/cuda/reason-moe-kernels/SKILL.md", "state": "supplementary", "coordinates": []},
     "repository-evolution-analysis": {"path": "workflows/research/repository-evolution-analysis/SKILL.md", "state": "covered", "coordinates": [["OS", "Configure"], ["OS", "Diagnose"], ["OS", "Verify"]]},
     "rsi-evidence": {"path": "workflows/governance/rsi-evidence/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Verify"]]},
     "skill-evolution-playbook": {"path": "workflows/maintenance/skill-evolution-playbook/SKILL.md", "state": "not-applicable", "coordinates": [], "exclusion_reason": "SKILL.md §§ When should one trajectory update a skill?, How large should a skill edit be?, and When should skills split or merge? govern skill-text evolution and held-out evaluation, not hardware-resource state or control."},

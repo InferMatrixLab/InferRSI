@@ -1,21 +1,70 @@
 """Execute the service stages and persist the candidate checkpoint before cleanup."""
 
+import json
 import os
+import shutil
 import time
 import uuid
+from contextlib import nullcontext
+from functools import partial
+from pathlib import Path
+from subprocess import SubprocessError
 
 from ... import evaluator
+from ...evaluator import service_evidence
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, retain
-from ._plan import retain_service_revision
-from ._profile import service_capture_diagnostic, validated_profile
+from ..launch_records import LaunchRecord, observe
+from ._plan import is_private_service_snapshot, retain_service_revision
+from .profile_receipt import (
+    freeze_profile_capture,
+    retain_service_profile,
+    service_capture_diagnostic,
+    validated_profile,
+)
 
 
-def execute_service_attempt(root, directory, plan, pending, deadline):
-    """One retained attempt, one owned service, ordered client stages, no silent retry."""
+def short_check_domain(directory):
+    try:
+        launch = service_io.safe_path(directory, "execution/launch-short-check.json")
+        if launch.exists():
+            record = service_io.read(launch)
+            if record.get("schema_version") == 1 and record.get("stage") == launch.stem:
+                return observe(record)
+            return "invalid_record"
+        if service_io.safe_path(directory, "execution/short-check").exists():
+            return "missing_launch_record"
+    except (OSError, ValueError):
+        return "unreadable_launch_record"
+    return None
+
+
+def discard_short_check_workspace(directory):
+    workspace = service_io.safe_path(directory, "short-check-workspace")
+    if workspace.is_dir():
+        workspace.chmod(workspace.stat().st_mode | 0o700)
+        for location, dirs, files in os.walk(workspace):
+            for name in dirs + (files if os.name == "nt" else []):
+                entry = Path(location) / name
+                if not entry.is_symlink():
+                    entry.chmod(entry.stat().st_mode | 0o200)
+        shutil.rmtree(workspace)
+
+
+SHORT_CHECK_DOMAIN_CLEAR = frozenset({"not_spawned", "recorded_empty", "observed_empty"})
+
+
+def execute_service_attempt(
+    root, directory, plan, pending, deadline, *, final_baseline=None,
+    managed_search=None, cancellation=None, before_runtime=None,
+):
+    """Run the frozen stages against an independently started or owned search service."""
+    searching = pending.get("kind") == "search"
+    if managed_search is not None and not searching:
+        raise ValueError("Only a diagnostic search may use a Box activation")
     from .. import runtime_environment
-    from ..local_process import supervised_service
+    from ..local_process import execute_command, supervised_service
     from ..trials.external import execute_trial
 
     settings = plan["evaluation_settings"]
@@ -24,8 +73,10 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
     source = directory / "candidate"
     workspace = directory / "workspace"
     expected = {
+        **({k: pending[k] for k in ("stage_id", "stage_protocol", "protocol_id", "reference_epoch")}
+           if "stage_id" in pending else {}),
         "attempt_id": pending["attempt_id"],
-        "service_id": uuid.uuid4().hex,
+        "service_id": managed_search.service_id if managed_search else uuid.uuid4().hex,
         "run_id": uuid.uuid4().hex,
         "revision": pending["revision"],
         "conditions": conditions,
@@ -33,7 +84,7 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
     }
     atomic_write_json(directory / "request.json", expected)
     atomic_write_json(directory / "effective-config.json", config)
-    receipt = directory / "service.json"
+    receipt = managed_search.service_receipt if managed_search else directory / "service.json"
     values = {
         "python": plan["python"],
         "candidate": str(workspace),
@@ -43,11 +94,19 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
         "attempt_dir": str(directory),
     }
     environment = runtime_environment()
+    environment.pop("INFERRSI_BOX_SERVICE", None)
+    environment.pop("INFERRSI_BOX_STAGE", None)
     environment.update(
         INFERRSI_ATTEMPT_REQUEST=str(directory / "request.json"), PYTHONDONTWRITEBYTECODE="1"
     )
-    environment["PYTHONPATH"] = str(workspace) + os.pathsep + environment["PYTHONPATH"]
-    end = time.monotonic() + min(plan["evaluation_timeout_seconds"], max(0, deadline - time.time()))
+    if "stage_protocol" in pending:
+        environment["INFERRSI_EVALUATION_CONFIG"] = str(
+            service_io.safe_path(root, pending["stage_protocol"])
+        )
+    pythonpath = environment["PYTHONPATH"]
+    environment["PYTHONPATH"] = str(workspace) + os.pathsep + pythonpath
+    timeout = pending.get("stage_timeout_seconds", plan["evaluation_timeout_seconds"])
+    end = time.monotonic() + min(timeout, max(0, deadline - time.time()))
     record = {
         "status": "running",
         "steps": [],
@@ -57,16 +116,45 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
         "cleanup_timeout_seconds": settings["sampling"]["stage_timeout_seconds"],
         "cleanup_budget_scope": "separate_from_evaluation",
     }
+    if searching:
+        record.update(
+            source="box_hot_search" if managed_search else "independent_search",
+            qualification="search_only",
+        )
+    if managed_search:
+        record["box"] = {}
+    if final_baseline is not None:
+        record["final_baseline"] = final_baseline
     output = directory / "execution"
     output.mkdir()
     started, process, owner = time.monotonic(), None, None
+    launch_rejected = False
     standalone = pending.get("kind") == "profile"
     sampling = settings["sampling"]
     profile_timeout = sampling.get("profile_timeout_seconds", sampling["stage_timeout_seconds"])
+    profiler = wrapped = None
+    if "profiler" in settings:
+        from ...profiler.plan import ProfilerPlan
+
+        profiler = ProfilerPlan.parse(settings["profiler"], settings)
+        profile_timeout = profiler.timeout
+        environment["INFERRSI_PROFILE_PLAN"] = json.dumps(settings["profiler"], sort_keys=True)
     capture_started = None
 
     def save():
-        atomic_write_json(output / "execution.json", record)
+        persisted = record
+        if searching:
+            persisted = {**record, "cleanup_verified": None}
+            if record["assessment"] is not None:
+                pending_cleanup = evaluator.service_assessment(
+                    "INCONCLUSIVE", "search_batch_cleanup_pending", eligible=False,
+                )
+                persisted["assessment"] = pending_cleanup
+                if "checkpoint" in record:
+                    persisted["checkpoint"] = {
+                        **record["checkpoint"], "assessment": pending_cleanup,
+                    }
+        atomic_write_json(output / "execution.json", persisted)
 
     def begin_capture():
         nonlocal capture_started
@@ -84,14 +172,19 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
         capture_started = None
         save()
 
-    def command(argv):
-        for key, val in values.items():
+    def command(argv, replacements=None):
+        for key, val in (values if replacements is None else replacements).items():
             argv = [arg.replace("{" + key + "}", val) for arg in argv]
         return argv
 
     def binding(document):
         if document.get("binding") != expected:
             raise ValueError("Service/revision/configuration binding mismatch")
+
+    def unverified_client_cleanup():
+        record["client_cleanup_verified"] = False
+        if managed_search:
+            managed_search.client_cleanup_verified = False
 
     def stage(name, *, bound=True, argv=None):
         definition = {
@@ -115,14 +208,40 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
             else:
                 capture_end = capture_started + profile_timeout
                 stage_end = capture_end if name == "profile" else min(stage_end, capture_end)
-        executed = execute_trial(
-            tuple(command(argv or settings["commands"][name.split("-")[0]])),
-            workspace,
-            output / name,
-            stage_end,
-            None,
-            environment=environment,
-        )
+        scope = managed_search.begin_stage(name, stage_end) if managed_search and bound else None
+        stage_environment = environment
+        if scope is not None:
+            stage_environment = {**environment, "INFERRSI_BOX_STAGE": scope[0]}
+        trial_started = False
+
+        def before_spawn():
+            nonlocal trial_started
+            if before_runtime is not None:
+                before_runtime()
+            trial_started = True
+
+        options = {
+            "include_cleanup": True,
+            "cancellation": cancellation if name != "stop" else None,
+            "before_spawn": before_spawn,
+        } if searching else {}
+        try:
+            executed = execute_trial(
+                tuple(command(argv or settings["commands"][name.split("-")[0]])),
+                workspace,
+                output / name,
+                stage_end,
+                None,
+                environment=stage_environment,
+                **options,
+            )
+        except BaseException:
+            if trial_started:
+                unverified_client_cleanup()
+            raise
+        if searching and executed["cleanup_verified"] is not True:
+            unverified_client_cleanup()
+            raise ValueError(f"Client process cleanup is unverified for {name}")
         definition.update(executed, execution_status=executed["status"], ended_at=time.time())
         if isinstance(definition.get("error"), str):
             definition["error"] = service_io.error_excerpt(definition["error"])
@@ -139,6 +258,8 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
             binding(document)
             if process.poll() is not None:
                 raise ValueError(f"Service exited during {name}")
+            if managed_search:
+                managed_search.finish_stage(scope, document, stage_end, definition)
         candidate_failure = document.get("status") == "candidate_failure" and name.startswith(
             ("precheck", "quality")
         )
@@ -158,7 +279,54 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
         )
         save()
 
+    def short_check(check):
+        name = "short-check"
+        step = {"id": name, "status": "running", "started_at": time.time()}
+        record["steps"].append(step)
+        save()
+        baseline = directory / "short-check-workspace"
+        stage_end = min(end, time.monotonic() + check.get(
+            "timeout_seconds", sampling["stage_timeout_seconds"],
+        ))
+        launch = output / "launch-short-check.json"
+        try:
+            retain_service_revision(
+                plan["working_candidate"], baseline, plan["candidate_includes"],
+                plan["baseline_revision"], deadline=stage_end,
+            )
+            argv = command(check["command"], {
+                **values, "protocol": str(service_io.safe_path(root, "frozen/protocol")),
+                "baseline": str(baseline), "candidate": str(baseline),
+            })
+            executed = execute_command(
+                tuple([*plan["evaluation_prefix"], *argv]), baseline, output / name, stage_end,
+                environment={**environment, "PYTHONPATH": str(baseline) + os.pathsep + pythonpath},
+                include_cleanup=True,
+                record_launch=partial(LaunchRecord, launch, fingerprint=False),
+            )
+            atomic_write_json(output / name / "execution.json", executed)
+        except (OSError, ValueError, SubprocessError) as error:
+            executed = {"status": "failed",
+                        "error": service_io.error_excerpt(str(error))}
+        finally:
+            domain = short_check_domain(directory)
+            cleaned = domain is None or domain in SHORT_CHECK_DOMAIN_CLEAR
+            step["cleanup_verified"] = cleaned
+            if cleaned:
+                discard_short_check_workspace(directory)
+        step.update(executed, ended_at=time.time())
+        step["cleanup_verified"] = cleaned and step["cleanup_verified"] is True
+        if isinstance(step.get("error"), str):
+            step["error"] = service_io.error_excerpt(step["error"])
+        reason, record["short_check"] = service_evidence.service_short_check_receipt(
+            root, directory, check, pending, record,
+        )
+        save()
+        return reason
+
     measured, gate, score, profile, quality_ok = None, None, None, None, None
+    prepared_profile = None
+    profile_ready_deadline = None
 
     def evaluate(role):
         nonlocal measured, gate, score, quality_ok
@@ -175,13 +343,15 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
                     settings,
                     preview,
                     parent["measurements"],
-                    initial["measurements"],
+                    initial["measurements"] if initial else None,
                     screening=True,
                 )
                 record["screening"].update(
                     measurements=preview, estimated_gain=screen["estimated_gain"]
                 )
             except Exception as error:
+                if managed_search:
+                    raise
                 # A malformed screening receipt is diagnostic; formal measurements follow.
                 record["screening"] = {"error": str(error)}
                 record["steps"][-1].update(status="failed", reason=str(error))
@@ -193,6 +363,8 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
             try:
                 docs.append(stage(name))
             except (ValueError, TypeError, KeyError, OSError) as error:
+                if managed_search:
+                    raise
                 if first_failure is None:
                     first_failure = (name, error)
                 step = record["steps"][-1]
@@ -206,15 +378,10 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
             record["failed_stage"], error = first_failure
             raise error
         measured = evaluator.aggregate_service_measurements(settings, docs, role)
-        gate = (
-            evaluator.assess_service_performance(
-                settings, measured, parent["measurements"], initial["measurements"]
-            )
-            if parent is not None
-            else {"passed": True, "metrics": {}}
-        )
+        gate = evaluator.service_trial_gate(plan, pending, measured, final_baseline=final_baseline)
         decision = evaluator.service_measurement_decision(
             role, pending.get("reference_kind"), gate, settings["quality"],
+            require_quality="stage_id" in pending or managed_search is not None,
         )
         if decision.assessment is None:
             if decision.quality_reference:
@@ -251,12 +418,22 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
                 quality_ok = evaluator.service_quality_passed(
                     settings,
                     score,
-                    (initial.get("quality_score") if initial else score),
+                    ((initial or parent)["quality_score"] if initial or parent else score),
                 )
             decision = evaluator.service_quality_decision(role, gate, quality_ok)
         for stages, reason in decision.skipped:
             skipped(stages, reason)
         record["assessment"] = decision.assessment
+
+    def cleanup_service():
+        try:
+            cleanup = stage("stop", bound=False)
+            binding(cleanup)
+            record["external_cleanup_verified"] = cleanup.get("cleanup_complete") is True
+        except (OSError, ValueError, KeyError) as error:
+            record["external_cleanup_verified"] = False
+            record["cleanup_error"] = service_io.error_excerpt(str(error))
+        return record["external_cleanup_verified"]
 
     def checkpoint_candidate():
         quality_step = next(step for step in record["steps"] if step["id"] == "quality")
@@ -292,24 +469,79 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
             step.update(status="failed", reason=diagnostic["message"])
         save()
 
+    def planned_capture():
+        from ...profiler.capture import HttpCapture, ScriptCapture, capture_session
+
+        limit = capture_started + profile_timeout
+        step = {"id": "profile", "started_at": time.time(), "status": "running"}
+        record["steps"].append(step)
+        save()
+        driver = wrapped or (HttpCapture(profiler, ready, directory, limit)
+                             if profiler.driver == "http" else ScriptCapture(profiler, directory))
+
+        def run_phase(name, extra):
+            if process.poll() is not None:
+                raise ValueError("Service exited during diagnostic workload")
+            phase_dir = output / "profile" / name
+            trial_started = False
+
+            def before_spawn():
+                nonlocal trial_started
+                trial_started = True
+
+            try:
+                executed = execute_trial(
+                    tuple(command(settings["commands"]["profile_workload"])),
+                    workspace, phase_dir, limit, None,
+                    environment={**environment, **extra}, include_cleanup=True,
+                    before_spawn=before_spawn,
+                )
+            except BaseException:
+                if trial_started:
+                    unverified_client_cleanup()
+                raise
+            if executed["cleanup_verified"] is not True:
+                unverified_client_cleanup()
+            if executed["status"] == "timeout":
+                raise TimeoutError("Diagnostic workload timed out")
+            if executed["cleanup_verified"] is not True:
+                raise ValueError(f"Diagnostic client cleanup is unverified during {name}")
+            if executed["status"] != "completed":
+                raise ValueError(f"Diagnostic workload failed during {name}")
+            return service_io.read(phase_dir / "result.json")
+
+        trace = capture_session(profiler, driver, directory, expected, run_phase)
+        if process.poll() is not None:
+            raise ValueError("Service exited during diagnostic capture")
+        step.update(status="completed", execution_status="completed", ended_at=time.time())
+        save()
+        return trace
+
     def capture_profile():
-        nonlocal profile
-        if "profile" not in settings["commands"]:
+        nonlocal profile, prepared_profile, profile_ready_deadline
+        if profiler is None and "profile" not in settings["commands"]:
             skipped(("profile",), "not_configured")
+            return
+        if profiler and profiler.driver == "wrap" and not standalone:
+            skipped(("profile",), "restart_requires_backfill")
             return
         try:
             if not standalone:
                 begin_capture()
-            trace = stage("profile")
-            validated = validated_profile(
-                root, directory, pending["attempt_id"], conditions, expected, record["steps"][-1],
-                captured=trace,
-            )
+            trace = planned_capture() if profiler else stage("profile")
+            args = root, directory, pending["attempt_id"], conditions, expected, record["steps"][-1]
+            if "profile_evidence" in trace:
+                prepared_profile = freeze_profile_capture(*args, captured=trace)
+                profile_ready_deadline = capture_started + profile_timeout
+            else:
+                validated = validated_profile(*args, captured=trace)
             if time.monotonic() >= capture_started + profile_timeout:
                 raise TimeoutError("Profiling timeout during capture validation")
-            profile = validated
-            record["profile"] = profile
+            if prepared_profile is None:
+                profile = validated
+                record["profile"] = profile
         except (Exception, KeyboardInterrupt) as error:
+            prepared_profile = None
             profile_error("profile", error)
         finally:
             if not standalone and capture_started is not None:
@@ -322,19 +554,27 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
         values["protocol"] = str(protocol)
         if standalone:
             members(protocol)
-            if "profile" not in settings["commands"]:
+            if profiler is None and "profile" not in settings["commands"]:
                 raise ValueError("No profiler configured in the retained protocol")
         # Rebuild from Git objects; retained directories can be replaced after acceptance.
         repository = pending.get("source_repo")
         if not repository:
             raise ValueError("Authoritative source repository is unavailable")
+        source_path = Path(repository)
+        private_snapshot = is_private_service_snapshot(root, source_path)
+        if private_snapshot:
+            source_path = service_io.safe_path(root, source_path.relative_to(root).as_posix())
         retain_service_revision(
-            repository, workspace, plan["candidate_includes"], pending["revision"],
-            deadline=capture_started + profile_timeout if standalone else None,
+            source_path, workspace, None if private_snapshot else plan["candidate_includes"],
+            pending["revision"], private_snapshot=private_snapshot,
+            deadline=(
+                capture_started + profile_timeout if standalone else end if searching else None
+            ),
         )
         if not standalone and not source.exists():
             retain(workspace, source, fingerprint=False)
         precheck = stage("precheck", bound=False)
+        probe = service_evidence.service_short_check(plan, pending) if not standalone else None
         if not evaluator.service_precheck_passed(precheck):
             skipped(("service", "measurement", "quality", "profile"), "precheck_rejected")
             record["assessment"] = evaluator.service_assessment("FAIL", "functional_check_rejected")
@@ -344,6 +584,10 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
                     str(detail or "Functional check rejected")
                 )))
             record["cleanup_verified"] = True
+        elif probe and (probe_failure := short_check(probe)):
+            record["cleanup_verified"] = record["steps"][-1]["cleanup_verified"]
+            skipped(("service", "measurement", "quality", "profile"), probe_failure)
+            record["assessment"] = evaluator.service_assessment("INCONCLUSIVE", probe_failure)
         else:
             if standalone and time.monotonic() >= capture_started + profile_timeout:
                 record["failed_stage"] = "service"
@@ -351,22 +595,50 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
             service_step = {"id": "service", "status": "running", "started_at": time.time()}
             record["steps"].append(service_step)
             save()
-            with supervised_service(
-                [*plan["evaluation_prefix"], *command(settings["commands"]["service"])],
-                workspace,
-                environment,
-                directory / "service",
-                expected,
-            ) as (process, owner):
-                service_step.update(pid=process.pid, owner_path="service/owner.json")
+            service_argv = [*plan["evaluation_prefix"], *command(settings["commands"]["service"])]
+            if standalone and profiler and profiler.driver == "wrap":
+                from ...profiler.wrap import WrapCapture
+
+                wrapped = WrapCapture(
+                    profiler, directory, expected, capture_started + profile_timeout
+                )
+                service_argv = wrapped.host.launch(service_argv)
+            owner_path = (
+                (managed_search.directory / "service/owner.json").relative_to(root)
+                if managed_search else Path("service/owner.json")
+            )
+
+            def note_launch_rejection():
+                nonlocal launch_rejected
+                launch_rejected = True
+                service_step.update(launch_status="not_spawned", owner_path=owner_path.as_posix())
+
+            if managed_search:
+                provider = nullcontext(managed_search.open(
+                    workspace, service_argv, environment, expected, pending, end,
+                    cleanup_service, record["box"], on_launch_rejected=note_launch_rejection,
+                ))
+            else:
+                provider = supervised_service(
+                    service_argv, workspace, environment, directory / "service", expected,
+                    **({"on_launch_rejected": note_launch_rejection} if searching else {}),
+                )
+            with provider as (process, owner):
+                service_step.update(pid=process.pid, owner_path=owner_path.as_posix())
                 save()
                 try:
                     ready = stage("ready")
+                    loaded_revision = (
+                        managed_search.loaded_revision if managed_search else expected["revision"]
+                    )
+                    loaded_root = (
+                        managed_search.loaded_root if managed_search else workspace.resolve()
+                    )
                     if (
                         not evaluator.service_ready(
-                            ready, revision=expected["revision"], pid=process.pid
+                            ready, revision=loaded_revision, pid=process.pid
                         )
-                        or ready.get("loaded_root") != str(workspace.resolve())
+                        or ready.get("loaded_root") != str(loaded_root)
                     ):
                         raise ValueError("Service readiness/ownership unverified")
                     role = pending["role"]
@@ -379,28 +651,65 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
                         )
                     else:
                         evaluate(role)
+                        if searching:
+                            record["assessment"]["eligible"] = False
                         if role == "candidate":
                             checkpoint_candidate()
-                            if evaluator.service_profile_eligible(record["assessment"]["reason"]):
+                            if searching:
+                                skipped(("profile",), "diagnostic_search")
+                            elif evaluator.service_profile_eligible(record["assessment"]["reason"]):
                                 capture_profile()
+                    if managed_search:
+                        restore_step = {
+                            "id": "box-restore", "status": "running", "started_at": time.time()
+                        }
+                        record["steps"].append(restore_step)
+                        save()
+                        managed_search.restored(record["box"])
+                        restore_step.update(status="completed", ended_at=time.time())
                 except BaseException:
                     record.setdefault("failed_stage", record["steps"][-1]["id"])
                     raise
                 finally:
-                    try:
-                        cleanup = stage("stop", bound=False)
-                        binding(cleanup)
-                        record["external_cleanup_verified"] = (
-                            cleanup.get("cleanup_complete") is True
+                    if not managed_search:
+                        clean = cleanup_service()
+                        if clean and wrapped and prepared_profile:
+                            try:
+                                remaining = max(0, profile_ready_deadline - time.monotonic())
+                                process.wait(timeout=remaining)
+                            except SubprocessError as error:
+                                profile_error("profile", TimeoutError(str(error)))
+                                prepared_profile = None
+            if not managed_search:
+                record["cleanup_verified"] = (
+                    owner["domain_empty"] is True
+                    and record.get("external_cleanup_verified") is True
+                    and record.get("client_cleanup_verified") is not False
+                )
+                if not record["cleanup_verified"]:
+                    raise ValueError(record.get("cleanup_error") or "Service cleanup is unverified")
+            if prepared_profile is not None:
+                try:
+                    if wrapped:
+                        from ...profiler.capture import publish_ready
+
+                        publish_ready(directory, expected, prepared_profile[1], wrapped.export())
+                    profile = retain_service_profile(
+                        root,
+                        directory,
+                        expected,
+                        prepared_profile,
+                        deadline=profile_ready_deadline,
+                        ready_by=record["capture"]["started_at"] + profile_timeout,
+                        max_raw_bytes=profiler.limit if profiler else None,
+                    )
+                    record["profile"] = profile
+                    if standalone:
+                        record["assessment"] = evaluator.service_assessment(
+                            "PASS", "profile_only", eligible=False
                         )
-                    except (OSError, ValueError, KeyError) as error:
-                        record["external_cleanup_verified"] = False
-                        record["cleanup_error"] = service_io.error_excerpt(str(error))
-            record["cleanup_verified"] = (
-                owner["domain_empty"] is True and record.get("external_cleanup_verified") is True
-            )
-            if not record["cleanup_verified"]:
-                raise ValueError(record.get("cleanup_error") or "Service cleanup is unverified")
+                except (Exception, KeyboardInterrupt) as error:
+                    profile_error("profile", error)
     except (Exception, KeyboardInterrupt) as error:
         failed = record.get(
             "failed_stage", record["steps"][-1]["id"] if record["steps"] else "startup"
@@ -419,23 +728,34 @@ def execute_service_attempt(root, directory, plan, pending, deadline):
                 if definition["status"] in ("running", "completed"):
                     definition["status"] = "failed"
                 definition["reason"] = service_io.error_excerpt(str(error))
-        if owner is not None:
+        if owner is not None and not managed_search:
             record["cleanup_verified"] = (
                 owner["domain_empty"] is True and record.get("external_cleanup_verified") is True
+                and record.get("client_cleanup_verified") is not False
             )
-        elif standalone and not any(step["id"] == "service" for step in record["steps"]):
+        elif failed == "short-check":
+            record["cleanup_verified"] = record["steps"][-1].get("cleanup_verified")
+        elif (
+            (standalone or searching) and record.get("client_cleanup_verified") is not False
+            and (launch_rejected or not any(step["id"] == "service" for step in record["steps"]))
+        ):
             record["cleanup_verified"] = True
         for name in ("quality", "profile"):
             if not any(step["id"] == name for step in record["steps"]):
                 skipped((name,), "prerequisite_incomplete")
     if capture_started is not None:
         finish_capture()
-    if owner is not None:
+    if owner is not None and managed_search:
+        if "failed_stage" not in record:
+            service_step.update(status="completed", ended_at=time.time())
+    elif owner is not None:
         service_step.update(
             status="completed" if owner["domain_empty"] is True else "failed",
             ended_at=time.time(),
             returncode=owner["returncode"],
         )
+    if searching:
+        record["assessment"]["eligible"] = False
     record.update(
         status="completed",
         measurements=measured,

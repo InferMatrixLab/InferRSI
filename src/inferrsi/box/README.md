@@ -1,0 +1,171 @@
+# InferRSI Box
+
+Box controls an exclusively owned Python worker through a versioned local JSON
+channel. The initial profile supports registered synchronous Python functions
+and direct methods in managed source modules. Registration names any retained
+aliases. Installing a candidate assigns new code to those same function
+objects, so a retained alias or bound method sees the new body.
+
+A `Lab` owns the fixed parent source, starts the process, binds its startup
+identity to the control channel, and verifies the whole old process domain is
+empty before respawn. `Box` serializes commands and validates receipts. The
+worker's `Endpoint` verifies the effective source and code objects and manages
+the patch stack. The Harness supplies lifecycle and cleanup when it owns a
+service. A Lab can route `check` through its engine's workload path and return
+the same receipt with actual participant witnesses.
+
+## Architecture
+
+![InferRSI Box architecture. The controller uses the Lab to exchange commands and receipts with the worker over versioned local JSON. The worker endpoint dispatches patch transactions and collects execution witnesses. Optional engine adapters route native workloads.](../../../docs/assets/box-architecture-zh-CN.png)
+
+The five operations are available through `inferrsi.box.control.Box`.
+
+| Operation | Behavior |
+| --- | --- |
+| `source(module)` | Returns effective source, its hash, observed bindings, and active patch IDs. |
+| `install(patch)` | Installs a full-module `PatchSpec` against its worker and effective base. |
+| `check(workload, payload)` | Runs an admitted workload and records output and per-target hits for that request. |
+| `uninstall(patch_id=None)` | Reverses the top patch or the selected patch and its successors. |
+| `reset(kind="state")` | Clears declared state and preserves installed code. Use `"respawn"` to verify process cleanup and start the fixed parent. |
+
+Pass `operation_id` to retry the same admitted command and `expected` to
+bind it to a specific instance and activation. Every committed mutation and
+verified reversal advances the generation and creates a fresh activation.
+`accept_evidence(receipt)` admits only a settled check from the current
+activation. Call `close()` when finished and inspect its cleanup result.
+
+Box checks import policy and compiles candidate code during `prepare`.
+At the commit safe point, CPython evaluates imports, constants, annotations,
+and decorators. New functions use the live module dictionary as their global
+namespace. The journal restores prior bindings on uninstall or rollback and
+restores escaped nested functions when a compatible earlier version exists.
+An unverifiable reversal isolates the participant until verified respawn.
+
+- A nonempty `targets` list keeps the original body-only admission, including
+  unchanged signatures, defaults, decorators, captured free variables and module bindings.
+  An existing Python body can add or remove a local captured by its nested code
+  when the worker can enumerate live closures and suspended frames at the safe point.
+  A frozen heap requires a restart for these edits.
+  Omit `targets` on the wire or pass `targets=()` for structural discovery.
+  Box applies the enrolled target policy to the discovered definitions.
+- The Ascend worker can update existing functions on the active side of
+  `if HAS_TRITON and not envs.VLLM_BATCH_INVARIANT` in a body-only transaction.
+  It checks the loaded configuration and source binding again at commit. The
+  predicate, inactive branch and active branch's declarations stay fixed.
+- Structural edits support compatible function signatures and defaults,
+  declared constants, added functions and methods, and new auxiliary classes.
+  New imports may use loaded modules, the standard library, same-patch created
+  modules, or sources admitted by the adapter's import policy. A surviving
+  reference to a removed method
+  must resolve to a callable fallback. Box also checks ordinary Python fallback
+  signatures for unambiguous direct calls with fixed argument counts and names.
+  General constructor changes, in-place JIT signature changes, and unauthorized cold
+  imports require a restart. JIT deletion requires the
+  same caller and alias checks as Python definitions and clears launch hooks
+  and caches.
+  To switch a JIT signature in a live process, add a renamed kernel and update
+  the wrapper in the same patch.
+- `PatchSpec(action="create", base_hash=None, targets=())` creates a dotted,
+  previously unused module in memory and executes its source at commit.
+  `CompoundPatchSpec` orders both created and edited modules by their new
+  imports and retires them in reverse. CPU workers
+  opt in through an `Endpoint` `create_module_policy` callback returning the
+  approved virtual source path. Native adapters derive that approval from
+  their module allowlist or prefixes and source roots.
+
+### Live instance fields
+
+A structural edit can opt a class into constructor migration with
+`PatchSpec(..., targets=(), repairs={"Layer": {}})`. Box recognizes
+unconditional new assignments such as `self.enabled = False`,
+`self.scratch = []` and `self.shards = frozenset()` in a direct Python
+`__init__`. It creates a fresh default for each existing instance missing
+the field and preserves existing values. Append these assignments after the
+complete original initialization so reads through existing aliases see the
+same fields on hot and newly constructed instances. A return that can skip the
+assignments requires restart. Appended expressions must preserve local bindings.
+
+A new optional keyword-only argument is supported when the original constructor
+only stores its arguments or literals into plain fields, with an ordinary
+setter and no `**kwargs`. This preserves old argument binding, including the
+identity of existing positional and keyword defaults. A constructor that calls
+helpers, uses descriptors, or otherwise inspects its frame can keep its
+signature and initialize a new field from existing input at the end. For
+example, set the limit in the configuration before constructing new layers
+and source the same limit from each existing layer's configuration in its
+repair. Replacing an enrolled field after construction enters `in_doubt`
+on uninstall if the original installed binding is no longer there.
+
+For a computed value or an existing reference, specify the binding for each
+live instance explicitly. The following example copies a per-layer flag,
+rewires a group reference and initializes a scalar. New instances run the
+candidate constructor with their actual arguments. The Lab must select values
+equivalent to its candidate and admit computations whose only new effect is
+the declared field assignment.
+
+```python
+repairs = {
+    "Layer": {
+        "enabled": {"from": "instance.config.enabled"},
+        "group": {"from": "worker.model_runner.copy_group"},
+        "max_decode_tokens": {"value": 4},
+    }
+}
+```
+
+The Lab supplies its authoritative object tree through `Endpoint(repair_root=...)`.
+The vLLM worker adapter enrolls its model runner and vLLM config as
+`worker.model_runner` and `worker.vllm_config`. The root must reach every live
+instance it serves through direct Python attribute storage, Python slots, or
+members of dict, list, tuple, set, frozenset and deque containers. The census
+reads the built-in storage of their subclasses, including `defaultdict`,
+`Counter` and `OrderedDict`, alongside subclass attributes and slots. Each path
+reads ordinary dictionary keys or instance dictionary entries. Resolution repeats at commit and the installation receipt
+reports the matched instances and field writes under `instance_repairs`;
+multi-rank receipts carry the counts for each participant. Zero matches allow
+the constructor edit to serve future instances.
+
+The journal restores reference identity and removes newly introduced fields,
+including fields written on objects constructed during the patch. Instances hold
+their own private rollback metadata while enrolled, so cyclic references to a
+layer can be collected when the application drops it. The journal removes the
+metadata on reversal and checks its identity along with the field bindings.
+Replacing a managed binding or keeping new data in an automatic default makes reversal
+indeterminate. The initial profile supports weak-referenceable instances with
+ordinary attribute dictionaries, including plain fields on `torch.nn.Module`.
+Descriptors, live subclasses, custom field accessors, parameter/buffer/submodule
+registration, adding an inherited constructor, and overlapping edits to an
+already migrated constructor require restart. Tensor storage, graph capture
+and distributed communication need their own device validation.
+
+The Lab declares reset items, admits trusted candidate sources, and owns
+quiescence. During native construction and journal reversal, Box checks existing containers
+reachable through built-in containers in managed namespaces, including dict key order.
+A failed construction also checks the attribute dicts of live objects reachable from
+managed namespaces. The profile's `RequestState` snapshots, restores, and resets the
+state it owns. A clean `rolled_back` receipt requires all of these checks; any other
+observed change returns `in_doubt` and isolates the Box until a verified respawn.
+Effects Box cannot observe, such as files, devices, or objects reachable only through
+C extensions, remain the responsibility of the Lab's candidate admission.
+
+Python witnesses count AST-inserted hits and keep the canonical `code_hash`. Native
+JIT witnesses report launches and compiled cache entries. The JIT rebuild runs
+after Python declarations have been bound so caller discovery sees new kernels.
+Device launches occur in the admitted workload. Source receipts
+include a deterministic `structure_hash`, and mutation receipts include
+`structure_hashes` by module. The native coordinator checks those hashes
+across worker ranks. Box controls registered Python bindings and the reset
+items declared by the Lab.
+
+The protocol limits a module's UTF-8 source to 256 KiB and a frame to 2 MiB.
+If the participant is lost or a receipt is incomplete, late, or inconsistent,
+the controller returns `in_doubt` and closes admission until verified respawn.
+
+Run `python -m pytest tests/box` to verify the CPU profile. The subprocess
+suite uses a private local socket on POSIX and the Harness foreground process
+supervisor.
+
+For native vLLM serving with eager Ascend workers, see the
+[vLLM-Ascend adapter](repos/vllm_ascend/README.md#native-vllm-serving).
+For native `vllm serve --omni` Diffusion serving on Ascend NPU, see the
+[vLLM-Omni adapter](repos/vllm_omni/README.md).

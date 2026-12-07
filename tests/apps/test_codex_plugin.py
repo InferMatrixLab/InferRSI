@@ -18,6 +18,10 @@ import pytest
 import yaml
 
 from inferrsi.knowledge.catalog import _split_skill_metadata
+from tests.apps import test_project_optimization
+from tests.fixtures.campaign_intake import write_start_record
+from tests.fixtures.diagnosis import diagnosis_args
+from tests.fixtures.plugin_references import assert_packaged_skill_references
 from tools.build_codex_plugin import build_plugin
 from tools.build_workswarm_plugin import build_plugin as build_workswarm_plugin
 from tools.check_release import check_plugin
@@ -27,6 +31,9 @@ try:
     import tomllib
 except ModuleNotFoundError:  # Python 3.10: pytest supplies tomli.
     import tomli as tomllib
+
+
+cpu_project = test_project_optimization.project
 
 
 @pytest.fixture(scope="module", params=["codex", "workswarm"])
@@ -47,6 +54,121 @@ def invoke(distribution, cwd, *args):
         cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=45,
         env=dict(os.environ, LOCALAPPDATA=str(distribution.parent / "runtime-cache")),
     )
+
+
+def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_project):
+    repo, protocol, _, campaign = cpu_project
+    skill = (distribution / "skills/inferrsi/SKILL.md").read_text(encoding="utf-8")
+    assert "session start project --prepare-intake --intake" in skill
+    assert "q:task_brief:" in skill
+
+    def cli(*args, expected=0):
+        result = invoke(distribution, repo, *args)
+        assert result.returncode == expected, result.stdout + result.stderr
+        return json.loads(result.stdout)
+
+    schema_path = cli("skills", "resource", "task-performance", "intake.json")["path"]
+    schema = json.loads(Path(schema_path).read_text(encoding="utf-8"))
+    assert (schema["task"], schema["schema_version"]) == ("task-performance", 1)
+
+    (protocol / "quality.py").write_text(
+        "import json, sys\nfrom pathlib import Path\n"
+        "candidate = Path(sys.argv[1]).name == 'candidate'\n"
+        "quality = {'errors': 0.005, 'unit': 'fraction'} if candidate "
+        "else {'errors': 0.5, 'unit': '%'}\n"
+        "quality.update(correct=True, dataset='fixture-exact-v1')\n"
+        "Path(sys.argv[2]).write_text(json.dumps(quality))\n",
+        encoding="utf-8",
+    )
+    start = test_project_optimization.start_arguments(cpu_project)
+    assert cli(*start, expected=2)["reason"] == "missing_intake"
+    assert not campaign.exists()
+
+    record = write_start_record(start, overrides={
+        "environment.backend": "cpu", "environment.device_model": "fixture CPU",
+        "optimization.model": "fixture compute", "optimization.model_revision": "1",
+        "optimization.framework": "Python", "optimization.workload": "compute(16)",
+        "protocol.quality_metric": "errors", "protocol.quality_comparator": "at_most",
+        "protocol.quality_limit": 1, "protocol.quality_unit": "%",
+    })
+    intake = ["task", "intake"]
+    record_args = ["--record", str(record), "--json"]
+    assert cli(*intake, "evaluate", *record_args)["brief_review"] == "awaiting_confirmation"
+    launch = [*start, "--intake", str(record)]
+    prepared = cli(*launch, "--prepare-intake")
+    assert prepared["brief_review"] == "awaiting_confirmation"
+    assert prepared["task_brief"]["campaign_launch"]
+    blocked = cli(*launch, expected=2)
+    assert (blocked["status"], blocked["execution"]) == ("blocked", "not started")
+    assert not campaign.exists()
+
+    approved = cli(*intake, "answer", *record_args, "--question",
+                   prepared["task_brief"]["id"], "--value", "approve")
+    assert approved["brief_review"] == "approved"
+    drift = invoke(distribution, repo, *launch, "--warmups", "2")
+    assert drift.returncode == 2 and "not comparable" in drift.stderr
+    assert cli(*launch, "--final-reserve-seconds", "25", expected=2)["reason"] == "launch_changed"
+    assert not campaign.exists()
+    started = cli(*launch)
+    assert started["intake"]["gate"] == "ready"
+    retained_intake = (campaign / "intake.json").read_bytes()
+    assert json.loads(retained_intake) == json.loads(record.read_bytes())
+    assert started["intake"]["sha256"] == hashlib.sha256(retained_intake).hexdigest()
+    plan = json.loads((campaign / "plan.json").read_bytes())
+    assert json.loads((campaign / plan["intake_receipt"]).read_bytes()) == started["intake"]
+    frozen = plan["evaluation_settings"]["quality_bound"]
+    assert frozen == {"metric": "errors", "comparator": "at_most", "limit": 1, "unit": "%"}
+    settings = approved["task_brief"]["campaign_launch"]["evaluation_settings"]
+    assert settings["quality_bound"] == frozen
+
+    cli(*diagnosis_args(campaign, "session"))
+    found = cli("find", "cgroupv2", "--session", str(campaign), "--limit", "1", "--json")
+    hit, = found["items"]
+    assert found["reference"]["kind"] == "knowledge_search"
+    (repo / "config.json").write_text('{"metric": 12}', encoding="utf-8")
+    args = ["session", "round", "--session", str(campaign), "--candidate", str(repo),
+            "--hypothesis", "Synthetic configuration with a larger measured value",
+            "--knowledge-ref"]
+    rejected = invoke(distribution, repo, *args, found["reference"]["path"])
+    assert rejected.returncode == 2
+    assert "Cite a delivered context" in rejected.stderr
+    assert cli("session", "status", "--session", str(campaign))["completed_rounds"] == 0
+
+    opened = cli(*hit["read_args"])
+    assert opened["revision"] == hit["revision"]
+    assert opened["reference"]["kind"] == "delivered_context"
+    citation = opened["reference"]["path"]
+    result = cli(*args, citation)
+    assert result["completed_rounds"] == 1
+    latest = result["latest_observation"]
+    assert latest["assessment"]["quality_passed"] is True
+    observation = (campaign / latest["path"] / "observation.json").read_bytes()
+    assert json.loads(observation)["knowledge_refs"] == [citation]
+    assert latest["observation_sha256"] == hashlib.sha256(observation).hexdigest()
+
+    state = campaign / "state.json"
+    previous = state.read_bytes()
+    receipt = cli("session", "status", "--session", str(campaign), "--round-receipt", "1")
+    assert receipt["latest_observation"] == {
+        "path": latest["path"], "observation_sha256": latest["observation_sha256"],
+    }
+    assert state.read_bytes() == previous
+
+
+def test_bundled_day0_skill_links_intake(distribution, tmp_path):
+    primary = invoke(distribution, tmp_path, "skills", "enter", "task-day-0")
+    assert primary.returncode == 0, primary.stderr
+    instructions = json.loads(primary.stdout)["instructions"]
+    assert "task intake evaluate --task task-day-0" in instructions
+
+    result = invoke(distribution, tmp_path, "task", "intake", "evaluate", "--task",
+                    "task-day-0", "--record", str(tmp_path / "intake.json"), "--json")
+    assert result.returncode == 0, result.stderr
+    intake = json.loads(result.stdout)
+    assert intake["needs_user_input"] is True
+    assert "read_only_preparation" in intake["allowed_next"]
+    assert "device_execution" not in intake["allowed_next"]
+    assert {item["stage"] for item in intake["blockers"]} == {"device_execution"}
 
 
 def runtime_bytes(plugin):
@@ -93,7 +215,10 @@ def test_bundle_contains_all_declared_package_data(distribution):
         if name.startswith((
             "inferrsi/knowledge/data/", "inferrsi/resources/repo_packs/",
             "inferrsi/benchmark/tasks/",
-        )) or (
+        )) or name in (
+            "inferrsi/benchmark/validators/veriserve_observer/LICENSE",
+            "inferrsi/benchmark/validators/veriserve_observer/upstream-NOTICE",
+        ) or (
             name.startswith("inferrsi/apps/views/") and name.endswith(".html")
         ) or name.startswith("inferrsi/apps/cli/task-input/")
     }
@@ -123,9 +248,14 @@ def test_isolated_runtime_and_exact_knowledge_reads(distribution, tmp_path):
     assert info.returncode == 0, info.stderr
     assert json.loads(info.stdout)["runtime"] == "bundled"
     assert not json.loads(info.stdout)["optional_skills_dependency"]
-    collected = invoke(distribution, tmp_path, "collect", "Qwen", "--limit", "1", "--json")
-    assert collected.returncode == 0, collected.stderr
-    item = json.loads(collected.stdout)["items"][0]
+    found = invoke(distribution, tmp_path, "find", "Qwen", "--kinds", "record",
+                   "--limit", "1", "--no-external", "--json")
+    assert found.returncode == 0, found.stderr
+    hit, = json.loads(found.stdout)["items"]
+    opened = invoke(distribution, tmp_path, *hit["read_args"])
+    assert opened.returncode == 0, opened.stderr
+    item = json.loads(opened.stdout)
+    assert item["content"]
     read = invoke(
         distribution, tmp_path, "read", item["ref"],
         "--revision", item["revision"], "--material",
@@ -137,6 +267,11 @@ def test_isolated_runtime_and_exact_knowledge_reads(distribution, tmp_path):
     )
     assert stale.returncode == 2
     assert "unavailable" in stale.stderr
+
+
+@pytest.mark.parametrize("distribution", ["codex"], indirect=True)
+def test_codex_bundle_includes_managed_round_evidence(distribution):
+    assert_packaged_skill_references(distribution / "skills/inferrsi")
 
 
 def test_entry_loads_the_required_primary_before_search(distribution, tmp_path):
@@ -155,6 +290,8 @@ def test_entry_loads_the_required_primary_before_search(distribution, tmp_path):
     assert {command.split()[-1] for command in rows.values()} == required
     before_search = " ".join(entry[:first_search.start()].split())
     assert "before the first evidence search" in before_search
+    for rel_link in set(re.findall(r"\]\((references/[^)#\s]+)\)", entry)):
+        assert (distribution / "skills/inferrsi" / rel_link).is_file()
     assert "If it fails, stop" in before_search
     bundled = runtime_bytes(distribution)
     library = "inferrsi/knowledge/data/skill_library/"
@@ -193,14 +330,17 @@ def test_entry_loads_the_required_primary_before_search(distribution, tmp_path):
 
 def test_entry_workflow_selects_packaged_skill_projections(distribution, tmp_path):
     result = invoke(
-        distribution, tmp_path, "collect", "--relevance",
-        "vLLM-Omni inference engine memory bottleneck", "--limit", "3", "--json",
+        distribution, tmp_path, "find", "vLLM-Omni inference engine memory bottleneck",
+        "--kinds", "skill", "--limit", "3", "--no-external", "--json",
     )
     assert result.returncode == 0, result.stderr
     envelope = json.loads(result.stdout)
     assert envelope["items"]
-    assert all(item["authority"] == "package" for item in envelope["items"])
-    assert all(item["kind"] == "knowledge" for item in envelope["items"])
+    for hit in envelope["items"]:
+        assert hit["kind"] == "skill" and hit["source_location"] == "installed"
+        assert hit["read_args"][1].startswith("package:")
+        assert "--revision" in hit["read_args"]
+        assert "--resource" in hit["read_args"]
 
 
 @pytest.mark.parametrize(("action", "resource"), [
@@ -435,7 +575,7 @@ def release_distribution(tmp_path_factory, request):
     return project, template, result
 
 
-def test_release_archive_is_installable_and_all_versions_match(release_distribution):
+def test_release_archive_is_installable_and_all_versions_match(release_distribution, tmp_path):
     project, template, result = release_distribution
     host = result["host"]
     check_plugin(Path(result["archive"]), "v0.2.0", host)
@@ -456,8 +596,28 @@ def test_release_archive_is_installable_and_all_versions_match(release_distribut
         name = "inferrsi/" + Path(result["metadata"]).name
         assert json.loads(archive.read(name))["version"] == "0.2.0"
         assert archive.read("inferrsi/README.md") == expected_readme
+        archive.extractall(_io_path(tmp_path / "installed"))
     with pytest.raises(ValueError, match="agree exactly"):
         check_plugin(Path(result["archive"]), "v0.2.1", host)
+
+    plugin = tmp_path / "installed" / "inferrsi"
+    evidence = tmp_path / "manual-evidence"
+    init_args = ("init", "--directory", str(evidence), "--id", "release-test")
+    rejected = invoke(plugin, tmp_path, "campaign", *init_args)
+    assert rejected.returncode == 2
+    assert "campaign init has retired. Use inferrsi evidence init" in rejected.stderr
+    assert not evidence.exists()
+
+    created = invoke(plugin, tmp_path, "evidence", *init_args)
+    assert created.returncode == 0, created.stdout + created.stderr
+    manifest = evidence / "campaign.json"
+    original = manifest.read_bytes()
+    assert json.loads(original)["campaign_id"] == "release-test"
+    existing = invoke(plugin, tmp_path, "campaign", *init_args)
+    assert existing.returncode == 2
+    assert "campaign init has retired. Use inferrsi evidence init" in existing.stderr
+    assert list(evidence.iterdir()) == [manifest]
+    assert manifest.read_bytes() == original
 
 
 @pytest.mark.parametrize("release_distribution", ["codex"], indirect=True)

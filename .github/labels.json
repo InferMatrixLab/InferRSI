@@ -40,6 +40,11 @@
     "description": "Apps line: CLI, Python entrypoints, host inspection, workflows, views, and adapters"
   },
   {
+    "name": "area:box",
+    "group": "area",
+    "description": "Box line: resident worker control, hot-patching, rollback, and serving adapters"
+  },
+  {
     "name": "kind:acceptance",
     "group": "kind",
     "description": "Campaign acceptance issue: frozen gates + evidence tree; PASS/FAIL/INCONCLUSIVE"

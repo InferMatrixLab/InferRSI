@@ -6,30 +6,160 @@ import json
 import os
 import sqlite3
 import sys
+import warnings
 from dataclasses import fields, replace
 from importlib.resources import files
 from pathlib import Path
 
 from ...contracts.runspec import revision_matches as _revision_matches
-from ...knowledge.catalog import get_knowledge, search_knowledge
-from ...knowledge.knowledge_operations import KnowledgeReader
-from ...knowledge.research import research_knowledge
+from ...harness.records.knowledge_capture import empty_collect_summary
+from ...knowledge.atomic.knowledge_operations import KnowledgeReader
+from ...knowledge.atomic.source_catalog import BACKENDS, get_knowledge, list_knowledge
 from ..host.prepared_environment import inspect_environment
 from ..legacy.reporting import write_report
-from ..workflows.campaign import capture_context, create_campaign, prepare_context
-from ..workflows.knowledge import knowledge_reader
+from ..workflows.campaign import create_campaign
+from ..workflows.knowledge import knowledge_reader, read_continuation
 from ..workflows.knowledge import read as read_knowledge
 from .arguments import SUPPLIED, command_parser, device_ids, make_spec, parser
 
 
-def _print(value: object) -> None:
-    print(json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False))
+def _print(value: object, *, compact: bool = False) -> None:
+    print(
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            allow_nan=False,
+            indent=None if compact else 2,
+            separators=(",", ":") if compact else None,
+        )
+    )
 
 
-def _round_provider(plan):
-    from ..integrations.external_channels import round_provider
+def run_find(args, *, bundled_seal: str | None = None):
+    """Run standalone Find over the selected sources."""
+    if (args.query is None) == (args.input is None):
+        raise ValueError("Supply a question or --input FILE for a native MindIE request")
+    if args.input is not None:
+        from ..integrations.mindie.project import query_input
 
-    return round_provider(plan)
+        if args.no_external or args.external_source is not None or args.backend or args.platform:
+            raise ValueError("Use find --input FILE for a native MindIE request. "
+                             "The file and project grant specify its source and conditions.")
+        if (args.store or args.skill_root or args.revisions or args.repo_type or args.tier
+                or args.scenario or args.kinds != "case,skill,record" or args.decision_cards
+                or args.explain or args.searchspace_coordinate or args.show_searchspace_coordinates
+                or args.external_limit is not None or args.external_timeout != 8.0):
+            raise ValueError("Supply MindIE conditions and limits in the --input JSON")
+        return query_input(args.input)
+    kinds = tuple(k.strip() for k in args.kinds.split(",") if k.strip())
+    if not kinds or set(kinds) - {"case", "skill", "record"}:
+        raise ValueError("--kinds takes a subset of case,skill,record")
+    backend = args.backend
+    if args.external_source == "mindie-agent" and not args.no_external:
+        if backend != "ascend":
+            raise ValueError("--external-source mindie-agent requires --backend ascend")
+        if args.platform:
+            raise ValueError("--platform applies to CANNBot. MindIE uses the approved domain.")
+    from ...knowledge.atomic.generation import GENERATION_SELECTOR
+    from ...knowledge.atomic.knowledge_find import find
+    from .atomic_knowledge import AtomicKnowledgeCLI
+
+    release_default = bundled_seal is None and GENERATION_SELECTOR not in os.environ
+    hosted_catalog = bundled_seal is not None and any(
+        value is not None for value in (args.repo_type, args.tier, args.scenario)
+    )
+    alternate_source = any(
+        value is not None for value in (
+            args.store, args.skill_root, args.searchspace_coordinate,
+        )
+    ) or (
+        args.revisions or args.show_searchspace_coordinates
+        or (not (release_default or hosted_catalog)
+            and args.external_source and not args.no_external)
+    )
+    use_bundle = bundled_seal is not None and not (
+        alternate_source or (backend and not args.no_external and not hosted_catalog)
+    )
+    hosted_local_source = bundled_seal is not None and (
+        args.skill_root is not None or args.store is not None
+    )
+    atomic = (
+        None if hosted_local_source else
+        AtomicKnowledgeCLI.for_request(
+            bundled_seal if use_bundle else None,
+            release_default=release_default and not alternate_source,
+        )
+    )
+    if atomic is not None:
+        if alternate_source:
+            raise ValueError("Pinned generation find only supports the installed catalog")
+        live_channels = release_default or (hosted_catalog and (backend or args.external_source))
+        registry = (
+            _channels(source=args.external_source, standalone_find=True)
+            if live_channels and not args.no_external else None
+        )
+        result = find(
+            args.query,
+            atomic.corpus(kinds, backend=backend, repo=args.repo_type, tier=args.tier,
+                          scenario=args.scenario),
+            limit=args.limit,
+            explain=args.explain,
+            platform=args.platform,
+            decision_cards=args.decision_cards,
+            backend=backend,
+            registry=registry,
+            external_limit=args.external_limit,
+            external_timeout=args.external_timeout,
+            render=atomic.find_view,
+        )
+        result["knowledge_generation"] = atomic.generation
+        return result
+
+    coordinate = None
+    index = None
+    if args.searchspace_coordinate is not None:
+        from ...knowledge.atomic.searchspace_index import load_searchspace_coordinate
+
+        coordinate = load_searchspace_coordinate(args.skill_root, *args.searchspace_coordinate)
+        index = coordinate.index
+    elif args.show_searchspace_coordinates:
+        from ...knowledge.atomic.searchspace_index import load_searchspace_index_for_skill_root
+
+        index = load_searchspace_index_for_skill_root(
+            args.skill_root, option="--show-searchspace-coordinates",
+        )
+    registry = (None if args.no_external else
+                _channels(source=args.external_source, standalone_find=True))
+    return _knowledge_reader(args).find(
+        args.query, kinds=kinds, repo=args.repo_type, tier=args.tier, scenario=args.scenario,
+        backend=backend, revisions=_revisions(args.revisions or []), searchspace_index=index,
+        include_package=_include_legacy_catalog(bundled_seal),
+        limit=args.limit, explain=args.explain, decision_cards=args.decision_cards,
+        registry=registry,
+        platform=args.platform, external_limit=args.external_limit,
+        external_timeout=args.external_timeout, searchspace_coordinate=coordinate,
+        show_searchspace_coordinates=args.show_searchspace_coordinates,
+    )
+
+
+def _session_find(args):
+    from ..workflows.session_knowledge import find_in_session
+    from .atomic_knowledge import AtomicKnowledgeCLI
+
+    if args.query is None or (
+        args.decision_cards or args.input or args.external_source is not None or args.platform
+        or args.searchspace_coordinate or args.show_searchspace_coordinates
+        or args.external_limit is not None or args.external_timeout != 8.0
+    ):
+        raise ValueError("Session Find requires a question and uses its frozen external source")
+    options = {
+        "query": args.query, "backend": args.backend, "scenario": args.scenario,
+        "limit": args.limit, "kinds": args.kinds, "repo": args.repo_type, "tier": args.tier,
+        "explain": args.explain, "no_external": args.no_external,
+        "revisions": _revisions(args.revisions or []),
+    }
+    return find_in_session(args, _knowledge_reader(args), options,
+                           sealed_source_for=AtomicKnowledgeCLI.installed)
 
 
 def _session_request(args):
@@ -41,39 +171,195 @@ def _session_request(args):
     else:
         operations = (
             manager.BaselineSession, manager.DiagnoseSession, manager.EvaluateSessionRound,
-            manager.FinalizeSession, manager.ProfileSession, manager.QuerySessionKnowledge,
+            manager.FinalizeSession, manager.ProfileSession,
             manager.ReadSessionKnowledge, manager.RecoverSession, manager.RefreshSessionReferences,
-            manager.ResumeSession, manager.SessionStatus,
+            manager.ResumeSession, manager.ScreenServiceCandidates, manager.SessionStatus,
         )
         operation = {request.action: request for request in operations}[args.session_action]
     values = vars(args)
+    if getattr(args, "ranking_policy_file", None) is not None:
+        values = {**values, "ranking_policy": _ranking_configuration(args.ranking_policy_file)}
     return operation(**{field.name: values[field.name] for field in fields(operation)
                         if field.name in values})
 
 
-def _optimization_session(args, *, task_source=None, report_metadata=None):
-    from ...harness.executor import assess_packaged_task
-    from ...harness.manager import run_session
-    from ...knowledge.ranking_policy import managed_ranking_policy
+def _ranking_configuration(path: Path) -> dict:
+    """Read a candidate ranking configuration; Knowledge validates its content."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("--ranking-policy-file must name a regular JSON file")
+    with path.open("rb") as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("--ranking-policy-file exceeds 64 KiB")
+    try:
+        configuration = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
+        raise ValueError("--ranking-policy-file must contain a UTF-8 JSON object") from error
+    if not isinstance(configuration, dict):
+        raise ValueError("--ranking-policy-file must contain a UTF-8 JSON object")
+    return configuration
 
-    settings = None
-    external_project = None
-    if getattr(args, "cannbot_platform", None):
-        from ..integrations.cannbot import CHANNEL_NAME
-        from ..integrations.external_channels import freeze_project
 
-        settings = {"channel": CHANNEL_NAME, "backend": "ascend",
-                    "platform": args.cannbot_platform}
-        external_project = freeze_project(args.repo if args.project_task else None)
-    return run_session(
-        _session_request(args), task_source=task_source, prepare_context=prepare_context,
-        assess_packaged=assess_packaged_task,
-        ranking_policy_for=managed_ranking_policy,
-        knowledge_reader=KnowledgeReader() if args.session_action == "knowledge" else None,
-        external_knowledge=settings, external_project=external_project,
-        external_provider_for=_round_provider,
-        report_metadata=report_metadata,
+def _box_search_profile(path: Path):
+    """Read and validate one enrolled BoxSearchProfile JSON file."""
+    from ...harness.executor.serving.box_search import (
+        BoxSearchProfile,
+        CompoundBoxSearchProfile,
+        compound_module_fields,
     )
+
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("--box-profile must name a regular JSON file")
+    with path.open("rb") as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("--box-profile exceeds 64 KiB")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
+        raise ValueError("--box-profile must contain a UTF-8 JSON object") from error
+    if not isinstance(payload, dict):
+        raise ValueError("--box-profile must contain a UTF-8 JSON object")
+    compound = "modules" in payload
+    cls = CompoundBoxSearchProfile if compound else BoxSearchProfile
+    optional = {"create_module_roots", "companion_test_paths", "worker_check_evidence"}
+    if not compound:
+        optional = set()
+    expected = {field.name for field in fields(cls)}
+    if set(payload) - expected or expected - optional - set(payload):
+        missing = sorted(expected - optional - set(payload))
+        extra = sorted(set(payload) - expected)
+        detail = []
+        if missing:
+            detail.append("missing " + ", ".join(missing))
+        if extra:
+            detail.append("unexpected " + ", ".join(extra))
+        raise ValueError("--box-profile fields do not match BoxSearchProfile ("
+                         + "; ".join(detail) + ")")
+    for key in (
+        "id", "qualification", "device", "conditions_digest", "protocol_digest",
+        "workload", "participant", *(() if compound else ("module", "module_path")),
+    ):
+        value = payload[key]
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"--box-profile field {key!r} must be a non-empty string")
+    if compound:
+        payload.update(compound_module_fields(payload))
+    else:
+        targets = payload["targets"]
+        if (
+            not isinstance(targets, list)
+            or not targets
+            or any(not isinstance(item, str) or not item.strip() for item in targets)
+        ):
+            raise ValueError("--box-profile field 'targets' must be a non-empty string list")
+        payload["targets"] = tuple(targets)
+    reset_items = payload["reset_items"]
+    if (
+        not isinstance(reset_items, list)
+        or any(not isinstance(item, str) or not item.strip() for item in reset_items)
+    ):
+        raise ValueError("--box-profile field 'reset_items' must be a string list")
+    warmup = payload["warmup_requests"]
+    if type(warmup) is not int or warmup < 0:
+        raise ValueError("--box-profile field 'warmup_requests' must be a nonnegative integer")
+    return cls(**{**payload, "reset_items": tuple(reset_items)})
+
+
+def _session_box_enrollment_mode(session: Path | None) -> str | None:
+    if session is None:
+        return None
+    plan_path = session / "plan.json"
+    if plan_path.is_symlink() or not plan_path.is_file():
+        return None
+    try:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(plan, dict):
+        return None
+    settings = plan.get("evaluation_settings")
+    if not isinstance(settings, dict):
+        return None
+    mode = settings.get("box_enrollment_mode")
+    return mode if isinstance(mode, str) else None
+
+
+def _box_search_runtime(args):
+    if getattr(args, "session_action", None) != "screen-candidates":
+        return None, None
+    profile_paths = getattr(args, "box_profiles", None)
+    lease_dir = getattr(args, "box_lease_dir", None)
+    enrollment_mode = _session_box_enrollment_mode(getattr(args, "session", None))
+    from ...harness.executor.device_lease import (
+        BOX_LEASE_DIR_ENV,
+        DeviceLease,
+        resolve_box_lease_dir,
+    )
+
+    if enrollment_mode == "ad_hoc_local_search_only":
+        if profile_paths:
+            raise ValueError("--box-profile cannot be combined with ad_hoc_local_search_only")
+        if lease_dir is None and os.environ.get(BOX_LEASE_DIR_ENV) is None:
+            return None, None
+        return None, DeviceLease(resolve_box_lease_dir(lease_dir, require_env=True))
+    if not profile_paths and lease_dir is None:
+        return None, None
+    if not profile_paths:
+        raise ValueError("--box-lease-dir requires --box-profile")
+    resolved_lease = resolve_box_lease_dir(lease_dir, require_env=True)
+    profiles = {}
+    for path in profile_paths:
+        profile = _box_search_profile(path)
+        profiles[profile.registration] = profile
+    return profiles, DeviceLease(resolved_lease)
+
+
+def _optimization_session(
+    args, *, complete_project=None,
+    box_search_profiles=None, box_search_lease=None, cancellation=None,
+):
+    from ..workflows.session import run
+
+    if box_search_profiles is None and box_search_lease is None:
+        box_search_profiles, box_search_lease = _box_search_runtime(args)
+
+    with warnings.catch_warnings(record=True) as emitted:
+        warnings.simplefilter("always", DeprecationWarning)
+        result = run(
+            _session_request(args), project=False if args.command == "benchmarks" else None,
+            round_receipt=getattr(args, "round_receipt", None),
+            cannbot_platform=getattr(args, "cannbot_platform", None),
+            complete_project=complete_project,
+            box_search_profiles=box_search_profiles,
+            box_search_lease=box_search_lease,
+            cancellation=cancellation,
+        )
+    for warning in emitted:
+        if issubclass(warning.category, DeprecationWarning):
+            print(f"DeprecationWarning: {warning.message}", file=sys.stderr)
+        else:
+            warnings.showwarning(warning.message, warning.category, warning.filename,
+                                 warning.lineno, line=warning.line)
+    return result
+
+
+def _session_command(args) -> int:
+    from ..delivery import after_final
+
+    if args.session_action == "start" and args.project_task:
+        from .campaign_intake import start
+
+        result = start(args, _session_request(args), _optimization_session)
+        if result.get("execution") == "not started":
+            _print(result)
+            return 2 if result.get("status") == "blocked" else 0
+    else:
+        result = _optimization_session(args)
+    _print(after_final(args, result))
+    if args.command == "session" and "exit_code" in result:
+        return result["exit_code"]
+    return 2 if result.get("state") == "blocked" else 0
 
 
 def _fixed_attempt_command(args) -> int:
@@ -122,13 +408,23 @@ def _fixed_attempt_command(args) -> int:
     return 0
 
 
-def _knowledge_reader(args) -> KnowledgeReader:
+def _include_legacy_catalog(bundled_seal: str | None) -> bool:
+    from ...knowledge.atomic.generation import GENERATION_SELECTOR, RELEASE_INTAKE_PIN
+
+    return (
+        bundled_seal is None
+        and GENERATION_SELECTOR not in os.environ
+        and not files("inferrsi").joinpath(RELEASE_INTAKE_PIN).is_file()
+    )
+
+
+def _knowledge_reader(args, *, include_package: bool = True) -> KnowledgeReader:
     root = args.skill_root
     if getattr(args, "installed_library", False):
-        from ...knowledge.knowledge_find import installed_skill_root
+        from ...knowledge.atomic.knowledge_find import installed_skill_root
 
         root = installed_skill_root()
-    return knowledge_reader(skill_root=root, store_root=args.store)
+    return knowledge_reader(skill_root=root, store_root=args.store, include_package=include_package)
 
 
 def _revisions(pairs: list[str]) -> dict[str, str]:
@@ -151,6 +447,12 @@ def _decision_cards(requests: list[str]) -> dict[str, str | None]:
             raise ValueError(f"Duplicate decision card request: {ref}")
         cards[ref] = finding if separator else None
     return cards
+
+
+def _collect_summary(result: dict) -> dict | None:
+    if result.get("context_bytes") == 0:
+        return empty_collect_summary(result["items"], result["context_omissions"])
+    return None
 
 
 def _tsv(value: str) -> str:
@@ -217,7 +519,8 @@ def _print_external(result: dict) -> None:
                 line += f"\t{_clip(entry['detail'], 100)}"
             print(line)
             if entry.get("fix"):
-                print(f"     fix: {_clip(entry['fix'], 120)}")
+                # Keep setup URLs and recovery commands complete and copyable.
+                print(f"     fix: {_tsv(entry['fix']).strip()}")
             continue
         heading = entry["channel"]
         if entry.get("score_scale"):
@@ -238,7 +541,7 @@ def _print_external(result: dict) -> None:
 
 
 def _print_decision_link(entry: dict) -> None:
-    from ...knowledge.knowledge_find import shell_command
+    from ...knowledge.atomic.knowledge_find import shell_command
 
     card = entry.get("decision_card")
     if card and "open_argv" in card:
@@ -256,9 +559,9 @@ def _print_find(result: dict) -> None:
               f"{source['matrix_path']} (sha256 {source['matrix_sha256']})")
     elif source := result.get("searchspace_source"):
         print(f"SearchSpace\t{source['matrix_path']} (sha256 {source['matrix_sha256']})")
-    if result["no_match"]:
-        print(f"no_match\t{result['corpus_size']} entries searched; "
-              f"rephrase, or search the corpus directly with rg")
+    if not result["items"]:
+        scope = "local_no_match" if result.get("external") else "no_match"
+        print(f"{scope}\t{result['corpus_size']} entries searched; try another query or scope")
         _print_external(result)
         return
     for item in result["items"]:
@@ -268,6 +571,10 @@ def _print_find(result: dict) -> None:
         if item.get("locally_verified") is False:
             labels.append("not locally verified")
         print(f"\n{item['id']}\t[{' · '.join(labels)}]\tscore {item['score']}")
+        if item.get("authority") and item["authority"] != (
+            "package" if item["kind"] == "record" else "checkout"
+        ):
+            print(f"     material: {item['authority']}:{item['id']}")
         if coverage := item.get("searchspace_coordinates"):
             pairs = ", ".join(
                 f"{resource} × {stage}" for resource, stage in coverage["coordinates"]
@@ -369,9 +676,17 @@ def _context(records: list[dict]) -> str:
 
 
 def _task_command(args) -> int:
-    """Read one task file and print to stdout; no subprocess, probe or file write."""
+    """Read one task file and print to stdout; no subprocess, probe or file write.
+
+    ``task intake evaluate`` and ``answer`` are the exception: they also write the
+    caller-named ``--record`` file. They start no subprocess or probe either.
+    """
     from . import task_input
 
+    if args.task_action == "intake":
+        from .task_intake import command as intake_command
+
+        return intake_command(args)
     if args.task_action in ("schema", "template"):
         text = (task_input.schema_text() if args.task_action == "schema"
                 else task_input.template_text())
@@ -456,14 +771,43 @@ def _check_baseline_revision(task: dict, environment: dict) -> None:
         )
 
 
-def main(argv: list[str] | None = None) -> int:
-    argument_parser = parser()
-    args = argument_parser.parse_args(argv)
+def main(
+    argv: list[str] | None = None, *, entry_protocol: str | None = None,
+    bundled_seal: str | None = None,
+) -> int:
+    argument_parser = parser(entry_protocol=entry_protocol)
+    argv = sys.argv[1:] if argv is None else argv
+    replacements = {
+        ("knowledge", "search"): "find QUERY, or knowledge list for filtered inventory",
+        ("knowledge", "research"): "find QUERY for each research question",
+        ("benchmarks", "session", "knowledge"): "find QUERY --session DIR",
+        ("cannbot", "search"): "find QUERY --backend ascend (use --external-limit N for CANNBot)",
+        ("mindie", "query"): "find --input FILE",
+    }
+    for words, replacement in replacements.items():
+        if tuple(argv[:len(words)]) == words:
+            argument_parser.error(f"{' '.join(words)} has retired. Use {replacement}")
+    args, extra = argument_parser.parse_known_args(argv)
+    if extra:
+        message = "unrecognized arguments: " + " ".join(extra)
+        if args.command in ("collect", "context"):
+            message += ". Use find QUERY to search for material"
+        argument_parser.error(message)
     task = None
     if args.command in ("plan", "run"):
         supplied = vars(args).pop(SUPPLIED, ())
         task = _plan_run_task(command_parser(argument_parser, args.command), args, supplied)
     try:
+        if args.command == "video-quality":
+            from ..workflows.video_quality import command as video_quality_command
+
+            _print(video_quality_command(args))
+            return 0
+        if args.command == "profile":
+            from .profile import report
+
+            _print(report(args))
+            return 0
         if args.command == "evaluate":
             from .evaluate import dispatch
 
@@ -497,10 +841,6 @@ def main(argv: list[str] | None = None) -> int:
                 result = cannbot.project.disable()
             elif action == "describe":
                 result = cannbot.project.describe()
-            elif action == "search":
-                result = cannbot.project.search(
-                    args.query, platform=args.platform, limit=args.limit,
-                )
             else:
                 channel = _channels().named(cannbot.CHANNEL_NAME)
                 if channel is None:
@@ -548,21 +888,18 @@ def main(argv: list[str] | None = None) -> int:
 
                 _print(compare_command(args))
                 return 0
+            if args.benchmark_action == "indexer-compare":
+                from ..workflows.indexer_comparison import indexer_compare_command
+
+                _print(indexer_compare_command(args, bundled_seal=bundled_seal))
+                return 0
+            if args.benchmark_action == "indexer-evolve":
+                from ..workflows.indexer_evolution import indexer_evolve_command
+
+                _print(indexer_evolve_command(args, bundled_seal=bundled_seal))
+                return 0
             if args.benchmark_action == "session":
-                from ...benchmark.summary import POLICY
-                from ..delivery import after_final
-
-                task_source = None
-                if args.session_action == "start":
-                    from ...benchmark.registry import task_resources
-
-                    task_source = Path(str(task_resources(args.task)))
-                result = _optimization_session(
-                    args, task_source=task_source,
-                    report_metadata={"benchmark_metrics": POLICY},
-                )
-                _print(after_final(args, result))
-                return 2 if result.get("state") == "blocked" else 0
+                return _session_command(args)
             if args.benchmark_action == "external":
                 from ..workflows.external_benchmark import command as external_command
 
@@ -586,7 +923,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "skills":
             # Optional dependencies load only for the skills command; the core
             # CLI stays independent of them.
-            from ...knowledge.skill_catalog import (
+            from ...knowledge.atomic.skill_catalog import (
                 get_skill,
                 primary_task_instructions,
                 skill_instructions,
@@ -594,12 +931,21 @@ def main(argv: list[str] | None = None) -> int:
                 skill_reference,
                 skill_resource,
             )
+            from .atomic_knowledge import AtomicKnowledgeCLI
 
-            root = args.root if args.root is not None else Path(
-                files("inferrsi").joinpath("knowledge", "data", "skill_library")
-            )
+            root = args.root
+            installed_skills = None
+            if root is None:
+                atomic = AtomicKnowledgeCLI.for_request(bundled_seal)
+                if atomic is not None and atomic.skills.owners:
+                    installed_skills = atomic.skills
+                root = (
+                    atomic.source.skill_root if atomic is not None else
+                    Path(files("inferrsi").joinpath("knowledge", "data", "skill_library"))
+                )
             if args.skills_action == "list":
-                records = skill_records(root)
+                records = (installed_skills.records() if installed_skills is not None
+                           else skill_records(root))
                 if args.json:
                     _print(records)
                 else:
@@ -609,47 +955,47 @@ def main(argv: list[str] | None = None) -> int:
                 instructions = primary_task_instructions(root, args.name)
                 _print({"name": args.name, "instructions": instructions})
             elif args.skills_action == "show":
-                record = get_skill(root, args.name)
-                record["instructions"] = skill_instructions(root, args.name)
+                if installed_skills is None:
+                    record = get_skill(root, args.name)
+                    record["instructions"] = skill_instructions(root, args.name)
+                else:
+                    record = installed_skills.show(args.name)
                 record["authority"] = "Reading instructions does not authorize their commands."
                 _print(record)
+            elif installed_skills is not None:
+                path = installed_skills.resource(
+                    args.name, args.path, reference=args.skills_action == "reference",
+                )
+                _print({"path": str(path)})
             elif args.skills_action == "reference":
                 _print({"path": str(skill_reference(root, args.name, args.path))})
             else:
                 _print({"path": str(skill_resource(root, args.name, args.path))})
             return 0
+        if args.command in {"knowledge", "context"}:
+            from .atomic_knowledge import AtomicKnowledgeCLI
+
+            atomic = AtomicKnowledgeCLI.for_request(bundled_seal)
+            if args.command == "knowledge" and args.knowledge_action == "navigation":
+                if atomic is None:
+                    raise ValueError("Knowledge navigation requires a sealed installed library")
+                _print(atomic.navigation())
+                return 0
+            lookup_record = atomic.records.catalog_record if atomic is not None else get_knowledge
+            catalog_records = atomic.records.catalog_records() if atomic is not None else None
         if args.command == "knowledge":
             if args.knowledge_action == "show":
-                _print(get_knowledge(args.id))
-            elif args.knowledge_action == "research":
-                _print(research_knowledge(
-                    args.model,
-                    frameworks=args.framework,
-                    tasks=args.task,
-                    modalities=args.modality,
-                    mechanisms=args.mechanism,
-                    repo=args.repo_type,
-                    tier=args.tier,
-                    backend=args.backend,
-                    scenario=args.scenario,
-                    limit=args.limit,
-                    target_backend=args.target_backend,
-                    target_device=args.target_device,
-                    target_memory_gib=args.target_memory_gib,
-                ))
+                _print(lookup_record(args.id))
             else:
-                records = search_knowledge(
-                    args.query,
+                records = list_knowledge(
                     repo=args.repo_type,
                     tier=args.tier,
                     backend=args.backend,
                     scenario=args.scenario,
                     limit=args.limit,
                     explain=args.explain,
+                    records=catalog_records,
                 )
-                if args.query.strip():
-                    print("knowledge search text queries use Find ranking in the package catalog. "
-                          "Omit QUERY for filtered inventory.", file=sys.stderr)
                 if args.json or args.explain:
                     _print(records)
                 else:
@@ -659,57 +1005,93 @@ def main(argv: list[str] | None = None) -> int:
                         )
             return 0
         if args.command == "find":
-            from ...knowledge.knowledge_find import find, load_corpus
-
-            kinds = tuple(k.strip() for k in args.kinds.split(",") if k.strip())
-            unknown = [k for k in kinds if k not in ("case", "skill", "record")]
-            if unknown or not kinds:
-                raise ValueError("--kinds takes a subset of case,skill,record")
-            if args.external_source and not args.no_external:
-                if args.backend != "ascend":
-                    raise ValueError("--external-source mindie-agent requires --backend ascend")
-                if args.platform:
-                    raise ValueError(
-                        "--platform applies to CANNBot. MindIE uses the approved domain."
-                    )
-            coordinate = None
-            searchspace_index = None
-            if args.searchspace_coordinate is not None:
-                from ...knowledge.searchspace_index import load_searchspace_coordinate
-
-                coordinate = load_searchspace_coordinate(
-                    args.skill_root, *args.searchspace_coordinate,
+            if args.backend is not None and args.backend not in BACKENDS:
+                raise ValueError(f"Unknown package backend {args.backend!r}. "
+                                 f"Choose one of {', '.join(BACKENDS)}")
+            if args.input is not None and args.limit is not None:
+                raise ValueError("Supply the native MindIE limit in the --input JSON")
+            if args.limit is None:
+                args.limit = 5
+            if args.session is not None:
+                result = _session_find(args)
+            else:
+                result = run_find(args, bundled_seal=bundled_seal)
+            if args.json or args.session or args.input:
+                _print(
+                    result,
+                    compact=(
+                        args.session is None
+                        and args.input is None
+                        and "knowledge_generation" in result
+                    ),
                 )
-                searchspace_index = coordinate.index
-            elif args.show_searchspace_coordinates:
-                from ...knowledge.searchspace_index import load_searchspace_index_for_skill_root
-
-                searchspace_index = load_searchspace_index_for_skill_root(
-                    args.skill_root, option="--show-searchspace-coordinates",
-                )
-            result = find(
-                args.query, load_corpus(
-                    args.skill_root, kinds=kinds, searchspace_index=searchspace_index,
-                ),
-                limit=args.limit, explain=args.explain, decision_cards=args.decision_cards,
-                registry=(None if args.no_external else
-                          _channels(source=args.external_source, standalone_find=True)),
-                backend=args.backend, platform=args.platform,
-                external_limit=args.external_limit,
-                external_timeout=args.external_timeout,
-                searchspace_coordinate=coordinate,
-                show_searchspace_coordinates=args.show_searchspace_coordinates,
-            )
-            if args.json:
-                _print(result)
             else:
                 _print_find(result)
             return 0
+        if args.command == "catalog-select":
+            from ...knowledge.atomic.catalog import open_catalog_selection
+            from ...knowledge.atomic.catalog_selection import encoded
+            from ..workflows.catalog_selection import (
+                complete_catalog_selection,
+                confirm_catalog_evidence,
+                prepare_catalog_selection,
+            )
+
+            catalog = open_catalog_selection(
+                skill_root=args.skill_root, store_root=args.store, bundled_seal=bundled_seal,
+            )
+            conditions = (json.loads(args.conditions.read_text(encoding="utf-8"))
+                          if args.conditions else {})
+            scope = {"backend": args.backend, "kinds": tuple(args.kinds.split(","))}
+            token_counter = None
+            if args.tokenizer:
+                try:
+                    import tiktoken
+                except ImportError as exc:
+                    raise ValueError("--tokenizer requires the optional tiktoken package") from exc
+                encoding = tiktoken.get_encoding(args.tokenizer)
+                def token_counter(text):
+                    return len(encoding.encode(text, disallowed_special=()))
+            prepared = prepare_catalog_selection(
+                catalog, args.query, token_budget=args.token_budget,
+                reserved_tokens=args.reserved_tokens, conditions=conditions,
+                token_counter=token_counter, tokenizer=args.tokenizer, projection=args.projection,
+                priority_questions=args.priority_question, **scope,
+            )
+            if args.selection and prepared["status"] != "fallback":
+                selection = json.loads(args.selection.read_text(encoding="utf-8"))
+                result = complete_catalog_selection(
+                    catalog, prepared, selection, conditions=conditions,
+                    context_bytes=args.context_bytes, expansion_depth=args.expansion_depth,
+                    expansion_items=args.expansion_items, expansion_bytes=args.expansion_bytes,
+                    priority_questions=args.priority_question, **scope,
+                )
+                result["retrieval"]["model"] = {
+                    "id": selection.get("model", "unknown"), "calls": None,
+                    "usage": selection.get("usage"), "provenance": "caller-reported",
+                    "prompt_version": prepared["prompt_version"],
+                    "accounting": prepared["accounting"],
+                }
+                if "assessments" in selection:
+                    result = confirm_catalog_evidence(result, selection["assessments"])
+                _print(result)
+            else:
+                print(encoded(prepared).decode())
+            return 0
         if args.command == "collect":
-            result = _knowledge_reader(args).collect(
-                args.query,
+            from .atomic_knowledge import AtomicKnowledgeCLI
+
+            if args.relevance is not None and not args.ids:
+                raise ValueError("--relevance selects attachments within --id; "
+                                 "use find QUERY to search for material")
+            if (args.archive is None) != (args.capture_id is None):
+                raise ValueError("--archive and --capture-id must be supplied together")
+            revisions = _revisions(args.revisions or [])
+            explicit_source = args.skill_root is not None or args.store is not None
+            atomic = None if explicit_source else AtomicKnowledgeCLI.for_request(bundled_seal)
+            options = dict(
                 ids=args.ids,
-                revisions=_revisions(args.revisions or []),
+                revisions=revisions,
                 kind=args.kind,
                 repo=args.repo_type,
                 tier=args.tier,
@@ -722,13 +1104,31 @@ def main(argv: list[str] | None = None) -> int:
                 relevance_method=args.relevance_method,
                 context_bytes=args.context_bytes,
                 decision_cards=_decision_cards(args.decision_card or []),
+                include_package=_include_legacy_catalog(bundled_seal),
             )
-            if args.relevance_method is None and result.get("selection", {}).get("ranking_applied"):
-                print("collect text queries use Find ranking. "
-                      "Use --id and --revision for exact material.", file=sys.stderr)
-            if args.json:
-                _print(result)
+            if atomic is not None:
+                if args.archive is not None:
+                    raise ValueError("Installed Collect capture requires --skill-root or --store")
+                result = atomic.collect_inventory(args, revisions)
             else:
+                reader = _knowledge_reader(args, include_package=options["include_package"])
+                if args.archive is not None:
+                    from ..workflows.knowledge import collect_archive
+
+                    _print(collect_archive(args.archive, context_id=args.capture_id,
+                                           reader=reader, **options))
+                    return 0
+                result = reader.collect(**options)
+            if args.json:
+                summary = _collect_summary(result)
+                _print({"context_delivery": summary, **result} if summary else result)
+            else:
+                if summary := _collect_summary(result):
+                    print(f"Context assembly: {summary['items_returned']} items returned, "
+                          "0 contexts delivered, 0 UTF-8 bytes.")
+                    if retry := summary.get("retry"):
+                        print(f"Retry {_tsv(retry['ref'])} @ {_tsv(retry['revision'])} "
+                              f"with --context-bytes {retry['required_bytes']}.")
                 for identity in result["collisions"]:
                     print(
                         f"{identity}\tcollision\towned by multiple authorities; qualify the ref"
@@ -778,10 +1178,42 @@ def main(argv: list[str] | None = None) -> int:
                     )
             return 0
         if args.command == "read":
+            if args.session is not None:
+                from ..workflows.session_knowledge import read_in_session
+                from .atomic_knowledge import AtomicKnowledgeCLI
+
+                _print(read_in_session(args, _knowledge_reader(args),
+                                       sealed_source_for=AtomicKnowledgeCLI.installed))
+                return 0
+            if any(value is not None for value in (args.search_ref, args.locator, args.page)):
+                raise ValueError("--search-ref, --locator and --page require --session")
+            if args.id is None:
+                argument_parser.error("read requires a knowledge ID or an external session locator")
+            from .atomic_knowledge import AtomicKnowledgeCLI
+
+            explicit_source = args.skill_root is not None or args.store is not None
+            use_bundle = args.layer == "L0" or args.revision is not None
+            atomic = (
+                None if explicit_source else
+                AtomicKnowledgeCLI.for_request(
+                    bundled_seal if use_bundle else None, release_default=bundled_seal is None,
+                )
+            )
+            if atomic is not None:
+                if args.byte_range is not None:
+                    raise ValueError(
+                        "--byte-range is unavailable for a pinned installed generation"
+                    )
+                _print(atomic.read(args), compact=True)
+                return 0
+            if args.layer is not None and args.layer != "L1":
+                raise ValueError("L0, L2 and L3 require a pinned installed generation")
+            include_package = not explicit_source or _include_legacy_catalog(bundled_seal)
             if args.layer == "L1":
-                if args.material or args.resource is not None or args.omit_resources:
+                if (args.material or args.resource is not None or args.omit_resources
+                        or args.byte_range is not None):
                     raise ValueError("L1 accepts --finding, --compact and --max-bytes")
-                reader = _knowledge_reader(args)
+                reader = _knowledge_reader(args, include_package=include_package)
                 result = reader.read_decision_card(
                     args.id, revision=args.revision, finding=args.finding, max_bytes=args.max_bytes,
                     compact=args.compact,
@@ -812,13 +1244,15 @@ def main(argv: list[str] | None = None) -> int:
             if args.finding is not None or args.max_bytes is not None or args.compact:
                 raise ValueError("--finding, --max-bytes and --compact require --layer L1")
             ref, _, view = read_knowledge(
-                _knowledge_reader(args), args.id, revision=args.revision, material=args.material,
-                resource=args.resource,
+                _knowledge_reader(args, include_package=include_package), args.id,
+                revision=args.revision, material=args.material,
+                resource=args.resource, byte_range=args.byte_range,
             )
-            if args.omit_resources:
+            if args.omit_resources or "content" in view:
                 view.pop("resources")
                 view.pop("required_resources", None)
-            _print({**view, "ref": ref})
+            next_read = read_continuation(args, view)
+            _print({**({"next_read_args": next_read} if next_read else {}), **view, "ref": ref})
             return 0
         if args.command == "resource":
             data = _knowledge_reader(args).resource(args.id, args.path, revision=args.revision)
@@ -828,17 +1262,22 @@ def main(argv: list[str] | None = None) -> int:
             _print({"resource": str(destination.resolve())})
             return 0
         if args.command == "context":
-            records = search_knowledge(
-                args.query,
-                repo=args.repo_type,
-                tier=args.tier,
-                backend=args.backend,
-                scenario=args.scenario,
-                limit=args.limit,
-            )
-            if args.query.strip():
-                print("context text queries use Find ranking in the package catalog. "
-                      "Omit QUERY for filtered inventory.", file=sys.stderr)
+            if args.ids:
+                if any(value is not None for value in (
+                    args.repo_type, args.tier, args.backend, args.scenario, args.limit,
+                )):
+                    raise ValueError("Supply exact --id values or catalog filters")
+                records = [
+                    lookup_record(identity.removeprefix("package:")) for identity in args.ids
+                ]
+            else:
+                if not args.repo_type or not args.backend:
+                    raise ValueError("Filtered export requires --repo-type and --backend")
+                records = list_knowledge(
+                    repo=args.repo_type, tier=args.tier, backend=args.backend,
+                    scenario=args.scenario, limit=5 if args.limit is None else args.limit,
+                    records=catalog_records,
+                )
             text = _context(records)
             if args.output:
                 destination = Path(args.output)
@@ -880,8 +1319,11 @@ def main(argv: list[str] | None = None) -> int:
                                                           args.translations))})
             return 0
 
-        if args.command == "campaign":
-            if args.campaign_action == "import-mindie":
+        if args.command == "session":
+            return _session_command(args)
+
+        if args.command == "evidence":
+            if args.evidence_action == "import-mindie":
                 from ..integrations.mindie.context import export_context
 
                 path = export_context(
@@ -892,47 +1334,19 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 _print({"context_directory": str(path), "reviewed_by_caller": False})
                 return 0
-            if getattr(args, "session_action", None) is not None:
-                from ..delivery import after_final
-
-                result = _optimization_session(args)
-                _print(after_final(args, result))
-                if "exit_code" in result:
-                    return result["exit_code"]
-                return 2 if result.get("state") == "blocked" else 0
             from ...harness.records.campaign_records import (
                 assemble_trace,
                 record_candidate,
                 record_decision,
-                require_manual_campaign,
             )
 
-            if args.campaign_action == "attach-profile":
+            if args.evidence_action == "attach-profile":
                 from ...harness.records.profile_timeline import attach_profile
 
                 _print(attach_profile(args.directory, capture_id=args.id, source=args.source,
                                       review=args.review))
                 return 0
-            if args.campaign_action == "capture-context":
-                require_manual_campaign(Path(args.directory).resolve())
-                sources = ("package",)
-                if args.skill_root is not None or args.installed_library:
-                    sources += ("checkout",)
-                if args.store is not None:
-                    sources += ("store",)
-                path, digest = capture_context(
-                    args.directory, context_id=args.id, reader=_knowledge_reader(args),
-                    query=args.query, relevance=args.relevance,
-                    relevance_method=args.relevance_method, ids=args.ids, kind=args.kind,
-                    revisions=_revisions(args.revision or []),
-                    repo=args.knowledge_repo, tier=args.tier, backend=args.backend,
-                    scenario=args.scenario, limit=args.limit,
-                    context_bytes=args.context_bytes, sources=sources,
-                )
-                _print({"context": path.relative_to(Path(args.directory).resolve()).as_posix(),
-                        "sha256": digest})
-                return 0
-            if args.campaign_action == "import-search":
+            if args.evidence_action == "import-search":
                 from ..views.search_attribution import import_search
 
                 path = import_search(args.directory, number=args.round, trace=args.trace,
@@ -942,20 +1356,20 @@ def main(argv: list[str] | None = None) -> int:
                                      complete=args.complete, archive_review=args.archive_review)
                 _print({"record": path.relative_to(args.directory.resolve()).as_posix()})
                 return 0
-            if args.campaign_action == "log":
+            if args.evidence_action == "log":
                 from ...harness.records.optimization_log import record_log
 
                 path, digest = record_log(args.directory, args.file)
                 _print({"log": path.name, "sha256": digest})
                 return 0
-            if args.campaign_action == "init":
+            if args.evidence_action == "init":
                 path = create_campaign(args.directory, args.id, target=args.target_pct,
                                        noise=args.noise_pct, synthetic=args.synthetic,
                                        backend=args.backend, profile_first=args.profile_first)
-            elif args.campaign_action == "assemble-trace":
+            elif args.evidence_action == "assemble-trace":
                 path = assemble_trace(args.directory, template=args.template,
                                       context_file=args.context_file, output=args.output)
-            elif args.campaign_action == "record":
+            elif args.evidence_action == "record":
                 details = None
                 if args.details_json is not None:
                     with args.details_json.open("rb") as stream:
@@ -1062,5 +1476,11 @@ def main(argv: list[str] | None = None) -> int:
             0 if status.get("verdict") == "PASS" else (1 if status.get("verdict") == "FAIL" else 2)
         )
     except (OSError, ValueError, json.JSONDecodeError, sqlite3.Error) as exc:
+        if args.command == "catalog-select":
+            from ...knowledge.atomic.catalog_selection import SelectionError
+
+            if isinstance(exc, SelectionError):
+                error = {"error": {"code": exc.code, "message": str(exc)}}
+                argument_parser.exit(2, json.dumps(error) + "\n")
         argument_parser.error(str(exc))
     return 2

@@ -18,8 +18,8 @@ and starts its task-owned protocol in an isolated child with `run_task_protocol`
 The CLI resolves task resources and supplies the task assessor, knowledge access and
 capture callback to `harness/manager/_session.py`.
 The external Agent chooses and edits candidates between round submissions.
-The same controller serves ordinary projects through `campaign start/round/final`
-and packaged tasks through `benchmarks session`. The
+The same controller serves ordinary projects and packaged tasks through
+`session start project` and `session start benchmark`. The
 [shared workflow and sequence diagram](guides/optimization-workflow-unification.md)
 describe multi-file candidates, explicit acceptance inputs, stop rules and
 dashboard projections from one control record. Harness Executor freezes caller-provided
@@ -125,10 +125,11 @@ defaults to `INCONCLUSIVE` under the frozen rules.
 ### A7 — Legacy compatibility and frozen evidence
 
 [D013](contracts/current-design.md#d013--legacy-entry-point-compatibility)
-preserves its legacy CLI entry points, arguments, `Path` behavior, output bytes
-and [old `run` exit codes](guides/module-layout.md#old-run-exit-codes), while
-[historical evidence](#compatibility-and-historical-evidence) retains its
-original bytes and a new campaign with a changed implementation requires
+preserves the `run` entry point, arguments, `Path` behavior, output bytes
+and [exit codes](guides/module-layout.md#old-run-exit-codes). The release that
+ships the [replacement commands](contracts/current-design.md#rfc-762-campaign-retirement)
+retires `campaign` execution. [Historical evidence](#compatibility-and-historical-evidence)
+retains its original bytes. A new run with a changed implementation requires
 fresh frozen references.
 
 **Checked by** `tests/apps/test_legacy_run_v0_frozen.py` for the legacy `run` exit codes
@@ -201,7 +202,7 @@ interfaces; existing CLI commands remain supported.
 | Module | Owns | Does not own |
 | --- | --- | --- |
 | Knowledge | The skill library and knowledge records, search, cited knowledge/context export and the collected-context projection | Execution, task grading or campaign composition |
-| Harness | Command execution and process domains, AB/BA order, deadlines, source checks, optimization sessions, retained records and evidence | Task grading and verdicts, report presentation, device-specific conditions, request schemas or kernel dispatch |
+| Harness | Command execution and process domains, AB/BA order, deadlines, source checks, optimization sessions, retained records, offline profile decoding and evidence | Task grading and verdicts, report presentation, device-specific conditions, request schemas or kernel dispatch |
 | Benchmark | Task discovery and packages, graders, metric validation, assessments and the old-run gates | Process execution, knowledge search or presentation |
 | Apps | CLI and the assembly of the three cores, host bindings (source identity, device discovery/qualification, environment facts), artifact digests and JSON writes, provider integrations including the Anthropic adapters, views and reports | Model constants, task rules or performance verdicts |
 | `contracts/`, `resources/` | The immutable RunSpec, JSON, claim and evidence-path helpers, and the neutral repository-pack reader | Business DTOs or core initialization; neither package is a fourth core |
@@ -363,6 +364,44 @@ For new image quality checks, install `inferrsi[image]` and construct an explici
 selected by the shared validator. RGB and alpha are checked separately, and a
 campaign can additionally require exact pixels. Image dependencies are lazy;
 the default control package continues to require only the standard library.
+
+Diffusion video uses `inferrsi.benchmark.validators.video` instead of a pixel
+gate. A legal change of parallel layout can move the sampler onto another
+trajectory, where reference PSNR scores a sharp clip below a blurred one
+([#364](https://github.com/InferMatrixLab/InferRSI/issues/364)). The video
+validator compares each candidate with a dense reference that matches it on the
+campaign's `matched_controls`, such as precision, parallel layout and inputs.
+It judges decoded luma: sharpness ratio, temporal ratio and luma delta, each
+against two-sided per-sample bounds and two-sided bounds on the median over the
+complete sample set. The campaign's `VideoQualityGate` supplies every bound;
+the validator selects none, and PSNR is reported only as a diagnostic. The gate
+and each clip copy their bounds and controls when they are constructed, so later
+edits to the caller's dictionaries or lists cannot change a verdict, and the
+report records the bounds that were applied. Control values must be strings,
+booleans, null or finite numbers, so the report stays valid strict JSON; any
+other value rejects the plan before decoding. A matched control counts as
+verified only when both sides carry a non-null value of the same JSON type and
+equal value, so `true` does not match `1` and `1` does not match `1.0`.
+
+Media integrity is checked before quality. The validator judges coded frames:
+it decodes with `-noautorotate`, so the contract's width and height are the coded
+size that `ffprobe` reports. A candidate whose decoded size, frame rate or frame
+count breaks the frozen `MediaContract`, or whose stream carries a display matrix
+(a rotation or flip applied at playback), fails. Missing,
+undecodable or hash-mismatched media, a reference outside the contract,
+mismatched controls and a flat or motionless reference are `INCONCLUSIVE`.
+An observed violation fails the set even when another sample is inconclusive.
+The report's `passed` field is `true`, `false` or `null`, and its `dataset`
+field repeats the frozen sample-set identity that the caller passes in. A
+project quality command writes the report as its result and sets `quality_key`
+to `passed`, so `INCONCLUSIVE` reaches the Harness missing-evidence branch
+rather than a candidate rejection. An intake-approved campaign freezes the same
+identity as its quality benchmark. If it also bounds the quality result, it uses
+metric `passed`, comparator `equal`, limit `1` and unit `boolean`.
+Decoding needs `ffprobe` and `ffmpeg` on `PATH`, and measurement needs NumPy
+from `inferrsi[image]`. The report states its metric definitions and scope:
+audio, semantics, prompt adherence and defects confined to a few frames are
+not judged.
 
 ### Add a platform or repository
 

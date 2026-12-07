@@ -49,6 +49,8 @@ jobs:
       matrix:
         python: ["3.10", "3.11"]
     runs-on: ubuntu-latest
+    # About 10 minutes today; a slowdown past 30 fails the job instead of running for hours.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,9 +66,54 @@ jobs:
         continue-on-error: true
         run: python -m pytest -q tests/repository/test_architecture_anchors.py::test_architecture_anchors_resolve_to_existing_sources_and_checks
       - name: Tests (smoke + unit)
+        id: parallel-tests
+        # Four workers match the standard runner's CPUs; durations keep slow tests visible.
         run: >-
-          pytest -rs --deselect
+          pytest -rs -n 4 --durations=30 -m "not serial" --deselect
           tests/repository/test_architecture_anchors.py::test_architecture_anchors_resolve_to_existing_sources_and_checks
+      - name: Tests that inspect every user process (serial)
+        # Run after either parallel outcome; a parallel failure still fails the job.
+        if: >-
+          ${{ !cancelled() && (steps.parallel-tests.outcome == 'success'
+          || steps.parallel-tests.outcome == 'failure') }}
+        run: pytest -rs -m serial
+      - name: Check out the pinned Phi-Bench tasks
+        id: phibench-checkout
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@v4
+        with:
+          repository: one2piece2hello/faibench_Frontier_InfraBench
+          ref: 90d7251b03f51ebf30a3ffdf0323aed764fd920e
+          path: .phibench
+          persist-credentials: false
+      - name: Grade the Φ-Bench CPU task
+        if: ${{ !cancelled() && steps.phibench-checkout.outcome == 'success' }}
+        env:
+          INFERRSI_TEST_PHIBENCH_CPU_ROOT: ${{ github.workspace }}/.phibench
+        run: |
+          docker info --format '{{.ServerVersion}}'
+          python -m pytest tests/benchmark/test_phibench_cpu_integration.py -rs \
+            --basetemp "$RUNNER_TEMP/phibench-cpu" \
+            --junitxml "$RUNNER_TEMP/phibench-cpu-junit.xml"
+          python - "$RUNNER_TEMP/phibench-cpu-junit.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 1 or any(cases[0].find(tag) is not None
+                                    for tag in ("skipped", "failure", "error")):
+              raise SystemExit("Expected one executed and passing Φ-Bench CPU test")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phibench-cpu-results-${{ matrix.python }}
+          path: |
+            ${{ runner.temp }}/phibench-cpu-junit.xml
+            ${{ runner.temp }}/phibench-cpu/**/result.json
+            ${{ runner.temp }}/phibench-cpu/**/reward.json
+            ${{ runner.temp }}/phibench-cpu/**/runner.log
+          if-no-files-found: warn
 
   dashboard-browser:
     if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}

@@ -22,7 +22,7 @@ from tests.apps.test_project_optimization import start, start_arguments, submit
 
 
 def _args(project, action, *extra):
-    return ["campaign", action, "--directory", str(project[3]), *extra]
+    return ["session", action, "--directory", str(project[3]), *extra]
 
 
 def _call(project, capsys, action, *args, expected=0):
@@ -30,20 +30,24 @@ def _call(project, capsys, action, *args, expected=0):
     return json.loads(capsys.readouterr().out)
 
 
-def _failed_final(project, capsys, *, opt_in=True, rounds=3, inconclusive=False):
+def _failed_final(project, capsys, *, opt_in=True, rounds=3, second_metric=30, paired=False,
+                  extra=()):
     protocol = project[1]
     (protocol / "measure.py").write_text(
         "import json, sys\nfrom pathlib import Path\n"
         "source, result = map(Path, sys.argv[1:])\n"
         "metric = json.loads((source / 'config.json').read_text())['metric']\n"
         "if 'final' in result.parts and metric == 20:\n    metric = 10\n"
-        + ("if 'final' in result.parts and metric == 30:\n    metric = None\n"
-           if inconclusive else "")
-        + "result.write_text(json.dumps({'metric': metric}))\n",
+        f"if 'final' in result.parts and metric == 30:\n    metric = {second_metric!r}\n"
+        "result.write_text(json.dumps({'metric': metric}))\n",
         encoding="utf-8",
     )
-    extra = ("--rounds", str(rounds)) + (("--allow-final-continuation",) if opt_in else ())
-    start(project, capsys, extra=extra)
+    options = ("--rounds", str(rounds), *extra)
+    if opt_in:
+        options += ("--allow-final-continuation",)
+    if paired:
+        options += ("--decision", "paired", "--repetitions", "6")
+    start(project, capsys, extra=options)
     code, first_round = submit(project, capsys, 20)
     assert code == 0 and first_round["latest_observation"]["assessment"]["verdict"] == "PASS"
     status = _call(project, capsys, "final", "--reason", "Independently check first selection")
@@ -63,10 +67,23 @@ def _next_candidate(project):
     (project[0] / "config.json").write_text('{"metric":30}', encoding="utf-8")
 
 
-@pytest.mark.parametrize("second_verdict", ["PASS", "INCONCLUSIVE"])
-def test_continuation_retains_current_final_and_evidence(project, capsys, second_verdict):
+@pytest.mark.parametrize(
+    ("second_metric", "second_status", "second_verdict", "paired_reason"),
+    [
+        (30, "completed", "PASS", None),
+        (None, "infrastructure_failure", "INCONCLUSIVE", None),
+        (10.1, "completed", "INCONCLUSIVE", "within_noise"),
+        (5e-324, "completed", "INCONCLUSIVE", "paired_statistics_unavailable"),
+    ],
+    ids=["pass", "infrastructure-failure", "within-noise", "unavailable-statistics"],
+)
+def test_continuation_retains_current_final_and_evidence(
+    project, capsys, second_metric, second_status, second_verdict, paired_reason,
+):
     root = project[3]
-    status, first = _failed_final(project, capsys, inconclusive=second_verdict == "INCONCLUSIVE")
+    status, first = _failed_final(
+        project, capsys, second_metric=second_metric, paired=paired_reason is not None,
+    )
     assert status["can_continue"] and status["next_action"] == "continue_search_after_failed_final"
     assert status["continuation_block_reason"] is None
     first_id = status["current_final_attempt_id"]
@@ -87,13 +104,17 @@ def test_continuation_retains_current_final_and_evidence(project, capsys, second
     }
     assert resumed["best"]["candidate_id"] != first["candidate_id"]
     _, progress, _ = delivery.project(root, export_id="continued-progress")
+    assert progress["completion"]["status"] == "incomplete"
     assert progress["final"]["attempt_id"] == first_id
     assert progress["selected_candidate"]["candidate_id"] == first["candidate_id"]
     assert progress["final"]["binding"]["verified"] is True
 
     result = _call(project, capsys, "final", "--reason", "Independently check second selection",
-                   expected=0 if second_verdict == "PASS" else 2)
+                   expected=0 if second_status == "completed" else 2)
     _, state, summary = read_session_records(root)
+    assert state["final_attempts"][-1]["assessment"]["status"] == second_status
+    if paired_reason:
+        assert state["final_attempts"][-1]["assessment"]["reason"] == paired_reason
     history = result["final_attempts"]
     assert [item["verdict"] for item in history] == ["FAIL", second_verdict]
     assert [item["candidate_id"] for item in history] == [
@@ -122,8 +143,9 @@ def test_continuation_retains_current_final_and_evidence(project, capsys, second
     bundle = Path(result["delivery"]["output"])
     published = delivery.read_bundle(bundle)
     assert published["acceptance"]["verdict"] == current["verdict"]
+    assert published["acceptance"]["delivery_accepted"] is (second_verdict == "PASS")
     assert published["completion"]["status"] == (
-        "completed" if second_verdict == "PASS" else "incomplete"
+        "completed" if second_status == "completed" else "incomplete"
     )
     assert published["final"]["attempt_id"] == current["attempt_id"]
     assert published["final"]["binding"]["verified"] is True
@@ -184,9 +206,14 @@ def test_continuation_refusal_spends_no_round(project, capsys, monkeypatch, barr
     )
 
 
-def test_continuation_start_requires_up_to_project(project, capsys):
+@pytest.mark.parametrize(("mode", "comparison"), [
+    ("exact", "abba"),
+    ("up_to", "reference_then_candidate"),
+])
+def test_continuation_start_requires_up_to_abba_project(project, capsys, mode, comparison):
     with pytest.raises(SystemExit) as refusal:
-        main(start_arguments(project, mode="exact", extra=("--allow-final-continuation",)))
+        main(start_arguments(project, mode=mode, comparison=comparison,
+                             extra=("--allow-final-continuation",)))
     assert refusal.value.code == 2
     assert "up-to-budget project" in capsys.readouterr().err
     assert not project[3].exists()
@@ -223,6 +250,29 @@ def test_continuation_rechecks_budget_after_retention(project, capsys, monkeypat
     status = _call(project, capsys, "status")
     assert status["continuation_block_reason"] == "search_time_exhausted"
     assert status["current_final_attempt_id"] == Path(first["path"]).name
+
+
+def test_cancelled_precheck_does_not_allow_a_second_continuation(project, capsys, monkeypatch):
+    _, first = _failed_final(project, capsys, extra=("--candidate-static-check",))
+    root = project[3]
+    _next_candidate(project)
+    with monkeypatch.context() as patch:
+        patch.setattr(_state, "continue_static_round", lambda root, result, *_: result)
+        assert main(_continuation_args(project, first)) == 0
+    pending = json.loads(capsys.readouterr().out)["pending"]
+    assert pending["continuation"]["after_final"] == Path(first["path"]).name
+    recovered = _call(project, capsys, "recover", "--cancel-static-check", "Stop this check")
+    assert recovered["completed_rounds"] == 1 and recovered["pending"] is None
+    assert not (root / pending["path"] / "execution").exists()
+    _call(project, capsys, "final", "--reason", "Retest the retained candidate")
+    _, state, _ = read_session_records(root)
+    assert state["final"]["assessment"]["verdict"] == "FAIL"
+    state_path = root / "state.json"
+    before = state_path.read_bytes()
+    with pytest.raises(SystemExit) as refusal:
+        main(_continuation_args(project, state["final"]))
+    assert refusal.value.code == 2 and "continuation_already_used" in capsys.readouterr().err
+    assert state_path.read_bytes() == before
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires a Linux controller process")

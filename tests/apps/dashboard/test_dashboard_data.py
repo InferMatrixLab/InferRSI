@@ -10,7 +10,9 @@ import pytest
 from inferrsi.apps.views import dashboard_data
 from inferrsi.apps.views.dashboard import _bounded_chain, _chart, _round_trend, write_dashboard
 from inferrsi.apps.views.dashboard_data import load_dashboard
+from inferrsi.apps.views.dashboard_service import service_dashboard_view, service_inputs
 from inferrsi.apps.views.dashboard_timeline import temporal_chart
+from inferrsi.apps.views.round_usage import round_token_usage
 from inferrsi.harness.records import evidence
 
 
@@ -24,6 +26,115 @@ def test_null_evaluation_labels_fall_back_to_frozen_metric_for_display(tmp_path)
     write_json(tmp_path / "evaluation.json", {"metric_key": None, "metric_unit": None})
     candidate, = load_dashboard(tmp_path)["candidates"]
     assert (candidate["metric_key"], candidate["metric_unit"]) == ("latency", "ms")
+
+
+@pytest.mark.parametrize("require_sha256", [True, False], ids=["ordinary", "service-reuse"])
+@pytest.mark.parametrize(
+    ("usage", "known_tokens"),
+    [
+        pytest.param({"input_tokens": 0}, {"input_tokens": 0}, id="input-only"),
+        pytest.param({"output_tokens": 3}, {"output_tokens": 3}, id="output-only"),
+        pytest.param(
+            {"input_tokens": 8, "cached_input_tokens": 0},
+            {"input_tokens": 8, "cached_input_tokens": 0, "uncached_input_tokens": 8},
+            id="uncached-input-without-output",
+        ),
+        pytest.param(
+            {"output_tokens": 0, "cached_input_tokens": 2},
+            {"output_tokens": 0, "cached_input_tokens": 2},
+            id="cached-input-without-input-total",
+        ),
+    ],
+)
+def test_attempt_token_usage_keeps_verified_partial_receipts(
+    tmp_path, require_sha256, usage, known_tokens,
+):
+    directory = "rounds/attempt-1"
+    relative = f"{directory}/agent-usage.json"
+    receipt = tmp_path / relative
+    write_json(receipt, usage)
+    source = {"kind": "caller_export"}
+    if require_sha256:
+        source["sha256"] = hashlib.sha256(receipt.read_bytes()).hexdigest()
+    attempt = {"path": directory, "observations": {"usage_source": source, "usage": usage}}
+
+    row = round_token_usage(
+        tmp_path, attempt, round_number=1, attempt_id="attempt-1", require_sha256=require_sha256,
+    )
+
+    assert row == {
+        "round": 1, "attempt_id": "attempt-1", "source": relative,
+        "tokens": {
+            "input_tokens": None, "cached_input_tokens": None, "uncached_input_tokens": None,
+            "output_tokens": None, "total_tokens": None, **known_tokens,
+        },
+    }
+
+
+def test_service_dashboard_keeps_reference_epochs_separate_and_missing_values_unknown():
+    attempts = []
+    for number, epoch, value in [(1, 0, 12), (2, 0, 0), (3, 1, 9)]:
+        attempts.append({
+            "attempt_id": f"attempt-{number}", "kind": "round", "round_number": number,
+            "reference_epoch": epoch, "conditions": {"timing_scope": "end to end"},
+            "execution": {"measurements": {"values": {"latency": value}}},
+        })
+    view = service_dashboard_view({
+        "evaluation_mode": "service_reuse",
+        "service_optimization": {"accepted_attempt_ids": [], "attempts": attempts},
+        "service_objectives": {"latency": {"workload": "synthetic", "unit": "ms",
+                                           "aggregate": "median", "direction": "minimize"}},
+        "service_pending": {"attempt_id": "pending-retry", "kind": "round", "round_number": 3},
+    })
+    points = {point["round"]: point for point in view["experiments"]["points"]}
+    assert list(points) == [1, 2, 3]
+    assert points[2]["value"] == 0 and points[2]["unit"] == "ms"
+    assert points[1]["series_id"] == points[2]["series_id"]
+    assert points[3]["series_id"] != points[2]["series_id"]
+    pending = view["candidates"][-1]
+    assert pending["state"] == "pending"
+    assert pending["service_attempt"]["metrics"] == []
+    assert pending["service_attempt"]["elapsed_seconds"] is None
+
+
+def test_dashboard_projects_recorded_measurements_for_managed_and_service_rounds():
+    fields = {"metric_and_scope": "batch RTF", "limiting_dependency": "input pacing",
+              "evidence": "trace /private/trace.json", "upper_bound": "2 ms",
+              "control": "remove one copy", "outcome": "pending"}
+    legacy = {"bottleneck": "decode", "measurement_summary": "Recorded evidence"}
+    state = {
+        "contexts": [],
+        "attempts": [{"round_number": 2, "diagnosis_id": "observed"}],
+        "diagnoses": [
+            {**legacy, "id": "observed", "measurement_fields": {**fields, "internal": "private"}},
+            {**legacy, "id": "legacy"},
+            {**legacy, "id": "malformed", "measurement_fields": {"evidence": 1}},
+        ],
+    }
+    expected = [
+        {**legacy, "rounds": [2],
+         "measurement_fields": {**fields, "evidence": "trace [redacted-path]"}},
+        {**legacy, "rounds": []}, {**legacy, "rounds": []},
+    ]
+    plan = {"evaluation_settings": {"scenarios": [], "objectives": []}}
+    assert service_inputs(plan, state, {})["managed_diagnoses"] == expected
+    assert dashboard_data._managed_diagnoses(state, state["attempts"]) == expected
+
+
+def test_service_knowledge_preserves_an_unavailable_capture_locator():
+    plan = {"evaluation_settings": {"scenarios": [], "objectives": []}}
+    locator = "knowledge/attempt-context.json"
+    state = {"contexts": [{"kind": "delivered_context", "round": 2, "path": locator}]}
+
+    unavailable = service_inputs(plan, state, {locator: None})["managed_retrievals"]
+    assert unavailable == [{"round": 2, "path": locator, "state": "unavailable"}]
+    assert service_inputs(plan, {}, {})["managed_retrievals"] == []
+
+    record = {"request": {"query": "synthetic"}, "items": [], "contexts": []}
+    assert service_inputs(plan, state, {locator: {**record, "items": [7]}})[
+        "managed_retrievals"] == unavailable
+    recorded = service_inputs(plan, state, {locator: record})["managed_retrievals"]
+    assert recorded == [{"round": 2, "path": locator, "query": "synthetic", "items": []}]
 
 
 def run(root: Path, name: str, gain: float, *, quality: str, verified: bool) -> None:

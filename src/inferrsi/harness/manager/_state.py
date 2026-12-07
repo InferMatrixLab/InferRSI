@@ -6,26 +6,67 @@ import math
 import shutil
 import time
 import uuid
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from inferrsi import __version__
 
 from .. import analyzer, evaluator, indexer
+from ..analyzer.diagnosis_trace import read_step_results
+from ..evaluator import _l1_gate as l1_gate
+from ..evaluator import reference_guard
 from ..executor import TaskProtocolError, candidates
+from ..executor._ordinary import validate_frozen_files
 from ..records import knowledge_capture, service_io
 from ..records.artifact_primitives import digest, file_lock, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
-from ..records.evidence import sanitized_text
+from ..records.evidence import bounded_record_bytes
 from ..records.usage import normalize_usage, usage_totals
 from . import _attempt_recovery as attempt_recovery
+from . import _diagnosis_trace as diagnosis_trace
+from . import _l1_manifest
+from . import _l1_worker as l1_worker
+from . import _service_stages as stages
+from . import _static_round as static_round
+
+_PRECHECK_INTEGRITY_ERRORS = {
+    "input_changed": "Retained pre-check inputs changed",
+    "version_changed": "Static check worker does not match the frozen rule version",
+}
 
 
+@contextmanager
 def _locked(root):
-    return file_lock(root / ".session.lock")
+    with file_lock(root / ".session.lock"):
+        diagnosis_trace.recover(root)
+        yield
+
+
+@contextmanager
+def _reacquire_session(root, deadline):
+    """Finish an admitted submission even when another command briefly owns the lock."""
+    with ExitStack() as stack:
+        while True:
+            try:
+                stack.enter_context(_locked(root))
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise
+                time.sleep(min(.05, remaining))
+        yield
 
 
 def initialize(root: Path, plan: dict) -> dict:
     plan["diagnosis_required"] = True
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        return sequential.initialize(root, plan)
     if plan.get("evaluation_mode") == "service_reuse":
         return _service_initialize(root, plan)
     if type(plan["round_limit"]) is not int or plan["round_limit"] < 1:
@@ -65,11 +106,11 @@ def _control(root):
     plan = json.loads((root / "plan.json").read_text(encoding="utf-8"))
     state = json.loads((root / "state.json").read_text(encoding="utf-8"))
     manifest_header = json.loads((root / "campaign.json").read_text(encoding="utf-8"))
-    if (
-        plan.get("evaluation_mode") == "service_reuse"
-        or plan.get("schema_version") == 3
-        or manifest_header.get("evaluation_mode") == "service_reuse"
-    ):
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        return sequential.control(root, plan, state, manifest_header)
+    if _uses_managed_service(plan) or _uses_managed_service(manifest_header):
         manifest = service_io.read(root / "campaign.json")
         if (
             plan.get("evaluation_mode") != "service_reuse"
@@ -78,10 +119,15 @@ def _control(root):
             or (
                 manifest.get("evaluation_mode") != "service_reuse"
                 or manifest.get("protocol_id") != plan["evaluation_settings"]["protocol_id"]
-                or state.get("protocol_id") != manifest["protocol_id"]
+                or (not state.get("stage_index") and
+                    state.get("protocol_id") != manifest["protocol_id"])
+                or manifest.get("profiler") != plan.get("profiler")
+                or plan.get("profiler") != plan["evaluation_settings"].get("profiler")
                 or manifest.get("diagnosis_required", False)
                 != plan.get("diagnosis_required", False)
                 or manifest.get("allow_final_continuation") != plan.get("allow_final_continuation")
+                or manifest.get(static_round.CONFIG) != plan.get(static_round.CONFIG)
+                or manifest.get(static_round.LEVEL_KEY) != plan.get(static_round.LEVEL_KEY)
             )
         ):
             raise ValueError("Incompatible service campaign records")
@@ -89,13 +135,23 @@ def _control(root):
             indexer.require_ranking_policy(
                 manifest.get("ranking_policy"), plan.get("ranking_policy")
             )
+        if manifest.get("ranking_policy_source") != plan.get("ranking_policy_source"):
+            raise ValueError("Frozen ranking policy source differs between campaign records")
+        execution_policy = _execution_plan_view(plan)
+        guard = plan["evaluation_settings"].get("reference_guard")
+        if execution_policy != _execution_plan_view(manifest) or (
+            (execution_policy or guard is not None)
+            and execution_policy != _service_execution_policy(guard)
+        ):
+            raise ValueError("Incompatible frozen service execution policy")
         service_io.no_fingerprints(plan)
         service_io.no_fingerprints(state)
         return plan, state
+    if plan.get("schema_version") not in (1, 2) or state.get("schema_version") != 1:
+        raise ValueError("Unsupported optimization session schema")
     if digest(plan) != state["plan_digest"]:
         raise ValueError("Frozen optimization plan changed")
-    manifest = json.loads((root / "campaign.json").read_text(encoding="utf-8"))
-    if manifest.get("plan_digest") != state["plan_digest"]:
+    if manifest_header.get("plan_digest") != state["plan_digest"]:
         raise ValueError("Campaign and optimization plan disagree")
     return plan, state
 
@@ -105,14 +161,8 @@ class _FrozenInputError(ValueError):
 
 
 def _validate_frozen(root, plan, identity):
-    frozen = root / "frozen"
     try:
-        paths = list(frozen.rglob("*"))
-        if frozen.is_symlink() or any(path.is_symlink() for path in paths):
-            raise ValueError("Frozen task resources cannot contain symbolic links")
-        actual = {p.relative_to(frozen).as_posix(): sha256(p) for p in paths if p.is_file()}
-        if actual != plan["frozen_files"]:
-            raise ValueError("Frozen task resources changed (content or file set)")
+        validate_frozen_files(root / "frozen", plan["frozen_files"])
         if identity(root / plan["baseline_path"]) != plan["baseline_sha256"]:
             raise ValueError("Frozen baseline changed")
     except (OSError, ValueError) as error:
@@ -121,6 +171,10 @@ def _validate_frozen(root, plan, identity):
 
 def _load(root, *, read_only=False):
     plan, state = _control(root)
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        return sequential.load(root, read_only=read_only, records=(plan, state))
     if plan.get("evaluation_mode") == "service_reuse":
         return _service_load(root, plan, state, read_only=read_only)
     # The selected path also appears as the baseline or a retained round. Verify
@@ -140,7 +194,7 @@ def _load(root, *, read_only=False):
     finals = list(state.get("final_attempts", ()))
     if state["final"] is not None and state["final"] not in finals:
         finals.append(state["final"])
-    for record in [*state["rounds"], *finals]:
+    for record in [*state["rounds"], *state.get("unrun_attempts", ()), *finals]:
         directory = root / record["path"]
         raw = (directory / "observation.json").read_bytes()
         if hashlib.sha256(raw).hexdigest() != record["observation_sha256"]:
@@ -148,7 +202,8 @@ def _load(root, *, read_only=False):
         observation = json.loads(raw)
         if any(observation.get(key) != record.get(key)
                for key in ("candidate_id", "hypothesis", "strategy", "alternatives",
-                           "selection_reason", "continuation", "selected_at_final")):
+                           "selection_reason", "static_check", "pre_check",
+                           "continuation", "selected_at_final")):
             raise ValueError("Round submission differs from the retained observation")
         if any(observation.get(key) != record.get(key) for key in ("knowledge_refs", "contexts")):
             raise ValueError("Round knowledge attribution differs from the retained observation")
@@ -171,6 +226,12 @@ def _load(root, *, read_only=False):
                     or observation.get("recovery") != record.get("recovery")):
                 raise ValueError("Interrupted attempt differs from its retained observation")
             attempt_recovery.retained(root, record["recovery"], record["path"])
+        elif (
+            (record.get("static_check") or record.get("pre_check"))
+            and record["execution"] is None
+        ):
+            if observation.get("execution") is not None or record["execution_sha256"] is not None:
+                raise ValueError("Static-only attempt has unexpected execution evidence")
         elif sha256(directory / "execution/execution.json") != record["execution_sha256"]:
             raise ValueError("Retained execution record changed")
         source = record["observations"]["usage_source"]
@@ -188,17 +249,15 @@ def _load(root, *, read_only=False):
 
 def status(root: Path) -> dict:
     plan, control = _control(root)
+    if blocked := _integrity_status(root, control):
+        return blocked
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        return sequential.status(root, records=(plan, control))
     if plan.get("evaluation_mode") == "service_reuse":
         plan, control = _service_load(root, plan, control, read_only=True)
         return _service_status(root, plan, control)
-    if control["state"] == "blocked" and control.get("integrity_error"):
-        # A diagnostic is still readable after rejected input drift. Never expose
-        # a selected score or a usable summary from an invalid evidence tree.
-        gate = control.get("cleanup_unconfirmed")
-        return {"session": str(root), "state": "blocked", "next_action": "blocked",
-                "can_finalize": False, "pending": control["pending"],
-                "integrity_error": control["integrity_error"], "summary": None,
-                **({"cleanup_unconfirmed": gate} if gate is not None else {})}
     try:
         plan, state = _load(root)
     except _FrozenInputError:
@@ -214,6 +273,73 @@ def status(root: Path) -> dict:
                 if not control.get("integrity_error"):
                     raise
         return status(root)
+    return _ordinary_status(root, plan, state)
+
+
+def inspect_session_status(root: Path) -> dict:
+    """Read retained status and distinguish a live search from unverified retirement."""
+    from ._runtime import session_runtime_identity
+    from ._service_search import cleanup_status
+
+    plan, control = _control(root)
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        return sequential.inspect_session_status(root, records=(plan, control))
+    recovery = "restore_frozen_runtime"
+    if blocked := _integrity_status(root, control):
+        return blocked
+    if plan.get("evaluation_mode") == "service_reuse":
+        plan, state = _service_load(root, plan, control, read_only=True)
+        result = _service_status_with_rounds(root, plan, state)
+        if cleanup := cleanup_status(root, result):
+            return cleanup
+        if result["final_block_reason"] not in _SERVICE_RUNTIME_ERRORS:
+            return result
+        result["can_continue"] = False
+        if result["final_block_reason"] == "runtime_version_mismatch":
+            recovery = "use_recorded_runtime_version"
+    else:
+        plan, state = _load(root, read_only=True)
+        result = _ordinary_status(root, plan, state)
+        if plan["runtime_identity"] == session_runtime_identity():
+            return result
+    result.pop("recovery_command", None)
+    return {**result, "read_only": True, "can_finalize": False, "next_action": recovery}
+
+
+def _integrity_status(root, control):
+    if not control.get("integrity_error"):
+        return None
+    gate = control.get("cleanup_unconfirmed")
+    pending = control["pending"]
+    action = static_round.recovery_action(pending) if pending else "blocked"
+    return {"session": str(root), "state": "blocked", "next_action": action,
+            "can_finalize": False, "pending": static_round.public(pending),
+            "integrity_error": control["integrity_error"], "summary": None,
+            **({"cleanup_unconfirmed": gate} if gate is not None else {})}
+
+
+def _execution_plan_view(plan):
+    return {key: plan[key] for key in ("comparison", "service_lifetime") if key in plan}
+
+
+def _uses_managed_service(plan):
+    return (plan.get("service_lifetime", {}).get("scope") == "attempt"
+            or plan.get("evaluation_mode") == "service_reuse" or plan.get("schema_version") == 3)
+
+
+def _service_execution_policy(guard=None):
+    return {
+        "comparison": {
+            "protocol": "reference_then_candidate",
+            **({"reference_guard": guard} if guard is not None else {}),
+        },
+        "service_lifetime": {"scope": "attempt"},
+    }
+
+
+def _ordinary_status(root, plan, state):
     next_action = (
         "record_bottleneck_diagnosis" if plan.get("diagnosis_required") and not _diagnosis(state)
         else "edit_candidate_and_submit_round"
@@ -236,7 +362,7 @@ def status(root: Path) -> dict:
     if remaining <= 0 and state["state"] == "active":
         next_action = "deadline_exhausted_incomplete_session"
     if state["pending"] is not None:
-        next_action = "recover_existing_attempt_without_relaunch"
+        next_action = static_round.recovery_action(state["pending"])
     if state["state"] in ("completed", "blocked"):
         next_action = state["state"]
     gate = state.get("cleanup_unconfirmed")
@@ -253,6 +379,7 @@ def status(root: Path) -> dict:
     )
     return {
         "session": str(root), "state": state["state"], "next_action": next_action,
+        **_execution_plan_view(plan),
         "completed_rounds": len(state["rounds"]), "round_limit": plan["round_limit"],
         "remaining_seconds": max(0, remaining),
         "remaining_search_seconds": max(0, search_remaining),
@@ -261,13 +388,13 @@ def status(root: Path) -> dict:
                          and remaining > 0 and final_eligible),
         "task_instructions": str(root / "frozen/TASK.md"),
         "working_candidate": str(root / plan["working_candidate"]),
-        "best": state["best"], "pending": state["pending"],
+        "best": state["best"], "pending": static_round.public(state["pending"]),
         **({"cleanup_unconfirmed": gate, "recovery_command": "recover --confirm-domain-empty"}
            if gate is not None else {}),
         **project_continuation, **history,
         **({"external_knowledge": plan["external_knowledge"]} if "external_knowledge" in plan
            else {}),
-        "latest_observation": state["rounds"][-1] if state["rounds"] else None,
+        "latest_observation": static_round.latest(state, "rounds"),
         "diagnosis": _diagnosis(state),
         "summary": str(root / "summary.json") if state["final"] is not None else None,
     }
@@ -286,7 +413,9 @@ def _ordinary_continuation_block_reason(root, plan, state, search_remaining):
         return "continuation_not_enabled"
     if state["pending"] is not None or state.get("cleanup_unconfirmed") is not None:
         return "unresolved_attempt_or_pause"
-    if any(record.get("continuation") for record in state["rounds"]):
+    if any(record.get("continuation")
+           for records in (state["rounds"], state.get("unrun_attempts", ()))
+           for record in records):
         return "continuation_already_used"
     final = state["final"]
     if (state["state"] != "completed" or final is None or final["kind"] != "final"
@@ -398,7 +527,9 @@ def _diagnosis_reference(plan, state):
     return {}
 
 
-def _retain_diagnosis(root, plan, state, bottleneck, evidence):
+def _retain_diagnosis(root, plan, state, bottleneck, evidence, step_results):
+    if plan.get("schema_version") == 4 and state["initial_reference"] is None:
+        raise ValueError("Complete the initial baseline before diagnosing the project")
     deadline = (_service_deadline(state) if plan.get("evaluation_mode") == "service_reuse"
                 else state["deadline"])
     _active(
@@ -409,35 +540,205 @@ def _retain_diagnosis(root, plan, state, bottleneck, evidence):
     draft = analyzer.diagnosis_draft(bottleneck, evidence)
     diagnosis = {"id": "diagnosis-" + uuid.uuid4().hex, **draft,
                  "reference_epoch": state.get("reference_epoch"), "recorded_at": time.time()}
+    if step_results is not None:
+        diagnosis.update(trace_paths={}, step_results=read_step_results(step_results))
     state.setdefault("diagnoses", []).append(diagnosis)
-    atomic_write_json(root / "state.json", state)
+    diagnosis_trace.save_state(root, state, atomic_write_json)
     return {"diagnosis": diagnosis}
 
 
-def record_diagnosis(root: Path, bottleneck: str, evidence: Path) -> dict:
+def record_diagnosis(root: Path, bottleneck: str, evidence: Path,
+                     step_results: Path | None = None) -> dict:
     with _locked(root):
         plan, state = _load(root)
-        return _retain_diagnosis(root, plan, state, bottleneck, evidence)
+        return _retain_diagnosis(root, plan, state, bottleneck, evidence, step_results)
 
 
 def _knowledge_round(plan, state):
     _active(state, reserve=plan["final_reserve_seconds"])
     if plan.get("knowledge_allowed") is False:
         raise ValueError("Knowledge delivery is disabled by the frozen condition")
-    number = len(state["rounds"]) + 1
+    number = _next_knowledge_round(plan, state)
     return number if number <= plan["round_limit"] else None
+
+
+def _next_knowledge_round(plan, state):
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        return sequential.next_round_number(state)
+    if plan.get("evaluation_mode") == "service_reuse":
+        reusable = _service_reusable_round(state)
+        if reusable:
+            return reusable["number"]
+    return len(state["rounds"]) + 1
 
 
 def _knowledge_time(plan, state):
     return state["deadline"] - time.time() - plan["final_reserve_seconds"]
 
 
-def _store_knowledge(root, kind, number, record):
+def _prepare_scoped_knowledge(
+    campaign, step, *, context_id, action, request, items, display,
+    assemble_context, contexts=(),
+):
+    binding = step[1] if step else None
+    service = campaign.get("evaluation_mode") == "service_reuse"
+    captured_by = f"inferrsi {action} {__version__}"
+    selection = {"method": request["relevance_method"], "ranking_applied": action == "find",
+                 "state": "applied" if action == "find" else "explicit_ids",
+                 "ranking_policy": request["ranking_policy"]}
+    observation = {"schema_version": 1, "entrypoint": action, "calls": [action],
+                   "request": request, "selection": selection, "display": display,
+                   "counts": {"matched": display.get("matched"), "returned": len(items)},
+                   "items": [{k: row[k] for k in ("ref", "revision") if k in row} for row in items]}
+    facts = {
+        "request": request, "selection": selection, "items": items, "omissions": [],
+        "context_omissions": [], "context_budget": None,
+        "context_bytes_used": sum(c["content_bytes"] for c in contexts),
+        "contexts": list(contexts), "retrieval": observation,
+    }
+    kind = "knowledge_search" if action == "find" else (
+        "delivered_context" if facts["context_bytes_used"] else "empty_context"
+    )
+    if kind == "empty_context":
+        observation["receipt_kind"] = kind
+        facts["context_omissions"] = [{"ref": items[0]["ref"], "reason": "empty_resource"}]
+    path = f"knowledge/{context_id}.json"
+    reference = {"path": path, "kind": kind}
+    if service:
+        document = {**facts, "kind": "service_knowledge_context", "context_id": context_id,
+                    "captured_by": captured_by, "prepared_not_consumed": True}
+        if action == "find":
+            document["source_snapshot"] = f"knowledge/sources/{context_id}"
+        if binding:
+            document["diagnosis_binding"] = binding
+    else:
+        document = knowledge_capture.prepare_capture(
+            campaign_id=campaign["campaign_id"], context_id=context_id,
+            captured_by=captured_by, diagnosis_binding=binding,
+            assembled_text=assemble_context(list(contexts)),
+            **facts,
+        )
+        reference["sha256"] = hashlib.sha256(knowledge_capture.capture_bytes(document)).hexdigest()
+    return {"reference": reference, "context": document}
+
+
+def _open_knowledge_search(root, campaign, state, step, location):
+    path = Path(location)
+    if path.parent.as_posix() != "knowledge" or path.suffix != ".json":
+        raise ValueError("Supply a search reference from this campaign")
+    if state is not None:
+        number, binding = step
+        ref = next((entry for entry in state["contexts"] if entry["path"] == location
+                    and entry["kind"] == "knowledge_search" and entry.get("round") == number
+                    and entry.get("diagnosis_id") == (binding or {}).get("diagnosis_id")), None)
+        if ref is None:
+            raise ValueError("Supply a Find reference from the current round and diagnosis")
+        search = (service_io.read(service_io.safe_path(root, location))
+                  if campaign.get("evaluation_mode") == "service_reuse" else
+                  knowledge_capture.read_retained(root, ref))
+    else:
+        raw, _ = bounded_record_bytes(root, location, knowledge_capture.MAX_CONTEXT_CAPTURE_BYTES)
+        search = knowledge_capture.verify_capture(raw)[0] if raw else None
+        if not search or search["campaign_id"] != campaign["campaign_id"]:
+            raise ValueError("Supply a verified Find reference from this campaign")
+    if search.get("retrieval", {}).get("entrypoint") != "find":
+        raise ValueError("The reference must identify a Find result")
+    return search
+
+
+def knowledge_operation(root: Path, reader, action: str, options: dict, *,
+                        default_policy, ranking_policy_for, assemble_context,
+                        external_provider_for, sealed_source_for=None) -> dict:
+    """Run a Find or pinned Read and register its actual receipts under the session lock."""
+    from ._runtime import session_runtime_identity
+
+    root = root.resolve()
+    context_id = f"{action}-{uuid.uuid4().hex}"
+    campaign = knowledge_capture.capture_campaign(root, context_id)
+    if campaign.get("managed_optimization") and campaign.get("evaluation_mode") == "service_reuse":
+        plan, _ = _control(root)
+        _require_writable_service(plan)
+    with _locked(root), ExitStack() as scratch:
+        plan, state, step, policy = {}, None, None, default_policy
+        ticket = None
+        retained_source = None
+        sealed = None
+        if campaign.get("managed_optimization"):
+            plan, state = _load(root)
+            service = plan.get("evaluation_mode") == "service_reuse"
+            active = state if not service else {
+                **state, "deadline": _service_deadline(state),
+                "state": "active" if state["state"] == "needs_baseline" else state["state"],
+            }
+            number = _knowledge_round(plan, active)
+            ticket = _knowledge_request(plan, state, action=action, round_number=number)
+            step, context_id = (number, ticket.binding), ticket.context_id
+            if not service and plan["runtime_identity"] != session_runtime_identity():
+                raise ValueError("Optimization runtime changed, use its frozen runtime to resume")
+            policy = indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+            if action == "find" and (
+                reader.skill_root is not None or reader.store is not None
+                or options.get("revisions")
+            ):
+                raise ValueError("Managed Find uses the session's installed corpus")
+            if service and action == "find":
+                retained_source = Path(scratch.enter_context(
+                    TemporaryDirectory(prefix=".find-", dir=root)
+                )) / context_id
+            if not service and action == "find" and sealed_source_for is not None:
+                sealed = sealed_source_for()
+        if ticket is None:
+            ticket = _KnowledgeRequest(context_id, None, None, time.time(), None)
+        external = None
+        if action == "find":
+            delivery, external = indexer.prepare_find(
+                ticket, options, options["query"], reader=reader,
+                campaign_backend=campaign.get("backend"), plan=plan, policy=policy,
+                prepare_delivery=partial(
+                    _prepare_scoped_knowledge, campaign, step, context_id=ticket.context_id,
+                    action="find", assemble_context=assemble_context,
+                ),
+                external_provider_for=external_provider_for,
+                remaining_time=lambda: _knowledge_time(plan, state),
+                retained_source=retained_source, sealed=sealed,
+            )
+        else:
+            registered_find = _open_knowledge_search(
+                root, campaign, state, step, options["search_ref"],
+            )
+            retained_source_for = (
+                (lambda snapshot, hit_id: service_io.safe_path(root, snapshot + "/" + hit_id))
+                if campaign.get("evaluation_mode") == "service_reuse" else None
+            )
+            delivery, = indexer.prepare_read(
+                ticket, registered_find, options, reader=reader, plan=plan,
+                prepare_delivery=partial(
+                    _prepare_scoped_knowledge, campaign, step, context_id=ticket.context_id,
+                    action="read", assemble_context=assemble_context,
+                ),
+                prepare_pinned=partial(
+                    indexer.pinned_delivery, root, plan, context_id=ticket.context_id,
+                    binding=ticket.binding, assemble_text=assemble_context,
+                ),
+                retained_source_for=retained_source_for, sealed_source_for=sealed_source_for,
+            )
+        if state is None:
+            knowledge_capture.store_capture(root, delivery["context"])
+            return delivery
+        _active(active, reserve=plan["final_reserve_seconds"])
+        return _commit_knowledge(
+            root, ticket, delivery, external_search=external, retained_source=retained_source,
+        )
+
+
+def _store_knowledge(root, kind, number, record, *, request_id=None):
     directory = root / "knowledge"
     if directory.is_symlink():
         raise ValueError("Knowledge directory must not be a symbolic link")
     directory.mkdir(exist_ok=True)
-    path = directory / f"{kind}-{uuid.uuid4().hex}.json"
+    path = directory / f"{kind}-{request_id or uuid.uuid4().hex}.json"
     atomic_write_json(path, record)
     return {"path": path.relative_to(root).as_posix(), "sha256": sha256(path),
             "kind": kind, "round": number}
@@ -459,13 +760,13 @@ class _KnowledgeRequest:
                 "started_at": self.started_at}
 
 
-def _knowledge_request(plan, state, *, round_number=None):
+def _knowledge_request(plan, state, *, action, round_number=None):
     diagnosis_id = _diagnosis_reference(plan, state).get("diagnosis_id")
-    return _KnowledgeRequest("context-" + uuid.uuid4().hex, diagnosis_id,
+    return _KnowledgeRequest(f"{action}-{uuid.uuid4().hex}", diagnosis_id,
                              state.get("reference_epoch"), time.time(), round_number)
 
 
-def _commit_knowledge(root, ticket, delivery, *, external_search=None):
+def _commit_knowledge(root, ticket, delivery, *, external_search=None, retained_source=None):
     """Register a checked delivery while the caller holds the session lock."""
     plan, state = _control(root)
     diagnosis = _diagnosis(state)
@@ -474,14 +775,22 @@ def _commit_knowledge(root, ticket, delivery, *, external_search=None):
             or ticket.diagnosis_id != (diagnosis["id"] if diagnosis else None)
             or context.get("diagnosis_binding") != ticket.binding):
         raise ValueError("Knowledge delivery belongs to a different diagnosis or condition epoch")
-    if reference["path"] != f"knowledge/{ticket.context_id}.json":
+    if (reference["path"] != f"knowledge/{ticket.context_id}.json"
+            or context.get("context_id") != ticket.context_id):
         raise ValueError("Knowledge capture differs from its dispatched request")
-    retained = dict(reference)
-    if ticket.round_number is not None:
-        retained["round"] = ticket.round_number
+    retained = {**reference, "round": ticket.round_number}
     if ticket.diagnosis_id is not None:
         retained["diagnosis_id"] = ticket.diagnosis_id
+    request = context["request"]
+    if (context.get("retrieval", {}).get("entrypoint") == "read"
+            or (request.get("mode") == "pinned_selection" and "search_ref" in request)):
+        retained["search_ref"] = request["search_ref"]
     service_mode = plan.get("evaluation_mode") == "service_reuse"
+    if "stage_id" in state:
+        retained.update(reference_epoch=ticket.reference_epoch, stage_id=state["stage_id"])
+    elif service_mode:
+        # Prove a later round citation against the epoch that delivered the material.
+        retained["reference_epoch"] = ticket.reference_epoch
     if service_mode:
         service_io.no_fingerprints(context)
         path = service_io.safe_path(root, reference["path"])
@@ -496,57 +805,52 @@ def _commit_knowledge(root, ticket, delivery, *, external_search=None):
                 if item.get("kind") == "external_search" and item["round"] == ticket.round_number:
                     search = knowledge_capture.read_retained(root, item)
                     if search["context_ref"] == reference["path"]:
-                        return {**delivery, "external": {**search, "reference": item}}
+                        return {**delivery, "external": {**search, "reference": item},
+                                "task_source": plan["task_source"]}
         return delivery
+    if (ticket.round_number is not None
+            and ticket.round_number != _next_knowledge_round(plan, state)):
+        raise ValueError("Knowledge delivery belongs to an earlier round")
     if service_mode:
+        if snapshot := context.get("source_snapshot"):
+            target = service_io.safe_path(root, snapshot)
+            if not target.is_dir():
+                if retained_source is None:
+                    raise ValueError("Find is missing its retained sources")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                retained_source.rename(target)
         path.parent.mkdir(exist_ok=True)
         atomic_write_json(path, context)
     else:
-        if ticket.round_number is not None and ticket.round_number != len(state["rounds"]) + 1:
-            raise ValueError("Knowledge delivery belongs to an earlier round")
-        if context.get("context_id") != ticket.context_id:
-            raise ValueError("Knowledge capture differs from its dispatched request")
         knowledge_capture.store_capture(root, context, expected_sha256=reference["sha256"])
     state["contexts"].append(retained)
     if external_search is not None:
-        search = {**external_search(plan, state), "context_ref": reference["path"]}
-        search_ref = _store_knowledge(root, "external_search", ticket.round_number, search)
+        search = {**external_search, "context_ref": reference["path"]}
+        search_ref = _store_knowledge(
+            root, "external_search", ticket.round_number, search,
+            request_id=ticket.context_id.removeprefix("find-"),
+        )
         state["contexts"].append(search_ref)
-        delivery = {**delivery, "external": {**search, "reference": search_ref}}
+        delivery = {**delivery, "external": {**search, "reference": search_ref},
+                    "task_source": plan["task_source"]}
     atomic_write_json(root / "state.json", state)
     return delivery
 
 
-def capture_context(root: Path, reader, *, prepare_context, external_provider=None,
-                    external_provider_for=None, **request) -> dict:
+def capture_selection(root: Path, reader, *, assemble_text, **request) -> dict:
+    """Commit an explicit Reader selection against the active round and diagnosis."""
     with _locked(root):
         plan, state = _load(root)
-        number = _knowledge_round(plan, state)
-        settings = plan.get("external_knowledge")
-        if settings:
-            if number is None:
-                raise ValueError("Round budget consumed, run independent final evaluation")
-            if external_provider is None and external_provider_for is None:
-                raise ValueError("The frozen external knowledge provider is unavailable")
-            request["relevance"] = sanitized_text(request["relevance"], "", limit=None)
-        ticket = _knowledge_request(plan, state, round_number=number)
-        delivery = indexer.ordinary_delivery(
-            root, plan, context_id=ticket.context_id, binding=ticket.binding, reader=reader,
-            prepare_context=prepare_context, **request,
+        if plan.get("evaluation_mode") == "service_reuse":
+            raise ValueError("Service-reuse sessions require their fingerprint-free capture format")
+        ticket = _knowledge_request(
+            plan, state, action="select", round_number=_knowledge_round(plan, state),
         )
-        if not settings:
-            return _commit_knowledge(root, ticket, delivery)
-
-        def search(plan, state):
-            remaining = _knowledge_time(plan, state)
-            if remaining <= 0:
-                return {"state": "timeout", "items": [], "count": 0, **settings}
-            provider = external_provider_for(plan) if external_provider_for else external_provider
-            result = provider.search(request["relevance"], settings=settings,
-                                     limit=request["limit"], timeout=remaining)
-            return {**result, **settings}
-
-        return _commit_knowledge(root, ticket, delivery, external_search=search)
+        delivery = indexer.pinned_delivery(
+            root, plan, context_id=ticket.context_id, binding=ticket.binding, reader=reader,
+            assemble_text=assemble_text, **request,
+        )
+        return _commit_knowledge(root, ticket, delivery)
 
 
 def read_external_context(root: Path, provider, *, search_ref, locator, page,
@@ -591,17 +895,78 @@ def _validate_knowledge_refs(root, contexts, refs):
     if len(set(refs)) != len(refs):
         raise ValueError("Cite unique delivered knowledge references")
     delivered = {entry["path"]: entry for entry in contexts
-                 if entry["kind"] != "external_search"}
+                 if entry["kind"] in ("delivered_context", "external_read")}
     for ref in refs:
         path, separator, item = ref.partition("#")
         reference = delivered.get(path)
         if reference is None or (separator and reference["kind"] != "delivered_context"):
             raise ValueError("Cite a delivered context or CANNBot read receipt from this session")
-        if separator:
+        if reference["kind"] == "delivered_context":
             capture = knowledge_capture.read_retained(root, reference)
-            if not any(entry["ref"] == item and entry["resources"]
-                       for entry in capture["contexts"]):
+            if not any(not separator or entry["ref"] == item
+                       for entry in knowledge_capture.delivered_contexts(capture)):
                 raise ValueError("Cite an item with delivered resources from this context")
+            if (
+                capture.get("retrieval", {}).get("entrypoint") != "read"
+                or not reference.get("search_ref")
+                or capture["request"].get("search_ref") != reference["search_ref"]
+            ):
+                raise ValueError("Cite a scoped Read receipt; legacy captures are audit-only")
+
+
+def _validate_service_round_refs(root, state, refs):
+    """Accept only local Read receipts of this session and reference epoch.
+
+    The registered context path is the whole same-session check: another
+    session's receipt, an unknown path or a traversal attempt never resolves.
+    """
+    if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
+        raise ValueError("Knowledge references must be a list of delivered references")
+    if len(set(refs)) != len(refs):
+        raise ValueError("Cite unique delivered knowledge references")
+    registered = {entry["path"]: entry for entry in state["contexts"]}
+    searches = {entry["path"] for entry in state["contexts"]
+                if entry.get("kind") == "knowledge_search"}
+    epoch = state.get("reference_epoch")
+    for ref in refs:
+        path, separator, item = ref.partition("#")
+        reference = registered.get(path)
+        if reference is None:
+            raise ValueError("Cite a Read receipt retained by this service-reuse session")
+        if reference.get("kind") != "delivered_context":
+            raise ValueError("Cite a local Read receipt, not a Find or external result")
+        search_ref = reference.get("search_ref")
+        if not isinstance(search_ref, str) or search_ref not in searches:
+            raise ValueError("Cite a local Read receipt retained from a registered Find")
+        if reference.get("reference_epoch") != epoch:
+            raise ValueError(
+                "Cite a Read receipt from the current reference epoch; "
+                "read the material again after refreshing references"
+            )
+        if "stage_id" in state and reference.get("stage_id") != state["stage_id"]:
+            raise ValueError("Cite a Read receipt from the current evaluation stage")
+        capture = service_io.read(service_io.safe_path(root, path))
+        retrieval, request = capture.get("retrieval"), capture.get("request")
+        if (
+            not isinstance(retrieval, dict) or retrieval.get("entrypoint") != "read"
+            or not isinstance(request, dict) or request.get("search_ref") != search_ref
+        ):
+            raise ValueError("Cite a scoped Read receipt from this service-reuse session")
+        contexts = capture.get("contexts")
+        if not isinstance(contexts, list) or not any(
+            isinstance(entry, dict)
+            and any(
+                isinstance(resource, dict) and resource.get("content")
+                for resource in entry.get("resources") or ()
+            )
+            for entry in contexts
+        ):
+            raise ValueError("Cite a Read receipt that delivered resources")
+        if separator and not any(
+            isinstance(entry, dict) and entry.get("ref") == item for entry in contexts
+        ):
+            raise ValueError("Cite an item delivered by this Read receipt")
+    return list(refs)
 
 
 def _usage_record(source, *, fingerprint=True):
@@ -628,7 +993,28 @@ def _token_totals(records):
     return {name: totals[name] for name in fields}
 
 
+def _knowledge_summary(contexts, read_capture):
+    """Summarize search and read receipts without altering historical records."""
+    summary = []
+    for ref in contexts:
+        if ref["kind"] == "knowledge_search":
+            capture = read_capture(ref)
+            summary.append({**ref, "hits": len(capture["items"]), "context_bytes_used": 0})
+        elif ref["kind"] == "empty_context":
+            summary.append({**ref, "context_bytes_used": 0})
+        elif (ref["kind"] == "delivered_context" and ref.get("search_ref") is None
+              and not any(knowledge_capture.delivered_contexts(read_capture(ref)))):
+            summary.append({**ref, "kind": "empty_context"})
+        else:
+            summary.append(ref)
+    return summary
+
+
 def _summary(root, plan, state):
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        return sequential.summary(root, plan, state)
     if plan.get("evaluation_mode") == "service_reuse":
         return _service_summary(root, plan, state)
     rounds = state["rounds"]
@@ -653,7 +1039,8 @@ def _summary(root, plan, state):
         "wall_elapsed_seconds": state.get("settled_at", time.time()) - state["started_at"],
         "usage": _token_totals(rounds), "usage_scope": "caller_round_exports",
         "session_usage_export": final.get("observations") if final else None,
-        "knowledge_deliveries": state["contexts"],
+        "knowledge_deliveries": _knowledge_summary(
+            state["contexts"], lambda ref: knowledge_capture.read_retained(root, ref)),
         "curve": [
             {"round": index + 1, "hypothesis": item["hypothesis"],
              "assessment": item["assessment"], "best_score": item["best_after"]["score"],
@@ -674,7 +1061,7 @@ def _failure(error):
             "verdict": "INCONCLUSIVE", "reason": f"{_type_name(error)}: {error}"}
 
 
-def _settle(root, plan, state, pending, execution, assess):
+def _settle(root, plan, state, pending, execution, assess, *, static_rejection=None):
     directory = root / pending["path"]
     # Re-check integrity before accepting a score. Drift is terminal, but must
     # leave a recorded rejection rather than an attempt permanently in pending.
@@ -696,23 +1083,10 @@ def _settle(root, plan, state, pending, execution, assess):
     try:
         if state.get("integrity_error"):
             raise ValueError(state["integrity_error"])
-        if execution.get("coordinator_error"):
-            message = execution["coordinator_error"]
-            if error_type := execution.get("coordinator_error_type"):
-                raise TaskProtocolError("protocol_exception", message, error_type=error_type)
-            raise ValueError(message)
-        # A task result cannot override an interrupted or unknown execution.
-        # A normal nonzero exit may carry a deliberate candidate rejection.
-        if (execution.get("status") not in ("completed", "failed")
-                or type(execution.get("returncode")) is not int
-                or execution["returncode"] < 0):
-            raise ValueError(
-                "Execution did not finish normally; candidate result cannot resume search")
-        # Pass the declaration held in memory since before execution; the candidate
-        # can write files during execution, including state.json and attempt copies.
-        assessment = (assess(root, directory, plan, execution, mechanism=pending["mechanism"])
-                      if pending.get("mechanism") is not None
-                      else assess(root, directory, plan, execution))
+        if static_rejection:
+            assessment = static_rejection
+        else:
+            assessment = _assess_execution(root, directory, plan, pending, execution, assess)
         if not isinstance(assessment, dict) or assessment.get("status") not in (
             "completed", "candidate_failure", "infrastructure_failure"
         ):
@@ -739,10 +1113,12 @@ def _settle(root, plan, state, pending, execution, assess):
     score = assessment.get("score")
     # Normalized so every record carries the key, even for a scoreless ineligible round.
     assessment["score"] = score if assessment["status"] == "completed" else None
-    record = {**pending, "assessment": assessment, "execution": execution,
-              "execution_sha256": (sha256(directory / "execution/execution.json")
-                                   if execution is not None else None),
-              "elapsed_seconds": (execution or {}).get("elapsed_seconds")}
+    record = static_round.sanitize_record({
+        **pending, "assessment": assessment, "execution": execution,
+        "execution_sha256": (sha256(directory / "execution/execution.json")
+                             if execution is not None else None),
+        "elapsed_seconds": (execution or {}).get("elapsed_seconds"),
+    })
     if pending["kind"] == "round":
         best_score = state["best"]["score"]
         if best_score is None and assessment["status"] == "completed":
@@ -779,13 +1155,29 @@ def _settle(root, plan, state, pending, execution, assess):
     return _publish_attempt(root, plan, state, record)
 
 
+def _assess_execution(root, directory, plan, pending, execution, assess):
+    if execution.get("coordinator_error"):
+        message = execution["coordinator_error"]
+        if error_type := execution.get("coordinator_error_type"):
+            raise TaskProtocolError("protocol_exception", message, error_type=error_type)
+        raise ValueError(message)
+    # A normal nonzero exit may carry a deliberate candidate rejection.
+    if (execution.get("status") not in ("completed", "failed")
+            or type(execution.get("returncode")) is not int or execution["returncode"] < 0):
+        raise ValueError("Execution did not finish normally; candidate result cannot resume search")
+    mechanism = pending.get("mechanism")
+    return (assess(root, directory, plan, execution, mechanism=mechanism) if mechanism is not None
+            else assess(root, directory, plan, execution))
+
+
 def _publish_attempt(root, plan, state, record):
     if state["state"] in ("completed", "blocked"):
         state["settled_at"] = time.time()
     state["pending"] = None
     observation = root / record["path"] / "observation.json"
     durable_write_json(observation, record)
-    record["observation_sha256"] = sha256(observation)
+    if plan.get("evaluation_mode") != "service_reuse":
+        record["observation_sha256"] = sha256(observation)
     durable_write_json(root / "state.json", state)
     summary = _summary(root, plan, state)
     if state.get("integrity_error"):
@@ -793,6 +1185,664 @@ def _publish_attempt(root, plan, state, record):
                        selected_candidate=None)
     atomic_write_json(root / "summary.json", summary)
     return status(root)
+
+
+def _stop_static_round(root, plan, state, pending):
+    check = static_round.binding(pending)
+    reason = check["feedback"]
+    allowed = (
+        check.get("allow_downstream", False)
+        if static_round.PRE_CHECK in pending
+        else check["status"] in static_round.ALLOW
+    )
+    if allowed:
+        budget = "Stage" if "evaluation_deadline" in pending else "Search"
+        reason = f"{budget} deadline reached before runtime evaluation"
+    record = static_round.sanitize_record({
+        **pending, "execution": None, "elapsed_seconds": None,
+        "assessment": {"status": "not_started", "score": None, "reason": reason},
+    })
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        record["execution_sha256"] = None
+        observation = root / record["path"] / "observation.json"
+        durable_write_json(observation, record)
+        record["observation_sha256"] = sha256(observation)
+        state.setdefault("unrun_attempts", []).append(record)
+        state["pending"] = None
+        return sequential._publish(root, plan, state)
+    if plan.get("evaluation_mode") == "service_reuse":
+        state["last_profiling_error"] = None
+        if not state["rounds"][-1]["attempt_ids"]:
+            state["rounds"].pop()
+        if pending.get("continuation") and not state.get("integrity_error"):
+            state["state"] = "completed"
+    else:
+        record["execution_sha256"] = None
+    state.setdefault("unrun_attempts", []).append(record)
+    return _publish_attempt(root, plan, state, record)
+
+
+def _settle_pre_check_rejection(root, plan, state, pending, assess, feedback):
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        rejection = {
+            "status": "candidate_failure",
+            "verdict": "FAIL",
+            "reason": feedback,
+            "score": None,
+            "quality_passed": None,
+            "evidence_files": {},
+        }
+        return sequential._settle(root, plan, state, None, static_rejection=rejection)
+    service = plan.get("evaluation_mode") == "service_reuse"
+    if service:
+        _require_writable_service(plan)
+        plan = _retained_service_plan(root, plan, state)
+        result = {
+            "status": "not_started",
+            "cleanup_verified": True,
+            "elapsed_seconds": 0,
+            "assessment": evaluator.service_assessment("FAIL", feedback, eligible=False),
+        }
+        return _service_settle(root, plan, state, pending, result)
+    rejection = {
+        "status": "candidate_failure",
+        "score": None,
+        "verdict": "FAIL",
+        "reason": feedback,
+    }
+    return _settle(root, plan, state, pending, None, assess, static_rejection=rejection)
+
+
+def _dispatch_downstream_after_precheck(root, plan, state, pending, assess, deadline):
+    from . import _round_worker as worker
+
+    relative = pending["path"]
+    service = plan.get("evaluation_mode") == "service_reuse"
+    sequential = plan.get("schema_version") == 4
+    if service:
+        _require_writable_service(plan)
+        plan = _retained_service_plan(root, plan, state)
+    else:
+        try:
+            validate_frozen_files(root / "frozen", plan["frozen_files"])
+        except (OSError, ValueError) as error:
+            return _reject_frozen_attempt(root, plan, state, error)
+    dispatch = worker.dispatch(root, pending, deadline)
+    if dispatch == worker.EXPIRED:
+        return _stop_static_round(root, plan, state, pending)
+    if dispatch == "running":
+        return status(root)
+    if service:
+        return _service_recover_execution(root, plan, state, pending)
+    if sequential:
+        from . import _sequential_project as sequential_mod
+
+        return sequential_mod._recover(root, plan, state, manual=False, from_runtime=True)
+    if dispatch == "recover":
+        return _recover_attempt(root, plan, state, assess, manual=False)
+    execution = service_io.safe_path(root, relative + "/execution/execution.json")
+    return _settle(
+        root, plan, state, pending, json.loads(execution.read_text(encoding="utf-8")), assess
+    )
+
+
+def _advance_static_round(root, plan, state, pending, assess, *, report=None, cancel=None):
+    if state.get("integrity_error"):
+        return _reject_frozen_attempt(root, plan, state, state["integrity_error"])
+    check = pending["static_check"]
+    now = time.time()
+    relative = pending["path"]
+    cand_files = static_round.candidate_files_for(root, plan, pending)
+    if cancel and check["status"] != "waiting":
+        raise ValueError("No waiting static check to cancel")
+    if report and report.get("cancel"):
+        cancel = "Static check interrupted by operator"
+        report = None
+    cancellation = service_io.safe_path(root, relative + "/static-cancellation.json")
+    if cancellation.is_file() and check["status"] == "waiting":
+        receipt = service_io.read(cancellation)
+        if receipt["attempt_id"] != pending["attempt_id"] or receipt["at"] >= check["deadline"]:
+            raise ValueError("Static cancellation receipt does not match the pending attempt")
+        cancel = receipt["reason"]
+        now = receipt["at"]
+        # A recorded cancellation was accepted under this same session lock.
+        decision = "cancelled"
+    else:
+        decision = static_round.outcome(
+            check, now, report, cancel, evaluation_deadline=pending.get("evaluation_deadline"),
+        )
+    if decision == "input_changed":
+        raise ValueError("Retained static check inputs changed")
+    if decision == "version_changed":
+        raise ValueError("Static check worker does not match the frozen rule version")
+    if decision != check["status"] or report:
+        static_round.persist(
+            root, state, pending, decision, now, report=report,
+            cancel=cancel if decision == "cancelled" else None,
+            candidate_files=cand_files,
+        )
+    if decision == "waiting":
+        return None
+    static_round.retain_record(root, pending, candidate_files=cand_files)
+    if decision == "rejected":
+        return _settle_pre_check_rejection(
+            root, plan, state, pending, assess, pending["static_check"]["feedback"]
+        )
+    if decision not in static_round.ALLOW:
+        return _stop_static_round(root, plan, state, pending)
+    deadline = pending.get("evaluation_deadline", check["search_deadline"])
+    return _dispatch_downstream_after_precheck(root, plan, state, pending, assess, deadline)
+
+
+def _has_l1_cleanup_confirmation(state, pending) -> bool:
+    attempt_id = pending.get("attempt_id")
+    path = pending.get("path")
+    if any(
+        event.get("kind") == "cleanup_inspection" and event.get("attempt_id") == attempt_id
+        and event.get("stage") == "l1"
+        for event in state.get("recovery_events", ())
+    ):
+        return True
+    return any(
+        ref.get("attempt") == path for ref in state.get("recovery_confirmations", ())
+    )
+
+
+def _block_for_l1_cleanup(root, plan, state, pending):
+    if plan.get("evaluation_mode") == "service_reuse":
+        state["state"] = "blocked"
+        atomic_write_json(root / "state.json", state)
+        return _service_status(root, plan, state)
+    if state.get("cleanup_unconfirmed"):
+        return status(root)
+    reference = attempt_recovery.capture(root, pending["path"], [], False)
+    state["state"] = "blocked"
+    state["cleanup_unconfirmed"] = {
+        "attempt": pending["path"],
+        "path": reference["path"],
+        "recovery_sha256": reference["sha256"],
+        "stage": "l1_probe",
+        "stages": ["l1_probe"],
+    }
+    durable_write_json(root / "state.json", state)
+    return status(root)
+
+
+def _confirm_l1_cleanup(root, plan, state, pending, gate, *, manual):
+    if not manual:
+        return status(root)
+    if pending:
+        pc = pending[static_round.PRE_CHECK]
+        directory = service_io.safe_path(root, pending["path"])
+        probe_status, _ = l1_worker.probe_state(
+            directory, pending["attempt_id"], pc["l1_deadline"],
+            min(pc["evaluation_deadline"], pc["search_deadline"]), snapshot_id=pc["snapshot_id"],
+            root=root,
+        )
+        if probe_status == "running":
+            raise ValueError("L1 probe worker is still running; confirm cleanup after it stops")
+        pc["probe_cleanup_verified"] = True
+    attempt_recovery.confirm(root, state, gate, [], [], manual=True)
+    del state["cleanup_unconfirmed"]
+    state.pop("settled_at", None)
+    state["state"] = "active"
+    durable_write_json(root / "state.json", state)
+    return status(root)
+
+
+def _stop_l1_integrity_error(root, plan, state, pending, refusal, now):
+    state.update(state="blocked", integrity_error=_PRECHECK_INTEGRITY_ERRORS[refusal])
+    static_round.persist_pre_check(
+        root, state, pending, now=now, phase="settled",
+        verdict="INCONCLUSIVE", feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
+        basis=refusal, private_reason=refusal, device_executed=False,
+        probe_cleanup_verified=True, allow_downstream=False,
+    )
+    return _stop_static_round(root, plan, state, pending)
+
+
+def _recover_l1_input_refusal(root, plan, state):
+    # A rejected baseline may itself prevent normal session loading after a crash.
+    pending = state["pending"]
+    pc = (pending or {}).get(static_round.PRE_CHECK)
+    if pc and pc["phase"] in ("l0_committed", "l1_running"):
+        status, _ = l1_worker.probe_state(
+            service_io.safe_path(root, pending["path"]), pending["attempt_id"],
+            pc["l1_deadline"], min(pc["evaluation_deadline"], pc["search_deadline"]),
+            snapshot_id=pc["snapshot_id"], root=root,
+        )
+        if status == l1_worker.INPUT_CHANGED:
+            return _stop_l1_integrity_error(root, plan, state, pending, status, time.time())
+    return None
+
+
+def _advance_l1_round(
+    root, plan, state, pending, assess, *, handoff=None, cancel=None, owns_scan_lock=False
+):
+    if state.get("integrity_error"):
+        return _reject_frozen_attempt(root, plan, state, state["integrity_error"])
+    pc = pending[static_round.PRE_CHECK]
+    now = time.time()
+    relative = pending["path"]
+    directory = service_io.safe_path(root, relative)
+    outer_deadline = min(pc["evaluation_deadline"], pc["search_deadline"])
+
+    if pc["phase"] == "l0_waiting" and isinstance(handoff, dict):
+        refusal = handoff.get("status")
+        if isinstance(refusal, str) and refusal in _PRECHECK_INTEGRITY_ERRORS:
+            return _stop_l1_integrity_error(root, plan, state, pending, refusal, now)
+    cand_files = None
+    if pc["phase"] in ("l0_waiting", "settled"):
+        cand_files = static_round.candidate_files_for(root, plan, pending)
+
+    if cancel and pc["phase"] == "settled":
+        raise ValueError("No waiting static check to cancel")
+    if handoff and handoff.get("cancel"):
+        cancel = "Static check interrupted by operator"
+        handoff = None
+
+    cancelled_at = (
+        static_round.cancellation_at(directory, pending["attempt_id"])
+        if pc["phase"] != "settled" else None
+    )
+    if cancelled_at is not None:
+        if cancelled_at >= outer_deadline:
+            cancelled_at = None
+    elif cancel and now < outer_deadline:
+        static_round.persist_pre_check(root, state, pending, now=now, cancel=cancel,
+                                       candidate_files=cand_files)
+        cancelled_at = now
+
+    if pc["phase"] == "l0_waiting":
+        if handoff is None:
+            handoff = static_round.read_l0_handoff(root, pending)
+        if (
+            handoff is None
+            and not owns_scan_lock
+            and cancelled_at is None
+            and pc["deadline"] <= now < outer_deadline
+        ):
+            # Coordinate with an in-flight scanner before timeout while outer budget holds.
+            try:
+                with file_lock(service_io.safe_path(directory, static_round.SCAN_LOCK)):
+                    handoff = static_round.read_l0_handoff(root, pending)
+            except BlockingIOError:
+                return status(root)
+        admitted = None
+        completed_at = None
+        if handoff is not None:
+            static_round.persist_l0_handoff(root, pending, handoff)
+            admitted = static_round.admit_handoff(pending, handoff, now=now)
+            completed_at = admitted.get("completed_at")
+        handoff_audit = {}
+        if handoff is not None:
+            handoff_audit["handoff"] = handoff
+        if completed_at is not None:
+            handoff_audit["scan_completed_at"] = completed_at
+
+        timely_block = (
+            admitted is not None
+            and admitted["action"] == "settle"
+            and admitted["verdict"] == "FAIL"
+            and admitted["basis"] == "l0_reject"
+            and completed_at is not None
+            and completed_at < pc["deadline"]
+            and completed_at < outer_deadline
+            and (cancelled_at is None or completed_at < cancelled_at)
+        )
+        if timely_block:
+            pc = static_round.persist_pre_check(
+                root, state, pending, now=now, phase="settled",
+                verdict=admitted["verdict"], feedback=admitted["feedback"],
+                basis=admitted["basis"], device_executed=admitted["device_executed"],
+                allow_downstream=False, private_reason=admitted["private_reason"],
+                candidate_files=cand_files, **handoff_audit,
+            )
+        elif cancelled_at is not None:
+            static_round.persist_pre_check(
+                root, state, pending, now=now, phase="settled",
+                verdict="INCONCLUSIVE", feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
+                basis="cancelled", device_executed=False, allow_downstream=False,
+                private_reason="cancelled", candidate_files=cand_files, **handoff_audit,
+            )
+            return _stop_static_round(root, plan, state, pending)
+        elif now >= outer_deadline:
+            static_round.persist_pre_check(
+                root, state, pending, now=now, phase="settled",
+                verdict="INCONCLUSIVE", feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
+                basis="session_ended", device_executed=False, allow_downstream=False,
+                private_reason="session_ended", candidate_files=cand_files, **handoff_audit,
+            )
+            return _stop_static_round(root, plan, state, pending)
+        elif now >= pc["deadline"]:
+            if admitted is None or admitted["action"] in ("expired", "wait"):
+                reason = (
+                    admitted.get("private_reason", "l0_timeout") if admitted else "l0_timeout"
+                )
+                pc = static_round.persist_pre_check(
+                    root, state, pending, now=now, phase="settled",
+                    verdict="timeout", feedback=l1_gate.L1_FEEDBACK["TIMEOUT_L0"],
+                    basis="l0_timeout", device_executed=False, allow_downstream=True,
+                    private_reason=reason, candidate_files=cand_files, **handoff_audit,
+                )
+            else:
+                pc = static_round.persist_pre_check(
+                    root, state, pending, now=now, phase="settled",
+                    verdict=admitted["verdict"], feedback=admitted["feedback"],
+                    basis=admitted["basis"], device_executed=admitted["device_executed"],
+                    allow_downstream=admitted["allow_downstream"],
+                    private_reason=admitted["private_reason"],
+                    l1_plan=admitted.get("l1_plan"),
+                    candidate_files=cand_files, **handoff_audit,
+                )
+        elif admitted is None or admitted["action"] == "wait":
+            return None
+        elif admitted["action"] == "settle":
+            pc = static_round.persist_pre_check(
+                root, state, pending, now=now, phase="settled",
+                verdict=admitted["verdict"], feedback=admitted["feedback"],
+                basis=admitted["basis"], device_executed=admitted["device_executed"],
+                allow_downstream=admitted["allow_downstream"],
+                private_reason=admitted["private_reason"],
+                l1_plan=admitted.get("l1_plan"),
+                candidate_files=cand_files, **handoff_audit,
+            )
+        else:
+            l1_deadline = min(now + pc["l1_timeout_seconds"], outer_deadline)
+            pc = static_round.persist_pre_check(
+                root, state, pending, phase="l0_committed",
+                l1_plan=admitted["l1_plan"], l1_deadline=l1_deadline,
+                candidate_files=cand_files, **handoff_audit,
+            )
+
+    if pc["phase"] in ("l0_committed", "l1_running"):
+        probe_status, receipt = l1_worker.probe_state(
+            directory, pending["attempt_id"], pc["l1_deadline"], outer_deadline,
+            snapshot_id=pc["snapshot_id"], root=root,
+        )
+        if probe_status == l1_worker.INPUT_CHANGED:
+            return _stop_l1_integrity_error(root, plan, state, pending, probe_status, now)
+        if probe_status == "running":
+            if pc["phase"] != "l1_running":
+                static_round.persist_pre_check(root, state, pending, phase="l1_running")
+            return status(root)
+        if cand_files is None:
+            cand_files = static_round.candidate_files_for(root, plan, pending)
+        confirmed = _has_l1_cleanup_confirmation(state, pending)
+        if probe_status == "unconfirmed_cleanup" and not confirmed:
+            static_round.persist_pre_check(
+                root, state, pending, phase="l1_running", probe_cleanup_verified=False,
+            )
+            return _block_for_l1_cleanup(root, plan, state, pending)
+        cleanup_ok = confirmed or receipt is None or receipt.get("cleanup_verified") is True
+        audit_receipt = receipt
+        if receipt and "measurement_id" in receipt:
+            audit_receipt = {key: value for key, value in receipt.items() if key != "evidence"}
+        l1_plan = static_round.committed_probe_plan(root, pending)
+        if l1_plan is None:
+            static_round.persist_pre_check(
+                root, state, pending, now=now, phase="settled", verdict="INCONCLUSIVE",
+                feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"], basis="untrusted_handoff",
+                allow_downstream=False, private_reason="invalid_committed_plan",
+                device_executed=(receipt or {}).get("evidence", {}).get("device_executed") is True,
+                probe_cleanup_verified=cleanup_ok, probe_receipt=audit_receipt,
+                candidate_files=cand_files,
+            )
+            if not cleanup_ok:
+                return _block_for_l1_cleanup(root, plan, state, pending)
+            return _stop_static_round(root, plan, state, pending)
+        if probe_status is None and cancelled_at is None:
+            static_round.persist_pre_check(root, state, pending, phase="l1_running")
+            return None
+
+        finished_at = receipt["finished_at"] if receipt else now
+        # Only a hard failure established before cancellation and both deadlines can reject.
+        if (receipt and finished_at >= outer_deadline) or (
+            receipt is None and probe_status == l1_worker.EXPIRED
+        ):
+            evidence = {"status": "expired"}
+        elif (receipt and finished_at >= pc["l1_deadline"]) or (
+            receipt is None and probe_status == l1_worker.TIMEOUT
+        ):
+            evidence = {"status": "timeout"}
+        elif receipt:
+            evidence = dict(receipt["evidence"])
+            if probe_status in (l1_worker.TIMEOUT, l1_worker.EXPIRED):
+                evidence["status"] = probe_status
+        else:
+            evidence = {
+                "status": "inconclusive", "reason": "l1_probe_interrupted_cleanup_confirmed",
+            }
+        try:
+            thresholds = _l1_manifest.thresholds(root, plan)
+        except ValueError:
+            if not cleanup_ok:
+                return _block_for_l1_cleanup(root, plan, state, pending)
+            return _stop_l1_integrity_error(
+                root, plan, state, pending, l1_worker.INPUT_CHANGED, now,
+            )
+        verdict = l1_gate.evaluate_probe_evidence(
+            l1_plan, evidence, candidate_files=cand_files,
+            candidate_root=directory / plan["candidate_name"],
+            thresholds=thresholds,
+        )
+        timely_failure = verdict["verdict"] == "FAIL" and (
+            cancelled_at is None or finished_at < cancelled_at
+        )
+        if not timely_failure and (cancelled_at is not None or now >= outer_deadline):
+            reason = "cancelled" if cancelled_at is not None else "session_ended"
+            verdict = {
+                "verdict": "INCONCLUSIVE", "feedback": l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
+                "basis": reason, "private_reason": reason, "allow_downstream": False,
+                "device_executed": evidence.get("device_executed") is True,
+            }
+        pc = static_round.persist_pre_check(
+            root, state, pending, now=now, phase="settled",
+            verdict=verdict["verdict"], feedback=verdict["feedback"],
+            basis=verdict["basis"], device_executed=verdict["device_executed"],
+            allow_downstream=verdict["allow_downstream"], private_reason=verdict["private_reason"],
+            hard_gate_reasons=verdict.get("hard_gate_reasons"),
+            probe_cleanup_verified=cleanup_ok, probe_receipt=audit_receipt,
+            candidate_files=cand_files,
+        )
+
+    static_round.retain_record(root, pending, candidate_files=cand_files)
+    if not pc["probe_cleanup_verified"]:
+        return _block_for_l1_cleanup(root, plan, state, pending)
+    if pc["verdict"] == "FAIL":
+        return _settle_pre_check_rejection(root, plan, state, pending, assess, pc["feedback"])
+    if not pc["allow_downstream"]:
+        return _stop_static_round(root, plan, state, pending)
+    return _dispatch_downstream_after_precheck(
+        root, plan, state, pending, assess, outer_deadline
+    )
+
+
+def _wait_for_l1_static_deadline(root, relative, deadline, lock_deadline, assess):
+    try:
+        while (remaining := deadline - time.time()) > 0:
+            time.sleep(min(remaining, 0.25))
+            _, state = _control(root)
+            pending = state["pending"] or {}
+            pc = pending.get(static_round.PRE_CHECK) or {}
+            if pending.get("path") != relative or pc.get("phase") != "l0_waiting":
+                return status(root)
+    except KeyboardInterrupt:
+        reason = "Static check interrupted by operator"
+    else:
+        reason = None
+    with _reacquire_session(root, lock_deadline):
+        plan, state = _control(root)
+        pending = state["pending"]
+        if not pending or pending["path"] != relative:
+            return status(root)
+        result = _advance_l1_round(root, plan, state, pending, assess, cancel=reason)
+        if result is not None:
+            return result
+    return status(root)
+
+
+def _continue_l1_round(root, view, assess=None, *, cancel=None):
+    observed = view["pending"]
+    lock_deadline = time.monotonic() + view["remaining_seconds"]
+    dispatch_args = None
+    wait_l0_deadline = None
+    with ExitStack() as scanner:
+        with _reacquire_session(root, lock_deadline):
+            plan, state = _control(root)
+            pending = state["pending"]
+            if not pending or pending["path"] != observed["path"]:
+                return status(root)
+            result = _advance_l1_round(root, plan, state, pending, assess, cancel=cancel)
+            if result is not None:
+                return result
+            pc = pending[static_round.PRE_CHECK]
+            if pc["phase"] == "l0_waiting":
+                try:
+                    directory = service_io.safe_path(root, pending["path"])
+                    lock = service_io.safe_path(directory, static_round.SCAN_LOCK)
+                    scanner.enter_context(file_lock(lock))
+                except BlockingIOError:
+                    return status(root)
+                static_round.require_version(plan)
+                inputs = static_round.inputs(root, plan, pending)
+                options = static_round.scan_options(plan, pending)
+                l0_deadline = pc["deadline"]
+                scan_pending = {**pending, static_round.PRE_CHECK: dict(pc)}
+            elif pc["phase"] == "l1_running":
+                dispatch_args = (
+                    dict(pending),
+                    pc["l1_deadline"],
+                    min(pc["evaluation_deadline"], pc["search_deadline"]),
+                )
+        if dispatch_args is None:
+            handoff = static_round.scan_handoff(
+                inputs, l0_deadline, root / observed["path"] / "static-cancellation.json",
+                options=options,
+            )
+            static_round.persist_l0_handoff(root, scan_pending, handoff)
+            with _reacquire_session(root, lock_deadline):
+                plan, state = _control(root)
+                pending = state["pending"]
+                if not pending or pending["path"] != observed["path"]:
+                    return status(root)
+                pc = pending[static_round.PRE_CHECK]
+                handoff = handoff if pc["phase"] == "l0_waiting" else None
+                result = _advance_l1_round(
+                    root, plan, state, pending, assess, handoff=handoff, owns_scan_lock=True
+                )
+                if result is not None:
+                    return result
+                pc = pending[static_round.PRE_CHECK]
+                if pc["phase"] == "l0_waiting":
+                    wait_l0_deadline = l0_deadline
+                elif pc["phase"] == "l1_running":
+                    dispatch_args = (
+                        dict(pending),
+                        pc["l1_deadline"],
+                        min(pc["evaluation_deadline"], pc["search_deadline"]),
+                    )
+
+    if wait_l0_deadline is not None:
+        return _wait_for_l1_static_deadline(
+            root, observed["path"], wait_l0_deadline, lock_deadline, assess
+        )
+
+    if dispatch_args is not None:
+        l1_worker.dispatch(root, *dispatch_args)
+        with _reacquire_session(root, lock_deadline):
+            plan, state = _control(root)
+            pending = state["pending"]
+            if not pending or pending["path"] != observed["path"]:
+                return status(root)
+            result = _advance_l1_round(root, plan, state, pending, assess)
+            if result is not None:
+                return result
+    return status(root)
+
+
+def continue_static_round(root, view, assess=None, *, cancel=None):
+    """Continue the submitted attempt, with the scan outside the Manager's lock."""
+    observed = view.get("pending") or {}
+    has_static = bool(observed.get("static_check"))
+    has_l1 = bool(observed.get(static_round.PRE_CHECK)) and not has_static
+    if (has_static or has_l1) and view.get("integrity_error"):
+        return view
+    if not has_static and not has_l1:
+        if cancel is not None:
+            raise ValueError("No waiting static check to cancel")
+        return view
+    if cancel is not None and not cancel.strip():
+        raise ValueError("Record a reason to cancel the static check")
+    if has_l1:
+        return _continue_l1_round(root, view, assess, cancel=cancel)
+    lock_deadline = time.monotonic() + view["remaining_seconds"]
+    with ExitStack() as scanner:
+        with _reacquire_session(root, lock_deadline):
+            plan, state = _control(root)
+            pending = state["pending"]
+            if not pending or pending["path"] != observed["path"]:
+                return status(root)
+            result = _advance_static_round(root, plan, state, pending, assess, cancel=cancel)
+            if result is not None:
+                return result
+            try:
+                directory = service_io.safe_path(root, pending["path"])
+                lock = service_io.safe_path(directory, static_round.SCAN_LOCK)
+                scanner.enter_context(file_lock(lock))
+            except BlockingIOError:
+                return status(root)
+            static_round.require_version(plan)
+            cand_files = static_round.candidate_files_for(root, plan, pending)
+            static_round.retain_record(root, pending, candidate_files=cand_files)
+            inputs = static_round.inputs(root, plan, pending)
+            options = static_round.scan_options(plan, pending)
+            deadline = pending["static_check"]["deadline"]
+        report = static_round.scan_l0(
+            inputs, deadline, root / observed["path"] / "static-cancellation.json",
+            options=options, candidate_files=cand_files,
+        )
+        # The scanner lock binds this receipt to its original attempt even if recovery settled it.
+        durable_write_json(directory / f"static-report-{uuid.uuid4().hex}.json", {
+            "attempt_id": pending["attempt_id"],
+            "snapshot_id": pending["static_check"]["snapshot_id"],
+            "received_at": time.time(), "report": report,
+        }, exclusive=True)
+        with _reacquire_session(root, lock_deadline):
+            plan, state = _control(root)
+            pending = state["pending"]
+            if not pending or pending["path"] != observed["path"]:
+                return status(root)
+            # A timer or cancellation may have committed while the scan was outside the lock.
+            report = report if pending["static_check"]["status"] == "waiting" else None
+            result = _advance_static_round(root, plan, state, pending, assess, report=report)
+            if result is not None:
+                return result
+    return _wait_for_static_deadline(root, observed["path"], deadline, lock_deadline, assess)
+
+
+def _wait_for_static_deadline(root, relative, deadline, lock_deadline, assess):
+    # An incomplete report can be retried by recover while this caller waits for the same cutoff.
+    try:
+        while (remaining := deadline - time.time()) > 0:
+            time.sleep(min(remaining, 0.25))
+            _, state = _control(root)
+            if (state["pending"] or {}).get("path") != relative:
+                return status(root)
+    except KeyboardInterrupt:
+        reason = "Static check interrupted by operator"
+    else:
+        reason = None
+    with _reacquire_session(root, lock_deadline):
+        plan, state = _control(root)
+        pending = state["pending"]
+        if not pending or pending["path"] != relative:
+            return status(root)
+        return _advance_static_round(root, plan, state, pending, assess, cancel=reason)
 
 
 def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
@@ -850,13 +1900,12 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
             raise ValueError("Candidate does not match the frozen input format")
         observations, usage_bytes = _usage_record(usage)
         parent = "final" if final else f"rounds/round-{count + 1:02d}"
-        relative = parent + "/attempt-" + uuid.uuid4().hex
+        attempt_id = uuid.uuid4().hex
+        relative = parent + "/attempt-" + attempt_id
         directory = root / relative
         directory.mkdir(parents=True, exist_ok=False)
         if usage_bytes is not None:
             (directory / "agent-usage.json").write_bytes(usage_bytes)
-        fingerprint = candidates.retain(source, directory / plan["candidate_name"],
-                                        plan.get("candidate_includes"))
         if final and state["best"]["kind"] == "candidate":
             # The independent final rechecks the mechanism bound to the selected round.
             mechanism = next((r.get("mechanism") for r in state["rounds"]
@@ -865,6 +1914,8 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
         if mechanism is not None:
             atomic_write_json(directory / "mechanism.json", mechanism)
             mechanism_sha256 = digest(mechanism)
+        fingerprint = candidates.retain(source, directory / plan["candidate_name"],
+                                        plan.get("candidate_includes"))
         pending = {"kind": "final" if final else "round", "path": relative,
                    "candidate_id": state["best"].get("candidate_id", "baseline") if final
                    else f"candidate-{count + 1:03d}",
@@ -886,12 +1937,18 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
             state["state"] = "active"
             state.pop("settled_at", None)
             state.pop("stop_reason", None)
+        if not final and static_round.enabled(plan):
+            pending["attempt_id"] = attempt_id
+        static_round.begin(root, plan, pending, deadline)
         state["pending"] = pending
         if final:
             state["stop_reason"] = reason or "fixed_round_budget_completed"
             if plan.get("allow_final_continuation"):
                 pending["selected_at_final"] = dict(state["best"])
-        durable_write_json(root / "state.json", state)
+        diagnosis_trace.save_state(root, state, durable_write_json)
+        if static_round.has_check(pending):
+            static_round.retain_record(root, pending)
+            return status(root)
         try:
             execution = execute(root, directory, plan, deadline)
         except (Exception, SystemExit) as error:
@@ -925,6 +1982,19 @@ def read_session_records(root: Path) -> tuple[dict, dict, dict]:
     return plan, state, summary
 
 
+def observe_service_records(root: Path) -> tuple[dict, dict, dict, dict[str, dict | None]]:
+    """Read service records with unavailable knowledge marked for observation."""
+    plan, state = _control(root)
+    if plan.get("evaluation_mode") != "service_reuse":
+        raise ValueError("Expected service-reuse campaign records")
+    captures: dict[str, dict | None] = {}
+    active, state = _service_load(root, plan, state, read_only=True, observed_contexts=captures)
+    summary = _service_summary(root, active, state)
+    if state["state"] == "blocked":
+        summary["blocked_action"] = _blocked_service_action(state)
+    return plan, state, summary, captures
+
+
 def _recovery_snapshot(root, gate):
     return attempt_recovery.retained(
         root, {"path": gate["path"], "sha256": gate["recovery_sha256"]}, gate["attempt"]
@@ -945,6 +2015,49 @@ def _record_recovery_snapshot(root, state, attempt, launches, blocked, *, receip
 
 def _reject_frozen_attempt(root, plan, state, error):
     pending = state["pending"]
+    if (result := _recover_l1_input_refusal(root, plan, state)) is not None:
+        return result
+    state["integrity_error"] = str(error)
+    with ExitStack() as owner:
+        if check := pending.get("static_check"):
+            from ._round_worker import LOCK
+
+            state["state"] = "blocked"
+            if check["status"] == "waiting":
+                static_round.persist(root, state, pending, "input_changed", time.time())
+            try:
+                lock = service_io.safe_path(root, pending["path"] + "/" + LOCK)
+                owner.enter_context(file_lock(lock))
+            except BlockingIOError:
+                # The worker can still publish execution or launch evidence.
+                durable_write_json(root / "state.json", state)
+                return status(root)
+        elif pc := pending.get(static_round.PRE_CHECK):
+            from ._round_worker import LOCK
+
+            state["state"] = "blocked"
+            if (pc["phase"] == "settled" and pc["verdict"] == "INCONCLUSIVE"
+                    and not pc["allow_downstream"] and pc["probe_cleanup_verified"]):
+                static_round.retain_record(root, pending)
+                return _stop_static_round(root, plan, state, pending)
+            if pc["phase"] == "l0_waiting":
+                static_round.persist_pre_check(
+                    root, state, pending, now=time.time(), phase="settled",
+                    verdict="INCONCLUSIVE", feedback=l1_gate.L1_FEEDBACK["INCONCLUSIVE"],
+                    basis="input_changed", device_executed=False,
+                    allow_downstream=False, private_reason="input_changed",
+                )
+            directory = service_io.safe_path(root, pending["path"])
+            try:
+                owner.enter_context(l1_worker.stopped(directory))
+                owner.enter_context(file_lock(service_io.safe_path(directory, LOCK)))
+            except BlockingIOError:
+                durable_write_json(root / "state.json", state)
+                return status(root)
+        return _settle_frozen_attempt(root, plan, state, pending)
+
+
+def _settle_frozen_attempt(root, plan, state, pending):
     attempt = pending["path"]
     path = root / attempt / "execution/execution.json"
     try:
@@ -953,7 +2066,6 @@ def _reject_frozen_attempt(root, plan, state, error):
         execution = None
     if not isinstance(execution, dict):
         execution = None
-    state["integrity_error"] = str(error)
     if state.get("cleanup_unconfirmed") is None:
         receipt_present = execution is not None
         launches = attempt_recovery.scan(root, attempt, receipt_present=receipt_present)
@@ -962,11 +2074,15 @@ def _reject_frozen_attempt(root, plan, state, error):
             _record_recovery_snapshot(
                 root, state, attempt, launches, blocked, receipt_present=receipt_present
             )
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        return sequential._settle(root, plan, state, execution)
     return _settle(root, plan, state, pending, execution, None)
 
 
 def _interrupted(root, plan, state, pending, reference):
-    record = {
+    record = static_round.sanitize_record({
         **pending, "execution": None, "execution_sha256": None, "elapsed_seconds": None,
         "assessment": {"status": "interrupted", "verdict": "INCONCLUSIVE", "score": None,
                        "reason": "Coordinator stopped before retaining an execution receipt"},
@@ -974,7 +2090,7 @@ def _interrupted(root, plan, state, pending, reference):
         "selection": {"outcome": "interrupted", "metric": plan["selection"]["metric"],
                       "score": None, "best_score_before": state["best"]["score"]},
         "best_after": dict(state["best"]),
-    }
+    })
     if pending["kind"] == "round":
         state["rounds"].append(record)
     else:
@@ -985,6 +2101,8 @@ def _interrupted(root, plan, state, pending, reference):
 def _recover_attempt(root, plan, state, assess, *, manual):
     pending = state["pending"]
     gate = state.get("cleanup_unconfirmed")
+    if gate is not None and gate.get("stage") == "l1_probe":
+        return _confirm_l1_cleanup(root, plan, state, pending, gate, manual=manual)
     attempt = gate["attempt"] if gate else pending["path"]
     path = root / attempt / "execution/execution.json"
     receipt_present = pending is not None and path.is_file()
@@ -1030,10 +2148,14 @@ def _recover_attempt(root, plan, state, assess, *, manual):
     return _settle(root, plan, state, pending, execution, assess)
 
 
-def recover(root: Path, assess, *, confirm_domain_empty=False) -> dict:
+def recover(root: Path, assess, *, confirm_domain_empty=False, cancel_static_check=None) -> dict:
     with _locked(root):
         control_plan, control = _control(root)
-        if control["state"] == "blocked" and control.get("integrity_error"):
+        if static_round.enabled(control_plan):
+            static_round.reap_abandoned(root)
+        if control["state"] == "blocked" and (error := control.get("integrity_error")):
+            if static_round.has_check(control["pending"]):
+                return _reject_frozen_attempt(root, control_plan, control, error)
             return status(root)
         try:
             plan, state = _load(root)
@@ -1041,10 +2163,15 @@ def recover(root: Path, assess, *, confirm_domain_empty=False) -> dict:
             if control["pending"] is None:
                 raise
             return _reject_frozen_attempt(root, control_plan, control, error)
+        if cancel_static_check is not None and not static_round.has_check(state["pending"]):
+            raise ValueError("No waiting static check to cancel")
         if confirm_domain_empty and not state.get("cleanup_unconfirmed"):
             raise ValueError("No interrupted cleanup is awaiting confirmation")
         if state["pending"] is None and not state.get("cleanup_unconfirmed"):
+            static_round.repair_reports(root, plan, state)
             atomic_write_json(root / "summary.json", _summary(root, plan, state))
+            return status(root)
+        if static_round.has_check(state["pending"]) and not state.get("cleanup_unconfirmed"):
             return status(root)
         return _recover_attempt(root, plan, state, assess, manual=confirm_domain_empty)
 
@@ -1066,7 +2193,10 @@ def _service_initialize(root, plan):
     ):
         raise ValueError("Invalid service campaign round/time budget")
     started = time.time()
+    if config := plan.get(static_round.CONFIG):
+        config["baseline_id"] = candidates.identity(root / plan["baseline_path"])
     state = {
+        **(stages.initialize(plan) if plan.get("stage_transitions") else {}),
         "schema_version": 2,
         "protocol_id": plan["evaluation_settings"]["protocol_id"],
         "state": "needs_baseline",
@@ -1089,6 +2219,8 @@ def _service_initialize(root, plan):
         "stop_reason": None,
         "stagnation": {"consecutive": 0, "notified": False, "events": []},
     }
+    if "reference_guard" in plan.get("comparison", {}):
+        state.update(reference_guard_state=None, reference_block_reason=None)
     atomic_write_json(root / "plan.json", plan)
     atomic_write_json(
         root / "campaign.json",
@@ -1097,32 +2229,83 @@ def _service_initialize(root, plan):
             "managed_optimization": True,
             "evaluation_mode": "service_reuse",
             "protocol_id": state["protocol_id"],
+            **({"profiler": plan["profiler"]} if "profiler" in plan else {}),
             "diagnosis_required": plan.get("diagnosis_required", False),
+            **_execution_plan_view(plan),
             **({"ranking_policy": plan["ranking_policy"]} if "ranking_policy" in plan else {}),
+            **({"ranking_policy_source": plan["ranking_policy_source"]}
+               if "ranking_policy_source" in plan else {}),
             **({"allow_final_continuation": True} if plan.get("allow_final_continuation") else {}),
+            **({static_round.CONFIG: config} if config else {}),
+            **({static_round.LEVEL_KEY: plan[static_round.LEVEL_KEY]}
+               if static_round.LEVEL_KEY in plan else {}),
         },
     )
     atomic_write_json(root / "state.json", state)
     return _service_status(root, plan, state)
 
 
-def _service_runtime_matches(plan):
+_SERVICE_RUNTIME_ERRORS = {
+    "runtime_version_mismatch": (
+        "Runtime package version changed; use the recorded version to resume"
+    ),
+    "runtime_identity_missing": (
+        "Service session has no recorded runtime identity; use its verified original deployment"
+    ),
+    "runtime_identity_mismatch": "Service runtime build changed; use its frozen runtime to resume",
+}
+
+
+def _service_runtime_reason(plan):
     from inferrsi import __version__
 
-    return plan.get("runtime_version") == __version__
+    from ._runtime import session_runtime_digest
+
+    if plan.get("runtime_version") != __version__:
+        return "runtime_version_mismatch"
+    if "runtime_identity" not in plan:
+        return "runtime_identity_missing"
+    if plan["runtime_identity"] != session_runtime_digest():
+        return "runtime_identity_mismatch"
+    return None
 
 
-def _service_load(root, plan, state, *, read_only=False):
+_LEGACY_PARENT_ONLY = "legacy_parent_only_plan"
+
+
+def _service_read_only_reason(plan):
+    if plan.get("stage_parent_only"):
+        return _LEGACY_PARENT_ONLY
+    return _service_runtime_reason(plan)
+
+
+def _require_writable_service(plan):
+    reason = _service_read_only_reason(plan)
+    if reason == _LEGACY_PARENT_ONLY:
+        raise ValueError(
+            "Cannot continue a frozen stage_parent_only plan; "
+            "start a new campaign with dual references"
+        )
+    if reason is not None:
+        raise ValueError(_SERVICE_RUNTIME_ERRORS[reason])
+
+
+def _retained_service_plan(root, plan, state):
+    from ..executor.serving._plan import validate_retained_service_protocol
+
+    validate_retained_service_protocol(root, plan, state["protocol_path"])
+    return stages.active_plan(root, plan, state)
+
+
+def _service_load(root, plan, state, *, read_only=False, observed_contexts=None):
     from .. import executor
     from ..records import service_observations
 
-    if not read_only and not _service_runtime_matches(plan):
-        raise ValueError("Runtime package version changed; use the recorded version to resume")
+    if not read_only:
+        _require_writable_service(plan)
     executor.validate_service_settings(plan["evaluation_settings"])
-    if service_io.read(root / "frozen/evaluation.json") != plan["evaluation_settings"]:
-        raise ValueError("Retained protocol and plan disagree")
+    active_plan = _retained_service_plan(root, plan, state)
     executor.validate_service_conditions(state["conditions"])
-    candidates.members(service_io.safe_path(root, state["protocol_path"]))
     candidates.members(service_io.safe_path(root, plan["baseline_path"]))
     diagnoses = _diagnosis_index(state)
     for attempt in state["attempts"]:
@@ -1130,21 +2313,59 @@ def _service_load(root, plan, state, *, read_only=False):
             raise ValueError("Retained attempt and control record disagree")
         if attempt["kind"] == "round":
             _check_activity_diagnosis(plan, diagnoses, attempt)
+        if attempt.get("knowledge_refs"):
+            submitted = {ref["path"]: ref for ref in attempt.get("contexts", ())}
+            known = {context["path"]: context for context in state["contexts"]}
+            for citation in attempt["knowledge_refs"]:
+                path = citation.partition("#")[0]
+                if path not in submitted or submitted[path] != known.get(path):
+                    raise ValueError(
+                        "Cited knowledge receipt is absent from the attempt snapshot"
+                    )
+    for attempt in state.get("unrun_attempts", ()):
+        if not service_observations.matches_control(root, attempt):
+            raise ValueError("Retained static-only attempt and control record disagree")
     for context in state["contexts"]:
-        retained = service_io.read(service_io.safe_path(root, context["path"]))
-        indexer.check_context_ranking(plan, retained)
-        _check_context_diagnosis(plan, diagnoses, context, retained)
+        path = context["path"]
+        try:
+            retained = service_io.read(service_io.safe_path(root, path))
+            indexer.check_context_ranking(plan, retained)
+            _check_context_diagnosis(plan, diagnoses, context, retained)
+        except (OSError, ValueError):
+            if observed_contexts is None:
+                raise
+            retained = None
+        if observed_contexts is not None:
+            observed_contexts[path] = retained
+    default_cleanup_stage = None if static_round.effective_level(plan) == "l1" else "runtime"
     for event in state["recovery_events"]:
         if event["kind"] == "cleanup_inspection":
             proof = service_io.read(service_io.safe_path(root, event["path"]))
             if (
                 proof["attempt_id"] != event["attempt_id"]
                 or proof.get("cleanup_complete") is not True
+                or event.get("stage", default_cleanup_stage) not in ("l1", "runtime")
             ):
                 raise ValueError("Retained cleanup inspection is incomplete")
     if state["best"] is not None:
         candidates.members(service_io.safe_path(root, state["best"]["path"]))
-    return plan, state
+    guard = plan.get("comparison", {}).get("reference_guard")
+    if guard and not guard.get("disabled") and state["initial_reference"] is not None:
+        ledger = state.get("reference_guard_state") or {}
+        initial = state["initial_reference"]
+        rounds = {attempt["round_number"] for attempt in state["attempts"]
+                  if attempt["kind"] == "round"
+                  and attempt["reference_epoch"] == ledger.get("epoch")
+                  and attempt["assessment"]["verdict"] in ("PASS", "FAIL")}
+        if (ledger.get("epoch") != initial["reference_epoch"]
+                or not service_io.finite_number(ledger.get("established_at"))
+                or ledger.get("settled_rounds_in_epoch") != len(rounds)
+                or ("short_check" in guard and (
+                    not ledger.get("short_check_anchor")
+                    or ledger["short_check_anchor"] != initial.get("short_check_anchor")
+                ))):
+            raise ValueError("Incompatible reference guard ledger")
+    return active_plan, state
 
 
 def _service_profiling(root, attempt, *, published=None):
@@ -1158,7 +2379,10 @@ def _service_profiling(root, attempt, *, published=None):
     )
     if not profile:
         return {"available": False}
-    return {"available": True, "result": profile["result"], "artifacts": profile["artifacts"]}
+    view = {"available": True, "result": profile["result"], "artifacts": profile["artifacts"]}
+    if "profile_evidence" in profile and service_io.read(root / "plan.json").get("profiler"):
+        view["capture_id"] = profile["profile_evidence"]["capture_id"]
+    return view
 
 
 def _service_round_view(root, attempt, *, profiling=None):
@@ -1208,6 +2432,7 @@ def _service_continuation_block_reason(root, plan, state, reference_reason, *, b
     final = state["final"]
     if (
         state["state"] != "completed"
+        or state.get("terminal_inconclusive")
         or final is None
         or final["kind"] != "final"
         or final["assessment"]["verdict"] != "FAIL"
@@ -1215,7 +2440,7 @@ def _service_continuation_block_reason(root, plan, state, reference_reason, *, b
         or final not in state["attempts"]
     ):
         return "completed_failed_final_required"
-    if not _service_cleanup_confirmed(state, final):
+    if not _service_cleanup_confirmed(root, state, final):
         return "failed_final_cleanup_unverified"
     if reference_reason is not None:
         return reference_reason
@@ -1237,6 +2462,9 @@ def _service_final_attempts(state):
             "verdict": attempt["assessment"]["verdict"],
             "reason": attempt["assessment"]["reason"],
             "observation": attempt["path"] + "/observation.json",
+            **({key: attempt[key] for key in ("stage_id", "reference_epoch", "stage_protocol",
+                                               "protocol_id", "stage_scope")}
+               if "stage_id" in attempt else {}),
         }
         for attempt in state["attempts"] if attempt["kind"] == "final"
     ]
@@ -1252,13 +2480,21 @@ def _service_selected_evidence_reason(root, plan, state, *, starting_epoch=False
     if state["best"] is not None and "parent_reference_at_acceptance" not in state["best"]:
         return "unverifiable_selected_attempt_binding"
     return evaluator.service_references_reason(
-        root, plan, state, state["initial_reference"], state["comparison_parent"], state["best"]
+        root, plan, state, None if plan.get("stage_parent_only") else state["initial_reference"],
+        state["comparison_parent"], state["best"],
     )
 
 
 def _service_final_reference_reason(root, plan, state):
-    if not _service_runtime_matches(plan):
-        return "runtime_version_mismatch"
+    blocked = _service_read_only_reason(plan)
+    if blocked is not None:
+        return blocked
+    if state.get("reference_block_reason"):
+        return state["reference_block_reason"]
+    if stages.next_stage(state):
+        return "mandatory_stage_pending"
+    if "stage_id" in state and not state["accepted_attempt_ids"]:
+        return "missing_current_conditions_acceptance"
     if state["requires_current_conditions_acceptance"] or (
         state["reference_epoch"] > 0
         and (
@@ -1271,7 +2507,30 @@ def _service_final_reference_reason(root, plan, state):
     return _service_selected_evidence_reason(root, plan, state)
 
 
+def _service_close_exhausted(root, plan, state):
+    if "stage_id" not in state or state["pending"] or state["state"] == "completed":
+        return False
+    if state["attempts"] and not _service_cleanup_confirmed(root, state, state["attempts"][-1]):
+        return False
+    deadline = _service_deadline(state)
+    now = time.time()
+    if now >= deadline:
+        reason = "deadline_exhausted"
+    elif (stages.next_stage(state) or not state["accepted_attempt_ids"]) and (
+        now >= deadline - plan["final_reserve_seconds"]
+        or sum(r["terminal"] for r in state["rounds"]) >= plan["round_limit"]
+    ):
+        reason = ("mandatory_stage_pending" if stages.next_stage(state)
+                  else "missing_current_conditions_acceptance")
+    else:
+        return False
+    state.update(state="completed", terminal_inconclusive=reason, stop_reason=reason)
+    return True
+
+
 def _service_final_reason(plan, state, reference_reason, *, budget_time=None):
+    if state.get("terminal_inconclusive"):
+        return state["terminal_inconclusive"]
     if reference_reason is not None:
         return reference_reason
     if state["pending"] is not None or state["state"] != "active":
@@ -1284,6 +2543,16 @@ def _service_final_reason(plan, state, reference_reason, *, budget_time=None):
     return None
 
 
+def _blocked_service_action(state: dict) -> str:
+    if state["pending"] is not None:
+        return static_round.recovery_action(state["pending"])
+    if state.get("reference_block_reason") in reference_guard.STALE_REFERENCES:
+        return "refresh_stale_references"
+    if state.get("reference_block_reason") == reference_guard.REFERENCE_CHECK_UNAVAILABLE:
+        return "investigate_then_explicit_retry_or_refresh"
+    return "investigate_then_explicit_retry_or_resume"
+
+
 def _service_status(root, plan, state):
     from ..records import service_observations
 
@@ -1294,22 +2563,30 @@ def _service_status(root, plan, state):
         root, plan, state, reference_reason, budget_time=now,
     )
     remaining = max(0, _service_deadline(state) - now)
-    if continuation_reason is None:
+    blocked_action = _blocked_service_action(state) if state["state"] == "blocked" else None
+    if reference_reason == _LEGACY_PARENT_ONLY:
+        reason = continuation_reason = _LEGACY_PARENT_ONLY
+        next_action = "start_new_dual_reference_campaign"
+    elif continuation_reason is None:
         next_action = "continue_search_after_failed_final"
     elif state["state"] == "completed" and not state["pending"]:
         next_action = "completed"
     elif reason == "runtime_version_mismatch":
         next_action = "use_recorded_runtime_version"
+    elif reason in _SERVICE_RUNTIME_ERRORS:
+        next_action = "restore_frozen_runtime"
     elif state["state"] == "needs_baseline":
         next_action = "campaign_baseline"
+    elif blocked_action is not None:
+        next_action = blocked_action
     elif state["pending"]:
-        next_action = "recover_existing_attempt_without_relaunch"
-    elif state["state"] == "blocked":
-        next_action = "investigate_then_explicit_retry_or_resume"
+        next_action = static_round.recovery_action(state["pending"])
     elif state["state"] == "paused":
         next_action = "resume_after_recorded_analysis"
+    elif stages.due(state):
+        next_action = "switch_evaluation_stage"
     elif (plan.get("diagnosis_required") and not _diagnosis(state)
-          and len(state["rounds"]) < plan["round_limit"]):
+          and _next_knowledge_round(plan, state) <= plan["round_limit"]):
         next_action = "record_bottleneck_diagnosis"
     elif state["requires_current_conditions_acceptance"]:
         next_action = "submit_current_conditions_candidate"
@@ -1323,9 +2600,12 @@ def _service_status(root, plan, state):
     return {
         "session": str(root),
         "evaluation_mode": "service_reuse",
+        **_execution_plan_view(plan),
         "state": state["state"],
         "next_action": next_action,
+        **({"blocked_action": blocked_action} if blocked_action is not None else {}),
         "recorded_runtime_version": plan.get("runtime_version"),
+        **({"read_only": True} if reference_reason == _LEGACY_PARENT_ONLY else {}),
         "can_finalize": reason is None,
         "can_continue": continuation_reason is None,
         "continuation_block_reason": continuation_reason,
@@ -1333,20 +2613,28 @@ def _service_status(root, plan, state):
         "completed_rounds": sum(item["terminal"] for item in state["rounds"]),
         "allocated_rounds": len(state["rounds"]),
         "round_limit": plan["round_limit"],
+        **stages.report(plan, state, remaining),
         "remaining_seconds": remaining,
         "remaining_search_seconds": max(0, remaining - plan["final_reserve_seconds"]),
         "round_mode": plan["round_mode"],
         "working_candidate": plan["working_candidate"],
         "best": state["best"],
-        "no_candidate_selected": state["best"] is not None and state["best"]["kind"] == "baseline",
-        "pending": state["pending"],
+        "no_candidate_selected": (
+            state["best"] is not None and state["best"]["candidate_id"] == "baseline"
+        ),
+        "pending": static_round.public(state["pending"]),
         "reference_epoch": state["reference_epoch"],
+        "initial_reference": state["initial_reference"],
+        "comparison_parent": state["comparison_parent"],
+        "requires_current_conditions_acceptance": state["requires_current_conditions_acceptance"],
+        **_service_guard_view(state),
+        **({"stop_reason": state["stop_reason"]} if state.get("stop_reason") else {}),
         "conditions": state["conditions"],
         "accepted_attempt_ids": state["accepted_attempt_ids"],
         "stagnation": state["stagnation"],
         "final": state["final"],
         "final_attempts": finals,
-        "latest_observation": state["attempts"][-1] if state["attempts"] else None,
+        "latest_observation": static_round.latest(state, "attempts"),
         "diagnosis": _diagnosis(state),
         "summary": str(root / "summary.json"),
     }
@@ -1358,25 +2646,37 @@ def _service_summary(root, plan, state, *, attempts=None, budget_time=None):
     if attempts is None:
         attempts = [_service_round_view(root, attempt) for attempt in state["attempts"]]
     reason = (
-        None if state["state"] == "completed"
+        state.get("terminal_inconclusive") if state["state"] == "completed" and not state["pending"]
         else _service_final_reason(
             plan, state, _service_final_reference_reason(root, plan, state),
             budget_time=budget_time,
         )
     )
     state = service_observations.selection_view(state, attempts)
+    stage = stages.report(plan, state, _service_deadline(state) - (
+        time.time() if budget_time is None else budget_time))
+    last_final = state["final"]
+    current_final = (last_final if last_final and not state.get("terminal_inconclusive")
+                     and last_final["reference_epoch"] == state["reference_epoch"] else None)
     return {
         "schema_version": 2,
         "evaluation_mode": "service_reuse",
         "task": plan["task"],
         "condition": plan["condition"],
         "state": state["state"],
+        **_execution_plan_view(plan),
+        **_service_guard_view(state),
+        **stage,
         "planned_rounds": plan["round_limit"],
         "completed_rounds": sum(item["terminal"] for item in state["rounds"]),
         "selected_candidate": state["best"],
         "selection": plan["selection"],
-        "final_assessment": state["final"]["assessment"] if state["final"] else None,
-        "current_final_attempt_id": state["final"]["attempt_id"] if state["final"] else None,
+        "final_assessment": stage.get(
+            "stage_final", current_final["assessment"] if current_final else None),
+        **({"retained_final_attempt_id": last_final["attempt_id"] if last_final else None}
+           if stage else {}),
+        "current_final_attempt_id": stage.get(
+            "stage_final_attempt_id", current_final["attempt_id"] if current_final else None),
         "final_attempts": _service_final_attempts(state),
         "final_block_reason": reason,
         "optimization_speedup": None,
@@ -1385,8 +2685,11 @@ def _service_summary(root, plan, state, *, attempts=None, budget_time=None):
         "initial_reference": state["initial_reference"],
         "comparison_parent": state["comparison_parent"],
         "accepted_attempt_ids": state["accepted_attempt_ids"],
-        "attempts": state["attempts"],
-        "knowledge_deliveries": state["contexts"],
+        "attempts": [static_round.public(item) for item in state["attempts"]],
+        "knowledge_deliveries": _knowledge_summary(
+            state["contexts"],
+            lambda ref: service_io.read(service_io.safe_path(root, ref["path"])),
+        ),
         "stagnation": state["stagnation"],
         "usage": _token_totals([item for item in state["attempts"] if item["kind"] == "round"]),
         "usage_scope": "caller_round_attempt_exports",
@@ -1398,13 +2701,49 @@ def _service_summary(root, plan, state, *, attempts=None, budget_time=None):
     }
 
 
-def _service_settle(root, plan, state, pending, execution):
+def _service_guard_view(state):
+    return {key: state[key] for key in (
+        "reference_guard_state", "reference_block_reason", "terminal_inconclusive",
+    ) if key in state}
+
+
+def _service_establish_guard(plan, state):
+    guard = plan.get("comparison", {}).get("reference_guard")
+    if guard and not guard.get("disabled"):
+        state["reference_guard_state"] = {
+            "epoch": state["reference_epoch"], "established_at": time.time(),
+            "settled_rounds_in_epoch": 0,
+            **({"short_check_anchor": state["initial_reference"]["short_check_anchor"]}
+               if "short_check" in guard else {}),
+        }
+    if guard is not None:
+        state["reference_block_reason"] = None
+
+
+def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None):
     from .. import executor
+    from ..executor.serving._attempt import SHORT_CHECK_DOMAIN_CLEAR, discard_short_check_workspace
 
     directory = service_io.safe_path(root, pending["path"])
+    if pending.get("switch_target"):
+        # Re-read the child receipts before committing a switch, including on recovery.
+        try:
+            execution = stages.references(root, plan, state, pending)
+        except (ValueError, OSError) as error:
+            execution = {
+                "assessment": evaluator.service_assessment("INCONCLUSIVE", str(error)),
+                "cleanup_verified": False,
+            }
+        if cancel_reason:
+            if not _service_cleanup_confirmed(root, state, {**pending, "execution": execution}):
+                raise ValueError("Verify all switch services were cleaned before cancellation")
+            execution.update(
+                assessment=evaluator.service_assessment("INCONCLUSIVE", "stage_switch_cancelled"),
+                cancellation_reason=cancel_reason,
+            )
     checkpoint = execution.get("checkpoint")
     if checkpoint:
-        if not _service_cleanup_confirmed(state, {**pending, "execution": execution}):
+        if not _service_cleanup_confirmed(root, state, {**pending, "execution": execution}):
             state["state"] = "blocked"
             atomic_write_json(root / "state.json", state)
             return _service_command_result(root, plan, state, execution)
@@ -1425,7 +2764,7 @@ def _service_settle(root, plan, state, pending, execution):
             if (
                 not execution.get("profile")
                 and not execution.get("profiling_error")
-                and "profile" in plan["evaluation_settings"]["commands"]
+                and ("profile" in plan["evaluation_settings"]["commands"] or plan.get("profiler"))
                 and evaluator.service_profile_eligible(checkpoint["assessment"]["reason"])
             ):
                 execution["profiling_error"] = executor.service_capture_diagnostic(
@@ -1436,18 +2775,31 @@ def _service_settle(root, plan, state, pending, execution):
                     "Capture interrupted before completion; no further error receipt was recorded",
                 )
             atomic_write_json(directory / "execution/execution.json", execution)
+    short_checks = (
+        _service_short_check_domains(root, pending, execution)
+        if plan.get("comparison", {}).get("reference_guard", {}).get("short_check")
+        else {}
+    )
+    if short_checks and (
+        any(domain not in SHORT_CHECK_DOMAIN_CLEAR for domain in short_checks.values())
+        or not _service_cleanup_confirmed(root, state, {**pending, "execution": execution})
+    ):
+        state["state"] = "blocked"
+        atomic_write_json(root / "state.json", state)
+        return _service_command_result(root, plan, state, execution)
+    for checked in short_checks:
+        discard_short_check_workspace(checked)
     path = directory / "observation.json"
-    if path.exists():
-        record = service_io.read(path)
-        if record["attempt_id"] != pending["attempt_id"]:
-            raise ValueError("Recovery attempt identity mismatch")
-    else:
-        record = {
+    record = service_io.read(path) if path.exists() else None
+    if record is not None and record["attempt_id"] != pending["attempt_id"]:
+        raise ValueError("Recovery attempt identity mismatch")
+    if record is None or pending.get("switch_target"):
+        record = static_round.sanitize_record({
             **pending,
             "execution": execution,
             "assessment": execution["assessment"],
             "elapsed_seconds": execution.get("elapsed_seconds"),
-        }
+        })
     if any(item["attempt_id"] == record["attempt_id"] for item in state["attempts"]):
         state["pending"] = None
         return _service_status(root, plan, state)
@@ -1462,6 +2814,9 @@ def _service_settle(root, plan, state, pending, execution):
         )
     kind = record["kind"]
     verdict = record["assessment"]["verdict"]
+    guard_reason = record["assessment"]["reason"]
+    if guard_reason in reference_guard.REFERENCE_BLOCK_REASONS:
+        state["reference_block_reason"] = guard_reason
     if kind == "round":
         choice = (
             evaluator.service_choice(record, record["execution"]) if verdict == "PASS" else None
@@ -1478,6 +2833,7 @@ def _service_settle(root, plan, state, pending, execution):
         record["best_after"] = (
             choice if record["selected"] else evaluator.service_reference_snapshot(state["best"])
         )
+    record = static_round.sanitize_record(record)
     atomic_write_json(path, record)
     if kind == "baseline":
         if verdict == "PASS":
@@ -1485,20 +2841,43 @@ def _service_settle(root, plan, state, pending, execution):
             state.update(
                 initial_reference=choice, comparison_parent=choice, best=choice, state="active"
             )
+            _service_establish_guard(plan, state)
         else:
             state["state"] = "blocked"
     elif kind == "refresh":
-        if verdict == "PASS":
-            initial, parent = record["execution"]["references"]
+        if verdict == "PASS" and record.get("switch_target"):
+            plan = stages.settings_for(root, plan, record)
             state.update(
-                initial_reference=initial, comparison_parent=parent, best=None, state="active"
+                stage_index=state["stage_index"] + 1, stage_id=record["stage_id"],
+                protocol_id=record["protocol_id"],
+                stage_protocol=record["stage_protocol"], reference_epoch=record["reference_epoch"],
+                protocol_path=record["protocol_path"], conditions=record["conditions"],
+                accepted_attempt_ids=[], requires_current_conditions_acceptance=True,
             )
+            state["stagnation"].update(consecutive=0, notified=False)
+        if verdict == "PASS":
+            references = record["execution"]["references"]
+            if "refresh_initial" in record:
+                state["initial_reference"] = references[0]
+            state.update(
+                reference_epoch=record["reference_epoch"], conditions=record["conditions"],
+                comparison_parent=references[-1], best=references[-1], state="active",
+                accepted_attempt_ids=[], requires_current_conditions_acceptance=True,
+            )
+            state["stagnation"].update(consecutive=0, notified=False)
+            _service_establish_guard(plan, state)
         else:
-            state["state"] = "blocked"
+            state["state"] = "active" if cancel_reason else "blocked"
     elif kind == "round":
         round_record = state["rounds"][record["round_number"] - 1]
         round_record["attempt_ids"].append(record["attempt_id"])
         round_record["terminal"] = verdict != "INCONCLUSIVE"
+        if round_record["terminal"] and state.get("reference_guard_state") is not None:
+            state["reference_guard_state"]["settled_rounds_in_epoch"] += 1
+        if guard_reason not in reference_guard.REFERENCE_BLOCK_REASONS and (
+            "reference_block_reason" in state
+        ):
+            state["reference_block_reason"] = None
         if verdict == "PASS":
             state["accepted_attempt_ids"].append(record["attempt_id"])
             if record["selected"]:
@@ -1537,7 +2916,7 @@ def _service_settle(root, plan, state, pending, execution):
     elif kind == "final":
         # A later inconclusive attempt stays in history without superseding a conclusive final.
         previous = state["final"]
-        if (
+        if not record.get("end_search") and (
             verdict != "INCONCLUSIVE"
             or previous is None
             or previous["assessment"]["verdict"] == "INCONCLUSIVE"
@@ -1546,12 +2925,17 @@ def _service_settle(root, plan, state, pending, execution):
             state["stop_reason"] = record["hypothesis"]
         if verdict != "INCONCLUSIVE":
             state["state"] = "completed"
+        elif record.get("terminal_inconclusive"):
+            reason = record["assessment"]["reason"]
+            state.update(state="completed", terminal_inconclusive=reason,
+                         stop_reason=record["hypothesis"] if record.get("end_search") else reason)
         elif not record.get("admission_failure"):
             state["state"] = "blocked"
     _service_account_capture(root, state, pending, record["execution"])
     state["last_profiling_error"] = record["execution"].get("profiling_error")
     state["attempts"].append(record)
     state["pending"] = None
+    _service_close_exhausted(root, plan, state)
     atomic_write_json(root / "state.json", state)
     atomic_write_json(root / "summary.json", _service_summary(root, plan, state))
     return _service_command_result(root, plan, state, record["execution"])
@@ -1560,9 +2944,11 @@ def _service_settle(root, plan, state, pending, execution):
 def _service_command_result(root, plan, state, execution):
     result = _service_status(root, plan, state)
     error = execution.get("profiling_error")
+    if error and state["attempts"] and error == state["attempts"][-1]["execution"].get(
+        "profiling_error"
+    ):
+        error = (result["latest_observation"]["execution"] or {}).get("profiling_error")
     if error:
-        if state["attempts"] and error == state["attempts"][-1]["execution"].get("profiling_error"):
-            error = result["latest_observation"]["execution"]["profiling_error"]
         result["profiling_error"] = error
     return result
 
@@ -1571,6 +2957,39 @@ def _service_execute(root, directory, plan, state, deadline):
     from .. import executor
 
     pending = state["pending"]
+    if pending["kind"] == "round":
+        guard = plan.get("comparison", {}).get("reference_guard")
+        reason = reference_guard.evaluate_reference_guard_precheck(
+            guard, pending.get("reference_guard_before"), now=pending["started_at"],
+        )
+        if reason:
+            return {
+                "status": "completed", "steps": [], "reference_guard_precheck": reason,
+                "assessment": evaluator.service_assessment("INCONCLUSIVE", reason),
+                "cleanup_verified": True, "elapsed_seconds": 0,
+            }
+    if pending["kind"] == "refresh" and (
+        pending.get("switch_target") or plan.get("stage_parent_only")
+    ):
+        return stages.references(root, plan, state, pending, deadline=deadline)
+    if pending["kind"] == "final" and evaluator.refresh_final_baseline(plan):
+        job = evaluator.final_baseline_job(plan, pending)
+        child = service_io.safe_path(root, job["path"])
+        child.mkdir()
+        run = executor.execute_service_attempt(root, child, plan, job, deadline)
+        cleaned, valid = evaluator.service_reference_result(root, child, plan, job, run)
+        if not valid:
+            return {
+                "assessment": evaluator.service_assessment(
+                    "INCONCLUSIVE", "unverifiable_final_baseline"
+                ),
+                "cleanup_verified": cleaned,
+                "elapsed_seconds": time.time() - pending["started_at"],
+            }
+        return executor.execute_service_attempt(
+            root, directory, plan, pending, deadline,
+            final_baseline=evaluator.service_choice(job, run),
+        )
     if pending["kind"] != "refresh":
         return executor.execute_service_attempt(root, directory, plan, pending, deadline)
     from ..records import service_observations
@@ -1602,6 +3021,7 @@ def _service_execute(root, directory, plan, state, deadline):
             "source_repo": source.get("source_repo"),
             "attempt_id": pending["attempt_id"] + "-" + label,
             "candidate_id": source["candidate_id"],
+            "candidate_kind": "baseline" if source["candidate_id"] == "baseline" else "candidate",
             "role": "baseline",
             "reference_kind": reference_kind,
             "parent": None,
@@ -1609,13 +3029,16 @@ def _service_execute(root, directory, plan, state, deadline):
         }
         result = executor.execute_service_attempt(root, subdir, plan, job, deadline)
         runs.append(result)
-        if result["assessment"]["verdict"] != "PASS":
+        cleaned, valid = evaluator.service_reference_result(root, subdir, plan, job, result)
+        if not valid or result["assessment"]["verdict"] != "PASS":
+            reason = result["assessment"]["reason"]
             return {
                 "assessment": evaluator.service_assessment(
-                    "INCONCLUSIVE", "reference_refresh_incomplete"
+                    "INCONCLUSIVE", reason if reason == reference_guard.REFERENCE_CHECK_UNAVAILABLE
+                    else "reference_refresh_incomplete"
                 ),
                 "runs": runs,
-                "cleanup_verified": result["cleanup_verified"],
+                "cleanup_verified": cleaned or result["cleanup_verified"] is True,
                 "elapsed_seconds": time.monotonic() - started,
             }
         references.append(evaluator.service_choice(job, result))
@@ -1635,21 +3058,55 @@ def _service_execute(root, directory, plan, state, deadline):
     }
 
 
-def _service_cleanup_confirmed(state, attempt):
-    return attempt.get("execution", {}).get("cleanup_verified") is True or any(
-        event["kind"] == "cleanup_inspection" and event["attempt_id"] == attempt["attempt_id"]
-        for event in state["recovery_events"]
-    )
+def _service_cleanup_confirmed(root, state, attempt):
+    if attempt.get("execution", {}).get("cleanup_verified") is True:
+        return True
+    default_stage = None if static_round.PRE_CHECK in attempt else "runtime"
+    for event in reversed(state["recovery_events"]):
+        if (event["kind"] != "cleanup_inspection" or event["attempt_id"] != attempt["attempt_id"]
+                or event.get("stage", default_stage) != "runtime"):
+            continue
+        if static_round.has_check(attempt):
+            try:
+                proof = service_io.read(service_io.safe_path(root, event["path"]))
+                _service_validate_cleanup(root, attempt, proof)
+            except (OSError, ValueError):
+                continue
+        return True
+    return False
 
 
-def _service_cleanup_receipt(root, state, path):
+def _service_short_check_domains(root, attempt, execution=None):
+    from ..executor.serving._attempt import short_check_domain
+
+    domains = {}
+    for suffix in ("", "/baseline", "/parent"):
+        directory = service_io.safe_path(root, attempt["path"] + suffix)
+        domain = short_check_domain(directory)
+        if domain is None:
+            record = execution if not suffix else None
+            path = service_io.safe_path(directory, "execution/execution.json")
+            if not record and path.is_file():
+                try:
+                    record = service_io.read(path)
+                except (OSError, ValueError):
+                    continue
+            if any(step.get("id") == "short-check" and (
+                step.get("pid") is not None or step.get("cleanup_verified") is not True
+            ) for step in (record or {}).get("steps", ())):
+                domain = "missing_launch_record"
+        if domain is not None:
+            domains[directory] = domain
+    return domains
+
+
+def _service_validate_cleanup(root, attempt, proof, *, stage="runtime"):
     from ..executor import process_group_empty
+    from ..executor.serving._attempt import SHORT_CHECK_DOMAIN_CLEAR
 
-    latest = state["pending"] or (state["attempts"][-1] if state["attempts"] else None)
-    proof = service_io.read(path)
     if (
-        latest is None
-        or proof.get("attempt_id") != latest["attempt_id"]
+        attempt is None
+        or proof.get("attempt_id") != attempt["attempt_id"]
         or not proof.get("reason")
         or (
             proof.get("cleanup_complete") is not True
@@ -1661,7 +3118,27 @@ def _service_cleanup_receipt(root, state, path):
         raise ValueError(
             "Cleanup inspection must identify the attempt, time, reason and all services"
         )
-    directory = service_io.safe_path(root, latest["path"])
+    directory = service_io.safe_path(root, attempt["path"])
+    if static_round.PRE_CHECK in attempt:
+        from . import _round_worker as worker
+
+        if stage == "l1":
+            receipt = l1_worker._record(
+                directory, l1_worker.ACCEPTED, attempt["attempt_id"],
+                attempt[static_round.PRE_CHECK]["snapshot_id"],
+            )
+        else:
+            receipt = worker._record(directory, worker.ACCEPTED, attempt["attempt_id"])
+        if receipt is None:
+            raise ValueError("Cleanup inspection requires an accepted worker")
+        accepted_at = receipt.get("accepted_at")
+        if (not service_io.positive_number(accepted_at)
+                or not accepted_at < proof["observed_at"] <= time.time()):
+            raise ValueError(f"Cleanup inspection must observe the {stage} worker after acceptance")
+    if any(domain not in SHORT_CHECK_DOMAIN_CLEAR for domain in (
+        _service_short_check_domains(root, attempt).values()
+    )):
+        raise ValueError("Recorded short-check process domain is live or its cleanup is unverified")
     owners = [
         service_io.read(service_io.safe_path(directory, name))
         for name in (
@@ -1688,31 +3165,187 @@ def _service_cleanup_receipt(root, state, path):
             and process_group_empty(owner["process_group_id"]) is not True
         ):
             raise ValueError("Recorded process domain is still live or unobservable")
-    relative = "recoveries/cleanup-" + uuid.uuid4().hex + ".json"
-    (root / "recoveries").mkdir(exist_ok=True)
-    atomic_write_json(service_io.safe_path(root, relative), proof)
-    state["recovery_events"].append(
-        {"kind": "cleanup_inspection", "attempt_id": latest["attempt_id"], "path": relative}
-    )
-    atomic_write_json(root / "state.json", state)
 
 
-def service_command(root, request, *, ranking_policy_for=None, knowledge_reader=None):
+def _service_cleanup_receipt(root, state, path):
+    pending = state["pending"]
+    latest = pending or (state["attempts"][-1] if state["attempts"] else None)
+    proof = service_io.read(path)
+    with ExitStack() as ownership:
+        l1_confirmed = False
+        if pending and static_round.has_check(pending):
+            from . import _round_worker as worker
+
+            directory = service_io.safe_path(root, pending["path"])
+            try:
+                ownership.enter_context(file_lock(service_io.safe_path(directory, worker.LOCK)))
+            except BlockingIOError as error:
+                raise ValueError(
+                    "Runtime worker is still running; inspect cleanup after it stops"
+                ) from error
+            if static_round.PRE_CHECK in pending:
+                try:
+                    ownership.enter_context(l1_worker.stopped(directory))
+                except BlockingIOError as error:
+                    raise ValueError(
+                        "L1 probe worker is still running; inspect cleanup after it stops"
+                    ) from error
+            runtime_accepted = worker.accepted(directory, pending["attempt_id"])
+            l1_accepted = (
+                static_round.PRE_CHECK in pending and l1_worker.accepted(
+                    directory, pending["attempt_id"], pending[static_round.PRE_CHECK]["snapshot_id"]
+                )
+            )
+            if not runtime_accepted and not l1_accepted:
+                raise ValueError(
+                    "Runtime worker has not accepted this attempt; recover without a receipt"
+                )
+            l1_confirmed = l1_accepted and not runtime_accepted
+        stage = "l1" if l1_confirmed else "runtime"
+        _service_validate_cleanup(root, latest, proof, stage=stage)
+        relative = "recoveries/cleanup-" + uuid.uuid4().hex + ".json"
+        (root / "recoveries").mkdir(exist_ok=True)
+        atomic_write_json(service_io.safe_path(root, relative), proof)
+        state["recovery_events"].append(
+            {"kind": "cleanup_inspection", "stage": stage,
+             "attempt_id": latest["attempt_id"], "path": relative}
+        )
+        if l1_confirmed:
+            pending[static_round.PRE_CHECK]["probe_cleanup_verified"] = True
+            state["state"] = "active"
+        atomic_write_json(root / "state.json", state)
+
+
+def _service_recover_execution(root, plan, state, pending):
+    directory = service_io.safe_path(root, pending["path"])
+    observation = directory / "observation.json"
+    if observation.exists():
+        result = service_io.read(observation)["execution"]
+    else:
+        try:
+            result = service_io.read(directory / "execution/execution.json")
+        except (OSError, ValueError):
+            if not _service_cleanup_confirmed(root, state, pending):
+                raise ValueError("No execution receipt; inspect cleanup before recovery") from None
+            result = {"status": "interrupted", "available_evidence_path": pending["path"]}
+        if result.get("status") == "running" or result.get("assessment") is None:
+            if not _service_cleanup_confirmed(root, state, {**pending, "execution": result}):
+                raise ValueError(
+                    "Execution incomplete; inspect cleanup and supply --cleanup-receipt"
+                )
+            if not result.get("checkpoint"):
+                result.update(
+                    status="interrupted", cleanup_verified=True,
+                    assessment=evaluator.service_assessment(
+                        "INCONCLUSIVE", "interrupted_execution_requires_full_retry"
+                    ),
+                )
+    if static_round.has_check(pending) and pending["revision"] is None:
+        from ._round_worker import bound_service_pending
+
+        pending = bound_service_pending(directory, pending)
+    return _service_settle(root, plan, state, pending, result)
+
+
+def _service_status_with_rounds(root, plan, state):
+    result = _service_status(root, plan, state)
+    latest_by_round = {
+        attempt["round_number"]: attempt
+        for attempt in state["attempts"] if attempt["kind"] == "round"
+    }
+    result["rounds"] = [
+        {
+            "round_number": number,
+            **({key: attempt[key] for key in ("stage_id", "reference_epoch")}
+               if "stage_id" in attempt else {}),
+            "attempt_id": attempt["attempt_id"],
+            "verdict": attempt["assessment"]["verdict"],
+            "profiling": _service_profiling(root, attempt),
+            **({"knowledge_refs": attempt["knowledge_refs"]}
+               if attempt.get("knowledge_refs") else {}),
+        }
+        for number, attempt in latest_by_round.items()
+    ]
+    return result
+
+
+def _service_open_round(state):
+    if state["rounds"] and not state["rounds"][-1]["terminal"]:
+        return state["rounds"][-1]
+    return None
+
+
+def _service_reusable_round(state):
+    slot = _service_open_round(state)
+    if slot and slot.get("reference_epoch", state["reference_epoch"]) < state["reference_epoch"]:
+        return slot
+    return None
+
+
+def service_command(root, request, *, ranking_policy_for=None):
     """Service-mode operations inside the shared controller's lock and control record."""
     from .. import executor
+    from ._service_search import (
+        cleanup_error,
+        cleanup_pending,
+        cleanup_status,
+        reconcile_resident_owner,
+        retire_idle_resident,
+    )
 
-    with _locked(root):
-        action = request.action
+    action = request.action
+    plan, control = _control(root)
+    if action == "status":
+        if blocked := _integrity_status(root, control):
+            return blocked
+        plan, control = _service_load(root, plan, control, read_only=True)
+        result = _service_status_with_rounds(root, plan, control)
+        if _service_read_only_reason(plan) is not None:
+            result["read_only"] = True
+        else:
+            indexer.resolve_frozen_ranking(plan, ranking_policy_for, read_only=True)
+        return cleanup_status(root, result) or result
+    _require_writable_service(plan)
+    with _locked(root), ExitStack() as scratch:
+        retire_idle_resident(root)
+        if action == "recover" and getattr(request, "cleanup_receipt", None) is not None:
+            reconciled = reconcile_resident_owner(root, request.cleanup_receipt)
+            if reconciled is not None:
+                plan, state = _control(root)
+                plan, state = _service_load(root, plan, state)
+                result = _service_status_with_rounds(root, plan, state)
+                return {**result, "resident_reconciled": reconciled}
+        if cleanup_pending(root):
+            raise cleanup_error()
+        plan, state = _control(root)
+        if error := state.get("integrity_error"):
+            if action == "recover":
+                if state["pending"]:
+                    return _reject_frozen_attempt(root, plan, state, error)
+                return _integrity_status(root, state)
+            raise ValueError(error)
+        if action == "recover":
+            if (result := _recover_l1_input_refusal(root, plan, state)) is not None:
+                return result
         if action == "profile":
             from . import _service_backfill as service_backfill
 
-            plan, _ = _control(root)
             indexer.resolve_frozen_ranking(plan, ranking_policy_for)
             return service_backfill.run(root, request)
-        plan, state = _load(root, read_only=action == "status")
-        ranking_policy = indexer.resolve_frozen_ranking(
-            plan, ranking_policy_for, read_only=action == "status"
+        plan, state = _service_load(root, plan, state)
+        indexer.resolve_frozen_ranking(plan, ranking_policy_for)
+        stage_action = getattr(request, "next_stage", False) or getattr(
+            request, "stage_config", None
         )
+        drift = action == "refresh-references" and request.drift
+        end_search = action == "final" and request.end_search
+        guard_block = state.get("reference_block_reason")
+        if action == "refresh-references" and sum(bool(value) for value in (
+            request.next_stage, request.conditions, request.stage_config, drift,
+        )) != 1:
+            raise ValueError("Choose exactly one reference refresh target")
+        if stage_action and "stage_id" not in state:
+            raise ValueError("Campaign did not enable staged evaluation")
         after_final = getattr(request, "continue_after_final", None)
         continuation_reason = getattr(request, "continuation_reason", None)
         continuation = None
@@ -1733,83 +3366,53 @@ def service_command(root, request, *, ranking_policy_for=None, knowledge_reader=
             if after_final != state["final"]["attempt_id"]:
                 raise ValueError("Continuation must name the current failed final")
             continuation = {"after_final": after_final, "reason": continuation_reason.strip()}
+        if action == "resume" and guard_block:
+            raise ValueError(
+                "Cannot resume past a reference guard block; retry unavailable checks or run "
+                "refresh-references --drift or final --end-search"
+            )
+        if (action == "round" and request.retry_of
+                and guard_block in reference_guard.STALE_REFERENCES):
+            raise ValueError("Stale or drifted references require refresh-references --drift")
         if getattr(request, "cleanup_receipt", None) is not None:
             _service_cleanup_receipt(root, state, request.cleanup_receipt)
-        if action == "status":
-            result = _service_status(root, plan, state)
-            latest_by_round = {
-                a["round_number"]: a for a in state["attempts"] if a["kind"] == "round"
-            }
-            result["rounds"] = [
-                {
-                    "round_number": number,
-                    "attempt_id": attempt["attempt_id"],
-                    "verdict": attempt["assessment"]["verdict"],
-                    "profiling": _service_profiling(root, attempt),
-                }
-                for number, attempt in latest_by_round.items()
-            ]
-            return result
+        if end_search and not (request.reason or "").strip():
+            raise ValueError("Ending a search requires a reason")
+        if action == "final" and state.get("terminal_inconclusive"):
+            return _service_status(root, plan, state)
         if action == "diagnose":
-            return _retain_diagnosis(root, plan, state, request.bottleneck, request.evidence)
+            return _retain_diagnosis(root, plan, state, request.bottleneck, request.evidence,
+                                     request.step_results)
         if action == "recover":
+            if static_round.enabled(plan):
+                static_round.reap_abandoned(root)
+            if (getattr(request, "cancel_static_check", None) is not None
+                    and not static_round.has_check(state["pending"])):
+                raise ValueError("No waiting static check to cancel")
             if state["pending"] and state["pending"]["kind"] == "profile":
                 from . import _service_backfill as service_backfill
 
                 return service_backfill.recover(root, plan, state, request)
             if state["pending"] is None:
+                static_round.repair_reports(root, plan, state)
+                if _service_close_exhausted(root, plan, state):
+                    atomic_write_json(root / "state.json", state)
                 atomic_write_json(root / "summary.json", _service_summary(root, plan, state))
                 return _service_command_result(
                     root, plan, state, {"profiling_error": state.get("last_profiling_error")}
                 )
             pending = state["pending"]
-            directory = service_io.safe_path(root, pending["path"])
-            observation = directory / "observation.json"
-            if observation.exists():
-                result = service_io.read(observation)["execution"]
-            else:
-                try:
-                    result = service_io.read(directory / "execution/execution.json")
-                except (OSError, ValueError):
-                    if not _service_cleanup_confirmed(state, pending):
-                        raise ValueError(
-                            "No execution receipt; inspect cleanup before recovery"
-                        ) from None
-                    result = {"status": "interrupted", "available_evidence_path": pending["path"]}
-                if result.get("status") == "running" or result.get("assessment") is None:
-                    if not _service_cleanup_confirmed(state, {**pending, "execution": result}):
-                        raise ValueError(
-                            "Execution incomplete; inspect cleanup and supply --cleanup-receipt"
-                        )
-                    if not result.get("checkpoint"):
-                        result.update(
-                            status="interrupted",
-                            cleanup_verified=True,
-                            assessment=evaluator.service_assessment(
-                                "INCONCLUSIVE", "interrupted_execution_requires_full_retry"
-                            ),
-                        )
-            return _service_settle(root, plan, state, pending, result)
-        if action == "knowledge":
-            _active(
-                {
-                    **state,
-                    "state": "active" if state["state"] == "needs_baseline" else state["state"],
-                    "deadline": _service_deadline(state),
-                },
-                reserve=plan["final_reserve_seconds"],
-            )
-            if not plan["knowledge_allowed"] or knowledge_reader is None:
-                raise ValueError("Knowledge delivery is disabled or unavailable")
-            ticket = _knowledge_request(plan, state)
-            delivery = indexer.service_delivery(
-                plan, context_id=ticket.context_id, binding=ticket.binding, reader=knowledge_reader,
-                query=request.query, relevance_method=request.relevance_method, limit=request.limit,
-                context_bytes=request.context_bytes, ranking_policy=ranking_policy,
-            )
-            return _commit_knowledge(root, ticket, delivery)
+            if pending.get("switch_target"):
+                return _service_settle(root, plan, state, pending, {})
+            if static_round.has_check(pending):
+                return _service_status(root, plan, state)
+            return _service_recover_execution(root, plan, state, pending)
         if action == "resume":
-            if not request.reason.strip() or state["pending"] is not None:
+            pending = state["pending"]
+            if pending and pending.get("switch_target") and request.reason.strip():
+                return _service_settle(root, plan, state, pending, {},
+                                       cancel_reason=request.reason.strip())
+            if not request.reason.strip() or pending is not None:
                 raise ValueError(
                     "Record investigation before resume; resolve pending execution first"
                 )
@@ -1823,11 +3426,13 @@ def service_command(root, request, *, ranking_policy_for=None, knowledge_reader=
                 )
             ):
                 return _service_status(root, plan, state)
+            if "stage_id" in state and any(not r["terminal"] for r in state["rounds"]):
+                raise ValueError("Explicitly retry the unresolved logical round")
             if (
                 state["state"] not in ("paused", "blocked")
                 or latest is None
-                or not _service_cleanup_confirmed(state, latest)
-                or latest["kind"] in ("baseline", "refresh")
+                or not _service_cleanup_confirmed(root, state, latest)
+                or latest["kind"] in ("baseline", "refresh") and not latest.get("switch_target")
             ):
                 raise ValueError("Cannot resume without verified cleanup and usable references")
             state["recovery_events"].append(
@@ -1835,22 +3440,29 @@ def service_command(root, request, *, ranking_policy_for=None, knowledge_reader=
             )
             state["state"] = "active"
             atomic_write_json(root / "state.json", state)
+            if "stage_id" in state:
+                atomic_write_json(root / "summary.json", _service_summary(root, plan, state))
             return _service_status(root, plan, state)
         retry = getattr(request, "retry_of", None)
         repair = getattr(request, "repair_reason", None)
         repaired_protocol = getattr(request, "repair_protocol", None)
+        if "stage_id" in state and repaired_protocol:
+            raise ValueError("Staged retries must use the frozen protocol scripts and inputs")
         if repaired_protocol and not retry:
             raise ValueError("Execution script repairs require an explicit --retry-of")
         old = next((item for item in state["attempts"] if item["attempt_id"] == retry), None)
+        latest = state["attempts"][-1] if state["attempts"] else None
         if retry or repair:
             if (
                 not old
-                or not repair
-                or not repair.strip()
-                or old != state["attempts"][-1]
+                or ((repair is None or not repair.strip()) and (
+                    old["assessment"]["reason"] != reference_guard.REFERENCE_CHECK_UNAVAILABLE
+                    or repaired_protocol is not None
+                ))
+                or old != latest
                 or (
                     old["assessment"]["verdict"] != "INCONCLUSIVE"
-                    or not _service_cleanup_confirmed(state, old)
+                    or not _service_cleanup_confirmed(root, state, old)
                     or old["kind"]
                     != {
                         "round": "round",
@@ -1862,14 +3474,31 @@ def service_command(root, request, *, ranking_policy_for=None, knowledge_reader=
                 raise ValueError(
                     "Retry needs the latest inconclusive attempt, a reason and verified cleanup"
                 )
-        elif state["state"] in ("blocked", "paused"):
-            raise ValueError(
-                "Investigate and explicitly retry or resume before launching more work"
-            )
-        if state["pending"] is not None or (state["state"] == "completed" and continuation is None):
+        elif state["state"] in ("blocked", "paused") and not end_search:
+            if drift and latest and latest["kind"] == "refresh":
+                raise ValueError("Retry the failed reference refresh with --retry-of")
+            if not (drift and state["state"] == "blocked"
+                    and guard_block in reference_guard.REFERENCE_BLOCK_REASONS):
+                raise ValueError(
+                    "Investigate and explicitly retry or resume before launching more work"
+                )
+        append_after_final = (getattr(request, "stage_config", None)
+                              and state["state"] == "completed"
+                              and not state.get("terminal_inconclusive")
+                              and state["final"] is not None
+                              and state["final"]["assessment"]["verdict"] == "PASS")
+        if state["pending"] is not None or (
+            state["state"] == "completed" and continuation is None and not append_after_final
+        ):
             raise ValueError("Campaign completed or attempt unresolved")
+        if (drift or end_search) and latest and not _service_cleanup_confirmed(root, state, latest):
+            raise ValueError("Verify cleanup before refreshing stale references or ending search")
         reserve = 0 if action == "final" else plan["final_reserve_seconds"]
-        if time.time() >= _service_deadline(state) - reserve:
+        search_end = _service_deadline(state) - plan["final_reserve_seconds"]
+        remaining = search_end - time.time()
+        if time.time() >= _service_deadline(state) - reserve and not (
+            action == "final" and ("stage_id" in state or end_search)
+        ):
             raise ValueError("Campaign budget exhausted; no automatic retry or reduced sampling")
         kind = {
             "round": "round",
@@ -1879,8 +3508,23 @@ def service_command(root, request, *, ranking_policy_for=None, knowledge_reader=
         }.get(action)
         if kind is None:
             raise ValueError("Unknown service campaign action")
+        submitted_refs = getattr(request, "knowledge_ref", None)
+        if submitted_refs is not None and action != "round":
+            raise ValueError("Round knowledge references require a benchmark or AB/BA campaign")
+        refs = (
+            _validate_service_round_refs(root, state, submitted_refs)
+            if submitted_refs is not None else None
+        )
         initial, parent = state["initial_reference"], state["comparison_parent"]
         admission = None
+        transition = None
+        refresh_review = None
+        timeout = None
+        open_round = _service_open_round(state)
+        reusable = _service_reusable_round(state)
+        refresh_epoch = state["reference_epoch"]
+        if stages.due(state) and (kind == "round" or kind == "refresh" and not stage_action):
+            raise ValueError("Mandatory stage switch due before another candidate or refresh")
         if kind == "baseline":
             if initial is not None:
                 raise ValueError("Initial baseline is already measured")
@@ -1897,42 +3541,100 @@ def service_command(root, request, *, ranking_policy_for=None, knowledge_reader=
                 if reason:
                     raise ValueError(f"Cannot establish selected parent: {reason}")
                 if (
-                    initial["conditions"] != state["conditions"]
+                    (not plan.get("stage_parent_only")
+                     and initial["conditions"] != state["conditions"])
                     or parent["conditions"] != state["conditions"]
                 ):
-                    raise ValueError("Refresh both incompatible performance references first")
+                    raise ValueError("Refresh incompatible performance references first")
             diagnosis = _diagnosis_reference(plan, state)
-            number = old["round_number"] if old else len(state["rounds"]) + 1
+            number = old["round_number"] if old else _next_knowledge_round(plan, state)
+            if "stage_id" in state:
+                if not old and not reusable and any(not item["terminal"] for item in (
+                    state["rounds"]
+                )):
+                    raise ValueError("Explicitly retry the unresolved logical round")
+                if state["stage_index"]:
+                    entered = state["stage_transitions"][state["stage_index"] - 1]
+                    if number == entered["after_completed_rounds"] + 1:
+                        timeout = entered["first_round_timeout_seconds"]
+                        if remaining < timeout:
+                            raise ValueError("Insufficient search time for first stage round")
             if number > plan["round_limit"] or not request.hypothesis.strip():
                 raise ValueError("Round budget exhausted or hypothesis missing")
             if request.candidate.is_symlink():
                 raise ValueError("Candidate root cannot be symbolic")
             source = request.candidate.resolve()
-            commit = executor.service_revision(source, plan["candidate_includes"])
+            if not source.is_dir():
+                raise ValueError("Service-reuse candidate must be a project directory")
+            commit = None if static_round.enabled(plan) else executor.service_revision(
+                source, plan["candidate_includes"],
+            )
             candidate_id = f"candidate-{number:03d}"
-            if not old:
-                state["rounds"].append({"number": number, "terminal": False, "attempt_ids": []})
+            if not old and not reusable:
+                slot = {"number": number, "terminal": False, "attempt_ids": [],
+                        "reference_epoch": state["reference_epoch"]}
+                if "stage_id" in state:
+                    slot.update(stage_id=state["stage_id"])
+                state["rounds"].append(slot)
+            elif reusable and not old:
+                reusable["reference_epoch"] = state["reference_epoch"]
         elif kind == "refresh":
             if initial is None or parent is None or not request.reason.strip():
                 raise ValueError("Initial references and a change reason required")
-            if len(state["rounds"]) >= plan["round_limit"]:
+            if len(state["rounds"]) - bool(drift and open_round) >= plan["round_limit"]:
                 raise ValueError("No round budget for current-conditions acceptance")
-            conditions = service_io.read(request.conditions)
-            executor.validate_service_conditions(conditions)
-            if not old:
-                if conditions == state["conditions"]:
-                    raise ValueError("No changed conditions; reuse compatible retained references")
-                if conditions["id"] == state["conditions"]["id"]:
-                    raise ValueError("Changed conditions require a new explicit ID")
-                state.update(
-                    conditions=conditions,
-                    reference_epoch=state["reference_epoch"] + 1,
-                    requires_current_conditions_acceptance=True,
-                    accepted_attempt_ids=[],
+            if stage_action:
+                reference_issue = _service_selected_evidence_reason(
+                    root, plan, state,
+                    starting_epoch=state["requires_current_conditions_acceptance"],
                 )
-                state["stagnation"].update(consecutive=0, notified=False)
-            elif conditions != old["conditions"]:
+                if reference_issue:
+                    raise ValueError(f"Cannot establish stage anchors: {reference_issue}")
+                if any(not r["terminal"] for r in state["rounds"]):
+                    raise ValueError("Stage switches require a settled round boundary")
+                if request.stage_config and not old:
+                    transition = stages.append(root, plan, state, request.stage_config)
+                else:
+                    transition = stages.due(state)
+                if not transition:
+                    raise ValueError("No mandatory transition due")
+                if old and old.get("switch_target") != transition["stage_id"]:
+                    raise ValueError("Stage retry must retain its target")
+                timeout = transition["switch_timeout_seconds"]
+                if remaining < timeout + transition["first_round_timeout_seconds"]:
+                    raise ValueError("Insufficient search time for switch and first round")
+                if request.stage_config and not old:
+                    transition["reason"] = request.reason.strip()
+                    state["stage_transitions"].append(transition)
+                conditions = transition["settings"]["conditions"]
+            else:
+                if old and old.get("switch_target"):
+                    raise ValueError("Use --next-stage to retry a stage switch")
+                conditions = state["conditions"] if drift else service_io.read(request.conditions)
+            executor.validate_service_conditions(conditions)
+            if not transition and not old:
+                if not drift and conditions == state["conditions"]:
+                    raise ValueError("No changed conditions; reuse compatible retained references")
+                if not drift and conditions["id"] == state["conditions"]["id"]:
+                    raise ValueError("Changed conditions require a new explicit ID")
+                refresh_epoch += 1
+            elif old and conditions != old["conditions"]:
                 raise ValueError("Reference retry must retain its declared conditions")
+            elif not transition:
+                refresh_epoch = old["reference_epoch"]
+            if old or drift:
+                if request.target_review is not None:
+                    raise ValueError("Drift refreshes and retries reuse the retained target review")
+                refresh_review = old.get("target_review") if old else None
+            elif "target_review" in plan:
+                from ..evaluator.project_objectives import review_service_targets
+
+                refresh_review = review_service_targets(
+                    request.target_review, conditions, plan["baseline_revision"],
+                    transition["settings"] if transition else plan["evaluation_settings"],
+                    root / ("frozen/protocol" if transition else state["protocol_path"]),
+                    python=plan["python"], evaluation_prefix=plan["evaluation_prefix"],
+                )
             source, commit = root / plan["baseline_path"], plan["baseline_revision"]
             candidate_id, number = "reference-refresh", None
         else:
@@ -1941,6 +3643,8 @@ def service_command(root, request, *, ranking_policy_for=None, knowledge_reader=
             admission = _service_final_reason(
                 plan, state, _service_final_reference_reason(root, plan, state),
             )
+            if end_search:
+                admission = admission or "search_ended"
             selected = state["best"]
             source = (
                 service_io.safe_path(root, selected["path"])
@@ -1954,28 +3658,42 @@ def service_command(root, request, *, ranking_policy_for=None, knowledge_reader=
         prefix = (
             f"rounds/round-{number:02d}"
             if kind == "round"
-            else (f"references/epoch-{state['reference_epoch']}" if kind == "refresh" else kind)
+            else (f"references/epoch-{refresh_epoch}" if kind == "refresh" else kind)
         )
         relative = prefix + "/attempt-" + attempt_id
         directory = service_io.safe_path(root, relative)
-        directory.mkdir(parents=True)
-        protocol_path = state["protocol_path"]
+        # Timed admission counts input preparation against the search budget, but
+        # must not publish an attempt directory before the last budget check.
+        prepared = (
+            Path(scratch.enter_context(TemporaryDirectory(prefix=".admission-", dir=root)))
+            / directory.name
+            if timeout else directory
+        )
+        prepared.mkdir(parents=True)
+        protocol_path = "frozen/protocol" if transition else state["protocol_path"]
         if kind == "final" and state["best"] is not None:
             protocol_path = state["best"]["protocol_path"]
         if repaired_protocol:
-            candidates.retain(repaired_protocol, directory / "protocol", fingerprint=False)
+            candidates.retain(repaired_protocol, prepared / "protocol", fingerprint=False)
             protocol_path = relative + "/protocol"
             state["protocol_path"] = protocol_path
         observations, raw = _usage_record(getattr(request, "usage_export", None), fingerprint=False)
         if raw is not None:
-            (directory / "agent-usage.json").write_bytes(raw)
+            (prepared / "agent-usage.json").write_bytes(raw)
+        snapshot_id = retained_at = None
         if kind == "round":
-            executor.retain_service_revision(
-                source, directory / "candidate", plan["candidate_includes"], commit
-            )
-            if executor.service_revision(source, plan["candidate_includes"]) != commit:
-                raise ValueError("Candidate revision changed while retaining inputs")
-            source_repo = str(source)
+            if commit is None:
+                retained = prepared / "candidate"
+                snapshot_id = candidates.retain(source, retained, plan["candidate_includes"])
+                retained_at = time.time()
+                source_repo = None  # The runtime worker binds a private revision after approval.
+            else:
+                executor.retain_service_revision(
+                    source, prepared / "candidate", plan["candidate_includes"], commit
+                )
+                if executor.service_revision(source, plan["candidate_includes"]) != commit:
+                    raise ValueError("Candidate revision changed while retaining inputs")
+                source_repo = str(source)
         elif kind == "final" and selected:
             source_repo = selected.get("source_repo")
         else:
@@ -1991,30 +3709,97 @@ def service_command(root, request, *, ranking_policy_for=None, knowledge_reader=
             "revision": commit,
             "source_repo": source_repo,
             "round_number": number,
-            "started_at": time.time(),
+            "started_at": retained_at if retained_at is not None else time.time(),
             "hypothesis": getattr(request, "hypothesis", None)
             or getattr(request, "reason", None)
             or "Initial baseline",
             "retry_of": retry,
             "repair_reason": repair,
             "role": "candidate" if kind == "round" else "final" if kind == "final" else "baseline",
-            "conditions": state["conditions"],
-            "reference_epoch": state["reference_epoch"],
+            "conditions": conditions if kind == "refresh" else state["conditions"],
+            "reference_epoch": refresh_epoch,
             "observations": observations,
             "parent": parent,
-            "initial": initial,
+            "initial": None if plan.get("stage_parent_only") else initial,
             "contexts": list(state["contexts"]),
             "admission_failure": admission,
         }
+        if refs is not None:
+            pending["knowledge_refs"] = refs
+        pending.update(stages.binding(state, plan))
+        if "stage_id" in state:
+            pending["contexts"] = [c for c in state["contexts"]
+                                   if c.get("reference_epoch") == state["reference_epoch"]]
+        if kind == "final" and admission and "stage_id" in state:
+            pending["terminal_inconclusive"] = bool(
+                request.end_search or time.time() >= _service_deadline(state)
+                or ((remaining <= 0 or len(state["rounds"]) >= plan["round_limit"])
+                    and admission in ("missing_current_conditions_acceptance",
+                                      "mandatory_stage_pending"))
+            )
+        if end_search:
+            pending.update(end_search=True, terminal_inconclusive=True)
+        if timeout:
+            remaining = search_end - time.time()
+            needed = timeout + (transition["first_round_timeout_seconds"] if transition else 0)
+            if remaining < needed:
+                raise ValueError("Insufficient search time at stage admission")
+            directory.parent.mkdir(parents=True, exist_ok=True)
+            prepared.rename(directory)
+            scratch.close()
+            pending["stage_timeout_seconds"] = timeout
+            pending["evaluation_deadline"] = min(search_end, pending["started_at"] + timeout)
+        if transition:
+            target_path = "frozen/protocol/" + transition["evaluation_config"]
+            if state["stage_index"] >= len(plan["stage_transitions"]):
+                if transition.get("frozen_config"):
+                    target_path = transition["frozen_config"]
+                else:
+                    target_path = relative + "/evaluation.json"
+                    target_file = service_io.safe_path(root, target_path)
+                    atomic_write_json(target_file, transition["settings"])
+                    target_file.chmod(0o444)
+                    transition["frozen_config"] = target_path
+            stages.settings_for(root, plan, {**transition, "stage_protocol": target_path})
+            pending.update(
+                switch_target=transition["stage_id"], from_stage=state["stage_id"],
+                contexts=[], stage_scope=stages.stage_scope(plan, state["stage_index"] + 1),
+                from_protocol=state["stage_protocol"], stage_id=transition["stage_id"],
+                stage_protocol=target_path, protocol_id=transition["settings"]["protocol_id"],
+                conditions=conditions, reference_epoch=state["reference_epoch"] + 1,
+                switch_id=old["switch_id"] if old else attempt_id,
+                trigger_round=transition["after_completed_rounds"],
+                remaining_search_seconds=remaining,
+                remaining_rounds=plan["round_limit"] - len(state["rounds"]),
+                switch_timeout_seconds=timeout,
+                first_round_timeout_seconds=transition["first_round_timeout_seconds"],
+            )
         if kind == "refresh":
-            pending.update(refresh_initial=initial, refresh_parent=parent)
+            if refresh_review is not None:
+                pending["target_review"] = refresh_review
+            pending["refresh_parent"] = parent
+            if plan.get("stage_parent_only"):
+                pending.update(revision=parent["revision"], source_repo=parent["source_repo"])
+            else:
+                pending["refresh_initial"] = initial
         if kind == "round":
             pending.update(diagnosis)
+            if state.get("reference_guard_state") is not None:
+                pending["reference_guard_before"] = dict(state["reference_guard_state"])
         if continuation is not None:
             pending["continuation"] = continuation
             state["state"] = "active"
         state["pending"] = pending
-        atomic_write_json(root / "state.json", state)
+        static_round.begin(root, plan, pending, _service_deadline(state) - reserve,
+                           snapshot_id=snapshot_id)
+        writer = durable_write_json if static_round.has_check(pending) else atomic_write_json
+        diagnosis_trace.save_state(root, state, writer)
+        if static_round.has_check(pending):
+            static_round.retain_record(root, pending)
+        if transition or (continuation and "stage_id" in state):
+            atomic_write_json(root / "summary.json", _service_summary(root, plan, state))
+        if static_round.has_check(pending):
+            return _service_status(root, plan, state)
         try:
             if admission:
                 result = {
@@ -2024,7 +3809,8 @@ def service_command(root, request, *, ranking_policy_for=None, knowledge_reader=
                 }
             else:
                 result = _service_execute(
-                    root, directory, plan, state, _service_deadline(state) - reserve
+                    root, directory, plan, state, pending.get("evaluation_deadline",
+                                                              _service_deadline(state) - reserve)
                 )
         except (Exception, KeyboardInterrupt) as error:
             receipt = directory / "execution/execution.json"

@@ -1,14 +1,17 @@
 """Freeze service protocol settings and the declared candidate Git files."""
 
+import io
 import os
 import re
 import subprocess
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
+from ...evaluator.reference_guard import validate_reference_guard
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
-from ..candidates import members, retain
+from ..candidates import members, private_git_environment, retain, stage_frozen_inputs
 
 
 def validate_service_conditions(conditions):
@@ -24,8 +27,14 @@ def validate_service_conditions(conditions):
     service_io.no_fingerprints(conditions)
 
 
-def validate_service_settings(settings):
+def validate_service_settings(
+    settings, *, new_campaign=False, staged=False, require_reference_guard=False,
+):
     service_io.no_fingerprints(settings)
+    if "reference_guard" in settings:
+        validate_reference_guard(settings["reference_guard"], allow_disabled_without_intake=True)
+    elif require_reference_guard:
+        raise ValueError("Sequential managed evaluation requires reference_guard in the config")
     for name in ("conditions", "commands", "sampling", "quality", "stagnation"):
         if not isinstance(settings.get(name), dict):
             raise ValueError(f"{name} must be an explicit object")
@@ -36,6 +45,11 @@ def validate_service_settings(settings):
     validate_service_conditions(settings.get("conditions"))
     commands = settings.get("commands", {})
     stages = ("precheck", "service", "ready", "warmup", "measure", "quality", "stop")
+    if "profiler" in settings:
+        from ...profiler.plan import ProfilerPlan
+
+        ProfilerPlan.parse(settings["profiler"], settings)
+        stages += ("profile_workload",)
     if "profile" in commands:
         stages += ("profile",)
     for name in stages:
@@ -115,7 +129,17 @@ def validate_service_settings(settings):
             raise ValueError("Percentage-point objectives use percent values and unit %")
         if obj["threshold_type"] == "relative_percent" and domain["min"] < 0:
             raise ValueError("Use absolute thresholds for negative-valued metrics")
-        for key in ("gain_threshold", "parent_regression_limit", "cumulative_regression_limit"):
+        if "final_min_improvement_pct" in obj:
+            minimum = obj["final_min_improvement_pct"]
+            if not service_io.finite_number(minimum) or minimum < 0:
+                raise ValueError(
+                    f"Nonnegative finite final_min_improvement_pct required: {obj['id']}"
+                )
+        limits = ["gain_threshold", "parent_regression_limit"]
+        if (new_campaign or not (staged or "staged_evaluation" in settings)
+                or "cumulative_regression_limit" in obj):
+            limits.append("cumulative_regression_limit")
+        for key in limits:
             if not service_io.finite_number(obj.get(key)) or obj[key] < 0:
                 raise ValueError(f"Nonnegative finite {key} required")
     ranking = settings.get("ranking")
@@ -139,6 +163,10 @@ def validate_service_settings(settings):
         )
     ):
         raise ValueError("Declare quality mode, direction, dataset, scorer and key")
+    if new_campaign or "unit" in quality:
+        from inferrsi.harness.evaluator import validate_quality_unit
+
+        validate_quality_unit(quality.get("unit"))
     gate = "threshold" if quality["mode"] == "absolute" else "tolerance"
     if type(quality.get("samples")) is not int or quality["samples"] < 1:
         raise ValueError("Declare the required quality sample count")
@@ -168,6 +196,10 @@ def validate_service_settings(settings):
             raise ValueError("Screening must use retained protocol and result")
 
 
+def is_private_service_snapshot(root, source):
+    return source.is_relative_to(root) and source.name == "source-git"
+
+
 def service_revision(source, includes):
     """Use an existing commit, never a file fingerprint, for retained project inputs."""
 
@@ -189,72 +221,191 @@ def service_revision(source, includes):
     return commit
 
 
-def retain_service_revision(source, destination, includes, commit, *, deadline=None):
-    if not isinstance(commit, str) or not re.fullmatch(r"[a-f0-9]{40,64}", commit):
-        raise ValueError("Candidate requires an existing Git commit")
+_TREE_INCLUDE_BATCH_BYTES = 8 * 1024
+_BLOB_BATCH_BYTES = 8 * 1024 * 1024
 
-    def git(*args):
-        timeout = None if deadline is None else deadline - time.monotonic()
-        if timeout is not None and timeout <= 0:
-            raise TimeoutError("Profiling timeout while restoring the recorded revision")
-        try:
-            return subprocess.check_output(["git", "-C", str(source), *args], timeout=timeout)
-        except subprocess.TimeoutExpired as error:
-            raise TimeoutError("Profiling timeout while restoring the recorded revision") from error
 
-    entries = {}
+def _tree_include_batches(includes):
+    batch = []
+    size = 0
     for name in includes or ["."]:
         relative = Path(name)
         if relative.is_absolute() or ".." in relative.parts:
             raise ValueError("Candidate includes must be relative paths inside the project")
-        listing = git(
-            "ls-tree", "-rz", "--full-tree", "--format=%(objectmode) %(objecttype)%x09%(path)",
-            commit, "--", relative.as_posix(),
-        )
-        if not listing:
-            raise ValueError("Declared candidate files are missing from the retained commit")
-        for entry in listing.rstrip(b"\0").split(b"\0"):
-            metadata, path = entry.split(b"\t", 1)
-            mode, kind = metadata.split()
-            if kind != b"blob" or mode not in (b"100644", b"100755"):
-                raise ValueError("Candidate tree contains symbolic or special files")
-            entries[os.fsdecode(path)] = int(mode, 8) & 0o555
+        path = relative.as_posix()
+        # Git interprets colon-prefixed pathspecs. Let it resolve those individually.
+        magic = path.startswith(":")
+        cost = len(os.fsencode(path)) + 3  # Separators and possible argument quotes.
+        if batch and (magic or size + cost > _TREE_INCLUDE_BATCH_BYTES):
+            yield batch
+            batch, size = [], 0
+        if magic:
+            yield [path]
+        else:
+            batch.append(path)
+            size += cost
+    if batch:
+        yield batch
+
+
+def _tree_entries_by_include(listing, includes):
+    records = []
+    for entry in listing.rstrip(b"\0").split(b"\0") if listing else ():
+        metadata, path = entry.split(b"\t", 1)
+        records.append((os.fsdecode(path), metadata))
+    if len(includes) == 1:
+        yield records
+        return
+
+    # Git lists the union in tree order. Restore in declared include order so
+    # an existing path retains the same first file on case-insensitive volumes.
+    groups = {name: [] for name in includes}
+    root_group = groups.get(".")
+    for record in records:
+        path, _ = record
+        if root_group is not None:
+            root_group.append(record)
+        while path:
+            group = groups.get(path)
+            if group is not None:
+                group.append(record)
+            path = path.rpartition("/")[0]
+    yield from groups.values()
+
+
+def _blob_batches(entries):
+    batch = []
+    size = 0
+    for path, (mode, oid, length) in entries.items():
+        if batch and (size + length > _BLOB_BATCH_BYTES or len(batch) >= 1024):
+            yield batch
+            batch, size = [], 0
+        batch.append((path, mode, oid, length))
+        size += length
+    if batch:
+        yield batch
+
+
+def _restore_large_blob(git, destination, name, mode, oid, length):
+    """Let Git write the raw blob to disk before publishing the checked file."""
+    target = service_io.safe_path(destination, name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=target.parent) as staging:
+        pending = Path(staging) / "blob"
+        with pending.open("wb") as output:
+            git("cat-file", "blob", oid.decode("ascii"), stdout=output)
+        if pending.stat().st_size != length:
+            raise ValueError("Unexpected Git blob size while restoring the recorded revision")
+        pending.chmod(mode)
+        # Publish only if no earlier Git path resolved to this filesystem name.
+        if os.name == "nt":
+            pending.rename(target)  # Windows rename fails if the destination exists.
+        else:
+            os.link(pending, target)
+
+
+def retain_service_revision(source, destination, includes, commit, *, deadline=None,
+                            private_snapshot=False):
+    if not isinstance(commit, str) or not re.fullmatch(r"[a-f0-9]{40,64}", commit):
+        raise ValueError("Candidate requires an existing Git commit")
+
+    options = {"env": private_git_environment()} if private_snapshot else {}
+
+    def git(*args, input_bytes=b"", stdout=subprocess.PIPE):
+        timeout = None if deadline is None else deadline - time.monotonic()
+        if timeout is not None and timeout <= 0:
+            raise TimeoutError("Profiling timeout while restoring the recorded revision")
+        try:
+            return subprocess.run(
+                ["git", "--no-replace-objects", "-C", str(source), *args],
+                input=input_bytes, stdout=stdout, check=True, timeout=timeout, **options,
+            ).stdout
+        except subprocess.TimeoutExpired as error:
+            raise TimeoutError("Profiling timeout while restoring the recorded revision") from error
+
+    entries = {}
+    for batch in _tree_include_batches(includes):
+        listing = git("ls-tree", "-rlz", "--full-tree", commit, "--", *batch)
+        for matches in _tree_entries_by_include(listing, batch):
+            if not matches:
+                raise ValueError("Declared candidate files are missing from the retained commit")
+            for path, metadata in matches:
+                mode, kind, oid, length = metadata.split()
+                if kind != b"blob" or mode not in (b"100644", b"100755"):
+                    raise ValueError("Candidate tree contains symbolic or special files")
+                entries[path] = int(mode, 8) & 0o555, oid, int(length)
     destination.mkdir()
-    for name, mode in entries.items():
-        target = service_io.safe_path(destination, name)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # Read raw tree content; archive export attributes can omit or rewrite inputs.
-        target.write_bytes(git("cat-file", "blob", f"{commit}:{name}"))
-        target.chmod(mode)
+    for batch in _blob_batches(entries):
+        # The batcher gives each oversized blob its own batch.
+        if batch[0][3] > _BLOB_BATCH_BYTES:
+            _restore_large_blob(git, destination, *batch[0])
+            continue
+        # Query object IDs so filenames and archive export attributes do not affect the bytes.
+        query = b"".join(oid + b"\n" for _, _, oid, _ in batch)
+        blobs = io.BytesIO(git("cat-file", "--batch", input_bytes=query))
+        for name, mode, oid, length in batch:
+            if blobs.readline().split() != [oid, b"blob", str(length).encode()]:
+                raise ValueError("Unexpected Git blob header while restoring the recorded revision")
+            content = blobs.read(length)
+            if blobs.read(1) != b"\n":
+                raise ValueError("Incomplete Git blob while restoring the recorded revision")
+            target = service_io.safe_path(destination, name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("xb") as output:
+                output.write(content)
+            target.chmod(mode)
 
 
-def prepare_service(root, args):
+def validate_retained_service_protocol(root, plan, protocol_path):
+    if service_io.read(root / "frozen/evaluation.json") != plan["evaluation_settings"]:
+        raise ValueError("Retained protocol and plan disagree")
+    members(service_io.safe_path(root, protocol_path))
+
+
+def prepare_service(root, args, *, require_reference_guard=False, review_targets=None):
     from inferrsi import __version__
 
     settings = service_io.read(args.evaluation_config)
-    validate_service_settings(settings)
+    validate_service_settings(
+        settings, new_campaign=True, require_reference_guard=require_reference_guard,
+    )
     source, protocol = args.repo.resolve(), args.protocol.resolve()
     if args.repo.is_symlink() or args.protocol.is_symlink():
         raise ValueError("Project and protocol roots cannot be symbolic")
     if root.exists() or root.is_relative_to(source) or root.is_relative_to(protocol):
         raise ValueError("Use a new campaign directory outside project/protocol")
+    from ._stage_plan import stages
+
+    transitions = stages(settings, protocol, args.rounds)
+    if any("reference_guard" in row["settings"]
+           and row["settings"]["reference_guard"] != settings.get("reference_guard")
+           for row in transitions):
+        raise ValueError("A stage cannot change the frozen reference guard")
     commit = service_revision(source, args.include)
     members(protocol)
     if not args.instructions.is_file() or args.instructions.is_symlink():
         raise ValueError("Regular task instructions required")
-    (root / "frozen").mkdir(parents=True)
-    retain_service_revision(source, root / "frozen/baseline", args.include, commit)
-    if service_revision(source, args.include) != commit:
-        raise ValueError("Candidate revision changed while retaining inputs")
-    retain(protocol, root / "frozen/protocol", fingerprint=False)
-    (root / "frozen/TASK.md").write_bytes(args.instructions.read_bytes())
-    atomic_write_json(root / "frozen/evaluation.json", settings)
-    for path in (root / "frozen").rglob("*"):
-        if path.is_file():
-            path.chmod(path.stat().st_mode & ~0o222)
+    with stage_frozen_inputs(root) as frozen:
+        frozen.mkdir()
+        retain_service_revision(source, frozen / "baseline", args.include, commit)
+        if service_revision(source, args.include) != commit:
+            raise ValueError("Candidate revision changed while retaining inputs")
+        retain(protocol, frozen / "protocol", fingerprint=False)
+        reviewed = ({"target_review": review_targets(
+            settings["conditions"], commit, settings, frozen / "protocol",
+        )} if review_targets is not None else {})
+        (frozen / "TASK.md").write_bytes(args.instructions.read_bytes())
+        atomic_write_json(frozen / "evaluation.json", settings)
+        for path in frozen.rglob("*"):
+            if path.is_file():
+                path.chmod(path.stat().st_mode & ~0o222)
     return {
         "runtime_version": __version__,
+        **reviewed,
         "evaluation_settings": settings,
+        **({"profiler": settings["profiler"]} if "profiler" in settings else {}),
+        **({"stage_transitions": transitions, "stage_refresh_final_baseline": True}
+           if transitions else {}),
         "baseline_revision": commit,
         "baseline_path": "frozen/baseline",
         "candidate_name": "candidate",

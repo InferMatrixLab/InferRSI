@@ -10,8 +10,12 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps.cli import main
+from inferrsi.knowledge import atomic_generation, catalog, knowledge_find, knowledge_operations
+from inferrsi.knowledge.atomic_generation import SEAL, digest
 from inferrsi.knowledge.knowledge_operations import Bundle, KnowledgeReader
 from inferrsi.knowledge.knowledge_store import KnowledgeStore
+from tests.knowledge.test_atomic_generation import build_release, make_author_root
+from tests.knowledge.test_atomic_reader import allow
 
 REPO = Path(__file__).resolve().parents[2]
 SKILLS = REPO / "src/inferrsi/knowledge/data/skill_library"
@@ -19,10 +23,10 @@ SOURCE = "calibrate-serving-simulation"
 LOCAL = f"{SOURCE}-local"
 
 
-def run_cli(*argv):
+def run_cli(*argv, bundled_seal=None):
     stdout, stderr = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-        code = main(list(argv))
+        code = main(list(argv), bundled_seal=bundled_seal)
     return code, stdout.getvalue(), stderr.getvalue()
 
 
@@ -33,6 +37,28 @@ def run_cli_error(*argv):
             main(list(argv))
     assert error.value.code == 2
     return stderr.getvalue()
+
+
+def read_pages(*argv, bundled_seal=None):
+    pages = []
+    received = 0
+    while True:
+        code, stdout, stderr = run_cli(*argv, bundled_seal=bundled_seal)
+        assert code == 0, stderr
+        page = json.loads(stdout)
+        if pages:
+            assert page["ref"] == pages[0]["ref"]
+            assert page["revision"] == pages[0]["revision"]
+        pages.append(page)
+        argv = page.get("next_read_args")
+        if span := page.get("content_range"):
+            assert span["start"] == received
+            received += len(page["content"].encode("utf-8"))
+            assert span["end"] == received
+            assert bool(argv) == (received < span["total_bytes"])
+        if not argv:
+            return pages
+        assert span and span["end"] > span["start"]
 
 
 def test_enter_rejects_a_primary_with_no_instructions(tmp_path):
@@ -70,39 +96,83 @@ def test_collect_inventory_defaults_to_package_with_limit():
     assert not envelope["retrieval"]["selection"]["ranking_applied"]
 
 
-def test_catalog_and_collect_share_package_rank_with_the_same_filters():
-    query = "graph mode dynamic shapes"
-    filters = ("--repo-type", "inferrsi", "--backend", "ascend", "--limit", "4")
-    code, stdout, stderr = run_cli("knowledge", "search", query, *filters, "--explain")
-    assert code == 0 and "Find ranking" in stderr
-    catalog = json.loads(stdout)
-    code, stdout, stderr = run_cli("collect", "--kind", "knowledge", query, *filters, "--json")
-    assert code == 0 and "Find ranking" in stderr
-    collect = json.loads(stdout)
-    expected = [(item["ref"], item["score"]) for item in catalog["retrieval"]["items"]]
-    assert len(expected) == 4
-    assert [(item["ref"], item["score"]) for item in collect["retrieval"]["items"]] == expected
-    assert catalog["retrieval"]["calls"] == ["knowledge search", "find"]
-    assert collect["retrieval"]["calls"] == ["collect", "find"]
-
-
-def test_collect_accepts_find_as_an_explicit_ranking_method():
-    query = "cache per-step masks ran out of device memory"
-    method = ("--relevance-method", "find-lexical-v1")
-    code, stdout, _ = run_cli("collect", query, *method, "--kind", "case", "--json")
+def test_catalog_list_explains_an_unranked_inventory():
+    code, stdout, _ = run_cli("knowledge", "list", "--repo-type", "mlx",
+                              "--limit", "1", "--explain")
     assert code == 0
     result = json.loads(stdout)
-    assert result["selection"]["method"] == "find-lexical-v1"
-    assert result["items"][0]["ref"] == "checkout:case.qwen-ascend-rejected-directions"
-    code, stdout, stderr = run_cli("collect", "--relevance", query, "--kind", "case", "--json")
-    assert code == 0 and "Find ranking" in stderr
-    assert json.loads(stdout)["items"] == result["items"]
-    stderr = run_cli_error("collect", query, *method, "--id", f"package:{SOURCE}")
-    assert "explicit IDs" in stderr
-    stderr = run_cli_error("collect", query, *method, "--relevance", "cache")
-    assert "one" in stderr and "relevance" in stderr
-    stderr = run_cli_error("collect", query, "--relevance-method", "weighted-lexical-v1")
-    assert "find-lexical-v1" in stderr
+    observation = result["retrieval"]
+    assert observation["calls"] == ["knowledge list"]
+    assert observation["selection"]["state"] == "not_requested"
+    assert observation["counts"]["matched"] == 3 and observation["counts"]["returned"] == 1
+    assert result["items"][0]["id"] in observation["items"][0]["ref"]
+
+
+@pytest.mark.parametrize("argv", [
+    ("knowledge", "search", "graph mode"), ("knowledge", "research", "Model"),
+    ("collect", "graph mode"), ("collect", "--relevance", "graph mode"),
+    ("context", "graph mode", "--repo-type", "inferrsi", "--backend", "ascend"),
+    ("collect", "--archive", ".", "--capture-id", "r1", "--relevance", "graph"),
+    ("collect", "--archive", "absent-directory", "--capture-id", "r1",
+     "--relevance", "graph", "--relevance-method", "find-lexical-v1"),
+    ("campaign", "knowledge", "--session", ".", "--query", "graph mode"),
+    ("benchmarks", "session", "knowledge", "--session", ".", "--query", "graph mode"),
+    ("cannbot", "search", "graph mode"), ("mindie", "query", "--input", "query.json"),
+])
+def test_retired_text_queries_point_to_find(argv):
+    assert "find" in run_cli_error(*argv).splitlines()[-1]
+
+
+def test_collect_attachment_cue_keeps_the_explicit_owner():
+    identity = "package:inferrsi.common.skills.calibrate_serving_simulation"
+    code, stdout, _ = run_cli("collect", "--id", identity, "--relevance", "serving",
+                              "--context-bytes", "65536", "--json")
+    assert code == 0
+    result = json.loads(stdout)
+    assert [item["ref"] for item in result["items"]] == [identity]
+    assert result["selection"]["scope"] == "context-resources"
+    assert not result["selection"]["ranking_applied"]
+
+
+def test_exact_capture_keeps_the_pinned_owner_and_its_selected_attachments(tmp_path):
+    from inferrsi.apps.workflows.campaign import verify_capture
+
+    ref = "package:inferrsi.common.skills.video_diffusion_optimization"
+    revision = KnowledgeReader().read(ref).revision
+    options = ["--revision", f"{ref}={revision}", "--context-bytes", "65536",
+               "--relevance-method", "find-lexical-v1"]
+    cue = ["--relevance", "numerical parity"]
+
+    def resources(argv):
+        _, output, _ = run_cli("collect", "--id", ref, *options, *argv, "--json")
+        context, = json.loads(output)["contexts"]
+        assert (context["ref"], context["revision"]) == (ref, revision)
+        return context["resources"]
+
+    complete = resources([])
+    selected = resources(cue)
+    assert [Path(item["path"]).name for item in complete] == ["SKILL.md", "campaign.template.json"]
+    assert selected == complete[:1]
+
+    run_cli("evidence", "init", "--directory", str(tmp_path), "--id", "manual")
+    _, output, _ = run_cli("collect", "--archive", str(tmp_path),
+                           "--capture-id", "one", "--id", ref, *options, *cue)
+    receipt = json.loads(output)
+    raw = (tmp_path / receipt["reference"]["path"]).read_bytes()
+    assert receipt["reference"]["sha256"] == hashlib.sha256(raw).hexdigest()
+    capture, state = verify_capture(raw)
+    assert state == "verified"
+    assert receipt["context"] == capture
+    assert capture["request"]["revisions"] == {ref: revision}
+    assert capture["request"]["relevance"] == "numerical parity"
+    assert capture["request"]["relevance_method"] == "find-lexical-v1"
+    assert capture["retrieval"]["selection"]["state"] == "explicit_ids"
+    assert capture["selection"]["ranking_applied"] is False
+    context, = capture["contexts"]
+    assert (context["ref"], context["revision"]) == (ref, revision)
+    body, = context["resources"]
+    assert body["content"] == selected[0]["content"]
+    assert {"path": complete[1]["path"], "reason": "not_relevant"} in context["omissions"]
 
 
 def test_collect_reports_explicit_no_match_with_omission_reason():
@@ -121,6 +191,107 @@ def test_collect_selects_explicit_checkout_identity():
     line = stdout.strip().splitlines()[0].split("\t")
     assert line[0] == f"checkout:{SOURCE}"
     assert line[1].startswith("sha256:")
+
+
+@pytest.mark.parametrize("authority", ["checkout", "store"])
+@pytest.mark.parametrize("exact", [True, False], ids=["exact", "inventory"])
+@pytest.mark.parametrize("selection", ["host", "standalone", "stale-pin", "release-wheel"])
+def test_collect_and_read_explicit_source_use_their_own_authority(
+    authority, exact, selection, capsys, monkeypatch, tmp_path,
+):
+    identity = f"checkout:{SOURCE}"
+    source_args = ["--skill-root", str(SKILLS)]
+    reader = KnowledgeReader(skill_root=SKILLS)
+    source = reader.read(identity)
+    if authority == "store":
+        source = local_candidate(source)
+        store = KnowledgeStore(tmp_path, skill_root=None)
+        store.create(source)
+        reader = KnowledgeReader(store=store)
+        identity = f"store:{LOCAL}"
+        source_args = ["--store", str(tmp_path)]
+
+    target = tmp_path / "_atomic"
+    generation = build_release(make_author_root(tmp_path), target, permits=allow)
+    bundled_seal = digest((target / SEAL).read_bytes()) if selection == "host" else None
+    monkeypatch.setattr(
+        atomic_generation, "__file__", str(tmp_path / "knowledge/atomic/generation.py"),
+    )
+    if selection == "release-wheel":
+        monkeypatch.delenv("INFERRSI_KNOWLEDGE_GENERATION", raising=False)
+        release_pin = tmp_path / atomic_generation.RELEASE_INTAKE_PIN
+        release_pin.write_bytes((generation + "\n").encode("ascii"))
+        monkeypatch.setattr("inferrsi.apps.cli.files", lambda _package: tmp_path)
+    else:
+        monkeypatch.setenv(
+            "INFERRSI_KNOWLEDGE_GENERATION",
+            generation if selection == "standalone" else f"sha256:{'0' * 64}",
+        )
+
+    def missing_records(*_args):
+        pytest.fail("Explicit knowledge commands must not consult the legacy package catalog")
+
+    monkeypatch.setattr(catalog, "knowledge_records", missing_records)
+    monkeypatch.setattr(knowledge_operations, "knowledge_records", missing_records)
+    monkeypatch.setattr(knowledge_operations, "lookup_record", missing_records)
+    monkeypatch.setattr(knowledge_find, "installed_skill_root", lambda: tmp_path / "absent-library")
+    selectors = (
+        ["--id", identity, "--revision", f"{identity}={source.revision}"]
+        if exact else ["--limit", "1"]
+    )
+    assert main(
+        ["collect", *selectors, *source_args, "--json"],
+        bundled_seal=bundled_seal,
+    ) == 0
+    streams = capsys.readouterr()
+    assert not streams.err
+    result = json.loads(streams.out)
+    assert result["retrieval"]["request"]["sources"] == [authority]
+    [item] = result["items"]
+    assert item["authority"] == authority
+    if exact:
+        assert item["ref"] == identity and item["revision"] == source.revision
+    elif item["ref"] != identity:
+        source = reader.read(item["ref"], revision=item["revision"])
+        identity = item["ref"]
+
+    read_args = ["--revision", item["revision"], *source_args]
+    assert main(["read", item["ref"], *read_args], bundled_seal=bundled_seal) == 0
+    streams = capsys.readouterr()
+    assert not streams.err
+    assert json.loads(streams.out) == {**source.view(), "ref": identity}
+
+    path = source.metadata["entrypoint"]
+    pages = read_pages(
+        "read", source.metadata["id"], *read_args, "--resource", path, "--omit-resources",
+        bundled_seal=bundled_seal,
+    )
+    assert all((page["ref"], page["revision"]) == (identity, source.revision) for page in pages)
+    assert all("resources" not in page for page in pages)
+    assert b"".join(page["content"].encode() for page in pages) == source.content[path]
+
+    with pytest.raises(SystemExit) as missing:
+        main(["read", f"package:{SOURCE}", *read_args], bundled_seal=bundled_seal)
+    assert missing.value.code == 2
+    streams = capsys.readouterr()
+    assert not streams.out and f"Unknown identity: package:{SOURCE}" in streams.err
+
+    if exact and selection in {"host", "release-wheel"}:
+        assert main([
+            "find", "calibrate serving simulation", *source_args,
+            "--decision-cards", "--no-external", "--json",
+        ], bundled_seal=bundled_seal) == 0
+        streams = capsys.readouterr()
+        assert not streams.err
+        hits = json.loads(streams.out)["items"]
+        assert all(hit["authority"] == authority for hit in hits)
+        hit, = (hit for hit in hits if (hit.get("decision_card") or {}).get("ref") == identity)
+        assert hit["decision_card"]["revision"] == source.revision
+        assert main(hit["read_args"], bundled_seal=bundled_seal) == 0
+        streams = capsys.readouterr()
+        assert not streams.err
+        found = json.loads(streams.out)
+        assert (found["ref"], found["revision"]) == (identity, source.revision)
 
 
 def test_read_returns_bundle_view_and_rejects_wrong_revision():
@@ -145,43 +316,49 @@ def test_material_delivers_procedure_and_exact_resource_preserves_raw_source(aut
         KnowledgeStore(tmp_path, skill_root=SKILLS).create(local_candidate(source))
         identity = f"store:{LOCAL}"
         source_args += ["--store", str(tmp_path)]
-    code, stdout, stderr = run_cli("read", identity, "--material", "--omit-resources", *source_args)
-    assert code == 0, stderr
-    view = json.loads(stdout)
-    code, stdout, stderr = run_cli(
+    procedure_pages = read_pages("read", identity, "--material", "--omit-resources", *source_args)
+    view = procedure_pages[0]
+    raw_pages = read_pages(
         "read", identity, "--revision", view["revision"], "--resource", view["entrypoint"],
         "--omit-resources", *source_args,
     )
-    assert code == 0, stderr
-    raw = json.loads(stdout)["content"].encode("utf-8")
-    delivered = view["content"].encode("utf-8")
+    assert raw_pages[0]["revision"] == view["revision"]
+    raw = b"".join(page["content"].encode("utf-8") for page in raw_pages)
+    delivered = b"".join(page["content"].encode("utf-8") for page in procedure_pages)
     assert b"  inferrsi: |" in raw and b"  inferrsi: |" not in delivered
     assert raw.split(b"---", 2)[2] == delivered.split(b"---", 2)[2]
-    proof = view["content_view"]
-    assert proof["locator"] == "skill-procedure"
-    assert proof["source_sha256"] == hashlib.sha256(raw).hexdigest()
-    assert proof["sha256"] == hashlib.sha256(delivered).hexdigest()
-    assert delivered == b"".join(raw[start:end] for start, end in proof["source_byte_ranges"])
+    source_digest = hashlib.sha256(raw).hexdigest()
+    for page in procedure_pages:
+        proof = page["content_view"]
+        content = page["content"].encode("utf-8")
+        assert proof["locator"] == ("byte-range" if "content_range" in page else "skill-procedure")
+        assert proof["source_sha256"] == source_digest
+        assert proof["sha256"] == hashlib.sha256(content).hexdigest()
+        assert content == b"".join(raw[start:end] for start, end in proof["source_byte_ranges"])
 
 
 @pytest.mark.parametrize("identity", [
     "package:vllm_omni.common.diffusion.step_state_and_output_validation",
     "package:inferrsi.common.skills.calibrate_serving_simulation",
 ])
-def test_read_can_omit_inventory_without_changing_material_or_revision(identity):
-    args = ("read", identity, "--material")
-    code, stdout, stderr = run_cli(*args)
+def test_read_lists_inventory_separately_from_material(identity):
+    pages = read_pages("read", identity, "--material")
+    assert all("resources" not in page and "required_resources" not in page for page in pages)
+    pinned = ("read", identity, "--revision", pages[0]["revision"])
+    code, stdout, stderr = run_cli(*pinned)
     assert code == 0, stderr
-    full = json.loads(stdout)
-    assert "record.json" in full["resources"]
-    assert "content_view" not in full
-    assert full["resources"]["record.json"] == hashlib.sha256(full["content"].encode()).hexdigest()
-    assert full["required_resources"]
+    inventory = json.loads(stdout)
+    assert inventory["revision"] == pages[0]["revision"]
+    assert "content" not in inventory
+    assert inventory["entrypoint"] == "record.json"
+    content = b"".join(page["content"].encode("utf-8") for page in pages)
+    assert inventory["resources"]["record.json"] == hashlib.sha256(content).hexdigest()
+    assert inventory["required_resources"]
 
-    code, stdout, stderr = run_cli(*args, "--omit-resources", "--revision", full["revision"])
+    code, stdout, stderr = run_cli(*pinned, "--omit-resources")
     assert code == 0, stderr
     assert json.loads(stdout) == {
-        key: value for key, value in full.items()
+        key: value for key, value in inventory.items()
         if key not in ("resources", "required_resources")
     }
 
@@ -290,11 +467,13 @@ def test_malformed_revision_pairs_are_input_errors():
 
 
 def test_collect_material_appears_in_text_and_json_modes():
-    code, stdout, _ = run_cli("collect", "Qwen", "--limit", "1", "--material")
+    args = ("collect", "--id", "package:inferrsi.common.skills.calibrate_serving_simulation",
+            "--material")
+    code, stdout, _ = run_cli(*args)
     assert code == 0
     assert "--- begin content package:" in stdout
     assert "--- end content package:" in stdout
-    _, json_stdout, _ = run_cli("collect", "Qwen", "--limit", "1", "--material", "--json")
+    _, json_stdout, _ = run_cli(*args, "--json")
     envelope = json.loads(json_stdout)
     assert envelope["items"][0]["content"]
 
@@ -310,9 +489,9 @@ def _escaped(value: str) -> str:
 
 
 def test_collect_text_lines_match_the_json_envelope():
-    code, stdout, _ = run_cli("collect", "Qwen", "--limit", "2")
+    code, stdout, _ = run_cli("collect", "--limit", "2")
     assert code == 0
-    _, json_stdout, _ = run_cli("collect", "Qwen", "--limit", "2", "--json")
+    _, json_stdout, _ = run_cli("collect", "--limit", "2", "--json")
     items = json.loads(json_stdout)["items"]
     assert len(items) >= 1
     # Item lines are the ones whose second field is the content revision.
@@ -337,7 +516,7 @@ def test_collect_text_lines_match_the_json_envelope():
 
 
 def test_collect_reports_no_match_omissions_and_collisions_in_text_mode(tmp_path):
-    code, stdout, _ = run_cli("collect", "zzcollectnomatchqvf")
+    code, stdout, _ = run_cli("collect", "--kind", "case", "--repo-type", "mlx")
     assert code == 0
     assert stdout.strip() == (
         "no_match\tnothing selected from the requested sources; "

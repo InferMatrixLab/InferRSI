@@ -1,0 +1,196 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "Strata family contracts and constrained inference search",
+    "summary": "Separate model-family geometry, expert residency, KV/state and speculative verification before selecting settings or implementation changes.",
+    "applicability": {
+      "hardware": [],
+      "software": [
+        "Niko1221/Strata source snapshot 296b59d2f73c8f04a805df29c2fa97655adace78"
+      ],
+      "conditions": [
+        "Identify the selected model family, numerical contract, hardware topology and workload.",
+        "Inspect effective startup settings and family-specific implementation before treating a documented option as supported."
+      ]
+    },
+    "limitations": [
+      "Do not transfer Flash-Next dimensions or backend assumptions to Qwen3.6.",
+      "Approximate expert skipping and numerical changes require a separate quality contract.",
+      "This indexed abstract links to the complete English skill and source evidence; it is imported guidance, not a benchmark result.",
+      "Accelerator execution, real-model quality and service performance remain unverified for this import. Qualify each target revision, model, backend and workload separately."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "strata",
+    "backend": "common",
+    "scenario": "llm.*",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/strata.common.llm.architecture_search_space.json",
+        "sha256": "78ae2ba868ca225d2e80a545c684d012aaa34cd780bb18dd7ed1ddb10e94acfb"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/geometry.hpp#L20-L76",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/expert_cache.hpp#L37-L134",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/verify.hpp#L1-L21",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "attribution": [
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/geometry.hpp#L20-L76",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/expert_cache.hpp#L37-L134",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      },
+      {
+        "url": "https://github.com/Niko1221/Strata/blob/296b59d2f73c8f04a805df29c2fa97655adace78/include/strata/core/verify.hpp#L1-L21",
+        "type": "source",
+        "commit": "296b59d2f73c8f04a805df29c2fa97655adace78",
+        "accessed_at": "2026-10-14"
+      }
+    ],
+    "id": "strata.common.llm.architecture_search_space",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "data/skill_library/systems/engines/strata/sub-skills/design-space/SKILL.md",
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:strata.common.llm.architecture_search_space.original",
+          "revision": "sha256:a83a6a0702b6d287e68f02b296c8f1d4e6e4a754396edeecfa40c8ec333c6c5a"
+        },
+        "identity": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.identity",
+          "revision": "sha256:daa2d969e095c07d0585fd44f89ce7bbb563bf33f4e56c977d32b69533678d59"
+        },
+        "status": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.status",
+          "revision": "sha256:aafc3c4d652fc1d228bc377c96a63d611d1a943cdd5c422ce7ebe1de43a06826"
+        },
+        "summary": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.summary",
+          "revision": "sha256:484b27a130ee8da88a7e86a5f0ed71c7f312acab87b09654d0ceb82ed2b8e3cd"
+        },
+        "translation": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.translation",
+          "revision": "sha256:3a00256894a4a078d7216e67a641f083d53ac6f28ca69c16e75e9db764eed4dd"
+        },
+        "identity-2": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.identity-2",
+          "revision": "sha256:c057752efc771cb429d027f3cf4d325d26146b50404859488ca61fec6db20f72"
+        },
+        "sources": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.sources",
+          "revision": "sha256:40c6feeda081b9fd7db34dfbe4297aa343a9c8220b09b6e5deefa35e585f699e"
+        },
+        "skill-documents": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.skill-documents",
+          "revision": "sha256:8c2d57f39f2653f96143f9fdcbb86a4a179b70e3de0756a12a9a361603fc2b7c"
+        },
+        "scope": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.scope",
+          "revision": "sha256:265060c6a1206fbede45d40864a90dade50bde3a4fa98416e58f857af5f0d275"
+        },
+        "actions": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.actions",
+          "revision": "sha256:2b5121cefba05e4fa48a865f67671af141f321ed7338353c11b5dd3d5605dd92",
+          "requires": [
+            "scope",
+            "limits",
+            "verification",
+            "sources",
+            "status"
+          ]
+        },
+        "validation": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.validation",
+          "revision": "sha256:a5ac760038809df22870a7753a2a6d3f54aec9516555890ef6f2a475b720cf5e"
+        },
+        "limits": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.limits",
+          "revision": "sha256:24613df6a82d1b4f6683621d48958ccea25ffb6bc7104db6b5b47e32807eb140"
+        },
+        "verification": {
+          "ref": "package:strata.common.llm.architecture_search_space.original.verification",
+          "revision": "sha256:512e78341c459e49e3be08e4235e5f9705603d884767df3554009f407c291068"
+        },
+        "attachment-1": {
+          "ref": "package:engine-directory.strata.design-space-guide.original",
+          "revision": "sha256:ba9ee4b4e7cd3e0ec7919e280fb95b24ad845cdb1637a1737fcb7acac73f5128"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary",
+            "identity-2",
+            "verification"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "attachment-1",
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "record_resources": {
+    "record.json": "original",
+    "data/skill_library/systems/engines/strata/sub-skills/design-space/SKILL.md": "attachment-1"
+  }
+}

@@ -71,6 +71,15 @@ window.InferRSIKnowledge={create({getData,getLanguage,openRun}){
   function trace(box,raw,scope='capture'){
     const c=captureById(raw.context_id)||raw, o=c.trace||{},request=o.request||c.request||{},selection=o.selection||{};
     const root=el('div');root.className='kt-view';box.append(root);
+    const delivery=c.context_delivery;
+    if(delivery){
+      const returned=delivery.items_returned;
+      p(root,tr(`${returned} items returned · 0 contexts delivered · 0 UTF-8 bytes`,
+        `返回 ${returned} 条 · 交付 0 组上下文 · 0 UTF-8 字节`),'kt-note');
+      const retry=delivery.retry;
+      if(retry)p(root,tr(`Retry one item with a ${retry.required_bytes}-byte budget`,
+        `使用 ${retry.required_bytes} 字节预算重试一条`)+` · ${retry.ref} @ ${retry.revision}`,'kt-note');
+    }
     fold(root,tr('Retrieval path and ranking','检索路径与排序')+' · '+c.context_id,scope+':'+c.context_id,b=>{
       p(b,captureTerms(c)||tr('No search terms recorded.','未记录检索词。'),'kt-query');
       if(c.purpose)p(b,c.purpose);
@@ -168,16 +177,68 @@ window.InferRSIKnowledge={create({getData,getLanguage,openRun}){
       links(b,s.links,s.path);
     });
   }
+  function roundUsage(box,attempts){
+    if(!attempts.length)return;
+    const format=new Intl.NumberFormat(getLanguage());
+    const token=value=>value==null?tr('Unknown','未知'):format.format(value);
+    const headers=[
+      tr('Round','轮次'),tr('Attempt','尝试'),tr('Input','输入'),tr('Cached input','缓存输入'),
+      tr('Uncached input','未缓存输入'),tr('Output','输出'),tr('Total','总计'),tr('Receipt','凭据'),
+    ];
+    const rows=attempts.map(({round,attempt_id,tokens,source})=>[
+      'R'+round,attempt_id,token(tokens?.input_tokens),token(tokens?.cached_input_tokens),
+      token(tokens?.uncached_input_tokens),token(tokens?.output_tokens),
+      token(tokens?.total_tokens),source,
+    ]);
+    fold(box,tr('Managed search attempt tokens','受管搜索尝试 token 用量'),'round-usage',b=>{
+      p(b,tr('Caller-exported tokens cover each attempt. Total counts input and output. Cached input is included in input.',
+        '调用方按尝试提供 token 用量。总计为输入与输出之和，缓存输入已计入输入。'),'kt-note');
+      table(b,headers,rows);
+    });
+  }
   function render(){
     const root=document.getElementById('knowledge-navigation');if(!root)return;
     root.replaceChildren();root.classList.add('kt-view');root.setAttribute('data-no-translate','');
-    const data=getData().knowledge_trace||{}, captures=data.retrievals||[],searches=data.searches||[];
+    const view=getData(),data=view.knowledge_trace||{}, captures=data.retrievals||[],searches=data.searches||[];
+    const service=view.sequential_optimization||view.service_optimization, deliveries=service?view.managed_retrievals||[]:[];
+    const usage=view.round_token_usage||[];
     const title=tr('Knowledge trace','知识检索 Trace');
-    if(navLink){navLink.textContent=title;navLink.hidden=!captures.length&&!searches.length;}
+    if(navLink){navLink.textContent=title;navLink.hidden=!service&&!captures.length&&!searches.length&&!usage.length;}
     fold(root,title,'navigation',box=>{
-      const rounds=[...new Set([...searches.map(s=>s.round),...captures.flatMap(c=>(c.links||[]).map(l=>l.round))])].sort((a,b)=>a-b);
+      const rounds=[...new Set([
+        ...searches.map(s=>s.round),...captures.flatMap(c=>(c.links||[]).map(l=>l.round)),
+        ...deliveries.map(d=>d.round),...usage.map(a=>a.round),
+      ].filter(Number.isInteger))].sort((a,b)=>a-b);
       if(round && !rounds.includes(Number(round)))round='';
       const control=el('select');control.setAttribute('aria-label',tr('Knowledge round','知识轮次'));control.append(new Option(tr('All rounds','全部轮次'),''));rounds.forEach(n=>control.append(new Option('R'+n,String(n))));control.value=round;control.onchange=()=>{round=control.value;selected=null;render();};box.append(control);
+      roundUsage(box,usage.filter(a=>!round||a.round===Number(round)));
+      if(service){
+        const visible=deliveries.filter(d=>!round||d.round===Number(round));
+        if(!visible.length)p(box,tr('No retrieval capture recorded.','未记录检索快照。'));
+        for(const delivery of visible){
+          const detail=fold(box,delivery.query||delivery.path,'service:'+delivery.path,part=>{
+            const label=Number.isInteger(delivery.round)?'R'+delivery.round:tr('Round not recorded','轮次未记录');
+            p(part,label+' · '+delivery.path,'kt-note');
+            if(delivery.search_ref)p(part,tr('Find receipt','检索凭据')+' · '+delivery.search_ref,'kt-note');
+            if(delivery.state==='unavailable'){
+              p(part,tr('Retrieval capture is unavailable.','检索快照不可用。'),'kt-warning');
+              return;
+            }
+            const countLabel=delivery.retained_only?tr('Retained contexts','已留存上下文'):tr('Returned items','返回条目');
+            p(part,countLabel+' · '+delivery.items.length);
+            const list=el('ul');part.append(list);
+            for(const item of delivery.items){
+              const row=el('li');list.append(row);
+              p(row,[item.title||item.ref,item.revision].filter(Boolean).join(' · '));
+              if(delivery.kind!=='knowledge_search'){
+                p(row,item.delivered?tr('Context assembled','正文已装配'):tr('Context omitted','正文被省略'),'kt-note');
+              }
+            }
+          });
+          detail.dataset.serviceDelivery=delivery.path;
+        }
+        return;
+      }
       const visible=captures.filter(c=>!round || c.links?.some(l=>l.round===Number(round)) || searches.some(s=>s.round===Number(round) && s.context_ids?.includes(c.context_id)));
       if(selected && !visible.some(c=>c.context_id===selected)){p(box,tr('Selection no longer available','所选记录已不可用'),'kt-warning');selected=null;}
       if(!visible.length)p(box,tr('No retrieval capture recorded.','未记录检索快照。'));
@@ -210,7 +271,19 @@ window.InferRSIKnowledge={create({getData,getLanguage,openRun}){
     }
   }
   function backLinks(box,row){
-    if(!row)return;const all=getData().knowledge_trace||{};
+    if(!row)return;const view=getData(),all=view.knowledge_trace||{};
+    if(row.service_attempt){
+      const section=el('div');section.className='kt-view';section.setAttribute('data-no-translate','');box.append(section);
+      const deliveries=(view.managed_retrievals||[]).filter(d=>row.service_attempt.available_contexts.includes(d.path));
+      p(section,tr('Retrieval snapshots available at submission','提交时可用的检索快照'));
+      if(!deliveries.length)p(section,tr('No explicit knowledge association recorded.','未记录明确的知识关联。'),'kt-note');
+      for(const delivery of deliveries)button(section,delivery.query||delivery.path,()=>{
+        round='';opened.add('navigation');opened.add('service:'+delivery.path);render();
+        const entry=[...document.querySelectorAll('[data-service-delivery]')].find(node=>node.dataset.serviceDelivery===delivery.path);
+        entry?.querySelector('summary').focus();entry?.scrollIntoView({block:'start'});
+      });
+      return;
+    }
     const captures=(all.retrievals||[]).filter(c=>c.links?.some(l=>l.state==='linked' && l.experiment_id===row.experiment_id));
     const searches=(all.searches||[]).filter(s=>s.links?.some(l=>l.state==='linked' && l.experiment_id===row.experiment_id));
     const section=el('div');section.className='kt-view';section.setAttribute('data-no-translate','');box.append(section);

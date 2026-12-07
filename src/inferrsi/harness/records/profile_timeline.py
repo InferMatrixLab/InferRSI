@@ -15,6 +15,7 @@ import os
 import re
 import stat
 import uuid
+import zlib
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
@@ -141,15 +142,20 @@ def _lane(e: dict) -> tuple:
     return (_kind(str(e.get("cat", ""))), str(e.get("pid", "?"))[:48], str(e.get("tid", "?"))[:48])
 
 
+def _invalid_constant(token):
+    raise ValueError(f"invalid JSON number {token}")
+
+
 class _TraceReader:
     """Incremental JSON reader. Decode one top-level field or trace event at a time."""
 
-    def __init__(self, stream):
+    def __init__(self, stream, *, strict=False):
         self.stream = stream
         self.buf = ""
         self.pos = 0
         self.read_chars = 0
-        self.decoder = json.JSONDecoder()
+        self.decoder = (json.JSONDecoder(parse_constant=_invalid_constant) if strict
+                        else json.JSONDecoder())
 
     def more(self):
         self.buf = self.buf[self.pos:]
@@ -191,17 +197,29 @@ class _TraceReader:
                 return value
 
 
-def _events(stream):
-    r = _TraceReader(stream)
+def _events(stream, *, metadata=None):
+    r = _TraceReader(stream, strict=metadata is not None)
+    seen = set()
+
+    def read_field(key):
+        value = r.value()
+        if metadata is not None and key in metadata:
+            if key in seen:
+                raise ValueError("duplicate trace metadata field")
+            seen.add(key)
+            metadata[key] = value
+
     wrapped = r.peek() == "{"
     if wrapped:
         r.token("{")
         while r.peek() != "}":
             key = r.value()
+            if metadata is not None and not isinstance(key, str):
+                raise ValueError("expected a trace object key")
             r.token(":")
             if key == "traceEvents":
                 break
-            r.value()
+            read_field(key)
             if r.peek() == "}":
                 break
             r.token(",")
@@ -221,28 +239,35 @@ def _events(stream):
     if wrapped:
         while r.peek() == ",":
             r.token(",")
-            r.value()
+            key = r.value()
+            if metadata is not None and (not isinstance(key, str) or key == "traceEvents"):
+                raise ValueError("invalid or duplicate trace object key")
             r.token(":")
-            r.value()
+            read_field(key)
         r.token("}")
     if r.peek():
         raise ValueError("unexpected trailing profile data")
 
 
-def _compile(raw: bytes, compressed: bool) -> tuple[dict, bytes]:
+def iter_profile_events(raw: bytes, compressed: bool, *, metadata: dict | None = None):
+    """Stream the events of one Chrome trace through the bounded JSON reader."""
     source = io.BytesIO(raw)
     binary = gzip.GzipFile(fileobj=source) if compressed else source
-    names, lanes, rows = {}, {}, []
     with io.TextIOWrapper(binary, encoding="utf-8-sig") as stream:
-        for e in _events(stream):
-            if not _duration(e):
-                continue
-            identity = _lane(e)
-            if identity not in lanes and len(lanes) >= _MAX_LANES:
-                raise ValueError("profile exceeds 512 lanes")
-            name = str(e.get("name", "unnamed"))
-            rows.append((lanes.setdefault(identity, len(lanes)), names.setdefault(name, len(names)),
-                         e["ts"], e["dur"]))
+        yield from _events(stream, metadata=metadata)
+
+
+def compile_profile_trace(raw: bytes, compressed: bool) -> tuple[dict, bytes]:
+    names, lanes, rows = {}, {}, []
+    for e in iter_profile_events(raw, compressed):
+        if not _duration(e):
+            continue
+        identity = _lane(e)
+        if identity not in lanes and len(lanes) >= _MAX_LANES:
+            raise ValueError("profile exceeds 512 lanes")
+        name = str(e.get("name", "unnamed"))
+        rows.append((lanes.setdefault(identity, len(lanes)), names.setdefault(name, len(names)),
+                     e["ts"], e["dur"]))
     if not rows:
         raise ValueError("trace has no complete duration events")
     start = min(t for _, _, t, _ in rows)
@@ -310,7 +335,16 @@ def _compile(raw: bytes, compressed: bool) -> tuple[dict, bytes]:
     return summary, buffer.getvalue()
 
 
-def _put(path, data):
+def chrome_trace_overview(raw: bytes, *, compressed: bool) -> dict:
+    """Preserve the overview and gzip error semantics of both Chrome v1 decoders."""
+    try:
+        overview, _ = compile_profile_trace(raw, compressed)
+    except (EOFError, gzip.BadGzipFile, zlib.error) as exc:
+        raise ValueError("invalid compressed profile") from exc
+    return overview
+
+
+def publish_immutable_profile_artifact(path: Path, data: bytes) -> None:
     # Content-addressed artifacts are never replaced. Publish by hard link.
     tmp = path.with_name("." + uuid.uuid4().hex + ".tmp")
     try:
@@ -339,18 +373,18 @@ def attach_profile(root: Path, *, capture_id: str, source: str, review: Path) ->
     raw = _raw(_profile_path(root, source))
     digest = hashlib.sha256(raw).hexdigest()
     try:
-        summary, full = _compile(raw, source.endswith(".gz"))
+        summary, full = compile_profile_trace(raw, source.endswith(".gz"))
     except EOFError as exc:
         raise ValueError("truncated compressed profile") from exc
     compact_hash = hashlib.sha256(full).hexdigest()
     compact = f"profiles/{compact_hash}.events.json.gz"
-    _put(root / compact, full)
+    publish_immutable_profile_artifact(root / compact, full)
     details = {**meta, "id": capture_id, **summary,
                "source": {"path": source, "sha256": digest, "events_path": compact,
                           "events_sha256": compact_hash}}
     body = json.dumps(details, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
     summary_hash = hashlib.sha256(body).hexdigest()
-    _put(root / "profiles" / f"{summary_hash}.summary.json", body)
+    publish_immutable_profile_artifact(root / "profiles" / f"{summary_hash}.summary.json", body)
     entry = {"id": capture_id, "summary_sha256": summary_hash}
     _append_index(root / _INDEX, (json.dumps(entry) + "\n").encode())
     return entry

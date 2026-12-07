@@ -84,10 +84,10 @@ src/inferrsi/knowledge/data/skill_library/
   <category>/<id>/SKILL.md           Procedure; frontmatter holds provenance, state and relationships
   <category>/<id>/references/        Owner's mechanisms, readsets and comparisons
   <category>/<id>/cases/             Owner's scoped cases (optional)
-src/inferrsi/knowledge/catalog.py    Installed knowledge reader
-src/inferrsi/knowledge/skill_catalog.py  Packaged or custom-root skill reader
+src/inferrsi/knowledge/atomic/source_catalog.py    Installed knowledge reader
+src/inferrsi/knowledge/atomic/skill_catalog.py  Packaged or custom-root skill reader
 src/inferrsi/knowledge/data/skill_library/records/<stable-id>.json   Authored engineering findings
-src/inferrsi/knowledge/data/skill_library/config/                    Aliases and research profiles
+src/inferrsi/knowledge/data/skill_library/config/                    Query aliases
 src/inferrsi/knowledge/data/skill_library/_compiled/                 Generated YAML headers and Git provenance
 src/inferrsi/resources/repo_packs/<repo-type>.json                   Target descriptor, read by repository_pack
 evidence/<campaign-id>/             Frozen plans, results, patches and validators
@@ -282,7 +282,7 @@ Complete procedures, references and cases are packaged together. Browse by
 system, engineering task, workflow or prior outcome. Backend is recorded independently. The 21 engine and research-router skills
 use the same ownership layout under `systems/engines/<engine>/` and
 `workflows/research/inference-engine-research/`, including their sub-skills and references.
-The library contains 152 `SKILL.md` files, all in English. The registered
+The library contains 153 `SKILL.md` files, all in English. The registered
 [Lithos Metal candidate](../src/inferrsi/knowledge/data/skill_library/systems/engines/lithos-metal/SKILL.md)
 adds three owner-local subskills for compiler/fusion, generation state and
 serving/cache contracts; it adds no executable repository target.
@@ -290,12 +290,12 @@ The collection overview, import notes and source manifest belong to the research
 workflow's references; Strata design-space analysis belongs to Strata. The library root holds the registry, configuration, compiled inputs, authored findings and skill directories.
 
 The [runtime catalog](../src/inferrsi/knowledge/data/skill_library/README.md)
-projects the 89 registered skills into the contribution catalog. Its records
+projects the 90 registered skills into the contribution catalog. Its records
 use `inferrsi.<backend>.skills.<name_with_underscores>` IDs, with `ascend` and
 `cuda` for scopes that depend on those backends and `common` for the remaining skills.
 Each `skill_documents.original` points to the full packaged procedure. The
 `skills` CLI retains the original hyphenated skill IDs and defaults to this
-89-ID registry; engine procedures remain available through library navigation
+90-ID registry; engine procedures remain available through library navigation
 and catalog document pointers.
 
 The registered [PyTorch](../src/inferrsi/knowledge/data/skill_library/systems/frameworks/pytorch/pytorch/SKILL.md)
@@ -327,7 +327,7 @@ retained Apple feasibility/header-inventory research. Its source-derived
 candidate state and imported header observations remain separate from native
 execution, media quality, target memory and performance qualification.
 
-Use `inferrsi knowledge search --repo-type inferrsi --limit 100` to list installed
+Use `inferrsi knowledge list --repo-type inferrsi --limit 100` to list installed
 package records in stable ID order. A text query uses Find to rank eligible
 package records and returns the original catalog JSON. `knowledge show` reads
 that JSON by exact ID. Catalog JSON and full package bundle reads need no YAML

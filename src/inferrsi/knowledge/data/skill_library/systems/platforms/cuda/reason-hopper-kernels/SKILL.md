@@ -221,7 +221,9 @@ Confirm the actual instruction path. Hopper WGMMA needs an architecture-specific
 SM90a compilation path; a device-family label, a package import or a generic
 SM90 dispatch guard does not prove that path was built or selected. Do not map
 Blackwell tcgen05, TMEM, hardware block-scaled MMA, CLC or two-SM MMA recipes to
-Hopper. Hopper thread-block clusters and TMA multicast are separate capabilities.
+Hopper; for Blackwell SM100/SM100a kernels, route to
+[reason-blackwell-kernels](../reason-blackwell-kernels/SKILL.md). Hopper
+thread-block clusters and TMA multicast are separate capabilities.
 
 ## Choose the next discriminating check
 
@@ -235,8 +237,14 @@ Hopper. Hopper thread-block clusters and TMA multicast are separate capabilities
 
 For attention, start with
 [diagnose-attention-bottlenecks](../diagnose-attention-bottlenecks/SKILL.md) for
-online-softmax, mask, forward/backward and quality obligations; use this owner's
-references only for the selected Hopper mechanism. General kernel lifecycle and
+online-softmax, mask, forward/backward and quality obligations, or
+[reason-mla-kernels](../reason-mla-kernels/SKILL.md) for CUDA MLA / FlashMLA /
+token-level top-k DeepSeek Sparse Attention (DSA) and Batch-MLA contracts; for Fused MoE
+grouped layouts, MoE-grouped scaling factors, modular prepare/experts/finalize
+padding, and DeepEP SM-budget/skew boundaries, route to
+[reason-moe-kernels](../reason-moe-kernels/SKILL.md). Use this owner's
+references for the underlying dense Hopper mechanism and general grouped
+scheduling concepts. General kernel lifecycle and
 measurement remain with
 [kernel-writing-guide](../../../../playbooks/optimization/kernel-writing-guide/SKILL.md).
 

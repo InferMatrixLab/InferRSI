@@ -68,6 +68,7 @@ Parameterized or manual acceptance runs are issue-scoped; they are not the defau
 ## RSI contract
 
 - **Resolve acceptance criteria** — preserve user-supplied criteria; when absent, use [performance-ceiling-analysis](src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md) to derive evidence-backed campaign targets. Retain partial requirements and derive only missing fields; unresolved evidence stays explicit.
+- **Check performance target feasibility** — review supplied and derived gains against repeated baseline measurements and calibrated attainable performance for the same workload. New project campaigns require the [target review](docs/guides/optimization-workflow-unification.md#performance-target-review) before freezing. Preserve the requested goal and report missing evidence or an unsupported target.
 - **Freeze gates before search** — checklist and `validator/` locked in `plan/` before Phase 3 candidate experiments ([validation levels](docs/contributing.md#validation-levels)).
 - **One plane per campaign step** — change only the declared SIAS plane of the target system per step: `harness` | `model` | `infra`. These planes are not InferRSI packages.
 - **Emit RunSpec snapshots** — record repo × revision × backend × device × model × scenario (`contracts/runspec.py`, campaign `plan/`).
@@ -99,6 +100,10 @@ Portable operator guidance and candidate procedures live in the [skill library](
 Benchmark comparisons, ordinary project optimization and packaged optimization
 tasks each have one entry workflow; see
 [optimization requests](docs/guides/operations.md#optimization-requests).
+For interactive project performance work, collect the numeric performance goal,
+benchmark and quantitative quality gate through [task intake](docs/guides/task-intake.md).
+Read back the complete task brief and obtain a separate approval on a native
+question card before measurement or candidate edits.
 
 ## Dev smoke (local)
 

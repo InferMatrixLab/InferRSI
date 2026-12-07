@@ -1,0 +1,101 @@
+"""Follow a sealed Find hit through the public managed-session CLI."""
+
+import hashlib
+import json
+
+import pytest
+
+from inferrsi.apps import cli
+from inferrsi.harness.records import atomic_capture, knowledge_capture
+from inferrsi.knowledge import atomic_generation
+from tests.apps.test_optimization_session import session as session
+from tests.apps.test_optimization_session import task as task
+from tests.fixtures.diagnosis import diagnosis_args
+from tests.knowledge.test_atomic_generation import build_release, make_author_root, write_json
+from tests.knowledge.test_atomic_reader import allow, excerpt
+
+
+def test_scoped_sealed_find_and_read(session, tmp_path, monkeypatch, capsys):
+    author = make_author_root(tmp_path)
+    original_atom = excerpt("L3")
+    original_bytes = original_atom.content["roofline-example.json"]
+    original_name = "references/roofline-example.json"
+    descriptor_path = author / "compositions/analysis-example.json"
+    descriptor = json.loads(descriptor_path.read_text(encoding="utf-8"))
+    fields = descriptor["metadata"]
+    fields["sources"].extend(original_atom.metadata["sources"])
+    composition = fields["composition"]
+    composition["skill"]["resources"][original_name] = "ceiling-l3"
+    composition["routes"]["original"] = {"layer": "L3", "required": ["ceiling-l3"]}
+    composition["routes"]["steps"].pop("when")
+    descriptor["host_original_resources"] = {original_name: "ceiling-l3"}
+    write_json(descriptor_path, descriptor)
+    generation = build_release(author, tmp_path / "_atomic", permits=allow)
+    monkeypatch.setattr(atomic_generation, "__file__", str(
+        tmp_path / "knowledge" / "atomic" / "generation.py",
+    ))
+    monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", generation)
+
+    def run(arguments):
+        assert cli.main(arguments) == 0
+        return json.loads(capsys.readouterr().out)
+
+    def reject(arguments, message):
+        before = (session / "state.json").read_bytes()
+        with pytest.raises(SystemExit) as failure:
+            cli.main(arguments)
+        assert failure.value.code == 2
+        assert message in capsys.readouterr().err
+        assert (session / "state.json").read_bytes() == before
+
+    found = run(["find", "analysis-example", "--kinds", "skill", "--limit", "1",
+                 "--session", str(session), "--no-external"])
+    search_ref = found["reference"]["path"]
+    search = knowledge_capture.read_retained(session, found["reference"])
+    assert found["knowledge_generation"] == search["request"]["knowledge_generation"] == generation
+    hit, = found["items"]
+    assert hit["material_ref"] == "package:entry-analysis-example"
+    navigation = run(hit["read_args"])
+    assert navigation["receipt"]["selection"]["layer"] == "L0"
+    assert navigation["search_ref"] == search_ref
+
+    decision = run([*hit["read_args"], "--layer", "L1"])
+    assert decision["receipt"]["status"] == "delivered"
+    instructions = run([*hit["read_args"], "--layer", "L2", "--max-bytes", "2383"])
+    assert instructions["receipt"]["status"] == "delivered"
+    assert {row["layer"] for row in instructions["receipt"]["delivered"]} == {"L1", "L2"}
+    short = run([*hit["read_args"], "--layer", "L2", "--max-bytes", "2382"])
+    assert short["receipt"]["status"] == "over_budget"
+    assert not short["receipt"]["delivered"] and not short["context"]["contexts"]
+
+    original = [*hit["read_args"], "--resource", original_name]
+    delivered = run([*original, "--max-bytes", str(len(original_bytes))])
+    assert delivered["receipt"]["status"] == "delivered"
+    assert delivered["knowledge_generation"] == generation
+    assert delivered["receipt"]["selection"]["resource"] == original_name
+    assert delivered["receipt"]["selection"]["layer"] == "L3"
+    saved = knowledge_capture.read_retained(session, delivered["reference"])
+    resource, = saved["contexts"][0]["resources"]
+    assert knowledge_capture.resource_bytes(resource) == original_bytes
+    assert resource["sha256"] == hashlib.sha256(original_bytes).hexdigest()
+    atomic_capture.verify_stored(saved)
+    assert knowledge_capture.verify_capture(
+        (session / delivered["reference"]["path"]).read_bytes(),
+    )[0] == saved
+    refused = run([*original, "--max-bytes", str(len(original_bytes) - 1)])
+    assert refused["receipt"]["status"] == "over_budget"
+    assert refused["context"]["contexts"] == []
+    absent = run([*hit["read_args"], "--resource", "assets/missing.bin"])
+    assert absent["receipt"]["status"] == "resource_unavailable"
+    assert absent["context"]["contexts"] == []
+    contexts = json.loads((session / "state.json").read_text())["contexts"]
+    assert [context["search_ref"] for context in contexts[1:]] == [search_ref] * 7
+
+    altered = list(hit["read_args"])
+    altered[altered.index("--revision") + 1] = "wrong-revision"
+    reject(altered, "hit and revision")
+    with monkeypatch.context() as environment:
+        environment.delenv("INFERRSI_KNOWLEDGE_GENERATION")
+        reject(hit["read_args"], "original Find generation")
+    run(diagnosis_args(session, "benchmarks", "session"))
+    reject(hit["read_args"], "current round and diagnosis")

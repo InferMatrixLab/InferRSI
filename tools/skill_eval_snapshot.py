@@ -14,8 +14,8 @@ import tempfile
 import unicodedata
 from pathlib import Path, PurePosixPath
 
-from inferrsi.knowledge.catalog import BACKENDS
-from inferrsi.knowledge.knowledge_operations import KnowledgeReader, safe_path
+from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader, safe_path
+from inferrsi.knowledge.atomic.source_catalog import BACKENDS
 
 GIT_READ = ("git", "--no-replace-objects", "--no-lazy-fetch")
 
@@ -44,7 +44,7 @@ def selected_snapshot(repo: Path, revision: str, skill_root: str, skill: str,
     """
     # Only materializing checkout skills requires the optional PyYAML parser;
     # reporting and controller imports must remain usable in the base install.
-    from inferrsi.knowledge.skill_catalog import (
+    from inferrsi.knowledge.atomic.skill_catalog import (
         _skill_name,
         _unique_fields,
         _yaml,

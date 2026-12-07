@@ -1,10 +1,32 @@
 """Retain declared candidate inputs; never copy an undeclared project environment."""
 
+import hashlib
+import os
 import shutil
 import stat
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from ..records.artifact_primitives import digest, sha256
+from ..records.artifact_primitives import digest
+
+
+@contextmanager
+def stage_frozen_inputs(root: Path):
+    """Publish a project's reviewed inputs only after preparation succeeds."""
+    root.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=root.parent) as temporary:
+        frozen = Path(temporary) / "frozen"
+        yield frozen
+        root.mkdir()
+        frozen.rename(root / "frozen")
+
+
+def private_git_environment():
+    """Isolate Git commands that write or read a retained candidate repository."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    return {**env, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_ATTR_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
 
 
 def members(source: Path, includes: list[str] | None = None) -> dict[str, Path]:
@@ -36,11 +58,41 @@ def members(source: Path, includes: list[str] | None = None) -> dict[str, Path]:
     return dict(sorted(selected.items()))
 
 
+def describe(source: Path, includes=None, *, capture=(), byte_limit=0, single_name=None):
+    """Hash members once and retain requested source bytes from the same file handles."""
+    files = members(source, includes)
+    single = source.is_file()
+    if single and single_name is not None:
+        files = {single_name: source}
+    descriptors, contents = {}, {}
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+    for name, path in files.items():
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError("Candidate member must be a regular file")
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not os.path.samestat(before, info):
+                raise ValueError("Candidate member changed before opening")
+            checksum = hashlib.sha256()
+            data = bytearray() if name in capture and info.st_size <= byte_limit else None
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                checksum.update(block)
+                if data is not None:
+                    if len(data) + len(block) <= byte_limit:
+                        data.extend(block)
+                    else:
+                        data = None
+            if data is not None:
+                contents[name] = bytes(data)
+            descriptors[name] = {"sha256": checksum.hexdigest(), "mode": stat.S_IMODE(info.st_mode)}
+    identity = next(iter(descriptors.values()))["sha256"] if single else digest(descriptors)
+    return identity, descriptors, contents
+
+
 def identity(source: Path, includes: list[str] | None = None) -> str:
-    if source.is_file() and not source.is_symlink():
-        return sha256(source)
-    return digest({name: {"sha256": sha256(path), "mode": stat.S_IMODE(path.stat().st_mode)}
-                   for name, path in members(source, includes).items()})
+    return describe(source, includes)[0]
 
 
 def retain(source: Path, destination: Path, includes: list[str] | None = None, *,
@@ -52,14 +104,14 @@ def retain(source: Path, destination: Path, includes: list[str] | None = None, *
     selected = members(source, includes)
     before = identity(source, includes) if fingerprint else None
     if source.is_file():
-        destination.write_bytes(source.read_bytes())
+        shutil.copyfile(source, destination)
         shutil.copymode(source, destination)
     else:
         destination.mkdir()
         for name, path in selected.items():
             target = destination / name
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(path.read_bytes())
+            shutil.copyfile(path, target)
             shutil.copymode(path, target)
     if not fingerprint:
         if set(members(source, includes)) != set(selected) or (

@@ -23,14 +23,11 @@ def target_python(tmp_path, monkeypatch):
     coordinator = tmp_path / "coordinator-site"
     (coordinator / "inferrsi").mkdir(parents=True)
     (coordinator / "session_target_dependency.py").write_text("VALUE = 99\n", encoding="utf-8")
-    execute = executor.execute_ordinary
-
-    def execute_with_coordinator_site(*args):
-        with monkeypatch.context() as patch:
-            patch.setattr(executor, "files", lambda name: coordinator / name)
-            return execute(*args)
-
-    monkeypatch.setattr(executor, "execute_ordinary", execute_with_coordinator_site)
+    inherited = tmp_path / "inherited-site"
+    inherited.mkdir()
+    (inherited / "session_inherited_dependency.py").write_text("VALUE = 3\n", encoding="utf-8")
+    monkeypatch.setattr(executor, "files", lambda name: coordinator / name)
+    monkeypatch.setenv("PYTHONPATH", str(inherited))
     return python
 
 

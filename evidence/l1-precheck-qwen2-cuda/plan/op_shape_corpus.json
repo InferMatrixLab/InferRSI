@@ -1,0 +1,969 @@
+{
+  "holdout": [
+    {
+      "baseline_time_share": 0.006331505471190291,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        48,
+        1536
+      ],
+      "stride": [
+        73728,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.00642613956338552,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        56,
+        1536
+      ],
+      "stride": [
+        86016,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.0064476265512742,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        58,
+        1536
+      ],
+      "stride": [
+        89088,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006264305941740752,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        59,
+        1536
+      ],
+      "stride": [
+        90624,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.0063406029840287915,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        60,
+        1536
+      ],
+      "stride": [
+        92160,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006103424550799209,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        61,
+        1536
+      ],
+      "stride": [
+        93696,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006340482684487042,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        62,
+        1536
+      ],
+      "stride": [
+        95232,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006218311022423826,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        63,
+        1536
+      ],
+      "stride": [
+        96768,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.0064667594420785264,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        64,
+        1536
+      ],
+      "stride": [
+        98304,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006482859579893113,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        65,
+        1536
+      ],
+      "stride": [
+        99840,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    }
+  ],
+  "non_aligned": [
+    {
+      "baseline_time_share": 0.006392445878285528,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        5,
+        1536
+      ],
+      "stride": [
+        7680,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006380467734544515,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        6,
+        1536
+      ],
+      "stride": [
+        9216,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006020730032346095,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        7,
+        1536
+      ],
+      "stride": [
+        10752,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.0060926979157520265,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        9,
+        1536
+      ],
+      "stride": [
+        13824,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006194915616272697,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        10,
+        1536
+      ],
+      "stride": [
+        15360,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006297116929419919,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        11,
+        1536
+      ],
+      "stride": [
+        16896,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006103548040277385,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        12,
+        1536
+      ],
+      "stride": [
+        18432,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.005992476885322608,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        13,
+        1536
+      ],
+      "stride": [
+        19968,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.0063277973088789775,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        14,
+        1536
+      ],
+      "stride": [
+        21504,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006254855791655561,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        19,
+        1536
+      ],
+      "stride": [
+        29184,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006264257043634828,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        23,
+        1536
+      ],
+      "stride": [
+        35328,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006660024172327748,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        28,
+        1536
+      ],
+      "stride": [
+        43008,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006342599508491088,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        31,
+        1536
+      ],
+      "stride": [
+        47616,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006254061484350601,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        37,
+        1536
+      ],
+      "stride": [
+        56832,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006273886514874529,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        38,
+        1536
+      ],
+      "stride": [
+        58368,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.00633111579743319,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        41,
+        1536
+      ],
+      "stride": [
+        62976,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.0063327244056505805,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        42,
+        1536
+      ],
+      "stride": [
+        64512,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006167234076774609,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        43,
+        1536
+      ],
+      "stride": [
+        66048,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006410586889440274,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        44,
+        1536
+      ],
+      "stride": [
+        67584,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.00636023533892008,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        45,
+        1536
+      ],
+      "stride": [
+        69120,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006337607600017584,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        46,
+        1536
+      ],
+      "stride": [
+        70656,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.00634538499610953,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        47,
+        1536
+      ],
+      "stride": [
+        72192,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006469179015047271,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        49,
+        1536
+      ],
+      "stride": [
+        75264,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006392065110618794,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        50,
+        1536
+      ],
+      "stride": [
+        76800,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006374566603697977,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        51,
+        1536
+      ],
+      "stride": [
+        78336,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006025362880856137,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        52,
+        1536
+      ],
+      "stride": [
+        79872,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006373975450989727,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        53,
+        1536
+      ],
+      "stride": [
+        81408,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006348793232859382,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        54,
+        1536
+      ],
+      "stride": [
+        82944,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006393165815627377,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        55,
+        1536
+      ],
+      "stride": [
+        84480,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.0063683507679120725,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        57,
+        1536
+      ],
+      "stride": [
+        87552,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    }
+  ],
+  "real": [
+    {
+      "baseline_time_share": 0.006353635912092325,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        39,
+        1536
+      ],
+      "stride": [
+        59904,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.0063187514172259275,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        17,
+        1536
+      ],
+      "stride": [
+        26112,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006407885937625668,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        36,
+        1536
+      ],
+      "stride": [
+        55296,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006092021718259883,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        21,
+        1536
+      ],
+      "stride": [
+        32256,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006287628397772968,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        15,
+        1536
+      ],
+      "stride": [
+        23040,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.0064093871158921465,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        35,
+        1536
+      ],
+      "stride": [
+        53760,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006295198028748868,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        25,
+        1536
+      ],
+      "stride": [
+        38400,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006959556974000041,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        16,
+        1536
+      ],
+      "stride": [
+        24576,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006043693846833727,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        34,
+        1536
+      ],
+      "stride": [
+        52224,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.00628823105027062,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        26,
+        1536
+      ],
+      "stride": [
+        39936,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006358841390396145,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        29,
+        1536
+      ],
+      "stride": [
+        44544,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006276814417297649,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        32,
+        1536
+      ],
+      "stride": [
+        49152,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006103568227858736,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        40,
+        1536
+      ],
+      "stride": [
+        61440,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.0062666845929345814,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        33,
+        1536
+      ],
+      "stride": [
+        50688,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.0062869350675756,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        24,
+        1536
+      ],
+      "stride": [
+        36864,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006012936114125362,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        22,
+        1536
+      ],
+      "stride": [
+        33792,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006164173747963838,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        20,
+        1536
+      ],
+      "stride": [
+        30720,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006358340784318402,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        27,
+        1536
+      ],
+      "stride": [
+        41472,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006281762359665392,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        18,
+        1536
+      ],
+      "stride": [
+        27648,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    },
+    {
+      "baseline_time_share": 0.006002828520831577,
+      "dtype": "bfloat16",
+      "quantization": "none",
+      "shape": [
+        1,
+        30,
+        1536
+      ],
+      "stride": [
+        46080,
+        1536,
+        1
+      ],
+      "tp_local_width": 1536
+    }
+  ],
+  "schema_version": 1
+}

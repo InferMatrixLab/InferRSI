@@ -4,6 +4,12 @@ The [original matrix](https://github.com/InferMatrixLab/InferRSI/blob/e0458654da
 records `opus/meta-skill-bootstrap` and `d96ff8d3` for the 2026-10-16 integration.
 Later entries carry their own source revisions.
 
+## EPD cold-serving configuration precedent
+
+| Resource layer | Lifecycle use | Owner | Qualification |
+| --- | --- | --- | --- |
+| Accelerator / Host | Diagnose / Configure / Verify stage instance counts using independent capacity estimates and matched serving windows | [EPD cold-provisioning case](../src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/epd-cold-provisioning.md) | External author-reported four-H800 cold MMMU observation. Formal acceptance INCONCLUSIVE. Transfer and queue behavior remain deployment-specific. |
+
 Current skill links resolve to the complete categorized
 [skill library](../src/inferrsi/knowledge/data/skill_library/README.md). Hardware-specific
 procedures live under their hardware owner; this relocation does not change
@@ -37,6 +43,7 @@ The primary compute and HBM resource. Most current work lives here.
 | **Observe / Profile** | System-level GPU/NPU timeline, per-kernel stats, SOL%, AI Core utilization ratios, step-trace four-tuple | `ascend-performance-analysis`, `dense-performance-evidence` (L2) | CANN CSV pipeline, MindIE-SD profiling-analyze lessons | MindIE-SD @ 8481d39b; TRT-LLM nsys/ncu @ f33e0e5f | 🟢 |
 | **Observe / Profile** | Single-operator benchmark (msprof op, 8 CSV metrics, per-core occupancy) | `ascend-operator-profiling` | ops-profiling loop | awesome-ascend-skills @ 75ec89ce | 🟢 |
 | **Observe / Profile** | Trace-to-source attribution: representative-step selection, kernel→source-module ownership via code_ref, compact vs full detail views | `cann-attribution-overlap` | Selection reason + shapes + streams + code_ref retained per kernel owner | cann/oam-tools @ 8440935f (pack-mediated, wave 6) | 🟢 |
+| **Diagnose / Verify** | Attribute an exposed host-preparation or accelerator wait to a target event and verify the prediction | `diagnose-inference-bottleneck` | Replay a scoped interval query and check a one-factor control | Trace-quality checks, event dependencies and non-overlapping elapsed time | Source-derived candidate, engine efficacy unmeasured |
 | **Diagnose** | Bottleneck classification: compute-bound vs memory-bound vs AI-CPU fallback vs comm-exposed | `ascend-performance-analysis` (5-layer pipeline), `performance-ceiling-analysis` (L1–L3), `cann-attribution-overlap` (attribution-aware) | SOL% / mte2-ratio / mac-ratio heuristic | MindIE-SD; TRT-LLM roofline @ f33e0e5f; LLM-Viewer @ 1893e4b5 | 🟢 |
 | **Diagnose** | Roofline model, arithmetic intensity, hardware table entry for new accelerator | `performance-ceiling-analysis` (L1) | FLOPs formulas per layer type | LLM-Viewer `roofline_model.py`, `hardware_params.py` | 🟢 |
 | **Diagnose / Configure / Verify** | TorchAir configuration-to-capture path: backend selection, graph keys/recapture, persistent eager fallback, input staging and output lifetime | [ascend-graph-mode](../src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-graph-mode/SKILL.md) | Separate registered-backend documentation from `CompilerConfig`; same shape is not address stability, output retention or replay coverage; [source map](../src/inferrsi/knowledge/data/skill_library/systems/platforms/ascend/ascend-graph-mode/references/torchair-graph-path.md) | Official TorchAir @ e1118e8b0fc1b95190ab53b732c0872989550e20; historical awesome-ascend-skills import retained separately | Candidate source procedure; TorchNPU/CANN native graph, model and service validation not_run |
@@ -470,6 +477,46 @@ Network coverage. Existing resource cells and maturity boundaries remain unchang
 This adds conditional Hopper guidance without new measured or green coverage.
 Registers, SMEM and HBM remain device resources; local CTA/cluster coordination
 and tile scheduling add no RAM/Host, SSD, Network or OS-control coverage.
+
+## Blackwell kernel reasoning (candidate)
+
+| Resource | Stage / named mechanism | Canonical owner | Evidence boundary |
+| --- | --- | --- | --- |
+| Accelerator | Observe / Diagnose / Configure / Verify: `tcgen05.mma` (UMMA) single-thread async issue, TMEM allocation and epilogue budgets, 1-CTA vs 2-CTA cluster MMA, CLC dynamic scheduling and native block-scaled FP8/NVFP4/MXFP4 contracts | [reason-blackwell-kernels](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/SKILL.md), with [tcgen05/TMEM](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/references/tcgen05-and-tmem.md), [CLC/scheduling](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/references/clc-and-scheduling.md) and [block-scaled FP4/FP8](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/references/block-scaled-fp4-fp8.md) | Candidate SM100/SM100a guidance (`empirical_validation=not_run`); Hopper-only WGMMA register schedules excluded. No GPU compilation, numerical parity, ncu profiling or performance run. |
+
+This adds conditional Blackwell guidance without new measured or green coverage.
+TMEM, SMEM, registers and HBM3e remain device resources; cluster scheduling and
+block-scaled MMA add no RAM/Host, SSD, Network or OS-control coverage.
+
+## Fused MoE and grouped GEMM kernel reasoning (candidate)
+
+| Resource | Stage / named mechanism | Canonical owner | Evidence boundary |
+| --- | --- | --- | --- |
+| Accelerator | Observe / Diagnose / Configure / Verify: MoE grouped GEMM layout variants (`MGroupedContiguous`, PSUM + `swap_ab`, zero-host-sync `MGroupedMasked`, `KGroupedContiguous`), Blackwell MoE decode mixed TMA+CPASYNC loading, MoE-grouped scaling-factor layouts (`stride(-3)`, PSUM gap-skipping, K-grouped cumsum, SM100 Mega-MoE ring-buffer SFs), modular `prepare/experts/finalize` padding and EP `-1` masking, and DeepEP V2.6 SM-budget contention / EPLB hot-expert skew | [reason-moe-kernels](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-moe-kernels/SKILL.md), with [grouped layouts and scaling](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-moe-kernels/references/grouped-gemm-layouts-and-scaling.md), [MoE dispatch and EP overlap](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-moe-kernels/references/moe-dispatch-and-ep-overlap.md) and [sources](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-moe-kernels/references/sources.md) | Source-derived CUDA SM90/SM100 candidate guidance (`empirical_validation=not_run`); MoE-specific delta only (dense Hopper grouped scheduling and dense Blackwell block scaling remain with their existing owners). No GPU compilation, numerical parity, ncu/nsys profiling, or multi-node EP run. |
+
+This adds conditional MoE kernel reasoning guidance without new measured or
+green coverage. Dense Hopper grouped scheduling stays with
+`reason-hopper-kernels` and dense Blackwell block scaling stays with
+`reason-blackwell-kernels`. Device grouped-GEMM layout, MoE block-scaling,
+alignment padding, and DeepEP V2.6 SM-budget / EPLB hot-expert skew guidance
+remain Accelerator / MoE-pipeline guidance only; zero RAM/Host, SSD, Network or
+OS-control coverage credit is claimed.
+
+## MLA, FlashMLA, and sparse-MLA (DSA) kernel reasoning (candidate)
+
+| Resource | Stage / named mechanism | Canonical owner | Evidence boundary |
+| --- | --- | --- | --- |
+| Accelerator | Observe / Diagnose / Configure / Verify: absorbed-KV FP8/FP4 format generations (legacy Hopper V3.2 `656 B/token` vs DeepSeek-V4.1 SM100 `528 B`/`288 B`), token-level top-k DeepSeek Sparse Attention (DSA) prefill/decode API guards and transposed LSE, split-KV gating/metadata planning and partial-LSE reduction, FlashInfer Batch-MLA 9-backend auto policy and declarative `MLAPlanCapabilities` rejection guards (`skip_softmax` + `lse`, packed vs split views), SM90 all-FP8 decode, and `mla_kv_pack` FP8 packing | [reason-mla-kernels](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-mla-kernels/SKILL.md), with [KV formats and DSA contracts](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-mla-kernels/references/mla-kv-formats-and-dsa-contracts.md), [split-KV scheduling and dispatch](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-mla-kernels/references/split-kv-scheduling-and-dispatch.md) and [sources](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-mla-kernels/references/sources.md) | Source-derived CUDA SM90/SM100/SM103 candidate guidance (`empirical_validation=not_run`); MLA / FlashMLA / token-level top-k DSA delta only. `FlashMLA/csrc/ascend_kernels/` exists upstream at `98cea922` and is excluded as a readset boundary; 3-branch NSA training kernels and multi-kernel PDL/GDC overlap internals are excluded. No GPU compilation, numerical parity, profiling, or benchmark run. |
+
+This adds conditional CUDA MLA / FlashMLA / DeepSeek Sparse Attention (token-level
+top-k) reasoning guidance without new measured or green coverage. Foundational
+dense FlashAttention 1/2/3 paper principles stay with
+`diagnose-attention-bottlenecks`, dense Hopper SM90 mechanics stay with
+`reason-hopper-kernels`, dense Blackwell SM100 mechanics stay with
+`reason-blackwell-kernels`, and Fused MoE / grouped GEMM contracts stay with
+`reason-moe-kernels`. Historical dependency cards remain untouched. Device KV
+formats, tile scheduling, and backend dispatch remain Accelerator guidance only;
+zero Ascend/NPU, RAM/Host, SSD, Network, or OS-control coverage credit is claimed.
 
 ## DwarfStar source-derived execution/state graph
 

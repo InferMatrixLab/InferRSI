@@ -1,7 +1,7 @@
 # Retrieval explanations and evidence navigation
 
 The Dashboard's **Knowledge retrieval and evidence navigation** panel reads
-recorded retrievals and `campaign import-search` records. Both dashboard layouts,
+recorded retrievals and `evidence import-search` records. Both dashboard layouts,
 Run review, offline HTML and live refresh use the same projection. Select a
 round, a capture, an item, and an exact candidate/run. The run links back to its
 captures and search records. Missing relationships are shown explicitly.
@@ -18,11 +18,40 @@ for the selected round, in both layouts and in offline/live views:
 
 | Stage | Recorded source and meaning |
 | --- | --- |
-| Bottleneck analysis | The bottleneck and measurement summary recorded by `campaign diagnose`. A retrieval or submitted round links the diagnosis to that round. Diagnoses awaiting a link appear under **Round not recorded**. For runs with a reviewed optimization trace, the panel shows the conclusion and timed scope when the attached profile matches the recorded source digest. |
+| Bottleneck analysis | The bottleneck and measurement summary recorded by `session diagnose`. A retrieval or submitted round links the diagnosis to that round. Diagnoses awaiting a link appear under **Round not recorded**. For runs with a reviewed optimization trace, the panel shows the conclusion and timed scope when the attached profile matches the recorded source digest. |
 | Retrieval results | Explicitly linked capture IDs, shared search records and older managed snapshots linked at submission. The panel shows returned entries, versions, assembly or omission, and caller-declared use or rejection. Shared search queries and expandable request/event evidence remain available even without a capture. Open the capture for its full evidence. |
 | Alternatives | That candidate/run's `optimization_trace.search_space`, plus option IDs explicitly referenced by the round's optimization-log candidates. The campaign-wide search space is a separate disclosure, not a reconstructed round shortlist. |
 | Final selection | Caller-declared candidate/option choices, reasons, knowledge references and trace attempts. This is selection **to try**, not adoption after validation. |
 | Execution results | Every recorded candidate/run in the round, its verdict, quality, measured values and post-validation decision. Caller decisions remain separate from run records; disagreements are visible. Open the exact run for change and execution evidence. |
+
+Pass `--step-results steps.json` to `session diagnose` to record the seven
+results in session state. Once a submitted round uses a structured diagnosis,
+open `diagnosis.trace.json` at the campaign root. This schema v4 collection
+stores one object per submitted round in its outer `traceEvents` array, in
+numeric order. Each object is a standalone schema v3 Chrome trace. Its
+`round` identifies the round, `diagnoses[].bottleneck` gives the hypothesis,
+and `traceEvents[].args.result` holds each step's finding.
+
+Two rounds using the same diagnosis each contain the full seven steps. Within
+one round, retries contribute seven events per distinct diagnosis. A round
+without structured results has empty arrays. Campaigns using only summary
+evidence continue to record their diagnoses in `state.json`.
+
+If publication is interrupted, the next operation that acquires the session
+lock rebuilds the trace from the diagnoses and round bindings committed in
+`state.json`.
+
+For Perfetto, extract the complete object for the round you want. For example:
+
+```sh
+jq '.traceEvents[] | select(.round == 28)' diagnosis.trace.json > round-028.trace.json
+```
+
+Open the extracted file in Perfetto. Events from `R28 / objective` through
+`R28 / confirmation` are instant events at the time the diagnosis was recorded.
+Use the referenced profiler artifacts for measured durations.
+The [bottleneck procedure](../../../src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/SKILL.md#7-confirm-with-a-new-measurement)
+shows the input format.
 
 For an older managed capture with no recorded retrieval round, the dashboard
 verifies the file's SHA-256 and matches its path, kind and digest against the
@@ -60,24 +89,21 @@ and synthetic measurements; they are not real optimization results:
 
 ## Execution observations
 
-`campaign capture-context` uses Find ranking for a single free-text question,
-then assembles selected material through Collect. The capture records both
-operations. Pass one question as a positional query or `--relevance`. Explicit
-IDs select material in caller order. See the [migration guide](../operations.md#migrate-old-text-queries)
-for callers that previously passed a separate query filter and ranking cue.
+Use `find QUERY` for standalone discovery, or add the session directory to
+record the search inside an optimization run. Each search returns its receipt
+path in `reference.path`. Run a selected hit's scoped read command
+to retrieve and record that body. A Find hit can remain unopened.
 
 ```sh
-inferrsi find 'decode launch' --explain --json
-inferrsi campaign capture-context --directory <CAMPAIGN_DIRECTORY> --id r1-context \
-  --relevance 'decode launch' --context-bytes 65536
+inferrsi find 'decode launch' --session <CAMPAIGN_DIRECTORY>
 ```
 
 To capture an installed Case at its observed revision, select the bundled
 library and use the ID and revision from the read:
 
 ```sh
-inferrsi campaign capture-context --directory '<CAMPAIGN_DIRECTORY>' --id r1-case \
-  --installed-library --id-ref 'checkout:<CASE_ID>' \
+inferrsi collect --archive '<CAMPAIGN_DIRECTORY>' --capture-id r1-case \
+  --installed-library --id 'checkout:<CASE_ID>' \
   --revision 'checkout:<CASE_ID>=<REVISION_FROM_READ>'
 ```
 
@@ -86,9 +112,8 @@ The capture records the requested pin. A stale revision is recorded as
 of a queryless inventory is an inventory operation. Both retain their items and
 revisions in the round record. The search and hit totals count text discovery.
 
-`knowledge search --explain` returns a JSON envelope with `items` and `retrieval`.
-Python callers use `search_knowledge(..., explain=True)` for the same
-catalog envelope. `collect` includes a `retrieval` member outside its
+Previously saved catalog search observations have `items` and `retrieval`.
+Python's `list_knowledge(..., explain=True)` also produces a catalog envelope. `collect` includes a `retrieval` member outside its
 budgeted item and resource payloads.
 
 | `retrieval` field | Meaning |
@@ -103,7 +128,7 @@ budgeted item and resource payloads.
 | `assembly` | `performed` or `not_requested`; old missing evidence is `unknown` |
 | `candidate_details` | `not_recorded`: no reconstruction of a full rejected candidate set |
 
-A catalog text query records `knowledge search → find` and returns catalog
+Earlier catalog searches recorded `knowledge search → find` and returned catalog
 records. Its `catalog-sha256:` revision hashes the returned record using sorted,
 UTF-8 JSON. It identifies those catalog bytes. A Collect revision identifies the
 normalized bundle used to deliver resources.
@@ -123,15 +148,16 @@ is displayed as unknown, even if a current default would appear plausible.
 
 ## Retain a standalone result
 
-`save_retrieval` can retain an already executed catalog or collect result in the
-same immutable capture envelope used by `capture-context`:
+`save_retrieval` can retain an already executed catalog or collect result. It
+uses the immutable capture envelope found in historical `campaign capture-context`
+records:
 
 ```python
 from pathlib import Path
-from inferrsi.knowledge.catalog import search_knowledge
+from inferrsi.knowledge.catalog import list_knowledge
 from inferrsi.apps.workflows.campaign import save_retrieval
 
-result = search_knowledge("decode launch", explain=True)
+result = list_knowledge(backend="cuda", explain=True)
 path, sha256 = save_retrieval(
     Path("<CAMPAIGN_DIRECTORY>"), context_id="r1-catalog", result=result,
 )
@@ -150,18 +176,19 @@ assembly byte budget are retained independently.
 
 ## Connect a new round
 
-1. Save the retrieval while working, using `capture-context` or
-   `save_retrieval`. Retain the returned capture hash.
-2. Register the candidate and its exact run using `campaign record`. Retain code
+1. Run `find QUERY --session DIR` and follow the emitted read
+   for the selected hit. Retain the capture IDs and hashes from the search and
+   read. For an already executed exact assembly use `save_retrieval`.
+2. Register the candidate and its exact run using `evidence record`. Retain code
    locations/revisions in `--details-json` and the existing run artifacts.
 3. Add the capture ID/hash to `knowledge[]`, and its ID to the matching
    `iterations[].context_ids`. Name the candidate in that iteration and record
    knowledge references and caller decisions explicitly. Submit a new version
-   with `campaign log`; do not edit a previously retained log or input.
+   with `evidence log`; do not edit a previously retained log or input.
 4. Import the round's captures and, when available, its explicitly bounded local
-   trace with `campaign import-search`. Use `--archive-review` for the existing
+   trace with `evidence import-search`. Use `--archive-review` for the existing
    portable v2 passage-to-decision contract. A decision citing a rendered
-   resource from a verified `find` or `collect` capture supplies `passage_path`
+   resource from a visible scoped `read` or a verified assembly tool return supplies `passage_path`
    with the resource's bundle-relative key. Its `passage_line` counts from the
    first line of that resource. See [the import contract](../../dashboard.md#import-one-rounds-searches)
    for the input fields. Mark complete coverage only when established.
@@ -172,21 +199,20 @@ assembly byte budget are retained independently.
 The legacy manual campaign operations above are for externally recorded
 campaigns. Managed optimization sessions retain their controller-owned state;
 this read-only dashboard extension does not create another controller.
-For a managed AB/BA or benchmark capture selected with `--context-id`, the
-importer looks for the complete `campaign knowledge` or
-`benchmarks session knowledge` JSON tool return in the trace window. The returned
-capture reference and contents must match the saved capture. Delivery is recorded
-for matching resource blocks even when the round has no use citation. Reviewers
-can also supply the return line in `capture_returns`. A managed query without a
-verified matching capture keeps coverage partial and complete counts unavailable.
-[Service-reuse campaigns](../service-reuse-campaigns.md#records-compatibility-and-validation)
-retain knowledge in their own fingerprint-free format, outside this importer.
+For a scoped Find and read, run each in its own tool call with its full return.
+Select their captures with `--context-id <find-id> --context-id <read-id>`
+from the actual rollout window. Each ID is the filename stem in its returned
+`reference.path`, `knowledge/<id>.json`. A Find result identifies the hit and read route.
+To establish delivery, the importer matches the returned material with the
+retained read. Missing or clipped output leaves visibility unverified. An
+uncited delivered passage retains unknown use.
 
-A manual `campaign capture-context` text query likewise needs its selected
-`--context-id` and a matching tool receipt to establish complete coverage.
-The receipt records preparation. A matching resource body in a tool return
-establishes delivery separately. Queryless inventory and explicit ID assembly
-can be retained with zero searches.
+Retained older `campaign knowledge`, `benchmarks session knowledge` and
+`campaign capture-context` invocations keep their historical interpretation.
+A path-only receipt records preparation. A matching resource block in a
+verified tool return establishes visibility. Queryless inventory and explicit
+ID assemblies contribute zero searches. [Service-reuse campaigns](../service-reuse-campaigns.md#records-compatibility-and-validation)
+retain their source revisions and prepared resources in their own receipt format.
 
 Reasons in a submitted managed hypothesis or a manual optimization log can
 carry an explicit use citation. The importer aligns it with the verified

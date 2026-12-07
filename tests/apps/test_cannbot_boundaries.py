@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -12,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps.integrations.cannbot import project
-from inferrsi.apps.integrations.cannbot.read_worker import _MAX_UPSTREAM
+from inferrsi.apps.integrations.cannbot.read_worker import _MAX_UPSTREAM, _SCRIPT
 
 REPO = Path(__file__).resolve().parents[2]
 REVISION = "ab" * 20
@@ -167,11 +168,7 @@ def test_search_shape_is_rejected(upstream, mutation):
     assert error.value.state == "rejected"
 
 
-@pytest.mark.parametrize("args", [
-    ("cannbot", "search", "tiling", "--limit", "1"),
-    ("find", "tiling", "--external-limit", "1", "--json"),
-])
-def test_source_cap_precedes_card_reads(upstream, args):
+def test_source_cap_precedes_card_reads(upstream):
     _, script, card = upstream
     payload = search_payload(card)
     first = payload["results"][0]
@@ -186,11 +183,9 @@ def test_source_cap_precedes_card_reads(upstream, args):
         f"print(json.dumps({discovery()!r} if sys.argv[1] == 'discover' "
         f"else {payload!r}))\n"
     )
-    result = cli(*args)
+    result = cli("find", "tiling", "--external-limit", "1", "--json")
     assert result.returncode == 0, result.stderr
-    response = json.loads(result.stdout)
-    if args[0] == "find":
-        response = response["external"][0]
+    response = json.loads(result.stdout)["external"][0]
     assert response["state"] == "ok"
     assert [hit["locator"] for hit in response["items"]] == ["ops/card"]
 
@@ -380,6 +375,153 @@ def test_outside_git_project_reports_not_enabled(tmp_path, monkeypatch, backend)
     assert payload["items"]
     assert payload["external"][0]["state"] == "not_enabled"
     assert "Git project" in payload["external"][0]["fix"]
+    assert project.SETUP_GUIDE in payload["external"][0]["fix"]
+
+
+@pytest.mark.parametrize("backend_args", [(), ("--backend", "ascend")])
+@pytest.mark.parametrize("query, local_empty", [("tiling", False), ("qzxvjkqzxvjk", True)])
+@pytest.mark.parametrize("json_output", [False, True])
+def test_uninstalled_channel_suggests_setup_with_complete_link(
+    tmp_path, monkeypatch, backend_args, query, local_empty, json_output,
+):
+    home, root = tmp_path / "home", tmp_path / "project"
+    home.mkdir()
+    (root / ".git").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("PYTHONPATH", str(REPO / "src"))
+    local_only = cli("find", query, *backend_args, "--no-external", "--json", cwd=root)
+    assert local_only.returncode == 0, local_only.stderr
+    local_payload = json.loads(local_only.stdout)
+
+    output_flags = ["--json"] if json_output else []
+    result = cli("find", query, *backend_args, *output_flags, cwd=root)
+    assert result.returncode == 0, result.stderr
+    if json_output:
+        payload = json.loads(result.stdout)
+        assert payload["items"] == local_payload["items"]
+        assert payload["matched"] == local_payload["matched"]
+        expected_no_match = (
+            (None if backend_args else True) if local_empty else False
+        )
+        assert payload["no_match"] is expected_no_match
+        entry = payload["external"][0]
+        assert entry["channel"] == "cannbot-knowledge"
+        assert entry["state"] == "not_enabled"
+        guidance = entry["fix"]
+    else:
+        assert ("local_no_match\t" in result.stdout) is local_empty
+        assert "[not_enabled]" in result.stdout
+        guidance = result.stdout
+    assert "install cannbot-knowledge if needed" in guidance
+    assert project.SETUP_GUIDE in guidance
+    assert "--platform <platform>" in guidance
+    assert "--no-external" in guidance
+    # A suggestion must not silently install or authorize an external source.
+    assert not (home / ".config/inferrsi/cannbot-projects").exists()
+
+
+@pytest.mark.parametrize("args", [("--backend", "cuda"), ("--backend", "ascend", "--no-external")])
+def test_explicit_local_only_conditions_omit_setup_suggestion(upstream, args):
+    _, script, _ = upstream
+    project.disable()
+    script.write_text("raise RuntimeError('source must not be probed')\n")
+    result = cli("find", "tiling", *args, "--json")
+    assert result.returncode == 0, result.stderr
+    assert "external" not in json.loads(result.stdout)
+    assert project.SETUP_GUIDE not in result.stdout + result.stderr
+
+
+def test_installed_but_disabled_source_suggests_setup_without_probing(upstream):
+    source, script, _ = upstream
+    project.disable()
+    marker = source / "unexpected-probe"
+    script.write_text("from pathlib import Path\nPath('unexpected-probe').touch()\n")
+    info = json.loads(cli("cannbot", "describe").stdout)
+    assert info["state"] == "not_enabled"
+    assert project.SETUP_GUIDE in info["fix"]
+    assert "if needed" in info["fix"]
+    assert not marker.exists()
+
+
+def test_unreadable_grant_suggests_permissions_repair_not_reinstall(upstream, monkeypatch):
+    grant_path = project._grant_path(project.project_root())
+    assert grant_path.is_file()
+    real_open = Path.open
+
+    def deny_grant(self, *args, **kwargs):
+        if self == grant_path:
+            raise PermissionError("permission denied")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", deny_grant)
+    info = project.describe()
+    assert info["state"] == "not_enabled"
+    assert "could not be read" in info["detail"]
+    assert "ownership and permissions" in info["fix"]
+    assert "install cannbot-knowledge" not in info["fix"]
+    assert project.SETUP_GUIDE in info["fix"]
+
+
+@pytest.mark.parametrize("missing", ["checkout", "knowledge_dir", "query_script", "interpreter"])
+def test_missing_or_incomplete_approved_dependency_includes_installation_guidance(
+    upstream, missing,
+):
+    source, script, _ = upstream
+    marker = source / "unexpected-probe"
+    if missing == "checkout":
+        shutil.rmtree(source)
+    elif missing == "knowledge_dir":
+        script.write_text("from pathlib import Path\nPath('unexpected-probe').touch()\n")
+        shutil.rmtree(source / "knowledge")
+    elif missing == "query_script":
+        (source / _SCRIPT).unlink()
+    else:
+        path = project._grant_path(project.project_root())
+        grant = project.load_grant()
+        grant["python"] = str(source / "missing-python")
+        path.write_text(json.dumps(grant))
+    result = cli("find", "tiling", "--backend", "ascend", "--json")
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["items"]
+    assert payload["external"][0]["state"] == "unreachable"
+    assert project.SETUP_GUIDE in payload["external"][0]["fix"]
+    assert not marker.exists()
+
+
+def test_print_external_keeps_long_and_multiline_fix_untruncated_on_one_line(capsys):
+    from inferrsi.apps.cli import _print_external
+
+    long_fix = "line1\nline2\t" + project.SETUP_GUIDE + " " + ("x" * 160)
+    _print_external({
+        "external": [{
+            "channel": "cannbot-knowledge",
+            "state": "not_enabled",
+            "detail": "not enabled",
+            "fix": long_fix,
+        }],
+    })
+    output = capsys.readouterr().out
+    fix_lines = [line for line in output.splitlines() if line.startswith("     fix: ")]
+    assert len(fix_lines) == 1
+    assert project.SETUP_GUIDE in fix_lines[0]
+    assert "x" * 160 in fix_lines[0]
+    assert "\\n" in fix_lines[0] and "\\t" in fix_lines[0]
+
+
+def test_docs_setup_fix_and_guide_anchors_stay_in_sync():
+    guide = REPO / "docs/guides/knowledge/external-channels.md"
+    operations = REPO / "docs/guides/operations.md"
+    guide_text = guide.read_text(encoding="utf-8")
+    operations_text = operations.read_text(encoding="utf-8")
+    assert project.SETUP_GUIDE.endswith(
+        "/docs/guides/knowledge/external-channels.md#setting-one-up"
+    )
+    assert project._SETUP_FIX in guide_text
+    assert "## Setting one up" in guide_text
+    assert "### Verify the installation" in guide_text
+    assert "knowledge/external-channels.md#verify-the-installation" in operations_text
 
 
 def test_platform_override_and_cuda_gate(upstream):
@@ -393,6 +535,8 @@ def test_platform_override_and_cuda_gate(upstream):
     )
     result = cli("find", "synthetic", "--platform", "a3", "--json")
     assert json.loads(result.stdout)["external"][0]["state"] == "ok"
+    retired = cli("find", "tiling", "--external-source", "cannbot-knowledge")
+    assert retired.returncode == 2 and "invalid choice" in retired.stderr
     script.write_text("raise RuntimeError('must not be called')\n")
     for args in (("--backend", "cuda"), ("--no-external",)):
         result = cli("find", "tiling", *args, "--json")
@@ -415,13 +559,17 @@ def test_public_find_displays_an_external_only_hit_and_managed_capture_stays_loc
     encoded = cli("find", query, "--backend", "ascend", "--json")
     assert encoded.returncode == 0, encoded.stderr
     result = json.loads(encoded.stdout)
-    assert result["no_match"] and result["items"] == []
+    assert result["no_match"] is False and result["items"] == []
     external, = result["external"]
     assert external["state"] == "ok" and external["count"] == 1
     assert external["items"][0]["locator"] == "ops/card"
     rendered = cli("find", query, "--backend", "ascend")
     assert rendered.returncode == 0 and "ops/card" in rendered.stdout
-    for flags, output in ((["--json"], encoded.stdout), ([], rendered.stdout)):
+    assert rendered.stdout.startswith("local_no_match\t")
+    historical_json = json.dumps({**result, "no_match": True})
+    historical_text = rendered.stdout.replace("local_no_match\t", "no_match\t", 1)
+    for flags, output in ((["--json"], encoded.stdout), ([], rendered.stdout),
+                          (["--json"], historical_json), ([], historical_text)):
         call = invocation(["inferrsi", "find", query, "--backend", "ascend", *flags])
         event, complete, _ = decode(call, 0, output)
         assert complete and event["materials"] == [{"ref": "cannbot-knowledge:ops/card"}]
@@ -429,13 +577,13 @@ def test_public_find_displays_an_external_only_hit_and_managed_capture_stays_loc
     invoked.unlink()
 
     campaign = Path.cwd() / "campaign"
-    created = cli("campaign", "init", "--directory", str(campaign), "--id", "local-lookup")
+    created = cli("evidence", "init", "--directory", str(campaign), "--id", "local-lookup")
     assert created.returncode == 0, created.stderr
-    captured = cli("campaign", "capture-context", "--directory", str(campaign),
-                   "--id", "lookup", "--backend", "ascend", query)
+    captured = cli("find", query, "--session", str(campaign),
+                   "--backend", "ascend")
     assert captured.returncode == 0, captured.stderr
-    doc = json.loads((campaign / json.loads(captured.stdout)["context"]).read_text())
-    assert doc["retrieval"]["calls"] == ["campaign capture-context", "collect", "find"]
+    doc = json.loads((campaign / json.loads(captured.stdout)["reference"]["path"]).read_text())
+    assert doc["retrieval"]["calls"] == ["find"]
     assert doc["items"] == [] and doc["contexts"] == []
     assert not invoked.exists()
 

@@ -2,6 +2,10 @@
 
 Run `python -m pytest` from the repository root on Linux for the full suite.
 Pass a directory to run one module, for example `python -m pytest tests/harness`.
+CI runs `pytest -n 4 -m "not serial"` with `pytest-xdist`, then `pytest -m serial`.
+Mark a test `serial` when it inspects every process of the current user, because
+processes from another worker can change its result. Tests must not depend on
+collection time, since each worker collects the suite and all workers must agree.
 Windows can collect the suite and run the portable parallel-round cases with
 `python -m pytest tests/harness/test_parallel_round.py::TestPortableParallelRound`.
 Parallel-round execution tests that need POSIX directory descriptors run on Linux.

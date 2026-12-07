@@ -1,0 +1,100 @@
+"""Read-only offline profiling operations."""
+
+from pathlib import Path
+
+
+def add_parser(commands):
+    profile = commands.add_parser("profile", help="Replay and compare offline diagnostic evidence")
+    actions = profile.add_subparsers(dest="profile_action", required=True)
+    summarize = actions.add_parser("summarize", help="Replay a retained capture")
+    source = summarize.add_mutually_exclusive_group(required=True)
+    source.add_argument("--directory", type=Path, help="Campaign containing a verified receipt")
+    source.add_argument(
+        "--source", type=Path, help="Existing raw capture from an external campaign"
+    )
+    summarize.add_argument("--decoder-version", help="Wire version for external raw evidence")
+    summarize.add_argument("--capture-id", required=True)
+    summarize.add_argument("--session-id", help="Session in an Omni duplex benchmark ledger")
+    summarize.add_argument("--ledger", type=Path, help="vLLM-Omni session.stats snapshot")
+    summarize.add_argument(
+        "--diagnosis-draft",
+        action="store_true",
+        help="Print a compact evidence draft for session diagnose --evidence",
+    )
+    compare = actions.add_parser("compare", help="Compare two planned sets of retained repeats")
+    compare.add_argument("--directory", type=Path, required=True)
+    compare.add_argument("--manifest", type=Path, required=True)
+    compare.add_argument(
+        "--bindings-sha256",
+        help="Expected SHA-256 of the capture bindings from an independent workload record",
+    )
+    compare.add_argument(
+        "--analysis-report", action="store_true", help="Include Analyzer's diagnostic report"
+    )
+
+
+def comparison(root, manifest, *, bindings_sha256=None, include_analysis=False):
+    from ...harness.analyzer.attribution import bounded_json
+    from ...harness.analyzer.profile_diagnostics import compare_manifest
+
+    doc, _ = bounded_json(manifest, 65536)
+    return compare_manifest(
+        root, doc, bindings_sha256=bindings_sha256, include_analysis=include_analysis
+    )
+
+
+def report(args):
+    if args.profile_action == "compare":
+        return comparison(
+            args.directory, args.manifest,
+            bindings_sha256=args.bindings_sha256, include_analysis=args.analysis_report,
+        )
+    from ...harness.analyzer.attribution import bounded_json, suggestions
+    from ...harness.analyzer.profile import replay_profile
+    from ...harness.records import load_profile_receipt
+
+    if args.source:
+        import hashlib
+
+        from ...harness.profiler.decoders import decode_bytes
+        from ...harness.records.optimization_log import read_regular
+        from ...harness.records.profile_evidence import DecoderVersion, raw_limit
+
+        version = DecoderVersion(args.decoder_version)
+        raw = read_regular(args.source, raw_limit(version))
+        summary = decode_bytes(raw, version)
+        digest = hashlib.sha256(raw).hexdigest()
+    else:
+        if args.decoder_version is not None:
+            raise ValueError("retained captures pin the decoder in their receipt")
+        receipt = load_profile_receipt(args.directory, args.capture_id)
+        summary = replay_profile(args.directory, receipt)
+        digest = receipt.raw_sha256
+        version = receipt.decoder_version
+    ledger = bounded_json(args.ledger, 16 << 20) if args.ledger else None
+    candidates = suggestions(summary, args.capture_id, digest, ledger, args.session_id)
+    report = {
+        "capture_id": args.capture_id,
+        "decoder_version": version,
+        "raw_sha256": digest,
+        "source": "external" if args.source else "retained",
+        "suggestions": candidates[:8] if args.diagnosis_draft else candidates,
+        "timeline": "independent_session_clock" if ledger else "profiler_only",
+    }
+    if not args.diagnosis_draft:
+        report["summary"] = summary
+        if args.directory and (args.directory / "plan.json").is_file():
+            from ...harness.profiler.summary import project
+            from ...harness.records import service_io
+
+            spec = service_io.read(args.directory / "plan.json").get("profiler")
+            if spec and spec["decoder_version"] == version:
+                projections = []
+                for trace in summary.get("traces", [{"member": None, "summary": summary}]):
+                    try:
+                        facts = project(trace["summary"], spec["scopes"])
+                    except ValueError as error:
+                        facts = {"unavailable": str(error)}
+                    projections.append({"member": trace["member"], **facts})
+                report["projection"] = projections
+    return report
