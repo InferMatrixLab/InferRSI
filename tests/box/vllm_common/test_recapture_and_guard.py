@@ -1501,10 +1501,18 @@ def test_recapture_extend_preserves_pool_validates_plan_and_drops_atomically():
             self.fail_on_size: int | None = None
             self.stick_on_fail = False
             self.replace_existing_desc: FakeDescriptor | None = None
+            self.fail_memory_after_size: int | None = None
 
         def start(self, descriptors, sizes, *, allow_pool_reuse: bool = False):
             self.start_calls += 1
             super().start(descriptors, sizes, allow_pool_reuse=allow_pool_reuse)
+
+        def memory(self):
+            if self.fail_memory_after_size is not None and any(
+                desc.num_tokens == self.fail_memory_after_size for desc in self.manager.graphs
+            ):
+                raise RuntimeError("injected memory_after telemetry failure")
+            return super().memory()
 
         def capture(self, desc):
             if self.fail_on_size == desc.num_tokens:
@@ -1627,8 +1635,28 @@ def test_recapture_extend_preserves_pool_validates_plan_and_drops_atomically():
         engine.manager.run_fullgraph(desc_2)
     engine.manager.graphs.pop(desc_2)
 
-    # 5. Extend remaining [2] then [4] -> plan_extend(None) rejects when nothing omitted.
-    r_ext2_again, ext2_again_state = graphs.extend((desc_2,), (TARGET,), monotonic() + 5)
+    # 4b. Post-capture memory_after telemetry failure enters the same atomic cleanup path:
+    #     keeps bucket [1] live, drops bucket [2], its stamp, and registers zero active tokens,
+    #     so retrying extend([2]) succeeds cleanly.
+    engine.fail_memory_after_size = 2
+    with pytest.raises(BoxError) as exc:
+        graphs.extend(graphs.plan_extend([2]), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    engine.fail_memory_after_size = None
+    assert set(engine.graphs) == {desc_1}
+    assert engine.omitted == frozenset({desc_2, desc_4})
+    assert graphs._active_extends == {}
+    assert engine.pool is active_pool and engine.manager.pool is active_pool
+    assert engine.graphs[desc_1] is g1 and engine.manager.run_fullgraph(desc_1) == 11
+    engine.manager.graphs[desc_2] = Captured(12)
+    with pytest.raises(StaleGraphReplayError):
+        engine.manager.run_fullgraph(desc_2)
+    engine.manager.graphs.pop(desc_2)
+
+    # 5. Retry extend remaining [2] then [4] -> plan_extend(None) rejects when nothing omitted.
+    r_ext2_again, ext2_again_state = graphs.extend(
+        graphs.plan_extend([2]), (TARGET,), monotonic() + 5
+    )
     assert r_ext2_again["captured_sizes"] == [1, 2]
     r_ext4, ext4_state = graphs.extend(graphs.plan_extend(None), (TARGET,), monotonic() + 5)
     assert r_ext4["captured_sizes"] == [1, 2, 4]

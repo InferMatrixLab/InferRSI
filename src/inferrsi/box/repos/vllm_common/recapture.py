@@ -276,6 +276,7 @@ class Recapture:
                 raise BoxError(
                     "rebuild_failed", "extend capture did not publish the selected descriptors"
                 )
+            memory_after = self.engine.memory()
         except Exception as exc:
             self.guard.drop(selected)
             disturbed = any(
@@ -322,7 +323,7 @@ class Recapture:
             "capture_calls": counts,
             "recorded_capture_calls": recordings,
             "memory_before": before,
-            "memory_after": self.engine.memory(),
+            "memory_after": memory_after,
         }
         return receipt, state
 
@@ -332,8 +333,10 @@ class Recapture:
         if self._active_extends.get(state._token) is not state:
             raise BoxError("invalid_request", "extend state is stale or unknown")
         engine_descriptors = getattr(self.engine, "descriptors", frozenset(self.descriptors))
-        if not state.descriptors or any(
-            desc not in engine_descriptors for desc in state.descriptors
+        if (
+            not state.descriptors
+            or any(desc not in engine_descriptors for desc in state.descriptors)
+            or state.sizes != tuple(sorted({desc.num_tokens for desc in state.descriptors}))
         ):
             raise BoxError("invalid_request", "drop_extend requires valid engine graph descriptors")
         if (
@@ -359,9 +362,9 @@ class Recapture:
                 ) from exc
         current = None
         self.engine.synchronize()
-        self._active_extends.pop(state._token, None)
         self.guard.drop(state.descriptors)
         self.engine.drop_descriptors(state.descriptors)
+        self._active_extends.pop(state._token, None)
         self.engine.synchronize()
         return self.describe()
 
