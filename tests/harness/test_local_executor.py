@@ -72,18 +72,36 @@ def test_supervised_service_honors_custom_drain_seconds(tmp_path, monkeypatch):
     assert seen_group_bounds == [25.0]
 
 
-@pytest.mark.parametrize("bad_bound", [0, -1.0, True, "30"])
+@pytest.mark.parametrize(
+    "bad_bound",
+    [0, -1.0, True, "30", float("nan"), float("inf"), float("-inf"), 10**400],
+)
 def test_supervised_service_rejects_invalid_drain_seconds(tmp_path, bad_bound):
+    svc_dir = tmp_path / "bad-svc"
     with pytest.raises(ValueError, match="drain_seconds"):
         with local_process.supervised_service(
             [sys.executable, "-c", "pass"],
             tmp_path,
             dict(os.environ),
-            tmp_path / "bad-svc",
+            svc_dir,
             {"kind": "bad-drain"},
             drain_seconds=bad_bound,
         ):
             pass
+    assert not svc_dir.exists()
+
+
+def test_group_empty_bounded_by_finite_drain_seconds(monkeypatch):
+    clock = [0.0]
+
+    def fake_sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(local_process, "os", SimpleNamespace(killpg=lambda group, sig: None))
+    monkeypatch.setattr(local_process.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(local_process.time, "sleep", fake_sleep)
+    assert local_process._group_empty(81, drain_seconds=1.0) is False
+    assert clock[0] >= 1.0
 
 
 def test_local_executor_does_not_inherit_parent_stdin(tmp_path):

@@ -1,3 +1,4 @@
+import math
 import os
 import signal
 import subprocess
@@ -222,6 +223,22 @@ def _wait(process: subprocess.Popen, deadline: float, cancellation) -> None:
                 raise
 
 
+def _normalize_drain_seconds(drain_seconds: float | None) -> float | None:
+    if drain_seconds is None:
+        return None
+    if isinstance(drain_seconds, bool) or not isinstance(drain_seconds, (int, float)):
+        raise ValueError(f"drain_seconds must be a finite positive number, got {drain_seconds!r}")
+    try:
+        bound = float(drain_seconds)
+    except OverflowError as exc:
+        raise ValueError(
+            f"drain_seconds must be a finite positive number, got {drain_seconds!r}"
+        ) from exc
+    if not math.isfinite(bound) or bound <= 0:
+        raise ValueError(f"drain_seconds must be a finite positive number, got {drain_seconds!r}")
+    return bound
+
+
 @contextmanager
 def supervised_service(
     argv,
@@ -234,11 +251,7 @@ def supervised_service(
     drain_seconds: float | None = None,
 ):
     """Own a foreground service and retain positive proof when its exec is rejected."""
-    if drain_seconds is not None and (
-        isinstance(drain_seconds, bool) or not isinstance(drain_seconds, (int, float))
-        or drain_seconds <= 0
-    ):
-        raise ValueError(f"drain_seconds must be a positive number, got {drain_seconds!r}")
+    bound = _normalize_drain_seconds(drain_seconds)
     directory.mkdir(parents=True)
     receipt = {**owner, "argv": argv, "cwd": str(cwd), "pid": None,
                "process_group_id": None, "started_at": None, "ended_at": None,
@@ -271,16 +284,16 @@ def supervised_service(
             yield process, receipt
     finally:
         if process is not None:
-            _stop_tree(process, job, drain_seconds=drain_seconds)
+            _stop_tree(process, job, drain_seconds=bound)
             receipt.update(
                 returncode=process.poll(),
                 ended_at=_utc_now(),
                 domain_empty=(
-                    job.emptied if job else _group_empty(process.pid, drain_seconds=drain_seconds)
+                    job.emptied if job else _group_empty(process.pid, drain_seconds=bound)
                 ),
             )
         elif job is not None:
-            job.close(drain_seconds=drain_seconds)
+            job.close(drain_seconds=bound)
         if launch_rejected:
             receipt.update(launch_status="not_spawned", ended_at=_utc_now(), domain_empty=True)
         atomic_write_json(path, receipt)
