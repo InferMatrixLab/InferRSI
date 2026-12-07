@@ -1116,7 +1116,9 @@ def test_batch1_failure_persists_updated_post_launch_instance_id_matching_search
     assert persisted["instance_id"] == live_instance_id
 
 
-def test_reconcile_resident_cleanup_allows_missing_service_owner_and_blocks_nonregular(tmp_path):
+def test_reconcile_resident_cleanup_allows_missing_service_owner_and_blocks_nonregular(
+    tmp_path, monkeypatch,
+):
     from inferrsi.harness.executor.serving import box_resident
 
     root, _, _, profile, _, lease = _resident_campaign(tmp_path)
@@ -1181,15 +1183,44 @@ def test_reconcile_resident_cleanup_allows_missing_service_owner_and_blocks_nonr
     assert read_owner_record(root)["state"] == "unverified_terminal"
 
     service_owner_path.write_text("[" * 2000 + "]" * 2000, encoding="utf-8")
-    with pytest.raises(ValueError, match="unreadable"):
+    with pytest.raises(ValueError, match="unreadable|JSON object"):
         _op(RecoverSession(session=root, cleanup_receipt=proof_path))
     assert read_owner_record(root)["state"] == "unverified_terminal"
+    with pytest.raises(LeaseError, match="device quarantined"):
+        lease.acquire(profile.device)
 
     deep_proof_path = tmp_path / "deep-proof.json"
     deep_proof_path.write_text("[" * 2000 + "]" * 2000, encoding="utf-8")
-    with pytest.raises(ValueError, match="unreadable"):
+    with pytest.raises(ValueError, match="unreadable|JSON object"):
         _op(RecoverSession(session=root, cleanup_receipt=deep_proof_path))
     assert read_owner_record(root)["state"] == "unverified_terminal"
+    with pytest.raises(LeaseError, match="device quarantined"):
+        lease.acquire(profile.device)
+
+    real_loads = json.loads
+    owner_sentinel = '{"sentinel": "service-owner-recursion"}'
+    proof_sentinel = '{"sentinel": "cleanup-proof-recursion"}'
+
+    def _loads_with_recursion(text, *args, **kwargs):
+        if text in (owner_sentinel, proof_sentinel):
+            raise RecursionError("simulated depth limit")
+        return real_loads(text, *args, **kwargs)
+
+    service_owner_path.write_text(owner_sentinel, encoding="utf-8")
+    recursion_proof_path = tmp_path / "recursion-proof.json"
+    recursion_proof_path.write_text(proof_sentinel, encoding="utf-8")
+    with monkeypatch.context() as scoped:
+        scoped.setattr(box_resident.json, "loads", _loads_with_recursion)
+        with pytest.raises(ValueError, match="unreadable"):
+            _op(RecoverSession(session=root, cleanup_receipt=proof_path))
+        assert read_owner_record(root)["state"] == "unverified_terminal"
+        with pytest.raises(LeaseError, match="device quarantined"):
+            lease.acquire(profile.device)
+        with pytest.raises(ValueError, match="unreadable"):
+            _op(RecoverSession(session=root, cleanup_receipt=recursion_proof_path))
+        assert read_owner_record(root)["state"] == "unverified_terminal"
+        with pytest.raises(LeaseError, match="device quarantined"):
+            lease.acquire(profile.device)
 
     shutil.rmtree(service_dir)
     service_dir.write_text("not-a-directory", encoding="utf-8")
