@@ -824,28 +824,9 @@ def read_external_context(root: Path, provider, *, search_ref, locator, page,
 
 
 def _validate_knowledge_refs(root, contexts, refs):
-    if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
-        raise ValueError("Knowledge references must be a list of delivered references")
-    if len(set(refs)) != len(refs):
-        raise ValueError("Cite unique delivered knowledge references")
-    delivered = {entry["path"]: entry for entry in contexts
-                 if entry["kind"] in ("delivered_context", "external_read")}
-    for ref in refs:
-        path, separator, item = ref.partition("#")
-        reference = delivered.get(path)
-        if reference is None or (separator and reference["kind"] != "delivered_context"):
-            raise ValueError("Cite a delivered context or CANNBot read receipt from this session")
-        if reference["kind"] == "delivered_context":
-            capture = knowledge_capture.read_retained(root, reference)
-            if not any(not separator or entry["ref"] == item
-                       for entry in knowledge_capture.delivered_contexts(capture)):
-                raise ValueError("Cite an item with delivered resources from this context")
-            if (
-                capture.get("retrieval", {}).get("entrypoint") != "read"
-                or not reference.get("search_ref")
-                or capture["request"].get("search_ref") != reference["search_ref"]
-            ):
-                raise ValueError("Cite a scoped Read receipt; legacy captures are audit-only")
+    indexer.verify_knowledge_refs(
+        contexts, refs, read_retained=partial(knowledge_capture.read_retained, root),
+    )
 
 
 def _validate_service_round_refs(root, state, refs):
@@ -854,53 +835,14 @@ def _validate_service_round_refs(root, state, refs):
     The registered context path is the whole same-session check: another
     session's receipt, an unknown path or a traversal attempt never resolves.
     """
-    if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
-        raise ValueError("Knowledge references must be a list of delivered references")
-    if len(set(refs)) != len(refs):
-        raise ValueError("Cite unique delivered knowledge references")
-    registered = {entry["path"]: entry for entry in state["contexts"]}
-    searches = {entry["path"] for entry in state["contexts"]
-                if entry.get("kind") == "knowledge_search"}
-    epoch = state.get("reference_epoch")
-    for ref in refs:
-        path, separator, item = ref.partition("#")
-        reference = registered.get(path)
-        if reference is None:
-            raise ValueError("Cite a Read receipt retained by this service-reuse session")
-        if reference.get("kind") != "delivered_context":
-            raise ValueError("Cite a local Read receipt, not a Find or external result")
-        search_ref = reference.get("search_ref")
-        if not isinstance(search_ref, str) or search_ref not in searches:
-            raise ValueError("Cite a local Read receipt retained from a registered Find")
-        if reference.get("reference_epoch") != epoch:
-            raise ValueError(
-                "Cite a Read receipt from the current reference epoch; "
-                "read the material again after refreshing references"
-            )
-        if "stage_id" in state and reference.get("stage_id") != state["stage_id"]:
-            raise ValueError("Cite a Read receipt from the current evaluation stage")
-        capture = service_io.read(service_io.safe_path(root, path))
-        retrieval, request = capture.get("retrieval"), capture.get("request")
-        if (
-            not isinstance(retrieval, dict) or retrieval.get("entrypoint") != "read"
-            or not isinstance(request, dict) or request.get("search_ref") != search_ref
-        ):
-            raise ValueError("Cite a scoped Read receipt from this service-reuse session")
-        contexts = capture.get("contexts")
-        if not isinstance(contexts, list) or not any(
-            isinstance(entry, dict)
-            and any(
-                isinstance(resource, dict) and resource.get("content")
-                for resource in entry.get("resources") or ()
-            )
-            for entry in contexts
-        ):
-            raise ValueError("Cite a Read receipt that delivered resources")
-        if separator and not any(
-            isinstance(entry, dict) and entry.get("ref") == item for entry in contexts
-        ):
-            raise ValueError("Cite an item delivered by this Read receipt")
-    return list(refs)
+    stage = {"stage_id": state["stage_id"]} if "stage_id" in state else {}
+    return indexer.verify_service_round_refs(
+        state["contexts"],
+        refs,
+        reference_epoch=state.get("reference_epoch"),
+        read_capture=lambda path: service_io.read(service_io.safe_path(root, path)),
+        **stage,
+    )
 
 
 def _usage_record(source, *, fingerprint=True):
