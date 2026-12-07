@@ -3252,7 +3252,13 @@ def _service_reusable_round(state):
 def service_command(root, request, *, ranking_policy_for=None):
     """Service-mode operations inside the shared controller's lock and control record."""
     from .. import executor
-    from ._service_search import cleanup_error, cleanup_pending, cleanup_status
+    from ._service_search import (
+        cleanup_error,
+        cleanup_pending,
+        cleanup_status,
+        reconcile_resident_owner,
+        retire_idle_resident,
+    )
 
     action = request.action
     plan, control = _control(root)
@@ -3268,6 +3274,14 @@ def service_command(root, request, *, ranking_policy_for=None):
         return cleanup_status(root, result) or result
     _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
+        retire_idle_resident(root)
+        if action == "recover" and getattr(request, "cleanup_receipt", None) is not None:
+            reconciled = reconcile_resident_owner(root, request.cleanup_receipt)
+            if reconciled is not None:
+                plan, state = _control(root)
+                plan, state = _service_load(root, plan, state)
+                result = _service_status_with_rounds(root, plan, state)
+                return {**result, "resident_reconciled": reconciled}
         if cleanup_pending(root):
             raise cleanup_error()
         plan, state = _control(root)
