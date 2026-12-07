@@ -115,16 +115,22 @@ def write_record(path: Path, record: dict) -> str:
 
 def frozen_values(path: Path) -> dict:
     """Acceptance values stated by a frozen gate task file, keyed by spec path."""
+    values, _ = _frozen_snapshot(path)
+    return values
+
+
+def _frozen_snapshot(path: Path) -> tuple[dict, str]:
     from . import task_input
 
-    preview = task_input.preview(path)
+    preview = task_input.preview(path, include_source_digest=True)
     if not preview["valid"]:
         first = preview["errors"][0]
         raise intake.IntakeError(
             "invalid_frozen", f"frozen gate record: {first['field']} {first['message']}")
     acceptance = preview["task"]["acceptance"]
-    return {f"acceptance.{name}": value for name, value in acceptance.items()
-            if name != "reference" and preview["sources"][f"acceptance.{name}"] == "yaml"}
+    values = {f"acceptance.{name}": value for name, value in acceptance.items()
+              if name != "reference" and preview["sources"][f"acceptance.{name}"] == "yaml"}
+    return values, preview["source_sha256"]
 
 
 def parse_sets(items: list[str]) -> dict:
@@ -156,11 +162,11 @@ def _evaluate_gate(record: dict, spec: dict, frozen_path: Path | None,
         selected_path = Path(record.get("selected_gate_file", snapshot["reference"]))
     if frozen_path is None:
         frozen_path = selected_path
-    frozen = frozen_values(frozen_path) if frozen_path else None
+    frozen, source_digest = _frozen_snapshot(frozen_path) if frozen_path else (None, None)
     reference = intake.selected_reference(record)
     reference_path = selected_path or (Path(reference) if reference else None)
     if frozen_path and reference and reference_path.resolve() == frozen_path.resolve():
-        snapshot = {"reference": reference, "values": frozen}
+        snapshot = {"reference": reference, "values": frozen, "sha256": source_digest}
         if selecting_reference:
             record["selected_gate"] = snapshot
             record["selected_gate_file"] = str(frozen_path.resolve())
@@ -186,10 +192,12 @@ def _evaluate_gate(record: dict, spec: dict, frozen_path: Path | None,
 
 
 def _evaluate_and_save(path: Path, record: dict, spec: dict, frozen_path: Path | None,
-                       *, selecting_reference: bool) -> dict:
+                       *, selecting_reference: bool, require_approved_brief: bool = False) -> dict:
     record, frozen = _evaluate_gate(record, spec, frozen_path,
                                     selecting_reference=selecting_reference)
     view = intake.evaluate(record, spec, frozen=frozen)
+    if require_approved_brief and view["brief_review"] != "approved":
+        raise intake.IntakeError("stale_answer", "Present the current task brief before answering")
     _persist(path, record, view)
     return view
 
@@ -233,10 +241,18 @@ def answer_command(args) -> dict:
     record_path = Path(args.record)
     record = read_record(record_path)
     spec = load_spec(record["task"])
+    approving_file_brief = (
+        args.value == "approve" and not args.unknown
+        and args.question.startswith(intake.BRIEF_QUESTION_PREFIX)
+        and record.get("selected_gate") is not None
+    )
     record = intake.answer(record, spec, question_id=args.question,
                            value=args.value, unknown=bool(args.unknown))
     selected = record["fields"].get(intake.REFERENCE, {}).get("source") == f"answer:{args.question}"
-    return _evaluate_and_save(record_path, record, spec, args.frozen, selecting_reference=selected)
+    # The approval applies to the gate already selected in the brief.
+    frozen_path = None if approving_file_brief else args.frozen
+    return _evaluate_and_save(record_path, record, spec, frozen_path, selecting_reference=selected,
+                              require_approved_brief=approving_file_brief)
 
 
 def summary_command(args) -> dict:
@@ -323,6 +339,8 @@ def _render_brief(view: dict) -> list[str]:
             f"Accuracy on {brief['benchmark']}: {brief['quality_gate']}",
             *([f"Box screening: {brief['box_screening']['summary']}"]
               if "box_screening" in brief else []),
+            *([f"Frozen gate SHA-256 {brief['frozen_gate_sha256']}"]
+              if "frozen_gate_sha256" in brief else []),
             *(f"  {key}: {value}" for key, value in brief["conditions"].items()),
             *([json.dumps(brief["campaign_launch"], ensure_ascii=False, indent=2)]
               if "campaign_launch" in brief else [])]

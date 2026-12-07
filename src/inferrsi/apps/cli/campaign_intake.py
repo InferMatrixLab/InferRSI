@@ -336,6 +336,10 @@ def _approval_handler(args, path, record, gate, destination):
             launch.pop("candidate_min_improvement_pct", None)
         if launch != brief["campaign_launch"]:
             return _blocked("launch_changed", message="Prepare and review the changed launch.")
+        if record.get("selected_gate") is not None:
+            current_gate, _ = task_intake.campaign_gate(path, record=record)
+            if not current_gate["complete"]:
+                return current_gate
         return _publish(staged, destination, plan, record, gate, initialize)
 
     return complete
