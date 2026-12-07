@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import builtins
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from threading import Lock
 from time import monotonic
 
@@ -18,6 +19,31 @@ _RECORDED: dict[str, int] = {}
 _REPLAYS: dict[str, int] = {}
 _CAPTURING = ContextVar("inferrsi_box_capturing", default=False)
 _RECORDING = ContextVar("inferrsi_box_recording", default=None)
+
+
+@dataclass
+class _RequestWitness:
+    hits: dict[str, int] | None
+
+
+_REQUEST_WITNESS: ContextVar[_RequestWitness | None] = ContextVar(
+    "inferrsi_box_request_witness", default=None
+)
+
+
+@contextmanager
+def request_witness_scope() -> Iterator[dict[str, int]]:
+    """Collect this request's eager hits. Child threads need copy_context().run to contribute."""
+    hits: dict[str, int] = {}
+    request = _RequestWitness(hits)
+    token = _REQUEST_WITNESS.set(request)
+    try:
+        yield hits
+    finally:
+        # Copied contexts share this collector and can outlive the request.
+        with _LOCK:
+            request.hits = None
+        _REQUEST_WITNESS.reset(token)
 
 
 @contextmanager
@@ -58,6 +84,9 @@ def record_hit(key: str) -> None:
     with _LOCK:
         counters = _CAPTURE if capturing else _COUNTERS
         counters[key] = counters.get(key, 0) + 1
+        request = _REQUEST_WITNESS.get()
+        if not capturing and request is not None and request.hits is not None:
+            request.hits[key] = request.hits.get(key, 0) + 1
         if recorded:
             _RECORDED[key] = _RECORDED.get(key, 0) + 1
 

@@ -20,13 +20,26 @@ class GraphEngine(Protocol):
     def attach(self, guard: GraphReplayGuard) -> None: ...
     def snapshot(self, sizes: set[int]) -> object: ...
     def restore(self, state: object) -> None: ...
-    def start(self, descriptors: tuple, sizes: set[int]) -> None: ...
+    def start(
+        self,
+        descriptors: tuple,
+        sizes: set[int],
+        *,
+        allow_pool_reuse: bool = False,
+    ) -> None: ...
     def session(self) -> AbstractContextManager[None]: ...
     def capture(self, descriptor: Any) -> None: ...
     def synchronize(self) -> None: ...
     def is_recording(self) -> bool: ...
     def memory(self) -> dict[str, int]: ...
     def release(self, graphs: Iterable[object]) -> None: ...
+    def teardown(
+        self,
+        extra_graphs: Iterable[object],
+        sizes: set[int],
+        *,
+        keep_pool: bool = False,
+    ) -> dict[str, Any]: ...
 
 
 @dataclass(frozen=True)
@@ -34,6 +47,7 @@ class GraphState:
     entries: tuple[object, ...]
     native: object
     guard: tuple
+    released: bool = False
 
 
 class Recapture:
@@ -61,7 +75,12 @@ class Recapture:
             self.guard.snapshot(),
         )
 
+    def released_state(self) -> GraphState:
+        return GraphState((), None, (), released=True)
+
     def restore(self, state: GraphState):
+        if state.released or state.native is None:
+            raise BoxError("in_doubt", "cannot restore a released graph snapshot")
         self.engine.synchronize()
         self.engine.restore(state.native)
         self.guard.restore(state.guard)
@@ -69,13 +88,33 @@ class Recapture:
             self.guard.check_before_replay(desc.cg_mode, desc, graph)
         self.engine.synchronize()
 
-    def rebuild(self, descriptors, targets, deadline):
+    def teardown(
+        self, extra_graphs: Iterable[object] = (), *, keep_pool: bool = False
+    ) -> dict[str, Any]:
+        self.engine.synchronize()
+        self.guard.advance({desc.cg_mode for desc in self.descriptors})
+        return self.engine.teardown(extra_graphs, self.sizes, keep_pool=keep_pool)
+
+    def rebuild(
+        self,
+        descriptors,
+        targets,
+        deadline,
+        *,
+        release_old: bool = False,
+        extra_graphs: Iterable[object] = (),
+        allow_pool_reuse: bool = False,
+    ):
         sizes = {desc.num_tokens for desc in descriptors}
+        keep_pool = bool(allow_pool_reuse and getattr(self.engine, "reuse_graph_pool", False))
+        teardown_info: dict[str, Any] = {}
+        if release_old:
+            teardown_info = self.teardown(extra_graphs, keep_pool=keep_pool)
         before = self.engine.memory()
         counts = dict.fromkeys(targets, 0)
         recordings = dict.fromkeys(targets, 0)
         self.engine.synchronize()
-        self.engine.start(descriptors, sizes)
+        self.engine.start(descriptors, sizes, allow_pool_reuse=allow_pool_reuse)
         self.guard.advance({desc.cg_mode for desc in self.descriptors})
         try:
             with self.engine.session(), capture_scope(self.engine.is_recording):
@@ -100,17 +139,28 @@ class Recapture:
                 raise BoxError("rebuild_failed", "capture did not publish the selected descriptors")
         except TimeoutError:
             raise
+        except BoxError as exc:
+            if exc.code == "in_doubt":
+                raise
+            raise BoxError("rebuild_failed", "graph recapture did not complete") from exc
         except Exception as exc:
             raise BoxError("rebuild_failed", "graph recapture did not complete") from exc
-        return {
+        pool_reused = bool(getattr(self.engine, "last_pool_reused", False))
+        result = {
             "captured_sizes": sorted(sizes),
             "eager_sizes": sorted(self.sizes - sizes),
             "code_epoch": self.guard.code_epoch,
+            "pool_reused": pool_reused,
             "capture_calls": counts,
             "recorded_capture_calls": recordings,
             "memory_before": before,
             "memory_after": self.engine.memory(),
         }
+        if release_old:
+            result.update(teardown_info)
+            result["pool_reused"] = pool_reused
+            result["release_old"] = True
+        return result
 
     def describe(self):
         sizes = {desc.num_tokens for desc in self.engine.graphs}
@@ -118,6 +168,7 @@ class Recapture:
             "captured_sizes": sorted(sizes),
             "eager_sizes": sorted(self.sizes - sizes),
             "code_epoch": self.guard.code_epoch,
+            "pool_reused": bool(getattr(self.engine, "last_pool_reused", False)),
         }
 
     def retire(self, discarded, retained) -> list[object]:

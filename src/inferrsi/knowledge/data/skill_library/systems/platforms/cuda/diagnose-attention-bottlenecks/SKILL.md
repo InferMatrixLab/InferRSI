@@ -70,7 +70,7 @@ Request existing evidence for HBM bytes and allocation, shared-memory/register u
 
 The transferable ideas are IO-aware tiling, sufficient statistics, recomputation, independent output ownership, explicit dependency/lifetime management, and precision-aware accounting. Hopper TMA, WGMMA, setmaxnreg, bar.sync, LDSM/STSM and register permutations are concrete NVIDIA mechanisms. Another accelerator requires a separately approved capability mapping and validation; this corpus proves no Ascend/NPU implementation, support matrix or gain. Local device-memory movement is not host RAM, storage or network coverage.
 
-If the evidence instead shows host dispatch/capture overhead, route to the separate graph/capture diagnostic. FlashAttention's device-kernel findings do not justify changing graph mode or capture sizes.
+If the evidence instead shows host dispatch/capture overhead, route to the separate graph/capture diagnostic. FlashAttention's device-kernel findings do not justify changing graph mode or capture sizes. For CUDA Multi-Head Latent Attention (MLA), FlashMLA, token-level top-k DeepSeek Sparse Attention (DSA), and FlashInfer planned Batch-MLA kernel contracts, consult [reason-mla-kernels](../reason-mla-kernels/SKILL.md).
 
 ## Required output and proposed verification
 

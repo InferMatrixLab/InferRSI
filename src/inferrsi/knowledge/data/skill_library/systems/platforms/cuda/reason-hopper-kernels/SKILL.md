@@ -237,7 +237,9 @@ thread-block clusters and TMA multicast are separate capabilities.
 
 For attention, start with
 [diagnose-attention-bottlenecks](../diagnose-attention-bottlenecks/SKILL.md) for
-online-softmax, mask, forward/backward and quality obligations; for Fused MoE
+online-softmax, mask, forward/backward and quality obligations, or
+[reason-mla-kernels](../reason-mla-kernels/SKILL.md) for CUDA MLA / FlashMLA /
+token-level top-k DeepSeek Sparse Attention (DSA) and Batch-MLA contracts; for Fused MoE
 grouped layouts, MoE-grouped scaling factors, modular prepare/experts/finalize
 padding, and DeepEP SM-budget/skew boundaries, route to
 [reason-moe-kernels](../reason-moe-kernels/SKILL.md). Use this owner's

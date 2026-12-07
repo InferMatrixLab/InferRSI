@@ -255,6 +255,19 @@ def is_sha256(value: object) -> bool:
     )
 
 
+def runtime_manifest_digest(module_hashes: Mapping[str, str]) -> str:
+    """Hash the canonical JSON mapping of runtime module names to source hashes."""
+    if not isinstance(module_hashes, Mapping):
+        raise BoxError("invalid_request", "runtime manifest requires at least one module")
+    modules = dict(module_hashes)
+    if not modules or not all(
+        isinstance(name, str) and name and is_sha256(digest)
+        for name, digest in modules.items()
+    ):
+        raise BoxError("invalid_request", "runtime manifest contains an invalid module digest")
+    return hashlib.sha256(encode(modules)).hexdigest()
+
+
 _hash = is_sha256
 
 

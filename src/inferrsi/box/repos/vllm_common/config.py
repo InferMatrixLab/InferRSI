@@ -84,6 +84,7 @@ class VllmConfig:
     source_roots: Mapping[str, str] | None = None
     expected_versions: Mapping[str, str] | None = None
     observed_distributions: tuple[str, ...] = DEFAULT_DISTRIBUTIONS
+    reuse_graph_pool: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():
@@ -94,6 +95,8 @@ class VllmConfig:
             raise ValueError("engine_args['model'] conflicts with config.model")
         if self.use_v2_model_runner is not None and type(self.use_v2_model_runner) is not bool:
             raise ValueError("use_v2_model_runner must be a bool or None")
+        if type(self.reuse_graph_pool) is not bool:
+            raise ValueError("reuse_graph_pool must be a bool")
         normalized = {
             "engine_args": engine_args,
             "default_sampling_params": _normalize_mapping(
@@ -258,6 +261,7 @@ class VllmConfig:
             "engine_args": dict(self.engine_args),
             "default_sampling_params": dict(self.default_sampling_params),
             "use_v2_model_runner": self.use_v2_model_runner,
+            "reuse_graph_pool": self.reuse_graph_pool,
             "env": dict(self.env),
             "module_prefixes": list(self.module_prefixes),
             "allowed_modules": (
@@ -291,6 +295,7 @@ class VllmConfig:
                     else dict(_DEFAULT_SAMPLING_PARAMS)
                 ),
                 use_v2_model_runner=data.get("use_v2_model_runner"),
+                reuse_graph_pool=data.get("reuse_graph_pool", False),
                 env=data.get("env") or {},
                 module_prefixes=tuple(data.get("module_prefixes") or cls.module_prefixes),
                 allowed_modules=tuple(allowed_modules) if allowed_modules is not None else None,

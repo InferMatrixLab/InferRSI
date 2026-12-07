@@ -207,7 +207,7 @@ def _inventory(root, prefix):
 
 def check_legacy_knowledge(checkout):
     records = knowledge_records()
-    assert len(records) == 140, "Knowledge is missing from the installation"
+    assert len(records) == 141, "Knowledge is missing from the installation"
     assert resource("data/skill_library/records/README.md").is_file()
     assert repository_pack("vllm_rlt")["id"] == "vllm_rlt"
     assert search_knowledge(repo="vllm_omni", backend="ascend")
@@ -230,7 +230,7 @@ def check_legacy_knowledge(checkout):
             "package:" + record["id"], mlx_document, revision=bundle.revision
         ) == resource(mlx_document).read_bytes()
     skill_index = search_knowledge(repo="inferrsi", limit=100)
-    assert len(skill_index) == 92, "Missing installed skill abstracts"
+    assert len(skill_index) == 93, "Missing installed skill abstracts"
     assert all(record["index_type"] == "packaged-skill" for record in skill_index)
     ascend_rc = KnowledgeReader().read("inferrsi.ascend.skills.vllm_ascend")
     for note in ("plugin-registration", "minimax-cache", "dspark-pd", "sources",
@@ -358,6 +358,20 @@ def check_legacy_knowledge(checkout):
     )
     for relative in ("SKILL.md", *moe_refs):
         assert moe_prefix + relative in moe_bundle.content
+    mla_identity = "inferrsi.cuda.skills.reason_mla_kernels"
+    mla_bundle = KnowledgeReader().read(mla_identity)
+    mla_prefix = "data/skill_library/systems/platforms/cuda/reason-mla-kernels/"
+    mla_metadata = owner_fields(mla_bundle.content[mla_prefix + "SKILL.md"])
+    assert mla_metadata["status"] == "candidate"
+    assert mla_metadata["empirical_validation"] == "not_run"
+    mla_refs = (
+        "references/mla-kv-formats-and-dsa-contracts.md",
+        "references/split-kv-scheduling-and-dispatch.md",
+        "references/sources.md",
+        "references/source-inventory.json",
+    )
+    for relative in ("SKILL.md", *mla_refs):
+        assert mla_prefix + relative in mla_bundle.content
     # Check installed RLT resources without importing the upstream backend.
     rlt_identity = "inferrsi.common.skills.audit_recurrent_kv_finalization"
     rlt_bundle = KnowledgeReader().read(rlt_identity)
@@ -395,6 +409,7 @@ def check_legacy_knowledge(checkout):
         ("MiniMax-H3", h3_identity, None), ("AFD", afd_identity, "cuda"),
         ("WGMMA", hopper_identity, "cuda"), ("tcgen05", blackwell_identity, "cuda"),
         ("MGroupedMasked", moe_identity, "cuda"),
+        ("FlashMLA", mla_identity, "cuda"),
     ):
         assert any(item["id"] == identity for item in find_records(
             query, repo="inferrsi", backend=backend, limit=100,
@@ -448,7 +463,7 @@ def check_legacy_knowledge(checkout):
             assert digest == expected_hash, relative
     skill_index_path = library.joinpath("skill-index.json")
     registry = json.loads(skill_index_path.read_text(encoding="utf-8"))["skills"]
-    assert len(registry) == 92
+    assert len(registry) == 93
     for entry in registry.values():
         assert library.joinpath(*entry["path"].split("/"), "SKILL.md").is_file()
     # The default wheel opens every primary procedure before an agent searches for evidence.
@@ -677,6 +692,32 @@ def check_legacy_knowledge(checkout):
         assert "".join(ref_chunks) == resource(moe_prefix + relative).read_text(
             encoding="utf-8"
         )
+    mla_hit, = cli_json(
+        "find", "FlashMLA sparse MLA DSA Batch-MLA skip_softmax LSE",
+        "--repo-type", "inferrsi", "--backend", "cuda", "--limit", "1", "--json",
+    )["items"]
+    assert mla_hit["id"] == mla_identity
+    mla_read = cli_json(*mla_hit["read_args"])
+    assert mla_read["content_resource"] == mla_prefix + "SKILL.md"
+    assert mla_read["content"]
+    mla_args = mla_hit["read_args"][:]
+    if "--resource" in mla_args:
+        at = mla_args.index("--resource")
+        del mla_args[at:at + 2]
+    for relative in mla_refs:
+        ref_read = cli_json(*mla_args, "--resource", relative)
+        assert ref_read["revision"] == mla_read["revision"]
+        assert ref_read["content_resource"] == mla_prefix + relative
+        ref_chunks = [ref_read["content"]]
+        page = ref_read
+        while continuation := page.get("next_read_args"):
+            page = cli_json(*continuation)
+            assert page["revision"] == mla_read["revision"]
+            assert page["content_resource"] == mla_prefix + relative
+            ref_chunks.append(page["content"])
+        assert "".join(ref_chunks) == resource(mla_prefix + relative).read_text(
+            encoding="utf-8"
+        )
     assert not inference_modules & sys.modules.keys()
     print(
         f"Installed package: {inferrsi.__file__}; "
@@ -826,7 +867,7 @@ def check_legacy_knowledge(checkout):
         **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
         **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
     }
-    assert len(inventory) == 792, f"installed resource count is {len(inventory)}, expected 792"
+    assert len(inventory) == 797, f"installed resource count is {len(inventory)}, expected 797"
     assert (
         "knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/"
         "references/sm90-sm100-operator-sol.json"
@@ -835,6 +876,8 @@ def check_legacy_knowledge(checkout):
         assert f"knowledge/{blackwell_prefix}{relative}" in inventory
     for relative in ("SKILL.md", *moe_refs):
         assert f"knowledge/{moe_prefix}{relative}" in inventory
+    for relative in ("SKILL.md", *mla_refs):
+        assert f"knowledge/{mla_prefix}{relative}" in inventory
     assert (
         "knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/"
         "references/trace-evidence.md"
@@ -1289,6 +1332,145 @@ if atomic_release:
     ))
     assert stale_ceiling["status"] == "unavailable_revision"
     assert "content" not in stale_ceiling
+    bw_ref = "checkout:reason-blackwell-kernels"
+    assert atomic.catalog[bw_ref]["skill_registration"] == {
+        "name": "reason-blackwell-kernels",
+        "path": "systems/platforms/cuda/reason-blackwell-kernels",
+        "backend": "cuda",
+    }
+    bw_collect = json.loads(subprocess.check_output(
+        [*argv, "collect", "--id", bw_ref, "--limit", "1", "--json"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert bw_collect["knowledge_generation"] == expected
+    (bw_item,) = bw_collect["items"]
+    assert bw_item["ref"] == bw_ref
+    bw_rev = bw_item["revision"]
+    bw_prefix = "systems/platforms/cuda/reason-blackwell-kernels/"
+    bw_find_cuda = json.loads(subprocess.check_output(
+        [*argv, "find", "Blackwell tcgen05 TMEM block-scaled NVFP4",
+         "--kinds", "skill", "--backend", "cuda", "--limit", "10", "--json"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert any(
+        hit.get("ref") == bw_ref or hit.get("id") == "reason-blackwell-kernels"
+        for hit in bw_find_cuda["items"]
+    ), bw_find_cuda["items"]
+    for non_cuda in ("ascend", "cpu"):
+        bw_find_other = json.loads(subprocess.check_output(
+            [*argv, "find", "Blackwell tcgen05 TMEM",
+             "--kinds", "skill", "--backend", non_cuda, "--limit", "50", "--json"],
+            env=env, text=True, encoding="utf-8",
+        ))
+        assert all(
+            hit.get("ref") != bw_ref and hit.get("id") != "reason-blackwell-kernels"
+            for hit in bw_find_other["items"]
+        )
+    for rel in (
+        "SKILL.md",
+        "references/tcgen05-and-tmem.md",
+        "references/clc-and-scheduling.md",
+        "references/block-scaled-fp4-fp8.md",
+    ):
+        bw_path = bw_prefix + rel
+        bw_payload = json.loads(subprocess.check_output(
+            [*argv, "read", bw_ref, "--revision", bw_rev,
+             "--layer", "L3", "--resource", bw_path],
+            env=env, text=True, encoding="utf-8",
+        ))
+        assert bw_payload["status"] == "delivered"
+        assert bw_payload["revision"] == bw_rev
+        assert bw_payload["knowledge_generation"] == expected
+        assert bw_payload["content_resource"] == bw_path
+        (bw_row,) = bw_payload["receipt"]["delivered"]
+        assert bw_row["source_range_verification"] == "verified_at_build"
+        assert bw_row["source"]["commit"] == "7ad48dfd939de5df84430aaf3b8f09414941911e"
+        assert bw_row["source"]["sha256"] == hashlib.sha256(
+            bw_payload["content"].encode("utf-8")
+        ).hexdigest()
+        if rel == "SKILL.md":
+            bw_meta = owner_fields(bw_payload["content"].encode("utf-8"))
+            assert bw_meta["status"] == "candidate"
+            assert bw_meta["empirical_validation"] == "not_run"
+    stale_bw = json.loads(subprocess.check_output(
+        [*argv, "read", bw_ref, "--revision", "sha256:" + "0" * 64,
+         "--layer", "L3", "--resource", bw_prefix + "SKILL.md"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert stale_bw["status"] == "unavailable_revision"
+    assert "content" not in stale_bw
+    moe_ref = "checkout:reason-moe-kernels"
+    assert atomic.catalog[moe_ref]["skill_registration"] == {
+        "name": "reason-moe-kernels",
+        "path": "systems/platforms/cuda/reason-moe-kernels",
+        "backend": "cuda",
+    }
+    moe_collect = json.loads(subprocess.check_output(
+        [*argv, "collect", "--id", moe_ref, "--limit", "1", "--json"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert moe_collect["knowledge_generation"] == expected
+    (moe_item,) = moe_collect["items"]
+    assert moe_item["ref"] == moe_ref
+    moe_rev = moe_item["revision"]
+    moe_prefix = "systems/platforms/cuda/reason-moe-kernels/"
+    moe_find_cuda = json.loads(subprocess.check_output(
+        [*argv, "find", "MoE grouped GEMM MGroupedMasked DeepEP",
+         "--kinds", "skill", "--backend", "cuda", "--limit", "10", "--json"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert any(
+        hit.get("ref") == moe_ref or hit.get("id") == "reason-moe-kernels"
+        for hit in moe_find_cuda["items"]
+    ), moe_find_cuda["items"]
+    for non_cuda in ("ascend", "cpu"):
+        moe_find_other = json.loads(subprocess.check_output(
+            [*argv, "find", "MoE grouped GEMM MGroupedMasked",
+             "--kinds", "skill", "--backend", non_cuda, "--limit", "50", "--json"],
+            env=env, text=True, encoding="utf-8",
+        ))
+        assert all(
+            hit.get("ref") != moe_ref and hit.get("id") != "reason-moe-kernels"
+            for hit in moe_find_other["items"]
+        )
+    for rel in (
+        "SKILL.md",
+        "references/grouped-gemm-layouts-and-scaling.md",
+        "references/moe-dispatch-and-ep-overlap.md",
+        "references/sources.md",
+        "references/source-inventory.json",
+    ):
+        moe_path = moe_prefix + rel
+        moe_payload = json.loads(subprocess.check_output(
+            [*argv, "read", moe_ref, "--revision", moe_rev,
+             "--layer", "L3", "--resource", moe_path],
+            env=env, text=True, encoding="utf-8",
+        ))
+        assert moe_payload["status"] == "delivered"
+        assert moe_payload["revision"] == moe_rev
+        assert moe_payload["knowledge_generation"] == expected
+        assert moe_payload["content_resource"] == moe_path
+        (moe_row,) = moe_payload["receipt"]["delivered"]
+        assert moe_row["source_range_verification"] == "verified_at_build"
+        assert moe_row["source"]["commit"] == "363c551f4922444c328b2bf4c4805b27dadd5873"
+        assert moe_row["source"]["sha256"] == hashlib.sha256(
+            moe_payload["content"].encode("utf-8")
+        ).hexdigest()
+        if rel == "SKILL.md":
+            moe_meta = owner_fields(moe_payload["content"].encode("utf-8"))
+            assert moe_meta["status"] == "candidate"
+            assert moe_meta["empirical_validation"] == "not_run"
+        if rel == "references/source-inventory.json":
+            moe_inv = json.loads(moe_payload["content"])
+            assert moe_inv["zero_network_coverage_credit"] is True
+            assert sum(len(r["files"]) for r in moe_inv["repositories"]) == 23
+    stale_moe = json.loads(subprocess.check_output(
+        [*argv, "read", moe_ref, "--revision", "sha256:" + "0" * 64,
+         "--layer", "L3", "--resource", moe_prefix + "SKILL.md"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert stale_moe["status"] == "unavailable_revision"
+    assert "content" not in stale_moe
     check_installed_indexer_compare(checkout, expected_generation=expected)
     inventory = {
         **_inventory(package / "knowledge/data", "knowledge/data"),

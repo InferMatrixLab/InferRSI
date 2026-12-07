@@ -1111,6 +1111,11 @@ def execute_service_search(
         elif resident_enabled:
             from .box_resident import (
                 OWNER_RECORD_NAME,
+                _merge_owner_identity,
+                _read_service_owner_receipt,
+                _wait_supervisor_release,
+                is_resident_record,
+                read_owner_record,
                 verify_and_acquire_resident,
                 write_owner_record,
             )
@@ -1123,8 +1128,6 @@ def execute_service_search(
                     idle_timeout_seconds=resident_idle_timeout,
                 )
             except LeaseError:
-                from .box_resident import read_owner_record
-
                 if read_owner_record(root) is None:
                     result["cleanup_verified"] = True
                 raise
@@ -1155,8 +1158,6 @@ def execute_service_search(
                 batch_failed = True
                 raise
             finally:
-                result["instance_id"] = proxy.start_identity.instance_id
-                result["lease_id"] = proxy.start_identity.lease_id
                 keep_alive = (
                     not batch_failed
                     and len(result["attempts"]) == len(candidates) + 1
@@ -1171,25 +1172,71 @@ def execute_service_search(
                 result["cleanup_verified"] = summary["cleanup_verified"] is True
                 if summary.get("cleanup_error") is not None:
                     result["cleanup_error"] = summary["cleanup_error"]
+                current_owner = read_owner_record(root)
+                base_owner = (
+                    current_owner
+                    if (
+                        is_resident_record(current_owner)
+                        and current_owner.get("supervisor_nonce")
+                        == owner_record.get("supervisor_nonce")
+                    )
+                    else owner_record
+                )
+                merged_owner = _merge_owner_identity(
+                    base_owner,
+                    service_pid=summary.get("service_pid") or proxy.service_pid,
+                    service_pgid=summary.get("service_pgid") or proxy.service_pgid,
+                    instance_id=summary.get("instance_id") or proxy._observed_instance_id,
+                    lease_id=summary.get("lease_id") or proxy._observed_lease_id,
+                )
+                if merged_owner.get("instance_id"):
+                    result["instance_id"] = merged_owner["instance_id"]
+                if merged_owner.get("lease_id"):
+                    result["lease_id"] = merged_owner["lease_id"]
                 if summary["state"] == "idle_ready" and result["cleanup_verified"]:
                     write_owner_record(
                         root,
                         {
-                            **owner_record,
+                            **merged_owner,
                             "state": "idle_ready",
-                            "service_pid": summary["service_pid"],
-                            "service_pgid": summary["service_pgid"],
-                            "instance_id": summary["instance_id"],
-                            "lease_id": summary["lease_id"],
                         },
                     )
                 elif summary["state"] == "absent" and result["cleanup_verified"]:
-                    (root / OWNER_RECORD_NAME).unlink(missing_ok=True)
+                    if _wait_supervisor_release(merged_owner, time.monotonic() + 10.0):
+                        (root / OWNER_RECORD_NAME).unlink(missing_ok=True)
+                    else:
+                        result["resident_state"] = "unverified_terminal"
+                        result["cleanup_verified"] = False
+                        result["cleanup_error"] = (
+                            "resident supervisor did not release device lease before timeout"
+                        )
+                        write_owner_record(
+                            root,
+                            {
+                                **merged_owner,
+                                "state": "unverified_terminal",
+                                "terminal_reason": result["cleanup_error"],
+                            },
+                        )
                 else:
+                    if (
+                        merged_owner.get("service_pid") is None
+                        or merged_owner.get("service_pgid") is None
+                    ):
+                        try:
+                            service_owner = _read_service_owner_receipt(root, merged_owner)
+                        except ValueError:
+                            service_owner = None
+                        if isinstance(service_owner, dict):
+                            merged_owner = _merge_owner_identity(
+                                merged_owner,
+                                service_pid=service_owner.get("pid"),
+                                service_pgid=service_owner.get("process_group_id"),
+                            )
                     write_owner_record(
                         root,
                         {
-                            **owner_record,
+                            **merged_owner,
                             "state": "unverified_terminal",
                             "terminal_reason": (
                                 summary.get("cleanup_error")

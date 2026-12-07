@@ -152,6 +152,7 @@ metadata:
       "references": [
         "../reason-hopper-kernels/SKILL.md",
         "../reason-blackwell-kernels/SKILL.md",
+        "../reason-mla-kernels/SKILL.md",
         "../../../../playbooks/optimization/kernel-writing-guide/SKILL.md"
       ],
       "consumption_mode": "packaged"
@@ -175,6 +176,9 @@ architecture owners here:
   scheduling, and single-matrix SM100 FP8/FP4 quantization contracts,
   cross-reference
   [reason-blackwell-kernels](../reason-blackwell-kernels/SKILL.md).
+- For CUDA MLA, FlashMLA, token-level top-k DeepSeek Sparse Attention (DSA),
+  and FlashInfer Batch-MLA contracts, cross-reference
+  [reason-mla-kernels](../reason-mla-kernels/SKILL.md).
 - For general custom-kernel write-or-decline rules and verification discipline,
   use [kernel-writing-guide](../../../../playbooks/optimization/kernel-writing-guide/SKILL.md).
 

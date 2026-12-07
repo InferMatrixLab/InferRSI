@@ -4,9 +4,9 @@
     "matrix_path": "docs/searchspace-matrix.md",
     "catalog_path": "src/inferrsi/knowledge/data/skill_library/skill-index.json",
     "skill_root": "src/inferrsi/knowledge/data/skill_library",
-    "matrix_sha256": "6118fec66f4e53da7c24b59c05383426626a327adf9b9a1534a9de0b1455b4a6",
-    "catalog_sha256": "46fe69bca7413e45a9910602b336d697f0cd195021b7269e299eda9db375b006",
-    "metadata_sha256": "f6aecc52bb871fd3363ab0ba47d1dc280e0c0ff58fd30d09c7b8bff6cc66080c"
+    "matrix_sha256": "7b078a8645de1488a5a28fb5876dc7d6caa24643236505b408ff1850bfc1648e",
+    "catalog_sha256": "784c44596eef487bd6a3d9b0114b70ea4ee22fc2d8a5aaa3398ff92c076b8b96",
+    "metadata_sha256": "0aed5c7005176831c82391f53ffd681bdbb3b4977adc3e15cbf77f9e57eb4484"
   },
   "skills": {
     "ascend-aclgraph-capture-replay": {"path": "systems/platforms/ascend/ascend-aclgraph-capture-replay/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
@@ -79,6 +79,7 @@
     "pytorch": {"path": "systems/frameworks/pytorch/pytorch/SKILL.md", "state": "supplementary", "coordinates": []},
     "reason-blackwell-kernels": {"path": "systems/platforms/cuda/reason-blackwell-kernels/SKILL.md", "state": "supplementary", "coordinates": []},
     "reason-hopper-kernels": {"path": "systems/platforms/cuda/reason-hopper-kernels/SKILL.md", "state": "supplementary", "coordinates": []},
+    "reason-mla-kernels": {"path": "systems/platforms/cuda/reason-mla-kernels/SKILL.md", "state": "supplementary", "coordinates": []},
     "reason-moe-kernels": {"path": "systems/platforms/cuda/reason-moe-kernels/SKILL.md", "state": "supplementary", "coordinates": []},
     "repository-evolution-analysis": {"path": "workflows/research/repository-evolution-analysis/SKILL.md", "state": "covered", "coordinates": [["OS", "Configure"], ["OS", "Diagnose"], ["OS", "Verify"]]},
     "rsi-evidence": {"path": "workflows/governance/rsi-evidence/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Verify"]]},

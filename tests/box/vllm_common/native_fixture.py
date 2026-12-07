@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 from fake_jit import FakeJit
 
-from inferrsi.box.protocol import Command, encode, receipt
+from inferrsi.box.protocol import BoxError, Command, encode, receipt
 from inferrsi.box.repos.vllm_ascend.backend import AscendDeviceBackend
 from inferrsi.box.repos.vllm_ascend.graph_engine import AscendGraphEngine
 from inferrsi.box.repos.vllm_ascend.worker import AscendWorkerExtension
@@ -73,7 +73,7 @@ class FakeCudaBackend:
     def graph_recapture(self, worker, config):
         if config.effective_engine_args()["enforce_eager"]:
             return None
-        worker.graph_engine = FakeGraphEngine(self, worker)
+        worker.graph_engine = FakeGraphEngine(self, worker, config)
         return Recapture(worker.graph_engine)
 
     @property
@@ -115,9 +115,10 @@ class FakeManager:
 
 
 class FakeGraphEngine(AscendGraphEngine):
-    def __init__(self, backend, worker):
+    def __init__(self, backend, worker, config=None):
         self.backend = backend
         self.worker = worker
+        self.config = config
         self.manager = FakeManager()
         self.descriptors = frozenset(self.manager.graphs)
         self.params = SimpleNamespace(
@@ -128,8 +129,14 @@ class FakeGraphEngine(AscendGraphEngine):
         )
         self.omitted = frozenset()
         self.pool = self.manager.pool
+        reuse_graph_pool = getattr(config, "reuse_graph_pool", False)
+        if type(reuse_graph_pool) is not bool:
+            raise BoxError("invalid_request", "reuse_graph_pool must be a bool")
+        self.reuse_graph_pool = reuse_graph_pool
+        self.last_pool_reused = False
         self.none_mode = "NONE"
         self.failure = None
+        self.stream_stuck = False
 
     def verify(self):
         assert self.manager.pool is self.pool
@@ -149,7 +156,8 @@ class FakeGraphEngine(AscendGraphEngine):
         return True
 
     def synchronize(self):
-        pass
+        if self.stream_stuck:
+            raise BoxError("in_doubt", "ACLGraph stream is still capturing")
 
     def memory(self):
         return {"allocated": len(self.manager.graphs)}
@@ -219,14 +227,21 @@ class FakeWorker:
 
             def capture_fault(data, cache_cleared):
                 patch_id = Command.parse(data).payload.get("patch_id")
+                saved_reuse = self.graph_engine.reuse_graph_pool
+                if patch_id == "pool-reuse-mismatch" and self.rank == 2:
+                    self.graph_engine.reuse_graph_pool = not saved_reuse
                 if patch_id == "graph-fault" and self.rank == 2:
                     self.graph_engine.failure = RuntimeError("capture failed")
+                if patch_id == "graph-stream-stuck" and self.rank == 2:
+                    self.graph_engine.failure = RuntimeError("capture failed")
+                    self.graph_engine.stream_stuck = True
                 if patch_id == "graph-timeout" and self.rank == 3:
                     self.graph_engine.failure = TimeoutError("capture timed out")
                 try:
                     return commit(data, cache_cleared)
                 finally:
                     self.graph_engine.failure = None
+                    self.graph_engine.reuse_graph_pool = saved_reuse
 
             self.box_service.group_commit = capture_fault
         if self.rank == 1:
@@ -245,7 +260,11 @@ class FakeWorker:
                             )
                         )
                     }
-                return prepare(data, grouped=grouped)
+                result = prepare(data, grouped=grouped)
+                if command.operation_id == "release-old-mismatch" and "authorized" in result:
+                    result = dict(result)
+                    result["release_old"] = not bool(result.get("release_old", False))
+                return result
 
             self.box_service.prepare = prepare_fault
         return reply

@@ -5,6 +5,8 @@ description: Independently review a pull request targeting InferMatrixLab/InferR
 
 # Review an InferRSI pull request
 
+To assess an Issue proposal, follow [Review an Issue decision](../shape-issue/SKILL.md#review-an-issue-decision).
+
 Use the [review eligibility and merge rules](../../../docs/agent-collaboration.md#pr-review-and-merge)
 and the [contribution evidence rules](../../../docs/contributing.md).
 Use the identity line in every comment and review. If you authored, materially
