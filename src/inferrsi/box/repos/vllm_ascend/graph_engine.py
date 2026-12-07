@@ -28,6 +28,7 @@ _GRAPH_FIELDS = (
     "use_aux_hidden_state_outputs",
 )
 _PARAMS_FIELDS = ("events", "workspaces", "handles", "attn_params")
+_MISSING = object()
 _OPTIONAL_MODEL_MANAGER_RESET_FIELDS = (
     ("hidden_states", None),
     ("aux_hidden_states", ()),
@@ -679,8 +680,8 @@ class AscendGraphEngine:
         from vllm.v1.worker.gpu import cudagraph_utils
         from vllm_ascend.worker.v2 import utils as ascend_v2_utils
 
-        comm_switch = getattr(ascend_v2_utils, "communicator_switch", None)
-        if comm_switch is not None and not callable(comm_switch):
+        comm_switch = getattr(ascend_v2_utils, "communicator_switch", _MISSING)
+        if comm_switch is not _MISSING and not callable(comm_switch):
             raise BoxError(
                 "rebuild_failed",
                 "vllm_ascend.worker.v2.utils.communicator_switch must be callable",
@@ -689,7 +690,7 @@ class AscendGraphEngine:
             self.backend.device_context(self.worker),
             set_current_vllm_config(self.worker.vllm_config),
             ascend_v2_utils.torch_cuda_wrapper(),
-            comm_switch() if comm_switch is not None else nullcontext(),
+            comm_switch() if comm_switch is not _MISSING else nullcontext(),
         ):
             if self.stream is None:
                 self.stream = self.backend.npu.Stream(device=self.worker.device)
