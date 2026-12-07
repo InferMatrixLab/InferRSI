@@ -51,6 +51,10 @@ class GraphReplayGuard:
             tuple(targets),
         )
 
+    def drop(self, descriptors) -> None:
+        for descriptor in descriptors:
+            self.stamps.pop(descriptor, None)
+
     def check_before_replay(self, mode, descriptor, graph):
         stamp = self.stamps.get(descriptor)
         if (

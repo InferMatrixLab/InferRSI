@@ -13,7 +13,7 @@ from inferrsi.box.patch import PatchSpec, install_rebuild, uninstall_rebuild
 from inferrsi.box.protocol import BoxError, Command, Identity, decode, fields, source_hash
 from inferrsi.box.repos.vllm_common.config import VllmConfig
 from inferrsi.box.repos.vllm_common.graph_guard import GraphReplayGuard, StaleGraphReplayError
-from inferrsi.box.repos.vllm_common.recapture import Recapture
+from inferrsi.box.repos.vllm_common.recapture import ExtendState, Recapture
 from inferrsi.box.repos.vllm_common.worker_base import WorkerService
 
 
@@ -1437,3 +1437,418 @@ def test_opt_in_reuse_graph_pool_multi_rank_and_cross_rank_divergence_fails_clos
     finally:
         assert box.close()
         assert lab.cleanup_proof["domain_empty"]
+
+
+def test_recapture_extend_preserves_pool_validates_plan_and_drops_atomically():
+    from time import monotonic
+
+    from inferrsi.box import protocol
+
+    # Option B: Box five-operation wire surface remains unchanged.
+    assert protocol.MUTATIONS == frozenset({"install", "uninstall", "reset_state"})
+
+    release_calls: list[int] = []
+    empty_cache_snapshots: list[dict[str, bool]] = []
+    tracked: dict[str, weakref.ref] = {}
+    pool_allocations = 0
+
+    class ThreeBucketManager:
+        def __init__(self):
+            self.graphs = {
+                FakeDescriptor("FULL", size, size): Captured(size) for size in (1, 2, 4)
+            }
+            self._decode_descs = {key.num_tokens: key for key in self.graphs}
+            self._capture_descs = {"FULL": list(self.graphs)}
+            self._graphs_captured = True
+            self.pool = object()
+
+        def dispatch(self, num_reqs, num_tokens, *_):
+            return self._decode_descs[num_tokens]
+
+        def run_fullgraph(self, desc):
+            graph = self.graphs[desc]
+            assert not graph.released
+            return graph.offset
+
+    class ExtendBackend(FakeCudaBackend):
+        @property
+        def npu(self):
+            def alloc():
+                nonlocal pool_allocations
+                pool_allocations += 1
+                return object()
+
+            def on_empty_cache():
+                empty_cache_snapshots.append(
+                    {name: ref() is not None for name, ref in tracked.items()}
+                )
+
+            return SimpleNamespace(graph_pool_handle=alloc, empty_cache=on_empty_cache)
+
+    class ExtendEngine(FakeGraphEngine):
+        def __init__(self, backend, worker):
+            super().__init__(backend, worker)
+            self.manager = ThreeBucketManager()
+            self.descriptors = frozenset(self.manager.graphs)
+            self.params = SimpleNamespace(
+                **{
+                    name: {1: [object()], 2: [object()], 4: [object()]}
+                    for name in ("events", "workspaces", "handles", "attn_params")
+                }
+            )
+            self.pool = self.manager.pool
+            self.start_calls = 0
+            self.fail_on_size: int | None = None
+            self.stick_on_fail = False
+            self.replace_existing_desc: FakeDescriptor | None = None
+            self.fail_memory_after_size: int | None = None
+
+        def start(self, descriptors, sizes, *, allow_pool_reuse: bool = False):
+            self.start_calls += 1
+            super().start(descriptors, sizes, allow_pool_reuse=allow_pool_reuse)
+
+        def memory(self):
+            if self.fail_memory_after_size is not None and any(
+                desc.num_tokens == self.fail_memory_after_size for desc in self.manager.graphs
+            ):
+                raise RuntimeError("injected memory_after telemetry failure")
+            return super().memory()
+
+        def capture(self, desc):
+            if self.fail_on_size == desc.num_tokens:
+                if self.stick_on_fail:
+                    self.stream_stuck = True
+                raise RuntimeError(f"injected capture failure on size {desc.num_tokens}")
+            if self.replace_existing_desc is not None:
+                self.manager.graphs[self.replace_existing_desc] = Captured(999)
+            self.manager.graphs[desc] = Captured(10 + desc.num_tokens)
+            self.params.events[desc.num_tokens].append(object())
+            self.manager._graphs_captured = True
+
+        def release(self, graphs):
+            release_calls.append(len(graphs))
+            super().release(graphs)
+
+    worker = SimpleNamespace(synchronize_device=lambda: None)
+    engine = ExtendEngine(ExtendBackend(), worker)
+    graphs = Recapture(engine)
+    desc_1 = next(d for d in graphs.descriptors if d.num_tokens == 1)
+    desc_2 = next(d for d in graphs.descriptors if d.num_tokens == 2)
+    desc_4 = next(d for d in graphs.descriptors if d.num_tokens == 4)
+
+    # 1. Narrow rebuild([1]) captures bucket 1 and omits {2, 4}.
+    r_narrow = graphs.rebuild(graphs.plan([1]), (TARGET,), monotonic() + 5)
+    assert r_narrow["captured_sizes"] == [1]
+    assert r_narrow["eager_sizes"] == [2, 4]
+    assert engine.start_calls == 1
+    assert pool_allocations == 1
+    active_pool = engine.pool
+    g1 = engine.graphs[desc_1]
+    events_1 = engine.params.events[1]
+    epoch_before = graphs.guard.code_epoch
+
+    # plan_extend validates against engine.descriptors minus currently captured.
+    assert graphs.plan_extend([2]) == (desc_2,)
+    assert graphs.plan_extend(None) == (desc_4, desc_2)
+    for bad in ([], [1], [8], [1, 2], [True]):
+        with pytest.raises(BoxError) as exc:
+            graphs.plan_extend(bad)
+        assert exc.value.code == "invalid_request"
+
+    # 2. Extend [2] keeps self.pool & [1] intact and NEVER calls start().
+    r_ext2, ext2_state = graphs.extend(graphs.plan_extend([2]), (TARGET,), monotonic() + 5)
+    assert isinstance(ext2_state, ExtendState)
+    assert ext2_state.descriptors == (desc_2,)
+    assert ext2_state.sizes == (2,)
+    assert engine.start_calls == 1
+    assert pool_allocations == 1
+    assert engine.pool is active_pool and engine.manager.pool is active_pool
+    assert engine.graphs[desc_1] is g1
+    assert engine.params.events[1] is events_1
+    assert r_ext2["captured_sizes"] == [1, 2]
+    assert r_ext2["extended_sizes"] == [2]
+    assert r_ext2["eager_sizes"] == [4]
+    assert r_ext2["code_epoch"] == epoch_before
+    assert engine.manager.dispatch(1, 1).cg_mode == "FULL"
+    assert engine.manager.dispatch(2, 2).cg_mode == "FULL"
+    assert engine.manager.dispatch(4, 4).cg_mode == "NONE"
+    assert engine.manager.run_fullgraph(desc_1) == 11
+    assert engine.manager.run_fullgraph(desc_2) == 12
+    assert graphs.plan_extend(None) == (desc_4,)
+
+    # 2b. Rollback ownership: raw descriptor iterables and forged ExtendState naming the
+    #     pre-existing bucket [1] are rejected without disturbing [1] or its replay stamp.
+    with pytest.raises(BoxError) as exc:
+        graphs.drop_extend((desc_1,))  # type: ignore[arg-type]
+    assert exc.value.code == "invalid_request"
+    forged_state = ExtendState(
+        descriptors=(desc_1,),
+        sizes=(1,),
+        code_epoch=graphs.guard.code_epoch,
+        pool_epochs=tuple(graphs.guard.pool_epochs.items()),
+        _matchers=((desc_1, lambda current: current is g1),),
+    )
+    with pytest.raises(BoxError, match="stale or unknown") as exc:
+        graphs.drop_extend(forged_state)
+    assert exc.value.code == "invalid_request"
+    assert engine.graphs[desc_1] is g1 and engine.manager.run_fullgraph(desc_1) == 11
+    assert engine.manager.run_fullgraph(desc_2) == 12
+
+    # 3. Explicit drop_extend(ext2_state) drops ONLY [2] (returns to omitted, invalidates stamp),
+    #    releases [2]'s graph before empty_cache(), and keeps [1] + pool live.
+    g2_ref = weakref.ref(engine.graphs[desc_2])
+    tracked["g2"] = g2_ref
+    empty_cache_snapshots.clear()
+    after_drop = graphs.drop_extend(ext2_state)
+    assert after_drop["captured_sizes"] == [1]
+    assert after_drop["eager_sizes"] == [2, 4]
+    assert empty_cache_snapshots == [{"g2": False}]
+    assert desc_2 in engine.omitted and desc_2 not in engine.graphs
+    assert engine.manager.dispatch(2, 2).cg_mode == "NONE"
+    assert engine.pool is active_pool and engine.manager.pool is active_pool
+    assert engine.graphs[desc_1] is g1 and engine.manager.run_fullgraph(desc_1) == 11
+    # Re-dropping an already-consumed ExtendState fails closed without touching [1].
+    with pytest.raises(BoxError, match="stale or unknown") as exc:
+        graphs.drop_extend(ext2_state)
+    assert exc.value.code == "invalid_request"
+    assert engine.graphs[desc_1] is g1 and engine.manager.run_fullgraph(desc_1) == 11
+    # Re-inserting stale graph for dropped bucket 2 MUST raise StaleGraphReplayError.
+    engine.manager.graphs[desc_2] = Captured(12)
+    with pytest.raises(StaleGraphReplayError):
+        engine.manager.run_fullgraph(desc_2)
+    engine.manager.graphs.pop(desc_2)
+    tracked.clear()
+
+    # 4. Mid-extend failure: capturing [2, 4] fails on 4 after 2 captured -> atomic rollback
+    #    releases 2, returns {2, 4} to omitted, keeps [1] and pool intact.
+    engine.fail_on_size = 4
+    with pytest.raises(BoxError) as exc:
+        graphs.extend((desc_2, desc_4), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    engine.fail_on_size = None
+    assert set(engine.graphs) == {desc_1}
+    assert engine.omitted == frozenset({desc_2, desc_4})
+    assert engine.pool is active_pool and engine.manager.pool is active_pool
+    assert engine.graphs[desc_1] is g1 and engine.manager.run_fullgraph(desc_1) == 11
+    engine.manager.graphs[desc_2] = Captured(12)
+    with pytest.raises(StaleGraphReplayError):
+        engine.manager.run_fullgraph(desc_2)
+    engine.manager.graphs.pop(desc_2)
+
+    # 4b. Post-capture memory_after telemetry failure enters the same atomic cleanup path:
+    #     keeps bucket [1] live, drops bucket [2], its stamp, and registers zero active tokens,
+    #     so retrying extend([2]) succeeds cleanly.
+    engine.fail_memory_after_size = 2
+    with pytest.raises(BoxError) as exc:
+        graphs.extend(graphs.plan_extend([2]), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    engine.fail_memory_after_size = None
+    assert set(engine.graphs) == {desc_1}
+    assert engine.omitted == frozenset({desc_2, desc_4})
+    assert graphs._active_extends == {}
+    assert engine.pool is active_pool and engine.manager.pool is active_pool
+    assert engine.graphs[desc_1] is g1 and engine.manager.run_fullgraph(desc_1) == 11
+    engine.manager.graphs[desc_2] = Captured(12)
+    with pytest.raises(StaleGraphReplayError):
+        engine.manager.run_fullgraph(desc_2)
+    engine.manager.graphs.pop(desc_2)
+
+    # 5. Retry extend remaining [2] then [4] -> plan_extend(None) rejects when nothing omitted.
+    r_ext2_again, ext2_again_state = graphs.extend(
+        graphs.plan_extend([2]), (TARGET,), monotonic() + 5
+    )
+    assert r_ext2_again["captured_sizes"] == [1, 2]
+    r_ext4, ext4_state = graphs.extend(graphs.plan_extend(None), (TARGET,), monotonic() + 5)
+    assert r_ext4["captured_sizes"] == [1, 2, 4]
+    assert r_ext4["extended_sizes"] == [4]
+    assert r_ext4["eager_sizes"] == []
+    assert engine.start_calls == 1
+    assert pool_allocations == 1
+    assert engine.manager.run_fullgraph(desc_4) == 14
+    with pytest.raises(BoxError) as exc:
+        graphs.plan_extend(None)
+    assert exc.value.code == "invalid_request"
+
+    # 6. Stream stuck in capturing state -> fail-closed in_doubt, skips unsafe release(),
+    #    drops failed descriptor stamp, and leaves surviving bucket [1] replayable.
+    graphs.drop_extend(ext4_state)
+    releases_before = len(release_calls)
+    engine.fail_on_size = 4
+    engine.stick_on_fail = True
+    with pytest.raises(BoxError, match="ACLGraph stream is still capturing") as exc:
+        graphs.extend((desc_4,), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "in_doubt"
+    assert len(release_calls) == releases_before
+    engine.manager.graphs[desc_4] = Captured(14)
+    with pytest.raises(StaleGraphReplayError):
+        engine.manager.run_fullgraph(desc_4)
+    engine.manager.graphs.pop(desc_4)
+    assert engine.graphs[desc_1] is g1 and engine.manager.run_fullgraph(desc_1) == 11
+
+    with pytest.raises(BoxError, match="ACLGraph stream is still capturing") as exc:
+        graphs.drop_extend(ext2_again_state)
+    assert exc.value.code == "in_doubt"
+    assert len(release_calls) == releases_before
+
+    # 7. Stale ExtendState from a prior activation cannot drop a bucket after a new rebuild.
+    engine.stream_stuck = False
+    engine.fail_on_size = None
+    engine.stick_on_fail = False
+    graphs.rebuild(graphs.plan([1, 2]), (TARGET,), monotonic() + 5)
+    new_g1, new_g2 = engine.graphs[desc_1], engine.graphs[desc_2]
+    with pytest.raises(BoxError, match="stale or unknown") as exc:
+        graphs.drop_extend(ext2_again_state)
+    assert exc.value.code == "invalid_request"
+    assert engine.graphs[desc_1] is new_g1 and engine.manager.run_fullgraph(desc_1) == 11
+    assert engine.graphs[desc_2] is new_g2 and engine.manager.run_fullgraph(desc_2) == 12
+
+    # 8. Pre-existing graph object replaced under the same descriptor key MUST fail closed
+    #    with in_doubt rather than reporting success with a stale retained stamp.
+    engine.replace_existing_desc = desc_1
+    with pytest.raises(BoxError, match="replaced or removed a previously captured graph") as exc:
+        graphs.extend((desc_4,), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "in_doubt"
+    engine.replace_existing_desc = None
+    assert engine.graphs[desc_1] is not new_g1
+    with pytest.raises(StaleGraphReplayError):
+        engine.manager.run_fullgraph(desc_1)
+    with pytest.raises(StaleGraphReplayError):
+        engine.manager.run_fullgraph(desc_4)
+
+    # 9. After teardown (pool is None), extend rejects fail-closed with invalid_request.
+    graphs.teardown()
+    assert engine.pool is None and engine.manager.pool is None
+    with pytest.raises(BoxError, match="without an active graph pool") as exc:
+        graphs.extend((desc_1,), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "invalid_request"
+
+
+def test_recapture_extend_uninstall_releases_initial_and_extended_graphs(tmp_path, monkeypatch):
+    import importlib
+    import sys
+    from time import monotonic
+
+    base_source = "def step(value):\n    return value + 1\n"
+    mod_name = "box_extend_uninstall_target"
+    (tmp_path / f"{mod_name}.py").write_text(base_source, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.import_module(mod_name)
+    try:
+        tracked: dict[str, weakref.ref] = {}
+        empty_cache_events: list[dict[str, bool]] = []
+
+        class TrackBackend(FakeCudaBackend):
+            @property
+            def npu(self):
+                return SimpleNamespace(
+                    graph_pool_handle=object,
+                    empty_cache=lambda: empty_cache_events.append(
+                        {name: ref() is not None for name, ref in tracked.items()}
+                    ),
+                )
+
+        worker = SimpleNamespace(
+            rank=0,
+            device=SimpleNamespace(type="cuda", index=0),
+            model_runner=SimpleNamespace(execute_model_state=None),
+            vllm_config=SimpleNamespace(cache_config=SimpleNamespace(enable_prefix_caching=False)),
+            synchronize_device=lambda: None,
+        )
+        backend = TrackBackend()
+        cfg = VllmConfig(
+            model="fixture",
+            allowed_modules=(mod_name,),
+            allowed_targets=(f"{mod_name}:step",),
+            source_roots={mod_name: str(tmp_path)},
+        )
+        engine = FakeGraphEngine(backend, worker, cfg)
+        graphs = Recapture(engine)
+        ident = Identity("inst-ext", "lease-0", "workers/rank0", 0, "act-0")
+        svc = WorkerService(
+            worker,
+            backend,
+            cfg,
+            ident,
+            native_http=True,
+            graphs=graphs,
+            prefix_cache_enabled=False,
+        )
+        desc_1 = next(d for d in graphs.descriptors if d.num_tokens == 1)
+        desc_2 = next(d for d in graphs.descriptors if d.num_tokens == 2)
+
+        def run_op(op, op_id, payload, expected):
+            cmd = Command(op, op_id, f"txn-{op_id}", monotonic() + 5, expected, payload)
+            assert "authorized" in svc.prepare(cmd, grouped=True)
+            reply = decode(svc.group_commit(cmd, False))
+            assert reply["code"] == "ok", reply
+            assert svc.group_finalize(cmd) is True
+            return reply, Identity.parse(reply["identity"])
+
+        # Path A (released=False): install sizes=[1] -> extend([2]) -> uninstall retires BOTH.
+        p1_payload = {
+            **PatchSpec(
+                patch_id="ext-p1",
+                module=mod_name,
+                instance_id=ident.instance_id,
+                generation=ident.generation,
+                base_hash=source_hash(base_source),
+                targets=("step",),
+                source=base_source.replace("+ 1", "+ 2"),
+            ).payload(),
+            "rebuild": ["recapture"],
+            "sizes": [1],
+        }
+        _, ident = run_op("install", "ext-1", p1_payload, ident)
+        _, ext1_state = graphs.extend(
+            graphs.plan_extend([2]), (f"{mod_name}:step",), monotonic() + 5
+        )
+        tracked["p1_init"] = weakref.ref(engine.graphs[desc_1])
+        tracked["p1_ext"] = weakref.ref(engine.graphs[desc_2])
+        empty_cache_events.clear()
+
+        # Holding ext1_state locally must not pin the extended graph past uninstall.
+        r_u1, ident = run_op("uninstall", "ext-u1", {"patch_id": "ext-p1"}, ident)
+        assert r_u1["details"]["graphs"]["captured_sizes"] == [1, 2]
+        assert empty_cache_events == [{"p1_init": False, "p1_ext": False}]
+        assert engine.manager.run_fullgraph(desc_1) == 1
+        assert engine.manager.run_fullgraph(desc_2) == 1
+        with pytest.raises(BoxError, match="stale or unknown") as exc:
+            graphs.drop_extend(ext1_state)
+        assert exc.value.code == "invalid_request"
+        tracked.clear()
+
+        # Path B (released=True): install release_old=True sizes=[1] -> extend([2]) ->
+        # eager uninstall tears down BOTH initial and extended graphs.
+        p2_payload = {
+            **PatchSpec(
+                patch_id="ext-p2",
+                module=mod_name,
+                instance_id=ident.instance_id,
+                generation=ident.generation,
+                base_hash=source_hash(base_source),
+                targets=("step",),
+                source=base_source.replace("+ 1", "+ 3"),
+            ).payload(),
+            "rebuild": ["recapture"],
+            "sizes": [1],
+            "release_old": True,
+        }
+        _, ident = run_op("install", "ext-2", p2_payload, ident)
+        _, ext2_state = graphs.extend(
+            graphs.plan_extend([2]), (f"{mod_name}:step",), monotonic() + 5
+        )
+        tracked["p2_init"] = weakref.ref(engine.graphs[desc_1])
+        tracked["p2_ext"] = weakref.ref(engine.graphs[desc_2])
+        empty_cache_events.clear()
+
+        r_u2, _ = run_op("uninstall", "ext-u2", {"patch_id": "ext-p2"}, ident)
+        assert r_u2["details"]["graphs"]["graphs_released"] is True
+        assert r_u2["details"]["graphs"]["freed_graphs_count"] == 2
+        assert empty_cache_events == [{"p2_init": False, "p2_ext": False}]
+        assert engine.pool is None and engine.manager.pool is None
+        with pytest.raises(BoxError, match="stale or unknown") as exc:
+            graphs.drop_extend(ext2_state)
+        assert exc.value.code == "invalid_request"
+    finally:
+        sys.modules.pop(mod_name, None)
+        importlib.invalidate_caches()

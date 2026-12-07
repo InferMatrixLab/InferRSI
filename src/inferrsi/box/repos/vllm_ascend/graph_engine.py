@@ -180,6 +180,40 @@ class AscendGraphEngine:
             for size in sizes:
                 mapping[size] = None if name == "workspaces" else []
 
+    def start_extend(self, descriptors, sizes):
+        if self.manager.pool is not self.pool:
+            raise BoxError("in_doubt", "the enrolled ACLGraph manager or pool changed")
+        if self.pool is None:
+            raise BoxError("invalid_request", "cannot extend graphs without an active graph pool")
+        selected = tuple(descriptors)
+        if not selected or any(desc not in self.descriptors for desc in selected):
+            raise BoxError("invalid_request", "extend descriptors must belong to engine buckets")
+        if any(desc in self.manager.graphs for desc in selected):
+            raise BoxError("invalid_request", "extend descriptors must currently be omitted")
+        self.omitted = self.omitted.difference(selected)
+        for mapping, name in zip(self._param_maps(), _PARAMS_FIELDS):
+            for size in sizes:
+                mapping[size] = None if name == "workspaces" else []
+
+    def drop_descriptors(self, descriptors):
+        if self.manager.pool is not self.pool:
+            raise BoxError("in_doubt", "the enrolled ACLGraph manager or pool changed")
+        target_descs = tuple(descriptors)
+        target_sizes = {desc.num_tokens for desc in target_descs}
+        dropped: list[object] = []
+        for desc in target_descs:
+            graph = self.manager.graphs.pop(desc, None)
+            if graph is not None:
+                dropped.append(graph)
+        graph = None
+        self.omitted = self.omitted.union(target_descs)
+        self.manager._graphs_captured = bool(self.manager.graphs)
+        for mapping, name in zip(self._param_maps(), _PARAMS_FIELDS):
+            for size in target_sizes:
+                mapping[size] = None if name == "workspaces" else []
+        if dropped:
+            self.release(dropped)
+
     @contextmanager
     def session(self):
         from vllm.config import set_current_vllm_config
