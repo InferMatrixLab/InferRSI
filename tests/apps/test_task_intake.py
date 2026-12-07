@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps import cli
+from inferrsi.apps.cli import campaign_intake, task_intake
 from inferrsi.apps.cli import intake_contract as intake
-from inferrsi.apps.cli import task_intake
 from inferrsi.apps.cli.arguments import parser as cli_parser
 from inferrsi.harness.executor.device_lease import DeviceLease
 from inferrsi.harness.records.artifact_primitives import file_lock
@@ -571,8 +571,10 @@ def test_selected_gate_imports_only_its_values_and_changed_file_reopens_card(tmp
     assert task_intake.campaign_gate(record)[0]["status"] == "blocked"
 
 
-def test_fully_specified_request_still_needs_final_card(tmp_path, capsys):
-    gate = PERFORMANCE / "frozen-gate.yaml"
+@pytest.mark.parametrize("replace_gate", [False, True], ids=["approve", "revise"])
+def test_fully_specified_request_still_needs_final_card(tmp_path, capsys, replace_gate):
+    gate = tmp_path / "gate.yaml"
+    shutil.copyfile(PERFORMANCE / "frozen-gate.yaml", gate)
     record = tmp_path / "record.json"
     values = {**COMPLETE["fields"]["values"], intake.REFERENCE: str(gate)}
     args = ["task", "intake", "evaluate", "--task", "task-performance", "--record",
@@ -584,8 +586,20 @@ def test_fully_specified_request_still_needs_final_card(tmp_path, capsys):
     assert not result["complete"] and result["needs_user_input"]
     assert result["brief_review"] == "awaiting_confirmation"
     assert task_intake.campaign_gate(record)[0]["status"] == "blocked"
-    assert cli.main(["task", "intake", "answer", "--record", str(record), "--question",
-                     result["task_brief"]["id"], "--value", "approve", "--json"]) == 0
+    brief_id = result["task_brief"]["id"]
+    answer = ["task", "intake", "answer", "--record", str(record), "--question", brief_id, "--json"]
+    if replace_gate:
+        replacement = tmp_path / "replacement.yaml"
+        gate.rename(replacement)
+        assert cli.main([*answer, "--value", "revise", "--frozen", str(replacement)]) == 0
+        assert json.loads(capsys.readouterr().out)["brief_review"] == "changes_requested"
+        assert cli.main(["task", "intake", "evaluate", "--record", str(record), "--json", "--set",
+                         f"{intake.REFERENCE}={replacement}", "--frozen", str(replacement)]) == 0
+        revised = json.loads(capsys.readouterr().out)
+        assert revised["brief_review"] == "awaiting_confirmation"
+        assert revised["task_brief"]["id"] != brief_id
+        return
+    assert cli.main([*answer, "--value", "approve"]) == 0
     assert json.loads(capsys.readouterr().out)["complete"]
     assert task_intake.campaign_gate(record)[0]["status"] == "ready"
 
@@ -681,6 +695,92 @@ def test_campaign_checks_live_gate_and_exact_brief(project, tmp_path, capsys):  
     assert cli.main(start_arguments(project, extra=("--intake", str(path)))) == 2
     assert json.loads(capsys.readouterr().out)["brief_review"] == "collecting_inputs"
     assert not project[3].exists()
+
+
+@pytest.mark.parametrize("change", [
+    "pending_answer", "during_answer", "approved_launch", "during_staging", "legacy_snapshot",
+])
+def test_campaign_binds_the_exact_frozen_gate(project, tmp_path, capsys, monkeypatch, change):  # noqa: F811
+    gate = tmp_path / "gate.yaml"
+    invocation = start_arguments(project)
+    seed = write_start_record(invocation, overrides={intake.REFERENCE: str(gate)})
+    fields = {key: entry["value"] for key, entry in task_intake.read_record(seed)["fields"].items()}
+    gate_document = {
+        "schema_version": 1,
+        "optimization": {"model": fields["optimization.model"]},
+        "acceptance": {key.removeprefix(intake.ACCEPTANCE): value
+                       for key, value in fields.items() if key.startswith(intake.ACCEPTANCE)},
+    }
+    gate.write_text(json.dumps(gate_document), encoding="utf-8")
+    original_digest = hashlib.sha256(gate.read_bytes()).hexdigest()
+    original_values = task_intake.frozen_values(gate)
+
+    path = tmp_path / "record.json"
+    evaluate = ["task", "intake", "evaluate", "--record", str(path), "--json"]
+    answer = ["task", "intake", "answer", "--record", str(path), "--json"]
+    invocation.extend(("--intake", str(path)))
+    stated = [arg for key, value in fields.items() for arg in ("--set", f"{key}={value}")]
+
+    def call(args, expected=0):
+        assert cli.main(args) == expected
+        return json.loads(capsys.readouterr().out)
+
+    call([*evaluate, "--task", "task-performance", "--frozen", str(gate), *stated])
+    prepared = call([*invocation, "--prepare-intake"])
+    brief = prepared["task_brief"]
+    assert brief["frozen_gate_sha256"] == original_digest
+    original_answer = [*answer, "--question", brief["id"], "--value", "approve"]
+    pending = change in ("pending_answer", "during_answer")
+    if not pending:
+        assert call(original_answer)["complete"]
+        assert call([*invocation, "--prepare-intake"])["brief_review"] == "approved"
+
+    def change_gate():
+        gate_document["optimization"]["model"] = "replacement-model"
+        gate.write_text(json.dumps(gate_document), encoding="utf-8")
+        assert task_intake.frozen_values(gate) == original_values
+
+    def change_before(operation):
+        def run(*args, **kwargs):
+            change_gate()
+            return operation(*args, **kwargs)
+
+        return run
+
+    if change == "legacy_snapshot":
+        record = task_intake.read_record(path)
+        del record["selected_gate"]["sha256"]
+        task_intake.write_record(path, record)
+    elif change in ("pending_answer", "approved_launch"):
+        change_gate()
+
+    with monkeypatch.context() as during_command:
+        if change == "during_answer":
+            during_command.setattr(intake, "answer", change_before(intake.answer))
+        if change == "during_staging":
+            during_command.setattr(campaign_intake, "_conflicts", change_before(
+                campaign_intake._conflicts))
+        if pending:
+            saved = path.read_bytes()
+            assert call(original_answer, expected=2)["error"] == "stale_answer"
+            assert path.read_bytes() == saved
+        blocked = call(invocation, expected=2)
+    assert blocked["allowed_next"] == ["read_only_preparation"]
+    assert not project[3].exists()
+
+    call(evaluate)
+    reference_question = card_id(task_intake.read_record(path), intake.REFERENCE)
+    call([*answer, "--question", reference_question, "--value", str(gate), "--frozen", str(gate)])
+    revised = call([*invocation, "--prepare-intake"])["task_brief"]
+    assert revised["id"] != brief["id"]
+    assert revised["frozen_gate_sha256"] == hashlib.sha256(gate.read_bytes()).hexdigest()
+    assert call([*answer, "--question", revised["id"], "--value", "approve"])["complete"]
+    started = call(invocation)
+    retained = project[3] / "intake.json"
+    assert started["intake"]["brief_id"] == revised["id"]
+    assert started["intake"]["sha256"] == hashlib.sha256(retained.read_bytes()).hexdigest()
+    assert task_intake.read_record(retained)["selected_gate"]["sha256"] == revised[
+        "frozen_gate_sha256"]
 
 
 def test_old_or_modified_record_cannot_reuse_a_cached_approval(tmp_path):

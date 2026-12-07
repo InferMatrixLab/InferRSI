@@ -263,6 +263,12 @@ campaign. Missing, stale and mismatched approval exits with status 2. A matching
 preapproval starts unattended. The frozen `plan.json` references a receipt in
 `plan/` with the SHA-256 and revision of the retained `intake.json`.
 
+For a local frozen gate, the brief and retained intake record include the
+SHA-256 of the selected file. Approval and campaign publication check the
+selected file against that digest. If the bytes differ, select the gate again,
+prepare the launch and approve the updated brief. Apply the same sequence to
+older intake records with a selected gate and no digest.
+
 For AB/BA the two approved measurement commands describe the same script with
 the candidate path supplied at execution. For a scored quality check, the
 frozen script self-reports the dataset it evaluated in the top-level `dataset`
