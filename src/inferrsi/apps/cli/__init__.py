@@ -183,10 +183,13 @@ def _session_read(args):
 
 def _session_assist(args, argument_parser):
     from ...harness.manager import consult_session
-    from ..integrations.session_assist_sol import sol
+    from ..integrations.session_assist import make_provider
+
+    provider = make_provider(model=args.model, effort=args.effort, base_url=args.provider_base_url,
+                             api_key_env=args.api_key_env)
 
     if args.assist_role == "analysis":
-        return consult_session(args.session, args.question, provider=sol,
+        return consult_session(args.session, args.question, provider=provider,
                                measurement=args.measurement)
 
     def find(session, query):
@@ -199,7 +202,7 @@ def _session_assist(args, argument_parser):
             raise ValueError("Expected a scoped Read from Find")
         return _session_read(argument_parser.parse_args(argv))
 
-    return consult_session(args.session, args.question, provider=sol, find=find, read=read)
+    return consult_session(args.session, args.question, provider=provider, find=find, read=read)
 
 
 def _session_request(args):
