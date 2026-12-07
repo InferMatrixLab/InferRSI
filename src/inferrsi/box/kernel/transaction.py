@@ -177,8 +177,10 @@ class TransactionLog:
         allowed_target=None,
         allowed_import=None,
         repair_root=None,
+        pristine_field=None,
     ):
         self.repair_root = repair_root
+        self.pristine_field = pristine_field
         self.modules = modules
         self.state = state
         self.module_resolver = module_resolver
@@ -341,7 +343,12 @@ class TransactionLog:
                 name: Change(
                     module,
                     edits[name].source,
-                    module.prepare(edits[name], enrolled=enrolled, repair_root=self.repair_root),
+                    module.prepare(
+                        edits[name],
+                        enrolled=enrolled,
+                        repair_root=self.repair_root,
+                        pristine_field=self.pristine_field,
+                    ),
                     creates=name in created,
                     structural=not edits[name].targets,
                 )
@@ -408,6 +415,9 @@ class TransactionLog:
             self._verify_branches(changes)
             undo = len(stack) < len(self.stack)
             for change in changes:
+                if not undo:
+                    for repair, _ in change.plan.repairs.values():
+                        repair.resolve()
                 for capture in change.plan.captures.values():
                     capture.verify(undo=undo)
                 if not undo:

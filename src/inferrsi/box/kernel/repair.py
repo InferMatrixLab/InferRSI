@@ -1,19 +1,48 @@
-"""Reversible additions to the instance dictionaries owned by a participant."""
+"""Reversible field repairs on the instance dictionaries owned by a participant."""
 
 from __future__ import annotations
 
 import ast
-import builtins
+import dis
 import marshal
 import sys
 from collections import OrderedDict, deque
 from copy import copy, deepcopy
-from types import FunctionType, GetSetDescriptorType, MemberDescriptorType, ModuleType
+from types import CodeType, FunctionType, GetSetDescriptorType, MemberDescriptorType, ModuleType
 from weakref import ref
 
 from ..protocol import BoxError
 from . import syntax
 from .journal import MISSING, container_members, slot_members
+
+_FACTORIES = {factory.__name__: factory for factory in (list, tuple, dict, set, frozenset)}
+
+
+def _builtin_factory(function, name):
+    return name not in function.__globals__ and function.__builtins__.get(name) is _FACTORIES[name]
+
+
+def _stable_literal(value):
+    # A cold constructor can share constants across fields, functions and instances.
+    if type(value) is dict:
+        return all(_stable_literal(k) and _stable_literal(v) for k, v in value.items())
+    if type(value) in (list, set):
+        return all(_stable_literal(item) for item in value)
+    if type(value) is frozenset:
+        return not value
+    if type(value) in (str, bytes):
+        return compile(repr(value), "<repair literal>", "eval").co_consts[0] is value
+    return marshal.loads(_snapshot(value)) is value
+
+
+def _compiled_numbers(value):
+    if type(value) is CodeType:
+        value = value.co_consts
+    if type(value) in (tuple, frozenset):
+        for item in value:
+            yield from _compiled_numbers(item)
+    elif type(value) in (int, float):
+        yield _snapshot(value)
 
 
 def _mro(cls):
@@ -120,8 +149,74 @@ def added_keyword_stub(before, after):
     return stub
 
 
-def _added_fields(before, after, cls):
-    """Require the original constructor as a prefix, followed by direct field writes."""
+def _target(stmt):
+    if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+        return stmt.targets[0]
+    if isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+        return stmt.target
+    return None
+
+
+def _field(node, receiver):
+    if (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == receiver
+        and not node.attr.startswith("__")
+    ):
+        return node.attr
+    return None
+
+
+def _check_independent(statements, receiver, cls, fields, function, code, declared):
+    """Admit only ordinary stores whose evaluation cannot observe a repaired field."""
+    spaces = tuple(map(syntax.raw_namespace, _mro(cls)))
+    if _setter(cls) is not None:
+        syntax.reject("downstream constructor field storage can invoke application hooks")
+
+    def ordinary(node):
+        name = _field(node, receiver)
+        return name and name not in fields and all(name not in space for space in spaces)
+
+    def value(node):
+        if isinstance(node, ast.Name) and node.id in code.co_varnames and node.id != receiver:
+            return
+        if ordinary(node) and all("__getattr__" not in space for space in spaces):
+            return
+        _literal(node, function, code, declared)
+
+    def independent(stmt):
+        if isinstance(stmt, ast.Pass) or (
+            isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)
+        ):
+            return
+        if isinstance(stmt, ast.If):
+            # Testing an arbitrary argument directly can call its __bool__ or __len__.
+            cond = stmt.test
+            if isinstance(cond, ast.Compare) and all(
+                isinstance(op, (ast.Is, ast.IsNot)) for op in cond.ops
+            ):
+                for operand in (cond.left, *cond.comparators):
+                    value(operand)
+            else:
+                _literal(cond, function, code, declared)
+            for child in (*stmt.body, *stmt.orelse):
+                independent(child)
+            return
+        target = _target(stmt)
+        if ordinary(target) or (
+            isinstance(target, ast.Name) and target.id in code.co_varnames and target.id != receiver
+        ):
+            value(stmt.value)
+            return
+        syntax.reject("downstream constructor statements may observe a repaired field")
+
+    for stmt in statements:
+        independent(stmt)
+
+
+def _added_fields(before, after, cls, function, code, declared, rules):
+    """Align top-level field edits while preserving every other constructor statement."""
     if before.decorator_list or after.decorator_list:
         syntax.reject("instance repair requires a plain constructor")
     args = after.args.posonlyargs + after.args.args
@@ -129,10 +224,9 @@ def _added_fields(before, after, cls):
         syntax.reject("instance repair requires a self parameter")
     receiver = args[0].arg
     if any(
-        isinstance(node, ast.Name)
-        and node.id == receiver
-        and isinstance(node.ctx, (ast.Store, ast.Del))
-        for node in ast.walk(after)
+        op.argval == receiver
+        and op.opname in {"STORE_FAST", "DELETE_FAST", "STORE_DEREF", "DELETE_DEREF"}
+        for op in dis.get_instructions(code)
     ):
         syntax.reject("constructor rebinds its instance argument")
     # Additional optional keyword-only parameters preserve existing calls.
@@ -147,69 +241,114 @@ def _added_fields(before, after, cls):
         after.returns
     ):
         syntax.reject("incompatible constructor signature")
-    original_length = len(before.body)
-    if len(after.body) <= original_length or any(
-        syntax.shape(original) != syntax.shape(candidate)
-        for original, candidate in zip(before.body, after.body)
-    ):
-        syntax.reject("append repaired fields after all original constructor statements")
-    if any(isinstance(node, ast.Return) for stmt in before.body for node in ast.walk(stmt)):
-        syntax.reject("a return can bypass the new constructor field")
-    added = {}
-    for stmt in after.body[original_length:]:
-        target = (
-            stmt.targets[0]
-            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
-            else stmt.target
-            if isinstance(stmt, ast.AnnAssign)
-            else None
-        )
-        if (
-            not isinstance(target, ast.Attribute)
-            or not isinstance(target.value, ast.Name)
-            or target.value.id != receiver
-            or target.attr.startswith("__")
-            or target.attr in added
-            or stmt.value is None
-        ):
-            syntax.reject("constructor repair only adds direct instance field assignments")
+    if syntax.docstring(before.body) != syntax.docstring(after.body):
+        syntax.reject("constructor repair must preserve the original docstring")
+
+    changed, replaced, insertions, downstream = {}, {}, {}, []
+    i = 0
+    can_return = False
+    for stmt in after.body:
+        original = before.body[i] if i < len(before.body) else None
+        if original is not None and syntax.shape(original) == syntax.shape(stmt):
+            i += 1
+            can_return |= any(isinstance(node, ast.Return) for node in ast.walk(stmt))
+            if changed:
+                downstream.append(stmt)
+            continue
+
+        name = _field(_target(stmt), receiver)
+        if not name or name in changed:
+            syntax.reject("constructor repair requires unique direct instance field assignments")
+        if can_return:
+            syntax.reject("a return can bypass the repaired constructor field")
         if any(
             isinstance(node, (ast.NamedExpr, ast.Lambda, ast.comprehension))
             for node in ast.walk(stmt)
         ):
             syntax.reject("a repaired field expression must preserve constructor local bindings")
-        added[target.attr] = stmt
-    new_targets = {
-        id(stmt.targets[0] if isinstance(stmt, ast.Assign) else stmt.target)
-        for stmt in added.values()
-    }
-    for child in ast.walk(after):
-        if (
-            isinstance(child, ast.Attribute)
-            and child.attr in added
-            and isinstance(child.value, ast.Name)
-            and child.value.id == receiver
-            and id(child) not in new_targets
-        ):
-            syntax.reject("a repaired field is used elsewhere in the constructor")
-    return receiver, added
+        if _field(_target(original), receiver) == name:
+            previous = copy(stmt)
+            previous.value = original.value
+            if syntax.shape(previous) != syntax.shape(original):
+                syntax.reject("field replacement must preserve the target and annotation")
+            replaced[name] = original.value
+            i += 1
+        elif original is not None:
+            insertions[name] = i
+        changed[name] = stmt
+
+    if i != len(before.body) or not changed:
+        syntax.reject("constructor repair must preserve all original statements in order")
+    targets = {_target(stmt) for stmt in changed.values()}
+    if any(_field(node, receiver) in changed and node not in targets for node in ast.walk(after)):
+        syntax.reject("a repaired field is used elsewhere in the constructor")
+
+    strict_added = {}
+    if insertions:
+        # A hidden earlier write would make a later store an invalid insertion-order anchor.
+        if any("__new__" in syntax.raw_namespace(base) for base in _mro(cls) if base is not object):
+            syntax.reject("field insertion order needs ordinary instance allocation")
+        _check_independent(before.body, receiver, cls, (), function, code, declared)
+        field_order = [_field(_target(stmt), receiver) for stmt in before.body]
+        writes = [
+            node.attr
+            for stmt in before.body
+            for node in ast.walk(stmt)
+            if _field(node, receiver) and isinstance(node.ctx, ast.Store)
+        ]
+        top_level = [name for name in field_order if name]
+        if len(writes) != len(set(writes)) or writes != top_level:
+            syntax.reject("field insertion order needs unique unconditional field stores")
+        strict_added = {
+            name: tuple(field for field in field_order[index:] if field)
+            for name, index in insertions.items()
+        }
+
+    numeric_literals = {}
+    if insertions or replaced:
+        _check_independent(downstream, receiver, cls, changed, function, code, declared)
+        new_keywords = {
+            arg.arg: default
+            for arg, default in zip(after.args.kwonlyargs[count:], after.args.kw_defaults[count:])
+        }
+        for name, stmt in changed.items():
+            # The old tail-only protocol permits an explicit migration from a worker-owned
+            # reference. A new position also needs proof of what cold construction computes.
+            expr = stmt.value
+            if isinstance(expr, ast.Name) and expr.id in new_keywords and name in rules:
+                expr = new_keywords[expr.id]
+            initial = _literal(expr, function, code, declared)
+            if name in rules and (
+                "value" not in rules[name]
+                or type(rules[name]["value"]) is not type(initial)
+                or _snapshot(rules[name]["value"]) != _snapshot(initial)
+            ):
+                syntax.reject("explicit repair must reproduce the candidate constructor value")
+            if (
+                not _stable_literal(initial)
+                or name in rules
+                and initial is not rules[name]["value"]
+            ):
+                if expr is not stmt.value or type(initial) not in (int, float):
+                    syntax.reject("cannot preserve the candidate's shared literal identity")
+                numeric_literals[name] = initial
+    return receiver, changed, replaced, strict_added, numeric_literals
 
 
 def _literal(node, function, code, declared):
     for call in (child for child in ast.walk(node) if isinstance(child, ast.Call)):
         if (
             not isinstance(call.func, ast.Name)
-            or call.func.id not in ("list", "tuple", "dict", "set", "frozenset")
+            or call.func.id not in _FACTORIES
             or call.args
             or call.keywords
             or call.func.id in declared
-            or call.func.id in function.__globals__
-            or function.__builtins__.get(call.func.id) is not getattr(builtins, call.func.id)
+            or not _builtin_factory(function, call.func.id)
             or call.func.id in (*code.co_varnames, *code.co_freevars, *code.co_cellvars)
         ):
             syntax.reject("a computed field needs an explicit repair")
     if isinstance(node, ast.Call):
-        return getattr(builtins, node.func.id)()
+        return _FACTORIES[node.func.id]()
     try:
         return ast.literal_eval(node)
     except (TypeError, ValueError):
@@ -278,7 +417,9 @@ class _FieldHistory:
 class InstanceRepair:
     """The constructor hook observes future writes; the transaction owns every reversal."""
 
-    def __init__(self, cls, function, before, after, rules, root, *, code, declared):
+    def __init__(
+        self, cls, function, before, after, rules, root, *, code, declared, pristine_field
+    ):
         if root is None:
             syntax.reject("participant has no enrolled instance root")
         self.owner, self.function, self.root = cls, function, root
@@ -297,7 +438,35 @@ class InstanceRepair:
         )
         if lookup is not object.__getattribute__:
             syntax.reject("custom instance field lookup requires restart")
-        self.receiver, self.statements = _added_fields(before, after, cls)
+        self.receiver, self.statements, replaced, self.anchors, self.numeric_literals = (
+            _added_fields(before, after, cls, function, code, declared, rules)
+        )
+        self.pristine_field = pristine_field
+        self.layout_names = {
+            name for node in ast.walk(after) if (name := _field(node, self.receiver))
+        } | {"__dict__", "__new__", "__getattr__", "__getattribute__", "__setattr__"}
+        self.layout = self._layout()
+        self.original_order = tuple(
+            name for stmt in before.body if (name := _field(_target(stmt), self.receiver))
+        )
+        self.old_defaults = {}
+        for name, expr in replaced.items():
+            old = _literal(expr, function, function.__code__, declared)
+            if not (
+                syntax.exact_type(old, int, bool, float, str, bytes, type(None))
+                or syntax.exact_type(old, tuple, frozenset)
+                and not old
+            ):
+                syntax.reject("cannot establish ownership of the previous constructor default")
+            # A newly constructed object's parent binding may be a shared code constant.
+            self.old_defaults[name] = next(
+                (
+                    c
+                    for c in function.__code__.co_consts
+                    if type(c) is type(old) and _snapshot(c) == _snapshot(old)
+                ),
+                old,
+            )
         if any(
             name in syntax.raw_namespace(base) for base in _mro(cls) for name in self.statements
         ):
@@ -310,6 +479,20 @@ class InstanceRepair:
             for name, stmt in self.statements.items()
             if name not in rules
         }
+        checked = (
+            (before, after)
+            if self.anchors or replaced
+            else (self.statements[name].value for name in self.defaults)
+        )
+        self.factories = {
+            node.func.id
+            for tree in checked
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in _FACTORIES
+            and _builtin_factory(function, node.func.id)
+        }
         self.hook_name = f"__inferrsi_box_repair_{before.name}_{cls.__name__}__"
         if self.hook_name in function.__globals__ or any(
             isinstance(node, ast.Name) and node.id == self.hook_name for node in ast.walk(after)
@@ -318,6 +501,23 @@ class InstanceRepair:
         self.code = function.__code__
         self.owners = {}
         self.counts = {}
+
+    def bind_numbers(self, parent, live):
+        # An old field can still reference any constant interned in the parent compilation.
+        old_numbers = set(_compiled_numbers(parent))
+        for field, number in self.numeric_literals.items():
+            key = _snapshot(number)
+            matches = [c for c in live.co_consts if type(c) is type(number) and _snapshot(c) == key]
+            if key in old_numbers or len(matches) != 1:
+                syntax.reject("cannot preserve the candidate's shared literal identity")
+            self.defaults[field] = matches[0]
+
+    def _layout(self):
+        spaces = tuple(map(syntax.raw_namespace, _mro(self.owner)))
+        return {
+            name: next((s[name] for s in spaces if name in s), MISSING)
+            for name in self.layout_names
+        }
 
     def instrument(self):
         for name, stmt in self.statements.items():
@@ -347,7 +547,38 @@ class InstanceRepair:
                 syntax.reject("repair source field is unavailable on this participant")
         return obj
 
+    def _check_previous(self, obj, state, name):
+        if name in self.old_defaults:
+            old = self.old_defaults[name]
+            current = state.get(name, MISSING)
+            if (
+                type(current) is not type(old)
+                or syntax.exact_type(old, tuple, frozenset)
+                and len(current) != 0
+                or _snapshot(current) != _snapshot(old)
+            ):
+                syntax.reject("instance field differs from the previous constructor default")
+            # Only the participant can attest to writes before Box attached to this object.
+            try:
+                pristine = self.pristine_field is not None and self.pristine_field(obj, name)
+            except Exception:
+                syntax.reject("participant cannot verify the instance field history")
+            if pristine is not True:
+                syntax.reject("instance field lacks a pristine history since construction")
+        elif name in self.anchors:
+            if name in state or any(type(key) is not str for key in state):
+                syntax.reject("non-tail insertion requires a missing ordinary field")
+            keys = tuple(key for key in state if key not in self.anchors and key != self.hook_name)
+            if keys[: len(self.original_order)] != self.original_order:
+                syntax.reject("the original constructor field order has changed")
+
     def resolve(self, *, applying=False):
+        if any(self.layout[name] is not value for name, value in self._layout().items()):
+            syntax.reject("constructor field lookup changed after prepare")
+        if syntax.raw_namespace(self.owner).get("__init__") is not self.function:
+            syntax.reject("constructor binding changed after prepare")
+        if any(not _builtin_factory(self.function, name) for name in self.factories):
+            syntax.reject("a constructor field factory changed after prepare")
         if self.function.__code__ is not self.code:
             raise BoxError("binding_mismatch", "constructor changed after prepare")
         if any(
@@ -365,7 +596,8 @@ class InstanceRepair:
                 state = _state(obj, name, value, self.module_type)
                 if self.hook_name in state:
                     syntax.reject("instance repair metadata is already bound")
-                if name in self.defaults and name in state:
+                self._check_previous(obj, state, name)
+                if name in self.defaults and name not in self.old_defaults and name in state:
                     continue
                 writes.append((obj, name, value))
         if applying:
@@ -400,22 +632,38 @@ class InstanceRepair:
         self.owners[key] = (ref(obj, expired), ref(history))
         return history
 
-    def _remember(self, fields, state, name, value):
+    def _remember(self, fields, state, name, value, *, constructed=False):
         previous = fields[name][0] if name in fields else state.get(name, MISSING)
+        if constructed and previous is MISSING and name in self.old_defaults:
+            old = self.old_defaults[name]
+            previous = frozenset() if type(old) is frozenset else old
         initial = _snapshot(value) if name in self.defaults else None
         fields[name] = (previous, value, initial)
 
     def apply_field(self, journal, obj, name, value):
         state = _state(obj, name, value, self.module_type)
+        self._check_previous(obj, state, name)
         history = self._history(obj, state, journal)
         self._remember(history.existing, state, name, value)
-        journal.mapping(state, name, value)
+        if name in self.anchors:
+            anchors = self.anchors[name]
+            anchor = (
+                anchors[0]
+                if anchors
+                else next(
+                    (k for k in state if k not in self.original_order and k not in self.anchors),
+                    MISSING,
+                )
+            )
+            journal.field_before(state, name, value, anchor)
+        else:
+            journal.mapping(state, name, value)
 
     def record(self, obj, name, value):
         # The constructor's following STORE_ATTR uses native field semantics.
         state = _state(obj, name, value, self.module_type)
         history = self._history(obj, state, None)
-        self._remember(history.constructed, state, name, value)
+        self._remember(history.constructed, state, name, value, constructed=True)
         return value
 
     def revert(self, journal, *, existing):
@@ -440,7 +688,13 @@ class InstanceRepair:
                     # A failed install still owns its original physical journal. Validate
                     # those writes here and let that journal restore their previous bindings.
                     if group is history.constructed or existing:
-                        journal.mapping(state, name, before)
+                        if name in self.anchors and before is MISSING:
+                            keys = tuple(state)
+                            pos = keys.index(name) + 1
+                            anchor = keys[pos] if pos < len(keys) else MISSING
+                            journal.field_before(state, name, before, anchor)
+                        else:
+                            journal.mapping(state, name, before)
             if existing or not history.existing:
                 journal.mapping(state, self.hook_name, MISSING)
 

@@ -240,6 +240,16 @@ class FakeWorker:
 
             def prepare_fault(data, *, grouped=False):
                 command = Command.parse(data)
+                if command.operation_id == "dependent-store":
+                    # On this rank the downstream assignment can run application code.
+                    TokenLayer.base_offset = property(
+                        lambda obj: vars(obj)["base_offset"],
+                        lambda obj, value: vars(obj).update(base_offset=value + obj.extra),
+                    )
+                    try:
+                        return prepare(data, grouped=grouped)
+                    finally:
+                        del TokenLayer.base_offset
                 if command.operation_id == "preflight-no":
                     return {
                         "rejection": encode(

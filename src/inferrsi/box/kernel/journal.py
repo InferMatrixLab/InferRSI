@@ -212,6 +212,21 @@ class Journal:
     def mapping(self, mapping, name, value):
         self.set(Slot(mapping, name, _get, _put), value)
 
+    def field_before(self, mapping, name, value, anchor):
+        """Insert a constructor field at its cold position, including on rollback."""
+
+        def put(state, key, new):
+            insert = new is not MISSING and key not in state and anchor in state
+            if insert:
+                keys = tuple(state)
+                tail = keys[keys.index(anchor) :]
+            _put(state, key, new)
+            if insert:
+                for other in tail:
+                    state[other] = state.pop(other)
+
+        self.set(Slot(mapping, name, _get, put), value)
+
     def record_mapping(self, mapping, name, before):
         slot = Slot(mapping, name, _get, _put)
         self._entries.append(Entry(slot.read, slot.write, before, slot.read(), slot=slot))
