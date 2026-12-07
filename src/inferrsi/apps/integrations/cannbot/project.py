@@ -16,7 +16,7 @@ import tempfile
 from pathlib import Path
 
 from ..project_binding import matches_checkout
-from .read_worker import OutputLimitError, _finite, capture
+from .read_worker import _SCRIPT, OutputLimitError, _finite, capture
 
 _SCHEMA = "inferrsi-cannbot-project/1"
 _WORKER = Path(__file__).with_name("read_worker.py")
@@ -26,6 +26,23 @@ _BACKEND = re.compile(r"[a-z][a-z0-9]{0,31}")
 # refused rather than forwarded: the upstream CLI is fail-closed about platform
 # and a typo there would silently change which cards answer.
 PLATFORMS = ("a2", "a3", "950", "310p", "910", "kirin_x90", "kirin_9030", "agnostic")
+SETUP_GUIDE = (
+    "https://github.com/InferMatrixLab/InferRSI/blob/main/docs/guides/knowledge/"
+    "external-channels.md#setting-one-up"
+)
+_SETUP_FIX = (
+    "For Ascend tasks, install cannbot-knowledge if needed (checkout, Python "
+    "environment and index), then enable it: inferrsi cannbot enable "
+    "--checkout <path> --python <interpreter> --backend ascend --platform <platform>. "
+    f"Latest installation and verification guide: {SETUP_GUIDE} . "
+    "For local-only search, use inferrsi find <query> --no-external."
+)
+_GRANT_ACCESS_FIX = (
+    "Check ownership and permissions (mode 0600) of the local project grant under "
+    "~/.config/inferrsi/cannbot-projects/<digest>.json, or run "
+    "`inferrsi cannbot disable` and re-enable it. "
+    f"Latest guide: {SETUP_GUIDE}"
+)
 
 
 class ChannelFailure(ValueError):
@@ -45,7 +62,7 @@ def project_root(start: Path | None = None) -> Path:
             return folder
     raise ChannelFailure(
         "Open a Git project to use project-scoped cannbot knowledge",
-        state="not_enabled", fix="Open a Git project, then enable cannbot knowledge",
+        state="not_enabled", fix="Open a Git project first. " + _SETUP_FIX,
     )
 
 
@@ -106,11 +123,13 @@ def load_grant(root: Path | None = None) -> dict:
     except FileNotFoundError:
         raise ChannelFailure(
             "cannbot knowledge is not enabled for this project", state="not_enabled",
-            fix="inferrsi cannbot enable --checkout <path> --python <interpreter>",
+            fix=_SETUP_FIX,
         ) from None
     except OSError:
-        raise ChannelFailure("The cannbot project grant could not be read", state="not_enabled") \
-            from None
+        raise ChannelFailure(
+            "The cannbot project grant could not be read", state="not_enabled",
+            fix=_GRANT_ACCESS_FIX,
+        ) from None
     if (grant.get("schema") != _SCHEMA or grant.get("project_root") != str(root)
             or grant.get("checkout_identity") != checkout
             or not isinstance(grant.get("upstream"), str)
@@ -132,6 +151,12 @@ def _checked_grant(root: Path | None, expected_checkout: dict | None) -> dict:
         root is None or not matches_checkout(root, expected_checkout)
     ):
         raise ChannelFailure("The checkout no longer matches the external knowledge session")
+    upstream = Path(grant["upstream"])
+    if not (upstream / "knowledge").is_dir() or not (upstream / _SCRIPT).is_file():
+        raise ChannelFailure(
+            "The approved cannbot checkout is missing or incomplete", state="unreachable",
+            fix=_SETUP_FIX,
+        )
     return grant
 
 
@@ -157,7 +182,8 @@ def _run(grant: dict, action: str, arguments: dict, *, timeout: float, request=N
         raise ChannelFailure("cannbot output exceeded 2 MiB", state="rejected") from None
     except OSError:
         raise ChannelFailure(
-            "The approved cannbot reader could not be started", state="unreachable"
+            "The approved cannbot reader could not be started", state="unreachable",
+            fix=_SETUP_FIX,
         ) from None
     if len(result.stdout) > MAX_BYTES:
         raise ChannelFailure("cannbot returned more than 2 MiB", state="rejected")
@@ -166,10 +192,14 @@ def _run(grant: dict, action: str, arguments: dict, *, timeout: float, request=N
     except ValueError:
         raise ChannelFailure("cannbot returned invalid JSON", state="rejected") from None
     if result.returncode or payload.get("isError"):
+        state = str(payload.get("state") or "rejected")
+        fix = str(payload.get("fix") or "")
+        if state == "unreachable" and not fix:
+            fix = _SETUP_FIX
         raise ChannelFailure(
             str(payload.get("error") or "The approved cannbot reader failed"),
-            state=str(payload.get("state") or "rejected"),
-            fix=str(payload.get("fix") or ""),
+            state=state,
+            fix=fix,
             exit_code=result.returncode,
         )
     return payload
@@ -257,7 +287,7 @@ def enable(*, upstream: Path, python: Path, backend: str = "ascend",
         raise ValueError("--checkout must be a Git checkout of cannbot-knowledge")
     if not (upstream / "knowledge").is_dir():
         raise ValueError("--checkout must contain the knowledge/ bundle root")
-    if not (upstream / ".agents/skills/knowledge-query/scripts/knowledge_query.py").is_file():
+    if not (upstream / _SCRIPT).is_file():
         raise ValueError("--checkout is missing the knowledge-query scripts")
     interpreter = Path(python).expanduser()
     if not interpreter.is_file() or not os.access(interpreter, os.X_OK):
