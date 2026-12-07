@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import gc
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from typing import Any
 
 from ...protocol import BoxError
 from ..vllm_common.graph_guard import StaleGraphReplayError
@@ -38,8 +40,28 @@ def _has_captured_speculator_graphs(runner) -> bool:
     )
 
 
+@dataclass
+class _ManagedGraphTarget:
+    name: str
+    manager: Any
+    capture_fn: Callable[[Any], None]
+    descriptors: frozenset[Any]
+    omitted: frozenset[Any]
+    pool: Any
+    params: Any = None
+    stream: Any = None
+    owner_getter: Callable[[], Any] | None = None
+
+
 class AscendGraphEngine:
-    def __init__(self, backend, worker, config):
+    def __init__(
+        self,
+        backend,
+        worker,
+        config,
+        *,
+        extra_targets: Iterable[_ManagedGraphTarget] = (),
+    ):
         from vllm.config import CUDAGraphMode, set_current_vllm_config
         from vllm.v1.worker.gpu.cudagraph_utils import ModelCudaGraphManager
         from vllm.v1.worker.gpu.model_states.interface import ModelState
@@ -51,7 +73,7 @@ class AscendGraphEngine:
         self.worker = worker
         self.config = config
         self.runner = worker.model_runner
-        self.manager = getattr(self.runner, "cudagraph_manager", None)
+        manager = getattr(self.runner, "cudagraph_manager", None)
         state = getattr(self.runner, "model_state", None)
         encoder = getattr(state, "encoder_runner", None)
         inner = getattr(type(state), "capture_inner_cudagraphs", None)
@@ -63,35 +85,181 @@ class AscendGraphEngine:
         if (
             not _is_none_mode(compilation.mode)
             or compilation.cudagraph_mode != CUDAGraphMode.FULL_DECODE_ONLY
-            or not isinstance(self.manager, ModelCudaGraphManager)
-            or not self.manager.graphs
-            or not self.manager._graphs_captured
-            or getattr(self.manager, "ubatch_runner", None) is not None
-            or getattr(self.manager, "breakable_cg_runner", None) is not None
+            or not isinstance(manager, ModelCudaGraphManager)
+            or not manager.graphs
+            or not manager._graphs_captured
+            or getattr(manager, "ubatch_runner", None) is not None
+            or getattr(manager, "breakable_cg_runner", None) is not None
             or getattr(self.runner, "lora_config", None) is not None
             or getattr(encoder, "cudagraph_manager", None) is not None
             or inner is not getattr(ModelState, "capture_inner_cudagraphs", None)
-            or any(desc.cg_mode != CUDAGraphMode.FULL for desc in self.manager.graphs)
+            or any(desc.cg_mode != CUDAGraphMode.FULL for desc in manager.graphs)
         ):
             raise BoxError("restart_required", "Box requires plain V2 FULL_DECODE_ONLY ACLGraph")
 
         with set_current_vllm_config(worker.vllm_config):
             backend_cls = _get_graph_update_backend(self.runner.attn_groups)
             uses_global_params = not use_updatable_graph(backend_cls)
-        self.params = get_graph_params() if uses_global_params else None
-        if uses_global_params and self.params is None:
+        params = get_graph_params() if uses_global_params else None
+        if uses_global_params and params is None:
             raise BoxError("restart_required", "ACLGraph attention parameters are unavailable")
         self.none_mode = CUDAGraphMode.NONE
-        self.descriptors = frozenset(self.manager.graphs)
-        self.omitted = frozenset()
-        self.pool = self.manager.pool
         reuse_graph_pool = getattr(config, "reuse_graph_pool", False)
         if type(reuse_graph_pool) is not bool:
             raise BoxError("invalid_request", "reuse_graph_pool must be a bool")
         self.reuse_graph_pool = reuse_graph_pool
         self.last_pool_reused = False
-        self.stream = getattr(self.manager, "capture_stream", None)
+        self._teardown_epoch = 0
+
+        target_entry = _ManagedGraphTarget(
+            name="target",
+            manager=manager,
+            capture_fn=self._capture_target,
+            descriptors=frozenset(manager.graphs),
+            omitted=frozenset(),
+            pool=manager.pool,
+            params=params,
+            stream=getattr(manager, "capture_stream", None),
+            owner_getter=lambda: getattr(self.runner, "cudagraph_manager", None),
+        )
+        entries: list[_ManagedGraphTarget] = [target_entry]
+        seen = {"target"}
+        for extra in extra_targets:
+            if not isinstance(extra, _ManagedGraphTarget):
+                raise BoxError(
+                    "invalid_request", "extra_targets entries must be _ManagedGraphTarget"
+                )
+            if not isinstance(extra.name, str) or not extra.name or extra.name in seen:
+                raise BoxError(
+                    "invalid_request", f"invalid or duplicate managed target name {extra.name!r}"
+                )
+            if extra.manager is None or not getattr(extra.manager, "graphs", None):
+                raise BoxError(
+                    "invalid_request", f"managed target {extra.name!r} has no captured graphs"
+                )
+            if any(extra.manager is existing.manager for existing in entries):
+                raise BoxError(
+                    "invalid_request",
+                    f"managed target {extra.name!r} shares a graph manager with another target",
+                )
+            if extra.pool is not None and any(extra.pool is existing.pool for existing in entries):
+                raise BoxError(
+                    "invalid_request",
+                    f"managed target {extra.name!r} shares a graph pool with another target",
+                )
+            if not extra.descriptors or not set(extra.manager.graphs) <= set(extra.descriptors):
+                raise BoxError(
+                    "invalid_request",
+                    f"managed target {extra.name!r} descriptors do not cover its captured graphs",
+                )
+            if not set(extra.omitted) <= set(extra.descriptors):
+                raise BoxError(
+                    "invalid_request",
+                    f"managed target {extra.name!r} omitted set must be a subset of descriptors",
+                )
+            if any(desc.cg_mode != CUDAGraphMode.FULL for desc in extra.manager.graphs):
+                raise BoxError(
+                    "restart_required",
+                    f"managed target {extra.name!r} requires plain FULL ACLGraph buckets",
+                )
+            if not callable(extra.capture_fn):
+                raise BoxError(
+                    "invalid_request", f"managed target {extra.name!r} capture_fn must be callable"
+                )
+            seen.add(extra.name)
+            entries.append(extra)
+        self._entries: tuple[_ManagedGraphTarget, ...] = tuple(entries)
+        self._entries_by_name: dict[str, _ManagedGraphTarget] = {
+            entry.name: entry for entry in self._entries
+        }
         self.verify()
+
+    def _ensure_entries(self) -> tuple[_ManagedGraphTarget, ...]:
+        entries = self.__dict__.get("_entries")
+        if entries is None:
+            target = _ManagedGraphTarget(
+                name="target",
+                manager=None,
+                capture_fn=self._capture_target,
+                descriptors=frozenset(),
+                omitted=frozenset(),
+                pool=None,
+                params=None,
+                stream=None,
+                owner_getter=None,
+            )
+            entries = (target,)
+            self._entries = entries
+            self._entries_by_name = {"target": target}
+            self.__dict__.setdefault("_teardown_epoch", 0)
+        return entries
+
+    @property
+    def _target_entry(self) -> _ManagedGraphTarget:
+        return self._ensure_entries()[0]
+
+    @property
+    def managed_entries(self) -> tuple[_ManagedGraphTarget, ...]:
+        return self._ensure_entries()
+
+    @property
+    def managed_names(self) -> tuple[str, ...]:
+        return tuple(entry.name for entry in self.managed_entries)
+
+    def entry(self, name: str = "target") -> _ManagedGraphTarget:
+        self._ensure_entries()
+        target = self._entries_by_name.get(name)
+        if target is None:
+            raise BoxError("invalid_request", f"unknown managed graph target {name!r}")
+        return target
+
+    @property
+    def manager(self):
+        return self._target_entry.manager
+
+    @manager.setter
+    def manager(self, value):
+        self._target_entry.manager = value
+
+    @property
+    def descriptors(self):
+        return self._target_entry.descriptors
+
+    @descriptors.setter
+    def descriptors(self, value):
+        self._target_entry.descriptors = value
+
+    @property
+    def omitted(self):
+        return self._target_entry.omitted
+
+    @omitted.setter
+    def omitted(self, value):
+        self._target_entry.omitted = value
+
+    @property
+    def pool(self):
+        return self._target_entry.pool
+
+    @pool.setter
+    def pool(self, value):
+        self._target_entry.pool = value
+
+    @property
+    def params(self):
+        return self._target_entry.params
+
+    @params.setter
+    def params(self, value):
+        self._target_entry.params = value
+
+    @property
+    def stream(self):
+        return self._target_entry.stream
+
+    @stream.setter
+    def stream(self, value):
+        self._target_entry.stream = value
 
     @property
     def graphs(self):
@@ -103,82 +271,172 @@ class AscendGraphEngine:
             raise BoxError(
                 "restart_required", "unmanaged speculator graph manager requires restart"
             )
-        if self.runner.cudagraph_manager is not self.manager or self.manager.pool is not self.pool:
-            raise BoxError("in_doubt", "the enrolled ACLGraph manager or pool changed")
+        for entry in self.managed_entries:
+            if entry.owner_getter is not None and entry.owner_getter() is not entry.manager:
+                raise BoxError(
+                    "in_doubt", f"the enrolled ACLGraph manager or pool changed ({entry.name})"
+                )
+            if entry.manager.pool is not entry.pool:
+                raise BoxError(
+                    "in_doubt", f"the enrolled ACLGraph manager or pool changed ({entry.name})"
+                )
 
-    def attach(self, guard):
-        original_replay = self.manager.run_fullgraph
-        original_dispatch = self.manager.dispatch
+    def _attach_entry(self, entry: _ManagedGraphTarget, guard) -> None:
+        original_replay = entry.manager.run_fullgraph
+        original_dispatch = entry.manager.dispatch
 
         def run_fullgraph(desc):
-            if self.manager.pool is not self.pool:
-                raise StaleGraphReplayError("ACLGraph manager pool changed before replay")
+            if entry.manager.pool is not entry.pool:
+                raise StaleGraphReplayError(
+                    f"ACLGraph manager pool changed before replay ({entry.name})"
+                )
             return guard.replay(
                 desc.cg_mode,
                 desc,
-                self.graphs.get(desc),
+                entry.manager.graphs.get(desc),
                 lambda: original_replay(desc),
+                manager_id=entry.name,
             )
 
         def dispatch(num_reqs, num_tokens, *args, **kwargs):
             desc = original_dispatch(num_reqs, num_tokens, *args, **kwargs)
-            if desc in self.omitted:
+            if desc in entry.omitted:
                 return replace(
                     desc, cg_mode=self.none_mode, num_reqs=num_reqs, num_tokens=num_tokens
                 )
             return desc
 
-        self.manager.run_fullgraph = run_fullgraph
-        self.manager.dispatch = dispatch
+        entry.manager.run_fullgraph = run_fullgraph
+        entry.manager.dispatch = dispatch
 
-    def snapshot(self, sizes):
-        fields = {
-            name: getattr(self.manager, name)
-            for name in _GRAPH_FIELDS
-            if hasattr(self.manager, name)
-        }
-        aux = tuple(
-            (mapping, size, mapping.get(size, _MISSING))
-            for mapping in self._param_maps()
-            for size in sizes
-        )
-        return fields, aux, self.omitted
+    def attach(self, guard):
+        for entry in self.managed_entries:
+            self._attach_entry(entry, guard)
 
-    def restore(self, state):
-        fields, aux, self.omitted = state
-        for name, value in fields.items():
-            setattr(self.manager, name, value)
-        for mapping, size, value in aux:
-            if value is _MISSING:
-                mapping.pop(size, None)
-            else:
-                mapping[size] = value
-        self.pool = self.manager.pool
-        self.last_pool_reused = False
+    @staticmethod
+    def _entry_param_maps(entry: _ManagedGraphTarget):
+        if entry.params is None:
+            return ()
+        return tuple(getattr(entry.params, name) for name in _PARAMS_FIELDS)
 
     def _param_maps(self):
-        if self.params is None:
-            return ()
-        return tuple(getattr(self.params, name) for name in _PARAMS_FIELDS)
+        return self._entry_param_maps(self._target_entry)
 
-    def start(self, descriptors, sizes, *, allow_pool_reuse: bool = False):
-        if allow_pool_reuse and self.reuse_graph_pool and self.pool is not None:
-            if self.manager.pool is not self.pool:
-                raise BoxError("in_doubt", "the enrolled ACLGraph manager or pool changed")
-            self.last_pool_reused = True
+    def snapshot(self, sizes):
+        self._ensure_entries()
+        entry_states: dict[str, tuple[dict[str, Any], tuple, frozenset[Any], Any]] = {}
+        for entry in self.managed_entries:
+            fields = {
+                name: getattr(entry.manager, name)
+                for name in _GRAPH_FIELDS
+                if hasattr(entry.manager, name)
+            }
+            entry_sizes = (
+                sizes if entry.name == "target" else {desc.num_tokens for desc in entry.descriptors}
+            )
+            aux = tuple(
+                (mapping, size, mapping.get(size, _MISSING))
+                for mapping in self._entry_param_maps(entry)
+                for size in entry_sizes
+            )
+            entry_states[entry.name] = (fields, aux, entry.omitted, entry.pool)
+        return entry_states, self.__dict__.get("_teardown_epoch", 0)
+
+    def restore(self, state):
+        entry_states, snap_teardown_epoch = state
+        if snap_teardown_epoch != self.__dict__.get("_teardown_epoch", 0):
+            raise BoxError("in_doubt", "cannot restore a graph snapshot across a pool teardown")
+        entries = self.managed_entries
+        for entry in entries:
+            if entry.name not in entry_states:
+                raise BoxError(
+                    "in_doubt", f"graph snapshot is missing managed target {entry.name!r}"
+                )
+            fields, _aux, _omitted, snap_pool = entry_states[entry.name]
+            if entry.pool is None and (snap_pool is not None or fields.get("pool") is not None):
+                raise BoxError(
+                    "in_doubt",
+                    f"cannot rebind torn-down pool for managed target {entry.name!r}",
+                )
+        for entry in entries:
+            fields, aux, omitted, _pool = entry_states[entry.name]
+            for name, value in fields.items():
+                setattr(entry.manager, name, value)
+            for mapping, size, value in aux:
+                if value is _MISSING:
+                    mapping.pop(size, None)
+                else:
+                    mapping[size] = value
+            entry.omitted = omitted
+            entry.pool = entry.manager.pool
+        self.last_pool_reused = False
+
+    def _reset_entry_for_capture(
+        self,
+        entry: _ManagedGraphTarget,
+        selected: Iterable[Any],
+        sizes: set[int],
+        *,
+        allow_pool_reuse: bool,
+    ) -> bool:
+        if allow_pool_reuse and self.reuse_graph_pool and entry.pool is not None:
+            if entry.manager.pool is not entry.pool:
+                raise BoxError(
+                    "in_doubt", f"the enrolled ACLGraph manager or pool changed ({entry.name})"
+                )
+            reused = True
         else:
             with self.backend.device_context(self.worker):
-                self.pool = self.manager.pool = self.backend.npu.graph_pool_handle()
-            self.last_pool_reused = False
-        self.omitted = self.descriptors.difference(descriptors)
-        self.manager.graphs = {}
-        self.manager._graphs_captured = False
-        self.manager.hidden_states = None
-        self.manager.aux_hidden_states = []
-        self.manager.intermediate_tensors = None
-        for mapping, name in zip(self._param_maps(), _PARAMS_FIELDS):
+                entry.pool = entry.manager.pool = self.backend.npu.graph_pool_handle()
+            reused = False
+        entry.omitted = entry.descriptors.difference(selected)
+        entry.manager.graphs = {}
+        entry.manager._graphs_captured = False
+        entry.manager.hidden_states = None
+        entry.manager.aux_hidden_states = []
+        entry.manager.intermediate_tensors = None
+        for mapping, name in zip(self._entry_param_maps(entry), _PARAMS_FIELDS):
             for size in sizes:
                 mapping[size] = None if name == "workspaces" else []
+        return reused
+
+    def start(
+        self,
+        descriptors,
+        sizes,
+        *,
+        allow_pool_reuse: bool = False,
+        extra_descriptors: Mapping[str, Iterable[Any]] | None = None,
+    ):
+        validated_extra: dict[str, tuple[Any, ...]] = {}
+        if extra_descriptors is not None:
+            for name, raw_descs in extra_descriptors.items():
+                if name == "target":
+                    raise BoxError("invalid_request", "extra_descriptors must not name 'target'")
+                entry = self.entry(name)
+                selected = tuple(raw_descs)
+                if any(desc not in entry.descriptors for desc in selected):
+                    raise BoxError(
+                        "invalid_request",
+                        f"selected descriptors for {name!r} must belong to its enrolled buckets",
+                    )
+                validated_extra[name] = selected
+
+        self.last_pool_reused = self._reset_entry_for_capture(
+            self._target_entry,
+            descriptors,
+            sizes,
+            allow_pool_reuse=allow_pool_reuse,
+        )
+        for name, selected in validated_extra.items():
+            entry = self.entry(name)
+            entry_sizes = {desc.num_tokens for desc in selected}
+            self._reset_entry_for_capture(
+                entry,
+                selected,
+                entry_sizes,
+                allow_pool_reuse=False,
+            )
 
     def start_extend(self, descriptors, sizes):
         if self.manager.pool is not self.pool:
@@ -236,7 +494,7 @@ class AscendGraphEngine:
             finally:
                 cudagraph_utils.graph_capture = capture
 
-    def capture(self, desc):
+    def _capture_target(self, desc):
         saved = self.manager._capture_descs
         self.manager._capture_descs = {desc.cg_mode: [desc]}
         runner = self.runner
@@ -253,6 +511,9 @@ class AscendGraphEngine:
             )
         finally:
             self.manager._capture_descs = saved
+
+    def capture(self, desc, *, manager_id: str = "target"):
+        self.entry(manager_id).capture_fn(desc)
 
     def is_recording(self):
         return self.backend.is_stream_capturing()
@@ -275,7 +536,10 @@ class AscendGraphEngine:
 
     def teardown(self, extra_graphs, sizes, *, keep_pool: bool = False):
         mem_before = self.memory()
-        to_free_map = {id(graph): graph for graph in self.manager.graphs.values()}
+        to_free_map: dict[int, object] = {}
+        for entry in self.managed_entries:
+            for graph in entry.manager.graphs.values():
+                to_free_map[id(graph)] = graph
         for graph in extra_graphs:
             to_free_map[id(graph)] = graph
         if isinstance(extra_graphs, list):
@@ -285,17 +549,23 @@ class AscendGraphEngine:
         to_free_map.clear()
         graph = None
 
-        self.omitted = self.descriptors
-        self.manager.graphs = {}
-        self.manager._graphs_captured = False
-        self.manager.hidden_states = None
-        self.manager.aux_hidden_states = []
-        self.manager.intermediate_tensors = None
-        for mapping, name in zip(self._param_maps(), _PARAMS_FIELDS):
-            for size in sizes:
-                mapping[size] = None if name == "workspaces" else []
-        if not keep_pool:
-            self.pool = self.manager.pool = None
+        self._teardown_epoch = self.__dict__.get("_teardown_epoch", 0) + 1
+        keep_target_pool = bool(keep_pool and getattr(self, "reuse_graph_pool", False))
+        for entry in self.managed_entries:
+            entry.omitted = entry.descriptors
+            entry.manager.graphs = {}
+            entry.manager._graphs_captured = False
+            entry.manager.hidden_states = None
+            entry.manager.aux_hidden_states = []
+            entry.manager.intermediate_tensors = None
+            entry_sizes = (
+                sizes if entry.name == "target" else {desc.num_tokens for desc in entry.descriptors}
+            )
+            for mapping, name in zip(self._entry_param_maps(entry), _PARAMS_FIELDS):
+                for size in entry_sizes:
+                    mapping[size] = None if name == "workspaces" else []
+            if entry.name != "target" or not keep_target_pool:
+                entry.pool = entry.manager.pool = None
         self.last_pool_reused = False
 
         self.release(to_free)
