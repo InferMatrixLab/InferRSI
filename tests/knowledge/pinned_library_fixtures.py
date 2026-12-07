@@ -19,6 +19,29 @@ def read_v034_library_original(path: str) -> bytes:
         return archive.read(path)
 
 
+def release_skill_index(atoms: Path) -> Path:
+    (descriptor,) = (
+        path for path in atoms.glob("skill-library.*.index.json")
+        if json.loads(path.read_bytes()).get("register_skills") is True
+    )
+    return descriptor
+
+
+def stage_v034_skill_registry(author: Path, pinned: Path) -> bytes:
+    """Select the historical registry for a partial v0.3.4 fixture build."""
+    knowledge = Path("src/inferrsi/knowledge")
+    descriptor = REPO / knowledge / "atoms/skill-library.v0-3-4.index.json"
+    original = read_v034_library_original("skill-index.json")
+    target = pinned / knowledge / "data/skill_library/skill-index.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(original)
+
+    registry = json.loads(descriptor.read_bytes())
+    registry["register_skills"] = True
+    (author / "atoms" / descriptor.name).write_bytes(json.dumps(registry).encode("utf-8"))
+    return original
+
+
 def stage_library_atom(descriptor: Path, author: Path, pinned: Path) -> bytes:
     """Stage a descriptor and its verified source for a partial generation build."""
     descriptor_bytes = descriptor.read_bytes()
@@ -28,10 +51,7 @@ def stage_library_atom(descriptor: Path, author: Path, pinned: Path) -> bytes:
     source = metadata["sources"][span["source_index"]]
     (resource,) = spec["content"].values()
     stored_path = resource.get("path")
-    atoms = descriptor.parent
-    if atoms.name == "withheld":
-        atoms = atoms.parent
-    stored = atoms / stored_path if stored_path is not None else None
+    stored = descriptor.parent / stored_path if stored_path is not None else None
 
     source_path = source["path"]
     source_digest = source["sha256"].removeprefix("sha256:")

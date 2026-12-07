@@ -19,9 +19,16 @@ source = reader.resource(item["ref"], "playbooks/measurement/calibrate-serving-s
 
 ## CLI access
 
-For discovery, use `find` and follow the relevant hit's `open` command. Use
-`collect` to take a batch of known materials, and `read` or `resource` for an
-exact bundle or resource. The [operation guide](operations.md) lists the flags.
+Use `knowledge list` and `knowledge show` to inspect catalog records by ID.
+In a sealed release, `knowledge navigation` opens the L0 Task and reference
+directory, and `skills enter <task>` opens the full Task procedure.
+
+For discovery, use `find` and follow the hit's pinned `open_argv` with `read`.
+Use `collect` to take a batch of known materials, `read --resource <path>` to
+open a named attachment, or `resource` to export its raw bytes. The
+[operation guide](operations.md) lists the flags. The
+[knowledge README](../src/inferrsi/knowledge/README.md) maps those reads to
+the authored files and the release snapshot.
 The package catalog is available by default. Select a custom library with
 `--skill-root` or select the bundled library with `--installed-library` on
 `collect`, `read`, `resource` or `collect --archive DIR --capture-id ID`. The read-only

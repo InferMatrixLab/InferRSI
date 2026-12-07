@@ -48,6 +48,16 @@ def _export(checkout: Path, commit: str, destination: Path) -> None:
             archive.extractall(destination, entries, filter="data")
 
 
+def _exclude_withheld_descriptors(authored: Path) -> None:
+    # The exported checkout is disposable. Withheld records remain in Git.
+    for family, field in (("atoms", "atom"), ("compositions", "composition")):
+        for path in (authored / family).glob("*.json"):
+            descriptor = json.loads(path.read_bytes())
+            if (descriptor.get("authority") == "checkout"
+                    and descriptor["metadata"][field]["permissions"]["redistribute"] is False):
+                path.unlink()
+
+
 def _source_directories(
     checkout: Path, commit: str, authored: Path, roots: Path,
 ) -> dict[str, Path]:
@@ -141,6 +151,7 @@ def stage_release(checkout: Path, commit: str, destination: Path) -> tuple[Path,
         target = package / "_atomic"
         if target.exists() or target.is_symlink():
             raise ValueError("Atomic release must start without a staged generation")
+        _exclude_withheld_descriptors(authored)
         legacy_package, legacy_pins = _legacy_publication(staged, grant)
         permitted_pins = pins | legacy_pins
         roots = _source_directories(checkout, commit, authored, root)
@@ -157,7 +168,6 @@ def stage_release(checkout: Path, commit: str, destination: Path) -> tuple[Path,
             path = owned_path(package, authoring_root)
             if path.exists():
                 shutil.rmtree(path)
-        owned_path(package, "knowledge/skill-registry.json").unlink(missing_ok=True)
         with owned_path(package, RELEASE_INTAKE_PIN).open("xb") as marker:
             marker.write(f"{expected}\n".encode("ascii"))
         staged.rename(destination)

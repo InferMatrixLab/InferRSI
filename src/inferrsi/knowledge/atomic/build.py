@@ -479,8 +479,11 @@ def _authored_inputs(directory: Path, field: str, material: dict, roots: Mapping
         if not re.fullmatch(IDENTITY, path.stem):
             raise ValueError(f"Invalid descriptor filename: {path.name}")
         descriptor = json.loads(owned_path(directory, path.name).read_bytes())
+        register_skills = descriptor.get("register_skills", False)
+        if type(register_skills) is not bool or (register_skills and field != "atom"):
+            raise ValueError(f"Invalid Skill registry marker: {path.name}")
         pin, bundle = _authored(directory, path, field, descriptor, material, roots)
-        yield path.stem, pin, bundle
+        yield path.stem, pin, bundle, register_skills
         if "parts" not in descriptor:
             continue
         if field != "atom" or len(bundle.content) != 1 or bundle.dependencies:
@@ -527,7 +530,7 @@ def _authored_inputs(directory: Path, field: str, material: dict, roots: Mapping
                          "source_span": span, **locator},
             }, {"excerpt": body[start:end]}, {})
             child_pin = AtomPin(pin.ref + "." + name, child.revision)
-            yield path.stem + "." + name, child_pin, child
+            yield path.stem + "." + name, child_pin, child, False
 
 
 def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mapping[str, Path],
@@ -535,15 +538,12 @@ def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mappi
     files, entries, material, compositions = {}, {}, {}, {}
     skills = {}
     registry = None
-    registry_descriptor = owned_path(source, "skill-registry.json")
-    registry_pin = (AtomPin(**json.loads(registry_descriptor.read_bytes()))
-                    if registry_descriptor.is_file() else None)
     for family, field in (("atoms", "atom"), ("compositions", "composition")):
         directory = owned_path(source, family)
         if not directory.is_dir():
             raise ValueError(f"Missing authored {family} directory")
         inputs = _authored_inputs(directory, field, material, roots)
-        for position, (stem, pin, bundle) in enumerate(inputs):
+        for position, (stem, pin, bundle, register_skills) in enumerate(inputs):
             if pin.ref in entries:
                 raise ValueError(f"Duplicate qualified reference: {pin.ref}")
             view = bundle.view()
@@ -568,7 +568,9 @@ def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mappi
                 entry["source_range_verified"] = _verify_source(*material[pin], roots)
                 entry["layer"] = declaration["layer"]
                 body, origin = material[pin]
-                if pin == registry_pin:
+                if register_skills:
+                    if registry is not None:
+                        raise ValueError("Multiple pinned Skill registry originals")
                     if (origin["source_path"] != _RECORD_LIBRARY + "skill-index.json"
                             or not _complete_original(body, origin)
                             or not entry["source_range_verified"] or declaration["when"]):
@@ -604,9 +606,7 @@ def _prepare(source: Path, permits: Callable[[AtomPin, str], bool], roots: Mappi
     missing = PUBLIC_TASKS - skills.keys()
     if missing:
         raise ValueError(f"Missing public task compositions: {', '.join(sorted(missing))}")
-    if registry_pin is not None:
-        if registry is None:
-            raise ValueError("Missing pinned Skill registry original")
+    if registry is not None:
         _register_skills(registry, entries, compositions, skills, files)
     if legacy_package is not None:
         from .legacy_package import LegacyPackage
