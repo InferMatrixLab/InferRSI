@@ -168,6 +168,35 @@ def _session_find(args):
                            sealed_source_for=AtomicKnowledgeCLI.installed)
 
 
+def _session_read(args):
+    from ..workflows.session_knowledge import read_in_session
+    from .atomic_knowledge import AtomicKnowledgeCLI
+
+    return read_in_session(args, _knowledge_reader(args),
+                           sealed_source_for=AtomicKnowledgeCLI.installed)
+
+
+def _session_assist(args, argument_parser):
+    from ...harness.manager import consult_session
+    from ..integrations.session_assist_sol import sol
+
+    if args.assist_role == "analysis":
+        return consult_session(args.session, args.question, provider=sol,
+                               measurement=args.measurement)
+
+    def find(session, query):
+        argv = ["find", "--session", str(session), "--no-external", "--limit", "5", "--", query]
+        return _session_find(argument_parser.parse_args(argv))
+
+    def read(argv):
+        # Manager selects from the pinned Read arguments emitted by this session's Find.
+        if argv[0] != "read":
+            raise ValueError("Expected a scoped Read from Find")
+        return _session_read(argument_parser.parse_args(argv))
+
+    return consult_session(args.session, args.question, provider=sol, find=find, read=read)
+
+
 def _session_request(args):
     from ...harness import manager
 
@@ -1212,11 +1241,7 @@ def main(
             return 0
         if args.command == "read":
             if args.session is not None:
-                from ..workflows.session_knowledge import read_in_session
-                from .atomic_knowledge import AtomicKnowledgeCLI
-
-                _print(read_in_session(args, _knowledge_reader(args),
-                                       sealed_source_for=AtomicKnowledgeCLI.installed))
+                _print(_session_read(args))
                 return 0
             if any(value is not None for value in (args.search_ref, args.locator, args.page)):
                 raise ValueError("--search-ref, --locator and --page require --session")
@@ -1357,6 +1382,9 @@ def main(
                 from ..workflows.delegated_find import ticket_command
 
                 _print(ticket_command(args))
+                return 0
+            if args.session_action == "assist":
+                _print(_session_assist(args, argument_parser))
                 return 0
             return _session_command(args)
 

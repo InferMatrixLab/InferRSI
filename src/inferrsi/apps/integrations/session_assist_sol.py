@@ -1,6 +1,5 @@
-"""Explicit Sol (high) adapter for the session-assist example. Requires a signed-in Codex CLI."""
+"""Sol (high) adapter for explicit session consultations. Requires a signed-in Codex CLI."""
 
-import argparse
 import json
 import subprocess
 from pathlib import Path
@@ -39,29 +38,15 @@ def sol(stage, payload):
                         "computer_use", "image_generation", "multi_agent"):
             args.extend(["--disable", feature])
         args.extend(["--json", "--output-schema", "schema.json", "-o", "reply.json", "-"])
-        proc = subprocess.run(args, cwd=work, input=prompt, timeout=180, check=True,
-                              capture_output=True, encoding="utf-8")
+        try:
+            proc = subprocess.run(args, cwd=work, input=prompt, timeout=180, check=True,
+                                  capture_output=True, encoding="utf-8")
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError("Sol consultation timed out after 180 seconds") from exc
+        except subprocess.CalledProcessError as exc:
+            raise ValueError(f"Codex exited with status {exc.returncode} during {stage}") from exc
         for line in proc.stdout.splitlines():
             event = json.loads(line)
             if event.get("item", {}).get("type") not in (None, "agent_message", "reasoning"):
                 raise ValueError("Sol used an unexpected tool during consultation")
         return json.loads((work / "reply.json").read_text(encoding="utf-8"))["action"]
-
-
-def main():
-    from examples.session_assist import analyze, research
-
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--session", type=Path, required=True)
-    parser.add_argument("--question", required=True)
-    parser.add_argument("--measurement", help="Use analysis on this text; omit to ask Knowledge.")
-    args = parser.parse_args()
-    if args.measurement is None:
-        result = research(args.session, args.question, provider=sol)
-    else:
-        result = analyze(args.session, args.question, args.measurement, provider=sol)
-    print(json.dumps(result, ensure_ascii=False, indent=2))
-
-
-if __name__ == "__main__":
-    main()
