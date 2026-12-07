@@ -40,6 +40,7 @@ def _launch(
     extra_env: dict[str, str] | None = None,
     enforce_eager: bool = True,
     num_gpus: int = 1,
+    allowed_modules: tuple[str, ...] = (MODULE,),
 ):
     pkg = tmp_path / "vllm_omni" / "diffusion"
     pkg.mkdir(parents=True, exist_ok=True)
@@ -75,7 +76,7 @@ def _launch(
             "fps": 24,
             "extra_params": {"task": "t2va", "duration": 2.0},
         },
-        allowed_modules=(MODULE,),
+        allowed_modules=allowed_modules,
         allowed_targets=(TARGET, ZERO_TARGET),
         env=extra_env or {},
     )
@@ -512,6 +513,45 @@ def test_refusals_recoverable_errors_and_commit_failure_isolation_respawn(tmp_pa
     finally:
         assert box2.close() is True
         assert lab2.cleanup_proof is not None and lab2.cleanup_proof["domain_empty"] is True
+
+
+def test_two_rank_workers_apply_configured_import_policy(tmp_path: Path):
+    # Exercise the unloaded from-import contract introduced on main in d15e95f6.
+    package = tmp_path / "vllm_omni" / "patch_helpers"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (package / "offset.py").write_text("VALUE = 1\n", encoding="utf-8")
+    marker = tmp_path / "unlisted-imported"
+    (package / "unlisted.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).touch()\n", encoding="utf-8"
+    )
+    helper = "vllm_omni.patch_helpers"
+    _, box = _launch(tmp_path, num_gpus=2, allowed_modules=(MODULE, helper, f"{helper}.offset"))
+    try:
+        src = box.source(MODULE)["details"]
+        source, base_hash = src["source"], src["source_hash"]
+        denied_source = source + f"\nfrom {helper} import unlisted\n"
+        refused = box.install(_patch(box, "denied-import", base_hash, denied_source, targets=()))
+        assert refused["code"] == "restart_required"
+        assert refused["phase"] == "rejected"
+        assert "allowed source" in refused["details"]["reason"]
+        assert not marker.exists()
+
+        allowed_source = source.replace(
+            "return xt + sigma_t * v", "return xt + sigma_t * v + offset.VALUE"
+        ) + f"\nfrom {helper} import offset\n"
+        installed = box.install(
+            _patch(box, "allowed-import", base_hash, allowed_source, targets=())
+        )
+        assert installed["code"] == "ok", installed["details"]
+        participants = installed["details"]["participants"]
+        assert set(participants) == {"stage0/rank0", "stage0/rank1"}
+        assert all(receipt["code"] == "ok" for receipt in participants.values())
+        check = box.check("video_sync", {"prompt": "offset", "witness_policy": "all_ranks"})
+        assert check["code"] == "ok"
+        assert check["details"]["witnesses"][TARGET]["ranks_hit"] == [0, 1]
+    finally:
+        assert box.close()
 
 
 def test_two_rank_stage_patches_witnesses_and_rolls_back(tmp_path: Path):
