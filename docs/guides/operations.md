@@ -375,8 +375,11 @@ to regenerate the index, then retry.
 #### External channels are not installed with this package
 
 `find` can also query separately enabled read-only channels. A fresh install
-searches the packaged corpus. See [fresh-install output and setup](knowledge/external-channels.md#a-fresh-install-has-no-external-channel)
-for the explicit per-checkout grant and source access requirements.
+searches the packaged corpus. See
+[fresh-install output and setup](knowledge/external-channels.md#a-fresh-install-has-no-external-channel)
+and [verification steps](knowledge/external-channels.md#verify-the-installation)
+for the explicit per-checkout grant, recovery guidance and source access
+requirements.
 
 Ordinary Find can query CANNBot and MindIE together. MindIE requires a separate
 checkout grant with `mindie enable --domain operators --default-find --backend ascend`.
@@ -385,9 +388,11 @@ before enabling default queries in a project. Existing grants still support
 `find --external-source mindie-agent --backend ascend` for explicit MindIE navigation.
 
 - **Inputs:** `--backend <name>` declares the task backend; **without it and
-  without an approved grant, no channel is searched** and each one reports
-  its gate status. Conflicting grant backends require an explicit `--backend`.
-  `--no-external` skips all channels for CI and offline runs.
+  without an approved grant, no channel is searched**; `cannbot-knowledge`
+  reports `not_enabled` with setup guidance, while a channel without a more
+  specific availability hint reports `backend_unknown`. Conflicting grant
+  backends require an explicit `--backend`. `--no-external` skips all channels
+  and setup suggestions for CI and offline runs.
   `--external-limit <N>` overrides the per-channel cap (`cannbot-knowledge` 100,
   `mindie-agent` 5). `--external-timeout <S>` bounds discovery and search
   under one deadline (8s default). `--platform` overrides the CANNBot grant's platform.
