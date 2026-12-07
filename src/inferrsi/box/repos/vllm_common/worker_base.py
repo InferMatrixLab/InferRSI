@@ -225,9 +225,9 @@ class WorkerService:
         if module is None:
             if not strict:
                 return None
-            raise BoxError(
-                "restart_required", f"module {module_name!r} is not loaded in the worker"
-            )
+            exact_preload = instrument and self.config.preload_core_modules is not None
+            code = "binding_mismatch" if exact_preload else "restart_required"
+            raise BoxError(code, f"module {module_name!r} is not loaded in the worker")
         source_root = self._source_root_for(
             module_name, module, record_observed=instrument and strict
         )
