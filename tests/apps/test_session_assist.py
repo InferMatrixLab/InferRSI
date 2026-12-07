@@ -1,10 +1,13 @@
 import hashlib
 import json
+import subprocess
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 
 import pytest
 
 from inferrsi.apps.cli import main
-from inferrsi.apps.integrations import session_assist_sol
+from inferrsi.apps.integrations import session_assist
 from inferrsi.harness.manager import consult_session
 from inferrsi.harness.records.knowledge_capture import read_retained
 from tests.apps.test_optimization_session import session as session
@@ -17,7 +20,7 @@ from tests.fixtures.diagnosis import diagnosis_args
 @pytest.fixture
 def assist(monkeypatch, capsys):
     def run(session, question, measurement=None, *, provider):
-        monkeypatch.setattr(session_assist_sol, "sol", provider)
+        monkeypatch.setattr(session_assist, "make_provider", lambda **_: provider)
         role = "knowledge" if measurement is None else "analysis"
         args = ["session", "assist", role, "--session", str(session), "--question", question]
         if measurement is not None:
@@ -122,3 +125,63 @@ def test_research_refuses_an_unlisted_hit(session, capsys, assist):
         assist(session, "Which source?", provider=provider)
     assert error.value.code == 2
     assert "Unknown search hit" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("options", "model", "effort"), [
+    ([], "gpt-6.2-sol", "high"),
+    (["--model", "other-codex-model"], "other-codex-model", None),
+    (["--model", "other-codex-model", "--effort", "low"], "other-codex-model", "low"),
+])
+def test_cli_selects_codex_model(session, capsys, monkeypatch, options, model, effort):
+    def fake_run(args, *, cwd, **kwargs):
+        assert args[args.index("--model") + 1] == model
+        settings = [arg for arg in args if arg.startswith("model_reasoning_effort=")]
+        expected = [] if effort is None else ["model_reasoning_effort=" + json.dumps(effort)]
+        assert settings == expected
+        (cwd / "reply.json").write_text('{"action": null}', encoding="utf-8")
+        return subprocess.CompletedProcess(args, 0, stdout="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert main(["session", "assist", "analysis", "--session", str(session), "--question", "Why?",
+                 "--measurement", "No trace.", *options]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "no_evidence"
+
+
+@pytest.mark.parametrize("role", ["knowledge", "analysis"])
+def test_cli_uses_compatible_endpoint_for_every_stage(role, session, capsys):
+    calls = []
+    actions = iter(["cgroupv2", 0, None] if role == "knowledge" else [None])
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append((self.path, self.headers.get("Authorization"), body))
+            content = json.dumps({"action": next(actions)})
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"choices": [{"message": {"content": content}}]}).encode())
+
+    with HTTPServer(("127.0.0.1", 0), Endpoint) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            args = ["session", "assist", role, "--session", str(session), "--question", "Why?",
+                    "--provider-base-url", f"http://127.0.0.1:{server.server_port}/v1",
+                    "--model", "my-deployed-model"]
+            if role == "analysis":
+                args.extend(["--measurement", "No trace.", "--effort", "low"])
+            assert main(args) == 0
+        finally:
+            server.shutdown()
+            thread.join()
+    assert json.loads(capsys.readouterr().out)["status"] == "no_evidence"
+    assert len(calls) == (3 if role == "knowledge" else 1)
+    for path, auth, body in calls:
+        assert path == "/v1/chat/completions" and auth is None
+        assert body["model"] == "my-deployed-model"
+        assert body.get("reasoning_effort") == ("low" if role == "analysis" else None)
+
+
+def test_compatible_endpoint_requires_explicit_model():
+    with pytest.raises(ValueError, match="requires --model"):
+        session_assist.make_provider(base_url="https://example.org/v1")

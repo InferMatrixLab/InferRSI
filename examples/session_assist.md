@@ -1,6 +1,6 @@
 # Ask for help inside one optimization session
 
-An optimization Agent can delegate one question and keep working in the same session. The experimental session CLI provides two optional helpers. Both use GPT-6.2 Sol with high reasoning effort for either helper. Apps supplies the provider only when the caller opts in. Manager decides what it can see, runs the permitted operations and returns a short suggestion with a citation. Ordinary session commands keep their existing entry points.
+An optimization Agent can delegate one question and keep working in the same session. The experimental session CLI provides two optional helpers. The caller selects the model for each consultation. Apps supplies the provider only when the caller opts in. Manager decides what it can see, runs the permitted operations and returns a short suggestion with a citation. Ordinary session commands keep their existing entry points.
 
 | Helper | When the caller asks | What Manager gives the helper | What comes back |
 | --- | --- | --- | --- |
@@ -31,7 +31,7 @@ Run the example tests after installing InferRSI's development dependencies:
 python -m pytest -q tests/apps/test_session_assist.py
 ```
 
-The tests create real sessions and use scripted model replies. For live inference, sign into the Codex CLI. Point the installed InferRSI CLI at an active session. Each command opts into a single Sol consultation:
+The tests create real sessions and use scripted model replies. For the default provider, sign into the Codex CLI. Point the installed InferRSI CLI at an active session. Each command opts into one consultation. With no model options, both commands use GPT-6.2 Sol (high) through Codex:
 
 ```bash
 inferrsi session assist knowledge --session "$SESSION" \
@@ -42,13 +42,22 @@ inferrsi session assist analysis --session "$SESSION" \
   --measurement "Copy occupied 8 ms and compute occupied 2 ms. Overlap was not recorded."
 ```
 
-The [Sol adapter](../src/inferrsi/apps/integrations/session_assist_sol.py) starts a fresh ephemeral Codex invocation for each call with structured output and a 180-second timeout. The Manager supplies each turn’s inputs and retains the search and read handles. The knowledge adapter handles three calls. For `query` it returns search text. For `select` it receives an ordered list of previews and returns a zero-based index or `None`. For `advise`, both adapters receive the question and a list of excerpt strings. They return `None` to abstain, or an object such as:
+To use another Codex model, pass `--model MODEL_ID` on either command. To use a hosted model or your own inference server, supply its OpenAI-compatible Chat Completions base URL and the model ID registered there. For example:
+
+```bash
+inferrsi session assist knowledge --session "$SESSION" --question "Which source explains KV reuse?" \
+  --provider-base-url "$MODEL_BASE_URL" --model "$KNOWLEDGE_MODEL" --api-key-env MODEL_API_KEY
+```
+
+The HTTPS adapter reads the credential from the named environment variable (default `OPENAI_API_KEY`). An unauthenticated loopback HTTP server also works; omit `--api-key-env` there. A compatible endpoint must return a JSON object containing the requested action. For another model, reasoning effort uses the provider's default unless the caller passes `--effort`.
+
+The [model adapters](../src/inferrsi/apps/integrations/session_assist.py) use a fresh ephemeral Codex invocation or a Chat Completions request per call, with a 180-second timeout. The Manager supplies each turn’s inputs and retains the search and read handles. The knowledge adapter handles three calls. For `query` it returns search text. For `select` it receives an ordered list of previews and returns a zero-based index or `None`. For `advise`, both adapters receive the question and a list of excerpt strings. They return `None` to abstain, or an object such as:
 
 ```json
 {"excerpt": 0, "quote": "copy 8 ms", "suggestion": "Measure copy/compute overlap before changing the transfer path."}
 ```
 
-The CLI invokes Sol only on an explicit `session assist` request. An explicit abstention or empty delivery returns `no_evidence`. Manager rejects unknown indices, invented quotes and stale session scope. A provider error propagates to the caller. A knowledge consultation can leave normal Find/Read receipts, even if the model abstains or fails. An analysis consultation creates no diagnosis.
+The CLI invokes the selected model only on an explicit `session assist` request. An explicit abstention or empty delivery returns `no_evidence`. Manager rejects unknown indices, invented quotes and stale session scope. A provider error propagates to the caller. A knowledge consultation can leave normal Find/Read receipts, even if the model abstains or fails. An analysis consultation creates no diagnosis.
 
 ## Scope of the draft
 
