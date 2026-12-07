@@ -80,8 +80,14 @@ class Recapture:
         )
         self.sizes = {desc.num_tokens for desc in self.descriptors}
         self._active_extends: dict[object, ExtendState] = {}
-        for descriptor, graph in engine.graphs.items():
-            self.guard.stamp(descriptor.cg_mode, descriptor, graph)
+        managed = getattr(engine, "managed_entries", None)
+        if managed:
+            for entry in managed:
+                for descriptor, graph in entry.manager.graphs.items():
+                    self.guard.stamp(descriptor.cg_mode, descriptor, graph, manager_id=entry.name)
+        else:
+            for descriptor, graph in engine.graphs.items():
+                self.guard.stamp(descriptor.cg_mode, descriptor, graph)
         engine.attach(self.guard)
 
     def plan(self, sizes):
@@ -118,8 +124,15 @@ class Recapture:
         return tuple(desc for desc in available if desc.num_tokens in wanted)
 
     def snapshot(self):
+        managed = getattr(self.engine, "managed_entries", None)
+        if managed:
+            entries = tuple(
+                graph for entry in managed for graph in entry.manager.graphs.values()
+            )
+        else:
+            entries = tuple(self.engine.graphs.values())
         return GraphState(
-            tuple(self.engine.graphs.values()),
+            entries,
             self.engine.snapshot(self.sizes),
             self.guard.snapshot(),
         )
@@ -134,8 +147,16 @@ class Recapture:
         self.engine.synchronize()
         self.engine.restore(state.native)
         self.guard.restore(state.guard)
-        for desc, graph in self.engine.graphs.items():
-            self.guard.check_before_replay(desc.cg_mode, desc, graph)
+        managed = getattr(self.engine, "managed_entries", None)
+        if managed:
+            for entry in managed:
+                for desc, graph in entry.manager.graphs.items():
+                    self.guard.check_before_replay(
+                        desc.cg_mode, desc, graph, manager_id=entry.name
+                    )
+        else:
+            for desc, graph in self.engine.graphs.items():
+                self.guard.check_before_replay(desc.cg_mode, desc, graph)
         self.engine.synchronize()
 
     def teardown(
@@ -143,7 +164,14 @@ class Recapture:
     ) -> dict[str, Any]:
         self._active_extends.clear()
         self.engine.synchronize()
-        self.guard.advance({desc.cg_mode for desc in self.descriptors})
+        managed = getattr(self.engine, "managed_entries", None)
+        if managed:
+            for entry in managed:
+                self.guard.advance(
+                    {desc.cg_mode for desc in entry.descriptors}, manager_id=entry.name
+                )
+        else:
+            self.guard.advance({desc.cg_mode for desc in self.descriptors})
         return self.engine.teardown(extra_graphs, self.sizes, keep_pool=keep_pool)
 
     def rebuild(
@@ -307,7 +335,7 @@ class Recapture:
             descriptors=selected,
             sizes=tuple(sorted(sizes)),
             code_epoch=self.guard.code_epoch,
-            pool_epochs=tuple(self.guard.pool_epochs.items()),
+            pool_epochs=tuple(self._target_pool_epochs().items()),
             _matchers=tuple(
                 (desc, _graph_identity_matcher(self.engine.graphs[desc])) for desc in selected
             ),
@@ -327,6 +355,13 @@ class Recapture:
         }
         return receipt, state
 
+    def _target_pool_epochs(self) -> dict[Any, int]:
+        return {
+            mode: epoch
+            for (manager_id, mode), epoch in self.guard.pool_epochs.items()
+            if manager_id == "target"
+        }
+
     def drop_extend(self, state: ExtendState) -> dict[str, Any]:
         if not isinstance(state, ExtendState):
             raise BoxError("invalid_request", "drop_extend requires an ExtendState from extend()")
@@ -341,7 +376,7 @@ class Recapture:
             raise BoxError("invalid_request", "drop_extend requires valid engine graph descriptors")
         if (
             self.guard.code_epoch != state.code_epoch
-            or self.guard.pool_epochs != dict(state.pool_epochs)
+            or self._target_pool_epochs() != dict(state.pool_epochs)
         ):
             raise BoxError(
                 "invalid_request", "extend state does not match active graph generation"
@@ -379,7 +414,13 @@ class Recapture:
 
     def retire(self, discarded, retained) -> list[object]:
         keep = {id(graph) for state in retained for graph in state.entries}
-        keep.update(id(graph) for graph in self.engine.graphs.values())
+        managed = getattr(self.engine, "managed_entries", None)
+        if managed:
+            keep.update(
+                id(graph) for entry in managed for graph in entry.manager.graphs.values()
+            )
+        else:
+            keep.update(id(graph) for graph in self.engine.graphs.values())
         return list(
             {
                 id(graph): graph

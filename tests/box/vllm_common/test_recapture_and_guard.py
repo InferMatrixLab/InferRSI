@@ -50,6 +50,120 @@ def test_graph_guard_distinguishes_replay_and_capture_without_epoch_reuse():
     assert guard.code_epoch > prior_epoch
 
 
+def test_graph_guard_dual_key_namespace_isolation_and_global_monotonic_serial():
+    guard = GraphReplayGuard()
+    desc = FakeDescriptor("FULL", 1, 1)
+    target_g0, target_g1 = object(), object()
+    spec_g0, spec_g1 = object(), object()
+    spec_target = f"{MODULE}:spec_step"
+
+    guard.stamp("FULL", desc, target_g0, (TARGET,), manager_id="target")
+    guard.stamp("FULL", desc, spec_g0, (spec_target,), manager_id="speculator")
+    snap0 = guard.snapshot()
+    assert len(snap0) == 3
+
+    # Wrong-manager graph identity must fail closed even on the exact same descriptor.
+    with pytest.raises(StaleGraphReplayError):
+        guard.check_before_replay("FULL", desc, target_g0, manager_id="speculator")
+    with pytest.raises(StaleGraphReplayError):
+        guard.check_before_replay("FULL", desc, spec_g0, manager_id="target")
+    with pytest.raises(StaleGraphReplayError):
+        guard.check_before_replay("FULL", desc, target_g0, manager_id="unknown")
+
+    # Non-target replays must never pollute target replay_buckets or target witness records.
+    spec_window = WitnessWindow((TARGET, spec_target), track_graphs=True)
+    assert (
+        guard.replay("FULL", desc, spec_g0, lambda: "spec-ok", manager_id="speculator")
+        == "spec-ok"
+    )
+    spec_witness = spec_window.finish()[1]
+    assert guard.replay_buckets == {}
+    assert guard.manager_replay_buckets == {"speculator": {"1": 1}}
+    assert spec_witness[TARGET]["replay_calls"] == 0
+    assert spec_witness[spec_target]["replay_calls"] == 1
+
+    # Target replay updates both legacy target replay_buckets and manager_replay_buckets["target"].
+    target_window = WitnessWindow((TARGET, spec_target), track_graphs=True)
+    assert guard.replay("FULL", desc, target_g0, lambda: "target-ok") == "target-ok"
+    target_witness = target_window.finish()[1]
+    assert guard.replay_buckets == {"1": 1}
+    assert guard.manager_replay_buckets == {"speculator": {"1": 1}, "target": {"1": 1}}
+    assert target_witness[TARGET]["replay_calls"] == 1
+    assert target_witness[spec_target]["replay_calls"] == 0
+
+    # Advancing target invalidates only target; speculator stays live and replayable.
+    guard.advance({"FULL"}, manager_id="target")
+    target_e1 = guard.code_epoch
+    assert target_e1 == 1
+    assert guard.code_epochs["target"] == 1
+    assert guard.code_epochs.get("speculator", 0) == 0
+    with pytest.raises(StaleGraphReplayError):
+        guard.check_before_replay("FULL", desc, target_g0, manager_id="target")
+    assert guard.check_before_replay("FULL", desc, spec_g0, manager_id="speculator") == (
+        spec_target,
+    )
+    assert (
+        guard.replay("FULL", desc, spec_g0, lambda: "spec-still-live", manager_id="speculator")
+        == "spec-still-live"
+    )
+    assert guard.replay_buckets == {"1": 1}
+    assert guard.manager_replay_buckets["speculator"] == {"1": 2}
+
+    guard.stamp("FULL", desc, target_g1, (TARGET,), manager_id="target")
+    assert guard.check_before_replay("FULL", desc, target_g1) == (TARGET,)
+
+    # Advancing speculator uses the single global monotonic serial and leaves target live.
+    guard.advance({"FULL"}, manager_id="speculator")
+    spec_e2 = guard.code_epochs["speculator"]
+    assert spec_e2 > target_e1
+    assert guard.code_epoch == target_e1
+    with pytest.raises(StaleGraphReplayError):
+        guard.check_before_replay("FULL", desc, spec_g0, manager_id="speculator")
+    assert guard.check_before_replay("FULL", desc, target_g1, manager_id="target") == (TARGET,)
+    guard.stamp("FULL", desc, spec_g1, (spec_target,), manager_id="speculator")
+    assert guard.check_before_replay("FULL", desc, spec_g1, manager_id="speculator") == (
+        spec_target,
+    )
+
+    # Restore reverts active stamps/epochs for both managers, never rolling back _serial.
+    guard.restore(snap0)
+    assert guard.check_before_replay("FULL", desc, target_g0, manager_id="target") == (TARGET,)
+    assert guard.check_before_replay("FULL", desc, spec_g0, manager_id="speculator") == (
+        spec_target,
+    )
+    with pytest.raises(StaleGraphReplayError):
+        guard.check_before_replay("FULL", desc, target_g1, manager_id="target")
+    with pytest.raises(StaleGraphReplayError):
+        guard.check_before_replay("FULL", desc, spec_g1, manager_id="speculator")
+
+    guard.advance({"FULL"}, manager_id="target")
+    target_e3 = guard.code_epochs["target"]
+    assert target_e3 > spec_e2
+    guard.advance({"FULL"}, manager_id="speculator")
+    spec_e4 = guard.code_epochs["speculator"]
+    assert spec_e4 > target_e3
+
+    # Targeted drop removes only the specified manager's stamp on a shared descriptor.
+    guard.stamp("FULL", desc, target_g1, (TARGET,), manager_id="target")
+    guard.stamp("FULL", desc, spec_g1, (spec_target,), manager_id="speculator")
+    guard.drop((desc,), manager_id="target")
+    with pytest.raises(StaleGraphReplayError):
+        guard.check_before_replay("FULL", desc, target_g1, manager_id="target")
+    assert guard.check_before_replay("FULL", desc, spec_g1, manager_id="speculator") == (
+        spec_target,
+    )
+
+    for bad_id in ("", None, 123):
+        with pytest.raises(ValueError, match="manager_id"):
+            guard.advance({"FULL"}, manager_id=bad_id)
+        with pytest.raises(ValueError, match="manager_id"):
+            guard.stamp("FULL", desc, target_g0, manager_id=bad_id)
+        with pytest.raises(ValueError, match="manager_id"):
+            guard.drop((desc,), manager_id=bad_id)
+        with pytest.raises(ValueError, match="manager_id"):
+            guard.check_before_replay("FULL", desc, target_g0, manager_id=bad_id)
+
+
 def test_recapture_restores_owned_handles_and_releases_candidate():
     from time import monotonic
 
