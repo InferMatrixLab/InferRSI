@@ -1,17 +1,41 @@
-"""Verify six completed InferRSI trial artifacts before evaluating throughput."""
+"""Campaign full-stage verdict for one InferRSI run.
+
+Requires an explicit run directory, three indexed baseline/candidate pairs,
+token parity, every paired delta positive, and median gain above
+max(1%, baseline peak-to-peak spread). A zero-threshold CLI PASS is not
+this verdict.
+"""
+from __future__ import annotations
+
+import argparse
 import json
 import sys
 from pathlib import Path
 
-files = sorted(Path(sys.argv[1]).glob("*/*/trial-*/result.json"))
-assert len(files) == 6, files
-rows = [json.loads(path.read_text()) for path in files]
-for field, count in (("token_ids", 8), ("held_out_token_ids", 1)):
-    reference = rows[0][field]
-    assert len(reference) == count and all(len(ids) == 32 for ids in reference.values())
-    assert all(row[field] == reference for row in rows)
-for row in rows:
-    assert len(row["round_tokens"]) == 5
-    assert all(batch == rows[0]["token_ids"] for batch in row["round_tokens"]), "Across-round greedy token mismatch"
-assert all(len(row["samples"]) == 3 and min(row["samples"]) > 0 for row in rows)
-print("All eight timed requests and the held-out request match exactly across six trials.")
+from stage_gate import StageGateError, full_stage_verdict, load_run
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run_dir", type=Path, help="InferRSI run directory (contains baseline/ and candidate/)")
+    parser.add_argument("--baseline-rev", default=None)
+    parser.add_argument("--candidate-rev", default=None)
+    parser.add_argument("--min-improvement-pct", type=float, default=1.0)
+    args = parser.parse_args()
+    try:
+        receipts = load_run(
+            args.run_dir,
+            require_candidate=True,
+            baseline_rev=args.baseline_rev,
+            candidate_rev=args.candidate_rev,
+        )
+        report = full_stage_verdict(receipts, min_improvement_pct=args.min_improvement_pct)
+    except StageGateError as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(report, indent=2))
+    return 0 if report["verdict"] == "PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,16 +1,42 @@
-"""Enforce exact outputs for all batches, all matched arms, and the separate prompt."""
+"""Exact-output check for one InferRSI run: three indexed pairs, both arms."""
+from __future__ import annotations
+
+import argparse
 import json
 import sys
 from pathlib import Path
 
-run = max(Path(sys.argv[1]).glob("*/"),key=lambda p:p.stat().st_mtime_ns)
-paths = sorted(run.glob("*/trial-*/result.json"))
-assert len(paths) == 6
-rows = [json.loads(p.read_text()) for p in paths]
-base = rows[0]["round_tokens"][0]
-held = rows[0]["held_out_token_ids"]
-assert len(base)==8 and len(held)==1 and all(len(t)==32 for t in [*base.values(),*held.values()])
-for row in rows:
-    assert len(row["round_tokens"]) == 5 and len(row["samples"])==3
-    assert all(batch==base for batch in row["round_tokens"]) and row["held_out_token_ids"]==held
-print("All eight timed requests and the held-out request match across every round and every trial.")
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "validator"))
+from stage_gate import StageGateError, check_token_parity, load_run  # noqa: E402
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run_dir", type=Path, help="InferRSI run directory (contains baseline/ and candidate/)")
+    parser.add_argument("--baseline-rev", default=None)
+    parser.add_argument("--candidate-rev", default=None)
+    args = parser.parse_args()
+    try:
+        receipts = load_run(
+            args.run_dir,
+            require_candidate=True,
+            baseline_rev=args.baseline_rev,
+            candidate_rev=args.candidate_rev,
+        )
+        digest = check_token_parity(receipts)
+    except StageGateError as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
+    report = {
+        "verdict": "PASS",
+        "run": Path(args.run_dir).resolve().name,
+        "pair_ids": [receipts[("baseline", i)]["pair_id"] for i in (1, 2, 3)],
+        "sequence_hash": digest,
+    }
+    print(json.dumps(report, indent=2))
+    print("All eight timed requests and the held-out request match across three indexed pairs.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
