@@ -22,7 +22,7 @@ ROUTER = "inference-task-router"
 LIBRARY = Path("src/inferrsi/knowledge/data/skill_library")
 INTAKE_SOURCES = {
     "task-day-0": "7626c58f8158986770f0515888572ebb550d1751",
-    "task-performance": "5410bc2f02bee158eed75e193efcca85dc85699b",
+    "task-performance": "986c356ecd6d4c750d154adf6ec313ed1909ee69",
 }
 INTAKE_RESOURCE = "references/intake.json"
 
@@ -102,7 +102,7 @@ def test_all_published_task_owners_and_host_instructions(generation, name):
     expected_guide = (guide_root / before["source"]).read_bytes()
     if name == "task-performance":
         assert hashlib.sha256(expected_guide).hexdigest() == (
-            "73a3df020feb505d93c93bcf6c4f75137647c70d3158c18d232846ec72346b2b"
+            "5848e89d493d4006cdb2e1fc47eb3cf1e18e378ee949ee0a230a9f3a6f8b4aed"
         )
         assert host_guide == (ROOT / LIBRARY / before["source"]).read_bytes()
     assert host_guide == expected_guide
@@ -156,11 +156,11 @@ def test_task_layers_preserve_source_ranges_and_refuse_partial_or_foreign_routes
                 expected_commit = INTAKE_SOURCES["task-performance"]
                 assert name == "task-performance" and layer in {"L1", "L2"}
                 if record["ref"] == "package:task-performance-release-procedure":
-                    assert layer == "L2" and record["source_byte_range"] == [4644, 6113]
+                    assert layer == "L2" and record["source_byte_range"] == [5261, 7280]
                     assert b"If the user chose profiling" in data
                     assert b"If they declined, use existing traces and benchmark evidence" in data
                 else:
-                    assert record["source_byte_range"] == [6113, 7766]
+                    assert record["source_byte_range"] == [7280, 8933]
             if path.endswith("/SKILL.md"):
                 raw = (source_roots[expected_commit] / LIBRARY / path).read_bytes()
             else:
