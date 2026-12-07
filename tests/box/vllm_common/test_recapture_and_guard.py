@@ -1966,3 +1966,103 @@ def test_recapture_extend_uninstall_releases_initial_and_extended_graphs(tmp_pat
     finally:
         sys.modules.pop(mod_name, None)
         importlib.invalidate_caches()
+
+
+def test_participants_mutation_receipt_checks_managed_graphs_agreement():
+    from dataclasses import asdict
+
+    from inferrsi.box.protocol import Command, Identity
+    from inferrsi.box.repos.vllm_common.participants import Participants
+
+    settled = Identity("inst-mg", 100, "lease-mg", 2, "act-mg")
+    command = Command(
+        operation="install",
+        operation_id="op-mg",
+        transaction_id="txn-mg",
+        deadline=10.0,
+        expected=settled,
+        payload={},
+    )
+    group = Participants.__new__(Participants)
+
+    def make_pair(graph_0: dict, graph_1: dict):
+        frames = {
+            f"workers/rank{rank}": {
+                "role": "worker",
+                "rank": rank,
+                "pid": 100 + rank,
+                "device": f"npu:{rank}",
+                "operation_id": command.operation_id,
+                "transaction_id": command.transaction_id,
+                "identity": asdict(settled),
+                "error": None,
+            }
+            for rank in (0, 1)
+        }
+        base_details = {
+            "patch_stack": ["p1"],
+            "source_hashes": {"m": "h1"},
+            "bindings": {"m": {"f": {"code_hash": "c1", "kind": "function"}}},
+        }
+        replies = {
+            "workers/rank0": {
+                "code": "ok",
+                "phase": "committed",
+                "identity": asdict(settled),
+                "details": {**base_details, "graphs": graph_0},
+            },
+            "workers/rank1": {
+                "code": "ok",
+                "phase": "committed",
+                "identity": asdict(settled),
+                "details": {**base_details, "graphs": graph_1},
+            },
+        }
+        return frames, replies
+
+    g_ok = {
+        "captured_sizes": [6],
+        "eager_sizes": [12],
+        "pool_reused": False,
+        "managed_graphs": {
+            "speculator": {"captured_sizes": [6], "eager_sizes": [12], "code_epoch": 2}
+        },
+    }
+    frames, replies = make_pair(g_ok, g_ok)
+    doc = group._mutation_receipt(command, frames, replies, "ok", settled)
+    assert doc["details"]["participants"]["workers/rank0"]["graphs"]["managed_graphs"] == (
+        g_ok["managed_graphs"]
+    )
+
+    # Disagreement on speculator captured/eager sizes across ranks fails closed.
+    g_diff = {
+        "captured_sizes": [6],
+        "eager_sizes": [12],
+        "pool_reused": False,
+        "managed_graphs": {
+            "speculator": {"captured_sizes": [12], "eager_sizes": [6], "code_epoch": 2}
+        },
+    }
+    frames, replies = make_pair(g_ok, g_diff)
+    with pytest.raises(BoxError, match="workers disagree") as exc:
+        group._mutation_receipt(command, frames, replies, "ok", settled)
+    assert exc.value.code == "in_doubt"
+
+    # Missing managed_graphs on one rank fails closed.
+    g_missing = {"captured_sizes": [6], "eager_sizes": [12], "pool_reused": False}
+    frames, replies = make_pair(g_ok, g_missing)
+    with pytest.raises(BoxError, match="workers disagree") as exc:
+        group._mutation_receipt(command, frames, replies, "ok", settled)
+    assert exc.value.code == "in_doubt"
+
+    # Malformed managed_graphs payload fails closed.
+    g_bad = {
+        "captured_sizes": [6],
+        "eager_sizes": [12],
+        "pool_reused": False,
+        "managed_graphs": {"speculator": {"captured_sizes": ["6"], "eager_sizes": []}},
+    }
+    frames, replies = make_pair(g_bad, g_bad)
+    with pytest.raises(BoxError, match="invalid managed_graphs") as exc:
+        group._mutation_receipt(command, frames, replies, "ok", settled)
+    assert exc.value.code == "in_doubt"
