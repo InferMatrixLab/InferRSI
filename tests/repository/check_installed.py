@@ -207,7 +207,7 @@ def _inventory(root, prefix):
 
 def check_legacy_knowledge(checkout):
     records = knowledge_records()
-    assert len(records) == 140, "Knowledge is missing from the installation"
+    assert len(records) == 141, "Knowledge is missing from the installation"
     assert resource("data/skill_library/records/README.md").is_file()
     assert repository_pack("vllm_rlt")["id"] == "vllm_rlt"
     assert search_knowledge(repo="vllm_omni", backend="ascend")
@@ -230,7 +230,7 @@ def check_legacy_knowledge(checkout):
             "package:" + record["id"], mlx_document, revision=bundle.revision
         ) == resource(mlx_document).read_bytes()
     skill_index = search_knowledge(repo="inferrsi", limit=100)
-    assert len(skill_index) == 92, "Missing installed skill abstracts"
+    assert len(skill_index) == 93, "Missing installed skill abstracts"
     assert all(record["index_type"] == "packaged-skill" for record in skill_index)
     ascend_rc = KnowledgeReader().read("inferrsi.ascend.skills.vllm_ascend")
     for note in ("plugin-registration", "minimax-cache", "dspark-pd", "sources",
@@ -358,6 +358,20 @@ def check_legacy_knowledge(checkout):
     )
     for relative in ("SKILL.md", *moe_refs):
         assert moe_prefix + relative in moe_bundle.content
+    mla_identity = "inferrsi.cuda.skills.reason_mla_kernels"
+    mla_bundle = KnowledgeReader().read(mla_identity)
+    mla_prefix = "data/skill_library/systems/platforms/cuda/reason-mla-kernels/"
+    mla_metadata = owner_fields(mla_bundle.content[mla_prefix + "SKILL.md"])
+    assert mla_metadata["status"] == "candidate"
+    assert mla_metadata["empirical_validation"] == "not_run"
+    mla_refs = (
+        "references/mla-kv-formats-and-dsa-contracts.md",
+        "references/split-kv-scheduling-and-dispatch.md",
+        "references/sources.md",
+        "references/source-inventory.json",
+    )
+    for relative in ("SKILL.md", *mla_refs):
+        assert mla_prefix + relative in mla_bundle.content
     # Check installed RLT resources without importing the upstream backend.
     rlt_identity = "inferrsi.common.skills.audit_recurrent_kv_finalization"
     rlt_bundle = KnowledgeReader().read(rlt_identity)
@@ -395,6 +409,7 @@ def check_legacy_knowledge(checkout):
         ("MiniMax-H3", h3_identity, None), ("AFD", afd_identity, "cuda"),
         ("WGMMA", hopper_identity, "cuda"), ("tcgen05", blackwell_identity, "cuda"),
         ("MGroupedMasked", moe_identity, "cuda"),
+        ("FlashMLA", mla_identity, "cuda"),
     ):
         assert any(item["id"] == identity for item in find_records(
             query, repo="inferrsi", backend=backend, limit=100,
@@ -448,7 +463,7 @@ def check_legacy_knowledge(checkout):
             assert digest == expected_hash, relative
     skill_index_path = library.joinpath("skill-index.json")
     registry = json.loads(skill_index_path.read_text(encoding="utf-8"))["skills"]
-    assert len(registry) == 92
+    assert len(registry) == 93
     for entry in registry.values():
         assert library.joinpath(*entry["path"].split("/"), "SKILL.md").is_file()
     # The default wheel opens every primary procedure before an agent searches for evidence.
@@ -677,6 +692,32 @@ def check_legacy_knowledge(checkout):
         assert "".join(ref_chunks) == resource(moe_prefix + relative).read_text(
             encoding="utf-8"
         )
+    mla_hit, = cli_json(
+        "find", "FlashMLA sparse MLA DSA Batch-MLA skip_softmax LSE",
+        "--repo-type", "inferrsi", "--backend", "cuda", "--limit", "1", "--json",
+    )["items"]
+    assert mla_hit["id"] == mla_identity
+    mla_read = cli_json(*mla_hit["read_args"])
+    assert mla_read["content_resource"] == mla_prefix + "SKILL.md"
+    assert mla_read["content"]
+    mla_args = mla_hit["read_args"][:]
+    if "--resource" in mla_args:
+        at = mla_args.index("--resource")
+        del mla_args[at:at + 2]
+    for relative in mla_refs:
+        ref_read = cli_json(*mla_args, "--resource", relative)
+        assert ref_read["revision"] == mla_read["revision"]
+        assert ref_read["content_resource"] == mla_prefix + relative
+        ref_chunks = [ref_read["content"]]
+        page = ref_read
+        while continuation := page.get("next_read_args"):
+            page = cli_json(*continuation)
+            assert page["revision"] == mla_read["revision"]
+            assert page["content_resource"] == mla_prefix + relative
+            ref_chunks.append(page["content"])
+        assert "".join(ref_chunks) == resource(mla_prefix + relative).read_text(
+            encoding="utf-8"
+        )
     assert not inference_modules & sys.modules.keys()
     print(
         f"Installed package: {inferrsi.__file__}; "
@@ -826,7 +867,7 @@ def check_legacy_knowledge(checkout):
         **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
         **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
     }
-    assert len(inventory) == 792, f"installed resource count is {len(inventory)}, expected 792"
+    assert len(inventory) == 797, f"installed resource count is {len(inventory)}, expected 797"
     assert (
         "knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/"
         "references/sm90-sm100-operator-sol.json"
@@ -835,6 +876,8 @@ def check_legacy_knowledge(checkout):
         assert f"knowledge/{blackwell_prefix}{relative}" in inventory
     for relative in ("SKILL.md", *moe_refs):
         assert f"knowledge/{moe_prefix}{relative}" in inventory
+    for relative in ("SKILL.md", *mla_refs):
+        assert f"knowledge/{mla_prefix}{relative}" in inventory
     assert (
         "knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/"
         "references/trace-evidence.md"
