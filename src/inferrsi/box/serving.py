@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 import socket
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from threading import Condition
@@ -13,7 +13,8 @@ from time import monotonic
 from typing import Protocol
 from uuid import uuid4
 
-from .patch import PatchSpec, install_specs
+from .kernel.witness import request_witness_scope
+from .patch import PatchSpec, install_specs, install_summary
 from .protocol import (
     MAX_MESSAGE_BYTES,
     MUTATIONS,
@@ -26,6 +27,7 @@ from .protocol import (
     fields,
     identifier,
     is_sha256,
+    runtime_manifest_digest,
     source_hash,
     validate_receipt_header,
 )
@@ -68,10 +70,20 @@ class AdmittedRequest:
 
     _lineage: dict
     completed: bool = False
+    _hits: dict[str, int] | None = None
 
     @property
     def lineage(self):
         return deepcopy(self._lineage)
+
+    @property
+    def witnesses(self):
+        if self._hits is None:
+            return {}
+        return {
+            key: {"hit": calls > 0, "calls": calls}
+            for key, calls in sorted(self._hits.items())
+        }
 
     def complete(self):
         self.completed = True
@@ -91,10 +103,14 @@ class ServingAdmission:
     Wrap ordinary handlers, including the lifetime of their streaming response,
     with `request`. Call `complete` after the final output has been sent. A
     control route must only be available on the Executor-owned private channel.
+    Compound profiles enroll their baseline module hashes and record in-process
+    target hits for each completed stage request.
     """
 
     def __init__(
-        self, endpoint: ServingEndpoint, *, profile, loaded_root, loaded_revision, parent_hash,
+        self, endpoint: ServingEndpoint, *, profile, loaded_root, loaded_revision,
+        parent_hash: str | None = None, allow_compound: bool = False,
+        baseline_modules: Mapping[str, str] | None = None,
     ):
         self.endpoint = endpoint
         self.loaded = {
@@ -102,10 +118,26 @@ class ServingAdmission:
             "loaded_root": str(loaded_root),
             "loaded_revision": loaded_revision,
         }
-        self._baseline = {"revision": loaded_revision, "artifact_id": "sha256:" + parent_hash}
+        if type(allow_compound) is not bool:
+            raise BoxError("invalid_request", "allow_compound must be a boolean")
+        self._allow_compound = allow_compound
+        self._baseline = {"revision": loaded_revision}
+        if allow_compound:
+            if not isinstance(baseline_modules, Mapping):
+                raise BoxError("invalid_request", "compound serving requires a baseline manifest")
+            modules = dict(baseline_modules)
+            digest = runtime_manifest_digest(modules)
+            if parent_hash is not None and parent_hash != digest:
+                raise BoxError("invalid_request", "parent hash does not match the manifest")
+            self._baseline["modules"] = dict(sorted(modules.items()))
+        else:
+            if baseline_modules is not None or not isinstance(parent_hash, str) or not parent_hash:
+                raise BoxError("invalid_request", "single-module serving requires a parent hash")
+            digest = parent_hash
+        self._baseline["artifact_id"] = "sha256:" + digest
         self._candidate = dict(self._baseline)
         self._stack: list[str] = []
-        self._candidates: dict[str, dict[str, str]] = {}
+        self._candidates: dict[str, dict] = {}
         self._condition = Condition()
         self._blocked = False
         self._isolated = False
@@ -141,7 +173,10 @@ class ServingAdmission:
                 {**self._provenance(), "stage_id": stage_id, "request_id": uuid4().hex}
             )
         try:
-            yield request
+            scope = request_witness_scope() if self._allow_compound else nullcontext()
+            with scope as hits:
+                request._hits = hits
+                yield request
         except BaseException:
             request.completed = False
             raise
@@ -149,7 +184,10 @@ class ServingAdmission:
             with self._condition:
                 if stage_id is not None:
                     if request.completed:
-                        self._completed[request._lineage["request_id"]] = request._lineage
+                        entry = request._lineage
+                        if self._allow_compound:
+                            entry = {**entry, "witnesses": request.witnesses}
+                        self._completed[entry["request_id"]] = entry
                     else:
                         self._stage_incomplete = True
                     self._stage_active -= 1
@@ -167,29 +205,81 @@ class ServingAdmission:
             self._isolated = self._blocked = True
             raise BoxError("in_doubt", "serving admission has been isolated")
 
-    @staticmethod
-    def _validate_install(payload: dict) -> PatchSpec:
+    def _validate_install(self, payload: dict) -> tuple[PatchSpec, ...]:
         _, edits = install_specs(payload)
-        if "edits" in payload or len(edits) != 1 or edits[0].role != "worker":
-            raise BoxError("invalid_request", "serving install requires a single worker patch")
-        if edits[0].candidate_revision is None:
-            raise BoxError("invalid_request", "serving install requires candidate provenance")
-        return edits[0]
+        first = edits[0]
+        if not self._allow_compound:
+            if (
+                "edits" in payload or first.role != "worker" or first.action != "edit"
+                or not is_sha256(first.base_hash)
+            ):
+                raise BoxError("invalid_request", "serving install requires a single worker patch")
+            if first.candidate_revision is None:
+                raise BoxError("invalid_request", "serving install requires candidate provenance")
+            return edits
+        if "edits" not in payload or "rebuild" in payload or "sizes" in payload:
+            raise BoxError("invalid_request", "compound serving requires edits without rebuild")
+        revisions = {(edit.baseline_revision, edit.candidate_revision) for edit in edits}
+        if first.candidate_revision is None or len(revisions) != 1:
+            raise BoxError("invalid_request", "serving edits require shared revisions")
+        for edit in edits:
+            if edit.role != "worker" or (edit.action == "edit" and not is_sha256(edit.base_hash)):
+                raise BoxError("invalid_request", "serving requires worker edits with valid bases")
+        return edits
 
     def _fail_in_doubt(self, reason: str) -> None:
         self._isolated = self._blocked = True
         raise BoxError("in_doubt", reason)
 
+    def _installed_candidate(self, payload, edits, details):
+        edit = edits[0]
+        sources = details.get("source_hashes")
+        if self._allow_compound:
+            # JSON distinguishes repair values such as true and 1 that compare equal in Python.
+            if encode(details.get("edits")) != encode(install_summary(payload)["edits"]):
+                self._fail_in_doubt("Box install did not prove the requested edits")
+            modules = self._candidate["modules"].copy()
+            for item in edits:
+                # A create has no base and must introduce a previously absent module.
+                if modules.get(item.module) != item.base_hash:
+                    self._fail_in_doubt("Box install did not match the active module base")
+                modules[item.module] = source_hash(item.source)
+            if sources != modules:
+                self._fail_in_doubt("Box install did not prove the complete runtime manifest")
+            structures = details.get("structure_hashes")
+            if any(not item.targets for item in edits) and (
+                not isinstance(structures, dict) or structures.keys() != modules.keys()
+                or not all(is_sha256(value) for value in structures.values())
+            ):
+                self._fail_in_doubt("Box install did not prove module structure hashes")
+            return {
+                "revision": edit.candidate_revision,
+                "artifact_id": "sha256:" + runtime_manifest_digest(modules),
+                "modules": dict(sorted(modules.items())),
+            }
+        expected_sha = source_hash(edit.source)
+        if (
+            details.get("candidate_revision") != edit.candidate_revision
+            or details.get("module") != edit.module
+            or not isinstance(sources, dict)
+            or not all(
+                isinstance(name, str) and is_sha256(digest) for name, digest in sources.items()
+            )
+            or sources.get(edit.module) != expected_sha
+        ):
+            self._fail_in_doubt("Box install did not prove candidate provenance")
+        return {"revision": edit.candidate_revision, "artifact_id": "sha256:" + expected_sha}
+
     def _transaction(self, wire):
         command = Command.parse(wire)
-        install_patch = None
+        edits = ()
         with self._condition:
             if self._blocked or self._stage is not None:
                 raise BoxError("in_doubt", "cannot control an unverified serving activation")
             if command.expected != self.endpoint.identity:
                 raise BoxError("stale_instance", "Box control did not bind the live activation")
             if command.operation == "install":
-                install_patch = self._validate_install(command.payload)
+                edits = self._validate_install(command.payload)
             self._blocked = True
             # An engine check must witness only its own request, even on a busy frontend.
             self._wait(lambda: self._active, command.deadline)
@@ -213,34 +303,23 @@ class ServingAdmission:
             if command.operation in MUTATIONS and code == "rolled_back":
                 if details.get("patch_stack") != self._stack:
                     self._fail_in_doubt("Box rollback did not preserve the patch stack")
+                sources = details.get("source_hashes")
+                if self._allow_compound and sources != self._candidate["modules"]:
+                    self._fail_in_doubt("Box rollback did not restore the runtime manifest")
             elif command.operation in ("install", "uninstall") and code == "ok":
                 stack = details.get("patch_stack")
                 if not isinstance(stack, list) or not all(isinstance(item, str) for item in stack):
                     self._fail_in_doubt("Box mutation did not prove its patch stack")
                 if command.operation == "install":
-                    sources = details.get("source_hashes")
-                    expected_sha = source_hash(install_patch.source)
+                    patch_id = edits[0].patch_id
                     if (
-                        install_patch.patch_id in self._stack
-                        or details.get("patch_id") != install_patch.patch_id
-                        or details.get("candidate_revision") != install_patch.candidate_revision
-                        or details.get("module") != install_patch.module
-                        or not isinstance(sources, dict)
-                        or not all(
-                            isinstance(name, str) and is_sha256(digest)
-                            for name, digest in sources.items()
-                        )
-                        or sources.get(install_patch.module) != expected_sha
-                        or stack != [*self._stack, install_patch.patch_id]
+                        patch_id in self._stack or details.get("patch_id") != patch_id
+                        or stack != [*self._stack, patch_id]
                     ):
-                        self._fail_in_doubt("Box install did not prove candidate provenance")
-                    candidate = {
-                        "revision": install_patch.candidate_revision,
-                        "artifact_id": "sha256:" + expected_sha,
-                    }
+                        self._fail_in_doubt("Box install did not prove the requested patch stack")
+                    candidate = self._installed_candidate(command.payload, edits, details)
                     self._stack = list(stack)
-                    self._candidates[install_patch.patch_id] = candidate
-                    self._candidate = dict(candidate)
+                    self._candidates[patch_id] = self._candidate = candidate
                 else:
                     if set(command.payload) != {"patch_id"}:
                         self._fail_in_doubt("Box uninstall did not carry a valid patch target")
@@ -255,8 +334,12 @@ class ServingAdmission:
                         self._fail_in_doubt("Box uninstall did not match an installed patch")
                     if stack != expected_stack:
                         self._fail_in_doubt("Box uninstall left an unexpected patch stack")
+                    restored = self._candidates[stack[-1]] if stack else self._baseline
                     sources = details.get("source_hashes")
-                    if sources is not None and (
+                    if self._allow_compound:
+                        if sources != restored["modules"]:
+                            self._fail_in_doubt("Box uninstall did not restore the manifest")
+                    elif sources is not None and (
                         not isinstance(sources, dict)
                         or not all(
                             isinstance(name, str) and is_sha256(digest)
@@ -266,11 +349,7 @@ class ServingAdmission:
                         self._fail_in_doubt("Box uninstall did not prove valid source hashes")
                     self._stack = list(stack)
                     self._candidates = {pid: self._candidates[pid] for pid in self._stack}
-                    self._candidate = (
-                        dict(self._baseline)
-                        if not self._stack
-                        else dict(self._candidates[self._stack[-1]])
-                    )
+                    self._candidate = restored
             if not self._isolated and monotonic() < command.deadline:
                 self._blocked = False
             else:

@@ -5,8 +5,11 @@ from __future__ import annotations
 import importlib
 import sys
 import time
-from dataclasses import replace
+from collections import UserDict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, replace
 from pathlib import Path
+from threading import Event
 from uuid import uuid4
 
 import pytest
@@ -22,6 +25,7 @@ from inferrsi.box.protocol import (
     decode,
     encode,
     receipt,
+    runtime_manifest_digest,
     source_hash,
 )
 from inferrsi.box.serving import ServingAdmission
@@ -42,12 +46,14 @@ class _State:
 
 @pytest.fixture
 def serving_fixture(tmp_path: Path):
-    suffix = uuid4().hex[:8]
-    name_a = f"serving_mod_a_{suffix}"
-    name_b = f"serving_mod_b_{suffix}"
+    package = f"serving_{uuid4().hex[:8]}"
+    name_a, name_b = f"{package}.a", f"{package}.b"
     root = tmp_path.resolve()
-    (root / f"{name_a}.py").write_text("def run(x):\n    return x + 1\n", encoding="utf-8")
-    (root / f"{name_b}.py").write_text("def helper(x):\n    return x * 2\n", encoding="utf-8")
+    directory = root / package
+    directory.mkdir()
+    (directory / "__init__.py").write_text("", encoding="utf-8")
+    (directory / "a.py").write_text("def run(x):\n    return x + 1\n", encoding="utf-8")
+    (directory / "b.py").write_text("def helper(x):\n    return x * 2\n", encoding="utf-8")
     sys.path.insert(0, str(root))
     try:
         mod_a = importlib.import_module(name_a)
@@ -61,6 +67,7 @@ def serving_fixture(tmp_path: Path):
             {name_a: mm_a, name_b: mm_b},
             {"run": lambda x: mod_a.run(x)},
             _State(),
+            create_module_policy=lambda name: root.joinpath(*name.split(".")).with_suffix(".py"),
         )
         admission = ServingAdmission(
             endpoint,
@@ -82,8 +89,9 @@ def serving_fixture(tmp_path: Path):
         }
     finally:
         sys.path.remove(str(root))
-        sys.modules.pop(name_a, None)
-        sys.modules.pop(name_b, None)
+        for name in tuple(sys.modules):
+            if name == package or name.startswith(package + "."):
+                del sys.modules[name]
 
 
 def _control(admission: ServingAdmission, message: dict) -> dict:
@@ -96,6 +104,37 @@ def _tx(admission: ServingAdmission, endpoint: Endpoint, op: str, payload: dict)
         op, f"op-{op}-{tag}", f"tx-{op}-{tag}", time.monotonic() + 5.0, endpoint.identity, payload
     )
     return _control(admission, {"action": "transaction", "command": decode(cmd.wire())})
+
+
+@pytest.fixture
+def edits(serving_fixture):
+    f = serving_fixture
+    first = PatchSpec(
+        "patch-A", f["name_a"], "inst-1", 0, f["base_a"], ("run",),
+        "def run(x):\n    return x + 10\n", "rev-base", "rev-A",
+    )
+    second = replace(
+        first, module=f["name_b"], base_hash=f["base_b"], targets=("helper",),
+        source="def helper(x):\n    return x * 3\n",
+    )
+    helper = replace(
+        first, module=f["mod_a"].__package__ + ".extra", action="create", base_hash=None,
+        targets=(), source="def double(x):\n    return x * 2\n",
+    )
+    return first, second, helper
+
+
+def _group(*edits):
+    return CompoundPatchSpec(edits[0].patch_id, edits).payload()
+
+
+@pytest.fixture
+def compound(serving_fixture):
+    f = serving_fixture
+    return ServingAdmission(
+        f["endpoint"], profile="fixture", loaded_root=f["root"], loaded_revision="rev-base",
+        allow_compound=True, baseline_modules={f["name_a"]: f["base_a"], f["name_b"]: f["base_b"]},
+    )
 
 
 def test_partial_and_full_uninstall_restore_live_candidate_provenance(serving_fixture):
@@ -173,7 +212,7 @@ def test_partial_and_full_uninstall_restore_live_candidate_provenance(serving_fi
     finished = _control(
         admission, {"action": "finish", "stage_id": "live-stage", "deadline": deadline}
     )
-    assert len(finished["result"]["requests"]) == 1
+    assert finished["result"]["requests"] == [req.lineage]
 
     cleared = _tx(admission, endpoint, "uninstall", {"patch_id": None})
     assert cleared["result"]["code"] == "ok"
@@ -190,54 +229,32 @@ def test_partial_and_full_uninstall_restore_live_candidate_provenance(serving_fi
 
 @pytest.mark.parametrize(
     "kind",
-    ["compound-two-modules", "compound-single-module", "revisionless", "non-worker-role"],
+    ["compound-two-modules", "compound-single-module", "revisionless", "core", "all", "create",
+     "bad-base-hash"],
 )
-def test_unsupported_and_revisionless_installs_reject_before_mutating_or_blocking(
-    serving_fixture, kind
+def test_default_path_rejects_all_invalid_shapes_without_generation_change(
+    serving_fixture, edits, kind, monkeypatch,
 ):
     admission = serving_fixture["admission"]
     endpoint = serving_fixture["endpoint"]
-    name_a = serving_fixture["name_a"]
-    name_b = serving_fixture["name_b"]
     mod_a = serving_fixture["mod_a"]
     base_a = serving_fixture["base_a"]
-    base_b = serving_fixture["base_b"]
-    src_a = "def run(x):\n    return x + 10\n"
-    src_b = "def helper(x):\n    return x * 3\n"
-
-    if kind == "compound-two-modules":
-        edit_a = PatchSpec(
-            "patch-compound", name_a, "inst-1", 0, base_a, ("run",), src_a, "rev-base", "rev-c"
-        )
-        edit_b = PatchSpec(
-            "patch-compound", name_b, "inst-1", 0, base_b, ("helper",), src_b, "rev-base", "rev-c"
-        )
-        payload = CompoundPatchSpec("patch-compound", (edit_a, edit_b)).payload()
-    elif kind == "compound-single-module":
-        edit_a = PatchSpec(
-            "patch-compound-one", name_a, "inst-1", 0, base_a, ("run",), src_a, "rev-base", "rev-c"
-        )
-        payload = CompoundPatchSpec("patch-compound-one", (edit_a,)).payload()
-    elif kind == "revisionless":
-        payload = PatchSpec("patch-norev", name_a, "inst-1", 0, base_a, ("run",), src_a).payload()
-    else:
-        payload = PatchSpec(
-            "patch-all",
-            name_a,
-            "inst-1",
-            0,
-            base_a,
-            ("run",),
-            src_a,
-            "rev-base",
-            "rev-all",
-            role="all",
-        ).payload()
-
-    before_identity = endpoint.identity
-    rejected = _tx(admission, endpoint, "install", payload)
+    first, second, helper = edits
+    payload = {
+        "compound-two-modules": _group(first, second),
+        "compound-single-module": _group(first),
+        "revisionless": replace(first, baseline_revision=None, candidate_revision=None).payload(),
+        "core": replace(first, role="core").payload(),
+        "all": replace(first, role="all").payload(),
+        "create": helper.payload(),
+        "bad-base-hash": replace(first, base_hash="invalid").payload(),
+    }[kind]
+    with monkeypatch.context() as guard:
+        guard.setattr(endpoint, "handle", lambda _: pytest.fail("reached endpoint"))
+        guard.setattr(admission, "_wait", lambda *_: pytest.fail("began drain"))
+        rejected = _tx(admission, endpoint, "install", payload)
     assert rejected["error"] == "invalid_request"
-    assert endpoint.identity == before_identity
+    assert endpoint.identity.generation == 0
     assert mod_a.run(1) == 2
 
     startup = _control(admission, {"action": "startup"})
@@ -248,13 +265,323 @@ def test_unsupported_and_revisionless_installs_reject_before_mutating_or_blockin
     with admission.request() as req:
         assert req.lineage["revision"] == "rev-base"
 
-    ok_patch = PatchSpec(
-        "patch-ok", name_a, "inst-1", 0, base_a, ("run",), src_a, "rev-base", "rev-ok"
-    )
-    valid = _tx(admission, endpoint, "install", ok_patch.payload())
+    valid = _tx(admission, endpoint, "install", first.payload())
     assert valid["result"]["code"] == "ok"
     assert endpoint.identity.generation == 1
     assert mod_a.run(1) == 11
+
+
+def test_runtime_manifest_digest_is_canonical():
+    a, b = "a" * 64, "b" * 64
+    expected = source_hash(f'{{"a":"{a}","b":"{b}"}}')
+    assert runtime_manifest_digest({"a": a, "b": b}) == expected
+    assert runtime_manifest_digest({"b": b, "a": a}) == expected
+
+
+@pytest.mark.parametrize("manifest", [
+    {}, {"module": "a" * 64, 1: "b" * 64}, {"": "a" * 64}, {"module": "z" * 64},
+])
+def test_runtime_manifest_digest_rejects_invalid_entries(manifest):
+    with pytest.raises(BoxError) as error:
+        runtime_manifest_digest(manifest)
+    assert error.value.code == "invalid_request"
+
+
+@pytest.mark.parametrize("kwargs", [
+    {},
+    {"parent_hash": "", "allow_compound": False},
+    {"baseline_modules": {"m": "a" * 64}, "parent_hash": "a" * 64},
+    {"allow_compound": True},
+    {"allow_compound": True, "baseline_modules": {}},
+    {"allow_compound": True, "baseline_modules": {"m": "invalid"}},
+    {"allow_compound": True, "baseline_modules": {"m": "a" * 64}, "parent_hash": "b" * 64},
+    {"allow_compound": "false", "baseline_modules": {"m": "a" * 64}},
+])
+def test_admission_requires_enrolled_baseline(serving_fixture, kwargs):
+    with pytest.raises(BoxError) as error:
+        ServingAdmission(
+            serving_fixture["endpoint"], profile="fixture", loaded_root=serving_fixture["root"],
+            loaded_revision="rev-base", **kwargs,
+        )
+    assert error.value.code == "invalid_request"
+
+
+def test_compound_baseline_hash_and_modules_use_the_same_snapshot(serving_fixture):
+    class ChangingManifest(UserDict):
+        def __getitem__(self, name):
+            digest = super().__getitem__(name)
+            self.data[name] = "b" * 64
+            return digest
+
+    parent = {"m": "a" * 64}
+    admission = ServingAdmission(
+        serving_fixture["endpoint"], profile="fixture", loaded_root=serving_fixture["root"],
+        loaded_revision="rev-base", allow_compound=True, baseline_modules=ChangingManifest(parent),
+        parent_hash=runtime_manifest_digest(parent),
+    )
+    with admission.request() as req:
+        _assert_manifest(req.lineage, parent, "rev-base")
+
+
+@pytest.mark.parametrize("kind", [
+    "baseline-revision", "candidate-revision", "no-revisions", "create-base", "create-target",
+    "bad-edit-base", "single", "rebuild", "sizes", "core", "all",
+])
+def test_compound_prevalidation_rejects_invalid_payloads(
+    compound, serving_fixture, edits, kind, monkeypatch,
+):
+    first, second, helper = edits
+    payload = {
+        "baseline-revision": _group(first, replace(second, baseline_revision="other")),
+        "candidate-revision": _group(first, replace(second, candidate_revision="other")),
+        "no-revisions": _group(replace(first, baseline_revision=None, candidate_revision=None)),
+        "create-base": _group(first, replace(helper, base_hash=first.base_hash)),
+        "create-target": _group(first, replace(helper, targets=("double",))),
+        "bad-edit-base": _group(first, replace(second, base_hash="bad")),
+        "single": first.payload(),
+        "rebuild": {**_group(first), "rebuild": ["recapture"]},
+        "sizes": {**_group(first), "sizes": None},
+        "core": _group(first, replace(second, role="core")),
+        "all": _group(first, replace(second, role="all")),
+    }[kind]
+    endpoint = serving_fixture["endpoint"]
+    with monkeypatch.context() as guard:
+        guard.setattr(endpoint, "handle", lambda _: pytest.fail("reached endpoint"))
+        guard.setattr(compound, "_wait", lambda *_: pytest.fail("began drain"))
+        assert _tx(compound, endpoint, "install", payload)["error"] == "invalid_request"
+    startup = _control(compound, {"action": "startup"})["result"]
+    assert startup["identity"]["generation"] == endpoint.identity.generation == 0
+    with compound.request() as req:
+        assert req.lineage["revision"] == "rev-base"
+
+
+def _assert_manifest(lineage, modules, revision):
+    assert lineage["modules"] == modules
+    assert lineage["artifact_id"] == "sha256:" + runtime_manifest_digest(modules)
+    assert lineage["revision"] == revision
+
+
+def test_compound_install_partial_and_full_uninstall_provenance(compound, serving_fixture, edits):
+    f = serving_fixture
+    endpoint = f["endpoint"]
+    first, second, helper = edits
+    baseline = {first.module: first.base_hash, second.module: second.base_hash}
+    modules_a = {edit.module: source_hash(edit.source) for edit in (first, second)}
+    _assert_manifest(_control(compound, {"action": "startup"})["result"], baseline, "rev-base")
+
+    def assert_mutation(op, payload, modules, revision, stack):
+        reply = _tx(compound, endpoint, op, payload)["result"]
+        assert reply["code"] == "ok", reply
+        assert reply["details"]["patch_stack"] == stack
+        assert reply["details"]["source_hashes"] == modules
+        with compound.request() as req:
+            _assert_manifest(req.lineage, modules, revision)
+            assert req.lineage["identity"] == reply["identity"]
+
+    assert_mutation("install", _group(first, second), modules_a, "rev-A", ["patch-A"])
+    assert (f["mod_a"].run(1), f["mod_b"].helper(2)) == (11, 6)
+
+    new_revision = {
+        "patch_id": "patch-B", "generation": 1,
+        "baseline_revision": "rev-A", "candidate_revision": "rev-B",
+    }
+    updated = replace(
+        first, base_hash=modules_a[first.module], source="def run(x):\n    return x + 20\n",
+        **new_revision,
+    )
+    created = replace(helper, **new_revision)
+    modules_b = {
+        **modules_a, updated.module: source_hash(updated.source),
+        created.module: source_hash(created.source),
+    }
+    assert_mutation("install", _group(updated, created), modules_b, "rev-B", ["patch-A", "patch-B"])
+    package = sys.modules[f["mod_a"].__package__]
+    assert package.extra is sys.modules[helper.module]
+    assert (f["mod_a"].run(1), package.extra.double(3)) == (21, 6)
+
+    assert_mutation("uninstall", {"patch_id": None}, modules_a, "rev-A", ["patch-A"])
+    assert helper.module not in endpoint.log.modules
+    assert helper.module not in sys.modules
+    assert "extra" not in vars(package)
+    assert (f["mod_a"].run(1), f["mod_b"].helper(2)) == (11, 6)
+    assert_mutation("uninstall", {"patch_id": "patch-A"}, baseline, "rev-base", [])
+    assert (f["mod_a"].run(1), f["mod_b"].helper(2)) == (2, 4)
+
+
+@pytest.mark.parametrize("kind", [
+    "summary", "missing-module", "extra-module", "untouched-drift", "missing-structures",
+    "structure-keys", "structure-digest", "uninstall-helper", "uninstall-missing-hashes",
+])
+def test_compound_forged_receipt_isolates_as_in_doubt(
+    compound, serving_fixture, edits, kind, monkeypatch,
+):
+    endpoint = serving_fixture["endpoint"]
+    first, second, helper = edits
+    op, payload = "install", _group(first, helper)
+    if kind.startswith("uninstall"):
+        assert _tx(compound, endpoint, op, payload)["result"]["code"] == "ok"
+        op, payload = "uninstall", {"patch_id": first.patch_id}
+    handle = endpoint.handle
+
+    def forge(wire):
+        reply = decode(handle(wire))
+        assert reply["code"] == "ok", reply
+        details = reply["details"]
+        if kind == "summary":
+            details["edits"][0]["candidate_revision"] = "forged"
+        elif kind == "missing-module":
+            del details["source_hashes"][first.module]
+        elif kind == "extra-module":
+            details["source_hashes"]["unknown"] = "a" * 64
+        elif kind == "untouched-drift":
+            details["source_hashes"][second.module] = "a" * 64
+        elif kind == "missing-structures":
+            del details["structure_hashes"]
+        elif kind == "structure-keys":
+            del details["structure_hashes"][second.module]
+        elif kind == "structure-digest":
+            details["structure_hashes"][helper.module] = "invalid"
+        elif kind == "uninstall-helper":
+            details["source_hashes"][helper.module] = source_hash(helper.source)
+        else:
+            del details["source_hashes"]
+        return encode(reply)
+
+    monkeypatch.setattr(endpoint, "handle", forge)
+    assert _tx(compound, endpoint, op, payload)["error"] == "in_doubt"
+    assert _control(compound, {"action": "startup"})["error"] == "in_doubt"
+    with pytest.raises(BoxError) as error, compound.request():
+        pytest.fail("isolated admission accepted a request")
+    assert error.value.code == "unsafe_point"
+
+
+def test_compound_receipt_preserves_repair_value_types(
+    compound, serving_fixture, edits, monkeypatch,
+):
+    endpoint = serving_fixture["endpoint"]
+    first = replace(edits[0], targets=(), repairs={"Layer": {"enabled": {"value": True}}})
+    handle = endpoint.handle
+
+    def forged_repair(wire):
+        command = Command.parse(wire)
+        repairs = command.payload["edits"][0].pop("repairs")
+        reply = decode(handle(command.wire()))
+        assert reply["code"] == "ok", reply
+        repairs["Layer"]["enabled"]["value"] = 1
+        reply["details"]["edits"][0]["repairs"] = repairs
+        return encode(reply)
+
+    monkeypatch.setattr(endpoint, "handle", forged_repair)
+    assert _tx(compound, endpoint, "install", _group(first))["error"] == "in_doubt"
+    assert _control(compound, {"action": "startup"})["error"] == "in_doubt"
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_compound_rollback_requires_the_active_manifest(
+    compound, serving_fixture, edits, monkeypatch, drift,
+):
+    endpoint = serving_fixture["endpoint"]
+    first, second, helper = edits
+    monkeypatch.setattr(endpoint.log.state, "reset", lambda: ())
+    if drift:
+        handle = endpoint.handle
+
+        def forge(wire):
+            reply = decode(handle(wire))
+            assert reply["code"] == "rolled_back", reply
+            reply["details"]["source_hashes"][second.module] = "a" * 64
+            return encode(reply)
+
+        monkeypatch.setattr(endpoint, "handle", forge)
+    reply = _tx(compound, endpoint, "install", _group(first, helper))
+    startup = _control(compound, {"action": "startup"})
+    if drift:
+        assert reply["error"] == startup["error"] == "in_doubt"
+    else:
+        assert reply["result"]["code"] == "rolled_back"
+        baseline = {first.module: first.base_hash, second.module: second.base_hash}
+        _assert_manifest(startup["result"], baseline, "rev-base")
+        assert helper.module not in sys.modules
+        assert serving_fixture["mod_a"].run(1) == 2
+
+
+def test_inflight_three_phase_atomic_visibility_and_per_request_witness(
+    compound, serving_fixture, edits, monkeypatch,
+):
+    f = serving_fixture
+    endpoint = f["endpoint"]
+    first, second, helper = edits
+    baseline = {first.module: first.base_hash, second.module: second.base_hash}
+    parent_identity = asdict(endpoint.identity)
+    admitted, draining, release = Event(), Event(), Event()
+    wait = compound._wait
+
+    def on_drain(active, deadline):
+        draining.set()
+        return wait(active, deadline)
+
+    monkeypatch.setattr(compound, "_wait", on_drain)
+
+    def parent_request():
+        with compound.request() as req:
+            assert f["mod_a"].run(2) == 3
+            admitted.set()
+            assert release.wait(5)
+            assert f["mod_a"].run(2) == 3
+            assert helper.module not in sys.modules
+            req.complete()
+            return req
+
+    def candidate_request():
+        with compound.request("candidate") as req:
+            assert f["mod_a"].run(2) == 12
+            assert f["mod_b"].helper(2) == 6
+            assert sys.modules[helper.module].double(3) == 6
+            req.complete()
+            return req
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        parent = pool.submit(parent_request)
+        try:
+            assert admitted.wait(5)
+            switch = pool.submit(_tx, compound, endpoint, "install", _group(*edits))
+            assert draining.wait(5)
+            with pytest.raises(BoxError) as error, compound.request():
+                pytest.fail("request entered while the parent was draining")
+            assert error.value.code == "unsafe_point"
+            assert not switch.done()
+        finally:
+            release.set()
+        old = parent.result(timeout=5)
+        reply = switch.result(timeout=5)["result"]
+        assert reply["code"] == "ok", reply
+        _assert_manifest(old.lineage, baseline, "rev-base")
+        assert old.lineage["identity"] == parent_identity
+        assert old.witnesses == {f"{first.module}:run": {"hit": True, "calls": 2}}
+
+        startup = _control(compound, {"action": "startup"})["result"]
+        del startup["pid"]
+        deadline = time.monotonic() + 5
+        stage = {"stage_id": "candidate", "provenance": startup, "limit": 1, "deadline": deadline}
+        assert _control(compound, {"action": "begin", "stage": stage})["result"] == {
+            "stage_id": "candidate",
+        }
+        new = pool.submit(candidate_request).result(timeout=5)
+
+    modules = {edit.module: source_hash(edit.source) for edit in edits}
+    _assert_manifest(new.lineage, modules, "rev-A")
+    assert new.lineage["identity"] == reply["identity"]
+    assert new.lineage["identity"]["activation_id"] != parent_identity["activation_id"]
+    witnesses = {
+        f"{first.module}:run": {"hit": True, "calls": 1},
+        f"{second.module}:helper": {"hit": True, "calls": 1},
+        f"{helper.module}:double": {"hit": True, "calls": 1},
+    }
+    assert new.witnesses == witnesses
+    finished = _control(
+        compound, {"action": "finish", "stage_id": "candidate", "deadline": deadline},
+    )
+    assert finished["result"]["requests"] == [{**new.lineage, "witnesses": witnesses}]
 
 
 def test_unknown_patch_after_uninstall_isolates_admission(tmp_path: Path):
