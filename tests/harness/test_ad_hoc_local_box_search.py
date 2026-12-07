@@ -456,7 +456,13 @@ if __name__ == "__main__":
 '''
 
 
-def _native_campaign(tmp_path, *, compound=False):
+def _native_campaign(
+    tmp_path,
+    *,
+    compound=False,
+    release_old=False,
+    reuse_graph_pool=False,
+):
     repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
     repo.mkdir(parents=True)
     protocol.mkdir(parents=True)
@@ -594,6 +600,8 @@ def _native_campaign(tmp_path, *, compound=False):
         "adapter": "native_vllm_serve",
         "rebuild": ["recapture"],
         "sizes": [1],
+        **({"release_old": True} if release_old else {}),
+        **({"reuse_graph_pool": True} if reuse_graph_pool else {}),
         "native_serve": {
             "backend": "vllm",
             "model": "fixture",
@@ -1073,4 +1081,146 @@ def test_native_box_search_finish_stage_caps_wait_to_stage_and_attempt_deadlines
     time.sleep(0.08)
     assert gate.confirm_stage_commit(late_ticket) is False
     assert gate.finish_stage("st-late-confirm", wait_seconds=0.0) == []
+
+
+def test_local_box_search_spec_release_old_and_reuse_graph_pool_validation_and_forwarding(
+    tmp_path,
+):
+    from dataclasses import asdict
+
+    from inferrsi.box.protocol import encode, source_hash
+    from inferrsi.harness.executor.serving.box_resident import _reconstruct_spec
+    from inferrsi.harness.executor.serving.box_search import (
+        LocalBoxSearchSpec,
+        local_box_search_spec,
+    )
+
+    proto = tmp_path / "proto"
+    proto.mkdir()
+    (proto / "run.py").write_text("print('ok')\n", encoding="utf-8")
+    parent = {"conditions": {"device": "ascend-a5"}, "protocol_path": "proto"}
+    base_local = {
+        "device": "cpu-native-device",
+        "module": "native_fixture",
+        "module_path": "native_fixture.py",
+        "targets": ["render_token"],
+        "workload": "generate",
+        "workload_input": {"prompt": "graph-narrow", "sampling_params": {"max_tokens": 2}},
+        "reset_items": ["kv_cache"],
+        "warmup_requests": 1,
+        "participant": "worker-0",
+        "adapter": "native_vllm_serve",
+        "rebuild": ["recapture"],
+        "sizes": [1],
+        "native_serve": {
+            "backend": "vllm_ascend",
+            "model": "fixture",
+            "executable": "vllm",
+            "drain": "quiesce",
+            "engine_args": {"enable_prefix_caching": False, "enforce_eager": False},
+            "env": {},
+        },
+    }
+
+    def parse(local_data: dict):
+        plan = {
+            "evaluation_settings": {
+                "box_enrollment_mode": ENROLLMENT_AD_HOC_LOCAL,
+                "box_local_spec": local_data,
+                "quality": {},
+            },
+            "service_lifetime": {"scope": "attempt"},
+            "python": sys.executable,
+            "comparison": {"protocol": "reference_then_candidate"},
+            "evaluation_prefix": [],
+        }
+        return local_box_search_spec(tmp_path, plan, parent, (parent,))
+
+    # 1. Default False preserves exact registration digest with keys omitted.
+    base_spec = parse(base_local)
+    assert base_spec is not None
+    assert base_spec.release_old is False
+    assert base_spec.reuse_graph_pool is False
+
+    base_payload = asdict(base_spec)
+    for key in (
+        "modules",
+        "create_module_roots",
+        "companion_test_paths",
+        "release_old",
+        "reuse_graph_pool",
+        "worker_check_evidence",
+    ):
+        base_payload.pop(key, None)
+    assert base_spec.registration == "sha256:" + source_hash(encode(base_payload).decode("ascii"))
+
+    # 2. Validation rejections on local_box_search_spec() and LocalBoxSearchSpec.
+    bad_mutations = [
+        {"release_old": "yes"},
+        {"reuse_graph_pool": 1},
+        {"rebuild": [], "sizes": None, "release_old": True},
+        {"rebuild": [], "sizes": None, "reuse_graph_pool": True},
+        {
+            "adapter": "attached_serving",
+            "native_serve": None,
+            "rebuild": ["recapture"],
+            "sizes": [1],
+            "release_old": True,
+        },
+        {
+            "adapter": "attached_serving",
+            "native_serve": None,
+            "rebuild": ["recapture"],
+            "sizes": [1],
+            "reuse_graph_pool": True,
+        },
+    ]
+    for patch in bad_mutations:
+        mutated = json.loads(json.dumps(base_local))
+        for key, value in patch.items():
+            if value is None:
+                mutated.pop(key, None)
+            else:
+                mutated[key] = value
+        assert parse(mutated) is None
+
+    with pytest.raises(ValueError, match="release_old"):
+        LocalBoxSearchSpec(**{**asdict(base_spec), "rebuild": (), "release_old": True})
+    with pytest.raises(ValueError, match="reuse_graph_pool"):
+        LocalBoxSearchSpec(
+            **{**asdict(base_spec), "adapter": "attached_serving", "reuse_graph_pool": True}
+        )
+
+    # 3. Enabling release_old / reuse_graph_pool changes registration digest and round-trips
+    #    through ResidentSupervisor spec reconstruction.
+    enabled_spec = parse({**base_local, "release_old": True, "reuse_graph_pool": True})
+    assert enabled_spec is not None
+    assert enabled_spec.release_old is True
+    assert enabled_spec.reuse_graph_pool is True
+    assert enabled_spec.registration != base_spec.registration
+    assert _reconstruct_spec("local", asdict(enabled_spec)) == enabled_spec
+
+    # 4. End-to-end NativeVllmBoxSearch forwards reuse_graph_pool to VllmConfig and
+    #    release_old=True to Box.install(...).
+    campaign_dir = tmp_path / "native_release_old"
+    campaign_dir.mkdir()
+    root, baseline, (candidate, cand_rev), lease = _native_campaign(
+        campaign_dir, release_old=True, reuse_graph_pool=True
+    )
+    result = _op(
+        ScreenServiceCandidates(session=root, candidates=(candidate,)),
+        box_search_profiles=None,
+        box_search_lease=lease,
+    )
+    assert result["status"] == "completed", result
+    assert [row["revision"] for row in result["attempts"]] == [baseline, cand_rev]
+    cand_box = result["attempts"][1]["execution"]["box"]
+    install_graphs = cand_box["install"]["details"]["participants"]["workers/rank0"]["graphs"]
+    assert install_graphs["release_old"] is True
+    assert install_graphs["pool_reused"] is True
+    assert install_graphs["captured_sizes"] == [1]
+    assert install_graphs["eager_sizes"] == [2]
+    uninstall_graphs = cand_box["uninstall"]["details"]["participants"]["workers/rank0"]["graphs"]
+    assert uninstall_graphs["graphs_released"] is True
+    assert cand_box["parent_restored"] is True
 

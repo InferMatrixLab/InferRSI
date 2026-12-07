@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import gc
+import inspect
+import sys
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -26,18 +28,48 @@ _GRAPH_FIELDS = (
     "use_aux_hidden_state_outputs",
 )
 _PARAMS_FIELDS = ("events", "workspaces", "handles", "attn_params")
+_OPTIONAL_MODEL_MANAGER_RESET_FIELDS = (
+    ("hidden_states", None),
+    ("aux_hidden_states", ()),
+    ("intermediate_tensors", None),
+)
+_FLASH_DFLY_MODULE = "vllm_ascend.models.hy_v4_flash.dfly_speculator"
+_FLASH_DFLY_CLASS = "FlashDFlySpeculator"
 _MISSING = object()
 
 
-def _has_captured_speculator_graphs(runner) -> bool:
+def _has_captured_speculator_graphs(runner, *, managed_managers: Iterable[Any] = ()) -> bool:
     """Return True if an unmanaged speculator graph manager holds captured graphs."""
     speculator = getattr(runner, "speculator", None)
     spec_manager = getattr(speculator, "cudagraph_manager", None)
     if spec_manager is None:
         return False
+    if any(spec_manager is manager for manager in managed_managers):
+        return False
     return bool(getattr(spec_manager, "_graphs_captured", False)) or _has_populated_entries(
         getattr(spec_manager, "graphs", None)
     )
+
+
+def _accepts_zero_args(fn: Callable[..., Any]) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ) and param.default is inspect.Parameter.empty:
+            return False
+    return True
+
+
+def _reset_optional_manager_buffers(manager: Any) -> None:
+    for attr, default in _OPTIONAL_MODEL_MANAGER_RESET_FIELDS:
+        if hasattr(manager, attr):
+            setattr(manager, attr, [] if default == () else default)
 
 
 @dataclass
@@ -51,6 +83,11 @@ class _ManagedGraphTarget:
     params: Any = None
     stream: Any = None
     owner_getter: Callable[[], Any] | None = None
+    rebuild_with_target: bool = False
+    batch_capture_fn: (
+        Callable[[tuple[Any, ...], Callable[[Any, Callable[[], None]], None]], None] | None
+    ) = None
+    extra_state_attrs: tuple[tuple[Any, str], ...] = ()
 
 
 class AscendGraphEngine:
@@ -78,7 +115,31 @@ class AscendGraphEngine:
         encoder = getattr(state, "encoder_runner", None)
         inner = getattr(type(state), "capture_inner_cudagraphs", None)
         compilation = worker.vllm_config.compilation_config
-        if _has_captured_speculator_graphs(self.runner):
+        extra_list = list(extra_targets)
+        cuda_graph_manager_cls = getattr(
+            sys.modules.get("vllm.v1.worker.gpu.cudagraph_utils"), "CudaGraphManager", None
+        )
+        auto_speculator = self._maybe_enroll_flash_dfly_speculator(
+            manager,
+            extra_list,
+            CUDAGraphMode,
+            cuda_graph_manager_cls,
+        )
+        prospective_managers = [
+            *(
+                extra.manager
+                for extra in extra_list
+                if isinstance(extra, _ManagedGraphTarget) and extra.manager is not None
+            ),
+            *(
+                (auto_speculator.manager,)
+                if auto_speculator is not None
+                else ()
+            ),
+        ]
+        if _has_captured_speculator_graphs(
+            self.runner, managed_managers=prospective_managers
+        ):
             raise BoxError(
                 "restart_required", "unmanaged speculator graph manager requires restart"
             )
@@ -124,7 +185,8 @@ class AscendGraphEngine:
         )
         entries: list[_ManagedGraphTarget] = [target_entry]
         seen = {"target"}
-        for extra in extra_targets:
+        all_extras = [*extra_list, *((auto_speculator,) if auto_speculator is not None else ())]
+        for extra in all_extras:
             if not isinstance(extra, _ManagedGraphTarget):
                 raise BoxError(
                     "invalid_request", "extra_targets entries must be _ManagedGraphTarget"
@@ -166,6 +228,16 @@ class AscendGraphEngine:
                 raise BoxError(
                     "invalid_request", f"managed target {extra.name!r} capture_fn must be callable"
                 )
+            if extra.batch_capture_fn is not None and not callable(extra.batch_capture_fn):
+                raise BoxError(
+                    "invalid_request",
+                    f"managed target {extra.name!r} batch_capture_fn must be callable",
+                )
+            if type(extra.rebuild_with_target) is not bool:
+                raise BoxError(
+                    "invalid_request",
+                    f"managed target {extra.name!r} rebuild_with_target must be a bool",
+                )
             seen.add(extra.name)
             entries.append(extra)
         self._entries: tuple[_ManagedGraphTarget, ...] = tuple(entries)
@@ -173,6 +245,116 @@ class AscendGraphEngine:
             entry.name: entry for entry in self._entries
         }
         self.verify()
+
+    def _maybe_enroll_flash_dfly_speculator(
+        self,
+        target_manager: Any,
+        extra_targets: Iterable[Any],
+        cuda_graph_mode: Any,
+        cuda_graph_manager_cls: Any,
+    ) -> _ManagedGraphTarget | None:
+        speculator = getattr(self.runner, "speculator", None)
+        spec_manager = getattr(speculator, "cudagraph_manager", None)
+        if speculator is None or spec_manager is None:
+            return None
+        if not getattr(spec_manager, "_graphs_captured", False) or not _has_populated_entries(
+            getattr(spec_manager, "graphs", None)
+        ):
+            return None
+        if any(
+            isinstance(extra, _ManagedGraphTarget)
+            and (extra.manager is spec_manager or extra.name == "speculator")
+            for extra in extra_targets
+        ):
+            return None
+        spec_cls = type(speculator)
+        if (
+            spec_cls.__name__ != _FLASH_DFLY_CLASS
+            or getattr(spec_cls, "__module__", None) != _FLASH_DFLY_MODULE
+        ):
+            return None
+        spec_cfg = getattr(self.worker.vllm_config, "speculative_config", None)
+        if spec_cfg is not None and bool(getattr(spec_cfg, "enforce_eager", False)):
+            return None
+        if (
+            not isinstance(cuda_graph_manager_cls, type)
+            or not isinstance(spec_manager, cuda_graph_manager_cls)
+            or spec_manager is target_manager
+            or getattr(spec_manager, "cudagraph_mode", None) != cuda_graph_mode.FULL_DECODE_ONLY
+            or getattr(spec_manager, "pool", None) is None
+            or (
+                target_manager is not None
+                and spec_manager.pool is getattr(target_manager, "pool", None)
+            )
+            or getattr(spec_manager, "ubatch_runner", None) is not None
+            or getattr(spec_manager, "breakable_cg_runner", None) is not None
+            or not hasattr(spec_manager, "_capture_descs")
+            or not isinstance(getattr(spec_manager, "graphs", None), dict)
+            or not callable(getattr(spec_manager, "capture", None))
+            or not callable(getattr(spec_manager, "run_fullgraph", None))
+            or not callable(getattr(spec_manager, "dispatch", None))
+            or any(desc.cg_mode != cuda_graph_mode.FULL for desc in spec_manager.graphs)
+        ):
+            return None
+        capture_method = getattr(speculator, "capture", None)
+        if not callable(capture_method) or not _accepts_zero_args(capture_method):
+            return None
+
+        def capture_batch(
+            selected: tuple[Any, ...],
+            on_desc: Callable[[Any, Callable[[], None]], None],
+        ) -> None:
+            orig_capture = spec_manager.capture
+            orig_descs = spec_manager._capture_descs
+            invoked = False
+
+            def wrapped_capture(create_forward_fn, *args, **kwargs):
+                nonlocal invoked
+                if invoked:
+                    raise BoxError(
+                        "rebuild_failed",
+                        "speculator.capture() invoked cudagraph_manager.capture() more than once",
+                    )
+                invoked = True
+                for desc in selected:
+
+                    def _run_one(current_desc=desc):
+                        spec_manager._capture_descs = {current_desc.cg_mode: [current_desc]}
+                        orig_capture(create_forward_fn, *args, **kwargs)
+
+                    on_desc(desc, _run_one)
+
+            spec_manager.capture = wrapped_capture
+            try:
+                speculator.capture()
+                if not invoked:
+                    raise BoxError(
+                        "rebuild_failed",
+                        "speculator.capture() did not invoke cudagraph_manager.capture()",
+                    )
+            finally:
+                spec_manager.capture = orig_capture
+                spec_manager._capture_descs = orig_descs
+
+        def capture_one(desc: Any) -> None:
+            capture_batch((desc,), lambda _d, run: run())
+
+        return _ManagedGraphTarget(
+            name="speculator",
+            manager=spec_manager,
+            capture_fn=capture_one,
+            descriptors=frozenset(spec_manager.graphs),
+            omitted=frozenset(),
+            pool=spec_manager.pool,
+            params=None,
+            stream=getattr(spec_manager, "capture_stream", None),
+            owner_getter=lambda: getattr(
+                getattr(self.runner, "speculator", None), "cudagraph_manager", None
+            ),
+            rebuild_with_target=True,
+            batch_capture_fn=capture_batch,
+            extra_state_attrs=((speculator, "graph_block_tables"),),
+        )
 
     def _ensure_entries(self) -> tuple[_ManagedGraphTarget, ...]:
         entries = self.__dict__.get("_entries")
@@ -267,10 +449,6 @@ class AscendGraphEngine:
 
     def verify(self):
         self.backend.validate_worker(self.worker, self.config, allow_graph=True)
-        if _has_captured_speculator_graphs(self.runner):
-            raise BoxError(
-                "restart_required", "unmanaged speculator graph manager requires restart"
-            )
         for entry in self.managed_entries:
             if entry.owner_getter is not None and entry.owner_getter() is not entry.manager:
                 raise BoxError(
@@ -280,6 +458,13 @@ class AscendGraphEngine:
                 raise BoxError(
                     "in_doubt", f"the enrolled ACLGraph manager or pool changed ({entry.name})"
                 )
+        if _has_captured_speculator_graphs(
+            self.runner,
+            managed_managers=tuple(entry.manager for entry in self.managed_entries),
+        ):
+            raise BoxError(
+                "restart_required", "unmanaged speculator graph manager requires restart"
+            )
 
     def _attach_entry(self, entry: _ManagedGraphTarget, guard) -> None:
         original_replay = entry.manager.run_fullgraph
@@ -324,7 +509,7 @@ class AscendGraphEngine:
 
     def snapshot(self, sizes):
         self._ensure_entries()
-        entry_states: dict[str, tuple[dict[str, Any], tuple, frozenset[Any], Any]] = {}
+        entry_states: dict[str, tuple[dict[str, Any], tuple, frozenset[Any], Any, tuple]] = {}
         for entry in self.managed_entries:
             fields = {
                 name: getattr(entry.manager, name)
@@ -339,7 +524,11 @@ class AscendGraphEngine:
                 for mapping in self._entry_param_maps(entry)
                 for size in entry_sizes
             )
-            entry_states[entry.name] = (fields, aux, entry.omitted, entry.pool)
+            extra_attrs = tuple(
+                (owner, attr, getattr(owner, attr, _MISSING))
+                for owner, attr in entry.extra_state_attrs
+            )
+            entry_states[entry.name] = (fields, aux, entry.omitted, entry.pool, extra_attrs)
         return entry_states, self.__dict__.get("_teardown_epoch", 0)
 
     def restore(self, state):
@@ -352,14 +541,15 @@ class AscendGraphEngine:
                 raise BoxError(
                     "in_doubt", f"graph snapshot is missing managed target {entry.name!r}"
                 )
-            fields, _aux, _omitted, snap_pool = entry_states[entry.name]
+            fields, _aux, _omitted, snap_pool, *_rest = entry_states[entry.name]
             if entry.pool is None and (snap_pool is not None or fields.get("pool") is not None):
                 raise BoxError(
                     "in_doubt",
                     f"cannot rebind torn-down pool for managed target {entry.name!r}",
                 )
         for entry in entries:
-            fields, aux, omitted, _pool = entry_states[entry.name]
+            fields, aux, omitted, _pool, *rest = entry_states[entry.name]
+            extra_attrs = rest[0] if rest else ()
             for name, value in fields.items():
                 setattr(entry.manager, name, value)
             for mapping, size, value in aux:
@@ -367,6 +557,12 @@ class AscendGraphEngine:
                     mapping.pop(size, None)
                 else:
                     mapping[size] = value
+            for owner, attr, value in extra_attrs:
+                if value is _MISSING:
+                    if hasattr(owner, attr):
+                        delattr(owner, attr)
+                else:
+                    setattr(owner, attr, value)
             entry.omitted = omitted
             entry.pool = entry.manager.pool
         self.last_pool_reused = False
@@ -392,9 +588,7 @@ class AscendGraphEngine:
         entry.omitted = entry.descriptors.difference(selected)
         entry.manager.graphs = {}
         entry.manager._graphs_captured = False
-        entry.manager.hidden_states = None
-        entry.manager.aux_hidden_states = []
-        entry.manager.intermediate_tensors = None
+        _reset_optional_manager_buffers(entry.manager)
         for mapping, name in zip(self._entry_param_maps(entry), _PARAMS_FIELDS):
             for size in sizes:
                 mapping[size] = None if name == "workspaces" else []
@@ -555,9 +749,10 @@ class AscendGraphEngine:
             entry.omitted = entry.descriptors
             entry.manager.graphs = {}
             entry.manager._graphs_captured = False
-            entry.manager.hidden_states = None
-            entry.manager.aux_hidden_states = []
-            entry.manager.intermediate_tensors = None
+            _reset_optional_manager_buffers(entry.manager)
+            for owner, attr in entry.extra_state_attrs:
+                if hasattr(owner, attr):
+                    setattr(owner, attr, ())
             entry_sizes = (
                 sizes if entry.name == "target" else {desc.num_tokens for desc in entry.descriptors}
             )

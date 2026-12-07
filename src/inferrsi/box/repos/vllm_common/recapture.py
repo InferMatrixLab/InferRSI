@@ -194,29 +194,105 @@ class Recapture:
         counts = dict.fromkeys(targets, 0)
         recordings = dict.fromkeys(targets, 0)
         self.engine.synchronize()
-        self.engine.start(descriptors, sizes, allow_pool_reuse=allow_pool_reuse)
+        managed = getattr(self.engine, "managed_entries", None) or ()
+        rebuild_entries = tuple(
+            entry
+            for entry in managed
+            if entry.name != "target" and getattr(entry, "rebuild_with_target", False)
+        )
+        extra_descriptors: dict[str, tuple[Any, ...]] = {}
+        for entry in rebuild_entries:
+            extra_descriptors[entry.name] = tuple(
+                sorted(
+                    (desc for desc in entry.descriptors if desc.num_tokens in sizes),
+                    key=lambda desc: (-desc.num_tokens, repr(desc)),
+                )
+            )
+        if extra_descriptors:
+            self.engine.start(
+                descriptors,
+                sizes,
+                allow_pool_reuse=allow_pool_reuse,
+                extra_descriptors=extra_descriptors,
+            )
+        else:
+            self.engine.start(descriptors, sizes, allow_pool_reuse=allow_pool_reuse)
         self.guard.advance({desc.cg_mode for desc in self.descriptors})
+        for entry in rebuild_entries:
+            self.guard.advance(
+                {desc.cg_mode for desc in entry.descriptors}, manager_id=entry.name
+            )
+
+        def _capture_one(
+            manager_id: str,
+            graphs_map: dict[Any, Any],
+            desc: Any,
+            invoke: Callable[[], None],
+        ) -> None:
+            remaining(deadline)
+            initial = capture_snapshot(targets)
+            before_recording = capture_snapshot(targets, recorded=True)
+            invoke()
+            self.engine.synchronize()
+            remaining(deadline)
+            captured = capture_snapshot(targets)
+            after_recording = capture_snapshot(targets, recorded=True)
+            entered = []
+            for target in targets:
+                counts[target] += captured[target] - initial[target]
+                recorded = after_recording[target] - before_recording[target]
+                recordings[target] += recorded
+                if recorded:
+                    entered.append(target)
+            if desc not in graphs_map:
+                raise BoxError(
+                    "rebuild_failed",
+                    f"capture did not publish descriptor {desc!r} for manager {manager_id!r}",
+                )
+            self.guard.stamp(
+                desc.cg_mode, desc, graphs_map[desc], entered, manager_id=manager_id
+            )
+
         try:
             with self.engine.session(), capture_scope(self.engine.is_recording):
                 for desc in descriptors:
-                    remaining(deadline)
-                    initial = capture_snapshot(targets)
-                    before_recording = capture_snapshot(targets, recorded=True)
-                    self.engine.capture(desc)
-                    self.engine.synchronize()
-                    remaining(deadline)
-                    captured = capture_snapshot(targets)
-                    after_recording = capture_snapshot(targets, recorded=True)
-                    entered = []
-                    for target in targets:
-                        counts[target] += captured[target] - initial[target]
-                        recorded = after_recording[target] - before_recording[target]
-                        recordings[target] += recorded
-                        if recorded:
-                            entered.append(target)
-                    self.guard.stamp(desc.cg_mode, desc, self.engine.graphs[desc], entered)
-            if set(self.engine.graphs) != set(descriptors):
-                raise BoxError("rebuild_failed", "capture did not publish the selected descriptors")
+                    _capture_one(
+                        "target",
+                        self.engine.graphs,
+                        desc,
+                        lambda d=desc: self.engine.capture(d),
+                    )
+                if set(self.engine.graphs) != set(descriptors):
+                    raise BoxError(
+                        "rebuild_failed", "capture did not publish the selected descriptors"
+                    )
+                for entry in rebuild_entries:
+                    selected_extra = extra_descriptors[entry.name]
+                    if selected_extra:
+                        batch_capture = getattr(entry, "batch_capture_fn", None)
+                        if batch_capture is not None:
+                            batch_capture(
+                                selected_extra,
+                                lambda d, run, _entry=entry: _capture_one(
+                                    _entry.name, _entry.manager.graphs, d, run
+                                ),
+                            )
+                        else:
+                            for desc in selected_extra:
+                                _capture_one(
+                                    entry.name,
+                                    entry.manager.graphs,
+                                    desc,
+                                    lambda d=desc, _name=entry.name: self.engine.capture(
+                                        d, manager_id=_name
+                                    ),
+                                )
+                    if set(entry.manager.graphs) != set(selected_extra):
+                        raise BoxError(
+                            "rebuild_failed",
+                            "capture did not publish the selected descriptors for manager "
+                            f"{entry.name!r}",
+                        )
         except TimeoutError:
             raise
         except BoxError as exc:
@@ -236,6 +312,9 @@ class Recapture:
             "memory_before": before,
             "memory_after": self.engine.memory(),
         }
+        managed_summary = self._managed_graphs_summary()
+        if managed_summary is not None:
+            result["managed_graphs"] = managed_summary
         if release_old:
             result.update(teardown_info)
             result["pool_reused"] = pool_reused
@@ -403,14 +482,35 @@ class Recapture:
         self.engine.synchronize()
         return self.describe()
 
+    def _managed_graphs_summary(self) -> dict[str, dict[str, Any]] | None:
+        managed = getattr(self.engine, "managed_entries", None)
+        if not managed or len(managed) <= 1:
+            return None
+        summary: dict[str, dict[str, Any]] = {}
+        for entry in managed:
+            if entry.name == "target":
+                continue
+            all_sizes = {desc.num_tokens for desc in entry.descriptors}
+            captured = {desc.num_tokens for desc in entry.manager.graphs}
+            summary[entry.name] = {
+                "captured_sizes": sorted(captured),
+                "eager_sizes": sorted(all_sizes - captured),
+                "code_epoch": self.guard.code_epochs.get(entry.name, 0),
+            }
+        return summary or None
+
     def describe(self):
         sizes = {desc.num_tokens for desc in self.engine.graphs}
-        return {
+        result: dict[str, Any] = {
             "captured_sizes": sorted(sizes),
             "eager_sizes": sorted(self.sizes - sizes),
             "code_epoch": self.guard.code_epoch,
             "pool_reused": bool(getattr(self.engine, "last_pool_reused", False)),
         }
+        managed_summary = self._managed_graphs_summary()
+        if managed_summary is not None:
+            result["managed_graphs"] = managed_summary
+        return result
 
     def retire(self, discarded, retained) -> list[object]:
         keep = {id(graph) for state in retained for graph in state.entries}
