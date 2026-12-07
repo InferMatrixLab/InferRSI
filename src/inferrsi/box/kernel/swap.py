@@ -39,6 +39,8 @@ from . import jit, syntax
 from .branches import ActiveBranch
 from .journal import MISSING, Journal
 from .repair import InstanceRepair, added_keyword_stub
+from .repair_subclasses import enrolled_classes
+from .thin_init import thin_constructor
 from .witness import HIT_HOOK, ensure_hook, record_hit
 
 _UNSUPPORTED_FLAGS = inspect.CO_GENERATOR | inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR
@@ -1114,8 +1116,9 @@ class ManagedModule:
         instrument: bool = True,
         allow_target=None,
         branch=None,
+        class_witnesses: Mapping[str, type] | None = None,
     ):
-        self._init_bindings(module, allow_target)
+        self._init_bindings(module, allow_target, class_witnesses)
         self.branch = branch
         self.ephemeral = False
         self.source_root = source_root.resolve(strict=True)
@@ -1160,8 +1163,9 @@ class ManagedModule:
         if instrument:
             self.activate()
 
-    def _init_bindings(self, module, allow_target):
+    def _init_bindings(self, module, allow_target, class_witnesses=None):
         self.module = module
+        self.repair_classes = enrolled_classes(module, class_witnesses or {})
         self.branch = None
         self.allow_target = allow_target or (lambda _: True)
         self.bindings: dict[str, _Binding] = {}
@@ -1178,9 +1182,17 @@ class ManagedModule:
         targets: Mapping[str, tuple[Callable[[], object], ...]],
         *,
         allow_target=None,
+        class_witnesses: Mapping[str, type] | None = None,
     ) -> ManagedModule:
         """Validate a module and its targets read-only without instrumenting live code."""
-        return cls(source_root, module, targets, instrument=False, allow_target=allow_target)
+        return cls(
+            source_root,
+            module,
+            targets,
+            instrument=False,
+            allow_target=allow_target,
+            class_witnesses=class_witnesses,
+        )
 
     @classmethod
     def staged(cls, name, path, *, package=False, allow_target=None):
@@ -1459,8 +1471,19 @@ class ManagedModule:
                         syntax.reject("existing class bases, metaclass and decorators are fixed")
                     if not isinstance(_resolve(self.module, after.name), type):
                         syntax.reject("existing class has no live class binding")
+                    body = before.body
+                    # An empty subclass often replaces its placeholder with the initializer.
+                    if (
+                        after.name in patch.repairs
+                        and len(body) == 1
+                        and isinstance(body[0], ast.Pass)
+                        and len(after.body) == 1
+                        and isinstance(after.body[0], ast.FunctionDef)
+                        and after.body[0].name == "__init__"
+                    ):
+                        body = []
                     for (member_kind, *parts), a, b in syntax.differences(
-                        before.body, after.body, methods=True
+                        body, after.body, methods=True
                     ):
                         if member_kind == "doc":
                             doc = b.value.value if b is not None else None
@@ -1511,35 +1534,57 @@ class ManagedModule:
             if (
                 member == "__init__"
                 and top in patch.repairs
-                and before is not None
+                and top not in plan.classes
                 and after is not None
             ):
                 if (
                     binding is not None
-                    or not isinstance(before, ast.FunctionDef)
+                    or before is not None
+                    and not isinstance(before, ast.FunctionDef)
                     or not isinstance(after, ast.FunctionDef)
                 ):
                     syntax.reject(
                         "constructor repair requires an unmodified synchronous constructor"
                     )
-                value, function, _ = _source_binding(
-                    self.module, target, self.path, _source_parser(self.source), constructor=True
-                )
                 owner = _resolve(self.module, top)
-                if syntax.raw_namespace(owner).get(member) is not function:
-                    syntax.reject("constructor repair requires an enrolled direct method")
+                code = _code(compiled, _node(new, target))
+                modules = (self, *enrolled)
+                verify_parent = None
+                baseline_init = before
+                if before is None:
+                    function, prefix, baseline_init, verify_parent = thin_constructor(
+                        owner, after, patch.repairs[top], modules, code, plan.exports
+                    )
+                else:
+                    value, function, _ = _source_binding(
+                        self.module,
+                        target,
+                        self.path,
+                        _source_parser(self.source),
+                        constructor=True,
+                    )
+                    if syntax.raw_namespace(owner).get(member) is not function:
+                        syntax.reject("constructor repair requires an enrolled direct method")
+                    prefix = before
+                    binding = _Binding.from_function(
+                        target, function, function.__code__, value, None
+                    )
                 repair = InstanceRepair(
                     owner,
                     function,
-                    before,
+                    prefix,
                     after,
                     patch.repairs[top],
                     repair_root,
-                    code=_code(compiled, _node(new, target)),
+                    code=code,
                     declared=plan.exports,
                     pristine_field=pristine_field,
+                    baseline_init=baseline_init,
+                    adding_init=before is None,
+                    verify_parent=verify_parent,
+                    namespace=namespace,
+                    modules=modules,
                 )
-                binding = _Binding.from_function(target, function, function.__code__, value, None)
                 plan.repairs[target] = (repair, binding)
             elif member in _FORBIDDEN_METHOD_NAMES and top not in plan.classes:
                 syntax.reject("constructors of existing classes require restart")
@@ -1569,7 +1614,8 @@ class ManagedModule:
             if before is None:
                 if not creating and top not in plan.classes:
                     owner, leaf = _location(self.module, target)
-                    syntax.check_name(leaf)
+                    if target not in plan.repairs:
+                        syntax.check_name(leaf)
                     self._check_slot(owner, leaf)
                 if canonical.co_flags & _UNSUPPORTED_FLAGS:
                     continue
@@ -1651,6 +1697,7 @@ class ManagedModule:
                             len(changes) != 1
                             or len(names) != 1
                             or len(plan.units) != 1
+                            or before is None
                             or syntax.shape(before.args) != syntax.shape(path[-1].args)
                         ):
                             syntax.reject("shared numeric literals require an isolated body edit")
@@ -1705,6 +1752,11 @@ class ManagedModule:
                         constructed = constructed_codes[target]
                     else:
                         constructed = _code(class_units[top], path)
+                    if target in plan.repairs and (
+                        constructed.co_freevars != replacement.co_freevars
+                        or set(replacement.co_freevars) - {"__class__"}
+                    ):
+                        syntax.reject("thin constructor cannot bind its class closure")
                     construction_nested = tuple(
                         (a, b)
                         for a, b, _ in _nested_pairs(
@@ -1826,7 +1878,8 @@ class ManagedModule:
             hook = repair.record
             journal.mapping(namespace, repair.hook_name, hook)
             journal.mapping(self._declarations, repair.hook_name, hook)
-            journal.mapping(self.bindings, target, binding)
+            if binding is not None:
+                journal.mapping(self.bindings, target, binding)
         if plan.additions or self.ephemeral:
             filename = str(self.path)
             cache = (len(source), None, source.splitlines(keepends=True), filename)

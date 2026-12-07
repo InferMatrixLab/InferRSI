@@ -83,8 +83,6 @@ def _instances(root, owner):
         if kind is _FieldHistory:
             continue
         if any(cls is owner for cls in _mro(kind)):
-            if kind is not owner:
-                syntax.reject("repair of a class with live derived instances requires restart")
             yield obj
         # Read built-in storage directly. A subclass may redefine its public
         # iterator, and its own dictionary or slots can hold additional layers.
@@ -418,11 +416,31 @@ class InstanceRepair:
     """The constructor hook observes future writes; the transaction owns every reversal."""
 
     def __init__(
-        self, cls, function, before, after, rules, root, *, code, declared, pristine_field
+        self,
+        cls,
+        function,
+        before,
+        after,
+        rules,
+        root,
+        *,
+        code,
+        declared,
+        pristine_field,
+        adding_init,
+        namespace,
+        modules,
+        baseline_init,
+        verify_parent=None,
     ):
         if root is None:
             syntax.reject("participant has no enrolled instance root")
         self.owner, self.function, self.root = cls, function, root
+        self.adding_init = adding_init
+        self.modules = modules
+        self.verify_parent = verify_parent
+        self.parent_init = baseline_init, function, function.__code__
+        self.derived = {}
         if not type.__dict__["__weakrefoffset__"].__get__(cls) or not type.__dict__[
             "__dictoffset__"
         ].__get__(cls):
@@ -438,13 +456,23 @@ class InstanceRepair:
         )
         if lookup is not object.__getattribute__:
             syntax.reject("custom instance field lookup requires restart")
+        # Resolve candidate factories in the class's module even for an inherited initializer.
+        scope = FunctionType(_literal.__code__, namespace) if adding_init else function
+        self.scope = scope
         self.receiver, self.statements, replaced, self.anchors, self.numeric_literals = (
-            _added_fields(before, after, cls, function, code, declared, rules)
+            _added_fields(before, after, cls, scope, code, declared, rules)
         )
+        self.inherited_fields = {
+            field for node in ast.walk(after) if (field := _field(node, self.receiver))
+        }
         self.pristine_field = pristine_field
-        self.layout_names = {
-            name for node in ast.walk(after) if (name := _field(node, self.receiver))
-        } | {"__dict__", "__new__", "__getattr__", "__getattribute__", "__setattr__"}
+        self.layout_names = self.inherited_fields | {
+            "__dict__",
+            "__new__",
+            "__getattr__",
+            "__getattribute__",
+            "__setattr__",
+        }
         self.layout = self._layout()
         self.original_order = tuple(
             name for stmt in before.body if (name := _field(_target(stmt), self.receiver))
@@ -475,7 +503,7 @@ class InstanceRepair:
             syntax.reject("explicit repair names a field outside the constructor change")
         self.rules = rules
         self.defaults = {
-            name: _literal(stmt.value, function, code, declared)
+            name: _literal(stmt.value, scope, code, declared)
             for name, stmt in self.statements.items()
             if name not in rules
         }
@@ -491,10 +519,10 @@ class InstanceRepair:
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
             and node.func.id in _FACTORIES
-            and _builtin_factory(function, node.func.id)
+            and _builtin_factory(scope, node.func.id)
         }
         self.hook_name = f"__inferrsi_box_repair_{before.name}_{cls.__name__}__"
-        if self.hook_name in function.__globals__ or any(
+        if self.hook_name in namespace or any(
             isinstance(node, ast.Name) and node.id == self.hook_name for node in ast.walk(after)
         ):
             syntax.reject("constructor repair hook is already bound")
@@ -565,31 +593,110 @@ class InstanceRepair:
                 syntax.reject("participant cannot verify the instance field history")
             if pristine is not True:
                 syntax.reject("instance field lacks a pristine history since construction")
-        elif name in self.anchors:
+        elif name in self.anchors or self.adding_init or type(obj) is not self.owner:
             if name in state or any(type(key) is not str for key in state):
-                syntax.reject("non-tail insertion requires a missing ordinary field")
+                syntax.reject("constructor insertion requires a missing ordinary field")
             keys = tuple(key for key in state if key not in self.anchors and key != self.hook_name)
-            if keys[: len(self.original_order)] != self.original_order:
+            if name in self.anchors and keys[: len(self.original_order)] != self.original_order:
                 syntax.reject("the original constructor field order has changed")
+            suffix = self._suffix(type(obj))
+            if tuple(key for key in keys if key in suffix) != suffix:
+                syntax.reject("the downstream subclass field order has changed")
+
+    def _suffix(self, kind):
+        from .repair_subclasses import verify_subclass
+
+        if kind is self.owner:
+            return ()
+        if not any(base is self.owner for base in _mro(kind)):
+            syntax.reject("constructor called on an unrelated receiver")
+        if id(kind) not in self.derived:
+            suffix = verify_subclass(
+                kind,
+                self.owner,
+                self.statements,
+                self.modules,
+                inherited_fields=self.inherited_fields,
+                parent_init=self.parent_init,
+            )
+            self.derived[id(kind)] = kind, suffix
+        return self.derived[id(kind)][1]
+
+    def protects(self, cls, member):
+        if (
+            member != "__init__"
+            and member not in self.layout_names
+            and not any(member in suffix for _, suffix in self.derived.values())
+        ):
+            return False
+        return any(base is self.owner for base in _mro(cls)) or any(
+            base is cls
+            for kind in (self.owner, *(kind for kind, _ in self.derived.values()))
+            for base in _mro(kind)
+        )
+
+    def uses_class_bindings(self, module, changes):
+        if not changes or not self.derived and not self.adding_init:
+            return False
+        enrolled = {id(weak()) for weak, _ in module.repair_classes.values()}
+        bases = {
+            id(base): base
+            for kind in (self.owner, *(kind for kind, _ in self.derived.values()))
+            for base in _mro(kind)
+        }
+        if enrolled.isdisjoint(bases):
+            return False
+        if module.branch or changes.intersection({"super", *self.factories}):
+            return True
+        namespace = syntax.raw_namespace(module.module)
+        for name in changes:
+            value = namespace.get(name)
+            if id(value) in bases or type(value) is ModuleType:
+                return True
+        return any(
+            type(fn := syntax.raw_namespace(base).get("__init__")) is FunctionType
+            and fn.__globals__ is namespace
+            and changes.intersection(fn.__code__.co_names)
+            for base in bases.values()
+        )
+
+    def quiescent(self):
+        for stack in sys._current_frames().values():
+            for frame in _frames(stack):
+                code = frame.f_code
+                if code is self.code:
+                    raise BoxError("unsafe_point", "constructor has an active frame")
+                if code.co_name != "__init__" or not code.co_argcount:
+                    continue
+                obj = frame.f_locals.get(code.co_varnames[0])
+                path = _mro(type(obj))
+                if any(base is self.owner for base in path) and any(
+                    type(fn := syntax.raw_namespace(base).get("__init__")) is FunctionType
+                    and fn.__code__ is code
+                    for base in path
+                ):
+                    raise BoxError("unsafe_point", "derived constructor has an active frame")
 
     def resolve(self, *, applying=False):
         if any(self.layout[name] is not value for name, value in self._layout().items()):
             syntax.reject("constructor field lookup changed after prepare")
-        if syntax.raw_namespace(self.owner).get("__init__") is not self.function:
+        if (
+            not self.adding_init
+            and syntax.raw_namespace(self.owner).get("__init__") is not self.function
+        ):
             syntax.reject("constructor binding changed after prepare")
-        if any(not _builtin_factory(self.function, name) for name in self.factories):
+        if any(not _builtin_factory(self.scope, name) for name in self.factories):
             syntax.reject("a constructor field factory changed after prepare")
+        self.quiescent()
+        self.derived.clear()
+        if self.verify_parent is not None:
+            self.verify_parent()
         if self.function.__code__ is not self.code:
             raise BoxError("binding_mismatch", "constructor changed after prepare")
-        if any(
-            frame.f_code is self.code
-            for stack in sys._current_frames().values()
-            for frame in _frames(stack)
-        ):
-            raise BoxError("unsafe_point", "constructor has an active frame")
         writes = []
         matched = 0
         for obj in _instances(self.root, self.owner):
+            self._suffix(type(obj))
             matched += 1
             for name in self.statements:
                 value = self._value(obj, name)
@@ -603,6 +710,25 @@ class InstanceRepair:
         if applying:
             self.counts = {"instances": matched, "field_writes": len(writes)}
         return writes
+
+    def verify_uninstall(self):
+        self.quiescent()
+        try:
+            if self.adding_init:
+                inherited = next(
+                    syntax.raw_namespace(base)["__init__"]
+                    for base in _mro(self.owner)[1:]
+                    if "__init__" in syntax.raw_namespace(base)
+                )
+                if inherited is not self.function or self.function.__code__ is not self.code:
+                    syntax.reject("inherited constructor changed during repair")
+            self.derived.clear()
+            for obj in _instances(self.root, self.owner):
+                self._suffix(type(obj))
+        except BoxError as exc:
+            raise BoxError(
+                "in_doubt", "cannot prove the live constructor path on uninstall"
+            ) from exc
 
     def _history(self, obj, state, journal):
         key = id(obj)
@@ -652,8 +778,9 @@ class InstanceRepair:
         self._check_previous(obj, state, name)
         history = self._history(obj, state, journal)
         self._remember(history.existing, state, name, value)
-        if name in self.anchors:
-            anchors = self.anchors[name]
+        suffix = self._suffix(type(obj))
+        if name in self.anchors or suffix and name not in self.old_defaults:
+            anchors = self.anchors.get(name, ()) + suffix
             anchor = (
                 anchors[0]
                 if anchors
@@ -668,6 +795,7 @@ class InstanceRepair:
 
     def record(self, obj, name, value):
         # The constructor's following STORE_ATTR uses native field semantics.
+        self._suffix(type(obj))
         state = _state(obj, name, value, self.module_type)
         history = self._history(obj, state, None)
         self._remember(history.constructed, state, name, value, installed_fields=history.existing)
