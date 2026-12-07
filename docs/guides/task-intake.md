@@ -245,13 +245,14 @@ both the initial stage and every stage in `stage_transitions`. When
 `protocol.hot_reload_box` is omitted or `off`, any frozen stage (initial or
 transition) configuring Box settings (`box_search_profile`,
 `box_enrollment_mode`, `box_local_spec` or `box_resident`) is rejected with
-`launch_conflict`. When `protocol.hot_reload_box=screen_only`, at least one
-managed-service stage must configure Box and every Box-configured stage (initial
-and transitions) must match the approved `protocol.box_enrollment_mode` without
-silent downgrade or mode swapping (`registered_profile` vs
-`ad_hoc_local_search_only`). Once approved, `inferrsi session screen-candidates`
-screens `>= 1` committed single-module candidates under an absolute
-`INFERRSI_BOX_LEASE_DIR` (`--box-profile` and optional matching
+`launch_conflict`. When `protocol.hot_reload_box=screen_only`, the initial
+managed-service stage must configure the approved `protocol.box_enrollment_mode`
+(transition-stage-only Box configuration is rejected), and any transition stage
+that configures Box must match that approved mode without silent downgrade or
+mode swapping (`registered_profile` vs `ad_hoc_local_search_only`); cold-only
+transition stages remain allowed. Once approved, `inferrsi session
+screen-candidates` screens `>= 1` committed single-module candidates under an
+absolute `INFERRSI_BOX_LEASE_DIR` (`--box-profile` and optional matching
 `--box-lease-dir` for `registered_profile`; frozen `box_local_spec` without
 `--box-profile` for `ad_hoc_local_search_only`). Screening records remain
 `search_only`; independent cold `session baseline`, `session round` and

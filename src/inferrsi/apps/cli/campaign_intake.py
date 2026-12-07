@@ -172,7 +172,11 @@ def _stage_box_state(stage):
         if valid_local_spec:
             return "ad_hoc_local_search_only"
         return "missing_box_local_spec"
-    return raw_mode
+    return (
+        raw_mode
+        if isinstance(raw_mode, str) and raw_mode.strip()
+        else "invalid_box_enrollment_mode"
+    )
 
 
 def _box_conflicts(plan, conditions, *, lifetime):
@@ -203,25 +207,31 @@ def _box_conflicts(plan, conditions, *, lifetime):
 
     approved_mode = conditions.get(intake.BOX_ENROLLMENT_MODE)
     conflicts = []
-    any_box = False
-    for stage_id, stage in stages:
+    initial_id, initial_stage = stages[0]
+    initial_state = _stage_box_state(initial_stage)
+    if initial_state is None:
+        conflicts.append({
+            "field": intake.HOT_RELOAD_BOX,
+            "approved": "screen_only",
+            "actual": "off",
+            "stage": initial_id,
+        })
+    elif initial_state != approved_mode:
+        conflicts.append({
+            "field": intake.BOX_ENROLLMENT_MODE,
+            "approved": approved_mode,
+            "actual": initial_state,
+            "stage": initial_id,
+        })
+    for stage_id, stage in stages[1:]:
         state = _stage_box_state(stage)
-        if state is None:
-            continue
-        any_box = True
-        if state != approved_mode:
+        if state is not None and state != approved_mode:
             conflicts.append({
                 "field": intake.BOX_ENROLLMENT_MODE,
                 "approved": approved_mode,
                 "actual": state,
                 "stage": stage_id,
             })
-    if not any_box:
-        conflicts.append({
-            "field": intake.HOT_RELOAD_BOX,
-            "approved": "screen_only",
-            "actual": "off",
-        })
     return conflicts
 
 
