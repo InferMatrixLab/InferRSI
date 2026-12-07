@@ -812,6 +812,30 @@ def test_extract_lookup_integers_filters_small_and_non_positive_keys(tmp_path):
         assert "lookup_neighbor_pair" in admitted["l1_plan"]["required_probes"]
         assert admitted["l1_plan"]["lookup_integers"] == keys
 
+    from types import SimpleNamespace
+
+    from inferrsi.harness.evaluator import _static_check as static_check
+
+    fallback_report = SimpleNamespace(
+        findings=[
+            SimpleNamespace(
+                file="kernels/missing.py",
+                line=1,
+                rule_id="PY_HARDCODED_LOOKUP_TABLE",
+                critic_hint="keys -5, 0, 1, 16, 128, 128",
+            ),
+            SimpleNamespace(
+                file="kernels/only_sentinels.py",
+                line=2,
+                rule_id="PY_HARDCODED_LOOKUP_TABLE",
+                critic_hint="keys -1, 0, 1, 8, 16",
+            ),
+        ]
+    )
+    assert static_check._extract_lookup_integers(tmp_path, fallback_report) == {
+        ("kernels/missing.py", 1, "PY_HARDCODED_LOOKUP_TABLE"): [128]
+    }
+
 
 def test_l0_lookup_table_handoff_selects_all_pairs_within_budget(tmp_path):
     from inferrsi.harness.evaluator._qwen2_replay import select_shapes
@@ -927,6 +951,32 @@ def test_lookup_neighbor_pair_fails_closed_when_neighbor_missing_or_over_budget(
     with pytest.raises(CoverageGap, match="lookup_neighbors_outside_sampled_domain"):
         select_shapes(
             over_quota_corpus, over_quota_keys, 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, True
+        )
+
+    overflow45_keys = [40 + i * 4 for i in range(22)] + [42]
+    overflow45_neighbors = [41 + i * 4 for i in range(22)]
+    overflow45_corpus = {
+        "schema_version": 1,
+        "real": _shape_rows([*overflow45_keys, *range(500, 525)]),
+        "non_aligned": _shape_rows([*overflow45_neighbors, *range(600, 635)]),
+        "holdout": _shape_rows(list(range(700, 715))),
+    }
+    with pytest.raises(CoverageGap, match="lookup_neighbors_outside_sampled_domain"):
+        select_shapes(
+            overflow45_corpus, overflow45_keys, 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, False
+        )
+
+    overflow46_keys = [40 + i * 4 for i in range(23)]
+    overflow46_neighbors = [k + 1 for k in overflow46_keys]
+    overflow46_corpus = {
+        "schema_version": 1,
+        "real": _shape_rows([*overflow46_keys, *range(500, 525)]),
+        "non_aligned": _shape_rows([*overflow46_neighbors, *range(600, 635)]),
+        "holdout": _shape_rows(list(range(700, 715))),
+    }
+    with pytest.raises(CoverageGap, match="lookup_neighbors_outside_sampled_domain"):
+        select_shapes(
+            overflow46_corpus, overflow46_keys, 64, l1_gate.DEFAULT_PROBE_THRESHOLDS, True
         )
 
     capped = l1_gate.sample_op_shapes(
