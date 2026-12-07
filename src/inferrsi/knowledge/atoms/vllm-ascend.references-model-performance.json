@@ -236,7 +236,7 @@
   },
   "content": {
     "model-performance.md": {
-      "path": "engines/vllm-ascend/references-model-performance.md"
+      "source_span": true
     }
   }
 }

@@ -91,7 +91,7 @@
   },
   "content": {
     "case.json": {
-      "path": "playbooks/kernel-writing-guide/cases/sglang-gdn-source-contract.json"
+      "source_span": true
     }
   },
   "parts": {

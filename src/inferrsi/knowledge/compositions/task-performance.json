@@ -16,16 +16,16 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "5410bc2f02bee158eed75e193efcca85dc85699b",
+        "commit": "986c356ecd6d4c750d154adf6ec313ed1909ee69",
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
-        "sha256": "73a3df020feb505d93c93bcf6c4f75137647c70d3158c18d232846ec72346b2b"
+        "sha256": "5848e89d493d4006cdb2e1fc47eb3cf1e18e378ee949ee0a230a9f3a6f8b4aed"
       },
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "5410bc2f02bee158eed75e193efcca85dc85699b",
+        "commit": "986c356ecd6d4c750d154adf6ec313ed1909ee69",
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/intake.json",
-        "sha256": "4f5c00ceb11d48fcdf576efb8eb94c2da11123d0bac25f69b28d38e729349210"
+        "sha256": "b39a68bc2605953f6928344948762fda59a99933958ebb563f465c489e1849fb"
       }
     ],
     "applicability": {
@@ -56,7 +56,7 @@
         },
         "procedure": {
           "ref": "package:task-performance-release-procedure",
-          "revision": "sha256:8cc8cef7cba408899733965fa28c62e9323c4e5fc65bd85cb9a4929990226af0",
+          "revision": "sha256:0c3493bf0aaf4e5d65204f3ccdadc53c8b9691bcd8e963bd16fc426d62442e89",
           "requires": [
             "condition",
             "capture"
@@ -64,7 +64,7 @@
         },
         "support": {
           "ref": "package:task-performance-support",
-          "revision": "sha256:9f8c259f60aa16c12a5b4ad553cf05af24483f4f31bed5b4766d71cf5c84121f"
+          "revision": "sha256:f197b196c7112236759c831afc425d4b73803f1ebd2d17cf00309b4ccddf6e04"
         },
         "acceptance": {
           "ref": "package:task-performance-acceptance",
@@ -80,11 +80,11 @@
         },
         "intake-prelude": {
           "ref": "package:task-performance-intake-prelude",
-          "revision": "sha256:45809b6a18b806146f51c900ab1fab19313c7a435b489a0112f1767f42009770"
+          "revision": "sha256:b6e7b1cc09a26bd9bb60dfa28e0f37696133dbd17a3d20ffb3b7e26516eeee6a"
         },
         "intake-spec": {
           "ref": "package:task-performance-intake-schema",
-          "revision": "sha256:881b7d42f78396f8b1ece0ba77c936b08c8a997f0c7d0d7078fe75cce75506f8"
+          "revision": "sha256:e693012f3542bbcd1791c6c530a2453dca5839783bcbed7dd62a7e7cbc6d81ba"
         }
       },
       "routes": {

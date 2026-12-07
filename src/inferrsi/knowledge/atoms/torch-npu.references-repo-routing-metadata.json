@@ -203,7 +203,7 @@
   },
   "content": {
     "repo-routing-metadata.json": {
-      "path": "frameworks/torch-npu/references-repo-routing-metadata.json"
+      "source_span": true
     }
   }
 }

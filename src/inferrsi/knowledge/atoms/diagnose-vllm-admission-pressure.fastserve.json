@@ -61,7 +61,7 @@
   },
   "content": {
     "fastserve.md": {
-      "path": "engines/diagnose-vllm-admission-pressure/references/papers-20261015/notes/fastserve.md"
+      "source_span": true
     }
   }
 }

@@ -271,7 +271,7 @@
   },
   "content": {
     "summarize_decode_records.py": {
-      "path": "engines/project-maya/sub-skills-qualification-scripts-summarize-decode-records.py.txt"
+      "source_span": true
     }
   }
 }

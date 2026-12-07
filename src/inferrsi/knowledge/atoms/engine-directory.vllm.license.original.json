@@ -63,7 +63,7 @@
   },
   "content": {
     "LICENSE": {
-      "path": "engines/vllm/LICENSE"
+      "source_span": true
     }
   }
 }

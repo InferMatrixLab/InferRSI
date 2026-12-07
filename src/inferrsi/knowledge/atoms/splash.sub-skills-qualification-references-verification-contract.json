@@ -210,7 +210,7 @@
   },
   "content": {
     "verification-contract.md": {
-      "path": "engines/splash/sub-skills-qualification-references-verification-contract.md"
+      "source_span": true
     }
   }
 }

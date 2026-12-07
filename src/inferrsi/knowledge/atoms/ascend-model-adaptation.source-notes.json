@@ -91,7 +91,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "platforms/ascend-model-adaptation/references/source-notes.md"
+      "source_span": true
     }
   }
 }

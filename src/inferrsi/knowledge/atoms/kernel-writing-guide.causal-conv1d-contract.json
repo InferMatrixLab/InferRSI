@@ -118,7 +118,7 @@
   },
   "content": {
     "causal-conv1d-contract.md": {
-      "path": "playbooks/kernel-writing-guide/references/causal-conv1d-contract.md"
+      "source_span": true
     }
   }
 }

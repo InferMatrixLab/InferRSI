@@ -91,7 +91,7 @@
   },
   "content": {
     "benchmark-commands.md": {
-      "path": "playbooks/inference-benchmark-design/references/benchmark-commands.md"
+      "source_span": true
     }
   }
 }

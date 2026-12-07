@@ -203,7 +203,7 @@
   },
   "content": {
     "inspect_environment.py": {
-      "path": "frameworks/torch-npu/scripts-inspect-environment.py.txt"
+      "source_span": true
     }
   }
 }

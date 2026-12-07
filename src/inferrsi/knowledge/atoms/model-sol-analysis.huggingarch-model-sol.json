@@ -168,7 +168,7 @@
   },
   "content": {
     "huggingarch-model-sol.md": {
-      "path": "playbooks/model-sol-analysis/references/huggingarch-model-sol.md"
+      "source_span": true
     }
   }
 }

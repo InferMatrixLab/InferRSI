@@ -12,6 +12,7 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_casebooks import assert_empty, canonical, digest, select
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root, write_json
 from tests.knowledge.test_atomic_reader import allow
@@ -40,18 +41,9 @@ def workflow_sources(root, names):
         for path, key in bindings.items():
             identity = nodes[key]["ref"].removeprefix("checkout:")
             atom = Path("atoms", identity + ".json")
-            shutil.copyfile(KNOWLEDGE / atom, author / atom)
-            descriptor = json.loads((author / atom).read_bytes())
-            (resource,) = descriptor["content"].values()
-            body = Path("atoms", resource["path"])
-            (author / body).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(KNOWLEDGE / body, author / body)
-            data = (author / body).read_bytes()
+            data = stage_library_atom(KNOWLEDGE / atom, author, pinned)
             assert RELEASE["files"][path] == {"sha256": digest(data), "bytes": len(data)}
             assert row["required_resources"][path] == digest(data)
-            original = pinned / (LIBRARY + path)
-            original.parent.mkdir(parents=True, exist_ok=True)
-            original.write_bytes(data)
     return author, pinned
 
 

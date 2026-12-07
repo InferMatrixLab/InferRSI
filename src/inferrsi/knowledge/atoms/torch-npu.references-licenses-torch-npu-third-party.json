@@ -210,7 +210,7 @@
   },
   "content": {
     "torch-npu-THIRD-PARTY.txt": {
-      "path": "frameworks/torch-npu/references-licenses-torch-npu-third-party.txt"
+      "source_span": true
     }
   }
 }

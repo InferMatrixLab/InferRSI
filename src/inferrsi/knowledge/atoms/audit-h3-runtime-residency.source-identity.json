@@ -205,7 +205,7 @@
   },
   "content": {
     "source-identity.json": {
-      "path": "engines/h3-c/audit-h3-runtime-residency/references/source-identity.json"
+      "source_span": true
     }
   }
 }

@@ -182,7 +182,7 @@
   },
   "content": {
     "record-schema.md": {
-      "path": "engines/vllm-metal/sub-skills-qualification-references-record-schema.md"
+      "source_span": true
     }
   }
 }

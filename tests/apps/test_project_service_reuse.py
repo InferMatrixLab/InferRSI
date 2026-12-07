@@ -3,11 +3,13 @@
 import copy
 import errno
 import json
+import os
 import shutil
 import stat
 import subprocess
 import sys
 import time
+import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
 from zipfile import ZipFile
@@ -27,6 +29,7 @@ from tests.fixtures.diagnosis import diagnosis_steps
 from tests.fixtures.service_reuse import begin, call, commit, diagnose, rejected, settings, submit
 from tests.fixtures.service_reuse import campaign as campaign
 from tests.fixtures.service_reuse import no_fingerprints as no_fingerprints
+from tests.fixtures.target_review import calibrated_start
 
 
 def read_first_hit(campaign, question):
@@ -1814,6 +1817,212 @@ def test_snapshot_batches_binary_and_empty_git_blobs(campaign):
     assert {p.name: p.read_bytes() for p in (destination / "inputs").iterdir()} == blobs
 
 
+@pytest.mark.parametrize(
+    ("suffix", "listings"), [("", 1), ("x" * 80, 2)], ids=["single-batch", "bounded-arguments"],
+)
+def test_snapshot_batches_tree_lookups_for_explicit_includes(
+    campaign, monkeypatch, suffix, listings,
+):
+    repo = campaign["repo"]
+    payloads = {f"inputs/part {i:03}{suffix}.bin": bytes([i]) * 4096 for i in range(126)}
+    explicit_files = list(reversed(payloads))
+    empty = "inputs/group/empty"
+    executable = "inputs/group/executable-é.bin"
+    payloads.update({empty: b"", executable: b"\0\r\n"})
+    for name, content in {**payloads, "inputs/group-other/undeclared": b"excluded"}.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    (repo / executable).chmod(0o755)
+    subprocess.run(["git", "-C", str(repo), "add", "inputs"], check=True)
+    subprocess.run(["git", "-C", str(repo), "update-index", "--chmod=+x", "--",
+                    executable], check=True)
+    commit(repo)
+    includes = [empty, "inputs/group", *explicit_files, executable, empty]
+    revision = executor.service_revision(repo, includes)
+    (repo / executable).write_bytes(b"uncommitted worktree bytes")
+
+    destination = repo.parent / "snapshot"
+    run = subprocess.run
+    open_path = Path.open
+    commands = []
+    written_paths = []
+
+    def count_restore(argv, **options):
+        commands.append(argv[4])
+        assert "--no-replace-objects" in argv
+        assert options["env"]["GIT_CONFIG_NOSYSTEM"] == "1"
+        assert 0 < options["timeout"] <= 60
+        return run(argv, **options)
+
+    def record_writes(path, mode="r", *args, **kwargs):
+        if mode == "xb" and path.is_relative_to(destination):
+            written_paths.append(path.relative_to(destination).as_posix())
+        return open_path(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", count_restore)
+    monkeypatch.setattr(Path, "open", record_writes)
+    executor.retain_service_revision(
+        repo, destination, includes, revision,
+        private_snapshot=True, deadline=time.monotonic() + 60,
+    )
+    assert written_paths == [empty, executable, *explicit_files]
+    assert {p.relative_to(destination).as_posix(): p.read_bytes()
+            for p in destination.rglob("*") if p.is_file()} == payloads
+    if os.name == "posix":
+        expected_modes = {name: 0o555 if name == executable else 0o444 for name in payloads}
+        assert {name: stat.S_IMODE((destination / name).stat().st_mode)
+                for name in payloads} == expected_modes
+    assert commands == ["ls-tree"] * listings + ["cat-file"]
+
+
+def test_snapshot_preserves_git_literal_pathspecs(campaign):
+    repo = campaign["repo"]
+    (repo / "other.txt").write_bytes(b"selected")
+    subprocess.run(["git", "-C", str(repo), "add", "other.txt"], check=True)
+    commit(repo)
+    revision = executor.service_revision(repo, ["engine.py", "other.txt"])
+    destination = repo.parent / "snapshot"
+    executor.retain_service_revision(
+        repo, destination, ["engine.py", ":(literal)other.txt"], revision,
+    )
+    assert {p.name for p in destination.iterdir()} == {"engine.py", "other.txt"}
+    assert (destination / "other.txt").read_bytes() == b"selected"
+
+
+@pytest.mark.parametrize(
+    ("block_count", "source_mode", "restored_mode"),
+    [(16, 0o755, 0o555), (64, 0o644, 0o444)],
+    ids=["executable-16mib", "regular-64mib"],
+)
+def test_large_blob_restore_uses_bounded_python_memory(
+    campaign, block_count, source_mode, restored_mode,
+):
+    repo = campaign["repo"]
+    inputs = repo / "inputs"
+    inputs.mkdir()
+    large = inputs / "b binary"
+    block = bytes(range(256)) * 4096
+    with large.open("wb") as stream:
+        for _ in range(block_count):
+            stream.write(block)
+    large.chmod(source_mode)
+    (inputs / "a empty").touch()
+    (inputs / "c tail").write_bytes(b"\0\r\n")
+    subprocess.run(["git", "-C", str(repo), "add", "inputs"], check=True)
+    commit(repo)
+    revision = executor.service_revision(repo, ["inputs"])
+    size = large.stat().st_size
+    large.write_bytes(b"uncommitted worktree contents")
+
+    destination = repo.parent / "snapshot"
+    tracemalloc.start()
+    try:
+        executor.retain_service_revision(
+            repo, destination, ["inputs", "inputs/b binary"], revision, private_snapshot=True,
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert peak <= 1024 * 1024, f"Restoring {size} bytes allocated {peak} bytes on the Python heap"
+    restored = destination / "inputs"
+    assert sorted(path.name for path in restored.iterdir()) == ["a empty", "b binary", "c tail"]
+    assert (restored / "a empty").read_bytes() == b""
+    assert (restored / "c tail").read_bytes() == b"\0\r\n"
+    with (restored / "b binary").open("rb") as stream:
+        for _ in range(block_count):
+            assert stream.read(len(block)) == block
+        assert stream.read(1) == b""
+    if os.name == "posix":
+        assert stat.S_IMODE((restored / "b binary").stat().st_mode) == restored_mode
+        assert stat.S_IMODE((restored / "c tail").stat().st_mode) == 0o444
+
+
+@pytest.mark.parametrize("includes", [None, ["model.bin", "Model.bin"]],
+                         ids=["tree-order", "include-order"])
+@pytest.mark.parametrize("fold_names", [False, True], ids=["host-filesystem", "aliased-paths"])
+@pytest.mark.parametrize("large_first", [False, True], ids=["small-first", "large-first"])
+def test_snapshot_case_variant_blobs(campaign, monkeypatch, fold_names, large_first, includes):
+    repo = campaign["repo"]
+    destination = repo.parent / "snapshot"
+    large = b"b" * (8 * 1024 * 1024 + 1)
+    first, second = (large, b"small") if large_first else (b"small", large)
+
+    # Construct a commit without checking out either name, including on case-insensitive hosts.
+    def git(*args, data=None):
+        return subprocess.check_output(
+            ["git", "-C", str(repo), "-c", "user.name=Fixture", "-c",
+             "user.email=fixture@example.invalid", *args], input=data,
+        ).strip()
+
+    tree = git("mktree", data=b"".join(
+        b"100644 blob " + git("hash-object", "-w", "--stdin", data=payload) + b"\t" + name + b"\n"
+        for name, payload in [(b"Model.bin", first), (b"model.bin", second)]
+    ))
+    revision = git("commit-tree", tree.decode("ascii"), "-m", "Case variants").decode("ascii")
+    if fold_names:
+        # Exercise no-clobber on case-sensitive CI as well as the native volume above.
+        safe_path = service_io.safe_path
+        monkeypatch.setattr(
+            service_io, "safe_path", lambda root, name: safe_path(root, name.lower())
+        )
+    marker = repo.parent / "CaseProbe"
+    marker.touch()
+    if fold_names or marker.with_name("caseprobe").exists():
+        with pytest.raises(FileExistsError):
+            executor.retain_service_revision(repo, destination, includes, revision)
+        retained, = destination.iterdir()
+        assert retained.read_bytes() == (first if includes is None else second)
+    else:
+        executor.retain_service_revision(repo, destination, includes, revision)
+        assert (destination / "Model.bin").read_bytes() == first
+        assert (destination / "model.bin").read_bytes() == second
+
+
+@pytest.mark.parametrize(("failure", "error"), [
+    ("git", subprocess.CalledProcessError),
+    ("timeout", TimeoutError),
+    ("short", ValueError),
+    ("long", ValueError),
+])
+def test_large_blob_restore_discards_failed_output(campaign, monkeypatch, failure, error):
+    repo = campaign["repo"]
+    member = repo / "large.bin"
+    size = 8 * 1024 * 1024 + 1
+    with member.open("wb") as stream:
+        stream.truncate(size)
+    subprocess.run(["git", "-C", str(repo), "add", "large.bin"], check=True)
+    commit(repo)
+    revision = executor.service_revision(repo, ["large.bin"])
+    destination = repo.parent / "snapshot"
+    run = subprocess.run
+
+    def fail_after_write(argv, **options):
+        if "cat-file" not in argv:
+            return run(argv, **options)
+        assert "--no-replace-objects" in argv
+        assert options["env"]["GIT_CONFIG_NOSYSTEM"] == "1"
+        assert 0 < options["timeout"] <= 60
+        output = options["stdout"]
+        output.write(b"partial")
+        assert not (destination / "large.bin").exists()
+        if failure == "git":
+            raise subprocess.CalledProcessError(1, argv)
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(argv, options["timeout"])
+        output.truncate(size + 1 if failure == "long" else size - 1)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(subprocess, "run", fail_after_write)
+    with pytest.raises(error):
+        executor.retain_service_revision(
+            repo, destination, ["large.bin"], revision, private_snapshot=True,
+            deadline=time.monotonic() + 60,
+        )
+    assert list(destination.iterdir()) == []
+
+
 @pytest.mark.parametrize("attribute", ["export-ignore", "export-subst"])
 def test_execution_preserves_tree_inputs_despite_export_attributes(campaign, attribute):
     repo = campaign["repo"]
@@ -1838,18 +2047,22 @@ def test_execution_preserves_tree_inputs_despite_export_attributes(campaign, att
 
 
 @pytest.mark.parametrize("invalid", ["missing", "symlink"])
-def test_tree_snapshot_rejects_missing_or_special_declared_input(campaign, invalid):
+@pytest.mark.parametrize("valid", ["engine.py", "included", "."])
+def test_tree_snapshot_rejects_missing_or_special_declared_input(campaign, invalid, valid):
     repo = campaign["repo"]
+    (repo / "included").mkdir()
+    (repo / "included/keep").write_bytes(b"included")
+    subprocess.run(["git", "-C", str(repo), "add", "included"], check=True)
     if invalid == "symlink":
         (repo / invalid).symlink_to("engine.py")
         subprocess.run(["git", "-C", str(repo), "add", invalid], check=True)
-        commit(repo)
+    commit(repo)
     revision = subprocess.check_output(
         ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
     ).strip()
     destination = repo.parent / "snapshot"
     with pytest.raises(ValueError, match="missing|symbolic"):
-        executor.retain_service_revision(repo, destination, ["engine.py", invalid], revision)
+        executor.retain_service_revision(repo, destination, [valid, invalid], revision)
     assert not destination.exists()
 
 
@@ -2429,6 +2642,99 @@ def test_mechanism_declaration_is_refused_in_service_mode(campaign, tmp_path):
     assert state["pending"] is None and not state.get("attempts", [])[1:]
 
 
+@pytest.mark.parametrize(("field", "value"), [("workload", "other workload"), ("requests", 20)])
+def test_service_target_review_checks_workload_under_same_scenario_id(campaign, field, value):
+    args = calibrated_start(campaign["start"])
+    settings = json.loads(campaign["config"].read_text())
+    settings["scenarios"][0][field] = value
+    campaign["config"].write_text(json.dumps(settings))
+    with pytest.raises(SystemExit):
+        main(preparation_arguments(args))
+    assert "not comparable" in campaign["capsys"].readouterr().err
+    assert not campaign["root"].exists()
+
+
+@pytest.mark.parametrize("changed", ["program", "command"])
+def test_service_target_review_rejects_changed_measurement_program(campaign, changed):
+    args = calibrated_start(campaign["start"])
+    program = Path(args[args.index("--protocol") + 1]) / "protocol.py"
+    if changed == "program":
+        program.write_text(program.read_text() + "\nraise RuntimeError('different program')\n")
+    else:
+        config = json.loads(campaign["config"].read_text())
+        config["commands"]["measure"].append("--other-timing-boundary")
+        campaign["config"].write_text(json.dumps(config))
+    with pytest.raises(SystemExit):
+        main(preparation_arguments(args))
+    assert "not comparable" in campaign["capsys"].readouterr().err
+    assert not campaign["root"].exists()
+
+
+@pytest.mark.parametrize(("flag", "other"), [
+    ("--evaluation-prefix", 'allocator --queue "other pool"'),
+    ("--python", "other-python"),
+])
+def test_service_start_rejects_calibration_for_another_launcher(campaign, flag, other):
+    args = calibrated_start(campaign["start"])
+    with pytest.raises(SystemExit):
+        main(preparation_arguments([*args, flag, other]))
+    assert "not comparable" in campaign["capsys"].readouterr().err
+    assert not campaign["root"].exists()
+
+
+@pytest.mark.parametrize(("key", "other"), [
+    ("evaluation_prefix", ["allocator", "--queue", "other pool"]),
+    ("python", "other-python"),
+])
+def test_service_refresh_rejects_calibration_for_another_launcher(campaign, key, other):
+    args = campaign["start"] = calibrated_start(campaign["start"])
+    begin(campaign)
+    root = campaign["root"]
+    plan = json.loads((root / "plan.json").read_bytes())
+    context = plan["target_review"]["context"]
+    assert context["python"] == plan["python"]
+    assert context["evaluation_prefix"] == plan["evaluation_prefix"]
+
+    review = Path(args[args.index("--target-review") + 1])
+    receipt = review.with_suffix(".calibration.json")
+    data = json.loads(receipt.read_bytes())
+    conditions = {**context["conditions"], "id": "new-machine", "topology": "other"}
+    data["context"].update(conditions=conditions)
+    data["context"][key] = other
+    receipt.write_text(json.dumps(data))
+    condition_file = root.parent / "conditions.json"
+    condition_file.write_text(json.dumps(conditions))
+    before = (root / "state.json").read_bytes()
+    with pytest.raises(SystemExit):
+        main(["session", "refresh-references", "--session", str(root), "--reason", "New machine",
+              "--conditions", str(condition_file), "--target-review", str(review)])
+    assert "not comparable" in campaign["capsys"].readouterr().err
+    assert (root / "state.json").read_bytes() == before
+
+
+def test_service_target_review_respects_any_gain_and_condition_binding(campaign):
+    args = campaign["start"] = calibrated_start(campaign["start"])
+    path = Path(args[args.index("--target-review") + 1]).with_suffix(".calibration.json")
+    receipt = json.loads(path.read_text())
+    receipt["objectives"]["a"]["attainable_value"] = 99
+    path.write_text(json.dumps(receipt))
+    decisions = call(campaign, "start")["target_review"]["objectives"]
+    assert decisions["a"]["decision"] == "outside_attainable_range"
+    assert decisions["b"]["decision"] == "supported"
+    call(campaign, "baseline")
+    root = campaign["root"]
+    before = (root / "state.json").read_bytes()
+    conditions = {**settings()["conditions"], "id": "new-machine", "topology": "other"}
+    changed = root.parent / "changed.json"
+    changed.write_text(json.dumps(conditions))
+    with pytest.raises(SystemExit):
+        main(["session", "refresh-references", "--session", str(root), "--reason", "New host",
+              "--conditions", str(changed), "--target-review",
+              args[args.index("--target-review") + 1]])
+    assert "not comparable" in campaign["capsys"].readouterr().err
+    assert (root / "state.json").read_bytes() == before
+
+
 def test_service_start_compares_approved_gates_and_full_configuration(campaign):
     from tests.fixtures.campaign_intake import approved_start
 
@@ -2437,6 +2743,7 @@ def test_service_start_compares_approved_gates_and_full_configuration(campaign):
     changed = settings()
     changed["quality"]["threshold"] = 0
     campaign["config"].write_text(json.dumps(changed))
+    calibrated_start(campaign["start"])
     assert main(args) == 2
     blocked = json.loads(campaign["capsys"].readouterr().out)
     assert blocked["reason"] == "launch_conflict"
@@ -2444,10 +2751,12 @@ def test_service_start_compares_approved_gates_and_full_configuration(campaign):
     changed = settings()
     changed["sampling"]["final"]["warmups"] += 1
     campaign["config"].write_text(json.dumps(changed))
+    calibrated_start(campaign["start"])
     assert main(args) == 2
     assert json.loads(campaign["capsys"].readouterr().out)["reason"] == "launch_changed"
     assert not campaign["root"].exists()
     campaign["config"].write_text(json.dumps(original))
+    calibrated_start(campaign["start"])
     assert main(args) == 0
     plan = service_io.read(campaign["root"] / "plan.json")
     assert (campaign["root"] / plan["intake_receipt"]).is_file()
@@ -2624,12 +2933,14 @@ def test_service_scores_in_the_approved_quality_unit(campaign, mode, baseline, l
     changed = copy.deepcopy(config)
     changed["quality"]["unit"] = "fraction"
     campaign["config"].write_text(json.dumps(changed))
+    calibrated_start(campaign["start"])
     assert main(args) == 2
     blocked = json.loads(campaign["capsys"].readouterr().out)
     assert blocked["reason"] == "launch_conflict"
     assert blocked["conflicts"] == [
         {"field": "protocol.quality_unit", "approved": "%", "actual": "fraction"}]
     campaign["config"].write_text(json.dumps(config))
+    calibrated_start(campaign["start"])
     assert main(args) == 0
     campaign["capsys"].readouterr()
     frozen = service_io.read(campaign["root"] / "plan.json")["evaluation_settings"]

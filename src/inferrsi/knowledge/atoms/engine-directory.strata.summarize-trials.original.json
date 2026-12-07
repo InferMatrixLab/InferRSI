@@ -63,7 +63,7 @@
   },
   "content": {
     "summarize_trials.py.txt": {
-      "path": "engines/strata/scripts/summarize_trials.py.txt"
+      "source_span": true
     }
   }
 }

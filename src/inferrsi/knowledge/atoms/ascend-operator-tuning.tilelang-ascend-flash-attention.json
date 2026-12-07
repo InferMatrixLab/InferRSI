@@ -95,7 +95,7 @@
   },
   "content": {
     "tilelang-ascend-flash-attention.md": {
-      "path": "platforms/ascend-operator-tuning/references/tilelang-ascend-flash-attention.md"
+      "source_span": true
     }
   }
 }

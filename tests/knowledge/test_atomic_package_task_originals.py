@@ -1,5 +1,4 @@
 import hashlib
-import json
 import shutil
 from pathlib import Path
 
@@ -8,6 +7,7 @@ import pytest
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import PUBLIC_TASKS, InstalledGeneration
 from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
+from tests.knowledge.pinned_library_fixtures import read_v034_library_original
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import RELEASE, allow
 
@@ -49,14 +49,13 @@ def task_originals(tmp_path_factory):
     shutil.copytree(RELEASE_ROOT, release)
     for slug, size, digest in ORIGINALS:
         descriptor = ATOMS / f"skill-library.v0-3-4.{slug}.json"
-        relative = json.loads(descriptor.read_bytes())["content"]["SKILL.md"]["path"]
-        raw = (ATOMS / relative).read_bytes()
+        raw = read_v034_library_original(f"tasks/{slug}/SKILL.md")
         assert len(raw) == size
         assert hashlib.sha256(raw).hexdigest() == digest
         shutil.copyfile(descriptor, authors / "atoms" / descriptor.name)
-        for destination in (authors / "atoms" / relative, release / SOURCE / slug / "SKILL.md"):
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(raw)
+        destination = release / SOURCE / slug / "SKILL.md"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(raw)
 
     target = root / "installed"
     generation = build_generation(authors, target, source_roots={RELEASE: release}, permits=allow)

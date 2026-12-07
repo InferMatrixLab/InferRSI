@@ -19,7 +19,11 @@ import hashlib
 import json
 import math
 
-from ...harness.evaluator import validate_quality_unit, validate_reference_guard
+from ...harness.evaluator import (
+    refresh_final_baseline,
+    validate_quality_unit,
+    validate_reference_guard,
+)
 from . import task_input
 
 SCHEMA_VERSION = 1
@@ -28,6 +32,8 @@ COMPARISON = "protocol.comparison"
 REFERENCE_GUARD = "protocol.reference_guard"
 EXECUTION_PROTOCOL = "protocol.execution_protocol"
 SERVICE_LIFECYCLE = "protocol.service_lifecycle"
+HOT_RELOAD_BOX = "protocol.hot_reload_box"
+BOX_ENROLLMENT_MODE = "protocol.box_enrollment_mode"
 
 STAGES = (
     "read_only_preparation",
@@ -153,6 +159,16 @@ def validate_spec(spec: object) -> list[dict]:
             bad(f"{where}.options", "must be an array of {value, hint} objects")
         if "user_choice" in field and type(field["user_choice"]) is not bool:
             bad(f"{where}.user_choice", "must be a boolean")
+        if "optional" in field and type(field["optional"]) is not bool:
+            bad(f"{where}.optional", "must be a boolean")
+        if "default" in field:
+            if not field.get("optional"):
+                bad(f"{where}.default", "requires optional: true")
+            elif not any(item["field"].startswith(f"{where}.") for item in problems):
+                try:
+                    _typed_value(field, field["default"])
+                except IntakeError as exc:
+                    bad(f"{where}.default", str(exc))
         when = field.get("required_when")
         if when is not None and (
             not isinstance(when, dict) or not isinstance(when.get("field"), str)
@@ -518,6 +534,9 @@ def _applicable(record: dict, field: dict) -> bool:
         entry = _entry(record, when["field"])
         if entry.get("value") != when.get("equals"):
             return False
+        return True
+    if field.get("optional") and field["path"] not in record["fields"]:
+        return False
     return True
 
 
@@ -596,16 +615,89 @@ def _service_quality_line(quality: dict, unit: str) -> str:
             "for the current comparison epoch)")
 
 
+def _target_description(metric, unit, direction, kind, value, reference):
+    target = str(value).removesuffix(".0")
+    if kind == "relative_improvement_pct":
+        return f"{metric}: improve by at least {target}% over {reference}"
+    comparison = "<=" if direction == "minimize" else ">="
+    return f"{metric} {comparison} {target} {unit}"
+
+
+def _primary_objective(settings: dict) -> dict:
+    return next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
+
+
+def _candidate_gates(settings: dict, launch: dict) -> dict:
+    units = {"relative_percent": "%", "percentage_point": "percentage points"}
+    gains = [
+        f"{obj['id']}: {obj['gain_threshold']} "
+        f"{units.get(obj['threshold_type'], obj['unit'])} "
+        "improvement over the current comparison parent"
+        for obj in settings["objectives"] if obj["gain"]
+    ]
+    summary = {"candidate_gains": gains}
+    if "candidate_min_improvement_pct" in launch:
+        primary = _primary_objective(settings)
+        reference = ("the current comparison parent" if refresh_final_baseline(launch)
+                     else "the initial reference")
+        percent = str(launch["candidate_min_improvement_pct"]).removesuffix(".0")
+        summary["candidate_prefilter"] = (
+            f"{primary['id']} ({primary['key']}): at least {percent}% improvement "
+            f"over {reference} before quality evaluation"
+        )
+    return summary
+
+
+def _service_performance_brief(launch: dict) -> dict:
+    try:
+        settings = launch["evaluation_settings"]
+        transitions = launch.get("stage_transitions", [])
+        gates = _candidate_gates(settings, launch)
+        if transitions:
+            initial = settings["staged_evaluation"]["initial_stage_id"]
+            stages = [{"stage_id": initial, **gates}]
+            for row in transitions:
+                stage_gates = _candidate_gates(row["settings"], launch)
+                stages.append({"stage_id": row["stage_id"], **stage_gates})
+            gates = {"candidate_stages": stages}
+            settings = transitions[-1]["settings"]
+        final = _primary_objective(settings)
+        target = launch["performance_target"]
+        reference = (
+            "the baseline remeasured for the final retest"
+            if refresh_final_baseline(launch) else "the pinned baseline"
+        )
+        performance = _target_description(
+            final["key"], final["unit"], final["direction"],
+            target["target_kind"], target["target_value"], reference,
+        )
+        final_minima = [
+            _target_description(
+                f"{obj['id']} ({obj['key']})", obj["unit"], obj["direction"],
+                "relative_improvement_pct", obj["final_min_improvement_pct"], reference,
+            )
+            for obj in settings["objectives"] if "final_min_improvement_pct" in obj
+        ]
+        if final_minima:
+            gates["final_minima"] = final_minima
+        if transitions:
+            direction = ("higher is better" if final["direction"] == "maximize"
+                         else "lower is better")
+            stage_id = transitions[-1]["stage_id"]
+            performance += f" (stage {stage_id}, objective {final['id']}, {direction})"
+        return {"performance_target": f"Independent final retest: {performance}", **gates}
+    except (KeyError, IndexError, StopIteration, TypeError) as exc:
+        raise IntakeError("invalid_record", "Invalid bound service performance gates") from exc
+
+
 def _performance_brief(record: dict, spec: dict) -> dict:
     values = {field["path"]: _coerce(field, record["fields"][field["path"]]["value"])
               for field in spec["fields"] if _applicable(record, field)}
-    metric = values["acceptance.metric_key"]
-    target = str(values["protocol.target_value"]).removesuffix(".0")
-    if values["protocol.target_kind"] == "relative_improvement_pct":
-        performance = f"{metric}: improve by at least {target}% over the pinned baseline"
-    else:
-        comparison = "<=" if values["acceptance.direction"] == "minimize" else ">="
-        performance = f"{metric} {comparison} {target} {values['acceptance.metric_unit']}"
+    performance = _target_description(
+        values["acceptance.metric_key"], values["acceptance.metric_unit"],
+        values["acceptance.direction"], values["protocol.target_kind"],
+        values["protocol.target_value"], "the pinned baseline",
+    )
     operators = {"at_least": ">=", "at_most": "<=", "equal": "="}
     operator = operators[values["protocol.quality_comparator"]]
     limit = str(values["protocol.quality_limit"]).removesuffix(".0")
@@ -614,10 +706,28 @@ def _performance_brief(record: dict, spec: dict) -> dict:
     brief = {"record_id": record["record_id"], "revision": record["revision"],
              "task": record["task"], "performance_target": performance, "quality_gate": quality,
              "benchmark": values["protocol.quality_benchmark"], "conditions": values}
+    if values.get(HOT_RELOAD_BOX) == "screen_only":
+        enrollment_mode = values[BOX_ENROLLMENT_MODE]
+        brief["box_screening"] = {
+            "mode": "screen_only",
+            "enrollment_mode": enrollment_mode,
+            "qualification": "search_only",
+            "no_silent_downgrade": True,
+            "cold_baseline_required": True,
+            "cold_final_required": True,
+            "summary": (
+                f"Box hot-reload screening ({enrollment_mode}) is limited to search_only "
+                "candidate screening with no silent downgrade; independent cold baseline, "
+                "round confirmation and final retest remain mandatory."
+            ),
+        }
     if "campaign_launch" in record:
         brief["campaign_launch"] = record["campaign_launch"]
         service_quality = _bound_service_quality(record)
         if service_quality:
+            launch = record["campaign_launch"]
+            if "performance_target" in launch:
+                brief.update(_service_performance_brief(launch))
             brief["quality_gate"] = _service_quality_line(
                 service_quality, values["protocol.quality_unit"])
             values["protocol.quality_mode"] = service_quality["mode"]
@@ -830,6 +940,7 @@ def answer(record: dict, spec: dict, *, question_id: str, value: object = None,
 
 def summary(record: dict, spec: dict, *, frozen: dict | None = None) -> dict:
     """A readable confirmation summary: sources, proposals, unknowns and next steps."""
+    record = reconcile_record(record, spec)
     spec = _record_spec(record, spec)
     view = evaluate(record, spec, frozen=frozen)
     confirmed, proposed, unknown = {}, {}, []
@@ -837,6 +948,8 @@ def summary(record: dict, spec: dict, *, frozen: dict | None = None) -> dict:
         path = field["path"]
         entry = view["fields"].get(path, {})
         status = entry.get("status", "unknown")
+        if field.get("optional") and not _applicable(record, field):
+            continue
         if status == "confirmed":
             confirmed[path] = entry.get("value")
         elif status in ("proposed", "assumed"):

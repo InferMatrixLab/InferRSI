@@ -117,7 +117,7 @@
   },
   "content": {
     "inspect_contract.py": {
-      "path": "engines/lithos-metal/scripts-inspect-contract.py.txt"
+      "source_span": true
     }
   }
 }

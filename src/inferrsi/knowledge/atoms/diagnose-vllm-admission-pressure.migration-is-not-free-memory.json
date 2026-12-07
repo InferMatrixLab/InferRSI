@@ -61,7 +61,7 @@
   },
   "content": {
     "migration-is-not-free-memory.md": {
-      "path": "engines/diagnose-vllm-admission-pressure/references/papers-20261015/cases/migration-is-not-free-memory.md"
+      "source_span": true
     }
   }
 }

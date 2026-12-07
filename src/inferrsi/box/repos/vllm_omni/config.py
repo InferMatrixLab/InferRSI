@@ -64,8 +64,10 @@ def _normalize_mapping(
 class VllmOmniConfig:
     """Configuration for an owned native ``vllm serve --omni`` Diffusion Box instance.
 
-    Pilot scope is a single diffusion stage (``stage_id=0``) with single-device
-    eager execution (``num_gpus=1``) and explicit ``distributed_executor_backend="mp"``.
+    Pilot scope is a single diffusion stage (``stage_id=0``) with eager execution,
+    one replica spread over ``num_gpus`` ranks, and explicit
+    ``distributed_executor_backend="mp"``. Data-parallel replicas and HSDP weight
+    sharding are refused by the topology guard.
     Policy constraints (``allowed_modules``, ``allowed_targets``, ``source_roots``,
     ``expected_versions``) are opt-in; when omitted, the adapter records observed
     runtime metadata without blocking startup.
@@ -130,7 +132,7 @@ class VllmOmniConfig:
             object.__setattr__(self, name, value)
 
     def effective_engine_args(self) -> dict[str, Any]:
-        """Merge caller overrides over single-device eager diffusion defaults."""
+        """Merge caller overrides over eager diffusion defaults."""
         merged: dict[str, Any] = {
             "model": self.model,
             "enforce_eager": True,

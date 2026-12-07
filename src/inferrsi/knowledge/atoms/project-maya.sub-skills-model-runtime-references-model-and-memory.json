@@ -271,7 +271,7 @@
   },
   "content": {
     "model-and-memory.md": {
-      "path": "engines/project-maya/sub-skills-model-runtime-references-model-and-memory.md"
+      "source_span": true
     }
   }
 }

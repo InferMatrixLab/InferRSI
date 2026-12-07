@@ -32,7 +32,7 @@ def test_scoped_sealed_find_and_read(session, tmp_path, monkeypatch, capsys):
     write_json(descriptor_path, descriptor)
     generation = build_release(author, tmp_path / "_atomic", permits=allow)
     monkeypatch.setattr(atomic_generation, "__file__", str(
-        tmp_path / "knowledge" / "atomic_generation.py",
+        tmp_path / "knowledge" / "atomic" / "generation.py",
     ))
     monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", generation)
 

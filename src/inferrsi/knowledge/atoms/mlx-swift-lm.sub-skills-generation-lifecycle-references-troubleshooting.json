@@ -175,7 +175,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/mlx-swift-lm/sub-skills-generation-lifecycle-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

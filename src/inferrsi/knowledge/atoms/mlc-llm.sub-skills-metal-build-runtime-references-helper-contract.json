@@ -177,7 +177,7 @@
   },
   "content": {
     "helper-contract.md": {
-      "path": "engines/mlc-llm/sub-skills-metal-build-runtime-references-helper-contract.md"
+      "source_span": true
     }
   }
 }

@@ -69,7 +69,7 @@
   },
   "content": {
     "qwen38_checkpoint.py": {
-      "path": "playbooks/model-sol-analysis/scripts/qwen38_checkpoint.py"
+      "source_span": true
     }
   }
 }

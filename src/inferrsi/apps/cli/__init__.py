@@ -13,8 +13,8 @@ from pathlib import Path
 
 from ...contracts.runspec import revision_matches as _revision_matches
 from ...harness.records.knowledge_capture import empty_collect_summary
-from ...knowledge.catalog import BACKENDS, get_knowledge, list_knowledge
-from ...knowledge.knowledge_operations import KnowledgeReader
+from ...knowledge.atomic.knowledge_operations import KnowledgeReader
+from ...knowledge.atomic.source_catalog import BACKENDS, get_knowledge, list_knowledge
 from ..host.prepared_environment import inspect_environment
 from ..legacy.reporting import write_report
 from ..workflows.campaign import create_campaign
@@ -60,8 +60,8 @@ def run_find(args, *, bundled_seal: str | None = None):
             raise ValueError("--external-source mindie-agent requires --backend ascend")
         if args.platform:
             raise ValueError("--platform applies to CANNBot. MindIE uses the approved domain.")
-    from ...knowledge.atomic_generation import GENERATION_SELECTOR
-    from ...knowledge.knowledge_find import find
+    from ...knowledge.atomic.generation import GENERATION_SELECTOR
+    from ...knowledge.atomic.knowledge_find import find
     from .atomic_knowledge import AtomicKnowledgeCLI
 
     release_default = bundled_seal is None and GENERATION_SELECTOR not in os.environ
@@ -118,12 +118,12 @@ def run_find(args, *, bundled_seal: str | None = None):
     coordinate = None
     index = None
     if args.searchspace_coordinate is not None:
-        from ...knowledge.searchspace_index import load_searchspace_coordinate
+        from ...knowledge.atomic.searchspace_index import load_searchspace_coordinate
 
         coordinate = load_searchspace_coordinate(args.skill_root, *args.searchspace_coordinate)
         index = coordinate.index
     elif args.show_searchspace_coordinates:
-        from ...knowledge.searchspace_index import load_searchspace_index_for_skill_root
+        from ...knowledge.atomic.searchspace_index import load_searchspace_index_for_skill_root
 
         index = load_searchspace_index_for_skill_root(
             args.skill_root, option="--show-searchspace-coordinates",
@@ -200,8 +200,130 @@ def _ranking_configuration(path: Path) -> dict:
     return configuration
 
 
-def _optimization_session(args, *, complete_project=None):
+def _box_search_profile(path: Path):
+    """Read and validate one enrolled BoxSearchProfile JSON file."""
+    from ...harness.executor.serving.box_search import BoxSearchProfile
+
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("--box-profile must name a regular JSON file")
+    with path.open("rb") as stream:
+        raw = stream.read(65537)
+    if len(raw) > 65536:
+        raise ValueError("--box-profile exceeds 64 KiB")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
+        raise ValueError("--box-profile must contain a UTF-8 JSON object") from error
+    if not isinstance(payload, dict):
+        raise ValueError("--box-profile must contain a UTF-8 JSON object")
+    expected = {field.name for field in fields(BoxSearchProfile)}
+    if set(payload) != expected:
+        missing = sorted(expected - set(payload))
+        extra = sorted(set(payload) - expected)
+        detail = []
+        if missing:
+            detail.append("missing " + ", ".join(missing))
+        if extra:
+            detail.append("unexpected " + ", ".join(extra))
+        raise ValueError("--box-profile fields do not match BoxSearchProfile ("
+                         + "; ".join(detail) + ")")
+    for key in (
+        "id", "qualification", "device", "conditions_digest", "protocol_digest",
+        "module", "module_path", "workload", "participant",
+    ):
+        value = payload[key]
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"--box-profile field {key!r} must be a non-empty string")
+    targets = payload["targets"]
+    if (
+        not isinstance(targets, list)
+        or not targets
+        or any(not isinstance(item, str) or not item.strip() for item in targets)
+    ):
+        raise ValueError("--box-profile field 'targets' must be a non-empty string list")
+    reset_items = payload["reset_items"]
+    if (
+        not isinstance(reset_items, list)
+        or any(not isinstance(item, str) or not item.strip() for item in reset_items)
+    ):
+        raise ValueError("--box-profile field 'reset_items' must be a string list")
+    warmup = payload["warmup_requests"]
+    if type(warmup) is not int or warmup < 0:
+        raise ValueError("--box-profile field 'warmup_requests' must be a nonnegative integer")
+    return BoxSearchProfile(
+        id=payload["id"],
+        qualification=payload["qualification"],
+        device=payload["device"],
+        conditions_digest=payload["conditions_digest"],
+        protocol_digest=payload["protocol_digest"],
+        module=payload["module"],
+        module_path=payload["module_path"],
+        targets=tuple(targets),
+        workload=payload["workload"],
+        workload_input=payload["workload_input"],
+        reset_items=tuple(reset_items),
+        warmup_requests=warmup,
+        participant=payload["participant"],
+    )
+
+
+def _session_box_enrollment_mode(session: Path | None) -> str | None:
+    if session is None:
+        return None
+    plan_path = session / "plan.json"
+    if plan_path.is_symlink() or not plan_path.is_file():
+        return None
+    try:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(plan, dict):
+        return None
+    settings = plan.get("evaluation_settings")
+    if not isinstance(settings, dict):
+        return None
+    mode = settings.get("box_enrollment_mode")
+    return mode if isinstance(mode, str) else None
+
+
+def _box_search_runtime(args):
+    if getattr(args, "session_action", None) != "screen-candidates":
+        return None, None
+    profile_paths = getattr(args, "box_profiles", None)
+    lease_dir = getattr(args, "box_lease_dir", None)
+    enrollment_mode = _session_box_enrollment_mode(getattr(args, "session", None))
+    from ...harness.executor.device_lease import (
+        BOX_LEASE_DIR_ENV,
+        DeviceLease,
+        resolve_box_lease_dir,
+    )
+
+    if enrollment_mode == "ad_hoc_local_search_only":
+        if profile_paths:
+            raise ValueError("--box-profile cannot be combined with ad_hoc_local_search_only")
+        if lease_dir is None and os.environ.get(BOX_LEASE_DIR_ENV) is None:
+            return None, None
+        return None, DeviceLease(resolve_box_lease_dir(lease_dir, require_env=True))
+    if not profile_paths and lease_dir is None:
+        return None, None
+    if not profile_paths:
+        raise ValueError("--box-lease-dir requires --box-profile")
+    resolved_lease = resolve_box_lease_dir(lease_dir, require_env=True)
+    profiles = {}
+    for path in profile_paths:
+        profile = _box_search_profile(path)
+        profiles[profile.registration] = profile
+    return profiles, DeviceLease(resolved_lease)
+
+
+def _optimization_session(
+    args, *, complete_project=None,
+    box_search_profiles=None, box_search_lease=None, cancellation=None,
+):
     from ..workflows.session import run
+
+    if box_search_profiles is None and box_search_lease is None:
+        box_search_profiles, box_search_lease = _box_search_runtime(args)
 
     with warnings.catch_warnings(record=True) as emitted:
         warnings.simplefilter("always", DeprecationWarning)
@@ -210,6 +332,9 @@ def _optimization_session(args, *, complete_project=None):
             round_receipt=getattr(args, "round_receipt", None),
             cannbot_platform=getattr(args, "cannbot_platform", None),
             complete_project=complete_project,
+            box_search_profiles=box_search_profiles,
+            box_search_lease=box_search_lease,
+            cancellation=cancellation,
         )
     for warning in emitted:
         if issubclass(warning.category, DeprecationWarning):
@@ -285,7 +410,7 @@ def _fixed_attempt_command(args) -> int:
 
 
 def _include_legacy_catalog(bundled_seal: str | None) -> bool:
-    from ...knowledge.atomic_generation import GENERATION_SELECTOR, RELEASE_INTAKE_PIN
+    from ...knowledge.atomic.generation import GENERATION_SELECTOR, RELEASE_INTAKE_PIN
 
     return (
         bundled_seal is None
@@ -297,7 +422,7 @@ def _include_legacy_catalog(bundled_seal: str | None) -> bool:
 def _knowledge_reader(args, *, include_package: bool = True) -> KnowledgeReader:
     root = args.skill_root
     if getattr(args, "installed_library", False):
-        from ...knowledge.knowledge_find import installed_skill_root
+        from ...knowledge.atomic.knowledge_find import installed_skill_root
 
         root = installed_skill_root()
     return knowledge_reader(skill_root=root, store_root=args.store, include_package=include_package)
@@ -416,7 +541,7 @@ def _print_external(result: dict) -> None:
 
 
 def _print_decision_link(entry: dict) -> None:
-    from ...knowledge.knowledge_find import shell_command
+    from ...knowledge.atomic.knowledge_find import shell_command
 
     card = entry.get("decision_card")
     if card and "open_argv" in card:
@@ -673,6 +798,16 @@ def main(
         supplied = vars(args).pop(SUPPLIED, ())
         task = _plan_run_task(command_parser(argument_parser, args.command), args, supplied)
     try:
+        if args.command == "video-quality":
+            from ..workflows.video_quality import command as video_quality_command
+
+            _print(video_quality_command(args))
+            return 0
+        if args.command == "profile":
+            from .profile import report
+
+            _print(report(args))
+            return 0
         if args.command == "evaluate":
             from .evaluate import dispatch
 
@@ -753,6 +888,16 @@ def main(
 
                 _print(compare_command(args))
                 return 0
+            if args.benchmark_action == "indexer-compare":
+                from ..workflows.indexer_comparison import indexer_compare_command
+
+                _print(indexer_compare_command(args, bundled_seal=bundled_seal))
+                return 0
+            if args.benchmark_action == "indexer-evolve":
+                from ..workflows.indexer_evolution import indexer_evolve_command
+
+                _print(indexer_evolve_command(args, bundled_seal=bundled_seal))
+                return 0
             if args.benchmark_action == "session":
                 return _session_command(args)
             if args.benchmark_action == "external":
@@ -778,7 +923,7 @@ def main(
         if args.command == "skills":
             # Optional dependencies load only for the skills command; the core
             # CLI stays independent of them.
-            from ...knowledge.skill_catalog import (
+            from ...knowledge.atomic.skill_catalog import (
                 get_skill,
                 primary_task_instructions,
                 skill_instructions,
@@ -831,6 +976,11 @@ def main(
             from .atomic_knowledge import AtomicKnowledgeCLI
 
             atomic = AtomicKnowledgeCLI.for_request(bundled_seal)
+            if args.command == "knowledge" and args.knowledge_action == "navigation":
+                if atomic is None:
+                    raise ValueError("Knowledge navigation requires a sealed installed library")
+                _print(atomic.navigation())
+                return 0
             lookup_record = atomic.records.catalog_record if atomic is not None else get_knowledge
             catalog_records = atomic.records.catalog_records() if atomic is not None else None
         if args.command == "knowledge":
@@ -877,6 +1027,56 @@ def main(
                 )
             else:
                 _print_find(result)
+            return 0
+        if args.command == "catalog-select":
+            from ...knowledge.atomic.catalog import open_catalog_selection
+            from ...knowledge.atomic.catalog_selection import encoded
+            from ..workflows.catalog_selection import (
+                complete_catalog_selection,
+                confirm_catalog_evidence,
+                prepare_catalog_selection,
+            )
+
+            catalog = open_catalog_selection(
+                skill_root=args.skill_root, store_root=args.store, bundled_seal=bundled_seal,
+            )
+            conditions = (json.loads(args.conditions.read_text(encoding="utf-8"))
+                          if args.conditions else {})
+            scope = {"backend": args.backend, "kinds": tuple(args.kinds.split(","))}
+            token_counter = None
+            if args.tokenizer:
+                try:
+                    import tiktoken
+                except ImportError as exc:
+                    raise ValueError("--tokenizer requires the optional tiktoken package") from exc
+                encoding = tiktoken.get_encoding(args.tokenizer)
+                def token_counter(text):
+                    return len(encoding.encode(text, disallowed_special=()))
+            prepared = prepare_catalog_selection(
+                catalog, args.query, token_budget=args.token_budget,
+                reserved_tokens=args.reserved_tokens, conditions=conditions,
+                token_counter=token_counter, tokenizer=args.tokenizer, projection=args.projection,
+                priority_questions=args.priority_question, **scope,
+            )
+            if args.selection and prepared["status"] != "fallback":
+                selection = json.loads(args.selection.read_text(encoding="utf-8"))
+                result = complete_catalog_selection(
+                    catalog, prepared, selection, conditions=conditions,
+                    context_bytes=args.context_bytes, expansion_depth=args.expansion_depth,
+                    expansion_items=args.expansion_items, expansion_bytes=args.expansion_bytes,
+                    priority_questions=args.priority_question, **scope,
+                )
+                result["retrieval"]["model"] = {
+                    "id": selection.get("model", "unknown"), "calls": None,
+                    "usage": selection.get("usage"), "provenance": "caller-reported",
+                    "prompt_version": prepared["prompt_version"],
+                    "accounting": prepared["accounting"],
+                }
+                if "assessments" in selection:
+                    result = confirm_catalog_evidence(result, selection["assessments"])
+                _print(result)
+            else:
+                print(encoded(prepared).decode())
             return 0
         if args.command == "collect":
             from .atomic_knowledge import AtomicKnowledgeCLI
@@ -1276,5 +1476,11 @@ def main(
             0 if status.get("verdict") == "PASS" else (1 if status.get("verdict") == "FAIL" else 2)
         )
     except (OSError, ValueError, json.JSONDecodeError, sqlite3.Error) as exc:
+        if args.command == "catalog-select":
+            from ...knowledge.atomic.catalog_selection import SelectionError
+
+            if isinstance(exc, SelectionError):
+                error = {"error": {"code": exc.code, "message": str(exc)}}
+                argument_parser.exit(2, json.dumps(error) + "\n")
         argument_parser.error(str(exc))
     return 2

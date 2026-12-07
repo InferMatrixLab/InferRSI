@@ -104,7 +104,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "engines/audit-afd-p2p-exchanges/references-source-notes.md"
+      "source_span": true
     }
   }
 }

@@ -177,7 +177,7 @@
   },
   "content": {
     "native-evidence.md": {
-      "path": "engines/mlc-llm/sub-skills-metal-build-runtime-references-native-evidence.md"
+      "source_span": true
     }
   }
 }

@@ -69,7 +69,7 @@
   },
   "content": {
     "model_sol.py": {
-      "path": "playbooks/model-sol-analysis/scripts/model_sol.py"
+      "source_span": true
     }
   }
 }

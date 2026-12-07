@@ -206,6 +206,7 @@ def test_unstructured_diagnosis_keeps_only_the_raw_summary(tmp_path: Path, summa
     evidence = tmp_path / "summary.txt"
     evidence.write_text(summary, encoding="utf-8")
     assert diagnosis_draft("decode tail", evidence) == {
+        "source": "caller_supplied",
         "bottleneck": "decode tail",
         "measurement_summary": summary.strip(),
     }
@@ -232,6 +233,7 @@ def test_diagnosis_draft_attaches_fields_only_when_structured(tmp_path: Path):
     structured = tmp_path / "structured.txt"
     structured.write_text(_TEMPLATE, encoding="utf-8")
     draft = diagnosis_draft("decode tail input-bound", structured)
+    assert draft["source"] == "caller_supplied"
     assert draft["measurement_fields"]["limiting_dependency"] == "tail waits on input"
 
     freeform = tmp_path / "freeform.txt"

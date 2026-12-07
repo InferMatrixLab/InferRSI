@@ -177,7 +177,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/mlc-llm/sub-skills-runtime-kv-limits-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

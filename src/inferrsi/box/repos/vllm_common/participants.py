@@ -351,7 +351,7 @@ class Participants:
                 "participant stack or reset items disagree",
             )
             graph = proof.get("graphs")
-            for extra in ("graphs", "triton"):
+            for extra in ("graphs", "triton", "instance_repairs"):
                 if proof.get(extra) is not None:
                     participants[label][extra] = proof[extra]
             sig = (
@@ -384,6 +384,7 @@ class Participants:
             "participants": participants,
         }
         details.pop("abstain", None)
+        details.pop("instance_repairs", None)  # Each participant owns its own instance census.
         phase = "committed" if code == "ok" else "rolled_back"
         return receipt(command, settled, code, phase=phase, details=details)
 

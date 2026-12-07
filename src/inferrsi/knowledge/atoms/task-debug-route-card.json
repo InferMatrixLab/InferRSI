@@ -51,7 +51,7 @@
   },
   "content": {
     "body.json": {
-      "text": "{\n  \"task\": \"debug\",\n  \"title\": \"Diagnose execution failures\",\n  \"choose_when\": \"A hang, crash, OOM or execution-path failure needs a reproducible cause.\",\n  \"required_inputs\": [\n    \"symptom, phase and logs\",\n    \"minimal reproducer\",\n    \"last working version or configuration\",\n    \"hardware and system context\"\n  ],\n  \"steps\": [\n    \"Reduce to a failing and a working control.\",\n    \"Localize the first failing boundary and test competing causes.\",\n    \"Verify the fix against the reproducer and an unaffected control.\"\n  ],\n  \"acceptance_evidence\": \"A minimal reproducer, cause with evidence and regression check.\",\n  \"candidate_skill_ids\": [\n    \"inference-optimization-casebook\",\n    \"ascend-device-health\",\n    \"audit-vllm-kv-lifetimes\",\n    \"audit-afd-p2p-exchanges\"\n  ]\n}\n"
+      "source_span": true
     }
   }
 }

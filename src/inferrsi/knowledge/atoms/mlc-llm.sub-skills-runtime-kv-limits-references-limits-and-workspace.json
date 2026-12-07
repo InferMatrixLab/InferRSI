@@ -177,7 +177,7 @@
   },
   "content": {
     "limits-and-workspace.md": {
-      "path": "engines/mlc-llm/sub-skills-runtime-kv-limits-references-limits-and-workspace.md"
+      "source_span": true
     }
   }
 }

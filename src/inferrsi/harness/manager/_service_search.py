@@ -14,7 +14,29 @@ def cleanup_pending(root):
     return (root / "service-search-owner.json").exists()
 
 
+def retire_idle_resident(root):
+    """Retire a cleanly idle_ready resident Box before a formal or non-resident operation."""
+    from ..executor.serving.box_resident import (
+        is_resident_record,
+        read_owner_record,
+        retire_resident_box,
+    )
+
+    record = read_owner_record(root)
+    if record is None or not is_resident_record(record):
+        return True
+    return retire_resident_box(root)
+
+
+def reconcile_resident_owner(root, cleanup_receipt):
+    """Verify and clear an unverified_terminal resident record during explicit session recover."""
+    from ..executor.serving.box_resident import reconcile_resident_cleanup
+
+    return reconcile_resident_cleanup(root, cleanup_receipt)
+
+
 def cleanup_status(root, status):
+    from ..executor.serving.box_resident import is_resident_record, read_owner_record
     from ._state import _locked
 
     if not cleanup_pending(root):
@@ -24,6 +46,14 @@ def cleanup_status(root, status):
         with _locked(root):
             if not cleanup_pending(root):
                 return None
+            record = read_owner_record(root)
+            if is_resident_record(record) and record.get("state") == "idle_ready":
+                return {
+                    **status,
+                    "box_resident_state": "idle_ready",
+                    "box_resident_owner_record": "service-search-owner.json",
+                    "box_search_cleanup_pending": False,
+                }
     except BlockingIOError:
         running = True
     return {
@@ -47,10 +77,16 @@ def screen_candidates(root, sources, *, ranking_policy_for, profiles, lease, can
     from ..executor.serving.box_search import execute_service_search
     from . import _state as control
 
-    if len(sources) < 2:
-        raise ValueError("Provide at least two committed service candidates")
+    if len(sources) < 1:
+        raise ValueError("Provide at least one committed service candidate")
     with control._locked(root):
-        if cleanup_pending(root):
+        from ..executor.serving.box_resident import is_resident_record, read_owner_record
+
+        existing_owner = read_owner_record(root)
+        if existing_owner is not None and (
+            not is_resident_record(existing_owner)
+            or existing_owner.get("state") != "idle_ready"
+        ):
             raise cleanup_error()
         plan, state = control._control(root)
         if error := state.get("integrity_error"):
@@ -111,6 +147,13 @@ def screen_candidates(root, sources, *, ranking_policy_for, profiles, lease, can
             })
         registration = plan["evaluation_settings"].get("box_search_profile")
         profile = (profiles or {}).get(registration) if isinstance(registration, str) else None
+        if (
+            profile is None
+            and plan["evaluation_settings"].get("box_enrollment_mode")
+            == "ad_hoc_local_search_only"
+            and profiles
+        ):
+            profile = next(iter(profiles.values()))
         marker = root / "service-search-owner.json"
 
         def begin_ownership():

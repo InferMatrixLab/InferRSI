@@ -51,7 +51,7 @@
   },
   "content": {
     "body.json": {
-      "text": "{\n  \"task\": \"version-align\",\n  \"title\": \"Align engine and plugin revisions\",\n  \"choose_when\": \"A dependency or engine upgrade must preserve API, ABI, operator or runtime behavior across a stack.\",\n  \"required_inputs\": [\n    \"current and target revisions for each component\",\n    \"compatibility or ABI contracts\",\n    \"known-good configuration\",\n    \"affected integration tests\"\n  ],\n  \"steps\": [\n    \"Build a before/after matrix for vLLM, vLLM-Omni, vLLM-Ascend and AFD Plugin as applicable.\",\n    \"Change one boundary at a time; record required pins or adaptations.\",\n    \"Run import, operator, integration and parity checks for the requested combination.\"\n  ],\n  \"acceptance_evidence\": \"A pinned compatibility matrix, failing and passing combinations, and a rollback point.\",\n  \"candidate_skill_ids\": [\n    \"repository-evolution-analysis\",\n    \"vllm-ascend\",\n    \"audit-afd-p2p-exchanges\",\n    \"claim-contract\"\n  ]\n}\n"
+      "source_span": true
     }
   }
 }

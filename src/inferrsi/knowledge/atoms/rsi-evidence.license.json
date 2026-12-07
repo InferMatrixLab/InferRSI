@@ -83,7 +83,7 @@
   },
   "content": {
     "LICENSE": {
-      "path": "workflows/rsi-evidence/references/loopx-goal-governance/LICENSE"
+      "source_span": true
     }
   }
 }

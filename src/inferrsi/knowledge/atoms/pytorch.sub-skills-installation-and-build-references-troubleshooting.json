@@ -220,7 +220,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "frameworks/pytorch/sub-skills-installation-and-build-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

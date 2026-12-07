@@ -49,7 +49,7 @@
   },
   "content": {
     "source-availability.json": {
-      "path": "engines/husky/references/source-availability.json"
+      "source_span": true
     }
   }
 }

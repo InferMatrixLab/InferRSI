@@ -27,7 +27,7 @@ from importlib.resources import files
 from typing import Any
 from urllib.parse import urlsplit
 
-from ...knowledge.catalog import BACKENDS, REPO_TYPES
+from ...knowledge.atomic.source_catalog import BACKENDS, REPO_TYPES
 
 SCHEMA_VERSION = 1
 MAX_BYTES = 64 * 1024

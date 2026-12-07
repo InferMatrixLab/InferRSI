@@ -230,6 +230,7 @@ def _attempt_row(attempt, summary, objectives, order, pending, sequential):
                                 "receipt_path", "value", "current", "anchor", "unit", "metric_key",
                                 "measured_at", "drift_pct", "max_drift_pct",
                             ) if key in short_check}} if short_check else {}),
+                            "capture_id": profile.get("capture_id") if profile else None,
                             "profile_available": bool(profile and profile.get("available"))},
     }
 

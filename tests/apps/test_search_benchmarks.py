@@ -798,8 +798,15 @@ def test_skill_search_and_final_bind_the_actual_development_comparator(
     assert reopened.read("import")["final_claim"]["scope"] == first.holdout_scope
 
 
-def test_skill_carry_reuses_winning_child_verification(tmp_path):
+def test_skill_carry_reuses_winning_child_verification(tmp_path, monkeypatch):
+    # The comparator is synthetic. Charge its work independently of runner scheduling.
+    now = 1000.0
+    monkeypatch.setattr(time, "time", lambda: now)
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+
     def compare(candidate, *args, split):
+        nonlocal now
+        now += 0.01
         assert split == "development"
         tokens = 90 if (candidate / "skill.txt").read_text() == "old" else 70
         return skill_report(tokens=tokens), True

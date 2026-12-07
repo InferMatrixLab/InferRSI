@@ -220,7 +220,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "frameworks/pytorch/sub-skills-compiler-and-export-skill.md"
+      "source_span": true
     }
   }
 }

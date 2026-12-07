@@ -164,12 +164,20 @@ class FakeDevice:
         return f"{self.type}:{self.index}"
 
 
+class TokenLayer:
+    def __init__(self):
+        self.base_offset = 0
+
+    def adjust(self, token):
+        return token + self.base_offset
+
+
 class FakeWorker:
     def __init__(self, caching, rank):
         self.rank = rank
         self.use_jit = os.environ.get("BOX_FIXTURE_USE_JIT") == "1"
         self.device = FakeDevice(self.box_backend.device_prefix, rank)
-        self.model_runner = SimpleNamespace(execute_model_state=None)
+        self.model_runner = SimpleNamespace(execute_model_state=None, layer=TokenLayer())
         self.vllm_config = SimpleNamespace(
             cache_config=SimpleNamespace(enable_prefix_caching=caching)
         )
@@ -185,6 +193,7 @@ class FakeWorker:
             desc = manager.dispatch(graph_size, graph_size)
             if desc.cg_mode == "FULL":
                 return index + manager.run_fullgraph(desc)
+        index = self.model_runner.layer.adjust(index)
         return render_kernel.run(index) if self.use_jit else render_token(index)
 
     def box_boot(self, *args):

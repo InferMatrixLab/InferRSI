@@ -168,7 +168,7 @@
   },
   "content": {
     "huggingarch-source-identity.json": {
-      "path": "playbooks/model-sol-analysis/references/huggingarch-source-identity.json"
+      "source_span": true
     }
   }
 }

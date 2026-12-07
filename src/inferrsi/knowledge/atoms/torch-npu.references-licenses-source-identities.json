@@ -203,7 +203,7 @@
   },
   "content": {
     "source-identities.json": {
-      "path": "frameworks/torch-npu/references-licenses-source-identities.json"
+      "source_span": true
     }
   }
 }

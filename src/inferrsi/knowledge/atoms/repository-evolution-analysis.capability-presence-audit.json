@@ -122,7 +122,7 @@
   },
   "content": {
     "capability-presence-audit.md": {
-      "path": "workflows/repository-evolution-analysis/references/capability-presence-audit.md"
+      "source_span": true
     }
   }
 }

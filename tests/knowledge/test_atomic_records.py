@@ -22,6 +22,7 @@ from inferrsi.knowledge.atomic_generation import (
 from inferrsi.knowledge.atomic_json import matches_span, member_spans
 from inferrsi.knowledge.decision_cards import DecisionSource
 from inferrsi.knowledge.knowledge_operations import Bundle
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root, write_json
 from tests.knowledge.test_atomic_reader import RELEASE, allow
 
@@ -87,28 +88,21 @@ def record_sources(root, originals, refs):
     release = root / "pinned-source"
     shutil.copytree(RELEASE_ROOT, release)
     (release / RECORD_PATH).mkdir(parents=True)
-    (author / "atoms/records").mkdir()
     for ref in refs:
         name = ref.removeprefix("package:")
-        for file in (f"atoms/{name}.original.json", f"atoms/records/{name}.json",
-                     f"compositions/{name}.json"):
-            shutil.copyfile(LIBRARY / file, author / file)
         (release / RECORD_PATH / (name + ".json")).write_bytes(originals[ref])
+        descriptor = LIBRARY / "atoms" / f"{name}.original.json"
+        assert stage_library_atom(descriptor, author, release) == originals[ref]
+        composition = Path("compositions", f"{name}.json")
+        shutil.copyfile(LIBRARY / composition, author / composition)
     return author, release
 
 
 def attached_sources(root, originals):
     author, release = record_sources(root, originals, [ATTACHED])
-    files = ("atoms/lazy-evaluation-stream-lifetimes.original.json",
-             "atoms/frameworks/lazy-evaluation-stream-lifetimes.md")
-    for name in files:
-        (author / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(LIBRARY / name, author / name)
-    attachment = (LIBRARY / files[1]).read_bytes()
+    descriptor = LIBRARY / "atoms/lazy-evaluation-stream-lifetimes.original.json"
+    attachment = stage_library_atom(descriptor, author, release)
     assert hashlib.sha256(attachment).hexdigest() == ATTACHMENT_SHA
-    original = release / "src/inferrsi/knowledge" / ATTACHMENT
-    original.parent.mkdir(parents=True, exist_ok=True)
-    original.write_bytes(attachment)
     return author, release, attachment
 
 
@@ -167,7 +161,7 @@ def test_find_filters_installed_records_by_backend(
     target = tmp_path / "_atomic"
     generation = build_generation(author, target, permits=allow, source_roots={RELEASE: release})
     monkeypatch.setattr(
-        atomic_generation, "__file__", str(tmp_path / "knowledge/atomic_generation.py"),
+        atomic_generation, "__file__", str(tmp_path / "knowledge/atomic/generation.py"),
     )
     if hosted:
         monkeypatch.delenv(GENERATION_SELECTOR, raising=False)

@@ -177,7 +177,7 @@
   },
   "content": {
     "targets-and-export.md": {
-      "path": "engines/mlc-llm/sub-skills-metal-build-runtime-references-targets-and-export.md"
+      "source_span": true
     }
   }
 }

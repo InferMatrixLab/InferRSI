@@ -45,7 +45,7 @@
   },
   "content": {
     "skill-index.json": {
-      "path": "library-snapshot/cd79716d-skill-index.json"
+      "source_span": true
     }
   }
 }

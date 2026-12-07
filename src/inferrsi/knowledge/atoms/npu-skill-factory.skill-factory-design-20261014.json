@@ -90,7 +90,7 @@
   },
   "content": {
     "skill-factory-design-20261014.md": {
-      "path": "workflows/npu-skill-factory/references/skill-factory-design-20261014.md"
+      "source_span": true
     }
   }
 }

@@ -63,7 +63,7 @@
   },
   "content": {
     "tuning.md": {
-      "path": "engines/strata/sub-skills/tune-execution/references/tuning.md"
+      "source_span": true
     }
   }
 }

@@ -271,7 +271,7 @@
   },
   "content": {
     "license-boundaries.md": {
-      "path": "engines/project-maya/references-license-boundaries.md"
+      "source_span": true
     }
   }
 }

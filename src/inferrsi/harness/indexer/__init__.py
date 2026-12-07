@@ -1,8 +1,10 @@
-"""Check the knowledge delivered for a managed request against its frozen policy."""
+"""Prepare and check managed knowledge deliveries against their frozen policy."""
 
 import hashlib
+from typing import NamedTuple
 
 from ..records import atomic_capture, knowledge_capture
+from ..records.evidence import sanitized_text
 
 
 def require_ranking_policy(recorded, effective):
@@ -109,3 +111,86 @@ def check_find_return(plan, result, *, query, limit):
             or not isinstance(result.get("items"), list) or len(result["items"]) > limit):
         raise ValueError("Find receipt differs from its dispatched request")
     check_context_ranking(plan, {"request": result})
+
+
+# Only portable Find data goes in an immutable capture. The installed launcher and
+# session directory belong to this invocation, not the material's identity.
+_HIT = (
+    "material_ref", "revision", "body_resource", "material_read_args", "id", "authority", "kind",
+    "path", "title", "summary", "state", "score", "source", "source_location", "applicability",
+    "limitations", "limitations_withheld", "findings", "findings_withheld",
+    "next_read_content_bytes", "matched", "unreadable",
+    "repo", "backend", "scenario", "tier", "sources", "locally_verified",
+)
+
+
+class PreparedFind(NamedTuple):
+    delivery: dict
+    external_search: dict | None
+
+
+def prepare_find(
+    ticket, scope, query, *, reader, campaign_backend, plan, policy, prepare_delivery,
+    external_provider_for, remaining_time, retained_source, sealed,
+) -> PreparedFind:
+    """Run a scoped search and prepare its delivery under the caller's session lock."""
+    backend = scope["backend"] or campaign_backend
+    settings = plan.get("external_knowledge")
+    external_enabled = (
+        settings and not scope["no_external"]
+        and (backend is None or backend == settings["backend"])
+    )
+    if external_enabled:
+        if ticket.round_number is None:
+            raise ValueError("Round budget consumed, run independent final evaluation")
+        query = sanitized_text(query, "", limit=None)
+    find_options = dict(
+        kinds=tuple(k.strip() for k in scope["kinds"].split(",") if k.strip()),
+        backend=backend, repo=scope["repo"], tier=scope["tier"], scenario=scope["scenario"],
+        revisions=scope["revisions"],
+        limit=scope["limit"], explain=scope["explain"], ranking_policy=policy,
+    )
+    if sealed is None:
+        result = reader.find(query, **find_options, retained_source=retained_source,
+                             pin_material=True)
+    else:
+        result = sealed.find_scoped(query, **find_options)
+    check_find_return(plan, result, query=query, limit=scope["limit"])
+    request = {
+        "query": query, "relevance": query, "relevance_method": "find-lexical-v1",
+        "ranking_policy": result["ranking_policy"], "backend": backend,
+        "scenario": scope["scenario"], "limit": scope["limit"], "kinds": scope["kinds"],
+        "repo": scope["repo"], "tier": scope["tier"], "sources": result["sources"],
+    }
+    if scope["no_external"]:
+        request["external_source"] = "none"
+    if scope["revisions"]:
+        request["revisions"] = scope["revisions"]
+    if sealed is not None:
+        request["knowledge_generation"] = sealed.generation
+        result["knowledge_generation"] = sealed.generation
+    items = [{key: hit[key] for key in _HIT if key in hit} for hit in result["items"]]
+    for item in items:
+        item["ref"] = item.get("material_ref") or f"{item['authority']}:{item['id']}"
+        argv = list(item.get("material_read_args", ()))
+        for flag in ("--skill-root", "--store"):
+            if flag in argv:
+                argv[argv.index(flag) + 1] = flag[2:].upper().replace("-", "_")
+        if argv:
+            item["material_read_args"] = argv
+    external = None
+    if external_enabled:
+        remaining = remaining_time()
+        external = (external_provider_for(plan).search(
+            query, settings=settings, limit=scope["limit"], timeout=remaining,
+        ) if remaining > 0 else {"state": "timeout", "items": [], "count": 0})
+        result["no_match"] = (
+            False if result["matched"] or external["items"]
+            else (True if external["state"] == "ok" else None)
+        )
+    display = {key: value for key, value in result.items()
+               if key not in ("items", "external", "searchspace_source")}
+    display["context_bytes_used"] = 0
+    delivery = prepare_delivery(request=request, items=items, display=display)
+    external_search = {**external, **settings} if external is not None else None
+    return PreparedFind(delivery, external_search)

@@ -16,9 +16,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "5410bc2f02bee158eed75e193efcca85dc85699b",
+        "commit": "986c356ecd6d4c750d154adf6ec313ed1909ee69",
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
-        "sha256": "73a3df020feb505d93c93bcf6c4f75137647c70d3158c18d232846ec72346b2b"
+        "sha256": "5848e89d493d4006cdb2e1fc47eb3cf1e18e378ee949ee0a230a9f3a6f8b4aed"
       }
     ],
     "attribution": "InferRSI contributors",
@@ -41,15 +41,15 @@
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
         "byte_range": [
           1402,
-          4644
+          5261
         ],
-        "sha256": "32352f06a1c235f9ced08a0884e6ffa4093b11b7ce283511ce54ed47a19ef2a8"
+        "sha256": "064e7a97f0290d3dbf25c9f17dee2b228ae7cc97500251cc40dd068a1021faf0"
       }
     }
   },
   "content": {
     "body.md": {
-      "text": "## Collect the measured task inputs\n\nOpen an intake record before preparing measurements. Start from the user's\nstated objective and label facts by their source. A repository benchmark can\nsuggest a workload or metric. The user selects the outcome, the quality check\nand the acceptance issue or frozen plan that supplies the gate.\n\n```text\ninferrsi task intake evaluate --task task-performance --record <record.json> --json\n```\n\nAsk the questions the command returns. Use the host's native question-card\ntool, such as `request_user_input_async` on Codex Desktop, or use numbered\nquestions when cards are unavailable. Wait for the user's reply and record\nit with `inferrsi task intake answer --record <record.json> --question <issued-id>`\nand either `--value <value>` or `--unknown`. Record an explicit unknown once\nand keep the dependent stage blocked until new information arrives. If a\nquestion changes, show the reissued question and use its new ID for the reply.\n\nRecord the exact run script and flags, model and checkpoint revision, engine\nand plugin versions, OS, device SKU, backend, driver, dtype, workload shape\nand benchmark inputs. Include the reference outputs, observed diagnosis,\nallowed search space and budget. The acceptance issue or frozen plan supplies\nconfirmed acceptance values. A newly created gate file still needs the user's\nselection.\n\n## Review the executable brief\n\nRecord two different performance decisions. The search needs a per-candidate\nretention threshold. The independent final needs an absolute metric bound\nwith a unit or a minimum percentage gain over the pinned baseline. Also record\nthe measurement boundary, benchmark version or split, quality metric, comparison,\nnumeric limit, unit, evaluation command and candidate rejection policy.\nFor sequential comparison, record the reference guard in the brief. Provide\nan age or round limit, optionally add a short baseline check, or record why the\nuser explicitly approved disabling the guard.\n\nPrepare the campaign using the intended launch options with\n`inferrsi session start project --prepare-intake --intake <record.json> ...`. This\nstages inputs for comparison with the intake without starting measurements.\nResolve any mismatch and include the effective `task_brief.campaign_launch`\nin the read-back. For service reuse, the prepared configuration supplies the\nquality inequality and identifies the retained baseline if the limit is relative.\n\nWhen the prepared brief reports `brief_review` as `awaiting_confirmation`, show\nthe full brief in the user's language. Include the metric and quality conditions,\npinned setup, commands, scope, comparison protocol, profiling choice and time budget. Ask for a\nseparate approve-or-revise decision and wait for a new explicit answer. Submit it\nagainst the issued `q:task_brief:...` ID. Re-evaluate and show a new card if the\nuser revises the brief or the effective launch changes.\n\nUse read-only preparation while approval is pending. Once the executable brief is\napproved, run `inferrsi session start project ... --intake <record.json>` with the same\noptions. The campaign checks the approval and retains its intake receipt for\nreplay. Device and service actions continue to require their own authorization.\n\n"
+      "source_span": true
     }
   }
 }

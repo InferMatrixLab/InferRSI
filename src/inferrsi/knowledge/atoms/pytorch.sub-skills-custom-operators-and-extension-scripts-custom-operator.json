@@ -220,7 +220,7 @@
   },
   "content": {
     "custom_operator.py": {
-      "path": "frameworks/pytorch/sub-skills-custom-operators-and-extension-scripts-custom-operator.py.txt"
+      "source_span": true
     }
   }
 }

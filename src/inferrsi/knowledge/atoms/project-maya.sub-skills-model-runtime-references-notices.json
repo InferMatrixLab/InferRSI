@@ -271,7 +271,7 @@
   },
   "content": {
     "notices.md": {
-      "path": "engines/project-maya/sub-skills-model-runtime-references-notices.md"
+      "source_span": true
     }
   }
 }

@@ -72,7 +72,7 @@
   },
   "content": {
     "vllm-gdn-source-contract.md": {
-      "path": "playbooks/kernel-writing-guide/cases/vllm-gdn-source-contract.md"
+      "source_span": true
     }
   }
 }

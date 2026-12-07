@@ -90,7 +90,7 @@
   },
   "content": {
     "UNREAD_LEADS.md": {
-      "path": "workflows/npu-skill-factory/references/papers-20261015/UNREAD_LEADS.md"
+      "source_span": true
     }
   }
 }

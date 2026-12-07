@@ -58,7 +58,7 @@
   },
   "content": {
     "import.md": {
-      "path": "workflows/inference-engine-research/references/import.md"
+      "source_span": true
     }
   }
 }

@@ -51,10 +51,20 @@ def _module(relative):
 def test_harness_root_exposes_the_accepted_component_layout():
     root = ROOT / "harness"
     assert {p.name for p in root.iterdir() if p.is_dir() and p.name != "__pycache__"} == {
-        "analyzer", "api", "evaluator", "executor", "indexer", "manager", "records",
+        "analyzer", "api", "evaluator", "executor", "indexer", "manager", "profiler", "records",
     }
     assert {p.name for p in root.glob("*.py")} == {"__init__.py"}
     assert (root / "README.md").is_file()
+
+
+@pytest.mark.parametrize(("module", "target"), [
+    ("records", "profiler"), ("profiler", "evaluator"),
+])
+def test_profiler_dependency_direction(tmp_path, module, target):
+    files = {f"harness/{target}/__init__.py": "",
+             f"harness/{module}/__init__.py": f"import inferrsi.harness.{target}\n"}
+    message = f"inferrsi.harness.{module} imports inferrsi.harness.{target}"
+    assert any(message in error for error in _report(tmp_path, files).violations)
 
 
 def test_retired_loader_tables_do_not_return():
@@ -327,6 +337,7 @@ class TargetModuleImportGateTest(unittest.TestCase):
 
     def test_registered_harness_entries_are_present_in_the_import_graph(self) -> None:
         graph = support._scan(ROOT, exact_pairs(load_manifest()))
+        self.assertIn("inferrsi.harness.profiler", support.NEW_H_ENTRIES)
         self.assertEqual(set(support.NEW_H_ENTRIES) - graph.trees.keys(), set())
 
     def test_clean_scan_is_not_isolation(self) -> None:

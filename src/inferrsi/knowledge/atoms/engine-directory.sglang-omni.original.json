@@ -62,8 +62,6 @@
     }
   },
   "content": {
-    "guide.md": {
-      "path": "engines/sglang-omni/directory-guide.md"
-    }
+    "guide.md": {"source_span": true}
   }
 }

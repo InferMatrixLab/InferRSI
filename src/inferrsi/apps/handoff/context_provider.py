@@ -5,16 +5,16 @@ from dataclasses import dataclass
 from hashlib import sha256
 
 from inferrsi.contracts.json_v1 import MAX_SAFE_INTEGER
-from inferrsi.knowledge._skill_selection import FIND_RELEVANCE, validate_relevance_method
-from inferrsi.knowledge.catalog import KNOWLEDGE_SCOPES
-from inferrsi.knowledge.knowledge_find import (
+from inferrsi.knowledge.atomic._skill_selection import FIND_RELEVANCE, validate_relevance_method
+from inferrsi.knowledge.atomic.knowledge_find import (
     Corpus,
     find,
     installed_skill_projection,
     installed_skill_root,
     load_corpus,
 )
-from inferrsi.knowledge.knowledge_operations import KnowledgeReader
+from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader
+from inferrsi.knowledge.atomic.source_catalog import KNOWLEDGE_SCOPES
 
 _REQUEST_FIELDS = {"query", "ids", "pins", "selection_limits", "max_bytes", "round_id"}
 _TEXT_OPTIONS = {"kind", "repo", "tier", "backend", "scenario", "relevance", "relevance_method"}

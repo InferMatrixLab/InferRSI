@@ -61,7 +61,7 @@
   },
   "content": {
     "sources.md": {
-      "path": "frameworks/dcp-async-save-performance/references/sources.md"
+      "source_span": true
     }
   }
 }

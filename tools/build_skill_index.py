@@ -13,9 +13,13 @@ import json
 import subprocess
 from pathlib import Path
 
-from inferrsi.knowledge import _source_snapshot
-from inferrsi.knowledge.catalog import COMPILED, INPUTS
-from inferrsi.knowledge.skill_catalog import _frontmatter_parts, is_bytecode_cache, skill_records
+from inferrsi.knowledge.atomic import _source_snapshot
+from inferrsi.knowledge.atomic.skill_catalog import (
+    _frontmatter_parts,
+    is_bytecode_cache,
+    skill_records,
+)
+from inferrsi.knowledge.atomic.source_catalog import COMPILED, INPUTS
 
 if __package__:
     from .git_read import GIT_READ, GitVersionError, check_git_version

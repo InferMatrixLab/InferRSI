@@ -65,7 +65,7 @@
   },
   "content": {
     "case.json": {
-      "path": "casebooks/admission-drain-occupancy.json"
+      "source_span": true
     }
   },
   "parts": {

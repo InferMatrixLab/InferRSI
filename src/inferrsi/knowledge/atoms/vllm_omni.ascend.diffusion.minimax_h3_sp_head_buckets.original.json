@@ -87,7 +87,7 @@
   },
   "content": {
     "record.json": {
-      "path": "records/vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets.json"
+      "source_span": true
     }
   },
   "parts": {

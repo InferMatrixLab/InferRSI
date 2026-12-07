@@ -88,7 +88,7 @@
   },
   "content": {
     "kernelwiki-kda-mit.md": {
-      "path": "platforms/reason-hopper-kernels/references/licenses/kernelwiki-kda-mit.md"
+      "source_span": true
     }
   }
 }

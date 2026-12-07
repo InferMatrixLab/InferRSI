@@ -49,7 +49,7 @@
   },
   "content": {
     "body.md": {
-      "path": "task-version-alignment-support.md"
+      "source_span": true
     }
   }
 }

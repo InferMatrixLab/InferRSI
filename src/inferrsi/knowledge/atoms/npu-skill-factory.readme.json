@@ -90,7 +90,7 @@
   },
   "content": {
     "README.md": {
-      "path": "workflows/npu-skill-factory/references/papers-20261015/README.md"
+      "source_span": true
     }
   }
 }

@@ -49,7 +49,7 @@
   },
   "content": {
     "verification-protocol.md": {
-      "path": "engines/husky/references/verification-protocol.md"
+      "source_span": true
     }
   }
 }

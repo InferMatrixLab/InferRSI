@@ -4,7 +4,7 @@ import sys
 from difflib import unified_diff
 from pathlib import Path
 
-from inferrsi.knowledge.searchspace_index import (
+from inferrsi.knowledge.atomic.searchspace_index import (
     BOLD,
     HEADING,
     LIBRARY,
@@ -17,11 +17,11 @@ from inferrsi.knowledge.searchspace_index import (
     project_coordinate_entries,
     references,
 )
-from inferrsi.knowledge.searchspace_index import CATALOG as INDEX
-from inferrsi.knowledge.searchspace_index import INDEX as COORDINATE_INDEX
-from inferrsi.knowledge.searchspace_index import MATRIX as SEARCHSPACE
-from inferrsi.knowledge.searchspace_index import RESOURCES as SHORT
-from inferrsi.knowledge.skill_catalog import skill_directories, skill_metadata
+from inferrsi.knowledge.atomic.searchspace_index import CATALOG as INDEX
+from inferrsi.knowledge.atomic.searchspace_index import INDEX as COORDINATE_INDEX
+from inferrsi.knowledge.atomic.searchspace_index import MATRIX as SEARCHSPACE
+from inferrsi.knowledge.atomic.searchspace_index import RESOURCES as SHORT
+from inferrsi.knowledge.atomic.skill_catalog import skill_directories, skill_metadata
 
 OUTPUT = Path("docs/skill-coverage.md")
 REFERENCE = Path("docs/reference-matrix.md")

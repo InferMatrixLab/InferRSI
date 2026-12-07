@@ -177,7 +177,7 @@
   },
   "content": {
     "contract-mechanisms.md": {
-      "path": "engines/mlc-llm/sub-skills-artifact-contract-references-contract-mechanisms.md"
+      "source_span": true
     }
   }
 }

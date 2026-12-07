@@ -271,7 +271,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/project-maya/sub-skills-serving-state-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

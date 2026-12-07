@@ -220,7 +220,7 @@
   },
   "content": {
     "rank_contract.py": {
-      "path": "frameworks/pytorch/sub-skills-distributed-and-checkpoint-scripts-rank-contract.py.txt"
+      "source_span": true
     }
   }
 }

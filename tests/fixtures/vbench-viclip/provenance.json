@@ -1,0 +1,8 @@
+{
+  "source_url": "https://github.com/Vchitect/VBench/blob/fd18b3d055cb0fc6f066ca90fe2c3c8cbb698490/vbench/third_party/ViCLIP/simple_tokenizer.py",
+  "upstream_sha256": "4b5ac7e201ec4b4bd592b4666b61b4c54319b6957ce6d82e9f6832a83b4dfa7c",
+  "fixture_sha256": "4b5ac7e201ec4b4bd592b4666b61b4c54319b6957ce6d82e9f6832a83b4dfa7c",
+  "changes": "None; byte-identical upstream source.",
+  "license": "Apache-2.0; upstream repository LICENSE retained alongside this source.",
+  "scope": "CPU import-only regression. Optional ftfy/regex modules are stubbed; no tokenization or model quality claim."
+}

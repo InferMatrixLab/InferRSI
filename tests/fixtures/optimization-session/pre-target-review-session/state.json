@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "plan_digest": "bd4849978105bafdb4fc073ce965957b9800b74e4d04d2650d72158df730f9d2",
+  "started_at": 1796180016.7666492,
+  "deadline": 1796180316.7666492,
+  "state": "active",
+  "rounds": [],
+  "contexts": [],
+  "pending": null,
+  "final": null,
+  "best": {
+    "path": "frozen/baseline",
+    "sha256": "634172efca4a7bc0f33a445746d5813a613bbbfe35fb123907b1f90792f633df",
+    "score": null,
+    "kind": "baseline"
+  }
+}

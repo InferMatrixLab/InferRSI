@@ -161,7 +161,7 @@
   },
   "content": {
     "paged-component-notice.md": {
-      "path": "engines/mistral-rs/references-paged-component-notice.md"
+      "source_span": true
     }
   }
 }

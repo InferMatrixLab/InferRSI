@@ -85,7 +85,7 @@
   },
   "content": {
     "record.json": {
-      "path": "records/mlx.mlx.execution.cross_stream_dependency.json"
+      "source_span": true
     }
   },
   "parts": {

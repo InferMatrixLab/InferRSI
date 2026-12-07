@@ -101,7 +101,7 @@
   },
   "content": {
     "record.json": {
-      "path": "records/vllm.common.llm.extension_correctness_gates.json"
+      "source_span": true
     }
   },
   "parts": {

@@ -86,7 +86,7 @@
   },
   "content": {
     "cpython-free-threading-readset.json": {
-      "path": "platforms/host-memory-management/references/cpython-free-threading-readset.json"
+      "source_span": true
     }
   }
 }

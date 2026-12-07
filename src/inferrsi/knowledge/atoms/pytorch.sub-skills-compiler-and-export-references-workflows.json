@@ -220,7 +220,7 @@
   },
   "content": {
     "workflows.md": {
-      "path": "frameworks/pytorch/sub-skills-compiler-and-export-references-workflows.md"
+      "source_span": true
     }
   }
 }

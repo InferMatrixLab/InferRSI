@@ -88,7 +88,7 @@
   },
   "content": {
     "deepgemm-mit.md": {
-      "path": "platforms/reason-hopper-kernels/references/licenses/deepgemm-mit.md"
+      "source_span": true
     }
   }
 }

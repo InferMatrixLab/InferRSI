@@ -220,7 +220,7 @@
   },
   "content": {
     "repo-routing-metadata.json": {
-      "path": "frameworks/pytorch/references-repo-routing-metadata.json"
+      "source_span": true
     }
   }
 }
