@@ -952,14 +952,22 @@ class ManagedBoxSearch:
         self.require_owner()
         evidence["parent_restored"] = True
 
+    def _uninstall_kwargs(self, evidence):
+        return {}
+
     def restored(self, evidence):
         started = time.monotonic()
         self.require_owner()
         creates = ()
         if "patch_id" in evidence:
             patch_id = evidence["patch_id"]
+            uninstall_kwargs = self._uninstall_kwargs(evidence)
             details = self._receipt(
-                evidence, "uninstall", self.box.uninstall(patch_id, cancellation=self.cancellation)
+                evidence,
+                "uninstall",
+                self.box.uninstall(
+                    patch_id, cancellation=self.cancellation, **uninstall_kwargs
+                ),
             )
             if self.profile.is_compound:
                 if details["source_hashes"] != self.parent_hashes:
@@ -1306,6 +1314,30 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             dwv = self._current_evidence["drain_window_verification"]
             dwv["stages"].append(audit)
             dwv["verified"] = True
+
+    def _uninstall_kwargs(self, evidence):
+        if not (self.profile.release_old and self.profile.rebuild):
+            return {}
+        # Recapture parent graphs on uninstall only when install actually released prior
+        # graphs; core-only compound edits leave worker graphs intact and are not graph-bearing.
+        install_details = (evidence.get("install") or {}).get("details") or {}
+        graphs = install_details.get("graphs")
+        released = isinstance(graphs, dict) and graphs.get("release_old") is True
+        if not released:
+            participants = install_details.get("participants")
+            if isinstance(participants, dict):
+                released = any(
+                    isinstance(info, dict)
+                    and isinstance(info.get("graphs"), dict)
+                    and info["graphs"].get("release_old") is True
+                    for info in participants.values()
+                )
+        if not released:
+            return {}
+        kwargs = {"rebuild": list(self.profile.rebuild)}
+        if self.profile.sizes is not None:
+            kwargs["sizes"] = list(self.profile.sizes)
+        return kwargs
 
     def restored(self, evidence):
         self._assert_admission_open()

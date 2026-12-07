@@ -461,6 +461,7 @@ def _native_campaign(
     *,
     compound=False,
     release_old=False,
+    resident=False,
 ):
     repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
     repo.mkdir(parents=True)
@@ -585,6 +586,11 @@ def _native_campaign(
     configuration["quality"]["samples"] = 1
     configuration["objectives"] = [{**configuration["objectives"][0], "id": "latency"}]
     configuration["ranking"] = ["latency"]
+    if resident:
+        configuration["box_resident"] = {
+            "enabled": True,
+            "idle_timeout_seconds": 60.0,
+        }
     configuration["box_enrollment_mode"] = ENROLLMENT_AD_HOC_LOCAL
     configuration["box_local_spec"] = {
         "device": "cpu-native-device",
@@ -1210,7 +1216,340 @@ def test_local_box_search_spec_release_old_validation_forwarding_and_rejects_reu
     assert install_graphs["captured_sizes"] == [1]
     assert install_graphs["eager_sizes"] == [2]
     uninstall_graphs = cand_box["uninstall"]["details"]["participants"]["workers/rank0"]["graphs"]
-    assert uninstall_graphs["graphs_released"] is True
+    assert uninstall_graphs["release_old"] is True
+    assert uninstall_graphs["captured_sizes"] == [1]
+    assert uninstall_graphs["eager_sizes"] == [2]
+    assert "graphs_released" not in uninstall_graphs
     assert "pool_reused" not in uninstall_graphs
     assert cand_box["parent_restored"] is True
+
+
+def test_native_vllm_box_search_release_old_uninstall_recapture_and_core_only_skip(tmp_path):
+    # 1. release_old=False keeps zero-recapture snapshot restore (both initial buckets restored).
+    no_rel_dir = tmp_path / "no_release_old"
+    no_rel_dir.mkdir()
+    root0, _, (cand0, _), lease0 = _native_campaign(no_rel_dir, release_old=False)
+    res0 = _op(
+        ScreenServiceCandidates(session=root0, candidates=(cand0,)),
+        box_search_profiles=None,
+        box_search_lease=lease0,
+    )
+    assert res0["status"] == "completed", res0
+    un0 = res0["attempts"][1]["execution"]["box"]["uninstall"]["details"]["participants"][
+        "workers/rank0"
+    ]["graphs"]
+    assert "release_old" not in un0
+    assert un0["captured_sizes"] == [1, 2]
+    assert un0["eager_sizes"] == []
+
+    # 1b. Resident NativeVllmBoxSearch with release_old=True and graph-narrow:
+    #     after candidate uninstall recaptures parent bucket [1], the follow-up batch reuses the
+    #     same live service and replays the recaptured parent graph (replay_buckets={"1": 2},
+    #     2 replay calls per rank / 4 aggregated, eager_calls=0, latency=100.0) instead of
+    #     falling back to eager mode.
+    from inferrsi.harness.executor.serving.box_resident import retire_resident_box
+
+    res_dir = tmp_path / "resident_release_old_replay"
+    res_dir.mkdir()
+    root_res, _, (cand_res, _), lease_res = _native_campaign(
+        res_dir, release_old=True, resident=True,
+    )
+    try:
+        batch1 = _op(
+            ScreenServiceCandidates(session=root_res, candidates=(cand_res,)),
+            box_search_profiles=None,
+            box_search_lease=lease_res,
+        )
+        assert batch1["status"] == "completed", batch1
+        assert batch1["resident_state"] == "idle_ready"
+        b1_uninstall = batch1["attempts"][1]["execution"]["box"]["uninstall"]["details"][
+            "participants"
+        ]["workers/rank0"]["graphs"]
+        assert b1_uninstall["release_old"] is True
+        assert b1_uninstall["captured_sizes"] == [1]
+        assert b1_uninstall["eager_sizes"] == [2]
+        assert "graphs_released" not in b1_uninstall
+
+        batch2 = _op(
+            ScreenServiceCandidates(session=root_res, candidates=(cand_res,)),
+            box_search_profiles=None,
+            box_search_lease=lease_res,
+        )
+        assert batch2["status"] == "completed", batch2
+        assert batch2["resident_reused"] is True
+        assert batch2["instance_id"] == batch1["instance_id"]
+        b2_parent_exec = batch2["attempts"][0]["execution"]
+        assert b2_parent_exec["measurements"]["values"]["latency"] == 100.0
+        b2_parent_check = b2_parent_exec["box"]["check"]["details"]
+        assert b2_parent_check["replay_buckets"] == {"1": 2}
+        b2_witness = b2_parent_check["witnesses"]["native_fixture:render_token"]
+        assert b2_witness["hit"] is True
+        assert b2_witness["replay_calls"] == 4
+        assert b2_witness["eager_calls"] == 0
+        for rank in ("workers/rank0", "workers/rank1"):
+            gw = b2_parent_check["participants"][rank]["graph_witnesses"][
+                "native_fixture:render_token"
+            ]
+            assert gw["replay_calls"] == 2
+            assert gw["eager_calls"] == 0
+    finally:
+        retire_resident_box(root_res)
+
+    # 2. Compound NativeVllmBoxSearch with release_old=True:
+    #    - Core-only candidate (workers abstain -> no graphs released on install) skips uninstall
+    #      recapture instead of failing with invalid_request.
+    #    - Worker candidate recaptures parent bucket [1] on uninstall and restores cleanly.
+    comp_dir = tmp_path / "compound_release_old"
+    comp_dir.mkdir()
+    repo, protocol, root = (comp_dir / name for name in ("repo", "protocol", "campaign"))
+    repo.mkdir(parents=True)
+    protocol.mkdir(parents=True)
+    _git(repo, "init", "-q")
+
+    fixture_src = (NATIVE_FIXTURE_DIR / "native_fixture.py").read_text(encoding="utf-8")
+    (repo / "fake_jit.py").write_text(
+        (NATIVE_FIXTURE_DIR / "fake_jit.py").read_text(encoding="utf-8"), encoding="utf-8",
+    )
+    (repo / "native_worker.py").write_text("def offset(value):\n    return value\n")
+    fixture_src = fixture_src.replace(
+        "from fake_jit", "import native_worker\nfrom fake_jit"
+    ).replace("return value + 1", "return native_worker.offset(value) + 1", 1)
+    (repo / "core_fixture.py").write_text(fixture_src, encoding="utf-8")
+    baseline = _commit(repo, "native_fixture.py", fixture_src)
+
+    core_cand = comp_dir / "cand-core-only"
+    _git(repo, "worktree", "add", "--quiet", "--detach", str(core_cand), baseline)
+    _commit(
+        core_cand,
+        "core_fixture.py",
+        fixture_src.replace(
+            "def core_value(value):\n    return value",
+            "def core_value(value):\n    return value + 3",
+        ),
+    )
+
+    worker_cand = comp_dir / "cand-worker"
+    _git(repo, "worktree", "add", "--quiet", "--detach", str(worker_cand), baseline)
+    _commit(worker_cand, "native_worker.py", "def offset(value):\n    return value + 5\n")
+
+    core_cand_after = comp_dir / "cand-core-after"
+    _git(repo, "worktree", "add", "--quiet", "--detach", str(core_cand_after), baseline)
+    _commit(
+        core_cand_after,
+        "core_fixture.py",
+        fixture_src.replace(
+            "def core_value(value):\n    return value",
+            "def core_value(value):\n    return value + 4",
+        ),
+    )
+
+    runtime_dir = comp_dir / "native-runtime"
+    engine_pkg = runtime_dir / "vllm" / "v1" / "engine"
+    engine_pkg.mkdir(parents=True)
+    for pkg in (engine_pkg, engine_pkg.parent, engine_pkg.parent.parent):
+        (pkg / "__init__.py").touch()
+    (engine_pkg / "core.py").write_text(
+        "from native_fixture import EngineCoreProc\n", encoding="utf-8",
+    )
+    (runtime_dir / "sitecustomize.py").write_text(
+        "import os\nos.environ['DOWNSTREAM_SITECUSTOMIZE'] = 'loaded'\n", encoding="utf-8",
+    )
+    executable = runtime_dir / "vllm-cli"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\nfrom native_fixture import serve\n"
+        "if __name__ == '__main__':\n    serve(sys.argv[1:])\n",
+        encoding="utf-8",
+    )
+    executable.chmod(0o700)
+    (protocol / "protocol.py").write_text(_NATIVE_PROTOCOL_SCRIPT, encoding="utf-8")
+    base_srv = protocol / "independent_srv.py"
+    base_srv.write_text(
+        "import json, os, sys\n"
+        "from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n"
+        "from pathlib import Path\n"
+        "import native_fixture\n"
+        "from inferrsi.harness.records.atomic_json import atomic_write_json\n"
+        "receipt_path = Path(sys.argv[1])\n"
+        "binding = json.loads(Path(os.environ['INFERRSI_ATTEMPT_REQUEST']).read_text())\n"
+        "loaded_root = str(Path(native_fixture.__file__).resolve().parent)\n"
+        "class H(BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *a): pass\n"
+        "    def do_GET(self):\n"
+        "        self.send_response(200); self.end_headers()\n"
+        "    def do_POST(self):\n"
+        "        self.rfile.read(int(self.headers.get('Content-Length', '0')))\n"
+        "        toks = [native_fixture.render_token(0), native_fixture.render_token(1)]\n"
+        "        body = json.dumps({'choices': [{'token_ids': toks}]}).encode()\n"
+        "        self.send_response(200); self.send_header('Content-Length', str(len(body)))\n"
+        "        self.end_headers(); self.wfile.write(body)\n"
+        "with ThreadingHTTPServer(('127.0.0.1', 0), H) as s:\n"
+        "    atomic_write_json(receipt_path, {'endpoint': f'http://127.0.0.1:{s.server_port}',\n"
+        "        'owner_pid': os.getpid(), 'loaded_root': loaded_root,\n"
+        "        'loaded_revision': binding['revision']})\n"
+        "    s.serve_forever()\n",
+        encoding="utf-8",
+    )
+
+    configuration = settings()
+    configuration["commands"] = {
+        "precheck": ["{python}", "{protocol}/protocol.py", "precheck",
+                     "{service_receipt}", "{result}"],
+        "service": ["{python}", "{protocol}/independent_srv.py", "{service_receipt}"],
+        "ready": ["{python}", "{protocol}/protocol.py", "ready",
+                  "{service_receipt}", "{result}"],
+        "warmup": ["{python}", "{protocol}/protocol.py", "warmup",
+                   "{service_receipt}", "{result}"],
+        "measure": ["{python}", "{protocol}/protocol.py", "measure",
+                    "{service_receipt}", "{result}"],
+        "quality": ["{python}", "{protocol}/protocol.py", "quality",
+                    "{service_receipt}", "{result}"],
+        "stop": ["{python}", "{protocol}/protocol.py", "stop",
+                 "{service_receipt}", "{result}"],
+    }
+    configuration["conditions"]["effective_config"] = {"native": True, "compound_release_old": True}
+    configuration["sampling"]["baseline"]["repetitions"] = 1
+    configuration["sampling"]["candidate"]["repetitions"] = 1
+    configuration["sampling"]["stage_timeout_seconds"] = 15.0
+    configuration["scenarios"] = [
+        {"id": "a", "workload": "synthetic", "requests": 1, "required_successes": 1}
+    ]
+    configuration["quality"]["samples"] = 1
+    configuration["objectives"] = [{**configuration["objectives"][0], "id": "latency"}]
+    configuration["ranking"] = ["latency"]
+    configuration["box_enrollment_mode"] = ENROLLMENT_AD_HOC_LOCAL
+    configuration["box_local_spec"] = {
+        "device": "cpu-native-device",
+        "modules": [
+            {"module": "native_fixture", "module_path": "native_fixture.py",
+             "targets": ["render_token"]},
+            {"module": "native_worker", "module_path": "native_worker.py"},
+            {"module": "native_fixture", "module_path": "core_fixture.py", "role": "core",
+             "targets": ["core_value"]},
+        ],
+        "workload": "generate",
+        # Compound parent check validates all enrolled targets on epoch 0, where FakeManager's
+        # startup graphs have no Box capture records yet; _NATIVE_PROTOCOL_SCRIPT still sends
+        # "graph-narrow" for measure/quality requests.
+        "workload_input": {"prompt": "eager", "sampling_params": {"max_tokens": 2}},
+        "reset_items": ["kv_cache"],
+        "warmup_requests": 1,
+        "participant": "worker-0",
+        "adapter": "native_vllm_serve",
+        "rebuild": ["recapture"],
+        "sizes": [1],
+        "release_old": True,
+        "native_serve": {
+            "backend": "vllm",
+            "model": "fixture",
+            "executable": str(executable),
+            "drain": "quiesce",
+            "engine_args": {
+                "worker_extension_cls": "native_fixture.CudaExtension",
+                "enable_prefix_caching": False,
+                "enforce_eager": False,
+                "tensor_parallel_size": 2,
+                "enable_expert_parallel": True,
+            },
+            "env": {
+                "PYTHONPATH": os.pathsep.join(map(str, (runtime_dir, SRC_DIR))),
+                "VLLM_SERVER_DEV_MODE": "1",
+                "VLLM_ALLOW_RUNTIME_LORA_UPDATING": "1",
+            },
+        },
+    }
+    config_path = comp_dir / "evaluation.json"
+    atomic_write_json(config_path, configuration)
+    instructions = comp_dir / "TASK.md"
+    instructions.write_text("Compound release_old uninstall recapture fixture.\n", encoding="utf-8")
+    include = ["native_fixture.py", "fake_jit.py", "core_fixture.py", "native_worker.py"]
+    review = service_review(
+        root, configuration["conditions"], baseline, configuration, protocol,
+        python=sys.executable, evaluation_prefix=[],
+    )
+    _op(StartProjectSession(
+        target_review=Path(review),
+        session=root, repo=repo, include=include, protocol=protocol,
+        instructions=instructions, evaluation_config=config_path,
+        evaluation_mode="service_reuse",
+        condition="CPU compound release_old fixture", rounds=2, max_minutes=4,
+        evaluation_timeout_seconds=30, final_reserve_seconds=30, python=sys.executable,
+        evaluation_prefix="",
+    ))
+    _op(BaselineSession(session=root))
+    _op(DiagnoseSession(
+        session=root, bottleneck="Graph op", evidence=diagnosis_evidence(root),
+    ))
+    lease = DeviceLease(comp_dir / "leases")
+
+    res = _op(
+        ScreenServiceCandidates(
+            session=root, candidates=(core_cand, worker_cand, core_cand_after)
+        ),
+        box_search_profiles=None,
+        box_search_lease=lease,
+    )
+    assert res["status"] == "completed", res
+    assert res["source"] == "box_hot_search"
+    assert res["cleanup_verified"] is True
+    assert len(res["attempts"]) == 4
+
+    # Core-only attempt: workers abstained -> no install release_old -> uninstall skipped recapture.
+    core_box = res["attempts"][1]["execution"]["box"]
+    assert "graphs" not in core_box["install"]["details"]["participants"]["workers/rank0"]
+    assert "graphs" not in core_box["uninstall"]["details"]["participants"]["workers/rank0"]
+    assert core_box["parent_restored"] is True
+
+    # Worker attempt: install released old graphs and replayed candidate bucket [1] (latency 80.0);
+    # uninstall recaptured parent bucket [1] instead of leaving graphs released.
+    worker_exec = res["attempts"][2]["execution"]
+    assert worker_exec["measurements"]["values"]["latency"] == 80.0
+    worker_box = worker_exec["box"]
+    w_install = worker_box["install"]["details"]["participants"]["workers/rank0"]["graphs"]
+    w_uninstall = worker_box["uninstall"]["details"]["participants"]["workers/rank0"]["graphs"]
+    assert w_install["release_old"] is True
+    assert w_install["captured_sizes"] == [1]
+    assert w_uninstall["release_old"] is True
+    assert w_uninstall["captured_sizes"] == [1]
+    assert w_uninstall["eager_sizes"] == [2]
+    assert "graphs_released" not in w_uninstall
+    assert "pool_reused" not in w_uninstall
+    assert worker_box["parent_restored"] is True
+
+    # Follow-up core-only attempt right after worker uninstall sees parent latency (100.0)
+    # on its graph-narrow measure request and again skips uninstall recapture cleanly.
+    after_exec = res["attempts"][3]["execution"]
+    assert after_exec["measurements"]["values"]["latency"] == 100.0
+    after_box = after_exec["box"]
+    assert "graphs" not in after_box["install"]["details"]["participants"]["workers/rank0"]
+    assert "graphs" not in after_box["uninstall"]["details"]["participants"]["workers/rank0"]
+    assert after_box["parent_restored"] is True
+
+    # 3. Direct unit checks for NativeVllmBoxSearch._uninstall_kwargs (sizes=None and top-level).
+    from types import SimpleNamespace
+
+    top_released = {"install": {"details": {"graphs": {"release_old": True}}}}
+    top_kept = {"install": {"details": {"graphs": {"release_old": False}}}}
+    part_released = {
+        "install": {
+            "details": {"participants": {"workers/rank0": {"graphs": {"release_old": True}}}}
+        }
+    }
+
+    dummy_all = object.__new__(NativeVllmBoxSearch)
+    dummy_all.profile = SimpleNamespace(release_old=True, rebuild=("recapture",), sizes=None)
+    assert dummy_all._uninstall_kwargs(top_released) == {"rebuild": ["recapture"]}
+    assert dummy_all._uninstall_kwargs(top_kept) == {}
+    assert dummy_all._uninstall_kwargs({}) == {}
+
+    dummy_sized = object.__new__(NativeVllmBoxSearch)
+    dummy_sized.profile = SimpleNamespace(release_old=True, rebuild=("recapture",), sizes=(6,))
+    assert dummy_sized._uninstall_kwargs(part_released) == {
+        "rebuild": ["recapture"],
+        "sizes": [6],
+    }
+
+    dummy_off = object.__new__(NativeVllmBoxSearch)
+    dummy_off.profile = SimpleNamespace(release_old=False, rebuild=("recapture",), sizes=(6,))
+    assert dummy_off._uninstall_kwargs(top_released) == {}
 
