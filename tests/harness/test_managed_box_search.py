@@ -343,10 +343,18 @@ def test_compound_profile_cli_enrollment(tmp_path):
     assert profile.runtime_modules == (
         box_search.EnrolledModule("engine", "engine.py", ("predict",)),
     )
+    legacy_fields = asdict(profile)
+    assert legacy_fields.pop("worker_check_evidence") is False
+    assert profile.registration == "sha256:" + source_hash(encode(legacy_fields).decode("ascii"))
     atomic_write_json(path, asdict(profile))
     assert _box_search_profile(path).registration == profile.registration
+    atomic_write_json(path, {**payload, "worker_check_evidence": True})
+    worker_profile = _box_search_profile(path)
+    assert worker_profile.worker_check_evidence is True
+    assert worker_profile.registration != profile.registration
     for overrides in (
         {"module": "engine"}, {"modules": []}, {"modules": payload["modules"] * 2},
+        {"worker_check_evidence": "true"},
         {"companion_test_paths": ["engine.py"]}, {"companion_test_paths": ["src"]},
         {"modules": [{**payload["modules"][0], "module_path": "../engine.py"}]},
         {"modules": [{**payload["modules"][0], "role": "core"}]},

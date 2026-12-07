@@ -247,9 +247,12 @@ async def serve_eager_box(
     engine, sampling_factory = _start_engine(config)
     try:
         frontend = VllmAscendFrontend(engine, config, sampling_params_factory=sampling_factory)
+        boot_args = (asdict(identity), config.to_dict())
+        if modules is not None:
+            boot_args += (False, str(loaded_root))
         remaining = deadline - monotonic()
         worker = await asyncio.wait_for(
-            frontend.rpc("box_boot", asdict(identity), config.to_dict(), timeout=remaining),
+            frontend.rpc("box_boot", *boot_args, timeout=remaining),
             timeout=remaining,
         )
         if "error" in worker:
@@ -269,6 +272,7 @@ async def serve_eager_box(
             loaded_root=loaded_root, loaded_revision=loaded_revision, parent_hash=parent_hash,
             allow_compound=modules is not None,
             baseline_modules=parent_modules if modules is not None else None,
+            worker_check_evidence=modules is not None,
         )
         service = EagerBoxServing(frontend, admission, worker)
         server = await asyncio.start_unix_server(

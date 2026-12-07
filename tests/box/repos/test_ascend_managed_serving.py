@@ -5,6 +5,7 @@ import os
 import sys
 from contextvars import Context
 from dataclasses import asdict, replace
+from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
 from uuid import uuid4
@@ -12,6 +13,7 @@ from uuid import uuid4
 import pytest
 from ascend_eager_harness_protocol import RUNNER_MODULE, RUNNER_SOURCE
 
+from inferrsi.box.control import Box
 from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
 from inferrsi.box.protocol import (
     BoxError,
@@ -28,6 +30,13 @@ from inferrsi.box.repos.vllm_ascend.backend import AscendDeviceBackend
 from inferrsi.box.repos.vllm_ascend.config import VllmAscendConfig
 from inferrsi.box.repos.vllm_ascend.worker import AscendWorkerExtension
 from inferrsi.box.serving import exchange
+from inferrsi.harness.executor.serving.box_search import (
+    BoxSearchError,
+    CompoundBoxSearchProfile,
+    EnrolledModule,
+    ManagedBoxSearch,
+    _AttachedLab,
+)
 from tests.box.repos.test_vllm_ascend_eager import (
     EXTRA_SOURCE,
     LAYER_SOURCE,
@@ -204,15 +213,16 @@ class _CompoundEngine(FakeEngine):
 
 @pytest.fixture
 def compound_bridge(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
     runner_pkg, layers_pkg = "ascend_fixture_runner", "ascend_fixture_layers"
     runner_name, layer_name, helper = (
         f"{runner_pkg}.runner", f"{layers_pkg}.layers", f"{runner_pkg}.staged",
     )
     runner_root, runners = _make_package(
-        tmp_path, runner_pkg, {"runner": MODEL_RUNNER_SOURCE, "extra": EXTRA_SOURCE}, monkeypatch,
+        workspace, runner_pkg, {"runner": MODEL_RUNNER_SOURCE, "extra": EXTRA_SOURCE}, monkeypatch,
     )
     layers_root, layers = _make_package(
-        tmp_path, layers_pkg, {"layers": LAYER_SOURCE}, monkeypatch,
+        workspace, layers_pkg, {"layers": LAYER_SOURCE}, monkeypatch,
     )
     runner = runners[runner_name].FakeNPUModelRunner(layers[layer_name].LinearLayer())
     worker = AscendWorkerExtension()
@@ -234,7 +244,7 @@ def compound_bridge(tmp_path, monkeypatch):
     )
     identity = Identity("instance", "lease", "npu-0", 0, "parent-activation")
     bootstrap = {
-        "loaded_root": str(tmp_path), "loaded_revision": "parent-revision",
+        "loaded_root": str(workspace), "loaded_revision": "parent-revision",
         "parent_hash": runtime_manifest_digest(parents), "parent_modules": parents,
         "allow_compound": True, "profile": "compound-enrollment",
         "identity": asdict(identity), "socket": "compound.sock",
@@ -274,8 +284,8 @@ def compound_bridge(tmp_path, monkeypatch):
     ))
     yield SimpleNamespace(
         bootstrap=bootstrap, config=config, engine=engine, modules=modules, helper=helper,
-        parents=parents, deadline=deadline, start=start, control=control, transaction=transaction,
-        patch=patch.payload(),
+        parents=parents, deadline=deadline, start=start, control=control,
+        transaction=transaction, patch=patch.payload(), workspace=workspace,
         active={name: source_hash(source) for name, source in candidate.items()},
     )
     sys.modules.pop(helper, None)
@@ -357,16 +367,55 @@ def test_ascend_compound_bridge_rejects_unproven_startup(
     assert not (tmp_path / bridge.bootstrap["socket"]).exists()
 
 
-def test_ascend_compound_bridge_recovers_prepare_and_serves_one_activation(
+def test_ascend_compound_bridge_recovers_prepare_and_settles_harness_stages(
     compound_bridge, monkeypatch,
 ):
     bridge = compound_bridge
     runner, layer = bridge.modules
+    modules = {
+        edit["module"]: EnrolledModule(
+            edit["module"], edit["module"].replace(".", "/") + ".py", tuple(edit["targets"]),
+        ) for edit in bridge.patch["edits"]
+    }
+    helper_package = bridge.helper.partition(".")[0]
+    profile = CompoundBoxSearchProfile(
+        id="fixture", qualification="cpu", device="npu-0", conditions_digest="conditions",
+        protocol_digest="protocol", modules=(modules[runner], modules[layer]),
+        workload="generate", workload_input={"prompt": "abc", "sampling_params": {"max_tokens": 3}},
+        reset_items=("requests",), warmup_requests=1, participant="npu-0",
+        create_module_roots=((helper_package, helper_package),), worker_check_evidence=True,
+    )
+    settings = {"sampling": {"stage_timeout_seconds": 5}, "quality": {"samples": 1}}
+    managed = ManagedBoxSearch(bridge.workspace, profile, settings, None)
+    managed.end = bridge.deadline
+    managed.socket = Path(bridge.bootstrap["socket"])
+    managed.process = SimpleNamespace(pid=os.getpid(), poll=lambda: None)
+    managed.owner = {"pid": os.getpid(), "process_group_id": os.getpgrp()}
+    managed.start_identity = Identity.parse(bridge.bootstrap["identity"])
+    bridge.bootstrap["profile"] = profile.registration
+    managed._load_parent(bridge.workspace, bridge.bootstrap["loaded_revision"])
+
+    candidate_root = bridge.workspace.with_name("candidate")
+    for edit in bridge.patch["edits"]:
+        path = candidate_root / modules[edit["module"]].module_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(edit["source"], encoding="utf-8")
+    delta = {
+        "edits": [asdict(module) for module in profile.runtime_modules],
+        "creates": [(bridge.helper, modules[bridge.helper].module_path, "worker")],
+    }
 
     async def startup():
         value = (await bridge.control("startup"))["result"]
         assert value.pop("pid") == os.getpid()
         return value
+
+    async def incomplete_check(method, args, timeout):
+        if method == "box_finish":
+            reply = decode(bridge.engine.worker.box_finish(*args))
+            assert reply["code"] == "ok", reply
+            del reply["details"]["source_hashes"][layer]
+            return [encode(reply)]
 
     async def check(expected, hashes, token_ids):
         reply = (await bridge.transaction("check", expected, {
@@ -383,15 +432,65 @@ def test_ascend_compound_bridge_recovers_prepare_and_serves_one_activation(
         if bridge.helper in hashes:
             assert details["witnesses"][f"{bridge.helper}:offset"]["hit"]
 
+    async def activate(workspace, revision, pending):
+        evidence = {}
+        await asyncio.to_thread(
+            managed.open, workspace, argv=(), environment={}, expected={"revision": revision},
+            pending=pending, end=bridge.deadline, close_external=None, evidence=evidence,
+            on_launch_rejected=None,
+        )
+        return evidence
+
+    async def sample(app, provenance, token_ids, *, wrong_artifact=None):
+        scope = await asyncio.to_thread(managed.begin_stage, "quality", bridge.deadline)
+        stage, _ = scope
+        delivered = []
+
+        async def emit(output, lineage):
+            assert output.outputs[0].token_ids == token_ids
+            assert output.request_id == lineage["request_id"]
+            delivered.append(lineage)
+
+        await app.generate("abc", {"max_tokens": 3}, emit, stage_id=stage)
+        lineage, = delivered
+        assert lineage == {**provenance, "stage_id": stage, "request_id": lineage["request_id"]}
+        definition = {"id": "quality"}
+        if wrong_artifact is not None:
+            with pytest.raises(BoxSearchError, match="stale or incompatible Box request evidence"):
+                await asyncio.to_thread(
+                    managed.finish_stage, scope,
+                    {"box_requests": [{**lineage, "artifact_id": wrong_artifact}]},
+                    bridge.deadline, definition,
+                )
+            return
+        await asyncio.to_thread(
+            managed.finish_stage, scope, {"box_requests": delivered}, bridge.deadline, definition,
+        )
+        assert definition["box_request_audit"]["requests"] == [lineage]
+
     async def verify():
         async with bridge.start(bridge.config, modules=bridge.modules) as app:
             endpoint = bridge.engine.service.endpoint
             assert set(app.worker["managed_modules"]) == set(bridge.modules)
+            managed.box = await asyncio.to_thread(Box, _AttachedLab(managed), timeout=5)
+            with monkeypatch.context() as fault:
+                fault.setattr(bridge.engine, "rpc_override", incomplete_check)
+                with pytest.raises(
+                    BoxSearchError, match="did not prove the active runtime manifest",
+                ):
+                    await activate(
+                        bridge.workspace, bridge.bootstrap["loaded_revision"], {"role": "parent"},
+                    )
+            parent_evidence = await activate(
+                bridge.workspace, bridge.bootstrap["loaded_revision"], {"role": "parent"},
+            )
             parent = await startup()
+            assert parent == parent_evidence["activation"]
+            assert parent["worker_check_evidence"] is True
             assert parent["modules"] == bridge.parents
             assert parent["artifact_id"] == "sha256:" + runtime_manifest_digest(bridge.parents)
             initial_identity = parent["identity"]
-            await check(initial_identity, bridge.parents, [26, 27, 28])
+            await sample(app, parent, [26, 27, 28])
 
             first_prepare = endpoint.log.modules[runner].prepare
             prepared = []
@@ -420,43 +519,28 @@ def test_ascend_compound_bridge_recovers_prepare_and_serves_one_activation(
             assert await startup() == parent
             await check(initial_identity, bridge.parents, [26, 27, 28])
 
-            installed = (await bridge.transaction(
-                "install", initial_identity, bridge.patch,
-            ))["result"]
+            candidate_evidence = await activate(
+                candidate_root, "candidate-revision", {"role": "candidate", "box_delta": delta},
+            )
+            installed = candidate_evidence["install"]
             assert installed["code"] == "ok", installed
             assert installed["details"]["source_hashes"] == bridge.active
             candidate = await startup()
+            assert candidate == candidate_evidence["activation"]
             assert candidate["identity"] == installed["identity"]
             assert candidate["identity"]["generation"] == initial_identity["generation"] + 1
             assert candidate["modules"] == bridge.active
             assert candidate["artifact_id"] == "sha256:" + runtime_manifest_digest(bridge.active)
             await check(candidate["identity"], bridge.active, [49, 50, 51])
 
-            stage = "sample"
-            assert (await bridge.control("begin", stage={
-                "stage_id": stage, "provenance": candidate, "limit": 1, "deadline": bridge.deadline,
-            }))["result"] == {"stage_id": stage}
-            delivered = []
+            await sample(app, candidate, [49, 50, 51])
+            await sample(app, candidate, [49, 50, 51], wrong_artifact=parent["artifact_id"])
 
-            async def emit(output, lineage):
-                assert output.outputs[0].token_ids == [49, 50, 51]
-                assert output.request_id == lineage["request_id"]
-                delivered.append(lineage)
-
-            await app.generate("abc", {"max_tokens": 3}, emit, stage_id=stage)
-            finished = (await bridge.control(
-                "finish", stage_id=stage, deadline=bridge.deadline,
-            ))["result"]
-            lineage, = delivered
-            assert lineage == {**candidate, "stage_id": stage, "request_id": lineage["request_id"]}
-            assert finished == {"stage_id": stage, "requests": [{**lineage, "witnesses": {}}]}
-
-            removed = (await bridge.transaction(
-                "uninstall", candidate["identity"], {"patch_id": "candidate"},
-            ))["result"]
+            await asyncio.to_thread(managed.restored, candidate_evidence)
+            removed = candidate_evidence["uninstall"]
             assert removed["code"] == "ok", removed
             assert removed["details"]["source_hashes"] == bridge.parents
-            restored_identity = removed["identity"]
+            restored_identity = asdict(managed.box.identity)
             assert await startup() == {**parent, "identity": restored_identity}
             assert bridge.helper not in endpoint.log.modules
             assert bridge.helper not in sys.modules
@@ -464,6 +548,39 @@ def test_ascend_compound_bridge_recovers_prepare_and_serves_one_activation(
             assert leaf not in vars(sys.modules[package])
             await check(restored_identity, bridge.parents, [26, 27, 28])
         assert bridge.engine.closed
+
+    try:
+        asyncio.run(verify())
+    finally:
+        managed._scratch.cleanup()
+
+
+def test_ascend_compound_bridge_rejects_helper_outside_checkout(
+    compound_bridge, tmp_path, monkeypatch,
+):
+    bridge = compound_bridge
+    dependency = "ascend_fixture_dependency"
+    root, _ = _make_package(tmp_path / "dependency", dependency, {}, monkeypatch)
+    config = replace(
+        bridge.config, source_roots={**bridge.config.source_roots, dependency: str(root)},
+        create_module_prefixes=(*bridge.config.create_module_prefixes, dependency),
+    )
+    helper = replace(PatchSpec.parse(bridge.patch["edits"][-1]), module=f"{dependency}.helper")
+    patch = CompoundPatchSpec(helper.patch_id, (helper,))
+
+    async def verify():
+        async with bridge.start(config, modules=bridge.modules) as app:
+            assert app.worker["observed_paths"][dependency] == str(root.resolve())
+            before = await bridge.control("startup")
+            reply = (await bridge.transaction(
+                "install", bridge.bootstrap["identity"], patch.payload(),
+            ))["result"]
+            assert reply["phase"] == "rejected"
+            assert reply["code"] == "restart_required"
+            assert "outside the enrolled checkout" in reply["details"]["reason"]
+            assert await bridge.control("startup") == before
+            assert helper.module not in sys.modules
+            assert not bridge.engine.service.endpoint.log.stack and not bridge.engine.paused
 
     asyncio.run(verify())
 

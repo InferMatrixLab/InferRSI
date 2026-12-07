@@ -74,14 +74,23 @@ class EnrolledModule:
         return tuple(module_key(role, self.module) for role in self.roles)
 
 
+def _profile_registration(payload):
+    # Keep existing enrollment digests when worker-check evidence is disabled.
+    if payload.get("worker_check_evidence") is False:
+        del payload["worker_check_evidence"]
+    return "sha256:" + source_hash(encode(payload).decode("ascii"))
+
+
 class _RegisteredProfile:
+    worker_check_evidence = False
+
     @property
     def enrollment_mode(self) -> str:
         return ENROLLMENT_QUALIFIED_RESULT
 
     @property
     def registration(self):
-        return "sha256:" + source_hash(encode(asdict(self)).decode("ascii"))
+        return _profile_registration(asdict(self))
 
     def supports(self, root, plan, parent, candidates):
         settings = plan["evaluation_settings"]
@@ -157,6 +166,7 @@ class CompoundBoxSearchProfile(_RegisteredProfile):
     participant: str
     create_module_roots: tuple[tuple[str, str], ...] = ()
     companion_test_paths: tuple[str, ...] = ()
+    worker_check_evidence: bool = False
 
     is_compound = True
 
@@ -194,6 +204,7 @@ class LocalBoxSearchSpec:
     modules: tuple[EnrolledModule, ...] = ()
     create_module_roots: tuple[tuple[str, str], ...] = ()
     companion_test_paths: tuple[str, ...] = ()
+    worker_check_evidence: bool = False
 
     @property
     def is_compound(self):
@@ -208,8 +219,11 @@ class LocalBoxSearchSpec:
             if self.module is not None or self.module_path is not None or self.targets:
                 raise ValueError("compound local spec cannot include single-module fields")
             _validate_modules(self, attached=self.adapter == "attached_serving")
-        elif self.create_module_roots or self.companion_test_paths:
-            raise ValueError("create roots and companion paths require compound enrollment")
+        elif (
+            self.create_module_roots or self.companion_test_paths
+            or self.worker_check_evidence is not False
+        ):
+            raise ValueError("compound settings require compound enrollment")
 
     @property
     def enrollment_mode(self) -> str:
@@ -223,7 +237,7 @@ class LocalBoxSearchSpec:
             else ("modules", "create_module_roots", "companion_test_paths")
         ):
             del payload[key]
-        return "sha256:" + source_hash(encode(payload).decode("ascii"))
+        return _profile_registration(payload)
 
     def supports(self, root, plan, parent, candidates) -> bool:
         settings = plan["evaluation_settings"]
@@ -268,6 +282,10 @@ def _under(path, root):
 
 
 def _validate_modules(spec, *, attached):
+    if type(spec.worker_check_evidence) is not bool or (
+        spec.worker_check_evidence and not attached
+    ):
+        raise ValueError("worker_check_evidence is a boolean for attached compound profiles")
     paths = set()
     keys = set()
     for mod in spec.modules:
@@ -331,6 +349,7 @@ def compound_module_fields(data):
     return {
         "modules": tuple(result), "create_module_roots": tuple(tuple(pair) for pair in roots),
         "companion_test_paths": tuple(tests),
+        "worker_check_evidence": data.get("worker_check_evidence", False),
     }
 
 
@@ -391,7 +410,7 @@ def local_box_search_spec(root, plan, parent, candidates) -> LocalBoxSearchSpec 
     compound = "modules" in raw
     if compound:
         required.add("modules")
-        optional.update(("create_module_roots", "companion_test_paths"))
+        optional.update(("create_module_roots", "companion_test_paths", "worker_check_evidence"))
     else:
         required.update(("module", "module_path", "targets"))
     if not required.issubset(raw) or not set(raw).issubset(required | optional):
@@ -659,6 +678,7 @@ class ManagedBoxSearch:
         self._observed_requests = set()
         self._provenance = None
         self._current_evidence = None
+        self._worker_check_identity = None
 
     def provenance(self, revision, artifact, identity, modules=None):
         return {
@@ -670,6 +690,7 @@ class ManagedBoxSearch:
             "identity": asdict(identity),
             **({"modules": self.parent_hashes if modules is None else modules}
                if self.profile.is_compound else {}),
+            **({"worker_check_evidence": True} if self.profile.worker_check_evidence else {}),
         }
 
     def require_owner(self):
@@ -761,6 +782,7 @@ class ManagedBoxSearch:
         return self.process, self.owner
 
     def _activate(self, workspace, expected, pending, evidence, started, **install_kwargs):
+        self._worker_check_identity = None
         if self._parent_sources:
             self._prove_parent(evidence, key="source_before")
         else:
@@ -779,7 +801,11 @@ class ManagedBoxSearch:
         self._current_evidence = evidence
         evidence["enrollment_mode"] = self.profile.enrollment_mode
         evidence["activation"] = self._provenance
-        self._check(evidence, "check", self._active_witnesses)
+        details = self._check(evidence, "check", self._active_witnesses)
+        if self.profile.worker_check_evidence:
+            if details.get("source_hashes") != modules:
+                raise BoxSearchError("Box worker check did not prove the active runtime manifest")
+            self._worker_check_identity = self.box.identity
 
     def _install_candidate(self, workspace, revision, pending, evidence, modules, install_kwargs):
         creates = ()
@@ -843,6 +869,7 @@ class ManagedBoxSearch:
         details = self._receipt(evidence, key, check)
         if not self.box.accept_evidence(check) or not self._hits(details["witnesses"], groups):
             raise BoxSearchError("Box check did not prove the current workload and target")
+        return details
 
     def _sources(self, evidence, key):
         rows = evidence.setdefault(key, {}) if self.profile.is_compound else evidence
@@ -966,12 +993,16 @@ class ManagedBoxSearch:
                        if isinstance(request.get("request_id"), str)}
         if len(claimed_ids) != required:
             raise BoxSearchError("ambiguous Box request identities in stage result")
+        if self.profile.worker_check_evidence and (
+            self.box.isolated or self.box.identity != self._worker_check_identity
+        ):
+            raise BoxSearchError("Box stage did not bind a verified worker check to the activation")
         ids = set()
         for request in trusted:
             request_id = request.get("request_id")
             lineage = {**self._provenance, "stage_id": stage_id, "request_id": request_id}
             attestation = lineage
-            if self.profile.is_compound:
+            if self.profile.is_compound and not self.profile.worker_check_evidence:
                 witnesses = request.get("witnesses")
                 if not self._hits(witnesses, self._active_witnesses) or any(
                     not isinstance(hit, dict) or type(hit.get("calls")) is not int

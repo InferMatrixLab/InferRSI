@@ -86,6 +86,7 @@ class WorkerService:
         prefix_cache_enabled: bool,
         observed_versions: dict[str, str | None] | None = None,
         observed_paths: dict[str, str | None] | None = None,
+        create_root: str | None = None,
     ):
         self.worker, self.backend, self.config = worker, backend, config
         self.native_http, self.role, self.graphs = native_http, role, graphs
@@ -94,6 +95,7 @@ class WorkerService:
         self.runner = worker.model_runner
         self.observed_versions = dict(observed_versions or {})
         self.observed_paths = dict(observed_paths or {})
+        self._create_root = Path(create_root) if create_root is not None else None
         reset_items = ("requests", "prefix_cache") if self.prefix_cache_enabled else ("requests",)
         self.state = _RequestState(self, reset_items=reset_items)
         self.observation: _Observation | None = None
@@ -208,6 +210,8 @@ class WorkerService:
         path = Path(origin).resolve().parent.joinpath(*parts).with_suffix(".py").resolve()
         if not path.is_relative_to(source_root):
             raise BoxError("restart_required", "new module is outside its configured source root")
+        if self._create_root is not None and not path.is_relative_to(self._create_root):
+            raise BoxError("restart_required", "new module is outside the enrolled checkout")
         return path
 
     def _resolve_module(
@@ -225,8 +229,11 @@ class WorkerService:
         if module is None:
             if not strict:
                 return None
-            exact_preload = instrument and self.config.preload_core_modules is not None
-            code = "binding_mismatch" if exact_preload else "restart_required"
+            enrolled_preload = (
+                instrument and self._create_root is not None
+                and self.config.preload_core_modules is not None
+            )
+            code = "binding_mismatch" if enrolled_preload else "restart_required"
             raise BoxError(code, f"module {module_name!r} is not loaded in the worker")
         source_root = self._source_root_for(
             module_name, module, record_observed=instrument and strict
@@ -915,9 +922,12 @@ class WorkerExtension:
     box_backend: DeviceBackend
     box_config_cls = VllmConfig
 
-    def box_boot(self, identity: dict, config_values: dict, native_http: bool = False) -> dict:
+    def box_boot(
+        self, identity: dict, config_values: dict, native_http: bool = False,
+        create_root: str | None = None,
+    ) -> dict:
         try:
-            return self.box_verify_boot(identity, config_values, native_http)
+            return self.box_verify_boot(identity, config_values, native_http, create_root)
         except BaseException as exc:
             return {
                 "error": {
@@ -927,7 +937,8 @@ class WorkerExtension:
             }
 
     def box_verify_boot(
-        self, identity: dict, config_values: dict, native_http: bool = False
+        self, identity: dict, config_values: dict, native_http: bool = False,
+        create_root: str | None = None,
     ) -> dict:
         config = self.box_config_cls.from_dict(config_values)
         graph_factory = getattr(self.box_backend, "graph_recapture", None)
@@ -953,6 +964,7 @@ class WorkerExtension:
             prefix_cache_enabled=actual_prefix_cache,
             observed_versions=observed_versions,
             observed_paths=observed_paths,
+            create_root=create_root,
         )
         self.box_service.verify_runtime()
         self.box_service.synchronize()

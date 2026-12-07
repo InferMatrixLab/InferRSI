@@ -222,7 +222,9 @@ def _box_search_profile(path: Path):
         raise ValueError("--box-profile must contain a UTF-8 JSON object")
     compound = "modules" in payload
     cls = CompoundBoxSearchProfile if compound else BoxSearchProfile
-    optional = {"create_module_roots", "companion_test_paths"} if compound else set()
+    optional = {"create_module_roots", "companion_test_paths", "worker_check_evidence"}
+    if not compound:
+        optional = set()
     expected = {field.name for field in fields(cls)}
     if set(payload) - expected or expected - optional - set(payload):
         missing = sorted(expected - optional - set(payload))
