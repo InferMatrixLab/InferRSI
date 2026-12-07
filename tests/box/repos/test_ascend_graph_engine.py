@@ -189,3 +189,22 @@ def test_synchronize_fails_closed_when_stream_still_capturing(monkeypatch):
         engine.synchronize()
     assert exc.value.code == "in_doubt"
     assert sync_calls == []
+
+
+def test_ascend_graph_engine_reuse_graph_pool_flag_validation_and_default(monkeypatch):
+    _install_vllm_stubs(monkeypatch)
+    worker = _make_worker()
+    default_engine = AscendGraphEngine(_FakeBackend(), worker, config=SimpleNamespace())
+    assert default_engine.reuse_graph_pool is False
+    assert default_engine.last_pool_reused is False
+
+    opt_in_engine = AscendGraphEngine(
+        _FakeBackend(), worker, config=SimpleNamespace(reuse_graph_pool=True)
+    )
+    assert opt_in_engine.reuse_graph_pool is True
+    assert opt_in_engine.last_pool_reused is False
+
+    for bad in (1, 0, "true", None):
+        with pytest.raises(BoxError, match="reuse_graph_pool must be a bool") as exc:
+            AscendGraphEngine(_FakeBackend(), worker, config=SimpleNamespace(reuse_graph_pool=bad))
+        assert exc.value.code == "invalid_request"

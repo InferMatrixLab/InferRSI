@@ -1027,3 +1027,402 @@ def test_release_old_multi_rank_rollback_mixed_teardown_stream_stuck_and_prepare
     finally:
         assert box.close()
         assert lab.cleanup_proof["domain_empty"]
+
+
+def test_vllm_config_reuse_graph_pool_round_trip_and_strict_bool():
+    from inferrsi.box.repos.vllm_ascend.config import VllmAscendConfig
+
+    default_cfg = VllmConfig(model="fixture")
+    assert default_cfg.reuse_graph_pool is False
+    assert default_cfg.to_dict()["reuse_graph_pool"] is False
+    assert VllmConfig.from_dict(default_cfg.to_dict()) == default_cfg
+
+    ascend_default = VllmAscendConfig(model="fixture")
+    assert ascend_default.reuse_graph_pool is False
+    assert ascend_default.to_dict()["reuse_graph_pool"] is False
+
+    opt_in = VllmConfig(model="fixture", reuse_graph_pool=True)
+    assert opt_in.reuse_graph_pool is True
+    assert opt_in.to_dict()["reuse_graph_pool"] is True
+    assert VllmConfig.from_dict(opt_in.to_dict()) == opt_in
+
+    # Missing key in legacy serialized config defaults to False.
+    legacy = default_cfg.to_dict()
+    legacy.pop("reuse_graph_pool")
+    assert VllmConfig.from_dict(legacy).reuse_graph_pool is False
+
+    for bad in (1, 0, "true", None):
+        with pytest.raises(ValueError, match="reuse_graph_pool must be a bool"):
+            VllmConfig(model="fixture", reuse_graph_pool=bad)
+        with pytest.raises(BoxError, match="reuse_graph_pool must be a bool") as exc:
+            VllmConfig.from_dict({**default_cfg.to_dict(), "reuse_graph_pool": bad})
+        assert exc.value.code == "invalid_request"
+
+
+def test_opt_in_reuse_graph_pool_install_teardown_uninstall_and_rollback(tmp_path, monkeypatch):
+    import importlib
+    import sys
+    from itertools import count
+    from time import monotonic
+
+    pool_tokens = count(1)
+    allocations: list[int] = []
+
+    class PoolHandle:
+        def __init__(self):
+            self.token = next(pool_tokens)
+            allocations.append(self.token)
+
+    base_source = "def step(value):\n    return value + 1\n"
+    mod_default = "box_reuse_pool_default_target"
+    mod_optin = "box_reuse_pool_optin_target"
+    for name in (mod_default, mod_optin):
+        (tmp_path / f"{name}.py").write_text(base_source, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for name in (mod_default, mod_optin):
+        importlib.import_module(name)
+    try:
+
+        class PoolTrackingBackend(FakeCudaBackend):
+            @property
+            def npu(self):
+                return SimpleNamespace(graph_pool_handle=PoolHandle, empty_cache=lambda: None)
+
+        class PoolTrackingEngine(FakeGraphEngine):
+            def __init__(self, backend, worker, config):
+                super().__init__(backend, worker, config)
+                self.manager.pool = PoolHandle()
+                self.pool = self.manager.pool
+                self.post_teardown_checks: list[dict[str, object]] = []
+
+            def teardown(self, extra_graphs, sizes, *, keep_pool: bool = False):
+                info = super().teardown(extra_graphs, sizes, keep_pool=keep_pool)
+                self.verify()
+                self.post_teardown_checks.append(
+                    {
+                        "keep_pool": keep_pool,
+                        "same_alias": self.pool is self.manager.pool,
+                        "pool_token": self.pool.token if self.pool is not None else None,
+                        "last_pool_reused": self.last_pool_reused,
+                    }
+                )
+                return info
+
+        def build_service(mod_name: str, reuse_graph_pool: bool):
+            worker = SimpleNamespace(
+                rank=0,
+                device=SimpleNamespace(type="cuda", index=0),
+                model_runner=SimpleNamespace(execute_model_state=None),
+                vllm_config=SimpleNamespace(
+                    cache_config=SimpleNamespace(enable_prefix_caching=False)
+                ),
+                synchronize_device=lambda: None,
+            )
+            backend = PoolTrackingBackend()
+            cfg = VllmConfig(
+                model="fixture",
+                allowed_modules=(mod_name,),
+                allowed_targets=(f"{mod_name}:step",),
+                source_roots={mod_name: str(tmp_path)},
+                reuse_graph_pool=reuse_graph_pool,
+            )
+            engine = PoolTrackingEngine(backend, worker, cfg)
+            graphs = Recapture(engine)
+            identity = Identity(
+                f"inst-rp-{int(reuse_graph_pool)}", "lease-0", "workers/rank0", 0, "act-0"
+            )
+            service = WorkerService(
+                worker,
+                backend,
+                cfg,
+                identity,
+                native_http=True,
+                graphs=graphs,
+                prefix_cache_enabled=False,
+            )
+            return service, engine, graphs, identity
+
+        def run_op(service, op, op_id, payload, expected):
+            cmd = Command(op, op_id, f"txn-{op_id}", monotonic() + 5, expected, payload)
+            assert "authorized" in service.prepare(cmd, grouped=True)
+            reply = decode(service.group_commit(cmd, False))
+            assert reply["code"] == "ok", reply
+            assert service.group_finalize(cmd) is True
+            return reply, Identity.parse(reply["identity"])
+
+        # 1. Default reuse_graph_pool=False keeps #870 fresh-pool behavior on both paths.
+        default_svc, default_eng, default_graphs, default_id = build_service(mod_default, False)
+        init_default_token = default_eng.pool.token
+        p_def = {
+            **PatchSpec(
+                patch_id="def-1",
+                module=mod_default,
+                instance_id=default_id.instance_id,
+                generation=default_id.generation,
+                base_hash=source_hash(base_source),
+                targets=("step",),
+                source=base_source.replace("+ 1", "+ 2"),
+            ).payload(),
+            "rebuild": ["recapture"],
+            "sizes": [1],
+        }
+        r_def, default_id = run_op(default_svc, "install", "def-1", p_def, default_id)
+        assert r_def["details"]["graphs"]["pool_reused"] is False
+        assert default_graphs.describe()["pool_reused"] is False
+        assert default_eng.pool.token != init_default_token
+        r_def_undo, _ = run_op(
+            default_svc, "uninstall", "def-u1", {"patch_id": "def-1"}, default_id
+        )
+        assert r_def_undo["details"]["graphs"]["pool_reused"] is False
+        assert default_eng.pool.token == init_default_token
+
+        # 2. Opt-in reuse_graph_pool=True on install release_old=False (never calls teardown).
+        svc, eng, graphs, ident = build_service(mod_optin, True)
+        mod_name = mod_optin
+        initial_pool = eng.pool
+        initial_token = initial_pool.token
+        alloc_before = len(allocations)
+        p1_src = base_source.replace("+ 1", "+ 3")
+        p1_payload = {
+            **PatchSpec(
+                patch_id="rp-1",
+                module=mod_name,
+                instance_id=ident.instance_id,
+                generation=ident.generation,
+                base_hash=source_hash(base_source),
+                targets=("step",),
+                source=p1_src,
+            ).payload(),
+            "rebuild": ["recapture"],
+            "sizes": [1],
+        }
+        r1, ident = run_op(svc, "install", "rp-1", p1_payload, ident)
+        assert len(allocations) == alloc_before
+        assert eng.pool is initial_pool and eng.manager.pool is initial_pool
+        assert eng.post_teardown_checks == []
+        assert r1["details"]["graphs"]["pool_reused"] is True
+        assert graphs.describe()["pool_reused"] is True
+
+        # Non-released uninstall restores baseline graphs, remains replayable, resets pool_reused.
+        r1_undo, ident = run_op(svc, "uninstall", "rp-u1", {"patch_id": "rp-1"}, ident)
+        assert r1_undo["details"]["graphs"]["pool_reused"] is False
+        assert graphs.describe()["pool_reused"] is False
+        assert eng.pool is initial_pool and eng.manager.pool is initial_pool
+        desc_1 = next(d for d in eng.descriptors if d.num_tokens == 1)
+        assert eng.manager.run_fullgraph(desc_1) == 1
+
+        # 3. Opt-in reuse_graph_pool=True on install release_old=True:
+        #    teardown(keep_pool=True) keeps BOTH aliases intact and passes verify() before start().
+        p2_src = base_source.replace("+ 1", "+ 4")
+        p2_payload = {
+            **PatchSpec(
+                patch_id="rp-2",
+                module=mod_name,
+                instance_id=ident.instance_id,
+                generation=ident.generation,
+                base_hash=source_hash(base_source),
+                targets=("step",),
+                source=p2_src,
+            ).payload(),
+            "rebuild": ["recapture"],
+            "sizes": [1],
+            "release_old": True,
+        }
+        r2, ident = run_op(svc, "install", "rp-2", p2_payload, ident)
+        assert len(allocations) == alloc_before
+        assert eng.post_teardown_checks == [
+            {
+                "keep_pool": True,
+                "same_alias": True,
+                "pool_token": initial_token,
+                "last_pool_reused": False,
+            }
+        ]
+        assert eng.pool is initial_pool and eng.manager.pool is initial_pool
+        assert r2["details"]["graphs"]["release_old"] is True
+        assert r2["details"]["graphs"]["pool_reused"] is True
+        assert graphs.describe()["pool_reused"] is True
+        eng.post_teardown_checks.clear()
+
+        # 4. Eager uninstall NEVER keeps pool even with reuse_graph_pool=True.
+        r2_undo, ident = run_op(svc, "uninstall", "rp-u2", {"patch_id": "rp-2"}, ident)
+        assert eng.post_teardown_checks == [
+            {
+                "keep_pool": False,
+                "same_alias": True,
+                "pool_token": None,
+                "last_pool_reused": False,
+            }
+        ]
+        assert eng.pool is None and eng.manager.pool is None
+        assert r2_undo["details"]["graphs"]["graphs_released"] is True
+        assert r2_undo["details"]["graphs"]["pool_reused"] is False
+        assert graphs.describe()["pool_reused"] is False
+        eng.post_teardown_checks.clear()
+
+        # 5. Next install when self.pool is None allocates once and reports pool_reused=False.
+        p3_src = base_source.replace("+ 1", "+ 5")
+        p3_payload = {
+            **PatchSpec(
+                patch_id="rp-3",
+                module=mod_name,
+                instance_id=ident.instance_id,
+                generation=ident.generation,
+                base_hash=source_hash(base_source),
+                targets=("step",),
+                source=p3_src,
+            ).payload(),
+            "rebuild": ["recapture"],
+            "sizes": [1],
+            "release_old": True,
+        }
+        r3, ident = run_op(svc, "install", "rp-3", p3_payload, ident)
+        assert len(allocations) == alloc_before + 1
+        assert eng.pool is not None and eng.pool is eng.manager.pool
+        p3_pool_token = eng.pool.token
+        p3_pool_ref = weakref.ref(eng.pool)
+        assert p3_pool_token != initial_token
+        assert r3["details"]["graphs"]["pool_reused"] is False
+        assert graphs.describe()["pool_reused"] is False
+        eng.post_teardown_checks.clear()
+
+        # 6. Explicit uninstall(rebuild=["recapture"]) NEVER keeps or reuses pool (strict #870).
+        r3_undo, ident = run_op(
+            svc,
+            "uninstall",
+            "rp-u3",
+            {"patch_id": "rp-3", "rebuild": ["recapture"], "sizes": [1]},
+            ident,
+        )
+        assert eng.post_teardown_checks == [
+            {
+                "keep_pool": False,
+                "same_alias": True,
+                "pool_token": None,
+                "last_pool_reused": False,
+            }
+        ]
+        assert p3_pool_ref() is None
+        assert eng.pool is not None and eng.pool is eng.manager.pool
+        assert eng.pool.token not in {initial_token, p3_pool_token}
+        assert r3_undo["details"]["graphs"]["pool_reused"] is False
+        assert graphs.describe()["pool_reused"] is False
+        eng.post_teardown_checks.clear()
+
+        # 7. Eager group_rollback NEVER keeps pool even with reuse_graph_pool=True.
+        p4_payload = {
+            **PatchSpec(
+                patch_id="rp-4",
+                module=mod_name,
+                instance_id=ident.instance_id,
+                generation=ident.generation,
+                base_hash=source_hash(base_source),
+                targets=("step",),
+                source=base_source.replace("+ 1", "+ 6"),
+            ).payload(),
+            "rebuild": ["recapture"],
+            "sizes": [1],
+            "release_old": True,
+        }
+        cmd4 = Command("install", "rp-4", "txn-rp-4", monotonic() + 5, ident, p4_payload)
+        assert "authorized" in svc.prepare(cmd4, grouped=True)
+        eng.failure = RuntimeError("injected capture failure")
+        try:
+            with pytest.raises(BoxError) as exc:
+                svc.group_commit(cmd4, False)
+            assert exc.value.code == "rebuild_failed"
+        finally:
+            eng.failure = None
+        rb4 = decode(svc.group_rollback(cmd4))
+        assert rb4["code"] == "rolled_back"
+        assert eng.pool is None and eng.manager.pool is None
+        assert rb4["details"]["graphs"]["graphs_released"] is True
+        assert rb4["details"]["graphs"]["pool_reused"] is False
+        assert graphs.describe()["pool_reused"] is False
+    finally:
+        for name in (mod_default, mod_optin):
+            sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+
+def test_opt_in_reuse_graph_pool_multi_rank_and_cross_rank_divergence_fails_closed(tmp_path):
+    lab, box = _launch(tmp_path, "Cuda", ranks=4, graphs=True, reuse_graph_pool=True)
+    try:
+        def make_patch(patch_id: str, old_expr: str, new_expr: str) -> PatchSpec:
+            observed = _assert_ok(box.source(MODULE))
+            old = observed["source"]
+            new = old.replace(old_expr, new_expr)
+            assert old != new
+            return PatchSpec(
+                patch_id=patch_id,
+                module=MODULE,
+                instance_id=box.identity.instance_id,
+                generation=box.identity.generation,
+                base_hash=observed["source_hash"],
+                targets=("render_token",),
+                source=new,
+            )
+
+        # 1. Install release_old=False -> all 4 ranks reuse pool and report pool_reused=True.
+        r1 = _assert_ok(box.install(_patch(box, "mr-rp-1"), rebuild=["recapture"], sizes=[1]))
+        assert r1["graphs"]["pool_reused"] is True
+        for rank in range(4):
+            assert r1["participants"][f"workers/rank{rank}"]["graphs"]["pool_reused"] is True
+        assert _generate(box, "graph-narrow")["output"]["token_ids"] == [6, 7]
+
+        # Undo restores baseline cleanly with pool_reused=False and baseline replays.
+        u1 = _assert_ok(box.uninstall("mr-rp-1"))
+        assert u1["graphs"]["pool_reused"] is False
+        for rank in range(4):
+            assert u1["participants"][f"workers/rank{rank}"]["graphs"]["pool_reused"] is False
+        assert _generate(box, "graph-narrow")["output"]["token_ids"] == [1, 2]
+
+        # 2. Install release_old=True -> all 4 ranks keep pool through teardown and reuse it.
+        r2 = _assert_ok(
+            box.install(_patch(box, "mr-rp-2"), rebuild=["recapture"], sizes=[1], release_old=True)
+        )
+        assert r2["graphs"]["release_old"] is True
+        assert r2["graphs"]["pool_reused"] is True
+        for rank in range(4):
+            assert r2["participants"][f"workers/rank{rank}"]["graphs"]["pool_reused"] is True
+
+        # Eager uninstall clears pool across all ranks -> next install allocates once (False),
+        # then subsequent install reuses that new pool (True), and explicit uninstall-recapture
+        # allocates fresh pool (False).
+        u2 = _assert_ok(box.uninstall("mr-rp-2"))
+        assert u2["graphs"]["graphs_released"] is True
+        assert u2["graphs"]["pool_reused"] is False
+
+        r3 = _assert_ok(
+            box.install(_patch(box, "mr-rp-3"), rebuild=["recapture"], sizes=[1], release_old=True)
+        )
+        assert r3["graphs"]["pool_reused"] is False
+
+        r4 = _assert_ok(
+            box.install(
+                make_patch("mr-rp-4", "return value + 6", "return value + 9"),
+                rebuild=["recapture"],
+                sizes=[1],
+                release_old=True,
+            )
+        )
+        assert r4["graphs"]["pool_reused"] is True
+
+        u4 = _assert_ok(box.uninstall("mr-rp-3", rebuild=["recapture"], sizes=[1]))
+        assert u4["graphs"]["pool_reused"] is False
+        for rank in range(4):
+            assert u4["participants"][f"workers/rank{rank}"]["graphs"]["pool_reused"] is False
+
+        # 3. Cross-rank pool_reused divergence (rank 2 allocates fresh pool while ranks 0/1/3 reuse)
+        #    MUST fail closed into in_doubt and isolate Box until respawn.
+        diverged = box.install(
+            _patch(box, "pool-reuse-mismatch"), rebuild=["recapture"], sizes=[1]
+        )
+        assert diverged["code"] == "in_doubt", diverged
+        assert box.isolated
+        assert _status(lab, "/tokenize", {"prompt": "closed"}) == 503
+        assert _assert_ok(box.reset("respawn"))["old_domain_empty"]
+        assert _generate(box, "graph-narrow")["output"]["token_ids"] == [1, 2]
+    finally:
+        assert box.close()
+        assert lab.cleanup_proof["domain_empty"]
