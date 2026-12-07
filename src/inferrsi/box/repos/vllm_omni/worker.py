@@ -14,7 +14,7 @@ from ...endpoint import Endpoint
 from ...kernel import syntax
 from ...kernel.swap import ManagedModule, discover_targets
 from ...kernel.witness import WitnessWindow
-from ...patch import install_rebuild, install_specs
+from ...patch import install_rebuild, install_specs, uninstall_rebuild
 from ...protocol import (
     MUTATIONS,
     BoxError,
@@ -226,10 +226,15 @@ class DiffusionWorkerService:
         )
 
     def _validate_target_policy(self, command: Command) -> None:
+        if command.operation == "uninstall":
+            rebuild, _ = uninstall_rebuild(command.payload)
+            if rebuild:
+                raise BoxError("restart_required", "eager diffusion pilot does not support rebuild")
+            return
         if command.operation != "install":
             return
-        rebuild, _ = install_rebuild(command.payload)
-        if rebuild:
+        rebuild, _, release_old = install_rebuild(command.payload)
+        if rebuild or release_old:
             raise BoxError("restart_required", "eager diffusion pilot does not support rebuild")
         for patch in install_specs(command.payload)[1]:
             if patch.role not in {self.role, "all"}:

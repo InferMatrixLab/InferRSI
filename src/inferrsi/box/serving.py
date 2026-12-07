@@ -216,7 +216,12 @@ class ServingAdmission:
             if first.candidate_revision is None:
                 raise BoxError("invalid_request", "serving install requires candidate provenance")
             return edits
-        if "edits" not in payload or "rebuild" in payload or "sizes" in payload:
+        if (
+            "edits" not in payload
+            or "rebuild" in payload
+            or "sizes" in payload
+            or "release_old" in payload
+        ):
             raise BoxError("invalid_request", "compound serving requires edits without rebuild")
         revisions = {(edit.baseline_revision, edit.candidate_revision) for edit in edits}
         if first.candidate_revision is None or len(revisions) != 1:

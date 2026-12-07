@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 from fake_jit import FakeJit
 
-from inferrsi.box.protocol import Command, encode, receipt
+from inferrsi.box.protocol import BoxError, Command, encode, receipt
 from inferrsi.box.repos.vllm_ascend.backend import AscendDeviceBackend
 from inferrsi.box.repos.vllm_ascend.graph_engine import AscendGraphEngine
 from inferrsi.box.repos.vllm_ascend.worker import AscendWorkerExtension
@@ -130,6 +130,7 @@ class FakeGraphEngine(AscendGraphEngine):
         self.pool = self.manager.pool
         self.none_mode = "NONE"
         self.failure = None
+        self.stream_stuck = False
 
     def verify(self):
         assert self.manager.pool is self.pool
@@ -149,7 +150,8 @@ class FakeGraphEngine(AscendGraphEngine):
         return True
 
     def synchronize(self):
-        pass
+        if self.stream_stuck:
+            raise BoxError("in_doubt", "ACLGraph stream is still capturing")
 
     def memory(self):
         return {"allocated": len(self.manager.graphs)}
@@ -221,6 +223,9 @@ class FakeWorker:
                 patch_id = Command.parse(data).payload.get("patch_id")
                 if patch_id == "graph-fault" and self.rank == 2:
                     self.graph_engine.failure = RuntimeError("capture failed")
+                if patch_id == "graph-stream-stuck" and self.rank == 2:
+                    self.graph_engine.failure = RuntimeError("capture failed")
+                    self.graph_engine.stream_stuck = True
                 if patch_id == "graph-timeout" and self.rank == 3:
                     self.graph_engine.failure = TimeoutError("capture timed out")
                 try:
@@ -245,7 +250,11 @@ class FakeWorker:
                             )
                         )
                     }
-                return prepare(data, grouped=grouped)
+                result = prepare(data, grouped=grouped)
+                if command.operation_id == "release-old-mismatch" and "authorized" in result:
+                    result = dict(result)
+                    result["release_old"] = not bool(result.get("release_old", False))
+                return result
 
             self.box_service.prepare = prepare_fault
         return reply

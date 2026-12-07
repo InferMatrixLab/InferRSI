@@ -732,6 +732,36 @@ def test_diffusion_worker_enforces_allowed_targets_on_created_modules(tmp_path, 
         assert edit_receipt["phase"] == "rejected"
         assert "target" in edit_receipt["details"]["reason"]
         assert not hasattr(sys.modules[f"{pkg}.created_ok"], "extra_forbidden")
+
+        release_old_payload = {
+            **PatchSpec(
+                patch_id="p-release-old",
+                module=f"{pkg}.created_ok",
+                instance_id=current.instance_id,
+                generation=current.generation,
+                base_hash=source_hash(ok_source),
+                targets=("permitted_fn",),
+                source=ok_source.replace("+ 2", "+ 3"),
+            ).payload(),
+            "rebuild": ["recapture"],
+            "release_old": True,
+        }
+        ro_cmd = Command(
+            "install", "tx-ro", "tx-ro", monotonic() + 30.0, current, release_old_payload
+        )
+        ro_receipt = decode(service.prepare(ro_cmd)["rejection"])
+        assert ro_receipt["code"] == "restart_required"
+
+        undo_recap_cmd = Command(
+            "uninstall",
+            "tx-undo-recap",
+            "tx-undo-recap",
+            monotonic() + 30.0,
+            current,
+            {"patch_id": "p-ok-create", "rebuild": ["recapture"], "sizes": [1]},
+        )
+        undo_receipt = decode(service.prepare(undo_recap_cmd)["rejection"])
+        assert undo_receipt["code"] == "restart_required"
     finally:
         for name in list(sys.modules):
             if name == pkg or name.startswith(f"{pkg}."):

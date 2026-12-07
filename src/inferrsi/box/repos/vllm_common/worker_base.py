@@ -14,7 +14,7 @@ from ...endpoint import Endpoint
 from ...kernel import jit, syntax
 from ...kernel.swap import ManagedModule, discover_targets
 from ...kernel.witness import WitnessWindow, capture_snapshot
-from ...patch import install_rebuild, install_specs, module_role
+from ...patch import install_rebuild, install_specs, module_role, uninstall_rebuild
 from ...protocol import (
     MUTATIONS,
     BoxError,
@@ -280,6 +280,8 @@ class WorkerService:
         self.plan = self.pending_reversal = self.graph_checkpoint = self.discarded_graphs = None
         self._grouped_prepare = False
         self.capture_plan = ()
+        self.release_old = False
+        self._graphs_torn_down = False
 
     def source(self, data: Command | bytes) -> bytes:
         command = _command(data)
@@ -323,7 +325,7 @@ class WorkerService:
                 raise BoxError("unsafe_point", "worker has pending model execution")
             self._validate_target_policy(command)
             plan = self.endpoint.preflight_mutation(command, role=self.role if grouped else None)
-            self.capture_plan = self._prepare_graphs(command, plan)
+            self.capture_plan, self.release_old = self._prepare_graphs(command, plan)
             self.synchronize()
         except BoxError as exc:
             return self._rejection(command, exc)
@@ -331,19 +333,39 @@ class WorkerService:
         result: dict[str, Any] = {"authorized": command.transaction_id}
         if self.capture_plan:
             result["capture_plan"] = [repr(descriptor) for descriptor in self.capture_plan]
+        if self.release_old:
+            result["release_old"] = True
         return result
 
     def _prepare_graphs(self, command, plan):
-        if command.operation != "install" or not plan[0] or self.role != "worker":
-            return ()
-        rebuild, sizes = install_rebuild(command.payload)
-        if self.graphs is None:
-            if rebuild:
+        if self.role != "worker":
+            return (), False
+        if command.operation == "install":
+            rebuild, sizes, release_old = install_rebuild(command.payload)
+            if not plan[0]:
+                return (), False
+            if self.graphs is None:
+                if rebuild:
+                    raise BoxError("restart_required", "this worker has no recapturable graphs")
+                return (), False
+            if not rebuild:
+                raise BoxError(
+                    "restart_required", "worker graph edits require rebuild=['recapture']"
+                )
+            return self.graphs.plan(sizes), release_old
+        if command.operation == "uninstall":
+            rebuild, sizes = uninstall_rebuild(command.payload)
+            if not rebuild:
+                return (), False
+            if self.graphs is None:
                 raise BoxError("restart_required", "this worker has no recapturable graphs")
-            return ()
-        if not rebuild:
-            raise BoxError("restart_required", "worker graph edits require rebuild=['recapture']")
-        return self.graphs.plan(sizes)
+            removed = self.endpoint.log.stack[len(plan[1]) :]
+            if not self._graph_states(removed):
+                raise BoxError(
+                    "invalid_request", "uninstall rebuild requires a graph-bearing patch"
+                )
+            return self.graphs.plan(sizes), False
+        return (), False
 
     def cancel_prepare(self, data: Command | bytes) -> bool:
         """Clear an uncommitted preflight authorization after a pre-commit disconnect."""
@@ -465,7 +487,14 @@ class WorkerService:
             restoring_jit = (
                 self._jit_mutation_bindings() if command.operation == "uninstall" else {}
             )
-            restored_graphs = self._undo_graphs(command)
+            uninstall_target = self._uninstall_graph_target(command)
+            uninstall_has_graphs = uninstall_target is not None
+            uninstall_released = uninstall_target is not None and uninstall_target.released
+            restored_graphs = False
+            if uninstall_has_graphs and not uninstall_released and not self.capture_plan:
+                self.graphs.restore(uninstall_target)
+                restored_graphs = True
+            uninstall_target = None
             self.prepared = None
             raw = self.endpoint.apply_prepared(
                 command,
@@ -476,10 +505,15 @@ class WorkerService:
             if reply["code"] in {"ok", "rolled_back"}:
                 details = reply["details"]
                 if reply["code"] == "ok":
-                    if self.capture_plan:
+                    if command.operation == "install" and self.capture_plan:
                         self._commit_graphs(command, details)
-                    elif restored_graphs:
-                        details["graphs"] = self.graphs.describe()
+                    elif command.operation == "uninstall" and uninstall_has_graphs:
+                        if self.capture_plan:
+                            self._commit_uninstall_recapture(command, details)
+                        elif uninstall_released:
+                            self._commit_uninstall_eager(details)
+                        elif restored_graphs:
+                            details["graphs"] = self.graphs.describe()
                     native = restoring_jit or self._jit_mutation_bindings()
                     if native:
                         details["triton"] = self._jit_mutation_proof(native)
@@ -520,15 +554,83 @@ class WorkerService:
                 result[key] = jit.compilation_proof(binding.jit_scope or scope, key, counts or {})
         return result
 
-    def _undo_graphs(self, command):
+    def _uninstall_graph_target(self, command):
         if self.graph_checkpoint is None or command.operation != "uninstall":
-            return False
+            return None
         removed = self.endpoint.log.stack[len(self.plan[1]) :]
-        original = next(iter(self._graph_states(removed)), None)
-        if original is None:
-            return False
-        self.graphs.restore(original)
-        return True
+        return next(iter(self._graph_states(removed)), None)
+
+    def _collect_and_detach_all_graphs(self, checkpoint=None) -> list[object]:
+        extra: list[object] = []
+        sentinel = self.graphs.released_state()
+        if self.graph_checkpoint is not None:
+            extra.extend(self.graph_checkpoint.entries)
+            self.graph_checkpoint = sentinel
+        stacks = [self.endpoint.log.stack]
+        if checkpoint is not None:
+            stacks.append(checkpoint.stack)
+        elif self.pending_reversal is not None:
+            stacks.append(self.pending_reversal[1].stack)
+        for stack in stacks:
+            for entry in stack:
+                state = entry.effects.get("graphs")
+                if state is not None and not state.released:
+                    extra.extend(state.entries)
+                    entry.effects["graphs"] = sentinel
+        return extra
+
+    def _collect_discarded_uninstall_graphs(self) -> list[object]:
+        retained = self._graph_states(self.endpoint.log.stack)
+        discarded = []
+        if self.graph_checkpoint is not None:
+            discarded.append(self.graph_checkpoint)
+            self.graph_checkpoint = None
+        if self.pending_reversal is not None:
+            popped = self.pending_reversal[1].stack[len(self.endpoint.log.stack) :]
+            sentinel = self.graphs.released_state()
+            for entry in popped:
+                state = entry.effects.get("graphs")
+                if state is not None:
+                    discarded.append(state)
+                    entry.effects["graphs"] = sentinel
+        return self.graphs.retire(discarded, retained)
+
+    def _commit_uninstall_eager(self, details):
+        extra = self._collect_discarded_uninstall_graphs()
+        self._graphs_torn_down = True
+        teardown_info = self.graphs.teardown(extra)
+        details["graphs"] = {
+            **self.graphs.describe(),
+            "graphs_released": True,
+            **teardown_info,
+        }
+
+    def _commit_uninstall_recapture(self, command, details):
+        extra = self._collect_discarded_uninstall_graphs()
+        self._graphs_torn_down = True
+        targets = tuple(
+            f"{change.module.module.__name__}:{target}"
+            for change in self.plan[0]
+            for target in (*change.plan.codes, *change.plan.additions)
+        )
+        native = self._jit_mutation_bindings()
+        site_keys = tuple(
+            site
+            for key, (_, _, _, scope) in native.items()
+            for site in jit.witness_keys(scope, key)
+        )
+        before = capture_snapshot(site_keys, recorded=True)
+        details["graphs"] = self.graphs.rebuild(
+            self.capture_plan,
+            targets,
+            command.deadline,
+            release_old=True,
+            extra_graphs=extra,
+        )
+        after = capture_snapshot(site_keys, recorded=True)
+        if site_keys:
+            counts = {key: {"calls": after[key] - before[key]} for key in site_keys}
+            details["graphs"]["triton"] = self._jit_mutation_proof(native, counts)
 
     def _commit_graphs(self, command, details):
         targets = tuple(
@@ -543,12 +645,24 @@ class WorkerService:
             for site in jit.witness_keys(scope, key)
         )
         before = capture_snapshot(site_keys, recorded=True)
-        details["graphs"] = self.graphs.rebuild(self.capture_plan, targets, command.deadline)
+        if self.release_old:
+            extra = self._collect_and_detach_all_graphs()
+            self._graphs_torn_down = True
+            details["graphs"] = self.graphs.rebuild(
+                self.capture_plan,
+                targets,
+                command.deadline,
+                release_old=True,
+                extra_graphs=extra,
+            )
+            self.endpoint.log.stack[-1].effects["graphs"] = self.graphs.released_state()
+        else:
+            details["graphs"] = self.graphs.rebuild(self.capture_plan, targets, command.deadline)
+            self.endpoint.log.stack[-1].effects["graphs"] = self.graph_checkpoint
         after = capture_snapshot(site_keys, recorded=True)
         if site_keys:
             counts = {key: {"calls": after[key] - before[key]} for key in site_keys}
             details["graphs"]["triton"] = self._jit_mutation_proof(native, counts)
-        self.endpoint.log.stack[-1].effects["graphs"] = self.graph_checkpoint
 
     @staticmethod
     def _graph_states(stack):
@@ -565,18 +679,54 @@ class WorkerService:
                 checkpoint = self.endpoint.log.checkpoint(self.plan[0])
             else:
                 raise BoxError("in_doubt", "group reversal has no matching preflight")
-            if self.graph_checkpoint is not None:
+            uninstall_released = False
+            if (
+                self.graphs is not None
+                and command.operation == "uninstall"
+                and self.plan is not None
+            ):
+                removed = checkpoint.stack[len(self.plan[1]) :]
+                target = next(iter(self._graph_states(removed)), None)
+                uninstall_released = target is not None and target.released
+            eager_rollback = self.graphs is not None and (
+                self.release_old
+                or self._graphs_torn_down
+                or uninstall_released
+                or (command.operation == "uninstall" and bool(self.capture_plan))
+            )
+            teardown_info = None
+            if eager_rollback:
+                try:
+                    self.graphs.engine.synchronize()
+                except BoxError as exc:
+                    if exc.code == "in_doubt":
+                        self.endpoint._isolated = True
+                    raise
+                extra = self._collect_and_detach_all_graphs(checkpoint=checkpoint)
+                self._graphs_torn_down = True
+                self.graph_checkpoint = None
+                teardown_info = self.graphs.teardown(extra)
+            elif self.graph_checkpoint is not None:
                 self.discarded_graphs = self.graphs.snapshot()
                 self.graphs.restore(self.graph_checkpoint)
             details = self.endpoint.log.reverse(checkpoint)
             checkpoint = None
-            if self.graph_checkpoint is not None:
+            if eager_rollback:
+                details["graphs"] = {
+                    **self.graphs.describe(),
+                    "graphs_released": True,
+                    **(teardown_info or {}),
+                }
+            elif self.graph_checkpoint is not None:
                 details["graphs"] = self.graphs.describe()
             details["elapsed_seconds"] = 0.0
             return self.endpoint.settle_reversal(command, details)
         finally:
             self.state.drained = False
-            self.group_finalize(command)
+            if self.endpoint._isolated:
+                self._clear_mutation_state()
+            else:
+                self.group_finalize(command)
 
     def group_finalize(self, data: Command | bytes) -> bool:
         command = _command(data)
@@ -584,6 +734,7 @@ class WorkerService:
             raise BoxError("in_doubt", "group settlement refers to another transaction")
         retired: list[object] = []
         had_discarded = False
+        torn_down = self._graphs_torn_down
         if self.graph_checkpoint is not None:
             prior_states = self._graph_states(self.pending_reversal[1].stack)
             discarded = (self.graph_checkpoint, *prior_states)
@@ -597,7 +748,7 @@ class WorkerService:
             )
             del prior_states, discarded, retained, retained_ids
         self._clear_mutation_state()
-        if retired or had_discarded:
+        if retired or (had_discarded and not torn_down):
             self.graphs.engine.release(retired)
         return True
 

@@ -213,6 +213,8 @@ class AscendGraphEngine:
 
     def synchronize(self):
         with self.backend.device_context(self.worker):
+            if self.backend.is_stream_capturing():
+                raise BoxError("in_doubt", "ACLGraph stream is still capturing")
             self.backend.synchronize(self.worker)
             if self.backend.is_stream_capturing():
                 raise BoxError("in_doubt", "ACLGraph stream is still capturing")
@@ -224,6 +226,38 @@ class AscendGraphEngine:
                 "allocated": npu.memory_allocated(self.worker.device),
                 "reserved": npu.memory_reserved(self.worker.device),
             }
+
+    def teardown(self, extra_graphs, sizes):
+        mem_before = self.memory()
+        to_free_map = {id(graph): graph for graph in self.manager.graphs.values()}
+        for graph in extra_graphs:
+            to_free_map[id(graph)] = graph
+        if isinstance(extra_graphs, list):
+            extra_graphs.clear()
+        to_free = list(to_free_map.values())
+        freed_count = len(to_free)
+        to_free_map.clear()
+        graph = None
+
+        self.omitted = self.descriptors
+        self.manager.graphs = {}
+        self.manager._graphs_captured = False
+        self.manager.hidden_states = None
+        self.manager.aux_hidden_states = []
+        self.manager.intermediate_tensors = None
+        for mapping, name in zip(self._param_maps(), _PARAMS_FIELDS):
+            for size in sizes:
+                mapping[size] = None if name == "workspaces" else []
+        self.pool = self.manager.pool = None
+
+        self.release(to_free)
+        mem_after = self.memory()
+        return {
+            "pool_reused": False,
+            "freed_graphs_count": freed_count,
+            "teardown_memory_before": mem_before,
+            "teardown_memory_after": mem_after,
+        }
 
     def release(self, graphs):
         pending = list(graphs)
