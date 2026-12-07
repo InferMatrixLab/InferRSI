@@ -102,3 +102,15 @@ evidence contract. The same capture or lineage cannot supply independent repeats
 The service dashboard shows verified category shares and scope totals. To display
 a mechanism check for its candidate captures, supply the manifest at
 `profile-evidence/comparison.json`. The dashboard recomputes the result.
+
+Add `--analysis-report` to `profile compare` to include Analyzer's version 1
+`analysis_report` alongside `evidence` and `mechanism`. It ranks the projected scopes
+by candidate median duration in microseconds, breaking ties by scope name. Each
+scope identifies its trace path and clock domain. The report records the paired
+conditions and the verified capture IDs, decoder versions and raw digests. A failed
+replay returns a coverage gap and one request to replay with matching retained profiles.
+
+The report identifies its source as `retained_profile_replay` and sets `formal_evidence`
+to `false`. Evaluator uses the Executor's formal performance and quality samples for
+its verdicts. Summaries provided through `session diagnose` carry the `caller_supplied`
+source in newly recorded diagnoses.

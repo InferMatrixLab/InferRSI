@@ -93,7 +93,7 @@
   },
   "content": {
     "cache-stop.md": {
-      "path": "engines/generation-cache-lifecycle/references-cache-stop.md"
+      "source_span": true
     }
   }
 }

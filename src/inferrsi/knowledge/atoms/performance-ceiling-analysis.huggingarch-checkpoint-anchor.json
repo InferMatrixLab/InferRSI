@@ -123,7 +123,7 @@
   },
   "content": {
     "huggingarch-checkpoint-anchor.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/huggingarch-checkpoint-anchor.md"
+      "source_span": true
     }
   }
 }

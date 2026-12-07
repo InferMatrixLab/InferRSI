@@ -271,7 +271,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/project-maya/sub-skills-model-runtime-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

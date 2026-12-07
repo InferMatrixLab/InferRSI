@@ -167,6 +167,72 @@ class InspectionTests(unittest.TestCase):
         both = self.inspect_tool("ascend", NPC_TABLE, ids=("0", "1"), model="910B3")
         self.assertNotEqual(both["device"]["status"], "available")
 
+    def test_ascend_parses_a3_multi_token_and_numeric_models_without_process_rows(self):
+        # Ascend A3 SKUs (910_9391), multi-token names (910 ProB), and numeric
+        # models (910) must be parsed, while chip rows and trailing process rows
+        # (including "NA" chip tokens) must never be misread as devices.
+        table = (
+            "+------------------------------------------------------------------------------+\n"
+            "| npu-smi 24.1.rc3                 Version: 24.1.rc3                           |\n"
+            "+-------------------+---------------+------------------------------------------+\n"
+            "| NPU   Name        | Health        | Power(W)   Temp(C)  Hugepages-Usage(page)|\n"
+            "| Chip              | Bus-Id        | AICore(%)  Memory-Usage(MB)  HBM(MB)     |\n"
+            "+===================+===============+==========================================+\n"
+            "| 0     910_9391    | OK            | 92.1       38       0 / 0                |\n"
+            "| 0     0           | 0000:C1:00.0  | 0          0 / 0    2810 / 65536         |\n"
+            "| 0     1           | 0000:C2:00.0  | 0          0 / 0    2810 / 65536         |\n"
+            "+===================+===============+==========================================+\n"
+            "| 1     910 ProB    | OK            | 78.2       35       0 / 0                |\n"
+            "| 1     0           | NA            | 0          0 / 0    1200 / 32768         |\n"
+            "+===================+===============+==========================================+\n"
+            "| 2     910         | Warning       | 70.5       34       0 / 0                |\n"
+            "| 2     0           | 0000:C4:00.0  | 0          0 / 0    1200 / 32768         |\n"
+            "+===================+===============+==========================================+\n"
+            "| NPU   Chip        | Process id    | Process name         | Process memory(MB)|\n"
+            "+===================+===============+==========================================+\n"
+            "| 0     NA          | 12345         | python3              | 48120             |\n"
+            "| 9     NA          | 67890         | inference_srv        | 10240             |\n"
+            "+===================+===============+==========================================+\n"
+        )
+        a3 = self.inspect_tool("ascend", table, ids=("0",), model="Ascend 910_9391")
+        self.assertEqual(a3["device"]["status"], "available")
+        self.assertTrue(a3["device"]["selection_verified"])
+        self.assertEqual(
+            a3["device"]["devices"],
+            [
+                {"id": "0", "name": "910_9391"},
+                {"id": "1", "name": "910 ProB"},
+                {"id": "2", "name": "910"},
+            ],
+        )
+
+        pro = self.inspect_tool("ascend", table, ids=("1",), model="910 ProB")
+        self.assertEqual(pro["device"]["status"], "available")
+        self.assertTrue(pro["device"]["selection_verified"])
+
+        numeric = self.inspect_tool("ascend", table, ids=("2",), model="Ascend910")
+        self.assertEqual(numeric["device"]["status"], "available")
+        self.assertTrue(numeric["device"]["selection_verified"])
+
+        proc_id = self.inspect_tool("ascend", table, ids=("9",))
+        self.assertFalse(proc_id["device"]["selection_verified"])
+        self.assertNotEqual(proc_id["device"]["status"], "available")
+
+    def test_ascend_unknown_health_row_never_qualifies_a_device(self):
+        # `npu-smi info` reports UNKNOWN when a device is absent or not started;
+        # even with a valid numeric model name, UNKNOWN must not qualify selection.
+        unknown_only = (
+            "+------------------------------------------------------------------------------+\n"
+            "| NPU   Name        | Health        | Power(W)   Temp(C)  Hugepages-Usage(page)|\n"
+            "+===================+===============+==========================================+\n"
+            "| 0     910         | UNKNOWN       | NA         NA       NA                   |\n"
+            "+===================+===============+==========================================+\n"
+        )
+        result = self.inspect_tool("ascend", unknown_only, ids=("0",), model="910")
+        self.assertFalse(result["device"]["selection_verified"])
+        self.assertNotEqual(result["device"]["status"], "available")
+        self.assertEqual(result["device"]["devices"], [])
+
     def test_rocm_tool_exit_code_alone_does_not_qualify_a_device(self):
         info = ROCM_INFO
         missing = self.inspect_tool("rocm", info, ids=("GPU-9999",))

@@ -220,7 +220,7 @@
   },
   "content": {
     "source-directory-coverage.md": {
-      "path": "frameworks/pytorch/references-source-directory-coverage.md"
+      "source_span": true
     }
   }
 }

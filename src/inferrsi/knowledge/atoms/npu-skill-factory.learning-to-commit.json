@@ -90,7 +90,7 @@
   },
   "content": {
     "learning-to-commit.md": {
-      "path": "workflows/npu-skill-factory/references/papers-20261015/references/learning-to-commit.md"
+      "source_span": true
     }
   }
 }

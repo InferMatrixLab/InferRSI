@@ -112,7 +112,7 @@
   },
   "content": {
     "flare-preparation-boundary.md": {
-      "path": "playbooks/weight-loading-optimization/references/flare-preparation-boundary.md"
+      "source_span": true
     }
   }
 }

@@ -63,7 +63,7 @@
   },
   "content": {
     "repo-routing-metadata.json": {
-      "path": "engines/sglang-omni/references/repo-routing-metadata.json"
+      "source_span": true
     }
   }
 }

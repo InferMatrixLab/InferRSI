@@ -1365,3 +1365,285 @@ def test_explicit_installed_library_preserves_catalog_snapshot(tmp_path, capsys)
     result = json.loads(capsys.readouterr().out)
     decision, = result["decision_cards"]
     assert decision["ref"] == ref and "card" in decision
+
+
+def _build_minimal_atomic_generation(tmp_path: Path) -> Path:
+    import hashlib
+
+    from inferrsi.knowledge.atomic.build import build_generation
+    from inferrsi.knowledge.atomic.generation import PUBLIC_TASKS
+    from inferrsi.knowledge.knowledge_operations import Bundle
+
+    def make_atom(name: str, layer: str, body: bytes) -> Bundle:
+        sha = hashlib.sha256(body).hexdigest()
+        meta = {
+            "id": name,
+            "kind": "knowledge",
+            "entrypoint": "body",
+            "origin": ["local"],
+            "sources": [{"type": "fixture", "sha256": sha}],
+            "applicability": {},
+            "state": "verified",
+            "limitations": [],
+            "attribution": [],
+            "atom": {
+                "layer": layer,
+                "when": {},
+                "license": "Apache-2.0",
+                "permissions": {"read": True, "retain": True, "redistribute": True},
+                "source_span": {
+                    "source_index": 0,
+                    "byte_range": [0, len(body)],
+                    "path": name,
+                    "sha256": sha,
+                },
+            },
+        }
+        return Bundle(meta, {"body": body}, {})
+
+    src = tmp_path / "source"
+    (src / "atoms").mkdir(parents=True)
+    (src / "compositions").mkdir(parents=True)
+    atoms = [
+        make_atom("nav", "L0", b"See guide.\n"),
+        make_atom("rules", "L1", b"Rule body exceeding one byte.\n"),
+        make_atom("guide", "L3", b"Full guide.\n"),
+    ]
+    nodes = {}
+    for bundle in atoms:
+        aid = bundle.metadata["id"]
+        payload = {
+            "metadata": bundle.metadata,
+            "content": {"body": {"text": bundle.content["body"].decode("utf-8")}},
+        }
+        (src / "atoms" / f"{aid}.json").write_text(json.dumps(payload), encoding="utf-8")
+        nodes[aid] = {"ref": f"package:{aid}", "revision": bundle.revision, "requires": []}
+
+    for name in sorted(PUBLIC_TASKS | {"demo-entry"}):
+        comp_meta = {
+            "id": f"entry-{name}",
+            "kind": "skill",
+            "origin": ["local"],
+            "sources": [{"type": "fixture", "sha256": "0" * 64}],
+            "applicability": {},
+            "state": "verified",
+            "limitations": [],
+            "attribution": [],
+            "composition": {
+                "when": {},
+                "license": "Apache-2.0",
+                "permissions": {"read": True, "retain": True, "redistribute": True},
+                "nodes": nodes,
+                "routes": {
+                    "navigate": {"layer": "L0", "required": ["nav"]},
+                    "rules": {"layer": "L1", "required": ["rules"]},
+                    "guide": {"layer": "L3", "required": ["guide"]},
+                },
+                "skill": {
+                    "name": name,
+                    "description": "Demo entry",
+                    "body": "nav",
+                    "resources": {"references/guide.md": "guide"},
+                },
+            },
+        }
+        (src / "compositions" / f"{name}.json").write_text(
+            json.dumps({"metadata": comp_meta}), encoding="utf-8"
+        )
+
+    target = tmp_path / "_atomic"
+    build_generation(src, target, permits=lambda _pin, _op: True)
+    return target
+
+
+def test_installed_catalog_non_projectable_l1_over_budget_maps_to_projection_unavailable(tmp_path):
+    from inferrsi.knowledge.atomic.catalog import _InstalledCatalog
+    from inferrsi.knowledge.atomic.generation import InstalledGeneration
+    from inferrsi.knowledge.atomic.library import InstalledKnowledge
+
+    target = _build_minimal_atomic_generation(tmp_path)
+    cat = _InstalledCatalog(InstalledKnowledge(InstalledGeneration(target), installed_library=True))
+    snap = cat.snapshot()
+    card = next(c for c in snap["cards"] if c["ref"] == "package:entry-demo-entry")
+    req = [selection(card["ref"], layer="L1")]
+
+    for budget in (card["read_bytes"], card["read_bytes"] + 1, card["read_bytes"] + 10_000):
+        delivered = cat.complete(
+            snap["snapshot_id"], req, context_bytes=budget, expansion_depth=0
+        )
+        assert [ctx["ref"] for ctx in delivered["contexts"]] == [card["ref"]]
+        assert delivered["decision_cards"] == [
+            {
+                "ref": card["ref"],
+                "revision": card["revision"],
+                "status": "projection_unavailable",
+            }
+        ]
+        assert delivered["omissions"] == [
+            {
+                "ref": card["ref"],
+                "revision": card["revision"],
+                "scope": "decision_card",
+                "reason": "projection_unavailable",
+            }
+        ]
+
+
+def test_installed_catalog_legacy_package_l1_over_budget_reports_card_bytes(tmp_path):
+    from types import SimpleNamespace
+
+    from inferrsi.knowledge.atomic.catalog import _InstalledCatalog
+    from inferrsi.knowledge.atomic.composition import AtomPin
+    from inferrsi.knowledge.atomic.generation import InstalledGeneration
+    from inferrsi.knowledge.atomic.legacy_package import InstalledLegacyPackage
+    from inferrsi.knowledge.atomic.library import InstalledKnowledge
+    from inferrsi.knowledge.atomic.reader import GroupDelivery
+    from inferrsi.knowledge.atomic.request import PinnedRead
+    from inferrsi.knowledge.catalog_selection import _selected_decisions
+
+    target = _build_minimal_atomic_generation(tmp_path)
+    generation = InstalledGeneration(target)
+    legacy_ref = "package:legacy.demo.record"
+    legacy_rev = "sha256:" + "a" * 64
+    card_payload = {
+        "status": "partial",
+        "missing_fields": ["verification"],
+        "summary": "Legacy decision summary",
+    }
+    card_size = len(json.dumps(card_payload, separators=(",", ":")).encode("utf-8"))
+    frozen_l1 = json.dumps(
+        {
+            "ref": legacy_ref,
+            "revision": legacy_rev,
+            "card_bytes": card_size,
+            "body_resource": "record.json",
+            "source_resource": "record.json",
+            "status": "partial",
+            "card": card_payload,
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+    class StubProjection:
+        def read_selection(self, ref, *, revision, layer, max_bytes, context, resource=None,
+                           compact=False):
+            if layer == "L3":
+                return GroupDelivery(
+                    bodies=(b"{}",),
+                    receipt={"status": "delivered", "delivered": [{"ref": ref, "bytes": 2}]},
+                )
+            return GroupDelivery(
+                bodies=(frozen_l1,),
+                receipt={"status": "delivered", "delivered": [{"ref": ref, "bytes": card_size}]},
+            )
+
+    generation.legacy_packages[legacy_ref] = InstalledLegacyPackage(
+        pin=AtomPin(legacy_ref, legacy_rev),
+        document=SimpleNamespace(alias="record.json", size=24, sha256="0" * 64),
+        allowed=frozenset({("L1", None), ("L2", "record.json")}),
+        projection=StubProjection(),
+        derivation=None,
+    )
+    atomic = InstalledKnowledge(generation, installed_library=True)
+    cat = _InstalledCatalog(atomic)
+
+    over = atomic.read(
+        PinnedRead(
+            ref=legacy_ref,
+            revision=legacy_rev,
+            layer="L1",
+            max_bytes=card_size - 1,
+            installed_library=True,
+        )
+    )
+    assert over["status"] == "over_budget"
+    assert over["card_bytes"] == card_size
+    assert over["max_bytes"] == card_size - 1
+    assert over["missing_fields"] == ["verification"]
+    assert over["receipt"]["required_bytes"] == card_size
+    assert "card" not in over
+
+    exact = atomic.read(
+        PinnedRead(
+            ref=legacy_ref,
+            revision=legacy_rev,
+            layer="L1",
+            max_bytes=card_size,
+            installed_library=True,
+        )
+    )
+    assert exact["status"] == "partial" and exact["card"] == card_payload
+
+    l2_over = atomic.read(
+        PinnedRead(
+            ref=legacy_ref,
+            revision=legacy_rev,
+            layer="L2",
+            max_bytes=1,
+            installed_library=True,
+        )
+    )
+    assert l2_over["status"] == "over_budget" and "card_bytes" not in l2_over
+
+    l3_ok = atomic.read(
+        PinnedRead(
+            ref=legacy_ref,
+            revision=legacy_rev,
+            layer="L3",
+            max_bytes=16,
+            installed_library=True,
+        )
+    )
+    assert l3_ok["status"] == "delivered" and l3_ok["bodies"] == [{"text": "{}"}]
+
+    results, omissions, charged = _selected_decisions(
+        {legacy_ref: selection(legacy_ref, layer="L1")},
+        {legacy_ref: {"revision": legacy_rev}},
+        {legacy_ref: object()},
+        card_size - 1,
+        cat._decision_card,
+    )
+    assert charged == 0
+    assert results == [
+        {
+            "ref": legacy_ref,
+            "revision": legacy_rev,
+            "status": "over_budget",
+            "card_bytes": card_size,
+            "body_resource": "record.json",
+            "source_resource": "record.json",
+            "max_bytes": card_size - 1,
+            "missing_fields": ["verification"],
+        }
+    ]
+    assert omissions == [
+        {
+            "ref": legacy_ref,
+            "revision": legacy_rev,
+            "scope": "decision_card",
+            "reason": "over_budget",
+            "available_bytes": card_size - 1,
+            "required_bytes": card_size,
+        }
+    ]
+
+    exact_results, exact_omissions, exact_charged = _selected_decisions(
+        {legacy_ref: selection(legacy_ref, layer="L1")},
+        {legacy_ref: {"revision": legacy_rev}},
+        {legacy_ref: object()},
+        card_size,
+        cat._decision_card,
+    )
+    assert exact_charged == card_size
+    assert exact_omissions == []
+    assert exact_results == [
+        {
+            "ref": legacy_ref,
+            "revision": legacy_rev,
+            "status": "partial",
+            "card_bytes": card_size,
+            "body_resource": "record.json",
+            "source_resource": "record.json",
+            "card": card_payload,
+        }
+    ]

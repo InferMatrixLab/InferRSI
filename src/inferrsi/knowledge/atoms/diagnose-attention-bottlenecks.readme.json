@@ -59,7 +59,7 @@
   },
   "content": {
     "README.md": {
-      "path": "platforms/diagnose-attention-bottlenecks/references/papers-20261015/README.md"
+      "source_span": true
     }
   }
 }

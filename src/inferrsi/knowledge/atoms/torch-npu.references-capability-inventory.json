@@ -203,7 +203,7 @@
   },
   "content": {
     "capability-inventory.md": {
-      "path": "frameworks/torch-npu/references-capability-inventory.md"
+      "source_span": true
     }
   }
 }

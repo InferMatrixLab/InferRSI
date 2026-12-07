@@ -63,7 +63,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "engines/strata/sub-skills/design-space/SKILL.md"
+      "source_span": true
     }
   }
 }

@@ -220,7 +220,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "frameworks/pytorch/sub-skills-installation-and-build-skill.md"
+      "source_span": true
     }
   }
 }

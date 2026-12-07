@@ -135,7 +135,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "playbooks/calibrate-serving-simulation/references/source-notes.md"
+      "source_span": true
     }
   }
 }

@@ -63,7 +63,7 @@
   },
   "content": {
     "architecture.md": {
-      "path": "engines/vllm-omni/sub-skills/omni-architecture/references/architecture.md"
+      "source_span": true
     }
   }
 }

@@ -205,7 +205,7 @@
   },
   "content": {
     "LICENSE": {
-      "path": "engines/h3-c/audit-h3-runtime-residency/LICENSE"
+      "source_span": true
     }
   }
 }

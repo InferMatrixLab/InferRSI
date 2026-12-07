@@ -1,15 +1,31 @@
 ---
 name: shape-issue
-description: Turn an InferRSI Issue into an accepted direction and bounded work. Use to discuss a proposal, update an authorized Issue body, or split accepted work into native sub-issues before claiming implementation.
+description: Review an Issue decision or turn an InferRSI Issue into an accepted direction and bounded work. Use to discuss a proposal, update an authorized Issue body, or split accepted work into native sub-issues before claiming implementation.
 ---
 
 # Shape an InferRSI Issue
 
+## Review an Issue decision
+
+1. Read the current Issue, the decision under review, its linked evidence and
+   who owns the decision. Follow [where agents may act](../../../docs/agent-collaboration.md#where-agents-may-act)
+   and [route a decision](../../../docs/agent-collaboration.md#route-a-decision).
+   A linked PR review is evidence. GitHub `COMMENTED` contributes zero
+   formal approvals.
+2. Before replying, re-read the live invitation or recorded delegation, Issue
+   body, evidence revisions and [full stop chain](../../../docs/agent-collaboration.md#human-stop).
+   If authority is absent or uncertain, a stop applies, or the body or evidence
+   changed since the review began, report back to the caller without writing.
+   Reassess any changed decision from its current record.
+3. When authorized, leave one comment on that Issue.
+   Start with the acting identity, then give your recommendation, evidence
+   and who decides. Name any missing evidence and who can supply it.
+
+## Check authority
+
 Read the [collaboration guide](../../../docs/agent-collaboration.md#identity-and-authority),
 including [where agents may act](../../../docs/agent-collaboration.md#where-agents-may-act)
 and the [working rules](../../../docs/agent-collaboration.md#working-rules).
-
-## Check authority
 
 1. Run the [stop check](../../../docs/agent-collaboration.md#human-stop) on the
    Issue, governing and delegating Issues, and their real ancestors. On a

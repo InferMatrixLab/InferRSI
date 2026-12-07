@@ -271,7 +271,7 @@
   },
   "content": {
     "repo-provenance.md": {
-      "path": "engines/project-maya/references-repo-provenance.md"
+      "source_span": true
     }
   }
 }

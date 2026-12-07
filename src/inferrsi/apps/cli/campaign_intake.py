@@ -20,7 +20,7 @@ def _blocked(reason, **details):
     return {"status": "blocked", "execution": "not started", "reason": reason, **details}
 
 
-def _execution(plan, args, staged, *, legacy_service):
+def _execution(plan, args, staged, conditions, *, legacy_service):
     launch = {
         key: value
         for key, value in plan.items()
@@ -45,6 +45,9 @@ def _execution(plan, args, staged, *, legacy_service):
             fields[intake.REFERENCE_GUARD] = guard
         if not legacy_service:
             fields[intake.EXECUTION_PROTOCOL] = lifetime
+    gates = {"performance_target": {
+        name: conditions["protocol." + name] for name in ("target_kind", "target_value")
+    }}
     if lifetime == "attempt":
         primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
         stages = [settings, *(row["settings"] for row in plan.get("stage_transitions", []))]
@@ -72,6 +75,9 @@ def _execution(plan, args, staged, *, legacy_service):
         )
         if primary["threshold_type"] == "relative_percent":
             fields["acceptance.min_improvement_pct"] = primary["gain_threshold"]
+        else:
+            gates["candidate_min_improvement_pct"] = conditions["acceptance.min_improvement_pct"]
+        launch.update(gates)
         measure, quality_command = settings["commands"]["measure"], settings["commands"]["quality"]
     else:
         baseline = identity(staged / plan["baseline_path"])
@@ -96,6 +102,7 @@ def _execution(plan, args, staged, *, legacy_service):
             "environment.quality_command": quality_command,
         }
     )
+    plan.update(gates)
     return launch, fields
 
 
@@ -123,6 +130,108 @@ def _conflicts(conditions, expected, args, *, lifetime):
                 actual = service_revision(args.repo, args.include)
         if approved != actual:
             conflicts.append({"field": key, "approved": approved, "actual": actual})
+    return conflicts
+
+
+def _plan_stages(plan):
+    settings = plan["evaluation_settings"]
+    transitions = plan.get("stage_transitions", [])
+    initial_id = (
+        settings.get("staged_evaluation", {}).get("initial_stage_id")
+        if transitions else None
+    ) or "initial"
+    return [(initial_id, settings), *((row["stage_id"], row["settings"]) for row in transitions)]
+
+
+def _stage_box_state(stage):
+    if not any(key.startswith("box_") for key in stage):
+        return None
+    raw_mode = stage.get("box_enrollment_mode")
+    has_profile = "box_search_profile" in stage
+    profile = stage.get("box_search_profile")
+    valid_profile = isinstance(profile, str) and bool(profile.strip())
+    has_local_spec = "box_local_spec" in stage
+    local_spec = stage.get("box_local_spec")
+    valid_local_spec = isinstance(local_spec, dict) and bool(local_spec)
+
+    if "box_enrollment_mode" not in stage:
+        if has_local_spec:
+            return "conflicting_box_enrollment_policy"
+        if valid_profile:
+            return "registered_profile"
+        return "incomplete_box_configuration"
+    if raw_mode == "registered_profile":
+        if has_local_spec:
+            return "conflicting_box_enrollment_policy"
+        if valid_profile:
+            return "registered_profile"
+        return "missing_box_search_profile"
+    if raw_mode == "ad_hoc_local_search_only":
+        if has_profile:
+            return "conflicting_box_enrollment_policy"
+        if valid_local_spec:
+            return "ad_hoc_local_search_only"
+        return "missing_box_local_spec"
+    return (
+        raw_mode
+        if isinstance(raw_mode, str) and raw_mode.strip()
+        else "invalid_box_enrollment_mode"
+    )
+
+
+def _box_conflicts(plan, conditions, *, lifetime):
+    approved_box = conditions.get(intake.HOT_RELOAD_BOX, "off")
+    stages = _plan_stages(plan)
+    if approved_box != "screen_only":
+        conflicts = []
+        for stage_id, stage in stages:
+            state = _stage_box_state(stage)
+            if state is not None:
+                conflicts.append({
+                    "field": intake.HOT_RELOAD_BOX,
+                    "approved": approved_box,
+                    "actual": state,
+                    "stage": stage_id,
+                })
+        return conflicts
+
+    if (
+        lifetime != "attempt"
+        or plan.get("comparison", {}).get("protocol") != "reference_then_candidate"
+    ):
+        return [{
+            "field": intake.HOT_RELOAD_BOX,
+            "approved": "screen_only",
+            "actual": "off",
+        }]
+
+    approved_mode = conditions.get(intake.BOX_ENROLLMENT_MODE)
+    conflicts = []
+    initial_id, initial_stage = stages[0]
+    initial_state = _stage_box_state(initial_stage)
+    if initial_state is None:
+        conflicts.append({
+            "field": intake.HOT_RELOAD_BOX,
+            "approved": "screen_only",
+            "actual": "off",
+            "stage": initial_id,
+        })
+    elif initial_state != approved_mode:
+        conflicts.append({
+            "field": intake.BOX_ENROLLMENT_MODE,
+            "approved": approved_mode,
+            "actual": initial_state,
+            "stage": initial_id,
+        })
+    for stage_id, stage in stages[1:]:
+        state = _stage_box_state(stage)
+        if state is not None and state != approved_mode:
+            conflicts.append({
+                "field": intake.BOX_ENROLLMENT_MODE,
+                "approved": approved_mode,
+                "actual": state,
+                "stage": stage_id,
+            })
     return conflicts
 
 
@@ -199,9 +308,20 @@ def _approval_handler(args, path, record, gate, destination):
 
     def complete(staged, plan, *, initialize):
         lifetime = plan["service_lifetime"]["scope"]
-        launch, expected = _execution(plan, args, staged, legacy_service=legacy_service)
+        launch, expected = _execution(plan, args, staged, conditions, legacy_service=legacy_service)
         conflicts = _conflicts(conditions, expected, args, lifetime=lifetime)
+        conflicts.extend(_box_conflicts(plan, conditions, lifetime=lifetime))
         if conflicts:
+            if lifetime == "attempt" and any(
+                item["field"] == "acceptance.min_improvement_pct" for item in conflicts
+            ):
+                return _blocked(
+                    "launch_conflict", conflicts=conflicts,
+                    message=("For a relative-percent primary objective, gain_threshold must "
+                             "match acceptance.min_improvement_pct for each candidate against "
+                             "comparison_parent. Set protocol.target_kind and protocol.target_value"
+                             " for the independent final retest against the baseline."),
+                )
             return _blocked("launch_conflict", conflicts=conflicts)
         if lifetime == "task_protocol":
             plan["evaluation_settings"]["quality_bound"] = {
@@ -210,6 +330,10 @@ def _approval_handler(args, path, record, gate, destination):
             }
         if args.prepare_intake:
             return task_intake.prepare_launch(path, record, launch)
+        # Earlier executable briefs approved the same targets in their conditions only.
+        if lifetime == "attempt" and "performance_target" not in brief["campaign_launch"]:
+            launch.pop("performance_target")
+            launch.pop("candidate_min_improvement_pct", None)
         if launch != brief["campaign_launch"]:
             return _blocked("launch_changed", message="Prepare and review the changed launch.")
         return _publish(staged, destination, plan, record, gate, initialize)
@@ -239,15 +363,6 @@ def _remove_readonly(remove, name, error):
 
 
 def _publish(staged, destination, plan, record, gate, initialize):
-    conditions = gate["task_brief"]["conditions"]
-    plan["performance_target"] = {
-        name: conditions["protocol." + name] for name in ("target_kind", "target_value")
-    }
-    if plan["service_lifetime"]["scope"] == "attempt":
-        settings = plan["evaluation_settings"]
-        primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
-        if primary["threshold_type"] != "relative_percent":
-            plan["candidate_min_improvement_pct"] = conditions["acceptance.min_improvement_pct"]
     receipt = task_intake.attach_record(staged, record, gate)["intake"]
     relative = "plan/intake-" + receipt["sha256"] + ".json"
     task_intake.write_record(staged / relative, receipt)

@@ -175,7 +175,7 @@
   },
   "content": {
     "verification-boundaries.md": {
-      "path": "engines/mlx-swift-lm/sub-skills-gated-delta-contract-references-verification-boundaries.md"
+      "source_span": true
     }
   }
 }

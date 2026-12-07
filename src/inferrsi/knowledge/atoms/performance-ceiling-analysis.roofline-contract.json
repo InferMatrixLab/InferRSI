@@ -57,7 +57,7 @@
   },
   "content": {
     "roofline-contract.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/roofline-contract.md"
+      "source_span": true
     }
   }
 }

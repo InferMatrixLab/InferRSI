@@ -182,7 +182,7 @@
   },
   "content": {
     "summarize_serving_records.py": {
-      "path": "engines/vllm-metal/sub-skills-qualification-scripts-summarize-serving-records.py.txt"
+      "source_span": true
     }
   }
 }

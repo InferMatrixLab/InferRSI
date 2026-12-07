@@ -135,7 +135,7 @@
   },
   "content": {
     "README.md": {
-      "path": "playbooks/calibrate-serving-simulation/references/infera-serving-search/README.md"
+      "source_span": true
     }
   }
 }

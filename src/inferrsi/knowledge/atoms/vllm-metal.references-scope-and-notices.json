@@ -182,7 +182,7 @@
   },
   "content": {
     "scope-and-notices.md": {
-      "path": "engines/vllm-metal/references-scope-and-notices.md"
+      "source_span": true
     }
   }
 }

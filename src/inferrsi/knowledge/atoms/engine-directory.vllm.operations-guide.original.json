@@ -63,7 +63,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "engines/vllm/sub-skills/operation-performance/SKILL.md"
+      "source_span": true
     }
   }
 }

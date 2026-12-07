@@ -153,7 +153,7 @@
   },
   "content": {
     "mindstudio-service-attribution.md": {
-      "path": "platforms/ascend-performance-analysis/references/mindstudio-service-attribution.md"
+      "source_span": true
     }
   }
 }

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -25,7 +26,7 @@ class GraphEngine(Protocol):
     def synchronize(self) -> None: ...
     def is_recording(self) -> bool: ...
     def memory(self) -> dict[str, int]: ...
-    def release(self, graphs: tuple) -> None: ...
+    def release(self, graphs: Iterable[object]) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -119,14 +120,19 @@ class Recapture:
             "code_epoch": self.guard.code_epoch,
         }
 
-    def release(self, discarded, retained):
+    def retire(self, discarded, retained) -> list[object]:
         keep = {id(graph) for state in retained for graph in state.entries}
         keep.update(id(graph) for graph in self.engine.graphs.values())
-        retired = {
-            id(graph): graph
-            for state in discarded
-            for graph in state.entries
-            if id(graph) not in keep
-        }
+        return list(
+            {
+                id(graph): graph
+                for state in discarded
+                for graph in state.entries
+                if id(graph) not in keep
+            }.values()
+        )
+
+    def release(self, discarded, retained):
+        retired = self.retire(discarded, retained)
         if retired:
-            self.engine.release(tuple(retired.values()))
+            self.engine.release(retired)

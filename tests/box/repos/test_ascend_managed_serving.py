@@ -35,7 +35,7 @@ class _Engine:
             data, reset = args
             assert reset is False
             command = Command.parse(data)
-            return [encode(receipt(command, command.expected, "ok", details={
+            return [encode(receipt(command, command.expected, "ok", phase="observed", details={
                 "module": RUNNER_MODULE, "source_hash": self.parent_hash,
                 "patch_stack": [], "registered": True,
             }))]

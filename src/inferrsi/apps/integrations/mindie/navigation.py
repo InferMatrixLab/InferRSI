@@ -10,7 +10,7 @@ import threading
 from contextlib import ExitStack, suppress
 from pathlib import Path
 
-from ....knowledge.channels import ChannelHit, ChannelRequest, ChannelResult, ChannelStatus
+from ....knowledge.atomic.channels import ChannelHit, ChannelRequest, ChannelResult, ChannelStatus
 from ..project_binding import checkout_identity, matches_checkout
 from . import project
 from .context import MAX_BYTES, UNIT_REFERENCE, _parse

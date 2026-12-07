@@ -69,7 +69,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "playbooks/plan-activation-residency/references/source-notes.md"
+      "source_span": true
     }
   }
 }

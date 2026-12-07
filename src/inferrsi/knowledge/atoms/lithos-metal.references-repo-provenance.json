@@ -117,7 +117,7 @@
   },
   "content": {
     "repo-provenance.md": {
-      "path": "engines/lithos-metal/references-repo-provenance.md"
+      "source_span": true
     }
   }
 }

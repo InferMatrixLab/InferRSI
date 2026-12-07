@@ -110,8 +110,8 @@ def measure(call):
 
 def worker(root, action, payload):
     sys.path.insert(0, str(root / "src"))
-    from inferrsi.knowledge.knowledge_find import find, installed_skill_root, load_corpus
-    from inferrsi.knowledge.knowledge_operations import KnowledgeReader
+    from inferrsi.knowledge.atomic.knowledge_find import find, installed_skill_root, load_corpus
+    from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader
 
     if action == "identity":
         return identity(root)
@@ -138,7 +138,7 @@ def worker(root, action, payload):
                 raise ValueError("Find API/CLI payload mismatch: " + name)
         return rows
     if action == "contracts":
-        from inferrsi.knowledge._skill_selection import SkillIndexError, indexed_skill
+        from inferrsi.knowledge.atomic._skill_selection import SkillIndexError, indexed_skill
         reader = KnowledgeReader()
         cgroup = "inferrsi.common.skills.cgroup_resource_controls"
         afd = "inferrsi.cuda.skills.audit_afd_p2p_exchanges"

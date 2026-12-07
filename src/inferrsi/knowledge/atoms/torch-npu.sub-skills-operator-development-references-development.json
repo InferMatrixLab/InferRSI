@@ -203,7 +203,7 @@
   },
   "content": {
     "development.md": {
-      "path": "frameworks/torch-npu/sub-skills-operator-development-references-development.md"
+      "source_span": true
     }
   }
 }

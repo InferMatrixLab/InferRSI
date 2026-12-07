@@ -117,7 +117,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/lithos-metal/sub-skills-compile-fusion-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

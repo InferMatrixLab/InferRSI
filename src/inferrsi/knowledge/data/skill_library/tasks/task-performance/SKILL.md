@@ -69,6 +69,15 @@ For sequential comparison, record the reference guard in the brief. Provide
 an age or round limit, optionally add a short baseline check, or record why the
 user explicitly approved disabling the guard.
 
+Box hot-reload screening (`protocol.hot_reload_box`) is optional and defaults
+to `off`. Leave it omitted unless the user explicitly asks for Box screening so
+non-Box question cards, briefs and startup stay unchanged. When the user opts
+into `protocol.hot_reload_box=screen_only`, record `protocol.box_enrollment_mode`
+as `registered_profile` or `ad_hoc_local_search_only`, align every frozen stage
+to that approved mode with no silent downgrade or mode swapping, and read back
+the brief's `box_screening` disclosure (`qualification: search_only`, no silent
+downgrade, mandatory independent cold baseline and final).
+
 Prepare the campaign using the intended launch options with
 `inferrsi session start project --prepare-intake --intake <record.json> ...`. This
 stages inputs for comparison with the intake without starting measurements.
@@ -92,7 +101,7 @@ replay. Device and service actions continue to require their own authorization.
 
 1. Replay the supplied benchmark unchanged. Pin requests, shape/batch mix, concurrency, warmup, timing boundary, repetitions, aggregation rule and quality oracle. Capture the baseline distribution and end-to-end output on the actual engine and device.
 2. Identify the stage dominating the target metric. If the user chose profiling, collect diagnostic traces separately from timed measurements. If they declined, use existing traces and benchmark evidence. Separate queueing, prefill, decode, transfer or modality generation where observable. Estimate how much changing that stage can move the end-to-end metric.
-3. Choose one change inside the allowed search space whose mechanism matches the measured bottleneck and the installed hardware/engine. Record the predicted profile signature. Compare the candidate against retained references using the same workload, quality evaluation and resource conditions. Alternate unchanged baseline and candidate trials only when the approved brief selects AB/BA. If the sequential guard marks a reference stale, refresh both the initial baseline and the incumbent before submitting another candidate.
+3. Choose one change inside the allowed search space whose mechanism matches the measured bottleneck and the installed hardware/engine. Record the predicted profile signature. Compare the candidate against retained references using the same workload, quality evaluation and resource conditions. Alternate unchanged baseline and candidate trials only when the approved brief selects AB/BA. If the sequential guard marks a reference stale, refresh both the initial baseline and the incumbent before submitting another candidate. When the approved brief opts into Box screening (`screen_only`), you may pre-screen `>= 1` committed single-module candidates with `inferrsi session screen-candidates` and an absolute `INFERRSI_BOX_LEASE_DIR` (using `--box-profile` and optional matching `--box-lease-dir` for `registered_profile`, or a frozen `box_local_spec` without `--box-profile` for `ad_hoc_local_search_only`), with no silent downgrade between modes; Box outputs remain `search_only`, and promoted candidates still require independent cold `session round` and `session final`.
 4. After each change, compare the target metric, uncertainty and quality gate. Restore the incumbent if quality fails or the benefit is indistinguishable. When the bottleneck moves, revisit the evidence within the approved profiling choice. Recheck the selected change end to end with the original script.
 
 ## Select supporting skills from observed evidence

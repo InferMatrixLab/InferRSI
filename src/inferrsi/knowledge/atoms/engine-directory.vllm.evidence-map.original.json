@@ -63,7 +63,7 @@
   },
   "content": {
     "evidence-map.json": {
-      "path": "engines/vllm/references/evidence-map.json"
+      "source_span": true
     }
   }
 }

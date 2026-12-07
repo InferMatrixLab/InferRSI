@@ -205,7 +205,7 @@
   },
   "content": {
     "source-notes.md": {
-      "path": "engines/h3-c/audit-h3-runtime-residency/references/source-notes.md"
+      "source_span": true
     }
   }
 }

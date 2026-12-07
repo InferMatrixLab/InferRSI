@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from inferrsi.harness.analyzer import profile_diagnostics as analyzer_profiles
 from inferrsi.harness.analyzer import replay_profile
 from inferrsi.harness.evaluator import MIN_PAIRS, explain
 from inferrsi.harness.evaluator.profile_diagnostics import DiagnosticCapture, compare_diagnostics
@@ -124,13 +125,25 @@ def test_summary_bounds_and_deterministic_order():
         project(summary, ["op-0"])
 
 
-def _captures(root, revision, duration, *, category="user_annotation", nested=False, archive=False):
+def test_legacy_comparison_imports_use_analyzer():
+    assert DiagnosticCapture is analyzer_profiles.DiagnosticCapture
+    assert compare_diagnostics is analyzer_profiles.compare_diagnostics
+
+
+def _captures(
+    root, revision, duration, *, category="user_annotation", nested=False, archive=False,
+    other_scopes=(),
+):
     result = []
     for rep in range(MIN_PAIRS):
         event = dict(ph="X", cat=category, name="stage", pid=1, tid=1, ts=20 * rep, dur=duration)
         events = [event]
         if nested:
             events.append(dict(event, name="parent", dur=duration + 1))
+        start = event["ts"] + duration + 10
+        for name, elapsed in other_scopes:
+            events.append(dict(event, name=name, ts=start, dur=elapsed))
+            start += elapsed
         raw = json.dumps({"traceEvents": events, "distributedInfo": {"rank": 0}}).encode()
         version = "kineto-summary-v1"
         member = None

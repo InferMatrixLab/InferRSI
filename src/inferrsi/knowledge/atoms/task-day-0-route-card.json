@@ -51,7 +51,7 @@
   },
   "content": {
     "body.json": {
-      "text": "{\n  \"task\": \"day0-model\",\n  \"title\": \"Integrate a newly released model\",\n  \"choose_when\": \"First usable support for a new checkpoint or model architecture in an existing engine.\",\n  \"required_inputs\": [\n    \"checkpoint revision and tokenizer or processor\",\n    \"model family and supported modalities\",\n    \"upstream reference outputs\",\n    \"device, backend and engine revisions\"\n  ],\n  \"steps\": [\n    \"Map the model config and I/O contract to the host engine.\",\n    \"Run the smallest reference-parity test for each requested modality.\",\n    \"List missing operators or unsupported features before benchmarking.\"\n  ],\n  \"acceptance_evidence\": \"A reproducible load and generation smoke, parity checks and a supported-feature matrix on the named target.\",\n  \"candidate_skill_ids\": [\n    \"ascend-model-adaptation\",\n    \"diffusers-invocation-state\",\n    \"claim-contract\"\n  ]\n}\n"
+      "source_span": true
     }
   }
 }

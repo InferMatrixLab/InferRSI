@@ -154,7 +154,7 @@
   },
   "content": {
     "source-identity.json": {
-      "path": "engines/mistral-rs/references-source-identity.json"
+      "source_span": true
     }
   }
 }

@@ -120,7 +120,7 @@
   },
   "content": {
     "model-residency.md": {
-      "path": "engines/comfy-ui/references-model-residency.md"
+      "source_span": true
     }
   }
 }

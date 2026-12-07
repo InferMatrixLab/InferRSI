@@ -63,7 +63,7 @@
   },
   "content": {
     "integration.md": {
-      "path": "engines/sglang-omni/sub-skills/sglang-omni-extension/references/integration.md"
+      "source_span": true
     }
   }
 }

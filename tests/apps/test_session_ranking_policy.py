@@ -4,6 +4,7 @@ import hashlib
 import json
 import sys
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -87,8 +88,9 @@ def test_managed_redelivery_and_two_intentional_queries(managed_session, capsys,
     assert session_bytes(root) == before
 
 
-def test_uncommitted_delivery_must_match_current_diagnosis_and_epoch(managed_session, capsys,
-                                                                   monkeypatch):
+@pytest.mark.parametrize("stale", ["binding", "diagnosis", "epoch", "round"])
+def test_uncommitted_delivery_must_match_current_ticket(managed_session, capsys, monkeypatch,
+                                                       stale):
     root, command = managed_session
     pending = []
 
@@ -104,23 +106,31 @@ def test_uncommitted_delivery_must_match_current_diagnosis_and_epoch(managed_ses
     assert session_bytes(root) == before_dispatch
     assert not read(root / "state.json")["contexts"]
 
-    def refused(request, binding):
-        candidate = {**delivery, "context": {**delivery["context"], "diagnosis_binding": binding}}
-        before = session_bytes(root)
-        with optimization._locked(root):
-            with pytest.raises(ValueError, match="diagnosis or condition epoch"):
-                optimization._commit_knowledge(root, request, candidate)
-        assert session_bytes(root) == before
+    binding = ticket.binding
+    message = "diagnosis or condition epoch"
+    if stale == "binding":
+        binding = {**binding, "diagnosis_id": "different-diagnosis"}
+    elif stale == "diagnosis":
+        assert main(diagnosis_args(root, *command)) == 0
+        latest = json.loads(capsys.readouterr().out)["diagnosis"]
+        assert latest["reference_epoch"] == ticket.reference_epoch
+        assert latest["id"] != ticket.diagnosis_id
+    elif stale == "epoch":
+        ticket = replace(ticket, reference_epoch=(ticket.reference_epoch or 0) - 1)
+        binding = ticket.binding
+    else:
+        monkeypatch.setattr(optimization, "_next_knowledge_round",
+                            lambda *_: ticket.round_number + 1)
+        message = "earlier round"
 
-    refused(ticket, {**ticket.binding, "diagnosis_id": "different-diagnosis"})
-    wrong_epoch = replace(ticket, reference_epoch=(ticket.reference_epoch or 0) + 1)
-    refused(wrong_epoch, wrong_epoch.binding)
-
-    assert main(diagnosis_args(root, *command)) == 0
-    latest = json.loads(capsys.readouterr().out)["diagnosis"]
-    assert latest["reference_epoch"] == ticket.reference_epoch
-    assert latest["id"] != ticket.diagnosis_id
-    refused(ticket, ticket.binding)
+    candidate = {**delivery, "context": {**delivery["context"], "diagnosis_binding": binding}}
+    before = session_bytes(root)
+    directories = {path.relative_to(root) for path in root.rglob("*") if path.is_dir()}
+    with optimization._locked(root):
+        with pytest.raises(ValueError, match=message):
+            optimization._commit_knowledge(root, ticket, candidate)
+    assert session_bytes(root) == before
+    assert {path.relative_to(root) for path in root.rglob("*") if path.is_dir()} == directories
 
 
 def test_returned_ranking_mismatch_does_not_register_a_delivery(managed_session, capsys,
@@ -173,6 +183,49 @@ def test_find_receipt_matches_dispatch_before_retention(managed_session, capsys,
     assert retained["request"]["search_ref"] == found["reference"]["path"]
     assert "context_bytes" not in retained["request"]
     assert len(read(root / "state.json")["contexts"]) == 2
+
+
+def test_find_cannot_commit_after_final_reserve_starts(managed_session, capsys, monkeypatch):
+    root, _ = managed_session
+    plan = read(root / "plan.json")
+    state = read(root / "state.json")
+    if plan.get("evaluation_mode") == "service_reuse":
+        deadline = optimization._service_deadline(state)
+    else:
+        deadline = state["deadline"]
+    reserve_start = deadline - plan["final_reserve_seconds"]
+    clock = optimization.time
+    now = clock.time()
+    assert now < reserve_start
+    find = KnowledgeReader.find
+
+    def finish_at_reserve(reader, *args, **kwargs):
+        nonlocal now
+        result = find(reader, *args, **kwargs)
+        assert result["items"]
+        retained_source = kwargs.get("retained_source")
+        if retained_source is not None:
+            assert any(retained_source.iterdir())
+        now = reserve_start
+        return result
+
+    monkeypatch.setattr(optimization, "time", SimpleNamespace(
+        time=lambda: now, monotonic=clock.monotonic, sleep=clock.sleep,
+    ))
+    before = session_bytes(root)
+    directories = {path.relative_to(root) for path in root.rglob("*") if path.is_dir()}
+    with monkeypatch.context() as reader:
+        reader.setattr(KnowledgeReader, "find", finish_at_reserve)
+        with pytest.raises(SystemExit) as rejected:
+            find_knowledge(root, capsys)
+    assert rejected.value.code == 2
+    assert "final evaluation is incomplete" in capsys.readouterr().err
+    assert session_bytes(root) == before
+    assert {path.relative_to(root) for path in root.rglob("*") if path.is_dir()} == directories
+
+    now = clock.time()
+    found = find_knowledge(root, capsys)
+    assert found["items"] and (root / found["reference"]["path"]).is_file()
 
 
 def test_retry_after_capture_linked_before_state_commit(session, capsys, monkeypatch):

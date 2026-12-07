@@ -187,7 +187,7 @@
   },
   "content": {
     "repo-routing-metadata.json": {
-      "path": "engines/lily/references-repo-routing-metadata.json"
+      "source_span": true
     }
   }
 }

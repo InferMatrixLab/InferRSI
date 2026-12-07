@@ -134,7 +134,7 @@
   },
   "content": {
     "source-identity.json": {
-      "path": "engines/audit-sd-cpp-residency/references-source-identity.json"
+      "source_span": true
     }
   }
 }

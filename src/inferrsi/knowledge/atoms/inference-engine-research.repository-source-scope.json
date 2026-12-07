@@ -58,7 +58,7 @@
   },
   "content": {
     "repository-source-scope.md": {
-      "path": "workflows/inference-engine-research/references/repository-source-scope.md"
+      "source_span": true
     }
   }
 }

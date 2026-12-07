@@ -184,7 +184,7 @@
   },
   "content": {
     "mlc-notice.md": {
-      "path": "engines/mlc-llm/references-mlc-notice.md"
+      "source_span": true
     }
   }
 }

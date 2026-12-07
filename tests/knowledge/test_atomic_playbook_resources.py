@@ -11,6 +11,7 @@ from inferrsi.knowledge import atomic_generation
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_dense_evidence import stage_atom
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import RELEASE, allow
@@ -73,16 +74,10 @@ def test_installed_reader_reopens_original_playbook_navigation_material(tmp_path
         old_entry = PurePosixPath(baseline["refs"][owner]["entrypoint"])
         atom_id = old_entry.parent.name + "." + path.stem
         descriptor = atom_id + ".json"
-        shutil.copyfile(ATOMS / descriptor, authors / "atoms" / descriptor)
-        owner_root = PurePosixPath("playbooks", old_entry.parent.name)
-        location = owner_root / path.relative_to(old_entry.parent)
-        body = (ATOMS / location).read_bytes()
+        body = stage_library_atom(ATOMS / descriptor, authors, release)
         checksum = hashlib.sha256(body).hexdigest()
         assert baseline["files"][old_path] == {"bytes": len(body), "sha256": checksum}
         assert baseline["refs"][owner]["required_resources"][old_path] == checksum
-        for copy in (authors / "atoms" / location, release / LIBRARY / path):
-            copy.parent.mkdir(parents=True, exist_ok=True)
-            copy.write_bytes(body)
         resources["checkout:" + atom_id] = (owner, old_path, body)
 
     target = tmp_path / "installed"
@@ -148,7 +143,7 @@ def test_find_reopens_the_bottleneck_skill_and_trace_at_the_same_revision(
     shutil.copyfile(descriptor, author / "compositions" / descriptor.name)
     spec = json.loads(descriptor.read_bytes())
     nodes = spec["metadata"]["composition"]["nodes"]
-    assert {path: stage_atom(author, snapshot, path, nodes[node])
+    assert {path: stage_atom(author, snapshot, nodes[node])
             for path, node in spec["directory_resources"].items()} == expected
     package = tmp_path / "package"
     generation = build_generation(author, package / "_atomic", permits=allow,

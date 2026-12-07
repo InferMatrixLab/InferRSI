@@ -167,7 +167,7 @@
   },
   "content": {
     "ninfer-source.json": {
-      "path": "playbooks/inference-benchmark-design/references/ninfer-source.json"
+      "source_span": true
     }
   }
 }

@@ -182,7 +182,7 @@
   },
   "content": {
     "helper-contract.md": {
-      "path": "engines/vllm-metal/sub-skills-cache-lifecycle-references-helper-contract.md"
+      "source_span": true
     }
   }
 }

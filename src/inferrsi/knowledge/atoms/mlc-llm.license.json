@@ -184,7 +184,7 @@
   },
   "content": {
     "LICENSE": {
-      "path": "engines/mlc-llm/license.txt"
+      "source_span": true
     }
   }
 }

@@ -63,7 +63,7 @@
   },
   "content": {
     "experiment-decisions.md": {
-      "path": "engines/vllm/sub-skills/operation-performance/references/experiment-decisions.md"
+      "source_span": true
     }
   }
 }

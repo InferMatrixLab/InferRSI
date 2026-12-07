@@ -57,7 +57,7 @@
   },
   "content": {
     "INTEGRATION_NOTES.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/papers-20261015/INTEGRATION_NOTES.md"
+      "source_span": true
     }
   }
 }

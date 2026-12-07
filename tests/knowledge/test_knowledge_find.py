@@ -64,14 +64,14 @@ def test_find_loads_canonical_owners_without_compiled_catalog(monkeypatch):
 
     monkeypatch.setattr(catalog, "skill_views", unexpected_view)
     corpus = load_corpus(ROOT)
-    assert len(corpus.documents) == len({doc.identity for doc in corpus.documents}) == 138
+    assert len(corpus.documents) == len({doc.identity for doc in corpus.documents}) == 140
 
 
 def test_corpus_covers_all_three_kinds_without_double_counting(corpus):
     kinds = {}
     for document in corpus.documents:
         kinds[document.kind] = kinds.get(document.kind, 0) + 1
-    assert kinds["skill"] == 82
+    assert kinds["skill"] == 84
     # All task procedures resolve by exact ID, outside the evidence corpus and its IDF.
     navigation = {path.parent.name for path in (ROOT / "tasks").glob("*/SKILL.md")}
     assert len(navigation) == 8
@@ -405,7 +405,8 @@ def test_default_search_needs_no_optional_dependency():
     call that needs it rather than at import time, where it made the default
     search fail outright on a base install.
     """
-    source = (PROJECT / "src/inferrsi/knowledge/skill_catalog.py").read_text(encoding="utf-8")
+    catalog_path = PROJECT / "src/inferrsi/knowledge/atomic/skill_catalog.py"
+    source = catalog_path.read_text(encoding="utf-8")
     assert "\nimport yaml" not in source, "module-level import reaches every caller"
     assert "def _yaml()" in source
 

@@ -69,7 +69,7 @@
   },
   "content": {
     "model-sol-contract.md": {
-      "path": "playbooks/model-sol-analysis/references/model-sol-contract.md"
+      "source_span": true
     }
   }
 }

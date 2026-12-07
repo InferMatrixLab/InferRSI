@@ -210,7 +210,7 @@
   },
   "content": {
     "THIRD_PARTY_NOTICES": {
-      "path": "engines/splash/third-party-notices.txt"
+      "source_span": true
     }
   }
 }

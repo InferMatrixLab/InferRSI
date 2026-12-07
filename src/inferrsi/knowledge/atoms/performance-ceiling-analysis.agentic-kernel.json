@@ -57,7 +57,7 @@
   },
   "content": {
     "agentic-kernel.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/papers-20261015/references/agentic-kernel.md"
+      "source_span": true
     }
   }
 }

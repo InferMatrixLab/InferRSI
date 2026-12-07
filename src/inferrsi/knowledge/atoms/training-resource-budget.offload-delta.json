@@ -69,7 +69,7 @@
   },
   "content": {
     "offload-delta.md": {
-      "path": "playbooks/training-resource-budget/references/papers-20261015/knowledge/offload-delta.md"
+      "source_span": true
     }
   }
 }

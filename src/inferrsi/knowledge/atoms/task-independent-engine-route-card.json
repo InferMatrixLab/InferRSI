@@ -51,7 +51,7 @@
   },
   "content": {
     "body.json": {
-      "text": "{\n  \"task\": \"independent-engine\",\n  \"title\": \"Build an independent inference engine\",\n  \"choose_when\": \"A new runtime must own execution, memory and device integration on a distinct OS, model or hardware stack.\",\n  \"required_inputs\": [\n    \"target OS and device\",\n    \"runtime API and driver/toolchain availability\",\n    \"model format and memory budget\",\n    \"reference inputs and expected outputs\"\n  ],\n  \"steps\": [\n    \"Prove model loading and one operation on the target device.\",\n    \"Complete one end-to-end output, including fallback and lifecycle checks.\",\n    \"Measure resident memory, correctness and cold/warm behavior on the actual OS and hardware.\"\n  ],\n  \"acceptance_evidence\": \"An independently runnable target-native engine, adapter boundaries and target-device validation results.\",\n  \"candidate_skill_ids\": [\n    \"mlc-llm\",\n    \"local-dream\",\n    \"audit-llama-runtime-state\",\n    \"os-process-placement\",\n    \"inference-benchmark-design\"\n  ]\n}\n"
+      "source_span": true
     }
   }
 }

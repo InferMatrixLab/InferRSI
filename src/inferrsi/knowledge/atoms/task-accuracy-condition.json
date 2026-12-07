@@ -49,7 +49,7 @@
   },
   "content": {
     "body.md": {
-      "path": "task-accuracy-condition.md"
+      "source_span": true
     }
   }
 }

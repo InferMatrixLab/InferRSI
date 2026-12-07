@@ -28,19 +28,27 @@ def add_parser(commands):
         "--bindings-sha256",
         help="Expected SHA-256 of the capture bindings from an independent workload record",
     )
+    compare.add_argument(
+        "--analysis-report", action="store_true", help="Include Analyzer's diagnostic report"
+    )
 
 
-def comparison(root, manifest, *, bindings_sha256=None):
+def comparison(root, manifest, *, bindings_sha256=None, include_analysis=False):
     from ...harness.analyzer.attribution import bounded_json
-    from ...harness.evaluator.profile_diagnostics import compare_manifest
+    from ...harness.analyzer.profile_diagnostics import compare_manifest
 
     doc, _ = bounded_json(manifest, 65536)
-    return compare_manifest(root, doc, bindings_sha256=bindings_sha256)
+    return compare_manifest(
+        root, doc, bindings_sha256=bindings_sha256, include_analysis=include_analysis
+    )
 
 
 def report(args):
     if args.profile_action == "compare":
-        return comparison(args.directory, args.manifest, bindings_sha256=args.bindings_sha256)
+        return comparison(
+            args.directory, args.manifest,
+            bindings_sha256=args.bindings_sha256, include_analysis=args.analysis_report,
+        )
     from ...harness.analyzer.attribution import bounded_json, suggestions
     from ...harness.analyzer.profile import replay_profile
     from ...harness.records import load_profile_receipt

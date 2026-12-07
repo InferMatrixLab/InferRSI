@@ -84,7 +84,7 @@
   },
   "content": {
     "adaptation-interfaces.md": {
-      "path": "playbooks/optimization-search-policy/references/papers-20261015/knowledge/adaptation-interfaces.md"
+      "source_span": true
     }
   }
 }

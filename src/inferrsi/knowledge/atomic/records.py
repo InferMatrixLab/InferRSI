@@ -6,13 +6,13 @@ import json
 import sys
 from collections.abc import Iterator
 
-from ..catalog import _scoped_records
-from ..decision_cards import DecisionSource
-from ..knowledge_find import Document, launcher, load_documents
-from ..knowledge_operations import Bundle, _json, _sources
+from .decision_cards import DecisionSource
 from .generation import InstalledGeneration
+from .knowledge_find import Document, launcher, load_documents
+from .knowledge_operations import Bundle, _json, _sources
+from .read_contract import PinnedRead
 from .reader import AtomicReader, GroupDelivery
-from .request import PinnedRead
+from .source_catalog import _scoped_records
 
 
 class InstalledRecords:

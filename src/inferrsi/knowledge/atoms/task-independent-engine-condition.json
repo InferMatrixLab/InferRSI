@@ -49,7 +49,7 @@
   },
   "content": {
     "body.md": {
-      "path": "task-independent-engine-condition.md"
+      "source_span": true
     }
   }
 }

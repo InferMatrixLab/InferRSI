@@ -187,7 +187,7 @@
   },
   "content": {
     "troubleshooting.md": {
-      "path": "engines/lily/sub-skills-model-runtime-references-troubleshooting.md"
+      "source_span": true
     }
   }
 }

@@ -182,7 +182,7 @@
   },
   "content": {
     "screen_declarations.py": {
-      "path": "engines/local-dream/scripts-screen-declarations.py.txt"
+      "source_span": true
     }
   }
 }

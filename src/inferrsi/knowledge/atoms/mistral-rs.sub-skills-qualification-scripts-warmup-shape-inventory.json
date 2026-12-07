@@ -154,7 +154,7 @@
   },
   "content": {
     "warmup_shape_inventory.py": {
-      "path": "engines/mistral-rs/sub-skills-qualification-scripts-warmup-shape-inventory.py.txt"
+      "source_span": true
     }
   }
 }

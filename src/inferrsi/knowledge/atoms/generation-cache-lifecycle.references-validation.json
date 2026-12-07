@@ -93,7 +93,7 @@
   },
   "content": {
     "validation.md": {
-      "path": "engines/generation-cache-lifecycle/references-validation.md"
+      "source_span": true
     }
   }
 }

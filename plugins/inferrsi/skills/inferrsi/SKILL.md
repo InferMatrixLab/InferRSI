@@ -14,9 +14,8 @@ and `--help` for setup. The core bundle needs no pip install. If the launcher
 or interpreter is missing, repair the installed bundle or select a compatible
 interpreter before continuing.
 
-In DSH remote mode, call `inferrsi_remote` with the tested
-`remote.connectionId`, operation `cli` and CLI arguments in `args`. Verify
-remote setup with `--version` and `--help`. `--plugin-info` is local-only.
+For DSH, follow the [remote startup procedure](references/dsh-remote.md#cli-and-startup).
+
 Run in the target workspace. For setup, check readiness without benchmarking
 or probing hardware. Use `doctor` only when the task needs hardware inspection.
 
@@ -58,9 +57,23 @@ or `--unknown`, then re-evaluate. Confirm performance and quality targets
 with direction, numeric bounds or tolerances and units. Confirm baseline,
 benchmark versions and splits, workload, concurrency, profiling and budget.
 
+Before freezing any project performance goal, apply the performance-ceiling-analysis
+procedure to evaluate the proposed target against comparable baseline variation
+and calibrated end-to-end headroom. Preserve the source of each target. Pass the
+calibration and rationale to `session start project --target-review <file>`; the Harness
+computes the feasibility decision before freezing. Revisit unsupported goals or
+collect missing evidence without silently relaxing a user requirement.
+
 For measurements, prepare the actual launch options with
 `session start project --prepare-intake --intake <record.json>` before the
 final brief. Resolve reported mismatches. Preparation starts no measurements.
+Omit optional `protocol.hot_reload_box` (default `off`) unless the user
+explicitly asks for Box screening so non-Box cards and briefs stay unchanged;
+explicit `screen_only` requires user confirmation of
+`protocol.box_enrollment_mode` (`registered_profile` or
+`ad_hoc_local_search_only`) and read-back of `task_brief.box_screening`
+(`qualification: search_only`, no silent downgrade, mandatory cold baseline
+and final).
 At `brief_review: awaiting_confirmation`, read back the complete
 `task_brief.conditions` and prepared `campaign_launch`. Use a separate native
 card to ask for explicit approval even when the initial request was complete.
@@ -85,7 +98,13 @@ starting line in a separate tool call before the first `find`. When the frozen
 knowledge condition allows retrieval, follow the
 [managed-round evidence workflow](references/evidence-and-attribution.md#for-managed-rounds).
 Submit each hypothesis and candidate with `session round`, read feedback and
-retain failed rounds. For a Codex rollout, close the search archive after each round
+retain failed rounds. When the approved brief enables Box `screen_only`,
+`session screen-candidates` may screen `>= 1` committed single-module candidates
+under an absolute `INFERRSI_BOX_LEASE_DIR` (`--box-profile` and optional
+matching `--box-lease-dir` for `registered_profile`; frozen local spec without
+`--box-profile` for `ad_hoc_local_search_only`) with no silent downgrade;
+screening records stay `search_only` and require independent cold `session round`
+and `session final`. For a Codex rollout, close the search archive after each round
 using the linked procedure. Collect profiles within the approved scope.
 Use `up_to` for a limit or `exact` for fixed rounds. Reserve time for independent
 `session final`. For early stop, supply `--reason <why>` to retest the retained
@@ -145,12 +164,9 @@ existing process and evidence before retrying after an interruption.
 Use the existing campaign or run directory. Locally run
 `dashboard --input "<dir>" --live --port 0` and use the returned `dashboard`
 URL. For offline HTML use `dashboard --input "<dir>" --output "<output.html>"`.
-In DSH call `inferrsi_remote` with operation `dashboard`, the tested
-`remote.connectionId` and `path`. Use the returned Host loopback `url` in a
-separate page. Forward the port through the authorized connection if needed.
+For DSH, follow the [remote dashboard procedure](references/dsh-remote.md#dashboard-and-cleanup).
 Reuse an owned server for the same input. Retain its process or connection
-identity for cleanup. DSH `close` also releases other active operations on that
-connection. Keep it open during an authorized measurement.
+identity for cleanup.
 
 ## Inspect and explain
 

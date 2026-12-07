@@ -2,19 +2,22 @@
 """Read both sides of a candidate from immutable Git objects."""
 from __future__ import annotations
 
-import io
 import os
 import re
 import subprocess
 from bisect import bisect_right
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 
+def _git_command(repo: Path, *args: str) -> list[str]:
+    return ["git", "--no-replace-objects", "--no-optional-locks", "-C", str(repo), *args]
+
+
 def git(repo: Path, *args: str, stdin: bytes | None = None,
         allow_no_matches: bool = False) -> bytes:
-    result = subprocess.run(["git", "--no-replace-objects", "--no-optional-locks", "-C", str(repo), *args],
-                            input=stdin, capture_output=True)
+    result = subprocess.run(_git_command(repo, *args), input=stdin, capture_output=True)
     if result.returncode and not (allow_no_matches and result.returncode == 1):
         raise ValueError(result.stderr.decode(errors="replace").strip() or "Git 读取失败")
     return result.stdout
@@ -81,20 +84,48 @@ def changed_lines(repo: Path, old_oid: str, new_oid: str) -> LineChanges:
     return LineChanges(old, new, offsets)
 
 
+def _read_blob(output, oid):
+    fields = output.readline().split()
+    if len(fields) != 3 or fields[:2] != [oid, b"blob"] or not fields[2].isdigit():
+        raise ValueError(f"无法读取 Git blob {oid.decode('ascii')}")
+    length = int(fields[2])
+    content = output.read(length)
+    if len(content) != length or output.read(1) != b"\n":
+        raise ValueError(f"Git blob 不完整 {oid.decode('ascii')}")
+    return content
+
+
+# Seven SHA-1 or SHA-256 IDs with line delimiters fit even in a 512-byte pipe.
+_QUERY_BATCH = 7
+
+
 def blobs(repo: Path, object_ids):
-    """Read batches without starting one Git process for every module in the import graph."""
+    """Read one complete blob at a time from a single Git process."""
     ids = list(dict.fromkeys(object_ids))
-    for i in range(0, len(ids), 64):
-        batch = ids[i:i + 64]
-        data = io.BytesIO(git(repo, "cat-file", "--batch", stdin=("\n".join(batch) + "\n").encode("ascii")))
-        for oid in batch:
-            fields = data.readline().split()
-            if len(fields) != 3 or fields[:2] != [oid.encode("ascii"), b"blob"]:
-                raise ValueError(f"无法读取 Git blob {oid}")
-            content = data.read(int(fields[2]))
-            if data.read(1) != b"\n":
-                raise ValueError(f"Git blob 不完整 {oid}")
-            yield oid, content
+    if not ids:
+        return
+    command = _git_command(repo, "cat-file", "--batch")
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        assert child.stdin is not None and child.stdout is not None
+        try:
+            for start in range(0, len(ids), _QUERY_BATCH):
+                batch = ids[start:start + _QUERY_BATCH]
+                requested = [oid.encode("ascii") for oid in batch]
+                # This fits in an empty input pipe even if Git is blocked on output.
+                child.stdin.write(b"\n".join(requested) + b"\n")
+                child.stdin.flush()
+                for oid, raw_oid in zip(batch, requested):
+                    yield oid, _read_blob(child.stdout, raw_oid)
+            child.stdin.close()
+            if child.stdout.read(1):
+                raise ValueError("Git blob 输出包含额外数据")
+            if status := child.wait():
+                raise ValueError(f"Git blob 读取失败（退出码 {status}）")
+        finally:
+            if child.poll() is None:
+                child.kill()
+            with suppress(OSError):
+                child.stdin.close()
 
 
 def python_sources(repo: Path, commit: str, skip_dirs: set[str]):

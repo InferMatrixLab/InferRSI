@@ -56,7 +56,7 @@ def diagnosis_draft(bottleneck: str, evidence: Path) -> dict:
     summary = raw.decode("utf-8").strip()
     if not summary or "\x00" in summary:
         raise ValueError("Diagnosis evidence must contain a nonempty UTF-8 measurement summary")
-    draft = {"bottleneck": bottleneck, "measurement_summary": summary}
+    draft = {"source": "caller_supplied", "bottleneck": bottleneck, "measurement_summary": summary}
     fields = measurement_fields(summary)
     if fields is not None:
         draft["measurement_fields"] = fields

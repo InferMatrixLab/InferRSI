@@ -189,7 +189,7 @@
   },
   "content": {
     "LICENSE": {
-      "path": "engines/vllm-metal/license.txt"
+      "source_span": true
     }
   }
 }

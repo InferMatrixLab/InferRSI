@@ -154,7 +154,7 @@
   },
   "content": {
     "prefill-and-metadata.md": {
-      "path": "engines/mistral-rs/sub-skills-prefill-contract-references-prefill-and-metadata.md"
+      "source_span": true
     }
   }
 }

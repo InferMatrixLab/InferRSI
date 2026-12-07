@@ -236,7 +236,7 @@
   },
   "content": {
     "minimax-cache.md": {
-      "path": "engines/vllm-ascend/references-minimax-cache.md"
+      "source_span": true
     }
   }
 }

@@ -179,7 +179,7 @@
   },
   "content": {
     "faster-cosyvoice-source.json": {
-      "path": "playbooks/inference-benchmark-design/references/faster-cosyvoice-source.json"
+      "source_span": true
     }
   }
 }

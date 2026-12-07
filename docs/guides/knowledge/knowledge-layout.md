@@ -6,8 +6,9 @@ To reproduce the #516 search comparison, use the baseline and candidate checkout
 
 ## Atomic library for domain authors and Apps
 
-The atomic library accepts JSON descriptors for atoms and compositions. An
-author works under `src/inferrsi/knowledge/atoms/` or `compositions/`. For a
+The atomic library accepts JSON descriptors for atoms and compositions. Pin
+existing bodies from `src/inferrsi/knowledge/data/skill_library/` in `atoms/`.
+Use `compositions/` to select and order the pinned atoms. For a
 clean build, pass that Knowledge root and a separate, new installation directory
 to `inferrsi.knowledge.atomic.build.build_generation(source, target, permits=...,
 source_roots=...)`. Supply physical source snapshots keyed by the exact Git commit
@@ -17,13 +18,28 @@ corresponding repository paths after verifying its release digest.
 The installed wheel and plugin load the sealed library published with their release.
 
 Each descriptor carries normalized Bundle `metadata`, optional in-bundle
-`dependencies`, and a `content` mapping. A resource is either `{"text": "..."}`
-or `{"path": "inputs/file"}` relative to its descriptor directory. The default
-authority is `package`. An explicit `authority` preserves a different source's
-identity and requires its own grants. A navigation composition can omit its
+`dependencies`, and a `content` mapping. An Atom resource can use
+`{"source_span": true}` to derive its bytes from the pinned source and range in
+`metadata.atom.source_span`. Independently authored resources can use
+`{"text": "..."}` or `{"path": "inputs/file"}` relative to the descriptor.
+The default authority is `package`. An explicit `authority` preserves a different
+source's identity and requires its own grants. A navigation composition can omit its
 entrypoint and content. The builder derives its navigation record. A Case
 provides the original `case.json` so a finding can be reopened by stable ID or
 by its JSON pointer at the requested revision.
+
+To update an Atom backed by InferRSI Git history, land the source edit on `main`
+first. The release builder requires the pinned commit to be an ancestor of the
+release commit. A squash merge gives the source edit a new commit SHA.
+
+Open the Atom update from `main` and use the landed commit and the file's
+SHA-256 in the selected `metadata.sources` entry. Set the half-open byte range
+and slice SHA-256 in `metadata.atom.source_span`. For a full file use `[0, size]`
+in bytes and the same digest for the file and the slice. Refresh any composition
+pins and publication grant that reference the new Bundle revision. In a clean
+worktree at a simulated squash onto the current `main`, run
+`python tools/stage_release_knowledge.py --commit <squash-sha> --destination <new-dir>`.
+Existing revisions resolve to their original bytes in sealed snapshots.
 
 For a Case backed by released files, `case_resources` maps each public resource
 name to a pinned L3 node. The builder derives the entrypoint and required
@@ -35,7 +51,8 @@ L0 opens the Case's navigation, L2 its guide, and L3 both complete originals.
 The [Case migration tests](../../../tests/knowledge/test_atomic_casebooks.py)
 replay the released Reader's decision cards through the installed public refs.
 
-A self-contained Record keeps its released JSON bytes under `atoms/records/`.
+A self-contained Record derives its released JSON bytes from a pinned file under
+`data/skill_library/records/`.
 Its L3 descriptor can declare named `parts`, each with a layer, source JSON
 pointers, a half-open byte range and a digest. The builder seals each part as
 an individually addressable atom using the original source and grants. The

@@ -117,7 +117,7 @@
   },
   "content": {
     "mechanisms.md": {
-      "path": "engines/lithos-metal/sub-skills-compile-fusion-references-mechanisms.md"
+      "source_span": true
     }
   }
 }
