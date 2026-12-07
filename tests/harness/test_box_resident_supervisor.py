@@ -530,11 +530,14 @@ def test_live_busy_batch_crossing_idle_timeout_is_not_interrupted(tmp_path):
             )
             assert done["ok"] is True and done["state"] == "idle_ready"
 
-        # Subsequent CLI call still reuses the uninterrupted resident service.
-        second = _run_cli_screen(root, candidates[1][0], profile_path, lease.directory)
-        assert second["status"] == "completed", second
-        assert second["resident_reused"] is True
-        assert second["service_id"] == first["service_id"]
+            # Once the manager unlocks, idle retirement is legitimate.
+            verified = _rpc(
+                owner["supervisor_socket"],
+                {"action": "verify", "nonce": owner["supervisor_nonce"]},
+                timeout=5.0,
+            )
+            assert verified["service_live"] is True
+            assert verified["service_id"] == first["service_id"]
     finally:
         assert retire_resident_box(root, timeout=10.0) is True
     with lease.acquire(profile.device):
