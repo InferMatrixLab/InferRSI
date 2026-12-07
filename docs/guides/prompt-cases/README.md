@@ -21,6 +21,7 @@ performance proof.
 - [Hy4-Flash BF16 steady output throughput on Ascend A3](hy4-bf16-steady-throughput.md)
 - [DeepSeek-V4.1 Flash 1P1D throughput on Ascend A3](dsv41-1p1d-throughput.md)
 - [MiniMax-H3 Ref2VA optimization](minimax-h3-ref2va.md)
+- [MiniMax-H3 Ref2VA VBench validation](minimax-h3-ref2va-vbench-validation.md)
 
 ## Add a case
 
