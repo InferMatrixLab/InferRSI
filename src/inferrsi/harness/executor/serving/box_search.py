@@ -10,13 +10,15 @@ import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from subprocess import TimeoutExpired
 from tempfile import TemporaryDirectory
+from tokenize import detect_encoding
 from uuid import uuid4
 
 from inferrsi.box.control import Box
-from inferrsi.box.patch import CompoundPatchSpec, PatchSpec, edit_summaries, module_key, module_role
+from inferrsi.box.patch import CompoundPatchSpec, PatchSpec, module_key, module_role
 from inferrsi.box.protocol import (
     BoxError,
     Identity,
@@ -33,6 +35,7 @@ from ...records.atomic_json import atomic_write_json
 from ..candidates import members
 from ..device_lease import DeviceLease, LeaseError
 from ..local_process import supervised_service
+from ._plan import is_private_service_snapshot
 
 ENROLLMENT_REGISTERED = "registered_profile"
 ENROLLMENT_AD_HOC_LOCAL = "ad_hoc_local_search_only"
@@ -44,6 +47,15 @@ _ALLOWED_REBUILD = frozenset({"recapture"})
 
 class BoxSearchError(RuntimeError):
     """A managed search boundary could not be verified."""
+
+
+def decode_module_source(data: bytes) -> str:
+    """Read Git and workspace bytes with the same encoding and newlines as tokenize.open."""
+    try:
+        encoding, _ = detect_encoding(BytesIO(data).readline)
+    except SyntaxError as error:
+        raise BoxSearchError("invalid Python module source encoding") from error
+    return data.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
 
 
 @dataclass(frozen=True)
@@ -497,7 +509,7 @@ class CandidateDelta:
     companion_tests: tuple[str, ...]
 
 
-def _classify_candidate_delta(parent, candidate, spec, deadline):
+def _classify_candidate_delta(parent, candidate, spec, deadline, *, includes=None):
     """Bind every changed Git path before a worker can receive candidate code."""
     outside = (
         "candidate_delta_outside_enrolled_modules" if spec.is_compound
@@ -522,9 +534,14 @@ def _classify_candidate_delta(parent, candidate, spec, deadline):
     regular = (b"100644", b"100755")
     edits, creates, tests = [], [], []
     names = {m.module for m in modules.values()}
+    workspace_roots = {Path(name) for name in includes or ()}
     for header, raw_path in zip(records[0:-1:2], records[1:-1:2]):
         old_mode, new_mode, _, _, status = header.split()
         path = os.fsdecode(raw_path)
+        if workspace_roots:
+            relative = Path(path)
+            if relative not in workspace_roots and workspace_roots.isdisjoint(relative.parents):
+                return None, "candidate_delta_outside_workspace"
         if path in modules:
             if status != b"M" or old_mode != b":" + new_mode or new_mode not in regular:
                 return None, outside
@@ -637,7 +654,7 @@ class ManagedBoxSearch:
         self.end = self._close_external = None
         self.parent_hashes = {}
         self._parent_sources = {}
-        self._witness_modules = ()
+        self._parent_witnesses = self._active_witnesses = ()
         self.loaded_root = self.loaded_revision = self.parent_hash = None
         self._observed_requests = set()
         self._provenance = None
@@ -695,7 +712,7 @@ class ManagedBoxSearch:
 
     @staticmethod
     def module_source(workspace, path):
-        return service_io.safe_path(workspace, path).read_bytes().decode("utf-8")
+        return decode_module_source(service_io.safe_path(workspace, path).read_bytes())
 
     def open(
         self, workspace, argv, environment, expected, pending, end, close_external, evidence,
@@ -732,10 +749,8 @@ class ManagedBoxSearch:
             self.process, self.owner = domain.__enter__()
             self._domain = domain
             self.box = Box(_AttachedLab(self), timeout=self._timeout)
-            self._snapshot_parent(evidence)
-            evidence["startup_seconds"] = time.monotonic() - started
         self.require_owner()
-        self._activate(workspace, expected, pending, evidence)
+        self._activate(workspace, expected, pending, evidence, started)
         evidence["drain_window_verification"] = {
             "mode": "serving_admission_stage_ledger",
             "activation_id": self._provenance["identity"]["activation_id"],
@@ -745,11 +760,16 @@ class ManagedBoxSearch:
         evidence["ready_seconds"] = time.monotonic() - started
         return self.process, self.owner
 
-    def _activate(self, workspace, expected, pending, evidence, **install_kwargs):
-        self._prove_parent(evidence, key="source_before")
+    def _activate(self, workspace, expected, pending, evidence, started, **install_kwargs):
+        if self._parent_sources:
+            self._prove_parent(evidence, key="source_before")
+        else:
+            self._snapshot_parent(evidence)
+            evidence["source_before"] = evidence["parent_source"]
+            evidence["startup_seconds"] = time.monotonic() - started
         modules = self.parent_hashes.copy()
         revision = self.loaded_revision
-        self._witness_modules = self.profile.runtime_modules if self.profile.is_compound else ()
+        self._active_witnesses = self._parent_witnesses
         if pending["role"] == "candidate":
             revision = expected["revision"]
             self._install_candidate(workspace, revision, pending, evidence, modules, install_kwargs)
@@ -759,7 +779,7 @@ class ManagedBoxSearch:
         self._current_evidence = evidence
         evidence["enrollment_mode"] = self.profile.enrollment_mode
         evidence["activation"] = self._provenance
-        self._check(evidence, "check", self._witness_modules)
+        self._check(evidence, "check", self._active_witnesses)
 
     def _install_candidate(self, workspace, revision, pending, evidence, modules, install_kwargs):
         creates = ()
@@ -772,8 +792,8 @@ class ManagedBoxSearch:
         patch_id = evidence["patch_id"] = uuid4().hex
         identity = self.box.identity
         patches = []
-        self._witness_modules = (*edits, *creates)
-        for module in self._witness_modules:
+        affected = (*edits, *creates)
+        for module in affected:
             source = self.module_source(workspace, module.module_path)
             patches.append(PatchSpec(
                 patch_id, module.module, identity.instance_id, identity.generation,
@@ -794,38 +814,34 @@ class ManagedBoxSearch:
                 self._restore_parent(evidence, creates)
                 evidence["candidate_rejected"] = True
             raise
-        if self.profile.is_compound:
-            proved = (details.get("edits") == edit_summaries(tuple(patches))
-                      and details.get("source_hashes") == modules)
-        else:
-            proved = (
-                details.get("source_hashes", {}).get(patch.module) == modules[patch.module]
-                and details.get("baseline_revision") == self.loaded_revision
-                and details.get("candidate_revision") == revision
-            )
-        if not proved or details.get("patch_stack") != [patch_id]:
+        if self.profile.is_compound and details["source_hashes"] != modules:
             raise BoxSearchError("Box install did not prove the materialized candidate")
+        self._active_witnesses = self._witness_groups(affected, details["bindings"])
 
-    def _hits(self, witnesses, modules):
+    def _witness_groups(self, modules, bindings):
+        groups = []
+        for module in modules:
+            for key in module.keys:
+                if module.targets:
+                    groups.extend({f"{key}:{target}"} for target in module.targets)
+                elif self.profile.is_compound:
+                    groups.append({f"{key}:{target}" for target in bindings[key]})
+        return groups
+
+    @staticmethod
+    def _hits(witnesses, groups):
         if not isinstance(witnesses, dict):
             return False
         hits = {name for name, sample in witnesses.items()
                 if isinstance(sample, dict) and sample.get("hit") is True}
-        for module in modules:
-            for key in module.keys:
-                if module.targets:
-                    if not all(f"{key}:{target}" in hits for target in module.targets):
-                        return False
-                elif self.profile.is_compound and not any(n.startswith(f"{key}:") for n in hits):
-                    return False
-        return True
+        return all(hits & group for group in groups)
 
-    def _check(self, evidence, key, modules):
+    def _check(self, evidence, key, groups):
         check = self.box.check(
             self.profile.workload, self.profile.workload_input, cancellation=self.cancellation
         )
         details = self._receipt(evidence, key, check)
-        if not self.box.accept_evidence(check) or not self._hits(details.get("witnesses"), modules):
+        if not self.box.accept_evidence(check) or not self._hits(details["witnesses"], groups):
             raise BoxSearchError("Box check did not prove the current workload and target")
 
     def _sources(self, evidence, key):
@@ -847,6 +863,11 @@ class ManagedBoxSearch:
             for name, src in self._parent_sources.items()
         ):
             raise BoxSearchError("loaded Box module differs from materialized parent")
+        if self.profile.is_compound:
+            self._parent_witnesses = self._witness_groups(
+                self.profile.runtime_modules,
+                {name: source["bindings"] for name, source in self._parent_sources.items()},
+            )
 
     def _receipt(self, evidence, key, receipt):
         evidence[key] = {
@@ -875,7 +896,7 @@ class ManagedBoxSearch:
             if receipt["code"] != "restart_required" or self.box.isolated:
                 raise BoxSearchError("created Box module remains accessible after restoration")
         if self.profile.is_compound:
-            self._check(evidence, "parent_check", self.profile.runtime_modules)
+            self._check(evidence, "parent_check", self._parent_witnesses)
         reset = self._receipt(
             evidence, "reset", self.box.reset("state", cancellation=self.cancellation)
         )
@@ -894,11 +915,8 @@ class ManagedBoxSearch:
             details = self._receipt(
                 evidence, "uninstall", self.box.uninstall(patch_id, cancellation=self.cancellation)
             )
-            if details["removed_patch_ids"] != [patch_id]:
-                raise BoxSearchError("Box uninstall did not remove the active candidate")
             if self.profile.is_compound:
-                if (details["source_hashes"] != self.parent_hashes
-                        or details["bindings"].keys() != self.parent_hashes.keys()):
+                if details["source_hashes"] != self.parent_hashes:
                     raise BoxSearchError("Box uninstall did not restore the enrolled manifest")
                 creates = tuple(EnrolledModule(name, path, role=role)
                                 for name, path, role in evidence["delta"]["creates"])
@@ -955,7 +973,7 @@ class ManagedBoxSearch:
             attestation = lineage
             if self.profile.is_compound:
                 witnesses = request.get("witnesses")
-                if not self._hits(witnesses, self._witness_modules) or any(
+                if not self._hits(witnesses, self._active_witnesses) or any(
                     not isinstance(hit, dict) or type(hit.get("calls")) is not int
                     or hit["calls"] <= 0 or hit.get("hit") is not True
                     for hit in witnesses.values()
@@ -1110,8 +1128,6 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                     "loaded_revision": self.loaded_revision,
                 },
             )
-            self._snapshot_parent(evidence)
-            evidence["startup_seconds"] = time.monotonic() - started
         self.require_owner()
         self._assert_admission_open()
         install_kwargs = {}
@@ -1119,7 +1135,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             install_kwargs["rebuild"] = list(self.profile.rebuild)
         if self.profile.sizes is not None:
             install_kwargs["sizes"] = list(self.profile.sizes)
-        self._activate(workspace, expected, pending, evidence, **install_kwargs)
+        self._activate(workspace, expected, pending, evidence, started, **install_kwargs)
         self._stage_identity = self.box.identity
         evidence["drain_window_verification"] = {
             "mode": "native_admission_stage_ledger",
@@ -1405,8 +1421,13 @@ def execute_service_search(
         elif fallback_reason is None:
             admitted = []
             for job in candidates:
+                includes = None
+                if selected_spec.is_compound and not is_private_service_snapshot(
+                    root, Path(job["source_repo"]),
+                ):
+                    includes = plan["candidate_includes"]
                 delta, fallback_reason = _classify_candidate_delta(
-                    parent, job, selected_spec, deadline,
+                    parent, job, selected_spec, deadline, includes=includes,
                 )
                 if fallback_reason is not None:
                     break

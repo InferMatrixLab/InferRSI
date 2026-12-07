@@ -191,12 +191,16 @@ class VllmConfig:
             for prefix in self.module_prefixes
         )
 
-    def is_target_allowed(self, module_name: str, target_name: str) -> bool:
-        if self.allowed_targets is None:
+    def is_target_allowed(
+        self, module_name: str, target_name: str, *, created: bool = False
+    ) -> bool:
+        if self.allowed_targets is None or (
+            created
+            and self._in_create_root(module_name)
+            and module_name not in (self.allowed_modules or ())
+        ):
             return True
         qualified = f"{module_name}:{target_name}"
-        if self._in_create_root(module_name) and module_name not in (self.allowed_modules or ()):
-            return True
         return (
             qualified in self.allowed_targets or target_name in self.allowed_targets
             or f"{module_name}:*" in self.allowed_targets

@@ -73,13 +73,14 @@ def commit(repo, source):
 
 
 def compound_revisions(tmp_path, repo):
+    git(repo, "config", "core.autocrlf", "false")
     engine = (
         "from scoring import ops\n\ndef predict(value):\n"
         "    result, delta = ops.adjust(value)\n    return result, {} + delta\n"
     )
     baseline_files = {
         "engine.py": engine.format(100), "scoring/__init__.py": "",
-        "scoring/ops.py": "def adjust(x):\n    return x + 1, 0\n",
+        "scoring/ops.py": "def adjust(x):\r\n    return x + 1, 0\r\n",
         "tests/check.py": "case = 'baseline'\n",
     }
 
@@ -97,7 +98,7 @@ def compound_revisions(tmp_path, repo):
         ("companion", {"engine.py": engine.format(90), "tests/check.py": "case = 'candidate'\n"}),
         ("two-edits", {
             "engine.py": engine.format(80),
-            "scoring/ops.py": "def adjust(x):\n    return 1 + x, 0\n",
+            "scoring/ops.py": "def adjust(x):\r\n    return 1 + x, 0\r\n",
         }),
         ("bad-second", {
             "engine.py": engine.format(40), "scoring/ops.py": "raise RuntimeError('prepare')\n",
@@ -119,7 +120,7 @@ def operation(request, **options):
 
 def campaign(
     tmp_path, fault=None, *, static_check=False, pre_check=None, staged=False, launcher=None,
-    guard=None, compound=False, resident=False,
+    guard=None, compound=False, resident=False, includes=None,
 ):
     repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
     repo.mkdir()
@@ -202,7 +203,7 @@ def campaign(
     operation(StartProjectSession(
         target_review=Path(review),
         session=root, repo=repo, protocol=protocol,
-        include=["engine.py", "scoring", "tests"] if compound else ["engine.py"],
+        include=includes or (["engine.py", "scoring", "tests"] if compound else ["engine.py"]),
         instructions=instructions, evaluation_config=configuration_path,
         evaluation_mode="service_reuse" if guard is None else None,
         condition="CPU fixture", rounds=2, max_minutes=4,
@@ -408,6 +409,25 @@ def test_compound_delta_rejects_ineligible_git_changes(tmp_path, change):
     )
 
 
+@pytest.mark.parametrize("private_snapshot", [False, True])
+def test_compound_companion_must_be_retained_in_candidate_workspace(tmp_path, private_snapshot):
+    root, _, candidates, profile, lease = campaign(
+        tmp_path, compound=True, includes=["engine.py", "scoring"],
+    )
+    candidate, revision = candidates[0]
+    source = (root if private_snapshot else tmp_path) / "source-git"
+    git(tmp_path / "repo", "worktree", "move", str(candidate), str(source))
+    result = screen(root, [(source, revision)], profile, lease)
+    if private_snapshot:
+        assert result["source"] == "box_hot_search", result
+        row = result["attempts"][1]["execution"]
+        precheck = next(step for step in row["steps"] if step["id"] == "precheck")
+        assert precheck["result"]["companion"] == "candidate"
+    else:
+        assert result["source"] == "independent_search", result
+        assert result["fallback_reason"] == "candidate_delta_outside_workspace"
+
+
 def test_compound_search_is_atomic_across_rejected_candidate_and_helper(tmp_path):
     root, baseline, candidates, profile, lease = campaign(tmp_path, compound=True)
     result = screen(root, candidates, profile, lease)
@@ -417,6 +437,12 @@ def test_compound_search_is_atomic_across_rejected_candidate_and_helper(tmp_path
         "PASS", "PASS", "PASS", "INCONCLUSIVE", "PASS",
     ], [(r["assessment"], r.get("box")) for r in rows]
     assert len({r["binding"]["service_id"] for r in rows}) == 1
+    parent_source = rows[0]["box"]["parent_source"]
+    assert rows[0]["box"]["source_before"] == parent_source
+    assert all(
+        receipt["operation_id"] != parent_source[key]["operation_id"]
+        for row in rows[1:] for key, receipt in row["box"]["source_before"].items()
+    )
     parent_modules = rows[0]["box"]["activation"]["modules"]
     precheck = next(step for step in rows[1]["steps"] if step["id"] == "precheck")
     assert precheck["result"]["companion"] == "candidate"
@@ -479,27 +505,40 @@ def test_compound_search_is_atomic_across_rejected_candidate_and_helper(tmp_path
         assert execution["binding"]["service_id"] != rows[0]["binding"]["service_id"]
 
 
-def test_compound_check_and_first_request_cannot_cover_second_request(tmp_path, monkeypatch):
+@pytest.mark.parametrize("boundary", ["check", "second_request"])
+def test_compound_witness_must_hit_a_current_binding(tmp_path, monkeypatch, boundary):
     root, _, candidates, profile, lease = campaign(tmp_path, compound=True)
     control = box_search.ManagedBoxSearch.control
 
-    def omit_second_witness(managed, message, deadline):
+    def report_obsolete_hit(managed, message, deadline):
         reply = control(managed, message, deadline)
-        requests = reply.get("requests", [])
-        if len(requests) == 2 and "scoring.extra:shift" in requests[1]["witnesses"]:
-            del requests[1]["witnesses"]["scoring.extra:shift"]
+        if boundary == "check" and message.get("command", {}).get("operation") == "check":
+            witnesses = reply["details"]["witnesses"]
+            if "scoring.extra:shift" in witnesses:
+                witnesses["scoring.extra:obsolete"] = witnesses["scoring.extra:shift"]
+                witnesses["scoring.extra:shift"] = {"hit": False, "calls": 0}
+        if boundary == "second_request" and len(reply.get("requests", [])) == 2:
+            witnesses = reply["requests"][1]["witnesses"]
+            if "scoring.extra:shift" in witnesses:
+                witnesses["scoring.extra:obsolete"] = witnesses.pop("scoring.extra:shift")
         return reply
 
-    monkeypatch.setattr(box_search.ManagedBoxSearch, "control", omit_second_witness)
+    monkeypatch.setattr(box_search.ManagedBoxSearch, "control", report_obsolete_hit)
     result = screen(root, candidates[3:], profile, lease)
     failed = result["attempts"][-1]["execution"]
     check = failed["box"]["check"]["details"]["witnesses"]
+    if boundary == "check":
+        assert check["scoring.extra:obsolete"]["hit"] is True
+        assert check["scoring.extra:shift"]["hit"] is False
+        assert "did not prove the current workload" in failed["assessment"]["reason"]
+        return
     assert check["scoring.extra:shift"]["hit"] is True
     assert "lacks an enrolled target witness" in failed["assessment"]["reason"]
     step = next(step for step in failed["steps"] if step["id"] == failed["failed_stage"])
     first, second = step["box_request_audit"]["requests"]
     assert first["witnesses"]["scoring.extra:shift"]["hit"] is True
     assert second["witnesses"]["scoring.ops:adjust"]["hit"] is True
+    assert second["witnesses"]["scoring.extra:obsolete"]["hit"] is True
     assert "scoring.extra:shift" not in second["witnesses"]
 
 

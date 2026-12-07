@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -117,6 +118,7 @@ class WorkerService:
             },
             observe_check=self._observed,
         )
+        self.endpoint.log.allowed_created_target = partial(self._target_allowed, created=True)
 
     def _boot_candidates(self) -> list[str]:
         targets = self.config.allowed_targets or ()
@@ -191,8 +193,8 @@ class WorkerService:
             return name
         return module_key(self.role, name)
 
-    def _target_allowed(self, name, target):
-        return self.config.is_target_allowed(self._policy_key(name), target)
+    def _target_allowed(self, name, target, *, created=False):
+        return self.config.is_target_allowed(self._policy_key(name), target, created=created)
 
     def _create_module_path(self, name):
         if not self.config.is_module_allowed(self._policy_key(name), create=True):
@@ -259,7 +261,8 @@ class WorkerService:
         for patch in install_specs(command.payload)[1]:
             if patch.role not in {self.role, "all"}:
                 continue
-            if patch.module not in self.endpoint.log.modules and not self.config.is_module_allowed(
+            managed = self.endpoint.log.modules.get(patch.module)
+            if managed is None and not self.config.is_module_allowed(
                 self._policy_key(patch.module), create=patch.action == "create",
             ):
                 raise BoxError(
@@ -267,7 +270,9 @@ class WorkerService:
                     f"module {patch.module!r} is outside the configured module policy",
                 )
             for target in patch.targets:
-                if not self._target_allowed(patch.module, target):
+                allowed = (managed.allow_target(target) if managed is not None
+                           else self._target_allowed(patch.module, target))
+                if not allowed:
                     raise BoxError(
                         "restart_required",
                         f"target '{patch.module}:{target}' is outside allowed_targets",

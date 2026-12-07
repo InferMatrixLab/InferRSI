@@ -31,6 +31,7 @@ from .box_search import (
     ManagedBoxSearch,
     NativeVllmBoxSearch,
     compound_module_fields,
+    decode_module_source,
 )
 
 OWNER_RECORD_NAME = "service-search-owner.json"
@@ -1075,8 +1076,8 @@ def resident_binding(
             source = subprocess.check_output([
                 "git", "--no-replace-objects", "-C", parent["source_repo"], "cat-file", "blob",
                 f"{parent['revision']}:{module.module_path}",
-            ], timeout=timeout).decode("utf-8")
-            hashes.update(dict.fromkeys(module.keys, source_hash(source)))
+            ], timeout=timeout)
+            hashes.update(dict.fromkeys(module.keys, source_hash(decode_module_source(source))))
         modules = {
             "parent_hashes": dict(sorted(hashes.items())),
             "parent_hash": runtime_manifest_digest(hashes),

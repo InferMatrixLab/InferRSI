@@ -196,6 +196,10 @@ def validate_service_settings(
             raise ValueError("Screening must use retained protocol and result")
 
 
+def is_private_service_snapshot(root, source):
+    return source.is_relative_to(root) and source.name == "source-git"
+
+
 def service_revision(source, includes):
     """Use an existing commit, never a file fingerprint, for retained project inputs."""
 
