@@ -120,6 +120,22 @@ def _valid_candidate_files(raw: object) -> set[str] | None:
     return set(raw)
 
 
+def _complexity_spike_files(
+    raw: object, candidate_files: set[str] | None
+) -> list[str] | None:
+    if candidate_files is None or not isinstance(raw, dict) or not raw:
+        return None
+    if not all(
+        _diagnostics.validate_rel_candidate_path(path)
+        and path in candidate_files
+        and type(delta) is int
+        and delta > 0
+        for path, delta in raw.items()
+    ):
+        return None
+    return sorted(raw)
+
+
 def plan_l1(handoff: dict) -> dict:
     """Plan L1 probes, cache invalidations, and downstream todos from a verified PASS handoff."""
     route = handoff["route"]
@@ -159,16 +175,33 @@ def plan_l1(handoff: dict) -> dict:
     complexity_spike = False
     unmapped_warns: list[str] = []
     warn_probes: list[str] = []
+    spike_files = _complexity_spike_files(
+        handoff.get("production_complexity_increases"),
+        _valid_candidate_files(handoff.get("candidate_files")),
+    )
 
     for finding in findings:
         rule_id = finding["rule_id"]
         probe = _map_warn_rule_to_probe(rule_id)
-        finding_probe_map.append({
-            "file": finding.get("file"),
-            "line": finding.get("line"),
-            "rule_id": rule_id,
-            "probe": probe,
-        })
+        if (
+            rule_id == "COMPLEXITY_SPIKE"
+            and finding.get("file") == "<diff_summary>"
+            and spike_files is not None
+        ):
+            for spike_file in spike_files:
+                finding_probe_map.append({
+                    "file": spike_file,
+                    "line": finding.get("line"),
+                    "rule_id": rule_id,
+                    "probe": probe,
+                })
+        else:
+            finding_probe_map.append({
+                "file": finding.get("file"),
+                "line": finding.get("line"),
+                "rule_id": rule_id,
+                "probe": probe,
+            })
         if probe is None:
             unmapped_warns.append(rule_id)
             continue

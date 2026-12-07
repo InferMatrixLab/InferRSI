@@ -998,3 +998,162 @@ def test_vllm_v1_routing_and_new_warn_probe_reconciliation(tmp_path):
         )
         assert verdict["verdict"] == "INCONCLUSIVE"
         assert verdict["basis"] == "unmappable_warn"
+
+
+def _branchy_kernel(branches: int) -> str:
+    lines = ["def forward(op, x, flag=False):", "    acc = 0"]
+    for idx in range(branches):
+        lines.append("    if flag:")
+        lines.append(f"        acc += {idx % 2}")
+    lines.append("    return op(x) + acc")
+    return "\n".join(lines) + "\n"
+
+
+def test_complexity_spike_attributes_all_increased_files_and_covers_replayed_entry(tmp_path):
+    from inferrsi.harness.evaluator._device_probes import _covered_probes
+
+    path = "kernels/norm.py"
+    base = "def forward(op, x, flag=False):\n    return op(x)\n"
+    handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path / "single", {path: base}, {path: _branchy_kernel(13)}
+    )
+    assert handoff["production_complexity_increases"] == {path: 13}
+    assert any(
+        f["rule_id"] == "COMPLEXITY_SPIKE" and f["file"] == "<diff_summary>"
+        for f in handoff["findings"]
+    )
+
+    admitted = l1_gate.admit_handoff(
+        handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert admitted["action"] == "run_probes"
+    plan = admitted["l1_plan"]
+    assert plan["complexity_spike"] is True
+    assert plan["required_probes"] == ["L1_A", "shape_domain_sweep"]
+    assert plan["finding_probe_map"] == [{
+        "file": path,
+        "line": 0,
+        "rule_id": "COMPLEXITY_SPIKE",
+        "probe": "shape_domain_sweep",
+    }]
+
+    cov = _covered_probes(
+        plan["required_probes"],
+        plan["finding_probe_map"],
+        {"L1_A": path},
+        {"L1_A": {"L1_A", "shape_domain_sweep"}},
+    )
+    assert set(cov) == {"L1_A", "shape_domain_sweep"}
+    verdict = l1_gate.evaluate_probe_evidence(
+        plan,
+        {
+            "status": "completed",
+            "device_executed": True,
+            "executed_probes": sorted(cov),
+            "probe_results": cov,
+        },
+        candidate_files={path},
+    )
+    assert verdict["verdict"] == "PASS"
+
+
+def test_complexity_spike_fails_closed_when_unreplayed_file_or_malformed_increases(tmp_path):
+    from inferrsi.harness.evaluator._device_probes import _covered_probes
+
+    replayed = "kernels/norm.py"
+    unreplayed = "kernels/other.py"
+    base = "def forward(op, x, flag=False):\n    return op(x)\n"
+    handoff, base_id, cand_id, version = _inspect_handoff(
+        tmp_path / "multi",
+        {replayed: base, unreplayed: base},
+        {replayed: _branchy_kernel(8), unreplayed: _branchy_kernel(6)},
+    )
+    assert handoff["production_complexity_increases"] == {replayed: 8, unreplayed: 6}
+
+    admitted = l1_gate.admit_handoff(
+        handoff, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+        workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    plan = admitted["l1_plan"]
+    assert [entry["file"] for entry in plan["finding_probe_map"]] == [replayed, unreplayed]
+    full_cov = _covered_probes(
+        plan["required_probes"],
+        plan["finding_probe_map"],
+        {"L1_A": replayed, "L1_B": unreplayed},
+        {
+            "L1_A": {"L1_A", "shape_domain_sweep"},
+            "L1_B": {"L1_B", "shape_domain_sweep"},
+        },
+    )
+    assert set(full_cov) == {"L1_A", "shape_domain_sweep"}
+    full_verdict = l1_gate.evaluate_probe_evidence(
+        plan,
+        {
+            "status": "completed",
+            "device_executed": True,
+            "executed_probes": sorted(full_cov),
+            "probe_results": full_cov,
+        },
+        candidate_files={replayed, unreplayed},
+    )
+    assert full_verdict["verdict"] == "PASS"
+
+    partial_cov = _covered_probes(
+        plan["required_probes"],
+        plan["finding_probe_map"],
+        {"L1_A": replayed},
+        {"L1_A": {"L1_A", "shape_domain_sweep"}},
+    )
+    assert set(partial_cov) == {"L1_A"}
+
+    malformed_values: list[object] = [
+        None,
+        {},
+        ["kernels/norm.py"],
+        {"../escape.py": 13},
+        {"<diff_summary>": 13},
+        {replayed: 8, "kernels/outside.py": 3},
+        {replayed: 0},
+        {replayed: -5},
+        {replayed: True},
+        {replayed: 1.5},
+    ]
+    for bad in malformed_values:
+        tampered = {k: v for k, v in handoff.items() if k != "production_complexity_increases"}
+        if bad is not None:
+            tampered["production_complexity_increases"] = bad
+        bad_plan = l1_gate.admit_handoff(
+            tampered, attempt_id="att-1", baseline_id=base_id, snapshot_id=cand_id,
+            workload_id="wl-1", rules_version=version, now=10.0, deadline=9999999999.0,
+        )["l1_plan"]
+        assert bad_plan["finding_probe_map"] == [{
+            "file": "<diff_summary>",
+            "line": 0,
+            "rule_id": "COMPLEXITY_SPIKE",
+            "probe": "shape_domain_sweep",
+        }]
+        bad_cov = _covered_probes(
+            bad_plan["required_probes"],
+            bad_plan["finding_probe_map"],
+            {"L1_A": replayed, "L1_B": unreplayed},
+            {
+                "L1_A": {"L1_A", "shape_domain_sweep"},
+                "L1_B": {"L1_B", "shape_domain_sweep"},
+            },
+        )
+        assert "shape_domain_sweep" not in bad_cov
+
+    for bad_candidates in (None, ["../escape.py"]):
+        bad_cand_handoff = {**handoff}
+        if bad_candidates is None:
+            bad_cand_handoff.pop("candidate_files", None)
+        else:
+            bad_cand_handoff["candidate_files"] = bad_candidates
+        direct_plan = l1_gate.plan_l1(bad_cand_handoff)["l1_plan"]
+        assert direct_plan["finding_probe_map"] == [{
+            "file": "<diff_summary>",
+            "line": 0,
+            "rule_id": "COMPLEXITY_SPIKE",
+            "probe": "shape_domain_sweep",
+        }]
