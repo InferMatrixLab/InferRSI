@@ -327,7 +327,7 @@ def test_compound_baseline_hash_and_modules_use_the_same_snapshot(serving_fixtur
 @pytest.mark.parametrize("kind", [
     "baseline-revision", "candidate-revision", "no-revisions", "create-base", "create-target",
     "bad-edit-base", "unregistered-edit", "stale-base", "create-existing",
-    "single", "rebuild", "sizes", "core", "all",
+    "single", "rebuild", "sizes", "release_old", "core", "all",
 ])
 def test_compound_prevalidation_rejects_invalid_payloads(
     compound, serving_fixture, edits, kind, monkeypatch,
@@ -346,6 +346,7 @@ def test_compound_prevalidation_rejects_invalid_payloads(
         "single": first.payload(),
         "rebuild": {**_group(first), "rebuild": ["recapture"]},
         "sizes": {**_group(first), "sizes": None},
+        "release_old": {**_group(first), "rebuild": ["recapture"], "release_old": True},
         "core": _group(first, replace(second, role="core")),
         "all": _group(first, replace(second, role="all")),
     }[kind]

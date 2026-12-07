@@ -27,6 +27,7 @@ class GraphEngine(Protocol):
     def is_recording(self) -> bool: ...
     def memory(self) -> dict[str, int]: ...
     def release(self, graphs: Iterable[object]) -> None: ...
+    def teardown(self, extra_graphs: Iterable[object], sizes: set[int]) -> dict[str, Any]: ...
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ class GraphState:
     entries: tuple[object, ...]
     native: object
     guard: tuple
+    released: bool = False
 
 
 class Recapture:
@@ -61,7 +63,12 @@ class Recapture:
             self.guard.snapshot(),
         )
 
+    def released_state(self) -> GraphState:
+        return GraphState((), None, (), released=True)
+
     def restore(self, state: GraphState):
+        if state.released or state.native is None:
+            raise BoxError("in_doubt", "cannot restore a released graph snapshot")
         self.engine.synchronize()
         self.engine.restore(state.native)
         self.guard.restore(state.guard)
@@ -69,8 +76,24 @@ class Recapture:
             self.guard.check_before_replay(desc.cg_mode, desc, graph)
         self.engine.synchronize()
 
-    def rebuild(self, descriptors, targets, deadline):
+    def teardown(self, extra_graphs: Iterable[object] = ()) -> dict[str, Any]:
+        self.engine.synchronize()
+        self.guard.advance({desc.cg_mode for desc in self.descriptors})
+        return self.engine.teardown(extra_graphs, self.sizes)
+
+    def rebuild(
+        self,
+        descriptors,
+        targets,
+        deadline,
+        *,
+        release_old: bool = False,
+        extra_graphs: Iterable[object] = (),
+    ):
         sizes = {desc.num_tokens for desc in descriptors}
+        teardown_info: dict[str, Any] = {}
+        if release_old:
+            teardown_info = self.teardown(extra_graphs)
         before = self.engine.memory()
         counts = dict.fromkeys(targets, 0)
         recordings = dict.fromkeys(targets, 0)
@@ -100,9 +123,13 @@ class Recapture:
                 raise BoxError("rebuild_failed", "capture did not publish the selected descriptors")
         except TimeoutError:
             raise
+        except BoxError as exc:
+            if exc.code == "in_doubt":
+                raise
+            raise BoxError("rebuild_failed", "graph recapture did not complete") from exc
         except Exception as exc:
             raise BoxError("rebuild_failed", "graph recapture did not complete") from exc
-        return {
+        result = {
             "captured_sizes": sorted(sizes),
             "eager_sizes": sorted(self.sizes - sizes),
             "code_epoch": self.guard.code_epoch,
@@ -111,6 +138,10 @@ class Recapture:
             "memory_before": before,
             "memory_after": self.engine.memory(),
         }
+        if release_old:
+            result.update(teardown_info)
+            result["release_old"] = True
+        return result
 
     def describe(self):
         sizes = {desc.num_tokens for desc in self.engine.graphs}

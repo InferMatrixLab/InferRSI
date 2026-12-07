@@ -7,9 +7,10 @@ import pytest
 from native_fixture import Captured, FakeCudaBackend, FakeDescriptor, FakeGraphEngine
 from test_native_serve import MODULE, TARGET, _assert_ok, _launch, _patch, _status
 
+from inferrsi.box.endpoint import Endpoint
 from inferrsi.box.kernel.witness import WitnessWindow, capture_scope, record_hit
-from inferrsi.box.patch import PatchSpec
-from inferrsi.box.protocol import Command, Identity, decode, source_hash
+from inferrsi.box.patch import PatchSpec, install_rebuild, uninstall_rebuild
+from inferrsi.box.protocol import BoxError, Command, Identity, decode, fields, source_hash
 from inferrsi.box.repos.vllm_common.config import VllmConfig
 from inferrsi.box.repos.vllm_common.graph_guard import GraphReplayGuard, StaleGraphReplayError
 from inferrsi.box.repos.vllm_common.recapture import Recapture
@@ -451,3 +452,578 @@ def test_group_finalize_drops_retired_references_before_empty_cache(tmp_path, mo
     finally:
         sys.modules.pop(mod_name, None)
         importlib.invalidate_caches()
+
+
+def test_release_old_and_uninstall_rebuild_wire_and_compat_contracts(tmp_path):
+    assert install_rebuild({}) == (False, None, False)
+    assert install_rebuild({"rebuild": ["recapture"], "sizes": [1], "release_old": True}) == (
+        True,
+        (1,),
+        True,
+    )
+    with pytest.raises(BoxError, match="release_old requires rebuild") as exc:
+        install_rebuild({"release_old": True})
+    assert exc.value.code == "invalid_request"
+    for bad in (1, 0, "true", None):
+        with pytest.raises(BoxError, match="release_old must be a boolean") as exc:
+            install_rebuild({"rebuild": ["recapture"], "release_old": bad})
+        assert exc.value.code == "invalid_request"
+
+    assert uninstall_rebuild({"patch_id": None}) == (False, None)
+    assert uninstall_rebuild({"patch_id": "p1", "rebuild": ["recapture"], "sizes": [1, 2]}) == (
+        True,
+        (1, 2),
+    )
+    for bad_payload in (
+        {"patch_id": None, "release_old": True},
+        {"patch_id": None, "extra": 1},
+        {"patch_id": None, "sizes": [1]},
+        {"patch_id": None, "rebuild": ["recapture"], "sizes": [1, 1]},
+        {"patch_id": None, "rebuild": ["recapture"], "sizes": [0]},
+    ):
+        with pytest.raises(BoxError) as exc:
+            uninstall_rebuild(bad_payload)
+        assert exc.value.code == "invalid_request"
+
+    # Mixed controller/old-worker fail-closed contract:
+    # - default release_old=False omits "release_old" and default uninstall omits rebuild/sizes;
+    # - an old worker (stripping only rebuild/sizes) rejects "release_old" via PatchSpec.parse,
+    #   and rejects uninstall rebuild/sizes via fields(payload, {"patch_id"}).
+    sample_patch = PatchSpec(
+        patch_id="p-compat",
+        module="demo.mod",
+        instance_id="inst-1",
+        generation=0,
+        base_hash=source_hash("x = 1\n"),
+        targets=("f",),
+        source="def f():\n    return 2\n",
+    )
+    with pytest.raises(BoxError, match="unexpected object fields") as exc:
+        PatchSpec.parse({**sample_patch.payload(), "release_old": True})
+    assert exc.value.code == "invalid_request"
+    with pytest.raises(BoxError, match="unexpected object fields") as exc:
+        fields({"patch_id": None, "rebuild": ["recapture"]}, {"patch_id"})
+    assert exc.value.code == "invalid_request"
+
+    # Non-native Endpoint (role=None) rejects install release_old and uninstall rebuild.
+    from time import monotonic
+
+    class _DummyState:
+        reset_items = ("requests",)
+
+        def snapshot(self):
+            return self.reset_items
+
+        def reset(self):
+            return self.reset_items
+
+        def restore(self, snapshot):
+            assert snapshot == self.reset_items
+
+    dummy_id = Identity("inst-1", "lease-1", "worker", 0, "act-0")
+    endpoint = Endpoint(
+        dummy_id,
+        {},
+        {"generate": lambda _x: None},
+        _DummyState(),
+        module_resolver=lambda _name: pytest.fail("should reject before module lookup"),
+    )
+    raw_install = Command(
+        "install",
+        "op-1",
+        "tx-1",
+        monotonic() + 5,
+        dummy_id,
+        {**sample_patch.payload(), "rebuild": ["recapture"], "release_old": True},
+    ).wire()
+    assert decode(endpoint.handle(raw_install))["code"] == "restart_required"
+    raw_uninstall = Command(
+        "uninstall",
+        "op-2",
+        "tx-2",
+        monotonic() + 5,
+        dummy_id,
+        {"patch_id": None, "rebuild": ["recapture"]},
+    ).wire()
+    assert decode(endpoint.handle(raw_uninstall))["code"] == "restart_required"
+
+    # Verify Box wire omission defaults & non-graph native worker fail-closed rejections.
+    lab, box = _launch(tmp_path, "Cuda", ranks=2, graphs=False)
+    try:
+        patch = _patch(box, "eager-edit")
+        assert (
+            box.install(patch, rebuild=["recapture"], release_old=True)["code"]
+            == "restart_required"
+        )
+        assert not box.isolated
+        assert box.install(patch, release_old=True)["code"] == "invalid_request"
+        assert box.install(patch, rebuild=["recapture"], release_old=1)["code"] == "invalid_request"
+        assert not box.isolated
+        # Default install without release_old succeeds cleanly on eager workers.
+        _assert_ok(box.install(patch))
+        assert box.uninstall(rebuild=["recapture"])["code"] == "restart_required"
+        assert not box.isolated
+        _assert_ok(box.uninstall())
+    finally:
+        assert box.close()
+        assert lab.cleanup_proof["domain_empty"]
+
+
+def test_release_old_tears_down_active_and_stacked_graphs_before_capture(tmp_path, monkeypatch):
+    import importlib
+    import sys
+    from itertools import count
+    from time import monotonic
+
+    sentinel_tokens = count(1)
+
+    class Sentinel:
+        def __init__(self):
+            self.token = next(sentinel_tokens)
+
+    reset_observations: list[dict[str, bool]] = []
+
+    class UpdatableCaptured(Captured):
+        def __init__(self, offset, payload):
+            super().__init__(offset)
+            self.tasks = [payload, self]
+            self.provider_sizes = {payload: offset}
+            self.capture_resources = {"payload": payload, "self": self}
+
+        def reset(self):
+            assert self.tasks == []
+            assert self.provider_sizes == {}
+            assert self.capture_resources == {}
+            reset_observations.append(
+                {
+                    "tasks_empty": not self.tasks,
+                    "provider_sizes_empty": not self.provider_sizes,
+                    "capture_resources_empty": not self.capture_resources,
+                }
+            )
+            super().reset()
+
+    mod_name = "box_release_old_teardown_target"
+    mod_path = tmp_path / f"{mod_name}.py"
+    base_source = "def step(value):\n    return value + 1\n"
+    mod_path.write_text(base_source, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.import_module(mod_name)
+    try:
+        tracked: dict[str, weakref.ref] = {}
+        events: list[tuple[str, dict[str, bool]]] = []
+
+        def record_empty_cache():
+            events.append(
+                ("empty_cache", {name: ref() is not None for name, ref in tracked.items()})
+            )
+
+        class TrackingBackend(FakeCudaBackend):
+            @property
+            def npu(self):
+                return SimpleNamespace(
+                    graph_pool_handle=Sentinel,
+                    empty_cache=record_empty_cache,
+                )
+
+        class TrackingGraphEngine(FakeGraphEngine):
+            def __init__(self, backend, worker):
+                super().__init__(backend, worker)
+                self.manager.pool = Sentinel()
+                self.pool = self.manager.pool
+                self.manager.hidden_states = Sentinel()
+                self.params.workspaces = {1: Sentinel(), 2: Sentinel()}
+                self.last_payload = None
+
+            def capture(self, desc):
+                events.append(("capture", {"size": desc.num_tokens}))
+                payload = Sentinel()
+                graph = UpdatableCaptured(desc.num_tokens, payload)
+                self.manager.graphs[desc] = graph
+                self.manager.hidden_states = Sentinel()
+                self.params.workspaces[desc.num_tokens] = Sentinel()
+                self.params.events[desc.num_tokens].append(Sentinel())
+                self.manager._graphs_captured = True
+                self.last_payload = payload
+
+        worker = SimpleNamespace(
+            rank=0,
+            device=SimpleNamespace(type="cuda", index=0),
+            model_runner=SimpleNamespace(execute_model_state=None),
+            vllm_config=SimpleNamespace(cache_config=SimpleNamespace(enable_prefix_caching=False)),
+            synchronize_device=lambda: None,
+        )
+        backend = TrackingBackend()
+        engine = TrackingGraphEngine(backend, worker)
+        graphs = Recapture(engine)
+        identity = Identity("inst-ro", "lease-0", "workers/rank0", 0, "act-0")
+        config = VllmConfig(
+            model="fixture",
+            allowed_modules=(mod_name,),
+            allowed_targets=(f"{mod_name}:step",),
+            source_roots={mod_name: str(tmp_path)},
+        )
+        service = WorkerService(
+            worker,
+            backend,
+            config,
+            identity,
+            native_http=True,
+            graphs=graphs,
+            prefix_cache_enabled=False,
+        )
+
+        # Restoring a released sentinel must fail closed.
+        with pytest.raises(BoxError, match="cannot restore a released graph snapshot") as exc:
+            graphs.restore(graphs.released_state())
+        assert exc.value.code == "in_doubt"
+
+        baseline_descs = list(engine.graphs)
+        for idx, graph in enumerate(engine.graphs.values()):
+            tracked[f"base_graph_{idx}"] = weakref.ref(graph)
+        tracked["base_pool"] = weakref.ref(engine.manager.pool)
+        tracked["base_hidden"] = weakref.ref(engine.manager.hidden_states)
+        tracked["base_workspace_1"] = weakref.ref(engine.params.workspaces[1])
+        base_pool_token = engine.manager.pool.token
+        del graph
+
+        def make_command(op, op_id, payload, expected):
+            return Command(op, op_id, f"txn-{op_id}", monotonic() + 5, expected, payload)
+
+        # Layer 1 (release_old=False): retains baseline snapshot in stack and captures p1.
+        p1_source = base_source.replace("+ 1", "+ 2")
+        p1_payload = {
+            **PatchSpec(
+                patch_id="p1",
+                module=mod_name,
+                instance_id=identity.instance_id,
+                generation=identity.generation,
+                base_hash=source_hash(base_source),
+                targets=("step",),
+                source=p1_source,
+            ).payload(),
+            "rebuild": ["recapture"],
+            "sizes": [1],
+        }
+        cmd1 = make_command("install", "op-1", p1_payload, identity)
+        assert "authorized" in service.prepare(cmd1, grouped=True)
+        r1 = decode(service.group_commit(cmd1, False))
+        assert r1["code"] == "ok"
+        assert service.group_finalize(cmd1) is True
+
+        p1_graph = next(iter(engine.graphs.values()))
+        tracked["p1_graph"] = weakref.ref(p1_graph)
+        tracked["p1_payload"] = weakref.ref(engine.last_payload)
+        tracked["p1_pool"] = weakref.ref(engine.manager.pool)
+        tracked["p1_hidden"] = weakref.ref(engine.manager.hidden_states)
+        tracked["p1_workspace"] = weakref.ref(engine.params.workspaces[1])
+        p1_pool_token = engine.manager.pool.token
+        engine.last_payload = None
+        del p1_graph
+        events.clear()
+
+        # Layer 2 (release_old=True): tears down BOTH p1 AND stacked baseline before capture.
+        id1 = Identity.parse(r1["identity"])
+        p2_source = base_source.replace("+ 1", "+ 3")
+        p2_payload = {
+            **PatchSpec(
+                patch_id="p2",
+                module=mod_name,
+                instance_id=id1.instance_id,
+                generation=id1.generation,
+                base_hash=source_hash(p1_source),
+                targets=("step",),
+                source=p2_source,
+            ).payload(),
+            "rebuild": ["recapture"],
+            "sizes": [1],
+            "release_old": True,
+        }
+        cmd2 = make_command("install", "op-2", p2_payload, id1)
+        prep2 = service.prepare(cmd2, grouped=True)
+        assert prep2["release_old"] is True
+        r2 = decode(service.group_commit(cmd2, False))
+        assert r2["code"] == "ok"
+        assert service.group_finalize(cmd2) is True
+
+        # Verify empty_cache happened ONCE and strictly BEFORE p2 capture started.
+        assert [kind for kind, _ in events] == ["empty_cache", "capture"]
+        teardown_snap = events[0][1]
+        assert teardown_snap == {
+            "base_graph_0": False,
+            "base_graph_1": False,
+            "base_pool": False,
+            "base_hidden": False,
+            "base_workspace_1": False,
+            "p1_graph": False,
+            "p1_payload": False,
+            "p1_pool": False,
+            "p1_hidden": False,
+            "p1_workspace": False,
+        }
+        assert reset_observations == [
+            {
+                "tasks_empty": True,
+                "provider_sizes_empty": True,
+                "capture_resources_empty": True,
+            }
+        ]
+        g2 = r2["details"]["graphs"]
+        assert g2["release_old"] is True
+        assert g2["pool_reused"] is False
+        assert g2["freed_graphs_count"] == 3
+        assert g2["teardown_memory_before"] == {"allocated": 1}
+        assert g2["teardown_memory_after"] == {"allocated": 0}
+        assert engine.manager.pool.token not in {base_pool_token, p1_pool_token}
+
+        # Track p2 objects, then uninstall p1 (pops both p1 and p2 -> released=True -> eager).
+        p2_graph = next(iter(engine.graphs.values()))
+        tracked["p2_graph"] = weakref.ref(p2_graph)
+        tracked["p2_payload"] = weakref.ref(engine.last_payload)
+        tracked["p2_pool"] = weakref.ref(engine.manager.pool)
+        tracked["p2_hidden"] = weakref.ref(engine.manager.hidden_states)
+        p2_pool_token = engine.manager.pool.token
+        engine.last_payload = None
+        del p2_graph
+        events.clear()
+
+        id2 = Identity.parse(r2["identity"])
+        cmd_undo = make_command("uninstall", "op-undo", {"patch_id": "p1"}, id2)
+        assert "authorized" in service.prepare(cmd_undo, grouped=True)
+        r_undo = decode(service.group_commit(cmd_undo, False))
+        assert r_undo["code"] == "ok"
+        assert service.group_finalize(cmd_undo) is True
+
+        assert [kind for kind, _ in events] == ["empty_cache"]
+        assert events[0][1]["p2_graph"] is False
+        assert events[0][1]["p2_payload"] is False
+        assert events[0][1]["p2_pool"] is False
+        assert events[0][1]["p2_hidden"] is False
+        g_undo = r_undo["details"]["graphs"]
+        assert g_undo["captured_sizes"] == []
+        assert g_undo["eager_sizes"] == [1, 2]
+        assert g_undo["graphs_released"] is True
+        assert g_undo["pool_reused"] is False
+        assert g_undo["freed_graphs_count"] == 1
+        assert engine.pool is None and engine.manager.pool is None
+        assert engine.manager._graphs_captured is False
+        assert engine.manager.dispatch(1, 1).cg_mode == "NONE"
+
+        # Stale graph replay must raise StaleGraphReplayError even if re-inserted.
+        stale_desc = baseline_descs[0]
+        engine.manager.graphs[stale_desc] = Captured(1)
+        with pytest.raises(StaleGraphReplayError):
+            engine.manager.run_fullgraph(stale_desc)
+        engine.manager.graphs.clear()
+
+        # Verify explicit uninstall(..., rebuild=["recapture"]) on a release_old=False patch
+        # also tears down candidate and allocates a fresh pool (Option A / #870).
+        id3 = Identity.parse(r_undo["identity"])
+        p3_payload = {
+            **PatchSpec(
+                patch_id="p3",
+                module=mod_name,
+                instance_id=id3.instance_id,
+                generation=id3.generation,
+                base_hash=source_hash(base_source),
+                targets=("step",),
+                source=base_source.replace("+ 1", "+ 4"),
+            ).payload(),
+            "rebuild": ["recapture"],
+            "sizes": [1],
+        }
+        cmd3 = make_command("install", "op-3", p3_payload, id3)
+        assert "authorized" in service.prepare(cmd3, grouped=True)
+        r3 = decode(service.group_commit(cmd3, False))
+        assert r3["code"] == "ok"
+        assert service.group_finalize(cmd3) is True
+        p3_pool_token = engine.manager.pool.token
+        p3_pool_ref = weakref.ref(engine.manager.pool)
+        assert p3_pool_token not in {base_pool_token, p1_pool_token, p2_pool_token}
+
+        id4 = Identity.parse(r3["identity"])
+        cmd_undo_recap = make_command(
+            "uninstall",
+            "op-undo-recap",
+            {"patch_id": "p3", "rebuild": ["recapture"], "sizes": [1]},
+            id4,
+        )
+        assert "authorized" in service.prepare(cmd_undo_recap, grouped=True)
+        r_undo_recap = decode(service.group_commit(cmd_undo_recap, False))
+        assert r_undo_recap["code"] == "ok"
+        assert service.group_finalize(cmd_undo_recap) is True
+        assert r_undo_recap["details"]["graphs"]["captured_sizes"] == [1]
+        assert r_undo_recap["details"]["graphs"]["pool_reused"] is False
+        assert p3_pool_ref() is None
+        assert engine.manager.pool.token not in {
+            base_pool_token,
+            p1_pool_token,
+            p2_pool_token,
+            p3_pool_token,
+        }
+        assert engine.manager.run_fullgraph(stale_desc) == 1
+    finally:
+        sys.modules.pop(mod_name, None)
+        importlib.invalidate_caches()
+
+
+def test_release_old_uninstall_eager_explicit_recapture_and_mixed_stack(tmp_path):
+    lab, box = _launch(tmp_path, "Cuda", ranks=4, graphs=True)
+    try:
+        assert _generate(box, "graph-narrow")["output"]["token_ids"] == [1, 2]
+
+        # 1. Install p1 with release_old=True -> tears down baseline graphs before capture.
+        p1 = _patch(box, "ro-p1")
+        installed_p1 = _assert_ok(
+            box.install(p1, rebuild=["recapture"], sizes=[1], release_old=True)
+        )
+        for rank in range(4):
+            g = installed_p1["participants"][f"workers/rank{rank}"]["graphs"]
+            assert g["release_old"] is True
+            assert g["pool_reused"] is False
+            assert g["freed_graphs_count"] == 2
+            assert g["captured_sizes"] == [1]
+            assert g["eager_sizes"] == [2]
+        narrow_p1 = _generate(box, "graph-narrow")
+        assert narrow_p1["output"]["token_ids"] == [6, 7]
+        assert narrow_p1["witnesses"][TARGET]["replay_calls"] == 8
+        assert narrow_p1["witnesses"][TARGET]["eager_calls"] == 0
+
+        # 2. Mixed stack: install p2 on top of p1 with release_old=False.
+        src_p1 = _assert_ok(box.source(MODULE))
+        p2 = PatchSpec(
+            patch_id="ro-p2",
+            module=MODULE,
+            instance_id=box.identity.instance_id,
+            generation=box.identity.generation,
+            base_hash=src_p1["source_hash"],
+            targets=("render_token",),
+            source=src_p1["source"].replace("return value + 6", "return value + 11"),
+        )
+        _assert_ok(box.install(p2, rebuild=["recapture"], sizes=[1]))
+        assert _generate(box, "graph-narrow")["output"]["token_ids"] == [11, 12]
+
+        # Uninstalling p2 (no rebuild) zero-recapture restores p1's live graphs.
+        undone_p2 = _assert_ok(box.uninstall("ro-p2"))
+        for rank in range(4):
+            g = undone_p2["participants"][f"workers/rank{rank}"]["graphs"]
+            assert g["captured_sizes"] == [1]
+            assert g["eager_sizes"] == [2]
+            assert not g.get("graphs_released", False)
+        restored_p1 = _generate(box, "graph-narrow")
+        assert restored_p1["output"]["token_ids"] == [6, 7]
+        assert restored_p1["witnesses"][TARGET]["replay_calls"] == 8
+        assert restored_p1["witnesses"][TARGET]["eager_calls"] == 0
+
+        # 3. Default uninstall of p1 (released=True, no rebuild) -> all ranks degrade to eager.
+        undone_p1 = _assert_ok(box.uninstall("ro-p1"))
+        for rank in range(4):
+            g = undone_p1["participants"][f"workers/rank{rank}"]["graphs"]
+            assert g["captured_sizes"] == []
+            assert g["eager_sizes"] == [1, 2]
+            assert g["graphs_released"] is True
+            assert g["pool_reused"] is False
+            assert g["freed_graphs_count"] == 1
+        for prompt in ("graph-narrow", "graph-wide"):
+            eager_out = _generate(box, prompt)
+            assert eager_out["output"]["token_ids"] == [1, 2]
+            assert eager_out["witnesses"][TARGET]["replay_calls"] == 0
+            assert eager_out["witnesses"][TARGET]["eager_calls"] == 8
+
+        # 4. Install p3 with release_old=True, then explicit uninstall(rebuild=["recapture"]).
+        p3 = _patch(box, "ro-p3")
+        _assert_ok(box.install(p3, rebuild=["recapture"], sizes=[1], release_old=True))
+        assert _generate(box, "graph-narrow")["output"]["token_ids"] == [6, 7]
+        recaptured = _assert_ok(box.uninstall("ro-p3", rebuild=["recapture"], sizes=[1, 2]))
+        for rank in range(4):
+            g = recaptured["participants"][f"workers/rank{rank}"]["graphs"]
+            assert g["captured_sizes"] == [1, 2]
+            assert g["eager_sizes"] == []
+            assert g["pool_reused"] is False
+        narrow_base = _generate(box, "graph-narrow")
+        assert narrow_base["output"]["token_ids"] == [1, 2]
+        assert narrow_base["witnesses"][TARGET]["replay_calls"] == 8
+        assert narrow_base["participants"]["workers/rank0"]["replay_buckets"] == {"1": 2}
+        wide_base = _generate(box, "graph-wide")
+        assert wide_base["output"]["token_ids"] == [1, 2]
+        assert wide_base["witnesses"][TARGET]["replay_calls"] == 8
+        assert wide_base["participants"]["workers/rank3"]["replay_buckets"] == {"2": 2}
+    finally:
+        assert box.close()
+        assert lab.cleanup_proof["domain_empty"]
+
+
+def test_release_old_multi_rank_rollback_mixed_teardown_stream_stuck_and_prepare_mismatch(
+    tmp_path,
+):
+    lab, box = _launch(tmp_path, "Cuda", ranks=4, graphs=True)
+    try:
+        # 1. Single-rank capture failure after release_old=True teardown -> all ranks roll back
+        #    code and converge consistently to eager mode.
+        fault = box.install(
+            _patch(box, "graph-fault"), rebuild=["recapture"], sizes=[1], release_old=True
+        )
+        assert fault["code"] == "rolled_back", fault
+        assert not box.isolated
+        assert fault["details"]["commit_errors"] == {"workers/rank2": "rebuild_failed"}
+        for rank in range(4):
+            g = fault["details"]["participants"][f"workers/rank{rank}"]["graphs"]
+            assert g["captured_sizes"] == []
+            assert g["eager_sizes"] == [1, 2]
+            assert g["graphs_released"] is True
+        after_fault = _generate(box, "graph-narrow")
+        assert after_fault["output"]["token_ids"] == [1, 2]
+        assert after_fault["witnesses"][TARGET]["replay_calls"] == 0
+        assert after_fault["witnesses"][TARGET]["eager_calls"] == 8
+
+        # 2. Partial-teardown mixed failure: restore live graphs on all 4 ranks first, then
+        #    inject rank 0 failure BEFORE teardown ("commit-fault") while ranks 1-3 teardown &
+        #    capture. All 4 ranks must converge to identical eager state (never mixed graphs).
+        _assert_ok(box.install(_patch(box, "restore-seed"), rebuild=["recapture"], sizes=[1, 2]))
+        _assert_ok(box.uninstall("restore-seed", rebuild=["recapture"], sizes=[1, 2]))
+        assert _generate(box, "graph-narrow")["witnesses"][TARGET]["replay_calls"] == 8
+
+        mixed = box.install(
+            _patch(box, "commit-fault"), rebuild=["recapture"], sizes=[1], release_old=True
+        )
+        assert mixed["code"] == "rolled_back", mixed
+        assert not box.isolated
+        assert mixed["details"]["commit_errors"] == {"workers/rank0": "worker_error"}
+        for rank in range(4):
+            g = mixed["details"]["participants"][f"workers/rank{rank}"]["graphs"]
+            assert g["captured_sizes"] == []
+            assert g["eager_sizes"] == [1, 2]
+            assert g["graphs_released"] is True
+        after_mixed = _generate(box, "graph-wide")
+        assert after_mixed["output"]["token_ids"] == [1, 2]
+        assert after_mixed["witnesses"][TARGET]["replay_calls"] == 0
+        assert after_mixed["witnesses"][TARGET]["eager_calls"] == 8
+
+        # 3. Cross-rank prepare mismatch on release_old -> fail-closed in_doubt until respawn.
+        mismatch = box.install(
+            _patch(box, "ro-mismatch"),
+            rebuild=["recapture"],
+            sizes=[1],
+            release_old=True,
+            operation_id="release-old-mismatch",
+        )
+        assert mismatch["code"] == "in_doubt"
+        assert box.isolated
+        assert _status(lab, "/tokenize", {"prompt": "closed"}) == 503
+        assert _assert_ok(box.reset("respawn"))["old_domain_empty"]
+        assert _generate(box, "graph-narrow")["output"]["token_ids"] == [1, 2]
+
+        # 4. Stream stuck in capturing state on rank 2 during release_old=True -> fail-closed
+        #    in_doubt until respawn.
+        stuck = box.install(
+            _patch(box, "graph-stream-stuck"), rebuild=["recapture"], sizes=[1], release_old=True
+        )
+        assert stuck["code"] == "in_doubt"
+        assert box.isolated
+        assert box.source(MODULE)["code"] == "in_doubt"
+        assert _status(lab, "/tokenize", {"prompt": "closed"}) == 503
+        assert _assert_ok(box.reset("respawn"))["old_domain_empty"]
+        assert _generate(box, "graph-narrow")["output"]["token_ids"] == [1, 2]
+    finally:
+        assert box.close()
+        assert lab.cleanup_proof["domain_empty"]
