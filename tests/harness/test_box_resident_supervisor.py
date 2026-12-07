@@ -12,6 +12,7 @@ import sys
 import time
 from dataclasses import asdict
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -354,6 +355,32 @@ def test_sync_retire_while_watchdog_races_for_session_lock_completes_cleanly_onc
     assert "box_search_cleanup_pending" not in status
 
 
+def test_retirement_releases_device_before_supervisor_loop_exits(tmp_path):
+    from inferrsi.harness.executor.serving.box_resident import _ResidentSupervisor
+
+    root, _, _, profile, _, lease = _resident_campaign(tmp_path)
+    with TemporaryDirectory() as socket_dir:
+        supervisor = _ResidentSupervisor({
+            "root": root, "resident_dir": tmp_path, "socket_path": Path(socket_dir) / "rpc",
+            "device": profile.device, "lease_dir": lease.directory, "nonce": "fixture",
+            "spec_kind": "profile", "spec_dict": asdict(profile), "settings": settings(),
+            "binding": {}, "service_id": "fixture", "idle_timeout_seconds": 0,
+        })
+        supervisor.state = "idle_ready"
+
+        def retire_at_idle():
+            with pytest.raises(LeaseError, match="device busy"):
+                lease.acquire(profile.device)
+            reply = supervisor._handle({"action": "retire", "nonce": supervisor.nonce})
+            assert reply["cleanup_verified"] is True
+            with lease.acquire(profile.device):
+                pass
+
+        # Observe the real retire reply while serve() still owns its outer guard.
+        supervisor._idle_retire = retire_at_idle
+        assert supervisor.serve() == 0
+
+
 def test_supervisor_isolates_broken_client_connections_without_orphaning_service(tmp_path):
     """Truncated or reset UDS clients must not terminate the supervisor or orphan the service."""
     import socket
@@ -503,11 +530,14 @@ def test_live_busy_batch_crossing_idle_timeout_is_not_interrupted(tmp_path):
             )
             assert done["ok"] is True and done["state"] == "idle_ready"
 
-        # Subsequent CLI call still reuses the uninterrupted resident service.
-        second = _run_cli_screen(root, candidates[1][0], profile_path, lease.directory)
-        assert second["status"] == "completed", second
-        assert second["resident_reused"] is True
-        assert second["service_id"] == first["service_id"]
+            # Once the manager unlocks, idle retirement is legitimate.
+            verified = _rpc(
+                owner["supervisor_socket"],
+                {"action": "verify", "nonce": owner["supervisor_nonce"]},
+                timeout=5.0,
+            )
+            assert verified["service_live"] is True
+            assert verified["service_id"] == first["service_id"]
     finally:
         assert retire_resident_box(root, timeout=10.0) is True
     with lease.acquire(profile.device):

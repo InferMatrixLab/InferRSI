@@ -179,9 +179,8 @@ def install_specs(payload: dict) -> tuple[str, tuple[PatchSpec, ...]]:
     return patch_id, edits
 
 
-def install_summary(payload: dict) -> dict:
-    patch_id, edits = install_specs(payload)
-    entries = [
+def edit_summaries(edits: tuple[PatchSpec, ...]) -> list[dict]:
+    return [
         {
             "module": module_key(role, edit.module),
             "targets": list(edit.targets),
@@ -193,6 +192,11 @@ def install_summary(payload: dict) -> dict:
         for edit in edits
         for role in (("worker", "core") if edit.role == "all" else (edit.role,))
     ]
+
+
+def install_summary(payload: dict) -> dict:
+    patch_id, edits = install_specs(payload)
+    entries = edit_summaries(edits)
     if "edits" not in payload and len(entries) == 1:
         return {"patch_id": patch_id, **entries[0]}
     return {"patch_id": patch_id, "edits": entries}

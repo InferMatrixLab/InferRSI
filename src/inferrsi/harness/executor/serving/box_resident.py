@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import ExitStack
 from dataclasses import asdict, replace
 from pathlib import Path
 from uuid import uuid4
@@ -177,6 +178,7 @@ class _ResidentSupervisor:
         self.stop_meta: dict | None = None
         self._should_exit = False
         self._exit_code = 0
+        self._lease_scope = ExitStack()
         self._reservation = None
         self._teardown_result: tuple[bool, bool, str | None] | None = None
 
@@ -223,6 +225,12 @@ class _ResidentSupervisor:
             domain_empty = owner.get("domain_empty") is True if self.managed.process else verified
         if verified and domain_empty and self._reservation is not None:
             self._reservation.confirm_cleanup()
+            # A verified retirement lets the caller acquire the device immediately.
+            try:
+                self._lease_scope.close()
+            except OSError as error:
+                verified = False
+                self.managed.cleanup_error = service_io.error_excerpt(str(error))
         self._teardown_result = (verified, domain_empty, self.managed.cleanup_error)
         return self._teardown_result
 
@@ -591,8 +599,8 @@ class _ResidentSupervisor:
     def serve(self) -> int:
         startup_error_path = self.resident_dir / "supervisor-startup-error.json"
         try:
-            with self.lease.guard(self.device) as reservation:
-                self._reservation = reservation
+            with self._lease_scope:
+                self._reservation = self._lease_scope.enter_context(self.lease.guard(self.device))
                 self.socket_path.unlink(missing_ok=True)
                 try:
                     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
