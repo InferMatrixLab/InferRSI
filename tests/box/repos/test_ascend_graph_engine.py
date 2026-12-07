@@ -1246,3 +1246,129 @@ def test_flash_dfly_speculator_verify_detects_post_enrollment_manager_swap(monke
     with pytest.raises(BoxError, match=r"speculator") as exc:
         engine.verify()
     assert exc.value.code == "in_doubt"
+
+
+def test_session_enters_and_exits_communicator_switch_and_fails_closed(monkeypatch):
+    from contextlib import contextmanager
+
+    _, _, engine, graphs, target_mgr, spec_mgr, speculator = _make_flash_dfly_setup(
+        monkeypatch, target_sizes=(6,), spec_sizes=(6,)
+    )
+    events: list[str] = []
+
+    @contextmanager
+    def fake_comm_switch():
+        events.append("comm_enter")
+        try:
+            yield
+        finally:
+            events.append("comm_exit")
+
+    v2_utils = sys.modules["vllm_ascend.worker.v2.utils"]
+    monkeypatch.setattr(v2_utils, "communicator_switch", fake_comm_switch, raising=False)
+    speculator.on_forward = lambda _desc: events.append("spec_capture")
+
+    d6 = _MultiDesc(_FakeCUDAGraphMode.FULL, 6, 6)
+    graphs.rebuild((d6,), (), monotonic() + 5)
+    assert events == ["comm_enter", "spec_capture", "comm_exit"]
+
+    # Context also exits cleanly if capture fails inside session().
+    events.clear()
+
+    def raise_during_spec(_desc):
+        events.append("spec_fail")
+        raise RuntimeError("boom")
+
+    speculator.on_forward = raise_during_spec
+    with pytest.raises(BoxError) as exc:
+        graphs.rebuild((d6,), (), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    assert events == ["comm_enter", "spec_fail", "comm_exit"]
+
+    # Non-callable communicator_switch fails closed with rebuild_failed.
+    speculator.on_forward = None
+    monkeypatch.setattr(v2_utils, "communicator_switch", "not-callable", raising=False)
+    with pytest.raises(BoxError) as exc:
+        with engine.session():
+            pass
+    assert exc.value.code == "rebuild_failed"
+    assert "communicator_switch" in str(exc.value)
+
+
+def test_flash_dfly_speculator_draft_workspace_lane_context_and_fail_closed(monkeypatch):
+    from contextlib import contextmanager
+
+    _, worker, _, graphs, _, spec_mgr, speculator = _make_flash_dfly_setup(
+        monkeypatch, target_sizes=(6,), spec_sizes=(6,)
+    )
+    d6 = _MultiDesc(_FakeCUDAGraphMode.FULL, 6, 6)
+
+    lane_events: list[tuple[str, Any]] = []
+    active_lanes: list[Any] = []
+
+    @contextmanager
+    def fake_use_workspace_lane(lane):
+        lane_events.append(("enter", lane))
+        active_lanes.append(lane)
+        try:
+            yield
+        finally:
+            active_lanes.pop()
+            lane_events.append(("exit", lane))
+
+    workspace_mod = ModuleType("vllm.v1.worker.workspace")
+    workspace_mod.use_workspace_lane = fake_use_workspace_lane
+    monkeypatch.setitem(sys.modules, "vllm.v1.worker.workspace", workspace_mod)
+
+    # Non-zero lane (1) enters and exits around speculator.capture().
+    worker.model_runner._draft_workspace_lane = 1
+    observed_during_capture: list[list[Any]] = []
+    speculator.on_forward = lambda _desc: observed_during_capture.append(list(active_lanes))
+    graphs.rebuild((d6,), (), monotonic() + 5)
+    assert observed_during_capture == [[1]]
+    assert lane_events == [("enter", 1), ("exit", 1)]
+    assert active_lanes == []
+
+    # Lane 0 also uses use_workspace_lane(0) when available.
+    lane_events.clear()
+    observed_during_capture.clear()
+    worker.model_runner._draft_workspace_lane = 0
+    graphs.rebuild((d6,), (), monotonic() + 5)
+    assert observed_during_capture == [[0]]
+    assert lane_events == [("enter", 0), ("exit", 0)]
+
+    # Exception inside speculator.capture() exits lane context and restores wrapper/descs.
+    lane_events.clear()
+    worker.model_runner._draft_workspace_lane = 1
+    orig_capture = spec_mgr.capture
+    orig_descs = spec_mgr._capture_descs
+    speculator.on_forward = lambda _desc: (_ for _ in ()).throw(RuntimeError("spec boom"))
+    with pytest.raises(BoxError) as exc:
+        graphs.rebuild((d6,), (), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    assert lane_events == [("enter", 1), ("exit", 1)]
+    assert active_lanes == []
+    assert spec_mgr.capture == orig_capture
+    assert spec_mgr._capture_descs == orig_descs
+
+    # Non-callable use_workspace_lane fails closed and still restores wrapper/descs.
+    speculator.on_forward = None
+    monkeypatch.setattr(workspace_mod, "use_workspace_lane", "bad-lane-fn")
+    with pytest.raises(BoxError) as exc:
+        graphs.rebuild((d6,), (), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    assert spec_mgr.capture == orig_capture
+    assert spec_mgr._capture_descs == orig_descs
+
+    # Missing vllm.v1.worker.workspace fails closed for non-zero lane, degrades for lane 0.
+    monkeypatch.setitem(sys.modules, "vllm.v1.worker.workspace", None)
+    worker.model_runner._draft_workspace_lane = 1
+    with pytest.raises(BoxError) as exc:
+        graphs.rebuild((d6,), (), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    assert spec_mgr.capture == orig_capture
+    assert spec_mgr._capture_descs == orig_descs
+
+    worker.model_runner._draft_workspace_lane = 0
+    receipt = graphs.rebuild((d6,), (), monotonic() + 5)
+    assert receipt["managed_graphs"]["speculator"]["captured_sizes"] == [6]

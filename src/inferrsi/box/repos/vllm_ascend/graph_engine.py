@@ -6,7 +6,7 @@ import gc
 import inspect
 import sys
 from collections.abc import Callable, Iterable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -49,6 +49,28 @@ def _has_captured_speculator_graphs(runner, *, managed_managers: Iterable[Any] =
     return bool(getattr(spec_manager, "_graphs_captured", False)) or _has_populated_entries(
         getattr(spec_manager, "graphs", None)
     )
+
+
+def _draft_workspace_context(runner: Any):
+    """Enter vLLM's draft workspace lane when configured on the model runner."""
+    draft_lane = getattr(runner, "_draft_workspace_lane", None)
+    if draft_lane is None:
+        return nullcontext()
+    try:
+        from vllm.v1.worker.workspace import use_workspace_lane
+    except ImportError as exc:
+        if draft_lane:
+            raise BoxError(
+                "rebuild_failed",
+                "runner._draft_workspace_lane requires vllm.v1.worker.workspace.use_workspace_lane",
+            ) from exc
+        return nullcontext()
+    if not callable(use_workspace_lane):
+        raise BoxError(
+            "rebuild_failed",
+            "vllm.v1.worker.workspace.use_workspace_lane must be callable",
+        )
+    return use_workspace_lane(draft_lane)
 
 
 def _accepts_zero_args(fn: Callable[..., Any]) -> bool:
@@ -326,7 +348,8 @@ class AscendGraphEngine:
 
             spec_manager.capture = wrapped_capture
             try:
-                speculator.capture()
+                with _draft_workspace_context(self.runner):
+                    speculator.capture()
                 if not invoked:
                     raise BoxError(
                         "rebuild_failed",
@@ -647,12 +670,19 @@ class AscendGraphEngine:
     def session(self):
         from vllm.config import set_current_vllm_config
         from vllm.v1.worker.gpu import cudagraph_utils
-        from vllm_ascend.worker.v2.utils import torch_cuda_wrapper
+        from vllm_ascend.worker.v2 import utils as ascend_v2_utils
 
+        comm_switch = getattr(ascend_v2_utils, "communicator_switch", None)
+        if comm_switch is not None and not callable(comm_switch):
+            raise BoxError(
+                "rebuild_failed",
+                "vllm_ascend.worker.v2.utils.communicator_switch must be callable",
+            )
         with (
             self.backend.device_context(self.worker),
             set_current_vllm_config(self.worker.vllm_config),
-            torch_cuda_wrapper(),
+            ascend_v2_utils.torch_cuda_wrapper(),
+            comm_switch() if comm_switch is not None else nullcontext(),
         ):
             if self.stream is None:
                 self.stream = self.backend.npu.Stream(device=self.worker.device)
