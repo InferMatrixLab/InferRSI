@@ -359,10 +359,6 @@ class Participants:
                     participants[label][extra] = proof[extra]
             managed_sig: tuple[tuple[str, tuple[int, ...], tuple[int, ...]], ...] = ()
             if graph is not None:
-                _require(
-                    type(graph.get("pool_reused", False)) is bool,
-                    "worker graph receipt reported invalid pool_reused",
-                )
                 raw_managed = graph.get("managed_graphs")
                 if raw_managed is not None:
                     _require(
@@ -391,7 +387,6 @@ class Participants:
                     graph["captured_sizes"],
                     graph["eager_sizes"],
                     bool(graph.get("graphs_released", False)),
-                    bool(graph.get("pool_reused", False)),
                     managed_sig,
                 )
                 if graph

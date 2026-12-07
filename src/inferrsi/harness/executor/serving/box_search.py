@@ -201,7 +201,6 @@ class LocalBoxSearchSpec:
     rebuild: tuple[str, ...] = ()
     sizes: tuple[int, ...] | None = None
     release_old: bool = False
-    reuse_graph_pool: bool = False
     native_serve: dict | None = None
     modules: tuple[EnrolledModule, ...] = ()
     create_module_roots: tuple[tuple[str, str], ...] = ()
@@ -219,19 +218,11 @@ class LocalBoxSearchSpec:
     def __post_init__(self):
         if type(self.release_old) is not bool:
             raise ValueError("release_old must be a bool")
-        if type(self.reuse_graph_pool) is not bool:
-            raise ValueError("reuse_graph_pool must be a bool")
         if self.release_old and (
             "recapture" not in self.rebuild or self.adapter != "native_vllm_serve"
         ):
             raise ValueError(
                 "release_old requires native_vllm_serve with rebuild=['recapture']"
-            )
-        if self.reuse_graph_pool and (
-            "recapture" not in self.rebuild or self.adapter != "native_vllm_serve"
-        ):
-            raise ValueError(
-                "reuse_graph_pool requires native_vllm_serve with rebuild=['recapture']"
             )
         if self.is_compound:
             if self.module is not None or self.module_path is not None or self.targets:
@@ -255,9 +246,8 @@ class LocalBoxSearchSpec:
             else ("modules", "create_module_roots", "companion_test_paths")
         ):
             del payload[key]
-        for key in ("release_old", "reuse_graph_pool"):
-            if payload.get(key) is False:
-                del payload[key]
+        if payload.get("release_old") is False:
+            del payload["release_old"]
         return _profile_registration(payload)
 
     def supports(self, root, plan, parent, candidates) -> bool:
@@ -428,7 +418,7 @@ def local_box_search_spec(root, plan, parent, candidates) -> LocalBoxSearchSpec 
         "device", "workload", "workload_input", "reset_items", "warmup_requests", "participant",
     }
     optional = {
-        "adapter", "rebuild", "sizes", "release_old", "reuse_graph_pool", "native_serve",
+        "adapter", "rebuild", "sizes", "release_old", "native_serve",
     }
     compound = "modules" in raw
     if compound:
@@ -485,12 +475,6 @@ def local_box_search_spec(root, plan, parent, candidates) -> LocalBoxSearchSpec 
         release_old and ("recapture" not in rebuild_raw or adapter != "native_vllm_serve")
     ):
         return None
-    reuse_graph_pool = raw.get("reuse_graph_pool", False)
-    if type(reuse_graph_pool) is not bool or (
-        reuse_graph_pool
-        and ("recapture" not in rebuild_raw or adapter != "native_vllm_serve")
-    ):
-        return None
     native_serve = None
     if adapter == "native_vllm_serve":
         native_serve = _parse_native_serve(raw.get("native_serve"))
@@ -524,7 +508,6 @@ def local_box_search_spec(root, plan, parent, candidates) -> LocalBoxSearchSpec 
             rebuild=tuple(rebuild_raw),
             sizes=sizes,
             release_old=release_old,
-            reuse_graph_pool=reuse_graph_pool,
             native_serve=native_serve,
         )
     except ValueError:
@@ -1133,7 +1116,6 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             create_module_prefixes=tuple(prefix for prefix, _ in spec.create_module_roots),
             env=native_env,
             default_sampling_params=dict(native["default_sampling_params"]),
-            reuse_graph_pool=spec.reuse_graph_pool,
         )
 
         @contextmanager
