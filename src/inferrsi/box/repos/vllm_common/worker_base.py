@@ -626,6 +626,7 @@ class WorkerService:
             command.deadline,
             release_old=True,
             extra_graphs=extra,
+            allow_pool_reuse=False,
         )
         after = capture_snapshot(site_keys, recorded=True)
         if site_keys:
@@ -654,10 +655,16 @@ class WorkerService:
                 command.deadline,
                 release_old=True,
                 extra_graphs=extra,
+                allow_pool_reuse=True,
             )
             self.endpoint.log.stack[-1].effects["graphs"] = self.graphs.released_state()
         else:
-            details["graphs"] = self.graphs.rebuild(self.capture_plan, targets, command.deadline)
+            details["graphs"] = self.graphs.rebuild(
+                self.capture_plan,
+                targets,
+                command.deadline,
+                allow_pool_reuse=True,
+            )
             self.endpoint.log.stack[-1].effects["graphs"] = self.graph_checkpoint
         after = capture_snapshot(site_keys, recorded=True)
         if site_keys:

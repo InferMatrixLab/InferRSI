@@ -357,12 +357,18 @@ class Participants:
             for extra in ("graphs", "triton", "instance_repairs"):
                 if proof.get(extra) is not None:
                     participants[label][extra] = proof[extra]
+            if graph is not None:
+                _require(
+                    type(graph.get("pool_reused", False)) is bool,
+                    "worker graph receipt reported invalid pool_reused",
+                )
             sig = (
                 proof["source_hashes"],
                 (
                     graph["captured_sizes"],
                     graph["eager_sizes"],
                     bool(graph.get("graphs_released", False)),
+                    bool(graph.get("pool_reused", False)),
                 )
                 if graph
                 else None,

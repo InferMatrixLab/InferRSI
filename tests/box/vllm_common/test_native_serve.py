@@ -27,7 +27,15 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="native Box uses Unix
 
 
 def _launch(
-    tmp_path, backend, drain="quiesce", ranks=1, *, graphs=False, use_jit=False, structural=False
+    tmp_path,
+    backend,
+    drain="quiesce",
+    ranks=1,
+    *,
+    graphs=False,
+    use_jit=False,
+    structural=False,
+    reuse_graph_pool=False,
 ):
     engine = tmp_path / "vllm" / "v1" / "engine"
     engine.mkdir(parents=True)
@@ -71,6 +79,7 @@ def _launch(
             ),
         ),
         env={"BOX_FIXTURE_USE_JIT": "1"} if use_jit else {},
+        reuse_graph_pool=reuse_graph_pool,
     )
 
     @contextmanager
