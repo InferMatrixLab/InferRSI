@@ -212,6 +212,54 @@ def test_cross_process_cli_reuses_resident_box_and_retires_before_round(tmp_path
         retire_resident_box(root)
 
 
+def test_compound_resident_reuses_service_and_rechecks_second_module(tmp_path):
+    from inferrsi.box.protocol import runtime_manifest_digest
+    from inferrsi.harness.executor.serving.box_resident import _rpc
+    from tests.harness.test_managed_box_search import campaign
+
+    root, _, candidates, profile, lease = campaign(tmp_path, compound=True, resident=True)
+    profile_path = tmp_path / "box-profile.json"
+    atomic_write_json(profile_path, asdict(profile))
+    try:
+        first = _run_cli_screen(root, candidates[1][0], profile_path, lease.directory)
+        assert first["status"] == "completed" and first["resident_state"] == "idle_ready", first
+        second = _run_cli_screen(root, candidates[3][0], profile_path, lease.directory)
+        assert second["status"] == "completed" and second["resident_state"] == "idle_ready", second
+        assert second["resident_reused"] and second["instance_id"] == first["instance_id"]
+        owner = read_owner_record(root)
+        binding = owner["binding"]
+        modules = first["attempts"][0]["execution"]["box"]["activation"]["modules"]
+        assert binding["parent_hashes"] == modules
+        assert binding["parent_hash"] == runtime_manifest_digest(modules)
+        (root / owner["path"] / "drift-second-module").touch()
+        verify = _rpc(owner["supervisor_socket"], {
+            "nonce": owner["supervisor_nonce"], "action": "verify_and_acquire",
+            "instance_id": owner["instance_id"], "lease_id": owner["lease_id"],
+            "service_pid": owner["service_pid"], "service_pgid": owner["service_pgid"],
+            "expected_binding": binding,
+        })
+        assert verify["isolated"] is True and verify["acquired"] is False
+    finally:
+        assert retire_resident_box(root)
+
+
+def test_compound_resident_retires_when_uninstalled_helper_is_still_registered(tmp_path):
+    from tests.harness.test_managed_box_search import campaign, screen
+
+    root, _, candidates, profile, lease = campaign(
+        tmp_path, fault="residual_helper", compound=True, resident=True,
+    )
+    try:
+        result = screen(root, candidates[3:], profile, lease)
+        assert result["status"] == "inconclusive" and result["resident_state"] == "absent", result
+        failed = result["attempts"][-1]["execution"]
+        assert failed["box"]["uninstall"]["code"] == "ok"
+        assert not failed["box"].get("parent_restored")
+        assert not read_owner_record(root)
+    finally:
+        assert retire_resident_box(root)
+
+
 def test_resident_box_refuses_reuse_on_parent_revision_drift(tmp_path):
     root, _, candidates, profile, profile_path, lease = _resident_campaign(tmp_path)
     try:

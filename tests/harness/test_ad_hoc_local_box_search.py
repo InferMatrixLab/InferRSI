@@ -145,6 +145,42 @@ def _attached_campaign(tmp_path, *, enrollment_mode=ENROLLMENT_AD_HOC_LOCAL, add
     return root, baseline, (candidate, cand_rev), profile, lease
 
 
+def test_compound_local_spec_validates_roles_and_exclusive_module_shapes(tmp_path):
+    from inferrsi.harness.executor.serving.box_search import local_box_search_spec
+
+    protocol = tmp_path / "protocol"
+    protocol.mkdir()
+    (protocol / "run.py").touch()
+    parent = {"protocol_path": "protocol", "conditions": {}}
+    raw = {
+        "device": "cpu", "workload": "predict", "workload_input": 1,
+        "reset_items": [], "warmup_requests": 0, "participant": "fixture",
+        "modules": [{"module": "pkg.a", "module_path": "a.py", "role": "all"}],
+        "create_module_roots": {"pkg.helpers": "pkg/helpers"},
+        "companion_test_paths": ["tests/"],
+        "adapter": "native_vllm_serve", "native_serve": {"model": "fixture"},
+    }
+    plan = {
+        "evaluation_settings": {"box_enrollment_mode": ENROLLMENT_AD_HOC_LOCAL, "quality": {}},
+        "service_lifetime": {"scope": "attempt"}, "python": sys.executable,
+        "comparison": {"protocol": "reference_then_candidate"}, "evaluation_prefix": [],
+    }
+
+    def parse(data):
+        plan["evaluation_settings"]["box_local_spec"] = data
+        return local_box_search_spec(tmp_path, plan, parent, [])
+
+    spec = parse(raw)
+    assert spec.runtime_modules[0].keys == ("pkg.a", "core@pkg.a")
+    assert spec.create_module_roots == (("pkg.helpers", "pkg/helpers"),)
+    assert spec.companion_test_paths == ("tests/",)
+    assert parse({**raw, "targets": []}) is None
+    assert parse({k: v for k, v in raw.items() if k not in ("adapter", "native_serve")}) is None
+    assert parse({**raw, "modules": [
+        *raw["modules"], {"module": "pkg.a", "module_path": "other.py", "role": "core"},
+    ]}) is None
+
+
 def test_ad_hoc_local_attached_serving_via_python_and_cli(tmp_path, capsys, monkeypatch):
     root, baseline, (candidate, cand_rev), _, lease = _attached_campaign(tmp_path)
 
@@ -386,6 +422,10 @@ def main():
             "activation_id": headers["x-inferrsi-box-activation-id"],
             "request_id": headers["x-inferrsi-box-request-id"],
         }]
+        if "x-inferrsi-box-artifact-id" in headers:
+            body["box_requests"][0]["artifact_id"] = headers["x-inferrsi-box-artifact-id"]
+            if phase == "measure" and os.environ.get("TEST_NATIVE_STALE_ARTIFACT") == "1":
+                body["box_requests"][0]["artifact_id"] = "sha256:" + "0" * 64
     if phase == "measure":
         body["scenarios"] = {"a": {
             "workload": "synthetic",
@@ -410,7 +450,7 @@ if __name__ == "__main__":
 '''
 
 
-def _native_campaign(tmp_path):
+def _native_campaign(tmp_path, *, compound=False):
     repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
     repo.mkdir(parents=True)
     protocol.mkdir(parents=True)
@@ -421,13 +461,39 @@ def _native_campaign(tmp_path):
     (repo / "fake_jit.py").write_text(
         (NATIVE_FIXTURE_DIR / "fake_jit.py").read_text(encoding="utf-8"), encoding="utf-8",
     )
+    if compound:
+        (repo / "native_helpers").mkdir()
+        (repo / "native_helpers/__init__.py").touch()
+        (repo / "native_worker.py").write_text("def offset(value):\n    return value\n")
+        fixture_src = (
+            fixture_src.replace(
+                "from fake_jit", "import native_worker, native_helpers\nfrom fake_jit"
+            )
+            .replace("return value + 1", "return native_worker.offset(value) + 1", 1)
+        )
+        # The core and worker enroll different bindings of the same import name.
+        (repo / "core_fixture.py").write_text(fixture_src)
     baseline = _commit(repo, "native_fixture.py", fixture_src)
     candidate = tmp_path / "cand-native"
     _git(repo, "worktree", "add", "--quiet", "--detach", str(candidate), baseline)
     edited_src = fixture_src.replace(
         "return value + 1", "return value + 6", 1
     )
-    assert edited_src != fixture_src
+    if compound:
+        (candidate / "native_helpers/extra.py").write_text(
+            "def add_two(value):\n    return value + 2\n"
+        )
+        (candidate / "native_worker.py").write_text(
+            "from native_helpers.extra import add_two\n\n"
+            "def offset(value):\n    return add_two(value)\n"
+        )
+        (candidate / "core_fixture.py").write_text(fixture_src.replace(
+            "def core_value(value):\n    return value",
+            "def core_value(value):\n    return value + 3",
+        ))
+        edited_src = fixture_src
+    else:
+        assert edited_src != fixture_src
     cand_rev = _commit(candidate, "native_fixture.py", edited_src)
 
     # Prepare stub vllm.v1.engine.core and executable under protocol/native-runtime.
@@ -542,6 +608,24 @@ def _native_campaign(tmp_path):
         },
     }
 
+    include = ["native_fixture.py", "fake_jit.py"]
+    if compound:
+        local = configuration["box_local_spec"]
+        local.pop("module")
+        local.pop("module_path")
+        local.pop("targets")
+        local["modules"] = [
+            {"module": "native_fixture", "module_path": "native_fixture.py",
+             "targets": ["render_token"]},
+            {"module": "native_worker", "module_path": "native_worker.py"},
+            {"module": "native_fixture", "module_path": "core_fixture.py", "role": "core",
+             "targets": ["core_value"]},
+        ]
+        local["create_module_roots"] = {"native_helpers": "native_helpers"}
+        include.extend(["core_fixture.py", "native_worker.py", "native_helpers"])
+        local.pop("rebuild")
+        local.pop("sizes")
+        local["native_serve"]["engine_args"].update(tensor_parallel_size=1, enforce_eager=True)
     config_path = tmp_path / "evaluation.json"
     atomic_write_json(config_path, configuration)
     instructions = tmp_path / "TASK.md"
@@ -552,7 +636,7 @@ def _native_campaign(tmp_path):
     )
     _op(StartProjectSession(
         target_review=Path(review),
-        session=root, repo=repo, include=["native_fixture.py", "fake_jit.py"], protocol=protocol,
+        session=root, repo=repo, include=include, protocol=protocol,
         instructions=instructions, evaluation_config=config_path,
         evaluation_mode="service_reuse",
         condition="CPU NativeVllmServeLab fixture", rounds=2, max_minutes=4,
@@ -615,6 +699,34 @@ def test_ad_hoc_local_native_vllm_serve_lab_multi_rank_recapture(tmp_path):
         pass
 
 
+def test_native_compound_stage_ledger_and_role_specific_preloads(tmp_path):
+    root, _, (candidate, _), lease = _native_campaign(tmp_path, compound=True)
+    result = _op(
+        ScreenServiceCandidates(session=root, candidates=(candidate,)),
+        box_search_profiles=None, box_search_lease=lease,
+    )
+    assert result["status"] == "completed", result
+    parent, switched = (row["execution"]["box"] for row in result["attempts"])
+    modules = {"native_fixture", "native_worker", "core@native_fixture", "native_helpers.extra"}
+    details = switched["install"]["details"]
+    assert details["participants"]["core"]["source_hashes"].keys() == {"native_fixture"}
+    assert details["participants"]["workers/rank0"]["source_hashes"].keys() == {
+        "native_worker", "native_fixture", "native_helpers.extra",
+    }
+    assert details["source_hashes"] == switched["activation"]["modules"]
+    assert switched["activation"]["modules"].keys() == modules
+    assert switched["activation"]["artifact_id"] != parent["activation"]["artifact_id"]
+    assert "native_helpers.extra" not in parent["activation"]["modules"]
+    assert switched["check"]["details"]["witnesses"]["native_worker:offset"]["hit"]
+    assert switched["check"]["details"]["witnesses"]["core@native_fixture:core_value"]["hit"]
+    assert details["bindings"]["core@native_fixture"].keys() == {"core_value"}
+    assert details["bindings"]["native_fixture"].keys() == {"render_token"}
+    assert switched["check"]["details"]["witnesses"]["native_helpers.extra:add_two"]["hit"]
+    assert switched["uninstall"]["details"]["source_hashes"] == parent["activation"]["modules"]
+    for stage in switched["drain_window_verification"]["stages"]:
+        assert stage["verified"] and stage["server_ledger_verified"]
+
+
 def test_native_vllm_box_search_fails_closed_when_admission_gate_isolated(tmp_path, monkeypatch):
     root, _, (candidate, _), lease = _native_campaign(tmp_path)
     original_finish = NativeVllmBoxSearch.finish_stage
@@ -643,16 +755,20 @@ def test_native_vllm_box_search_fails_closed_when_admission_gate_isolated(tmp_pa
         assert not (root / "service-search-owner.json").exists()
 
 
-@pytest.mark.parametrize("forge", [False, True])
+@pytest.mark.parametrize("fault", ["missing", "forged", "stale_artifact"])
 def test_native_vllm_box_search_inconclusive_when_check_passes_but_stage_lacks_window_evidence(
-    tmp_path, monkeypatch, forge,
+    tmp_path, monkeypatch, fault,
 ):
     """Box.check() succeeding with gate_isolated=False must NOT verify a stage lacking server
     ledger request attribution or carrying forged box_requests."""
-    root, _, (candidate, _), lease = _native_campaign(tmp_path)
-    monkeypatch.setenv("TEST_NATIVE_SKIP_MEASURE_HTTP", "1")
-    if forge:
-        monkeypatch.setenv("TEST_NATIVE_FORGE_BOX_REQUESTS", "1")
+    stale_artifact = fault == "stale_artifact"
+    root, _, (candidate, _), lease = _native_campaign(tmp_path, compound=stale_artifact)
+    if stale_artifact:
+        monkeypatch.setenv("TEST_NATIVE_STALE_ARTIFACT", "1")
+    else:
+        monkeypatch.setenv("TEST_NATIVE_SKIP_MEASURE_HTTP", "1")
+        if fault == "forged":
+            monkeypatch.setenv("TEST_NATIVE_FORGE_BOX_REQUESTS", "1")
     result = _op(
         ScreenServiceCandidates(session=root, candidates=(candidate,)),
         box_search_profiles=None, box_search_lease=lease,
@@ -665,6 +781,8 @@ def test_native_vllm_box_search_inconclusive_when_check_passes_but_stage_lacks_w
     assert failed["assessment"]["verdict"] == "INCONCLUSIVE"
     assert failed["assessment"]["eligible"] is False
     assert "native Box" in failed["assessment"]["reason"]
+    if stale_artifact:
+        assert "mismatched native Box request attribution" in failed["assessment"]["reason"]
     assert failed["box"]["check"]["code"] == "ok"
     assert not any(
         stage.get("stage", "").startswith("measure-") and stage.get("verified") is True
@@ -901,7 +1019,7 @@ def test_native_box_search_finish_stage_caps_wait_to_stage_and_attempt_deadlines
     search._observed_requests = set()
     search.require_owner = lambda: None
     search._assert_admission_open = lambda: None
-    search.profile = SimpleNamespace(warmup_requests=1)
+    search.profile = SimpleNamespace(warmup_requests=1, is_compound=False)
     search.settings = {"scenarios": [{"requests": 1}], "quality": {"samples": 1}}
 
     now = time.monotonic()

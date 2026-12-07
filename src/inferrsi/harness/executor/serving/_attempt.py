@@ -16,7 +16,7 @@ from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, retain
 from ..launch_records import LaunchRecord, observe
-from ._plan import retain_service_revision
+from ._plan import is_private_service_snapshot, retain_service_revision
 from .profile_receipt import (
     freeze_profile_capture,
     retain_service_profile,
@@ -561,7 +561,7 @@ def execute_service_attempt(
         if not repository:
             raise ValueError("Authoritative source repository is unavailable")
         source_path = Path(repository)
-        private_snapshot = source_path.is_relative_to(root) and source_path.name == "source-git"
+        private_snapshot = is_private_service_snapshot(root, source_path)
         if private_snapshot:
             source_path = service_io.safe_path(root, source_path.relative_to(root).as_posix())
         retain_service_revision(

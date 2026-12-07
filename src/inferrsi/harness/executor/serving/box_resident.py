@@ -17,6 +17,8 @@ from dataclasses import asdict, replace
 from pathlib import Path
 from uuid import uuid4
 
+from inferrsi.box.protocol import runtime_manifest_digest, source_hash
+
 from ...records import service_io
 from ...records.artifact_primitives import file_lock
 from ...records.atomic_json import atomic_write_json, durable_write_json
@@ -24,9 +26,12 @@ from ..device_lease import DeviceLease, LeaseError
 from .box_search import (
     BoxSearchError,
     BoxSearchProfile,
+    CompoundBoxSearchProfile,
     LocalBoxSearchSpec,
     ManagedBoxSearch,
     NativeVllmBoxSearch,
+    compound_module_fields,
+    decode_module_source,
 )
 
 OWNER_RECORD_NAME = "service-search-owner.json"
@@ -166,41 +171,22 @@ def _rpc(socket_path: str | Path, payload: dict, timeout: float = 15.0) -> dict:
 
 
 def _reconstruct_spec(kind: str, data: dict):
+    fields = {**data, "reset_items": tuple(data["reset_items"])}
+    if data.get("modules"):
+        fields.update(compound_module_fields(data))
+    if kind == "compound_profile":
+        return CompoundBoxSearchProfile(**fields)
+    fields["targets"] = tuple(data["targets"])
     if kind == "profile":
-        return BoxSearchProfile(
-            id=data["id"],
-            qualification=data["qualification"],
-            device=data["device"],
-            conditions_digest=data["conditions_digest"],
-            protocol_digest=data["protocol_digest"],
-            module=data["module"],
-            module_path=data["module_path"],
-            targets=tuple(data["targets"]),
-            workload=data["workload"],
-            workload_input=data["workload_input"],
-            reset_items=tuple(data["reset_items"]),
-            warmup_requests=data["warmup_requests"],
-            participant=data["participant"],
-        )
+        return BoxSearchProfile(**fields)
     if kind == "local":
-        sizes = tuple(data["sizes"]) if data.get("sizes") is not None else None
-        return LocalBoxSearchSpec(
-            device=data["device"],
-            conditions_digest=data["conditions_digest"],
-            protocol_digest=data["protocol_digest"],
-            module=data["module"],
-            module_path=data["module_path"],
-            targets=tuple(data["targets"]),
-            workload=data["workload"],
-            workload_input=data["workload_input"],
-            reset_items=tuple(data["reset_items"]),
-            warmup_requests=data["warmup_requests"],
-            participant=data["participant"],
-            adapter=data.get("adapter", "attached_serving"),
-            rebuild=tuple(data.get("rebuild", ())),
-            sizes=sizes,
-            native_serve=data.get("native_serve"),
-        )
+        if not data.get("modules"):
+            for field in ("modules", "create_module_roots", "companion_test_paths"):
+                fields.pop(field, None)
+        fields["rebuild"] = tuple(data.get("rebuild", ()))
+        if data.get("sizes") is not None:
+            fields["sizes"] = tuple(data["sizes"])
+        return LocalBoxSearchSpec(**fields)
     raise ValueError(f"unknown resident spec kind: {kind!r}")
 
 
@@ -310,16 +296,14 @@ class _ResidentSupervisor:
         if self.managed.box is None or self.managed.box.isolated:
             return None
         try:
-            receipt = self.managed.box.source(self.spec.module)
-        except (OSError, BoxSearchError, Exception):
+            if self.state == "idle_ready":
+                timeout = self.settings["sampling"]["stage_timeout_seconds"]
+                self.managed.end = time.monotonic() + timeout
+            self.managed._prove_parent({}, key="source_live")
+        except Exception:
+            self.isolated = True
             return None
-        if receipt.get("code") != "ok":
-            return None
-        details = receipt.get("details") or {}
-        if details.get("source_hash") != self.managed.parent_hash:
-            return None
-        stack = details.get("patch_stack")
-        return stack if isinstance(stack, list) else None
+        return []
 
     def _teardown(self) -> tuple[bool, bool, str | None]:
         if self._teardown_result is not None:
@@ -572,7 +556,7 @@ class _ResidentSupervisor:
             self.last_activity = time.monotonic()
             return {"ok": True, "state": self.state}
         if action == "open":
-            if self.state != "busy":
+            if self.isolated or self.state != "busy":
                 return {"ok": False, "error": f"resident open rejected in state {self.state}"}
             self.last_activity = time.monotonic()
             self.parent_restored = False
@@ -589,7 +573,7 @@ class _ResidentSupervisor:
                     self.stop_meta, self.settings["sampling"]["stage_timeout_seconds"],
                 )
 
-            evidence = dict(req.get("evidence") or {})
+            evidence = {}
             try:
                 end = time.monotonic() + float(req["remaining_seconds"])
                 process, owner = self.managed.open(
@@ -603,15 +587,21 @@ class _ResidentSupervisor:
                     evidence,
                     on_launch_rejected=on_rejected,
                 )
+                if (
+                    self.spec.is_compound
+                    and self.managed.parent_hashes != self.binding["parent_hashes"]
+                ):
+                    raise BoxSearchError("resident Box differs from the bound parent modules")
                 live = self._live_identity_fields(process=process, owner=owner)
                 _persist_live_owner_identity(self.root, self.nonce, **live)
             except Exception as error:
-                self.isolated = True
+                self.parent_restored = evidence.get("candidate_rejected") is True
+                self.isolated = not self.parent_restored
                 live = self._live_identity_fields()
                 try:
                     _persist_live_owner_identity(self.root, self.nonce, **live)
                 except OSError:
-                    pass
+                    self.isolated = True
                 return {
                     "ok": False,
                     "error": str(error),
@@ -971,7 +961,6 @@ class ResidentBoxProxy:
                 "expected": expected,
                 "pending": pending,
                 "remaining_seconds": remaining,
-                "evidence": evidence,
                 "stop_meta": stop_meta,
             },
             timeout=remaining + 10.0,
@@ -1078,8 +1067,23 @@ def resident_binding(
     root: Path,
     plan: dict,
     parent: dict,
-    selected_spec: BoxSearchProfile | LocalBoxSearchSpec,
+    selected_spec: BoxSearchProfile | CompoundBoxSearchProfile | LocalBoxSearchSpec,
 ) -> dict:
+    if selected_spec.is_compound:
+        timeout = plan["evaluation_settings"]["sampling"]["stage_timeout_seconds"]
+        hashes = {}
+        for module in selected_spec.runtime_modules:
+            source = subprocess.check_output([
+                "git", "--no-replace-objects", "-C", parent["source_repo"], "cat-file", "blob",
+                f"{parent['revision']}:{module.module_path}",
+            ], timeout=timeout)
+            hashes.update(dict.fromkeys(module.keys, source_hash(decode_module_source(source))))
+        modules = {
+            "parent_hashes": dict(sorted(hashes.items())),
+            "parent_hash": runtime_manifest_digest(hashes),
+        }
+    else:
+        modules = {"module": selected_spec.module, "module_path": selected_spec.module_path}
     return {
         "session_root": str(root.resolve()),
         "protocol_digest": selected_spec.protocol_digest,
@@ -1088,8 +1092,7 @@ def resident_binding(
         "parent_revision": parent["revision"],
         "enrollment_mode": selected_spec.enrollment_mode,
         "profile_registration": selected_spec.registration,
-        "module": selected_spec.module,
-        "module_path": selected_spec.module_path,
+        **modules,
     }
 
 
@@ -1312,7 +1315,7 @@ def verify_and_acquire_resident(
     root: Path,
     plan: dict,
     parent: dict,
-    selected_spec: BoxSearchProfile | LocalBoxSearchSpec,
+    selected_spec: BoxSearchProfile | CompoundBoxSearchProfile | LocalBoxSearchSpec,
     lease: DeviceLease,
     *,
     idle_timeout_seconds: float,
@@ -1425,7 +1428,10 @@ def verify_and_acquire_resident(
     lease_id = uuid4().hex
     startup_id = uuid4().hex
     bootstrap_path = resident_dir / "supervisor-bootstrap.json"
-    spec_kind = "profile" if isinstance(selected_spec, BoxSearchProfile) else "local"
+    if isinstance(selected_spec, LocalBoxSearchSpec):
+        spec_kind = "local"
+    else:
+        spec_kind = "compound_profile" if selected_spec.is_compound else "profile"
     atomic_write_json(
         bootstrap_path,
         {

@@ -440,6 +440,7 @@ def test_dynamic_module_registration_and_arbitrary_target(tmp_path, monkeypatch)
         pkg=strict_pkg,
         allowed_modules=(f"{strict_pkg}.runner", f"{strict_pkg}.layers"),
         allowed_targets=(f"{strict_pkg}.layers:bias",),
+        create_module_prefixes=(strict_pkg,),
     )
     strict_box = Box(strict_lab)
     try:
@@ -450,7 +451,13 @@ def test_dynamic_module_registration_and_arbitrary_target(tmp_path, monkeypatch)
         assert _hit_hook_count(runner_cls.step_tokens.__code__) == 0
         assert _hit_hook_count(runner_cls.pool.__code__) == 0
         assert _ok(strict_box.source(s_runner), "restart_required")
-        assert _ok(strict_box.source(s_extra), "restart_required")
+        assert _ok(strict_box.source(s_extra), "binding_mismatch")
+        outsider = PatchSpec(
+            "outside", s_extra, strict_box.identity.instance_id, strict_box.identity.generation,
+            source_hash(EXTRA_SOURCE), ("helper",), EXTRA_SOURCE.replace("100", "200"),
+        )
+        assert _ok(strict_box.install(outsider), "restart_required")
+        assert sys.modules[s_extra].helper(1) == 101
 
         # Layers module registered ONLY bias; non-target functions stay out of bindings/__code__.
         assert set(strict_lab.service.endpoint.log.modules[s_layers].bindings) == {"bias"}
@@ -2049,3 +2056,25 @@ def test_eager_worker_creates_only_an_enrolled_module(tmp_path, monkeypatch):
         assert result["output"]["token_ids"] == [29, 30, 31]
         _ok(box.uninstall())
         assert leaf not in sys.modules and "staged" not in vars(sys.modules[package])
+
+
+def test_create_root_preserves_existing_module_target_allowlist(tmp_path, monkeypatch):
+    pkg = f"fake_ascend_{uuid4().hex[:8]}"
+    lab, _, _, layers, _ = _build_stack(
+        tmp_path, monkeypatch, pkg=pkg,
+        allowed_targets=(f"{pkg}.layers:bias",), create_module_prefixes=(pkg,),
+    )
+    with closing(Box(lab)) as box:
+        assert set(_ok(box.source(layers))["bindings"]) == {"bias"}
+        denied = _patch_for(box, layers, "denied", "* 2", "* 3", ("LinearLayer.project",))
+        _ok(box.install(denied), "restart_required")
+
+        helper = f"{pkg}.staged"
+        create = PatchSpec(
+            "create", helper, box.identity.instance_id, box.identity.generation, None, (),
+            "def offset(value):\n    return value + 1\n", action="create",
+        )
+        _ok(box.install(create))
+        _ok(box.install(_patch_for(box, helper, "edit", "+ 1", "+ 2", ("offset",))))
+        assert sys.modules[helper].offset(1) == 3
+        _ok(box.uninstall("create"))

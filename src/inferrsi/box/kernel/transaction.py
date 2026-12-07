@@ -184,6 +184,7 @@ class TransactionLog:
         self.module_resolver = module_resolver
         self.create_module_policy = create_module_policy
         self.allowed_target = allowed_target
+        self.allowed_created_target = allowed_target
         self.allowed_import = allowed_import or (lambda _: False)
         self.stack: list[Installed] = []
         self._id_namespace = uuid4()
@@ -262,8 +263,8 @@ class TransactionLog:
                 package=package,
                 allow_target=(
                     None
-                    if self.allowed_target is None
-                    else lambda target, name=name: self.allowed_target(name, target)
+                    if self.allowed_created_target is None
+                    else lambda target, name=name: self.allowed_created_target(name, target)
                 ),
             )
         return created

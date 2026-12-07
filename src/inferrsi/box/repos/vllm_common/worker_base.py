@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -14,7 +15,7 @@ from ...endpoint import Endpoint
 from ...kernel import jit, syntax
 from ...kernel.swap import ManagedModule, discover_targets
 from ...kernel.witness import WitnessWindow, capture_snapshot
-from ...patch import install_rebuild, install_specs, module_role, uninstall_rebuild
+from ...patch import install_rebuild, install_specs, module_key, module_role, uninstall_rebuild
 from ...protocol import (
     MUTATIONS,
     BoxError,
@@ -101,7 +102,7 @@ class WorkerService:
         self._clear_mutation_state()
         snapshot = getattr(backend, "snapshot_active_branch", None)
         self.branch = snapshot() if snapshot and role == "worker" else None
-        initial_modules = self._initial_modules() if role == "worker" else {}
+        initial_modules = self._initial_modules()
         self.endpoint = Endpoint(
             identity,
             initial_modules,
@@ -109,14 +110,15 @@ class WorkerService:
             self.state,
             module_resolver=self._resolve_module,
             create_module_policy=self._create_module_path,
-            allowed_target=config.is_target_allowed,
-            allowed_import=config.is_module_allowed,
+            allowed_target=self._target_allowed,
+            allowed_import=lambda name: config.is_module_allowed(self._policy_key(name)),
             repair_root={
                 "model_runner": self.runner,
                 "vllm_config": getattr(worker, "vllm_config", None),
             },
             observe_check=self._observed,
         )
+        self.endpoint.log.allowed_created_target = partial(self._target_allowed, created=True)
 
     def _boot_candidates(self) -> list[str]:
         targets = self.config.allowed_targets or ()
@@ -128,6 +130,12 @@ class WorkerService:
         return list(dict.fromkeys(name for name in raw if name and name in sys.modules))
 
     def _initial_modules(self) -> dict[str, ManagedModule]:
+        if self.config.preload_core_modules is not None:
+            names = (self.config.preload_modules if self.role == "worker"
+                     else self.config.preload_core_modules)
+            return {name: self._resolve_module(name, instrument=True) for name in names}
+        if self.role == "core":
+            return {}
         modules: dict[str, ManagedModule] = {}
         for name in self.config.preload_modules:
             if name not in modules:
@@ -180,8 +188,16 @@ class WorkerService:
             self.observed_paths[top_pkg] = str(root)
         return root
 
+    def _policy_key(self, name):
+        if self.config.preload_core_modules is None:
+            return name
+        return module_key(self.role, name)
+
+    def _target_allowed(self, name, target, *, created=False):
+        return self.config.is_target_allowed(self._policy_key(name), target, created=created)
+
     def _create_module_path(self, name):
-        if not self.config.is_module_allowed(name):
+        if not self.config.is_module_allowed(self._policy_key(name), create=True):
             raise BoxError("restart_required", "new module is outside the configured module policy")
         top, *parts = name.split(".")
         package = sys.modules.get(top)
@@ -197,7 +213,10 @@ class WorkerService:
     def _resolve_module(
         self, module_name: str, *, instrument: bool = False, strict: bool = True
     ) -> ManagedModule | None:
-        if not self.config.is_module_allowed(module_name):
+        key = self._policy_key(module_name)
+        if not self.config.is_module_allowed(key):
+            if module_name in sys.modules and self.config.is_module_allowed(key, create=True):
+                raise BoxError("binding_mismatch", f"unregistered module {module_name!r} is loaded")
             raise BoxError(
                 "restart_required",
                 f"module {module_name!r} is outside the configured module policy",
@@ -215,7 +234,7 @@ class WorkerService:
         targets = discover_targets(
             source_root,
             module,
-            allow_target=lambda target: self.config.is_target_allowed(module_name, target),
+            allow_target=lambda target: self._target_allowed(module_name, target),
             branch=self.branch,
         )
         if not targets:
@@ -232,7 +251,7 @@ class WorkerService:
             module,
             targets,
             instrument=instrument,
-            allow_target=lambda name: self.config.is_target_allowed(module_name, name),
+            allow_target=lambda name: self._target_allowed(module_name, name),
             branch=self.branch,
         )
 
@@ -242,13 +261,18 @@ class WorkerService:
         for patch in install_specs(command.payload)[1]:
             if patch.role not in {self.role, "all"}:
                 continue
-            if not self.config.is_module_allowed(patch.module):
+            managed = self.endpoint.log.modules.get(patch.module)
+            if managed is None and not self.config.is_module_allowed(
+                self._policy_key(patch.module), create=patch.action == "create",
+            ):
                 raise BoxError(
                     "restart_required",
                     f"module {patch.module!r} is outside the configured module policy",
                 )
             for target in patch.targets:
-                if not self.config.is_target_allowed(patch.module, target):
+                allowed = (managed.allow_target(target) if managed is not None
+                           else self._target_allowed(patch.module, target))
+                if not allowed:
                     raise BoxError(
                         "restart_required",
                         f"target '{patch.module}:{target}' is outside allowed_targets",

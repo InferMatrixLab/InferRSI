@@ -15,6 +15,7 @@ from .core_hook import SOCKET_ENV, remaining
 
 WINDOW_HEADER = b"x-inferrsi-box-window"
 STAGE_ID_HEADER = b"x-inferrsi-box-stage-id"
+ARTIFACT_ID_HEADER = b"x-inferrsi-box-artifact-id"
 ACTIVATION_ID_HEADER = b"x-inferrsi-box-activation-id"
 REQUEST_ID_HEADER = b"x-inferrsi-box-request-id"
 ALWAYS_OPEN = {"/health", "/metrics"}
@@ -114,6 +115,7 @@ class Admission:
         generation: int,
         limit: int,
         deadline_epoch: float,
+        artifact_id: str | None = None,
     ) -> None:
         with self._ledger_lock():
             self.stage_log.write_bytes(b"")
@@ -122,6 +124,7 @@ class Admission:
                     "stage_id": stage_id,
                     "activation_id": activation_id,
                     "generation": generation,
+                    **({"artifact_id": artifact_id} if artifact_id is not None else {}),
                     "limit": limit,
                     "deadline_epoch": deadline_epoch,
                 },
@@ -205,6 +208,7 @@ class Admission:
             "limit": int(spec["limit"]),
             "deadline_epoch": deadline_epoch,
             "request_id": uuid4().hex,
+            **({"artifact_id": spec["artifact_id"]} if "artifact_id" in spec else {}),
         }
 
     def begin_stage_commit(self, ticket: dict, *, route: str, status: int) -> bool:
@@ -217,6 +221,7 @@ class Admission:
                 spec is None
                 or spec.get("stage_id") != ticket["stage_id"]
                 or spec.get("activation_id") != ticket["activation_id"]
+                or spec.get("artifact_id") != ticket.get("artifact_id")
                 or spec.get("generation") != ticket["generation"]
                 or time.time() > float(spec.get("deadline_epoch", 0.0))
             ):
@@ -230,6 +235,7 @@ class Admission:
                 "activation_id": ticket["activation_id"],
                 "generation": ticket["generation"],
                 "request_id": ticket["request_id"],
+                **({"artifact_id": ticket["artifact_id"]} if "artifact_id" in ticket else {}),
                 "route": route,
                 "status": status,
             }
@@ -375,6 +381,9 @@ class BoxAdmissionMiddleware:
                                 ),
                                 (REQUEST_ID_HEADER, stage_ticket["request_id"].encode("ascii")),
                             ]
+                            if "artifact_id" in stage_ticket:
+                                artifact = stage_ticket["artifact_id"].encode("ascii")
+                                extra.append((ARTIFACT_ID_HEADER, artifact))
                             message = {
                                 **message,
                                 "headers": [*list(message.get("headers", ())), *extra],
