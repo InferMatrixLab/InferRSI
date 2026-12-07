@@ -464,7 +464,7 @@ the owner restores the authorization.
 
 ### Classifying a change
 
-Use the six area descriptions in the [label manifest](../.github/labels.json).
+Use the area descriptions in the [label manifest](../.github/labels.json).
 For example, a CLI exposing a new benchmark contract touches both `area:apps` and
 `area:benchmark`. No primary area is required. PRs describe purpose through
 `Refs #N`, the change and its verification. Check the current diff when assigning
