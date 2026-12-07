@@ -1,5 +1,5 @@
 ---- MODULE RunStoreReentry ----
-EXTENDS Integers, Sequences, TLC
+EXTENDS Integers, Sequences
 
 CONSTANT Mode
 VARIABLE s
@@ -96,14 +96,19 @@ Retry(caller, digest, lock) ==
                          s.registrations, result = "Claim"),
                   !.registrations = IF result = "Claim" THEN @ + 1 ELSE @]
 
-Next ==
+InternalNext ==
     \/ \E caller \in 1..2: BeginRegistration(caller)
-    \/ CommitRegistration \/ ReturnClaim
+    \/ CommitRegistration
     \/ \E kind \in RecordKinds: BeginAppend(kind)
     \/ CommitAppend \/ ReadBack \/ IssueRef
     \/ Crash \/ Release \/ LoseFinishedPayload
+
+CallNext ==
+    \/ ReturnClaim
     \/ \E caller \in 1..2, digest \in {"same", "different"}, lock \in LockProbes:
           Retry(caller, digest, lock)
+
+Next == InternalNext \/ CallNext
 
 Spec == Init /\ [][Next]_s
 
@@ -135,13 +140,10 @@ StableRetry == s.call.registrations = 1 =>
     /\ ~s.call.newOwner
     /\ s.call.version = s.version /\ s.call.registrations = s.registrations
 
-(* The observer compares one ordered call projection: fixture checkpoint,
-   pre-call facts, actual response, and post-call durable facts. *)
-PrintProjection ==
-    LET c == s.call IN
-        Mode # "Reference" \/ c = NoCall \/
-          PrintT(<<"D021", c.checkpoint, c.kind, c.lock, c.digest, c.outcome,
-                   c.version, c.ref, s.version, c.registrations, s.registrations,
-                   IF c.newOwner THEN "new" ELSE "same">>)
+ProjectCall(state) ==
+    LET c == state.call IN
+        <<c.checkpoint, c.kind, c.lock, c.digest, c.outcome,
+          c.version, c.ref, state.version, c.registrations, state.registrations,
+          IF c.newOwner THEN "new" ELSE "same">>
 
 ====

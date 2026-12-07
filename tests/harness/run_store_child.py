@@ -153,6 +153,22 @@ def _read(params: dict) -> int:
     return 0
 
 
+def _publish_held_record(claim, attempt, digest, work, kind, version, checkpoint) -> None:
+    receipt = None
+    if kind != "none":
+        phase = {"unknown": "running", "recovery": "recovery_required"}.get(kind, kind)
+        payload = make_payload(attempt, digest, version, phase)
+        if kind == "unknown":
+            payload["side_effect_unknown"] = True
+        committed = claim.commit(payload)
+        receipt = {
+            "record_ref": committed.record_ref,
+            "payload_sha256": hashlib.sha256(committed.payload_bytes).hexdigest(),
+        }
+    (work / "owner-result.json").write_text(json.dumps(receipt), encoding="utf-8")
+    (work / checkpoint).touch()
+
+
 def main(scenario: str, params_path: str) -> int:
     params = json.loads(Path(params_path).read_text(encoding="utf-8"))
     if scenario == "read":
@@ -190,20 +206,10 @@ def main(scenario: str, params_path: str) -> int:
         return 1
     claim = store.claim(attempt, digest)
     if scenario == "hold":
-        kind = params["kind"]
-        receipt = None
-        if kind != "none":
-            phase = {"unknown": "running", "recovery": "recovery_required"}.get(kind, kind)
-            payload = make_payload(attempt, digest, 1, phase)
-            if kind == "unknown":
-                payload["side_effect_unknown"] = True
-            committed = claim.commit(payload)
-            receipt = {
-                "record_ref": committed.record_ref,
-                "payload_sha256": hashlib.sha256(committed.payload_bytes).hexdigest(),
-            }
-        (work / "owner-result.json").write_text(json.dumps(receipt), encoding="utf-8")
-        (work / "ready").touch()
+        _publish_held_record(claim, attempt, digest, work, params["kind"], 1, "ready")
+        if params.get("advance_to_finished"):
+            _wait_for(work / "advance")
+            _publish_held_record(claim, attempt, digest, work, "finished", 2, "finished")
         _wait_for(work / "release")
         claim.release()
         return 0
