@@ -132,7 +132,7 @@ run_session() {
     --quality-command "$QUALITY" \
     --metric-key gate_ratio --metric-unit ratio --direction minimize \
     --quality-key passed \
-    --quality-benchmark "$("$H3_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["dataset"])' "$H3_PROTOCOL/quality-policy.json")" \
+    --quality-benchmark "$("$H3_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["dataset"])' "$NIGHT_PROTOCOL/quality-policy.json")" \
     --scope "4 GPU, every scenario in workload.json, client e2e" \
     --min-improvement-pct "$IMPROVEMENT" \
     --warmups 0 --repetitions 1 --decision point --round-mode up_to \

@@ -294,6 +294,10 @@ def test_the_driver_stages_caps_then_freezes_the_reviewed_protocol(tmp_path):
     stamp = "20261205-010000"
     env = driver_env(tmp_path, campaign, model, stamp)
     env["H3_REFERENCE_GUARD"] = str(guard)
+    # A private source copy, so a later edit of the source cannot touch the example tree.
+    source = tmp_path / "source-protocol"
+    shutil.copytree(PROTOCOL, source)
+    env["H3_PROTOCOL"] = str(source)
 
     staged_run = subprocess.run(["bash", str(DRIVER)], env=env, cwd=tmp_path,
                                 capture_output=True, text=True)
@@ -314,7 +318,7 @@ def test_the_driver_stages_caps_then_freezes_the_reviewed_protocol(tmp_path):
         '--reference "{baseline}" --result "{result}" --model-root "' + str(model) + '" '
         '--tier "strict"')
     dataset = json.loads(
-        (PROTOCOL / "quality-policy.json").read_text(encoding="utf-8"))["dataset"]
+        (staged / "quality-policy.json").read_text(encoding="utf-8"))["dataset"]
     argv = [
         "session", "start", "project", "--session", str(tmp_path / "calibration-session"),
         "--repo", str(repo), "--include", "vllm_omni",
@@ -336,10 +340,20 @@ def test_the_driver_stages_caps_then_freezes_the_reviewed_protocol(tmp_path):
     env["H3_TARGET_REVIEW"] = invocation[invocation.index("--target-review") + 1]
     env["H3_INTAKE"] = invocation[invocation.index("--intake") + 1]
 
+    # The review is calibrated against the staged copy. Editing the source protocol after
+    # that point must not change what the launch records, or the recorded benchmark would
+    # name a dataset the scoring protocol no longer uses.
+    policy = json.loads((source / "quality-policy.json").read_text(encoding="utf-8"))
+    policy["dataset"] = "edited-after-staging"
+    write_json(source / "quality-policy.json", policy)
+
     started = subprocess.run(["bash", str(DRIVER)], env=env, cwd=tmp_path,
                              capture_output=True, text=True)
     assert started.returncode == 0, started.stderr
-    assert (campaign / f"session-{stamp}").is_dir()
+    session = campaign / f"session-{stamp}"
+    assert session.is_dir()
+    plan = json.loads((session / "plan.json").read_text(encoding="utf-8"))
+    assert plan["evaluation_settings"]["quality_benchmark"] == dataset
 
 
 def run_night(tmp_path, campaign, protocol, stamp, state):
