@@ -1929,17 +1929,17 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
             pending["alternatives"] = list(alternatives)
         if selection_reason is not None:
             pending["selection_reason"] = selection_reason
+        if not final and static_round.enabled(plan):
+            pending["attempt_id"] = attempt_id
+        static_round.begin(root, plan, pending, deadline)
         if continuation is not None:
-            if pending["started_at"] >= deadline:
+            if time.time() >= deadline:
                 shutil.rmtree(directory)
                 raise ValueError("Cannot continue campaign (search_time_exhausted)")
             pending["continuation"] = continuation
             state["state"] = "active"
             state.pop("settled_at", None)
             state.pop("stop_reason", None)
-        if not final and static_round.enabled(plan):
-            pending["attempt_id"] = attempt_id
-        static_round.begin(root, plan, pending, deadline)
         state["pending"] = pending
         if final:
             state["stop_reason"] = reason or "fixed_round_budget_completed"

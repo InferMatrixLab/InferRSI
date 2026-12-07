@@ -219,26 +219,31 @@ def test_continuation_start_requires_up_to_abba_project(project, capsys, mode, c
     assert not project[3].exists()
 
 
-def test_continuation_rechecks_budget_after_retention(project, capsys, monkeypatch):
+@pytest.mark.parametrize(("owner", "operation"), [
+    (_state.candidates, "retain"),
+    (_state.static_round, "begin"),
+], ids=["retention", "static-check-preparation"])
+def test_continuation_rechecks_budget_before_admission(project, capsys, monkeypatch,
+                                                       owner, operation):
     root = project[3]
     _, first = _failed_final(project, capsys)
     _next_candidate(project)
     plan, state, _ = read_session_records(root)
     cutoff = state["deadline"] - plan["final_reserve_seconds"]
     clock = cutoff - 1
-    retain = _state.candidates.retain
+    prepare = getattr(owner, operation)
 
-    def retain_until_cutoff(*args, **kwargs):
+    def prepare_until_cutoff(*args, **kwargs):
         nonlocal clock
-        fingerprint = retain(*args, **kwargs)
+        result = prepare(*args, **kwargs)
         clock = cutoff
-        return fingerprint
+        return result
 
     def reject_execution(*args):
         pytest.fail("Candidate reached the executor after the search cutoff")
 
     monkeypatch.setattr(_state, "time", SimpleNamespace(time=lambda: clock))
-    monkeypatch.setattr(_state.candidates, "retain", retain_until_cutoff)
+    monkeypatch.setattr(owner, operation, prepare_until_cutoff)
     monkeypatch.setattr(executor, "execute_ordinary", reject_execution)
     control = (root / "state.json").read_bytes()
     attempts = sorted(root.glob("rounds/*/attempt-*"))

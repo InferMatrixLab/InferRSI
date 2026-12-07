@@ -328,8 +328,12 @@ Python 调用者从 `inferrsi.harness.analyzer` 导入 `diagnosis_draft`，从
 可提交一次显式续跑。固定轮次模式在独立终评前已用完全部轮次，因此不支持续跑。
 
 ```bash
-inferrsi session round --directory <campaign-dir> --candidate <editable-project> \
-  --hypothesis '<what-and-why>' --continue-after-final <current-final-attempt-id> \
+campaign_dir='<campaign-dir>'
+editable_project='<editable-project>'
+final_attempt_id='<current-final-attempt-id>'
+
+inferrsi session round --directory "$campaign_dir" --candidate "$editable_project" \
+  --hypothesis '<what-and-why>' --continue-after-final "$final_attempt_id" \
   --continuation-reason '<why-search-continues>'
 ```
 
