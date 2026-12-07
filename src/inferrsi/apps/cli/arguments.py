@@ -1132,6 +1132,10 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     session = commands.add_parser("session", help="Run a managed project or benchmark session")
     stages = session.add_subparsers(dest="session_action", required=True)
     _optimization_actions(stages, project=True, typed_start=True)
+    ticket = stages.add_parser("indexer-ticket", help="Operate on a delegated local Find ticket")
+    ticket.add_argument("operation", choices=("prepare", "commit", "cancel"))
+    ticket.add_argument("--session", type=Path, required=True)
+    ticket.add_argument("--ticket", required=True)
 
     evidence = commands.add_parser("evidence", help="Manage manual optimization evidence")
     actions = evidence.add_subparsers(dest="evidence_action", required=True)
@@ -1195,6 +1199,8 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         "find",
         help="Find knowledge for a question and return commands to read the hits",
     )
+    find.add_argument("--delegate-indexer", action="store_true",
+                      help="Issue a ticket for host-delegated local Find in an ordinary session")
     find.add_argument("query", nargs="?", help="Describe the problem in your own words")
     if historical:
         find.add_argument("--model")
