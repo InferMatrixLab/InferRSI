@@ -572,10 +572,14 @@ def test_release_old_and_uninstall_rebuild_wire_and_compat_contracts(tmp_path):
 def test_release_old_tears_down_active_and_stacked_graphs_before_capture(tmp_path, monkeypatch):
     import importlib
     import sys
+    from itertools import count
     from time import monotonic
 
+    sentinel_tokens = count(1)
+
     class Sentinel:
-        pass
+        def __init__(self):
+            self.token = next(sentinel_tokens)
 
     reset_observations: list[dict[str, bool]] = []
 
@@ -680,7 +684,7 @@ def test_release_old_tears_down_active_and_stacked_graphs_before_capture(tmp_pat
         tracked["base_pool"] = weakref.ref(engine.manager.pool)
         tracked["base_hidden"] = weakref.ref(engine.manager.hidden_states)
         tracked["base_workspace_1"] = weakref.ref(engine.params.workspaces[1])
-        base_pool_id = id(engine.manager.pool)
+        base_pool_token = engine.manager.pool.token
         del graph
 
         def make_command(op, op_id, payload, expected):
@@ -713,7 +717,7 @@ def test_release_old_tears_down_active_and_stacked_graphs_before_capture(tmp_pat
         tracked["p1_pool"] = weakref.ref(engine.manager.pool)
         tracked["p1_hidden"] = weakref.ref(engine.manager.hidden_states)
         tracked["p1_workspace"] = weakref.ref(engine.params.workspaces[1])
-        p1_pool_id = id(engine.manager.pool)
+        p1_pool_token = engine.manager.pool.token
         engine.last_payload = None
         del p1_graph
         events.clear()
@@ -770,7 +774,7 @@ def test_release_old_tears_down_active_and_stacked_graphs_before_capture(tmp_pat
         assert g2["freed_graphs_count"] == 3
         assert g2["teardown_memory_before"] == {"allocated": 1}
         assert g2["teardown_memory_after"] == {"allocated": 0}
-        assert id(engine.manager.pool) not in {base_pool_id, p1_pool_id}
+        assert engine.manager.pool.token not in {base_pool_token, p1_pool_token}
 
         # Track p2 objects, then uninstall p1 (pops both p1 and p2 -> released=True -> eager).
         p2_graph = next(iter(engine.graphs.values()))
@@ -778,7 +782,7 @@ def test_release_old_tears_down_active_and_stacked_graphs_before_capture(tmp_pat
         tracked["p2_payload"] = weakref.ref(engine.last_payload)
         tracked["p2_pool"] = weakref.ref(engine.manager.pool)
         tracked["p2_hidden"] = weakref.ref(engine.manager.hidden_states)
-        p2_pool_id = id(engine.manager.pool)
+        p2_pool_token = engine.manager.pool.token
         engine.last_payload = None
         del p2_graph
         events.clear()
@@ -833,8 +837,9 @@ def test_release_old_tears_down_active_and_stacked_graphs_before_capture(tmp_pat
         r3 = decode(service.group_commit(cmd3, False))
         assert r3["code"] == "ok"
         assert service.group_finalize(cmd3) is True
-        p3_pool_id = id(engine.manager.pool)
-        assert p3_pool_id not in {base_pool_id, p1_pool_id, p2_pool_id}
+        p3_pool_token = engine.manager.pool.token
+        p3_pool_ref = weakref.ref(engine.manager.pool)
+        assert p3_pool_token not in {base_pool_token, p1_pool_token, p2_pool_token}
 
         id4 = Identity.parse(r3["identity"])
         cmd_undo_recap = make_command(
@@ -849,7 +854,13 @@ def test_release_old_tears_down_active_and_stacked_graphs_before_capture(tmp_pat
         assert service.group_finalize(cmd_undo_recap) is True
         assert r_undo_recap["details"]["graphs"]["captured_sizes"] == [1]
         assert r_undo_recap["details"]["graphs"]["pool_reused"] is False
-        assert id(engine.manager.pool) not in {base_pool_id, p1_pool_id, p2_pool_id, p3_pool_id}
+        assert p3_pool_ref() is None
+        assert engine.manager.pool.token not in {
+            base_pool_token,
+            p1_pool_token,
+            p2_pool_token,
+            p3_pool_token,
+        }
         assert engine.manager.run_fullgraph(stale_desc) == 1
     finally:
         sys.modules.pop(mod_name, None)
