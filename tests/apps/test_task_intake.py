@@ -1285,3 +1285,392 @@ def test_legacy_open_token_must_be_reissued_but_settled_answers_keep_provenance(
     record, _ = ask(record, spec)
     reply = intake.answer(record, spec, question_id=card_id(record, key), value="latency")
     assert reply["fields"][key]["status"] == "confirmed"
+
+
+def _sample_box_local_spec() -> dict:
+    return {
+        "device": "cpu-local-device",
+        "module": "engine",
+        "module_path": "engine.py",
+        "targets": ["predict"],
+        "workload": "predict",
+        "workload_input": 1,
+        "reset_items": ["requests"],
+        "warmup_requests": 1,
+        "participant": "cpu-local-process",
+    }
+
+
+def _box_stage_patch(kind: str) -> dict:
+    if kind == "registered_profile":
+        return {"box_search_profile": "sha256:" + "a" * 64}
+    if kind == "registered_profile_explicit":
+        return {
+            "box_enrollment_mode": "registered_profile",
+            "box_search_profile": "sha256:" + "a" * 64,
+        }
+    if kind == "ad_hoc_local_search_only":
+        return {
+            "box_enrollment_mode": "ad_hoc_local_search_only",
+            "box_local_spec": _sample_box_local_spec(),
+        }
+    raise ValueError(f"Unknown box patch kind: {kind}")
+
+
+def _managed_sequential_start(service_campaign, *, staged: bool = False):
+    if staged:
+        configure_stages(service_campaign)
+    arguments = list(service_campaign["start"])
+    if "--evaluation-mode" in arguments:
+        option = arguments.index("--evaluation-mode")
+        del arguments[option:option + 2]
+    guard = {"max_rounds_without_refresh": 3}
+    config = json.loads(service_campaign["config"].read_text(encoding="utf-8"))
+    config["reference_guard"] = guard
+    service_campaign["config"].write_text(json.dumps(config), encoding="utf-8")
+    formal_path = None
+    if staged:
+        formal_path = service_campaign["config"].parent / "protocol/formal.json"
+        formal = json.loads(formal_path.read_text(encoding="utf-8"))
+        formal["reference_guard"] = guard
+        formal_path.write_text(json.dumps(formal), encoding="utf-8")
+    return arguments, service_campaign["config"], formal_path
+
+
+def test_omitted_box_opt_in_leaves_non_box_cards_summary_and_brief_unchanged():
+    spec = spec_for()
+    non_box_spec = {
+        **spec,
+        "fields": [
+            field for field in spec["fields"]
+            if field["path"] not in (intake.HOT_RELOAD_BOX, intake.BOX_ENROLLMENT_MODE)
+        ],
+    }
+    records = [
+        intake.new_record("task-performance", record_id="intake-empty"),
+        build(set(PARTIAL["fields"]["values"])),
+        build(set(ALL_VALUES) - {"protocol.profiling"}),
+        build(),
+    ]
+    for record in records:
+        actual_view = intake.evaluate(record, spec)
+        baseline_view = intake.evaluate(record, non_box_spec)
+        assert actual_view["questions"] == baseline_view["questions"]
+        assert actual_view["blockers"] == baseline_view["blockers"]
+        assert actual_view["task_brief"] == baseline_view["task_brief"]
+        actual_summary = intake.summary(record, spec)
+        baseline_summary = intake.summary(record, non_box_spec)
+        assert actual_summary["unknown"] == baseline_summary["unknown"]
+        assert intake.HOT_RELOAD_BOX not in actual_summary["unknown"]
+        assert intake.BOX_ENROLLMENT_MODE not in actual_summary["unknown"]
+    complete_view = intake.evaluate(build(), spec)
+    assert "box_screening" not in complete_view["task_brief"]
+    assert intake.HOT_RELOAD_BOX not in complete_view["task_brief"]["conditions"]
+    assert intake.BOX_ENROLLMENT_MODE not in complete_view["task_brief"]["conditions"]
+
+    explicit_off = intake.set_fields(build(), spec, {intake.HOT_RELOAD_BOX: "off"}, source="prompt")
+    off_view = intake.evaluate(explicit_off, spec)
+    assert off_view["brief_review"] == "awaiting_confirmation"
+    assert "box_screening" not in off_view["task_brief"]
+    assert off_view["task_brief"]["conditions"][intake.HOT_RELOAD_BOX] == "off"
+    assert intake.BOX_ENROLLMENT_MODE not in off_view["task_brief"]["conditions"]
+    assert intake.BOX_ENROLLMENT_MODE not in intake.summary(explicit_off, spec)["unknown"]
+
+
+@pytest.mark.parametrize(
+    "source", ["repo_inspection", "workspace", "derived", "default", "task_file"]
+)
+def test_non_user_source_cannot_silently_enable_box_screen_only(tmp_path, source):
+    spec = spec_for()
+    record = intake.set_fields(build(), spec, {intake.HOT_RELOAD_BOX: "screen_only"}, source=source)
+    assert record["fields"][intake.HOT_RELOAD_BOX]["status"] == "assumed"
+    record, view = ask(record, spec)
+    assert view["task_brief"] is None
+    assert view["complete"] is False
+    assert view["allowed_next"] == ["read_only_preparation"]
+    assert [q["field"] for q in view["questions"]] == [intake.HOT_RELOAD_BOX]
+
+    # Forging confirmed status on disk with a non-user source must be downgraded on read.
+    tampered = json.loads(json.dumps(record))
+    tampered["fields"][intake.HOT_RELOAD_BOX]["status"] = "confirmed"
+    tampered["complete"] = True
+    tampered_path = tmp_path / f"tampered-{source}.json"
+    task_intake.write_record(tampered_path, tampered)
+    gate, reconciled = task_intake.campaign_gate(tampered_path)
+    assert gate["status"] == "blocked"
+    assert gate["task_brief"] is None
+    assert reconciled["fields"][intake.HOT_RELOAD_BOX]["status"] == "assumed"
+
+    declined = intake.answer(
+        record, spec, question_id=card_id(record, intake.HOT_RELOAD_BOX), value="off"
+    )
+    declined_view = intake.evaluate(declined, spec)
+    assert declined_view["brief_review"] == "awaiting_confirmation"
+    assert "box_screening" not in declined_view["task_brief"]
+
+    opted = intake.set_fields(
+        build(), spec, {intake.HOT_RELOAD_BOX: "screen_only"}, source="prompt"
+    )
+    suggested_mode = intake.set_fields(
+        opted, spec, {intake.BOX_ENROLLMENT_MODE: "ad_hoc_local_search_only"}, source=source
+    )
+    assert suggested_mode["fields"][intake.BOX_ENROLLMENT_MODE]["status"] == "assumed"
+    mode_view = intake.evaluate(suggested_mode, spec)
+    assert mode_view["task_brief"] is None
+    assert [q["field"] for q in mode_view["questions"]] == [intake.BOX_ENROLLMENT_MODE]
+
+
+@pytest.mark.parametrize("stage", ["initial", "formal"])
+@pytest.mark.parametrize("hot_reload_override", [None, "off"])
+@pytest.mark.parametrize("box_patch", [
+    {"box_search_profile": "sha256:" + "a" * 64},
+    {"box_enrollment_mode": "ad_hoc_local_search_only", "box_local_spec": _sample_box_local_spec()},
+    {"box_enrollment_mode": "registered_profile"},
+    {"box_resident": {"enabled": True, "idle_timeout_seconds": 60}},
+])
+def test_unapproved_box_config_blocked_in_initial_and_transition_stage(
+    campaign, capsys, stage, hot_reload_override, box_patch,  # noqa: F811
+):
+    staged = stage == "formal"
+    arguments, initial_path, formal_path = _managed_sequential_start(campaign, staged=staged)
+    target_path = formal_path if staged else initial_path
+    target = json.loads(target_path.read_text(encoding="utf-8"))
+    target.update(box_patch)
+    target_path.write_text(json.dumps(target), encoding="utf-8")
+
+    arguments = calibrated_start(arguments)
+    overrides = ({intake.HOT_RELOAD_BOX: hot_reload_override}
+                 if hot_reload_override is not None else None)
+    record = write_start_record(arguments, overrides=overrides)
+    assert cli.main([*arguments, "--intake", str(record), "--prepare-intake"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "blocked"
+    assert result["reason"] == "launch_conflict"
+    assert len(result["conflicts"]) == 1
+    conflict = result["conflicts"][0]
+    assert conflict["field"] == intake.HOT_RELOAD_BOX
+    assert conflict["approved"] == "off"
+    assert conflict["stage"] == ("formal" if staged else "initial")
+    assert not campaign["root"].exists()
+
+
+@pytest.mark.parametrize("mode", ["registered_profile", "ad_hoc_local_search_only"])
+def test_explicit_box_screen_only_requires_enrollment_mode_and_discloses_in_brief(mode):
+    spec = spec_for()
+    baseline_id = intake.evaluate(build(), spec)["task_brief"]["id"]
+    record = intake.set_fields(
+        build(), spec, {intake.HOT_RELOAD_BOX: "screen_only"}, source="prompt"
+    )
+    record, view = ask(record, spec)
+    assert view["task_brief"] is None
+    assert view["complete"] is False
+    assert view["allowed_next"] == ["read_only_preparation"]
+    question, = view["questions"]
+    assert question["field"] == intake.BOX_ENROLLMENT_MODE
+    assert [option["value"] for option in question["options"]] == [
+        "registered_profile", "ad_hoc_local_search_only",
+    ]
+    assert intake.BOX_ENROLLMENT_MODE in intake.summary(record, spec)["unknown"]
+
+    record = intake.answer(record, spec, question_id=question["id"], value=mode)
+    record, view = ask(record, spec)
+    assert view["brief_review"] == "awaiting_confirmation"
+    brief = view["task_brief"]
+    assert brief["id"] != baseline_id
+    assert brief["conditions"][intake.HOT_RELOAD_BOX] == "screen_only"
+    assert brief["conditions"][intake.BOX_ENROLLMENT_MODE] == mode
+    disclosure = brief["box_screening"]
+    assert disclosure["mode"] == "screen_only"
+    assert disclosure["enrollment_mode"] == mode
+    assert disclosure["qualification"] == "search_only"
+    assert disclosure["no_silent_downgrade"] is True
+    assert disclosure["cold_baseline_required"] is True
+    assert disclosure["cold_final_required"] is True
+    assert mode in disclosure["summary"]
+    assert "Box screening:" in task_intake.render(view)
+
+    approved = intake.answer(record, spec, question_id=brief["id"], value="approve")
+    final_view = intake.evaluate(approved, spec)
+    assert final_view["complete"] is True
+    assert final_view["brief_review"] == "approved"
+
+
+@pytest.mark.parametrize(("approved_mode", "initial_kind", "formal_kind"), [
+    ("registered_profile", "registered_profile", None),
+    ("registered_profile", "registered_profile_explicit", None),
+    ("ad_hoc_local_search_only", "ad_hoc_local_search_only", None),
+    ("registered_profile", "registered_profile", "registered_profile"),
+    ("ad_hoc_local_search_only", "ad_hoc_local_search_only", "ad_hoc_local_search_only"),
+    ("registered_profile", "registered_profile", "cold_only"),
+])
+def test_box_screen_only_launch_permits_matching_single_and_staged_configs(
+    campaign, capsys, approved_mode, initial_kind, formal_kind,  # noqa: F811
+):
+    staged = formal_kind is not None
+    arguments, initial_path, formal_path = _managed_sequential_start(campaign, staged=staged)
+    initial_cfg = json.loads(initial_path.read_text(encoding="utf-8"))
+    initial_cfg.update(_box_stage_patch(initial_kind))
+    initial_path.write_text(json.dumps(initial_cfg), encoding="utf-8")
+    if staged and formal_kind != "cold_only":
+        formal_cfg = json.loads(formal_path.read_text(encoding="utf-8"))
+        formal_cfg.update(_box_stage_patch(formal_kind))
+        formal_path.write_text(json.dumps(formal_cfg), encoding="utf-8")
+
+    launch = approved_start(
+        arguments,
+        overrides={
+            intake.HOT_RELOAD_BOX: "screen_only",
+            intake.BOX_ENROLLMENT_MODE: approved_mode,
+        },
+    )
+    gate, _ = task_intake.campaign_gate(Path(launch[-1]))
+    assert gate["task_brief"]["box_screening"]["enrollment_mode"] == approved_mode
+    assert gate["task_brief"]["box_screening"]["qualification"] == "search_only"
+    assert gate["task_brief"]["box_screening"]["no_silent_downgrade"] is True
+    assert gate["task_brief"]["box_screening"]["cold_final_required"] is True
+
+    assert cli.main(launch) == 0
+    started = json.loads(capsys.readouterr().out)
+    assert started["state"] == "needs_baseline"
+
+
+@pytest.mark.parametrize(("approved_mode", "stage", "bad_patch", "expected_actual"), [
+    (
+        "registered_profile", "initial",
+        _box_stage_patch("ad_hoc_local_search_only"), "ad_hoc_local_search_only",
+    ),
+    (
+        "registered_profile", "formal",
+        _box_stage_patch("ad_hoc_local_search_only"), "ad_hoc_local_search_only",
+    ),
+    (
+        "ad_hoc_local_search_only", "initial",
+        _box_stage_patch("registered_profile"), "registered_profile",
+    ),
+    (
+        "ad_hoc_local_search_only", "formal",
+        _box_stage_patch("registered_profile"), "registered_profile",
+    ),
+    (
+        "registered_profile", "initial",
+        {**_box_stage_patch("registered_profile"), "box_local_spec": _sample_box_local_spec()},
+        "conflicting_box_enrollment_policy",
+    ),
+    (
+        "ad_hoc_local_search_only", "formal",
+        {
+            **_box_stage_patch("ad_hoc_local_search_only"),
+            "box_search_profile": "sha256:" + "b" * 64,
+        },
+        "conflicting_box_enrollment_policy",
+    ),
+    (
+        "registered_profile", "initial",
+        {"box_enrollment_mode": "registered_profile"}, "missing_box_search_profile",
+    ),
+    (
+        "ad_hoc_local_search_only", "formal",
+        {"box_enrollment_mode": "ad_hoc_local_search_only"}, "missing_box_local_spec",
+    ),
+])
+def test_box_screen_only_launch_rejects_swapped_or_downgraded_stage_config(
+    campaign, capsys, approved_mode, stage, bad_patch, expected_actual,  # noqa: F811
+):
+    staged = stage == "formal"
+    arguments, initial_path, formal_path = _managed_sequential_start(campaign, staged=staged)
+    if staged:
+        initial_cfg = json.loads(initial_path.read_text(encoding="utf-8"))
+        initial_cfg.update(_box_stage_patch(approved_mode))
+        initial_path.write_text(json.dumps(initial_cfg), encoding="utf-8")
+        formal_cfg = json.loads(formal_path.read_text(encoding="utf-8"))
+        formal_cfg.update(bad_patch)
+        formal_path.write_text(json.dumps(formal_cfg), encoding="utf-8")
+    else:
+        initial_cfg = json.loads(initial_path.read_text(encoding="utf-8"))
+        initial_cfg.update(bad_patch)
+        initial_path.write_text(json.dumps(initial_cfg), encoding="utf-8")
+
+    arguments = calibrated_start(arguments)
+    record = write_start_record(
+        arguments,
+        overrides={
+            intake.HOT_RELOAD_BOX: "screen_only",
+            intake.BOX_ENROLLMENT_MODE: approved_mode,
+        },
+    )
+    assert cli.main([*arguments, "--intake", str(record), "--prepare-intake"]) == 2
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "blocked"
+    assert result["reason"] == "launch_conflict"
+    assert result["conflicts"] == [{
+        "field": intake.BOX_ENROLLMENT_MODE,
+        "approved": approved_mode,
+        "actual": expected_actual,
+        "stage": "formal" if staged else "initial",
+    }]
+    assert not campaign["root"].exists()
+
+
+def test_box_screen_only_rejects_missing_box_config_and_post_approval_stage_swap(
+    campaign, capsys,  # noqa: F811
+):
+    arguments, initial_path, formal_path = _managed_sequential_start(campaign, staged=True)
+    calibrated = calibrated_start(arguments)
+    overrides = {
+        intake.HOT_RELOAD_BOX: "screen_only",
+        intake.BOX_ENROLLMENT_MODE: "registered_profile",
+    }
+    record = write_start_record(calibrated, overrides=overrides)
+    # Neither stage configures Box while screen_only is requested.
+    assert cli.main([*calibrated, "--intake", str(record), "--prepare-intake"]) == 2
+    missing = json.loads(capsys.readouterr().out)
+    assert missing["reason"] == "launch_conflict"
+    assert missing["conflicts"] == [{
+        "field": intake.HOT_RELOAD_BOX,
+        "approved": "screen_only",
+        "actual": "off",
+    }]
+    assert not campaign["root"].exists()
+
+    # Configure matching registered_profile on both stages, approve, then swap formal stage.
+    for path in (initial_path, formal_path):
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+        cfg.update(_box_stage_patch("registered_profile"))
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+    launch = approved_start(arguments, overrides=overrides)
+
+    swapped_formal = json.loads(formal_path.read_text(encoding="utf-8"))
+    swapped_formal.pop("box_search_profile")
+    swapped_formal.update(_box_stage_patch("ad_hoc_local_search_only"))
+    formal_path.write_text(json.dumps(swapped_formal), encoding="utf-8")
+
+    assert cli.main(calibrated_start(launch)) == 2
+    blocked = json.loads(capsys.readouterr().out)
+    assert blocked["reason"] == "launch_conflict"
+    assert blocked["conflicts"] == [{
+        "field": intake.BOX_ENROLLMENT_MODE,
+        "approved": "registered_profile",
+        "actual": "ad_hoc_local_search_only",
+        "stage": "formal",
+    }]
+    assert not campaign["root"].exists()
+
+
+def test_box_screen_only_rejected_for_task_protocol_launch(project, capsys):  # noqa: F811
+    arguments = calibrated_start(start_arguments(project))
+    record = write_start_record(
+        arguments,
+        overrides={
+            intake.HOT_RELOAD_BOX: "screen_only",
+            intake.BOX_ENROLLMENT_MODE: "registered_profile",
+        },
+    )
+    assert cli.main([*arguments, "--intake", str(record), "--prepare-intake"]) == 2
+    blocked = json.loads(capsys.readouterr().out)
+    assert blocked["reason"] == "launch_conflict"
+    assert blocked["conflicts"] == [{
+        "field": intake.HOT_RELOAD_BOX,
+        "approved": "screen_only",
+        "actual": "off",
+    }]
+    assert not project[3].exists()

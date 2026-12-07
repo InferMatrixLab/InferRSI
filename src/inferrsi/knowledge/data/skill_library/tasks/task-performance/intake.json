@@ -343,6 +343,37 @@
       "type": "integer",
       "question": "What is the maximum number of candidate rounds? Provide a positive integer.",
       "required_before": ["candidate_search"]
+    },
+    {
+      "path": "protocol.hot_reload_box",
+      "optional": true,
+      "default": "off",
+      "user_choice": true,
+      "maps_to": "campaign-protocol",
+      "batch": 3,
+      "type": "choice",
+      "question": "Should candidate screening opt into Box hot-reload (search_only) while keeping independent cold baseline and final mandatory?",
+      "options": [
+        {"value": "off", "hint": "disable Box screening and run standard cold evaluations only"},
+        {"value": "screen_only", "hint": "opt into Box hot-reload screening for search_only candidates; cold baseline, round confirmation and final remain mandatory"}
+      ],
+      "required_before": ["candidate_search"]
+    },
+    {
+      "path": "protocol.box_enrollment_mode",
+      "optional": true,
+      "user_choice": true,
+      "maps_to": "campaign-protocol",
+      "batch": 3,
+      "type": "choice",
+      "question": "Which Box enrollment mode should candidate screening use?",
+      "options": [
+        {"value": "registered_profile", "hint": "require a pre-enrolled BoxSearchProfile supplied via --box-profile; never silently downgrade"},
+        {"value": "ad_hoc_local_search_only", "hint": "use a frozen local Box specification for single-module search_only screening with an absolute INFERRSI_BOX_LEASE_DIR"}
+      ],
+      "depends_on": ["protocol.hot_reload_box"],
+      "required_when": {"field": "protocol.hot_reload_box", "equals": "screen_only"},
+      "required_before": ["candidate_search"]
     }
   ]
 }
