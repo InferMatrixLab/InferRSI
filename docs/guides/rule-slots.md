@@ -7,13 +7,16 @@ replayed without changing code. An improvement loop can then compare one rule
 against another while the session controller, budgets, assessment protocol and
 raw evidence stay fixed.
 
-This contract is being delivered in phase P0 of the
-[Harness² rule-improvement RFC](https://github.com/InferMatrixLab/InferRSI/issues/460),
-tracked in [#764](https://github.com/InferMatrixLab/InferRSI/issues/764)
+This contract tracks phase P0 of the
+[Harness² rule-improvement RFC](https://github.com/InferMatrixLab/InferRSI/issues/460)
+in [#764](https://github.com/InferMatrixLab/InferRSI/issues/764)
 ([owner contract decision](https://github.com/InferMatrixLab/InferRSI/issues/764#issuecomment-7266758140)).
 It covers the four components of the
 [managed optimization loop](../../src/inferrsi/harness/README.md#managed-optimization-loop).
-The Indexer is the only component that implements a slot in P0.
+The Indexer is the only component that implements a slot in P0; its S1–S4
+software slices are merged on `main` (issue acceptance and closure of `#764`
+remain with the accountable owner). See the
+[Indexer evolution guide](indexer-evolution.md) for the operator workflow.
 
 ## Contract
 
@@ -44,7 +47,7 @@ protocols, P0 distinguishes four record shapes explicitly:
 
 | Component | Rule | Inputs → output | Status |
 | --- | --- | --- | --- |
-| **Indexer** | [`RankingPolicy`](../../src/inferrsi/knowledge/atomic/ranking_policy.py) field weights for lexical ranking | Query, eligible corpus and byte budget → ranked hits, delivered context and omissions | Identity, digest and delivery receipts exist. Sessions still resolve the frozen ID through `MANAGED_RANKING_POLICIES`, so unregistered candidates cannot be resumed, and no editable space is declared. P0 closes these gaps. |
+| **Indexer** | [`RankingPolicy`](../../src/inferrsi/knowledge/atomic/ranking_policy.py) field weights for lexical ranking | Query, eligible corpus and byte budget → ranked hits, delivered context and omissions | P0 software slices merged on `main` (`RankingPolicy.from_configuration`, `RankingSpace`, candidate freezing/resumption via `--ranking-policy-file` in [#770](https://github.com/InferMatrixLab/InferRSI/pull/770), and exact replay via [`ranking_replay`](../../src/inferrsi/knowledge/atomic/ranking_replay.py) in [#771](https://github.com/InferMatrixLab/InferRSI/pull/771)); [#764](https://github.com/InferMatrixLab/InferRSI/issues/764) acceptance/closure stays with the owner. See [Indexer evolution](indexer-evolution.md) for P1 comparison and evolution workflows. |
 | **Analyzer** | None yet. A future rule would order candidate bottlenecks | Critical-path timings, measured speedups and evidence references → an ordered bottleneck list with its basis, delivered to the agent as a suggestion | [`analyzer/`](../../src/inferrsi/harness/analyzer/__init__.py) only validates the caller's bottleneck text and measurement summary. A slot also needs a record of whether the agent followed the suggestion. |
 | **Executor** | None yet. A future rule would decide when a running service may be reused | Candidate, configuration, startup cost and cold/warm measurement differences → reuse or restart | Reuse exists within one service-reuse attempt. Reuse across candidates needs its lifecycle and cleanup settled first. |
 | **Evaluator** | None yet. A future rule would choose screening cases and escalation conditions | Screening and full-measurement results → which cases to screen and when to escalate | Screening is diagnostic and formal assessment keeps its current owner. Only the development-stage screening and escalation choices would become a rule. |
