@@ -49,7 +49,7 @@
   },
   "content": {
     "author-report.md": {
-      "path": "engines/husky/references/author-report.md"
+      "source_span": true
     }
   }
 }

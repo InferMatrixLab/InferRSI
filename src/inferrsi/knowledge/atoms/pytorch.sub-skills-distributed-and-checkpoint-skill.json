@@ -220,7 +220,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "frameworks/pytorch/sub-skills-distributed-and-checkpoint-skill.md"
+      "source_span": true
     }
   }
 }

@@ -124,7 +124,7 @@
   },
   "content": {
     "mlx-license.md": {
-      "path": "engines/lithos-metal/references-mlx-license.md"
+      "source_span": true
     }
   }
 }

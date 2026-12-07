@@ -4,10 +4,11 @@ Use the intent map to choose a command or Python entry point, then follow the
 linked contract for the complete procedure.
 
 For lossy video candidates, [fixed-target video quality](video-quality.md)
-connects `video-quality prepare|run|assess` to the existing project session,
+connects `video-quality prepare|run|assess|replay` to the existing project session,
 including optional performance-first evaluation and independent final execution.
 `prepare` and `run` are experiment-executing: they launch managed scoring-context
-probes; `run` also generates and scores media. `assess` is read-only and offline.
+probes; `run` also generates and scores media, optionally stopping between batches.
+`assess` and full-result `replay` are read-only and offline.
 
 Effect classes used below:
 
@@ -15,6 +16,10 @@ Effect classes used below:
 - **Candidate-writing** — writes only inside one explicitly authorized local store.
 - **Report-generating** — writes an HTML report into the caller-selected run directory.
 - **Experiment-executing** — runs caller-supplied commands under the experiment contract.
+
+Offline `inferrsi profile summarize` and `inferrsi profile compare` replay
+retained diagnostic evidence and can produce a draft for `session diagnose`.
+See the [profiler contract](profiler.md).
 
 ## Intent map
 
@@ -32,8 +37,12 @@ arguments until no continuation remains. Each page records only its returned
 bytes, with UTF-8 boundaries preserved. The continuation keeps the same
 resource, revision and search reference.
 Cite a used read's `reference.path` with `round --knowledge-ref` in a one-shot
-project or benchmark. A service-reuse attempt retains prepared contexts
-automatically. Record any passage that influenced the candidate in its
+project or benchmark. A `service_reuse` round also accepts a local Read receipt
+from the same session and the current reference epoch. The citation is stored
+on that attempt and listed by `session status`; each retry records its own.
+Find receipts, receipts from other sessions and stale receipts are refused
+before the round launches. A successful reference refresh or stage switch
+starts a new epoch. Record any passage that influenced the candidate in its
 hypothesis. If the host clipped an asynchronous round's response, use
 `session status --session DIR --round-receipt N` before closing the archive.
 It reads the verified observation for completed round N.
@@ -100,6 +109,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Import a MindIE read | CLI `evidence import-mindie`; [Codex workflow](plugins/codex-plugin.md#mindie-knowledge) | Local evidence-writing | Retains caller-supplied query/explain bytes and hashes, exports delivered graded bodies and a trace context fragment; no activation, model call, transcript capture or automatic caller review |
 | Associate runs with a local campaign | CLI `evidence init` / `evidence record` / `evidence decide`; [offline dashboard](../dashboard.md) | Local evidence-writing | Legacy manual records reference existing artifacts and never start an agent; record/decide cannot mutate a managed optimization campaign |
 | Adapt existing Flare delivery evidence | [Offline qualification adapter](../benchmarks/flare-qualification.md), `python -m inferrsi.benchmark.validators.flare` | Read-only | Existing raw packets and a separate receipt; one HTTP delivery metric, no model/server/device execution |
+| Check a PD trace with the veriserve descriptor observer | [Offline descriptor adapter](../benchmarks/veriserve-qualification.md), `python -m inferrsi.benchmark.validators.veriserve` | Local evidence-writing | Runs the pinned CPU observer in a bounded subprocess and writes a separate receipt; no GPU, RDMA, model, or candidate-code execution |
 | Evaluate selected skill revisions | [Bounded skill-evaluation driver](skill-evaluation/README.md) | Experiment-executing | Explicitly authorized real Codex calls, independent task verdicts and private evidence; separate from numeric engine-performance scoring |
 | Compare skill additions or updates | [Configured skill comparison](skill-evaluation/skill-eval-comparison.md), `python -m tools.skill_eval_compare` | Read-only preparation / experiment-executing / report-generating | Fixed Git snapshots and one shared exam; explicit plan authorization for execution; JSON + Markdown regeneration makes no model calls |
 | Export a cloud-generated parser pair | [Generation-only protocol](skill-evaluation/skill-eval-generation-only.md), `python -m tools.skill_eval_cloud_export` | Local evidence-writing; no execution or publication | Validates frozen inputs and retained sources; writes one bounded inert JSON bundle, never executes parser source |

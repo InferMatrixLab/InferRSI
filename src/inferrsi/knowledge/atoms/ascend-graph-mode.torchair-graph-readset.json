@@ -106,7 +106,7 @@
   },
   "content": {
     "torchair-graph-readset.json": {
-      "path": "platforms/ascend-graph-mode/references/torchair-graph-readset.json"
+      "source_span": true
     }
   }
 }

@@ -45,7 +45,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "library-snapshot/v0.3.4-tasks/inference-task-router.md"
+      "source_span": true
     }
   }
 }

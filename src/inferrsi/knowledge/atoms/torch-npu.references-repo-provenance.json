@@ -203,7 +203,7 @@
   },
   "content": {
     "repo-provenance.md": {
-      "path": "frameworks/torch-npu/references-repo-provenance.md"
+      "source_span": true
     }
   }
 }

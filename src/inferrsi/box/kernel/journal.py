@@ -49,6 +49,19 @@ def instance_dict(value):
     return state if type(state) is dict else None
 
 
+def _has_data_descriptor(obj, name):
+    """Check descriptor precedence without calling user attribute hooks."""
+    for cls in type.__dict__["__mro__"].__get__(type(obj)):
+        namespace = raw_namespace(cls)
+        if name in namespace:
+            descriptor_type = type(namespace[name])
+            return any(
+                "__set__" in base or "__delete__" in base
+                for base in map(raw_namespace, type.__dict__["__mro__"].__get__(descriptor_type))
+            )
+    return False
+
+
 def container_members(value):
     """Enumerate the underlying built-in storage, bypassing subtype overrides."""
     kind = type(value)
@@ -251,6 +264,37 @@ class Journal:
             counts[id(value)] += 1
             counts.update(map(id, before))
         return OwnedReferences(roots, counts, slots)
+
+    def verify_live(self, containers, instances, owner):
+        """Check sampled containers, then project owned writes onto sampled attribute dicts."""
+        for value, before in containers:
+            identities = tuple if type(value) is list else frozenset
+            if identities(map(id, value)) != identities(map(id, before)):
+                raise BoxError("in_doubt", "native effects changed a live container")
+        snapshots = [e.before for e in self._entries if type(e.before) is owner]
+        exempt = {id(item) for snapshot in snapshots for item, _ in snapshot.attributes}
+        checked = [(obj, state, old) for obj, state, old in instances if id(obj) not in exempt]
+        object_states = {id(obj): id(state) for obj, state, _ in checked}
+        expected = {id(state): old.copy() for _, state, old in checked}
+        for entry in self._entries:
+            if (slot := entry.slot) is None:
+                continue
+            key = id(slot.owner)
+            if key in object_states:
+                # Descriptor-backed writes (e.g. function.__code__) are not dict entries.
+                if _has_data_descriptor(slot.owner, slot.name):
+                    continue
+                key = object_states[key]
+            if (values := expected.get(key)) is None:
+                continue
+            if _get(values, slot.name) is not entry.before:
+                raise BoxError(
+                    "in_doubt", "live object attributes changed before a journaled write"
+                )
+            _put(values, slot.name, entry.after)
+        for obj, state, _ in checked:
+            if instance_dict(obj) is not state or not same_mapping(state, expected[id(state)]):
+                raise BoxError("in_doubt", "native effects changed live object attributes")
 
     def verify_mappings(self, snapshots, *, ordered=False):
         """Project owned writes onto checkpoint bindings, including inverse writes."""

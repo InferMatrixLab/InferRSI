@@ -585,6 +585,7 @@ def test_isolated_atomic_install_compares_shared_generation_and_replays(tmp_path
     from inferrsi.knowledge.atomic_generation import RELEASE_INTAKE_PIN
     from inferrsi.knowledge.catalog import packaged_skill_id
     from inferrsi.knowledge.knowledge_operations import Bundle
+    from tests.knowledge.pinned_library_fixtures import read_v034_library_original
     from tests.knowledge.test_atomic_casebooks import ATOMS, canonical
     from tests.knowledge.test_atomic_reader import allow
     from tests.knowledge.test_atomic_workflows import LIBRARY, RELEASE, workflow_sources
@@ -593,12 +594,9 @@ def test_isolated_atomic_install_compares_shared_generation_and_replays(tmp_path
     author, pinned = workflow_sources(tmp_path, skill_names)
     selector = ATOMS / "skill-library.v0-3-4.index.json"
     registry_atom = json.loads(selector.read_bytes())
-    filename, resource = next(iter(registry_atom["content"].items()))
-    raw_registry = (ATOMS / resource["path"]).read_bytes()
+    (filename,) = registry_atom["content"]
+    raw_registry = read_v034_library_original("skill-index.json")
     shutil.copy2(selector, author / "atoms" / selector.name)
-    registry_payload = author / "atoms" / resource["path"]
-    registry_payload.parent.mkdir(parents=True, exist_ok=True)
-    registry_payload.write_bytes(raw_registry)
     (pinned / LIBRARY / "skill-index.json").parent.mkdir(parents=True, exist_ok=True)
     (pinned / LIBRARY / "skill-index.json").write_bytes(raw_registry)
     index_bundle = Bundle(registry_atom["metadata"], {filename: raw_registry}, {})

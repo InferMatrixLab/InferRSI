@@ -86,7 +86,7 @@
   },
   "content": {
     "cpython-PSF-LICENSE.md": {
-      "path": "platforms/host-memory-management/references/cpython-PSF-LICENSE.md"
+      "source_span": true
     }
   }
 }

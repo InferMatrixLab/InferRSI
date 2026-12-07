@@ -152,7 +152,7 @@
   },
   "content": {
     "source-identity.json": {
-      "path": "engines/dwarfstar/references-source-identity.json"
+      "source_span": true
     }
   }
 }

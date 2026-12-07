@@ -124,7 +124,7 @@
   },
   "content": {
     "source-ledger.json": {
-      "path": "engines/audit-flare-session-lifecycle/references-source-ledger.json"
+      "source_span": true
     }
   }
 }

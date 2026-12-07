@@ -126,7 +126,7 @@
   },
   "content": {
     "record.json": {
-      "path": "records/vllm_omni.common.diffusion.upstream_review_gates.json"
+      "source_span": true
     }
   },
   "parts": {

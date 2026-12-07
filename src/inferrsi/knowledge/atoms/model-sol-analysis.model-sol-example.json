@@ -69,7 +69,7 @@
   },
   "content": {
     "model-sol-example.json": {
-      "path": "playbooks/model-sol-analysis/references/model-sol-example.json"
+      "source_span": true
     }
   }
 }

@@ -236,7 +236,7 @@
   },
   "content": {
     "plugin-registration.md": {
-      "path": "engines/vllm-ascend/references-plugin-registration.md"
+      "source_span": true
     }
   }
 }

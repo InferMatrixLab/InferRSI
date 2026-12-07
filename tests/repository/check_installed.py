@@ -100,9 +100,44 @@ subprocess.run([
     "for root in ('inferrsi.apps', 'inferrsi.benchmark', 'inferrsi.knowledge'))",
 ], check=True, capture_output=True, text=True)
 
-assert Path(inferrsi.__file__).resolve().parent.parent.name != "src", (
-    "This check requires an installed package"
-)
+package_root = Path(inferrsi.__file__).resolve().parent.parent
+assert package_root.name != "src", "This check requires an installed package"
+
+# Legacy Knowledge imports resolve to the same shipped modules in either import order.
+knowledge_import_probe = """
+import sys
+from importlib import import_module
+from pathlib import Path
+
+path, prefix, old, new, symbol = sys.argv[1:]
+sys.path.insert(0, path)
+assert Path(import_module("inferrsi").__file__).parent.parent == Path(path)
+import_module(prefix)
+first = f"{prefix}.{old}"
+second = f"{prefix}.{new}"
+assert first not in sys.modules and second not in sys.modules
+first_module = import_module(first)
+second_module = import_module(second)
+assert first_module is second_module, (first, second)
+assert getattr(first_module, symbol) is getattr(second_module, symbol)
+"""
+install_paths = [str(package_root)]
+if os.name == "nt" and not install_paths[0].startswith("\\\\?\\"):
+    normal = install_paths[0]
+    extended = "\\\\?\\UNC\\" + normal[2:] if normal.startswith("\\\\") else "\\\\?\\" + normal
+    install_paths.append(extended)
+
+for prefix, old, new, symbol in (
+    ("inferrsi.knowledge.atomic", "request", "read_contract", "PinnedRead"),
+    ("inferrsi.knowledge.atomic", "package_bindings", "package_projection", "PackageOriginal"),
+    ("inferrsi.knowledge", "_knowledge_errors", "atomic.read_contract", "MissingSkillsExtra"),
+):
+    for install_path in install_paths:
+        for first, second in ((old, new), (new, old)):
+            subprocess.run([
+                sys.executable, "-I", "-S", "-B", "-c", knowledge_import_probe,
+                install_path, prefix, first, second, symbol,
+            ], check=True)
 
 
 def find_records(query, *, limit=10, **scope):
@@ -142,6 +177,18 @@ for benchmark_name in builtin_tasks():
     root = task_resources(benchmark_name)
     for resource_name in ("task.json", "TASK.md", "benchmark.py", "LICENSE"):
         assert root.joinpath(resource_name).is_file(), (benchmark_name, resource_name)
+
+veriserve = import_module("inferrsi.benchmark.validators.veriserve")
+identity = veriserve.observer_identity()
+assert set(identity["files"]) == set(veriserve.OBSERVER_FILES)
+assert set(identity["adapter_files"]) == set(veriserve.ADAPTER_FILES)
+observer_resources = files("inferrsi.benchmark.validators.veriserve_observer")
+assert "MIT License" in observer_resources.joinpath("LICENSE").read_text(encoding="utf-8")
+assert veriserve.SOURCE["revision"] in observer_resources.joinpath(
+    "upstream-NOTICE"
+).read_text(encoding="utf-8")
+
+
 def _inventory(root, prefix):
     found = {}
     pending = [(root, prefix)]
@@ -160,7 +207,7 @@ def _inventory(root, prefix):
 
 def check_legacy_knowledge(checkout):
     records = knowledge_records()
-    assert len(records) == 138, "Knowledge is missing from the installation"
+    assert len(records) == 140, "Knowledge is missing from the installation"
     assert resource("data/skill_library/records/README.md").is_file()
     assert repository_pack("vllm_rlt")["id"] == "vllm_rlt"
     assert search_knowledge(repo="vllm_omni", backend="ascend")
@@ -183,7 +230,7 @@ def check_legacy_knowledge(checkout):
             "package:" + record["id"], mlx_document, revision=bundle.revision
         ) == resource(mlx_document).read_bytes()
     skill_index = search_knowledge(repo="inferrsi", limit=100)
-    assert len(skill_index) == 90, "Missing installed skill abstracts"
+    assert len(skill_index) == 92, "Missing installed skill abstracts"
     assert all(record["index_type"] == "packaged-skill" for record in skill_index)
     ascend_rc = KnowledgeReader().read("inferrsi.ascend.skills.vllm_ascend")
     for note in ("plugin-registration", "minimax-cache", "dspark-pd", "sources",
@@ -284,6 +331,33 @@ def check_legacy_knowledge(checkout):
         "references/licenses/cutlass-bsd.md",
     ):
         assert hopper_prefix + relative in hopper_bundle.content
+    blackwell_identity = "inferrsi.cuda.skills.reason_blackwell_kernels"
+    blackwell_bundle = KnowledgeReader().read(blackwell_identity)
+    blackwell_prefix = "data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/"
+    blackwell_metadata = owner_fields(blackwell_bundle.content[blackwell_prefix + "SKILL.md"])
+    assert blackwell_metadata["status"] == "candidate"
+    assert blackwell_metadata["empirical_validation"] == "not_run"
+    blackwell_refs = (
+        "references/tcgen05-and-tmem.md",
+        "references/clc-and-scheduling.md",
+        "references/block-scaled-fp4-fp8.md",
+    )
+    for relative in ("SKILL.md", *blackwell_refs):
+        assert blackwell_prefix + relative in blackwell_bundle.content
+    moe_identity = "inferrsi.cuda.skills.reason_moe_kernels"
+    moe_bundle = KnowledgeReader().read(moe_identity)
+    moe_prefix = "data/skill_library/systems/platforms/cuda/reason-moe-kernels/"
+    moe_metadata = owner_fields(moe_bundle.content[moe_prefix + "SKILL.md"])
+    assert moe_metadata["status"] == "candidate"
+    assert moe_metadata["empirical_validation"] == "not_run"
+    moe_refs = (
+        "references/grouped-gemm-layouts-and-scaling.md",
+        "references/moe-dispatch-and-ep-overlap.md",
+        "references/sources.md",
+        "references/source-inventory.json",
+    )
+    for relative in ("SKILL.md", *moe_refs):
+        assert moe_prefix + relative in moe_bundle.content
     # Check installed RLT resources without importing the upstream backend.
     rlt_identity = "inferrsi.common.skills.audit_recurrent_kv_finalization"
     rlt_bundle = KnowledgeReader().read(rlt_identity)
@@ -319,7 +393,8 @@ def check_legacy_knowledge(checkout):
     # Text ranking uses Find's frontmatter reader when the optional parser is installed.
     for query, identity, backend in (
         ("MiniMax-H3", h3_identity, None), ("AFD", afd_identity, "cuda"),
-        ("WGMMA", hopper_identity, "cuda"),
+        ("WGMMA", hopper_identity, "cuda"), ("tcgen05", blackwell_identity, "cuda"),
+        ("MGroupedMasked", moe_identity, "cuda"),
     ):
         assert any(item["id"] == identity for item in find_records(
             query, repo="inferrsi", backend=backend, limit=100,
@@ -373,7 +448,7 @@ def check_legacy_knowledge(checkout):
             assert digest == expected_hash, relative
     skill_index_path = library.joinpath("skill-index.json")
     registry = json.loads(skill_index_path.read_text(encoding="utf-8"))["skills"]
-    assert len(registry) == 90
+    assert len(registry) == 92
     for entry in registry.values():
         assert library.joinpath(*entry["path"].split("/"), "SKILL.md").is_file()
     # The default wheel opens every primary procedure before an agent searches for evidence.
@@ -557,6 +632,51 @@ def check_legacy_knowledge(checkout):
     assert mlx_hit["id"] == "inferrsi.common.skills.lazy_evaluation_stream_lifetimes"
     mlx_read = cli_json(*mlx_hit["read_args"])
     assert mlx_read["content_resource"] == mlx_document and mlx_read["content"]
+    blackwell_hit, = cli_json(
+        "find", "Blackwell tcgen05 TMEM block-scaled NVFP4", "--repo-type", "inferrsi",
+        "--backend", "cuda", "--limit", "1", "--json",
+    )["items"]
+    assert blackwell_hit["id"] == blackwell_identity
+    blackwell_read = cli_json(*blackwell_hit["read_args"])
+    assert blackwell_read["content_resource"] == blackwell_prefix + "SKILL.md"
+    assert blackwell_read["content"]
+    blackwell_args = blackwell_hit["read_args"][:]
+    if "--resource" in blackwell_args:
+        at = blackwell_args.index("--resource")
+        del blackwell_args[at:at + 2]
+    for relative in blackwell_refs:
+        ref_read = cli_json(*blackwell_args, "--resource", relative)
+        assert ref_read["revision"] == blackwell_read["revision"]
+        assert ref_read["content_resource"] == blackwell_prefix + relative
+        assert ref_read["content"] == resource(blackwell_prefix + relative).read_text(
+            encoding="utf-8"
+        )
+    moe_hit, = cli_json(
+        "find", "MoE grouped GEMM MGroupedMasked DeepEP", "--repo-type", "inferrsi",
+        "--backend", "cuda", "--limit", "1", "--json",
+    )["items"]
+    assert moe_hit["id"] == moe_identity
+    moe_read = cli_json(*moe_hit["read_args"])
+    assert moe_read["content_resource"] == moe_prefix + "SKILL.md"
+    assert moe_read["content"]
+    moe_args = moe_hit["read_args"][:]
+    if "--resource" in moe_args:
+        at = moe_args.index("--resource")
+        del moe_args[at:at + 2]
+    for relative in moe_refs:
+        ref_read = cli_json(*moe_args, "--resource", relative)
+        assert ref_read["revision"] == moe_read["revision"]
+        assert ref_read["content_resource"] == moe_prefix + relative
+        ref_chunks = [ref_read["content"]]
+        page = ref_read
+        while continuation := page.get("next_read_args"):
+            page = cli_json(*continuation)
+            assert page["revision"] == moe_read["revision"]
+            assert page["content_resource"] == moe_prefix + relative
+            ref_chunks.append(page["content"])
+        assert "".join(ref_chunks) == resource(moe_prefix + relative).read_text(
+            encoding="utf-8"
+        )
     assert not inference_modules & sys.modules.keys()
     print(
         f"Installed package: {inferrsi.__file__}; "
@@ -706,11 +826,15 @@ def check_legacy_knowledge(checkout):
         **_inventory(files("inferrsi").joinpath("knowledge", "data"), "knowledge/data"),
         **_inventory(files("inferrsi").joinpath("resources", "repo_packs"), "resources/repo_packs"),
     }
-    assert len(inventory) == 783, f"installed resource count is {len(inventory)}, expected 783"
+    assert len(inventory) == 792, f"installed resource count is {len(inventory)}, expected 792"
     assert (
         "knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/"
         "references/sm90-sm100-operator-sol.json"
     ) in inventory
+    for relative in ("SKILL.md", *blackwell_refs):
+        assert f"knowledge/{blackwell_prefix}{relative}" in inventory
+    for relative in ("SKILL.md", *moe_refs):
+        assert f"knowledge/{moe_prefix}{relative}" in inventory
     assert (
         "knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/"
         "references/trace-evidence.md"
@@ -1106,6 +1230,65 @@ if atomic_release:
     material = json.loads(read)
     assert material["status"] == "delivered" and material["revision"] == item["revision"]
     assert material["knowledge_generation"] == expected and material["receipt"] == item["receipt"]
+    ceiling_ref = "checkout:performance-ceiling-analysis"
+    ceiling_collect = json.loads(subprocess.check_output(
+        [*argv, "collect", "--id", ceiling_ref, "--limit", "1", "--json"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert ceiling_collect["knowledge_generation"] == expected
+    (ceiling_item,) = ceiling_collect["items"]
+    assert ceiling_item["ref"] == ceiling_ref
+    ceiling_rev = ceiling_item["revision"]
+    ceiling_prefix = "playbooks/measurement/performance-ceiling-analysis/"
+    ceiling_materials = {}
+    for rel in (
+        "scripts/roofline.py",
+        "references/roofline-contract.md",
+        "references/sm90-sm100-operator-sol.json",
+    ):
+        resource_path = ceiling_prefix + rel
+        res_payload = json.loads(subprocess.check_output(
+            [*argv, "read", ceiling_ref, "--revision", ceiling_rev,
+             "--layer", "L3", "--resource", resource_path],
+            env=env, text=True, encoding="utf-8",
+        ))
+        assert res_payload["status"] == "delivered"
+        assert res_payload["revision"] == ceiling_rev
+        assert res_payload["knowledge_generation"] == expected
+        assert res_payload["content_resource"] == resource_path
+        (delivered_row,) = res_payload["receipt"]["delivered"]
+        assert delivered_row["source_range_verification"] == "verified_at_build"
+        assert delivered_row["source"]["sha256"] == hashlib.sha256(
+            res_payload["content"].encode("utf-8")
+        ).hexdigest()
+        ceiling_materials[rel] = res_payload["content"]
+    assert "operator_sol_gap" in ceiling_materials["references/roofline-contract.md"]
+    atomic_roofline_ns = {}
+    exec(compile(ceiling_materials["scripts/roofline.py"], "roofline.py", "exec"),
+         atomic_roofline_ns)
+    atomic_sol_cases = json.loads(
+        ceiling_materials["references/sm90-sm100-operator-sol.json"]
+    )["cases"]
+    sm90_atomic = atomic_sol_cases["sm90_h200_fp8_gemm_prefill"]
+    sm100_atomic = atomic_sol_cases["sm100_b200_nvfp4_decode_gemv"]
+    assert atomic_roofline_ns["operator_sol_gap"](
+        sm90_atomic["workload"], sm90_atomic["hardware"], sm90_atomic["observation"]
+    )["analysis_status"] == "COMPUTED"
+    assert atomic_roofline_ns["operator_sol_gap"](
+        sm100_atomic["workload"], sm100_atomic["hardware"], sm100_atomic["observation"]
+    )["analysis_status"] == "COMPUTED"
+    atomic_mismatch = atomic_roofline_ns["operator_sol_gap"](
+        sm90_atomic["workload"], sm90_atomic["hardware"], sm100_atomic["observation"]
+    )
+    assert atomic_mismatch["analysis_status"] == "INSUFFICIENT_EVIDENCE"
+    assert atomic_mismatch["sol_utilization_ratio"] is None
+    stale_ceiling = json.loads(subprocess.check_output(
+        [*argv, "read", ceiling_ref, "--revision", "sha256:" + "0" * 64,
+         "--layer", "L3", "--resource", ceiling_prefix + "scripts/roofline.py"],
+        env=env, text=True, encoding="utf-8",
+    ))
+    assert stale_ceiling["status"] == "unavailable_revision"
+    assert "content" not in stale_ceiling
     check_installed_indexer_compare(checkout, expected_generation=expected)
     inventory = {
         **_inventory(package / "knowledge/data", "knowledge/data"),
@@ -1519,12 +1702,12 @@ assert observed["busy_status"] != "published" and observed["busy_published"] is 
 assert observed["released_status"] == "published", observed
 assert observed["released_kind"] == "progress", observed
 # Real sessions that main planned before a change to the runtime identity, each with
-# the identity file that change removed. The installed wheel must refuse
-# every one before status or recover dispatches and leave every file of it as it was.
+# an identity file that has since moved. Validate each historical CLI path and its records.
 PRE_CHANGE_SESSIONS = {
     "pre-infra-removal-session": "infra/artifacts.py",
     "pre-trials-rename-session": "harness/scenarios/external.py",
     "pre-recovery-closure-session": "harness/serving/server.py",
+    "pre-target-review-session": "harness/optimization_session.py",
 }
 sessions_root = Path(os.environ["INFERRSI_PRE_CHANGE_SESSIONS"])
 assert sorted(path.name for path in sessions_root.iterdir() if path.name.endswith("-session")) == (
@@ -1538,16 +1721,26 @@ for fixture, removed_file in PRE_CHANGE_SESSIONS.items():
             return {path.relative_to(pre_session).as_posix(): path.read_bytes()
                     for path in sorted(pre_session.rglob("*")) if path.is_file()}
 
+        project = fixture == "pre-target-review-session"
+        command = ["session"] if project else ["benchmarks", "session"]
+        if project:
+            # The frozen directory identity includes mode bits that Git does not preserve.
+            (pre_session / "frozen/baseline/model.py").chmod(0o444)
         pre_before = session_bytes()
         assert removed_file in json.loads(pre_before["plan.json"])["runtime_identity"], fixture
         for action in ("status", "recover"):
-            refused = subprocess.run(
-                [sys.executable, "-I", "-m", "inferrsi", "benchmarks", "session", action,
+            observed = subprocess.run(
+                [sys.executable, "-I", "-m", "inferrsi", *command, action,
                  "--session", str(pre_session)],
                 capture_output=True, text=True, check=False, cwd=pre_work,
             )
-            assert refused.returncode == 2, (fixture, action, refused.returncode, refused.stderr)
-            assert "Optimization runtime changed" in refused.stderr, (fixture, action)
+            if project and action == "status":
+                assert observed.returncode == 0, observed.stderr
+                status = json.loads(observed.stdout)
+                assert status["read_only"] and status["next_action"] == "restore_frozen_runtime"
+            else:
+                assert observed.returncode == 2, (fixture, action, observed.stderr)
+                assert "Optimization runtime changed" in observed.stderr, (fixture, action)
         assert session_bytes() == pre_before, fixture
 # The Messages worker runs under ``python -I`` and loads its adjacent trusted guard by file
 # location, not through the package, so the guard must ship next to the agent. This offline

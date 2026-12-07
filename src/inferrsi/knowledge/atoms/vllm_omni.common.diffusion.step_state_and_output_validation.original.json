@@ -139,7 +139,7 @@
   },
   "content": {
     "record.json": {
-      "path": "records/vllm_omni.common.diffusion.step_state_and_output_validation.json"
+      "source_span": true
     }
   },
   "parts": {

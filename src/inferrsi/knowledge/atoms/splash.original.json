@@ -210,7 +210,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "engines/splash/original.md"
+      "source_span": true
     }
   },
   "parts": {

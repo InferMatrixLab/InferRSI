@@ -175,7 +175,7 @@
   },
   "content": {
     "source-identity.json": {
-      "path": "engines/mlx-swift-lm/references-source-identity.json"
+      "source_span": true
     }
   }
 }

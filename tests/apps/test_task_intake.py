@@ -16,6 +16,7 @@ from tests.apps.test_project_optimization import project, start_arguments  # noq
 from tests.apps.test_staged_evaluation import configure as configure_stages
 from tests.fixtures.campaign_intake import approved_start, write_start_record
 from tests.fixtures.service_reuse import campaign  # noqa: F401
+from tests.fixtures.target_review import calibrated_start
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "intake"
 PERFORMANCE = FIXTURES / "performance"
@@ -836,7 +837,7 @@ def test_approved_intake_rejects_placeholder_quality_unit(project, capsys, place
 ])
 def test_changed_launch_never_creates_campaign(project, capsys, flag, value, reason):  # noqa: F811
     args = approved_start(start_arguments(project))
-    assert cli.main([*args, flag, value]) == 2
+    assert cli.main(calibrated_start([*args, flag, value])) == 2
     assert json.loads(capsys.readouterr().out)["reason"] == reason
     assert not project[3].exists()
 
@@ -849,7 +850,7 @@ def test_preparation_invalidates_only_changed_brief(project, capsys):  # noqa: F
     unchanged = json.loads(capsys.readouterr().out)
     assert unchanged["brief_review"] == "approved"
     assert json.loads(record.read_bytes())["brief_decision"] == approved
-    assert cli.main([*args, "--warmups", "2", "--prepare-intake"]) == 0
+    assert cli.main(calibrated_start([*args, "--warmups", "2", "--prepare-intake"])) == 0
     revised = json.loads(capsys.readouterr().out)
     assert revised["brief_review"] == "awaiting_confirmation"
     assert revised["task_brief"]["id"] != unchanged["task_brief"]["id"]
@@ -909,8 +910,9 @@ def test_managed_profiling_must_match_the_answer(campaign, capsys, collector):  
             stage["commands"]["profile"] = profile
             formal.write_text(json.dumps(stage))
     answer = "yes" if collector == "absent" else "no"
-    record = write_start_record(campaign["start"], overrides={"protocol.profiling": answer})
-    assert cli.main([*campaign["start"], "--intake", str(record), "--prepare-intake"]) == 2
+    arguments = calibrated_start(campaign["start"])
+    record = write_start_record(arguments, overrides={"protocol.profiling": answer})
+    assert cli.main([*arguments, "--intake", str(record), "--prepare-intake"]) == 2
     result = json.loads(capsys.readouterr().out)
     assert result["conflicts"] == [{
         "field": "protocol.profiling", "approved": answer,
@@ -1045,8 +1047,8 @@ def test_project_admission_rejects_before_lock_or_campaign_write(
 ):
     record = tmp_path / "unreviewed.json"
     record.write_text(json.dumps(approved_record()))
-    before = set(tmp_path.rglob("*"))
     arguments = start_arguments(project, comparison=None, extra=(*options, "--intake", str(record)))
+    before = set(tmp_path.rglob("*"))
     with pytest.raises(SystemExit) as error:
         cli.main(arguments)
     assert error.value.code == 2
@@ -1103,7 +1105,7 @@ def test_planning_only_and_changed_protocol_are_refused(project, capsys):  # noq
     approved = approved_start(args)
     script = project[1] / "quality.py"
     script.write_text(script.read_text() + "\n# Updated validator\n")
-    assert cli.main(approved) == 2
+    assert cli.main(calibrated_start(approved)) == 2
     assert json.loads(capsys.readouterr().out)["reason"] == "launch_changed"
     assert not project[3].exists()
 

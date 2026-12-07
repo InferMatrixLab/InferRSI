@@ -214,6 +214,14 @@ independent final speedup, accepted/assessed steps and token coverage, followed
 by paired performance benefit and token consumption ratios. This versioned
 summary preserves the existing comparison conclusion and old factor directions.
 
+**Campaign window overlap** shows whether the two selected attempts for each
+task and repeat have overlapping recorded campaign windows. The report uses the
+campaign start and settlement times. Touching windows are disjoint with zero
+overlap. Missing or invalid times are unknown. In the JSON report,
+`assessment.pairs[].campaign_overlap` records the status and overlap seconds.
+Use this observation when interpreting campaign wall times. Measuring contention
+requires separate device evidence.
+
 **Attempts and wall time** lists every retained attempt of each arm: the
 attempt count, failed attempts with their statuses, the successful campaign wall
 (the selected attempt's campaign wall, when that campaign completed) and the

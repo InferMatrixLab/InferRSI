@@ -117,7 +117,7 @@
   },
   "content": {
     "workflows.md": {
-      "path": "engines/lithos-metal/sub-skills-serving-cache-references-workflows.md"
+      "source_span": true
     }
   }
 }

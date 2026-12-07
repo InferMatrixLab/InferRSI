@@ -10,6 +10,7 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration, filesystem_root
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.pinned_library_fixtures import stage_library_atom
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -41,13 +42,8 @@ def installed_skills(tmp_path_factory):
         for path, node in desc["directory_resources"].items():
             atom_name = nodes[node]["ref"].removeprefix("checkout:") + ".json"
             descriptor = ATOMS / atom_name
-            shutil.copyfile(descriptor, author / "atoms" / atom_name)
-            (resource,) = json.loads(descriptor.read_bytes())["content"].values()
-            raw = (ATOMS / resource["path"]).read_bytes()
+            raw = stage_library_atom(descriptor, author, pinned)
             assert digest(raw) == old["resources"][path]
-            for dest in (pinned / (LIBRARY + path), author / "atoms" / resource["path"]):
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(raw)
     target = root / "installed"
     seal = build_generation(
         author, target, permits=allow, source_roots={RELEASE["source_commit"]: pinned},

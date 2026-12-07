@@ -57,7 +57,7 @@ def probe_source_hashes() -> dict[str, str]:
         "evaluator/_l1_gate.py", "evaluator/_device_probes.py", "evaluator/_device_runtime.py",
         "evaluator/_tensor_entry.py", "evaluator/_qwen2_replay.py", "evaluator/_native_probe.py",
         "evaluator/_diagnostics.py", "evaluator/_act_base/l0_gatekeeper.py",
-        "executor/candidates.py", "executor/cxx_syntax.py",
+        "executor/candidates.py", "executor/cxx_syntax.py", "profiler/inproc.py",
     )}
 
 
@@ -89,6 +89,8 @@ def _map_warn_rule_to_probe(rule_id: str) -> str | None:
         return "graph_and_trace_attribution"
     if rule_id in {"AUXILIARY_BENCHMARK_MODIFIED", "BUILD_TEST_SOURCE"}:
         return "scope_attribution"
+    # Numeric reference checks do not establish sampling or exception fallback behavior.
+    # These, request contracts, and metric timing remain unmapped until matching probes exist.
     return None
 
 

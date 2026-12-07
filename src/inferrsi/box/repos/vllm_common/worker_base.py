@@ -99,6 +99,8 @@ class WorkerService:
         self.output: Any = None
         self._window_result: tuple[float, dict[str, dict[str, object]]] | None = None
         self._clear_mutation_state()
+        snapshot = getattr(backend, "snapshot_active_branch", None)
+        self.branch = snapshot() if snapshot and role == "worker" else None
         initial_modules = self._initial_modules() if role == "worker" else {}
         self.endpoint = Endpoint(
             identity,
@@ -214,6 +216,7 @@ class WorkerService:
             source_root,
             module,
             allow_target=lambda target: self.config.is_target_allowed(module_name, target),
+            branch=self.branch,
         )
         if not targets:
             if not strict:
@@ -230,6 +233,7 @@ class WorkerService:
             targets,
             instrument=instrument,
             allow_target=lambda name: self.config.is_target_allowed(module_name, name),
+            branch=self.branch,
         )
 
     def _validate_target_policy(self, command: Command) -> None:
@@ -565,6 +569,7 @@ class WorkerService:
                 self.discarded_graphs = self.graphs.snapshot()
                 self.graphs.restore(self.graph_checkpoint)
             details = self.endpoint.log.reverse(checkpoint)
+            checkpoint = None
             if self.graph_checkpoint is not None:
                 details["graphs"] = self.graphs.describe()
             details["elapsed_seconds"] = 0.0
@@ -577,12 +582,23 @@ class WorkerService:
         command = _command(data)
         if self.pending_reversal is not None and self.pending_reversal[0] != command:
             raise BoxError("in_doubt", "group settlement refers to another transaction")
+        retired: list[object] = []
+        had_discarded = False
         if self.graph_checkpoint is not None:
-            discarded = (self.graph_checkpoint, *self._graph_states(self.pending_reversal[1].stack))
+            prior_states = self._graph_states(self.pending_reversal[1].stack)
+            discarded = (self.graph_checkpoint, *prior_states)
             if self.discarded_graphs is not None:
                 discarded += (self.discarded_graphs,)
-            self.graphs.release(discarded, self._graph_states(self.endpoint.log.stack))
+            retained = self._graph_states(self.endpoint.log.stack)
+            retired = self.graphs.retire(discarded, retained)
+            retained_ids = {id(state) for state in retained}
+            had_discarded = self.discarded_graphs is not None or any(
+                id(state) not in retained_ids for state in prior_states
+            )
+            del prior_states, discarded, retained, retained_ids
         self._clear_mutation_state()
+        if retired or had_discarded:
+            self.graphs.engine.release(retired)
         return True
 
     def abort_arm(self, data: Command | bytes, reason: str) -> bytes:

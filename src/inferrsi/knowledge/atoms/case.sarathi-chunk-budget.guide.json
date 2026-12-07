@@ -76,7 +76,7 @@
   },
   "content": {
     "sarathi-chunk-budget.md": {
-      "path": "playbooks/optimization-search-policy/cases/sarathi-chunk-budget.md"
+      "source_span": true
     }
   }
 }

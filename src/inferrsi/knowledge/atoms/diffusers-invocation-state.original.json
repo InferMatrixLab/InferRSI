@@ -88,7 +88,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "frameworks/diffusers-invocation-state.md"
+      "source_span": true
     }
   },
   "parts": {

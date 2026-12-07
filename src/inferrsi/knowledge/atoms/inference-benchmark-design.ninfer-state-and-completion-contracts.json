@@ -167,7 +167,7 @@
   },
   "content": {
     "ninfer-state-and-completion-contracts.md": {
-      "path": "playbooks/inference-benchmark-design/references/ninfer-state-and-completion-contracts.md"
+      "source_span": true
     }
   }
 }

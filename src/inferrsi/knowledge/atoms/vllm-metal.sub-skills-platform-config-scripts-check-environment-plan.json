@@ -182,7 +182,7 @@
   },
   "content": {
     "check_environment_plan.py": {
-      "path": "engines/vllm-metal/sub-skills-platform-config-scripts-check-environment-plan.py.txt"
+      "source_span": true
     }
   }
 }

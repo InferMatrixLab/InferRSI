@@ -152,7 +152,7 @@
   },
   "content": {
     "audit_fasth3.py": {
-      "path": "engines/h3-metal/audit-h3-metal-fasth3-semantics/scripts/audit_fasth3.py"
+      "source_span": true
     }
   }
 }

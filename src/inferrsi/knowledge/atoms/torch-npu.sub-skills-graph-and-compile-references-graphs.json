@@ -203,7 +203,7 @@
   },
   "content": {
     "graphs.md": {
-      "path": "frameworks/torch-npu/sub-skills-graph-and-compile-references-graphs.md"
+      "source_span": true
     }
   }
 }

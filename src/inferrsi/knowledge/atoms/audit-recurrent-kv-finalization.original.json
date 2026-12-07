@@ -124,7 +124,7 @@
   },
   "content": {
     "guide.md": {
-      "path": "engines/vllm-rlt/audit-recurrent-kv-finalization.md"
+      "source_span": true
     }
   }
 }

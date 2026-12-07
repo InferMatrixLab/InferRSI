@@ -90,7 +90,7 @@
   },
   "content": {
     "INTEGRATION_NOTES.md": {
-      "path": "workflows/npu-skill-factory/references/papers-20261015/INTEGRATION_NOTES.md"
+      "source_span": true
     }
   }
 }

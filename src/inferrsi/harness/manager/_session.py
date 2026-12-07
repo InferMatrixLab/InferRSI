@@ -52,6 +52,8 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
         raise ValueError("Choose a supported quality order")
     if request.quality_order == "after_performance" and (comparison != "abba" or managed):
         raise ValueError("Quality after performance currently requires one-shot AB/BA")
+    if managed and request.device_scope is not None:
+        raise ValueError("Use service conditions for device scope in service reuse")
     if comparison == "abba" and managed:
         if mode == "abba":
             raise ValueError("AB/BA does not accept --evaluation-config")
@@ -149,7 +151,7 @@ def run_session(
             initialize = partial(_l1_manifest.freeze, manifest=manifest, source_root=source_root,
                                  initialize=initialize)
         from inferrsi.harness.executor import prepare_task_protocol
-        from inferrsi.harness.executor.candidates import identity, retain
+        from inferrsi.harness.executor.candidates import identity, retain, stage_frozen_inputs
         from inferrsi.harness.records.artifact_primitives import sha256
 
         budgets = (request.max_minutes, request.evaluation_timeout_seconds)
@@ -196,11 +198,16 @@ def run_session(
                     f"Use {replacement}.{detail}", DeprecationWarning, stacklevel=2,
                 )
             if lifetime == "attempt":
+                from inferrsi.harness.evaluator.project_objectives import review_service_targets
                 from inferrsi.harness.executor import prepare_service
 
                 runtime_identity = session_runtime_digest()
                 settings = prepare_service(
                     root, request, require_reference_guard=request.evaluation_mode is None,
+                    review_targets=partial(
+                        review_service_targets, request.target_review,
+                        python=request.python, evaluation_prefix=evaluation_prefix,
+                    ),
                 )
                 plan = {
                     "schema_version": 3,
@@ -225,6 +232,7 @@ def run_session(
                     **settings,
                 }
                 result = initialize(root, plan)
+                result["target_review"] = plan["target_review"]
                 result["instructions"] = (
                     "Run session baseline before candidate search. Record the measured "
                     "bottleneck with session diagnose before knowledge or rounds. "
@@ -239,7 +247,11 @@ def run_session(
             repo = request.repo.resolve()
             if not repo.is_dir() or root.is_relative_to(repo):
                 raise ValueError("Campaign output must be outside the editable project")
-            identity(repo, request.include)  # Reject invalid inputs before preparation writes.
+            from ..evaluator.project_objectives import review_one_shot_targets
+
+            baseline = identity(repo, request.include)
+            if not request.device_scope or not request.device_scope.strip():
+                raise ValueError("--device-scope requires a device and topology description")
             specification = {key: getattr(request, key) for key in (
                 "metric_key", "metric_unit", "quality_key", "quality_benchmark",
                 "scope", "direction",
@@ -251,12 +263,21 @@ def run_session(
                 specification["quality_order"] = request.quality_order
             if guard is not None:
                 specification["cumulative_regression_limit"] = request.cumulative_regression_limit
-            settings = prepare_project(root / "frozen", request.protocol.resolve(),
-                                       request.instructions.resolve(), specification,
-                                       reference_guard=guard)
-            retain(repo, root / "frozen/baseline", request.include)
-            settings["frozen_files"].update({p.relative_to(root / "frozen").as_posix(): sha256(p)
-                for p in (root / "frozen/baseline").rglob("*") if p.is_file()})
+            with stage_frozen_inputs(root) as frozen:
+                settings = prepare_project(frozen, request.protocol.resolve(),
+                                           request.instructions.resolve(), specification,
+                                           reference_guard=guard)
+                settings["target_review"] = review_one_shot_targets(
+                    request.target_review, settings, baseline=baseline,
+                    device_scope=request.device_scope, comparison=comparison,
+                    python=request.python, evaluation_prefix=evaluation_prefix,
+                )
+                if retain(repo, frozen / "baseline", request.include) != baseline:
+                    raise ValueError("Reviewed baseline changed during campaign freeze")
+                settings["frozen_files"].update({
+                    p.relative_to(frozen).as_posix(): sha256(p)
+                    for p in (frozen / "baseline").rglob("*") if p.is_file()
+                })
             candidate = {"task": "project:" + repo.name, "task_source": "project",
                          "candidate_kind": "directory", "candidate_name": "candidate",
                          "candidate_includes": request.include, "baseline_path": "frozen/baseline",
@@ -304,6 +325,8 @@ def run_session(
         if report_metadata is not None:
             plan["report_metadata"] = report_metadata
         result = initialize(root, plan)
+        if project:
+            result["target_review"] = plan["target_review"]
         result["instructions"] = (
             "Read the frozen TASK.md. Record the measured bottleneck with session "
             "diagnose first. When knowledge is permitted, use find with --session, "
@@ -360,7 +383,8 @@ def run_session(
         if getattr(request, "alternative", None) is not None or getattr(
                 request, "selection_reason", None) is not None:
             raise ValueError("Round decision declarations require a benchmark or AB/BA campaign")
-        if getattr(request, "knowledge_ref", None) is not None:
+        if (getattr(request, "knowledge_ref", None) is not None
+                and request.action != "round"):
             raise ValueError("Round knowledge references require a benchmark or AB/BA campaign")
         result = state.service_command(root, request, ranking_policy_for=ranking_policy_for)
         if request.action in ("round", "recover"):

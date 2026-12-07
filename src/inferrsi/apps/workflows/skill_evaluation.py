@@ -8,7 +8,7 @@ from inferrsi.benchmark import skill_eval_engineering as engineering_task
 from inferrsi.benchmark import skill_evaluation as rules
 from inferrsi.harness.executor import skill_evaluation as host
 from inferrsi.harness.records.usage import normalize_usage
-from inferrsi.knowledge.knowledge_operations import KnowledgeReader
+from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader
 
 from . import skill_eval_engineering
 

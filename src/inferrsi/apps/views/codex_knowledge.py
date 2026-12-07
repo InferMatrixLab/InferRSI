@@ -200,7 +200,7 @@ def _native_mindie_find(text):
 
 
 def _find_json(args, text):
-    from ...knowledge.channels import no_match_across_sources
+    from ...knowledge.atomic.channels import no_match_across_sources
 
     result = json.loads(text)
     items, matched, no_match = result["items"], result["matched"], result["no_match"]
@@ -332,7 +332,7 @@ def _read_result(args, output):
             or not isinstance(body, str)):
         raise ValueError("read result does not contain the requested resource")
     if args.resource is not None and args.resource != path:
-        from inferrsi.knowledge.knowledge_operations import resolve_resource_key
+        from inferrsi.knowledge.atomic.knowledge_operations import resolve_resource_key
 
         base = view["body_resource"]
         if not isinstance(base, str) or relative_location(base) != base:

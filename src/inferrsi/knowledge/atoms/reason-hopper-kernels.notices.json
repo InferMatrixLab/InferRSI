@@ -308,7 +308,7 @@
   },
   "content": {
     "notices.md": {
-      "path": "platforms/reason-hopper-kernels/references/notices.md"
+      "source_span": true
     }
   }
 }

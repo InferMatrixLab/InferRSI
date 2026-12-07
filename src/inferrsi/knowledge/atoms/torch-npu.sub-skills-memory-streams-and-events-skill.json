@@ -203,7 +203,7 @@
   },
   "content": {
     "SKILL.md": {
-      "path": "frameworks/torch-npu/sub-skills-memory-streams-and-events-skill.md"
+      "source_span": true
     }
   }
 }

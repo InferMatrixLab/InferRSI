@@ -135,7 +135,7 @@
   },
   "content": {
     "source-record.json": {
-      "path": "playbooks/calibrate-serving-simulation/references/infera-serving-search/source-record.json"
+      "source_span": true
     }
   }
 }

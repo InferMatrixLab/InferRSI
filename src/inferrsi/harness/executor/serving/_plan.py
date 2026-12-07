@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from ...evaluator.reference_guard import validate_reference_guard
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
-from ..candidates import members, private_git_environment, retain
+from ..candidates import members, private_git_environment, retain, stage_frozen_inputs
 
 
 def validate_service_conditions(conditions):
@@ -45,6 +45,11 @@ def validate_service_settings(
     validate_service_conditions(settings.get("conditions"))
     commands = settings.get("commands", {})
     stages = ("precheck", "service", "ready", "warmup", "measure", "quality", "stop")
+    if "profiler" in settings:
+        from ...profiler.plan import ProfilerPlan
+
+        ProfilerPlan.parse(settings["profiler"], settings)
+        stages += ("profile_workload",)
     if "profile" in commands:
         stages += ("profile",)
     for name in stages:
@@ -124,6 +129,12 @@ def validate_service_settings(
             raise ValueError("Percentage-point objectives use percent values and unit %")
         if obj["threshold_type"] == "relative_percent" and domain["min"] < 0:
             raise ValueError("Use absolute thresholds for negative-valued metrics")
+        if "final_min_improvement_pct" in obj:
+            minimum = obj["final_min_improvement_pct"]
+            if not service_io.finite_number(minimum) or minimum < 0:
+                raise ValueError(
+                    f"Nonnegative finite final_min_improvement_pct required: {obj['id']}"
+                )
         limits = ["gain_threshold", "parent_regression_limit"]
         if (new_campaign or not (staged or "staged_evaluation" in settings)
                 or "cumulative_regression_limit" in obj):
@@ -347,7 +358,7 @@ def validate_retained_service_protocol(root, plan, protocol_path):
     members(service_io.safe_path(root, protocol_path))
 
 
-def prepare_service(root, args, *, require_reference_guard=False):
+def prepare_service(root, args, *, require_reference_guard=False, review_targets=None):
     from inferrsi import __version__
 
     settings = service_io.read(args.evaluation_config)
@@ -370,19 +381,25 @@ def prepare_service(root, args, *, require_reference_guard=False):
     members(protocol)
     if not args.instructions.is_file() or args.instructions.is_symlink():
         raise ValueError("Regular task instructions required")
-    (root / "frozen").mkdir(parents=True)
-    retain_service_revision(source, root / "frozen/baseline", args.include, commit)
-    if service_revision(source, args.include) != commit:
-        raise ValueError("Candidate revision changed while retaining inputs")
-    retain(protocol, root / "frozen/protocol", fingerprint=False)
-    (root / "frozen/TASK.md").write_bytes(args.instructions.read_bytes())
-    atomic_write_json(root / "frozen/evaluation.json", settings)
-    for path in (root / "frozen").rglob("*"):
-        if path.is_file():
-            path.chmod(path.stat().st_mode & ~0o222)
+    with stage_frozen_inputs(root) as frozen:
+        frozen.mkdir()
+        retain_service_revision(source, frozen / "baseline", args.include, commit)
+        if service_revision(source, args.include) != commit:
+            raise ValueError("Candidate revision changed while retaining inputs")
+        retain(protocol, frozen / "protocol", fingerprint=False)
+        reviewed = ({"target_review": review_targets(
+            settings["conditions"], commit, settings, frozen / "protocol",
+        )} if review_targets is not None else {})
+        (frozen / "TASK.md").write_bytes(args.instructions.read_bytes())
+        atomic_write_json(frozen / "evaluation.json", settings)
+        for path in frozen.rglob("*"):
+            if path.is_file():
+                path.chmod(path.stat().st_mode & ~0o222)
     return {
         "runtime_version": __version__,
+        **reviewed,
         "evaluation_settings": settings,
+        **({"profiler": settings["profiler"]} if "profiler" in settings else {}),
         **({"stage_transitions": transitions, "stage_refresh_final_baseline": True}
            if transitions else {}),
         "baseline_revision": commit,

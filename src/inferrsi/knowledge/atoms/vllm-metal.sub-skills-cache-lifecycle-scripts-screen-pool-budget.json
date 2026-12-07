@@ -182,7 +182,7 @@
   },
   "content": {
     "screen_pool_budget.py": {
-      "path": "engines/vllm-metal/sub-skills-cache-lifecycle-scripts-screen-pool-budget.py.txt"
+      "source_span": true
     }
   }
 }

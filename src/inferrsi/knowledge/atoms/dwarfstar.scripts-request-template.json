@@ -152,7 +152,7 @@
   },
   "content": {
     "request_template.py": {
-      "path": "engines/dwarfstar/scripts-request-template.py.txt"
+      "source_span": true
     }
   }
 }

@@ -4,9 +4,22 @@ import hashlib
 import os
 import shutil
 import stat
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from ..records.artifact_primitives import digest
+
+
+@contextmanager
+def stage_frozen_inputs(root: Path):
+    """Publish a project's reviewed inputs only after preparation succeeds."""
+    root.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=root.parent) as temporary:
+        frozen = Path(temporary) / "frozen"
+        yield frozen
+        root.mkdir()
+        frozen.rename(root / "frozen")
 
 
 def private_git_environment():

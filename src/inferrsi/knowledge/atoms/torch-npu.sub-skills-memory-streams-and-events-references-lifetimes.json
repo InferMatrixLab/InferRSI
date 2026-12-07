@@ -203,7 +203,7 @@
   },
   "content": {
     "lifetimes.md": {
-      "path": "frameworks/torch-npu/sub-skills-memory-streams-and-events-references-lifetimes.md"
+      "source_span": true
     }
   }
 }

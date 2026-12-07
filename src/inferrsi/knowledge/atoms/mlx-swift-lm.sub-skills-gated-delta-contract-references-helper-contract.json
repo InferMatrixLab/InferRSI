@@ -175,7 +175,7 @@
   },
   "content": {
     "helper-contract.md": {
-      "path": "engines/mlx-swift-lm/sub-skills-gated-delta-contract-references-helper-contract.md"
+      "source_span": true
     }
   }
 }

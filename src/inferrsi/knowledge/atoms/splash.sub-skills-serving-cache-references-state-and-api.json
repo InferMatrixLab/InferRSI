@@ -210,7 +210,7 @@
   },
   "content": {
     "state-and-api.md": {
-      "path": "engines/splash/sub-skills-serving-cache-references-state-and-api.md"
+      "source_span": true
     }
   }
 }

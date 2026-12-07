@@ -58,7 +58,7 @@
   },
   "content": {
     "source-manifest.json": {
-      "path": "workflows/inference-engine-research/references/source-manifest.json"
+      "source_span": true
     }
   }
 }

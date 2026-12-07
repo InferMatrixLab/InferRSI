@@ -187,7 +187,7 @@
   },
   "content": {
     "audit_benchmark_record.py": {
-      "path": "engines/lily/sub-skills-qualification-scripts-audit-benchmark-record.py.txt"
+      "source_span": true
     }
   }
 }

@@ -124,7 +124,7 @@
   },
   "content": {
     "source-identity.json": {
-      "path": "engines/vllm-rlt/audit-recurrent-kv-finalization/references-source-identity.json"
+      "source_span": true
     }
   }
 }

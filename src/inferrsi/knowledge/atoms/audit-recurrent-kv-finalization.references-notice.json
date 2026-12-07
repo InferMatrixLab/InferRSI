@@ -124,7 +124,7 @@
   },
   "content": {
     "NOTICE.md": {
-      "path": "engines/vllm-rlt/audit-recurrent-kv-finalization/references-notice.md"
+      "source_span": true
     }
   }
 }

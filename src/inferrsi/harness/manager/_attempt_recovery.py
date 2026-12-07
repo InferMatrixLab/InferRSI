@@ -4,17 +4,12 @@ import hashlib
 import json
 import time
 import uuid
-from pathlib import Path
 
-from ..executor.launch_records import observe
+from ..executor.launch_records import inspect_launch_record
 from ..records.atomic_json import durable_write_json
 from ..records.evidence import bounded_record_bytes
 
 _CLEAR = {"not_spawned", "recorded_empty", "observed_empty"}
-_FIELDS = (
-    "state", "argv_sha256", "platform", "intent_at", "boot_id", "pid_namespace",
-    "spawned", "pid", "process_group_id", "started_at", "ended_at", "status", "domain_empty",
-)
 
 
 def _entries(root, directory, prefix):
@@ -30,26 +25,6 @@ def _entries(root, directory, prefix):
         return set()
 
 
-def _launch(root, path):
-    raw, state = bounded_record_bytes(root, path, 16 * 1024)
-    stage = Path(path).stem
-    result = {"path": path, "stage": stage, "sha256": None, "observation": state}
-    if raw is None:
-        return result
-    result["sha256"] = hashlib.sha256(raw).hexdigest()
-    try:
-        record = json.loads(raw)
-        if (not isinstance(record, dict) or record.get("schema_version") != 1
-                or record.get("stage") != stage):
-            raise ValueError("Invalid launch record")
-    except (ValueError, RecursionError):
-        result["observation"] = "invalid_record"
-    else:
-        result["record"] = {key: record[key] for key in _FIELDS if key in record}
-        result["observation"] = observe(record)
-    return result
-
-
 def scan(root, attempt, *, receipt_present, earlier=()):
     """Observe every stage before the coordinator can start another child."""
     directory = root / attempt
@@ -61,7 +36,7 @@ def scan(root, attempt, *, receipt_present, earlier=()):
         except (OSError, ValueError):
             entries.append({"path": None, "stage": prefix.rstrip("-"), "sha256": None,
                             "observation": "unreadable_directory"})
-    entries.extend(_launch(root, path) for path in sorted(paths))
+    entries.extend(inspect_launch_record(root, path) for path in sorted(paths))
     # Legacy attempts with an execution receipt may have no launch files.
     if not entries and not receipt_present:
         entries.append({"path": None, "stage": "unknown", "sha256": None,

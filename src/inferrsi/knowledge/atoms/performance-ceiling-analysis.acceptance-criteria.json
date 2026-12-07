@@ -177,7 +177,7 @@
   },
   "content": {
     "acceptance-criteria.md": {
-      "path": "playbooks/performance-ceiling-analysis/references/acceptance-criteria.md"
+      "source_span": true
     }
   }
 }

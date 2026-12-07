@@ -153,7 +153,7 @@
   },
   "content": {
     "cannbot-stage-evidence.md": {
-      "path": "platforms/ascend-performance-analysis/references/cannbot-stage-evidence.md"
+      "source_span": true
     }
   }
 }

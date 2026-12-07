@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import sys
 
-from ..catalog_selection import CatalogSelection, SelectionError
-from ..decision_cards import UnknownFinding
-from ..knowledge_find import Corpus, find
-from ..knowledge_store import KnowledgeStore
+from .catalog_selection import CatalogSelection, SelectionError
+from .decision_cards import UnknownFinding
+from .knowledge_find import Corpus, find
+from .knowledge_store import KnowledgeStore
 from .library import InstalledKnowledge
-from .request import PinnedRead
+from .read_contract import PinnedRead
 
 _KINDS = ("case", "skill", "record")
 _SKILL_ROOT = "src/inferrsi/knowledge/data/skill_library/"
@@ -153,8 +153,12 @@ class _InstalledCatalog(CatalogSelection):
         if finding is not None and status == "not_applicable":
             raise UnknownFinding(f"Unknown or ambiguous finding at {revision}: {finding}")
         if status not in {"partial", "complete", "over_budget"} or "card_bytes" not in view:
-            return {"ref": reference, "revision": revision, "status": "projection_unavailable"
-                    if status == "delivered" else status}
+            mapped = (
+                "projection_unavailable"
+                if status in {"delivered", "partial", "complete", "over_budget"}
+                else status
+            )
+            return {"ref": reference, "revision": revision, "status": mapped}
         return {key: view[key] for key in (
             "ref", "revision", "status", "card_bytes", "body_resource", "source_resource",
             "card", "max_bytes", "missing_fields",

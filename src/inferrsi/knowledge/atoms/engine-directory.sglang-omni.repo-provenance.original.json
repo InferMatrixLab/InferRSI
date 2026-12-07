@@ -56,7 +56,7 @@
   },
   "content": {
     "repo-provenance.md": {
-      "path": "engines/sglang-omni/references/repo-provenance.md"
+      "source_span": true
     }
   }
 }

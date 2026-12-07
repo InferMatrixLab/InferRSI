@@ -13,8 +13,8 @@ from importlib.util import MAGIC_NUMBER, source_hash
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
-from ..knowledge_operations import Bundle, UnavailableRevision, _json, safe_path
 from .composition import AtomPin
+from .knowledge_operations import Bundle, UnavailableRevision, _json, safe_path
 
 PUBLIC_TASKS = frozenset({
     "task-day-0", "task-performance", "task-debug", "task-accuracy", "task-version-alignment",

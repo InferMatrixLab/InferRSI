@@ -179,7 +179,7 @@
   },
   "content": {
     "dependency-aware-tts-playout.md": {
-      "path": "playbooks/inference-benchmark-design/references/dependency-aware-tts-playout.md"
+      "source_span": true
     }
   }
 }
