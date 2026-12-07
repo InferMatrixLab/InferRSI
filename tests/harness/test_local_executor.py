@@ -28,6 +28,82 @@ def test_process_group_cleanup_without_a_native_probe(monkeypatch):
     assert process_group_empty(81) is None
 
 
+def test_supervised_service_honors_custom_drain_seconds(tmp_path, monkeypatch):
+    seen_wait_timeouts: list[float] = []
+    seen_group_bounds: list[float | None] = []
+    real_wait = subprocess.Popen.wait
+
+    def record_wait(self, timeout=None):
+        if timeout is not None:
+            seen_wait_timeouts.append(timeout)
+        return real_wait(self, timeout=timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", record_wait)
+    if os.name != "nt":
+        real_group_empty = local_process._group_empty
+
+        def record_group_empty(group, *, drain_seconds=None):
+            seen_group_bounds.append(drain_seconds)
+            return real_group_empty(group, drain_seconds=drain_seconds)
+
+        monkeypatch.setattr(local_process, "_group_empty", record_group_empty)
+    else:
+        real_close = local_process._WindowsJob.close
+
+        def record_close(self, *, drain_seconds=None):
+            seen_group_bounds.append(drain_seconds)
+            return real_close(self, drain_seconds=drain_seconds)
+
+        monkeypatch.setattr(local_process._WindowsJob, "close", record_close)
+
+    assert local_process._DRAIN_SECONDS == 10.0
+    cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+    with local_process.supervised_service(
+        cmd,
+        tmp_path,
+        dict(os.environ),
+        tmp_path / "svc",
+        {"kind": "custom-drain-test"},
+        drain_seconds=25.0,
+    ) as (_, receipt):
+        assert receipt["pid"] is not None
+    assert receipt["domain_empty"] is True
+    assert 25.0 in seen_wait_timeouts
+    assert seen_group_bounds == [25.0]
+
+
+@pytest.mark.parametrize(
+    "bad_bound",
+    [0, -1.0, True, "30", float("nan"), float("inf"), float("-inf"), 10**400],
+)
+def test_supervised_service_rejects_invalid_drain_seconds(tmp_path, bad_bound):
+    svc_dir = tmp_path / "bad-svc"
+    with pytest.raises(ValueError, match="drain_seconds"):
+        with local_process.supervised_service(
+            [sys.executable, "-c", "pass"],
+            tmp_path,
+            dict(os.environ),
+            svc_dir,
+            {"kind": "bad-drain"},
+            drain_seconds=bad_bound,
+        ):
+            pass
+    assert not svc_dir.exists()
+
+
+def test_group_empty_bounded_by_finite_drain_seconds(monkeypatch):
+    clock = [0.0]
+
+    def fake_sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(local_process, "os", SimpleNamespace(killpg=lambda group, sig: None))
+    monkeypatch.setattr(local_process.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(local_process.time, "sleep", fake_sleep)
+    assert local_process._group_empty(81, drain_seconds=1.0) is False
+    assert clock[0] >= 1.0
+
+
 def test_local_executor_does_not_inherit_parent_stdin(tmp_path):
     child = tmp_path / "child.py"
     child.write_text(

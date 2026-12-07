@@ -10,7 +10,7 @@ from .graphs import validate_eager_diffusion_worker
 
 
 class AscendDiffusionBackend:
-    """Validate and synchronize a single-NPU eager vLLM-Omni Diffusion worker."""
+    """Validate and synchronize an eager Ascend NPU vLLM-Omni Diffusion worker."""
 
     name = "ascend_diffusion"
     device_prefix = "npu"
