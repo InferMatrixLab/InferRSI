@@ -202,22 +202,16 @@ def test_synchronize_fails_closed_when_stream_still_capturing(monkeypatch):
     assert sync_calls == []
 
 
-def test_ascend_graph_engine_reuse_graph_pool_flag_validation_and_default(monkeypatch):
+def test_ascend_graph_engine_rejects_removed_reuse_graph_pool_config(monkeypatch):
     _install_vllm_stubs(monkeypatch)
     worker = _make_worker()
     default_engine = AscendGraphEngine(_FakeBackend(), worker, config=SimpleNamespace())
-    assert default_engine.reuse_graph_pool is False
-    assert default_engine.last_pool_reused is False
+    assert not hasattr(default_engine, "reuse_graph_pool")
+    assert not hasattr(default_engine, "last_pool_reused")
 
-    opt_in_engine = AscendGraphEngine(
-        _FakeBackend(), worker, config=SimpleNamespace(reuse_graph_pool=True)
-    )
-    assert opt_in_engine.reuse_graph_pool is True
-    assert opt_in_engine.last_pool_reused is False
-
-    for bad in (1, 0, "true", None):
-        with pytest.raises(BoxError, match="reuse_graph_pool must be a bool") as exc:
-            AscendGraphEngine(_FakeBackend(), worker, config=SimpleNamespace(reuse_graph_pool=bad))
+    for val in (True, False, 1, 0, "true", None):
+        with pytest.raises(BoxError, match="reuse_graph_pool is not supported") as exc:
+            AscendGraphEngine(_FakeBackend(), worker, config=SimpleNamespace(reuse_graph_pool=val))
         assert exc.value.code == "invalid_request"
 
 
@@ -323,7 +317,6 @@ class _MultiFakeBackend(_FakeBackend):
 def _make_multimanager_setup(
     monkeypatch,
     *,
-    reuse_graph_pool: bool = False,
     on_empty_cache=None,
     runner_speculator=None,
     spec_sizes: tuple[int, ...] = (1, 3),
@@ -379,7 +372,7 @@ def _make_multimanager_setup(
         vllm_config=SimpleNamespace(compilation_config=compilation),
     )
     backend = _MultiFakeBackend(on_empty_cache=on_empty_cache)
-    config = SimpleNamespace(reuse_graph_pool=reuse_graph_pool)
+    config = SimpleNamespace()
     engine = AscendGraphEngine(backend, worker, config, extra_targets=(spec_target,))
     graphs = Recapture(engine)
     return backend, worker, engine, graphs, target_mgr, spec_mgr, spec_owner, spec_params
@@ -516,27 +509,26 @@ def test_ascend_graph_engine_multimanager_teardown_drops_refs_forbids_pool_rebin
     def record_alive():
         alive_at_empty_cache.append({k: ref() is not None for k, ref in tracked.items()})
 
-    # 1. With reuse_graph_pool=True and keep_pool=True (install-side opt-in):
-    #    target keeps its pool, while non-target MUST still clear entry.pool and manager.pool,
-    #    and ALL managers' graph references must already be collected before empty_cache().
+    # 1. Teardown unconditionally clears ALL managers' pools and collects all graph
+    #    references before npu.empty_cache().
     backend, _, engine, graphs, target_mgr, spec_mgr, _, _ = _make_multimanager_setup(
-        monkeypatch, reuse_graph_pool=True, on_empty_cache=record_alive
+        monkeypatch, on_empty_cache=record_alive
     )
-    orig_target_pool = engine.entry("target").pool
     for idx, graph in enumerate(target_mgr.graphs.values()):
         tracked[f"target_{idx}"] = weakref.ref(graph)
     for idx, graph in enumerate(spec_mgr.graphs.values()):
         tracked[f"spec_{idx}"] = weakref.ref(graph)
     graph = None
 
-    teardown_info = graphs.teardown(keep_pool=True)
+    teardown_info = graphs.teardown()
     assert teardown_info["freed_graphs_count"] == 4
+    assert "pool_reused" not in teardown_info
     assert backend.empty_cache_calls == 1
     assert alive_at_empty_cache == [
         {"target_0": False, "target_1": False, "spec_0": False, "spec_1": False}
     ]
-    assert engine.entry("target").pool is orig_target_pool
-    assert target_mgr.pool is orig_target_pool
+    assert engine.entry("target").pool is None
+    assert target_mgr.pool is None
     assert engine.entry("speculator").pool is None
     assert spec_mgr.pool is None
     assert target_mgr.graphs == {}
@@ -548,22 +540,10 @@ def test_ascend_graph_engine_multimanager_teardown_drops_refs_forbids_pool_rebin
     assert exc.value.code == "in_doubt"
 
     # 2. Direct engine.restore() with a pre-teardown native snapshot MUST NOT rebind
-    #    torn-down pools after either keep_pool=True or eager keep_pool=False teardown.
-    _, _, eng2, graphs2, target_mgr2, spec_mgr2, _, _ = _make_multimanager_setup(
-        monkeypatch, reuse_graph_pool=True
-    )
+    #    torn-down pools.
+    _, _, eng2, graphs2, target_mgr2, spec_mgr2, _, _ = _make_multimanager_setup(monkeypatch)
     pre_teardown_native = eng2.snapshot({1, 2})
-    graphs2.teardown(keep_pool=True)
-    assert eng2.entry("speculator").pool is None
-    assert spec_mgr2.pool is None
-    with pytest.raises(BoxError, match="pool teardown") as exc:
-        eng2.restore(pre_teardown_native)
-    assert exc.value.code == "in_doubt"
-    assert eng2.entry("speculator").pool is None
-    assert spec_mgr2.pool is None
-
-    # Eager teardown (keep_pool=False, as used by uninstall & group_rollback) clears ALL pools.
-    graphs2.teardown(keep_pool=False)
+    graphs2.teardown()
     assert eng2.entry("target").pool is None
     assert target_mgr2.pool is None
     assert eng2.entry("speculator").pool is None
@@ -584,22 +564,6 @@ def test_ascend_graph_engine_multimanager_teardown_drops_refs_forbids_pool_rebin
         target_mgr2.run_fullgraph(d1)
     with pytest.raises(StaleGraphReplayError):
         spec_mgr2.run_fullgraph(d1)
-
-    # 3. With reuse_graph_pool=False, even direct teardown(keep_pool=True) clears ALL pools.
-    _, _, default_engine, default_graphs, default_target, default_spec, _, _ = (
-        _make_multimanager_setup(monkeypatch, reuse_graph_pool=False)
-    )
-    default_snap = default_engine.snapshot({1, 2})
-    default_graphs.teardown(keep_pool=True)
-    assert default_engine.entry("target").pool is None
-    assert default_target.pool is None
-    assert default_engine.entry("speculator").pool is None
-    assert default_spec.pool is None
-    with pytest.raises(BoxError, match="pool teardown") as exc:
-        default_engine.restore(default_snap)
-    assert exc.value.code == "in_doubt"
-    assert default_engine.entry("target").pool is None
-    assert default_engine.entry("speculator").pool is None
 
 
 def test_ascend_graph_engine_multimanager_validation_and_unmanaged_speculator_guard(monkeypatch):
@@ -936,7 +900,6 @@ def _make_flash_dfly_setup(
     *,
     target_sizes: tuple[int, ...] = (6, 12),
     spec_sizes: tuple[int, ...] = (6, 12),
-    reuse_graph_pool: bool = False,
     on_empty_cache=None,
     on_spec_forward=None,
     spec_enforce_eager: bool = False,
@@ -978,7 +941,7 @@ def _make_flash_dfly_setup(
         ),
     )
     backend = _MultiFakeBackend(on_empty_cache=on_empty_cache)
-    config = SimpleNamespace(reuse_graph_pool=reuse_graph_pool)
+    config = SimpleNamespace()
     engine = AscendGraphEngine(backend, worker, config)
     graphs = Recapture(engine)
     return backend, worker, engine, graphs, target_mgr, spec_mgr, speculator
@@ -1118,8 +1081,8 @@ def test_flash_dfly_speculator_selective_disjoint_release_old_and_capture_failur
         spec_mgr_disj.run_fullgraph(d6)
     del spec_mgr_disj.graphs[d6]
 
-    # 3. release_old=True + reuse_graph_pool=True drops old graphs AND old graph_block_tables
-    #    before npu.empty_cache(), reuses target pool, and allocates fresh speculator pool.
+    # 3. release_old=True drops old graphs AND old graph_block_tables before npu.empty_cache(),
+    #    and allocates distinct fresh pools for BOTH target and speculator.
     tracked: dict[str, weakref.ref] = {}
     alive_at_empty_cache: list[dict[str, bool]] = []
 
@@ -1130,7 +1093,6 @@ def test_flash_dfly_speculator_selective_disjoint_release_old_and_capture_failur
         monkeypatch,
         target_sizes=(6, 12),
         spec_sizes=(6, 12),
-        reuse_graph_pool=True,
         on_empty_cache=record_alive,
     )
     orig_target_pool = eng_ro.entry("target").pool
@@ -1139,16 +1101,15 @@ def test_flash_dfly_speculator_selective_disjoint_release_old_and_capture_failur
     tracked["spec_6"] = weakref.ref(spec_ro.graphs[d6])
     tracked["block_table_0"] = weakref.ref(speculator_ro.graph_block_tables[0])
 
-    receipt_ro = graphs_ro.rebuild(
-        (d6,), (), monotonic() + 5, release_old=True, allow_pool_reuse=True
-    )
+    receipt_ro = graphs_ro.rebuild((d6,), (), monotonic() + 5, release_old=True)
     assert alive_at_empty_cache == [
         {"target_6": False, "spec_6": False, "block_table_0": False}
     ]
     assert receipt_ro["release_old"] is True
-    assert receipt_ro["pool_reused"] is True
-    assert eng_ro.entry("target").pool is orig_target_pool
+    assert "pool_reused" not in receipt_ro
+    assert eng_ro.entry("target").pool is not orig_target_pool
     assert eng_ro.entry("speculator").pool is not orig_spec_pool
+    assert eng_ro.entry("speculator").pool is not eng_ro.entry("target").pool
     assert eng_ro.entry("speculator").pool is not orig_target_pool
     assert spec_ro.run_fullgraph(d6) == (100, speculator_ro.graph_block_tables)
 

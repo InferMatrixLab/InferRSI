@@ -35,7 +35,6 @@ def _launch(
     graphs=False,
     use_jit=False,
     structural=False,
-    reuse_graph_pool=False,
 ):
     engine = tmp_path / "vllm" / "v1" / "engine"
     engine.mkdir(parents=True)
@@ -79,7 +78,6 @@ def _launch(
             ),
         ),
         env={"BOX_FIXTURE_USE_JIT": "1"} if use_jit else {},
-        reuse_graph_pool=reuse_graph_pool,
     )
 
     @contextmanager

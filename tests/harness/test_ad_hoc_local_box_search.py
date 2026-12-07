@@ -461,7 +461,6 @@ def _native_campaign(
     *,
     compound=False,
     release_old=False,
-    reuse_graph_pool=False,
 ):
     repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
     repo.mkdir(parents=True)
@@ -601,7 +600,6 @@ def _native_campaign(
         "rebuild": ["recapture"],
         "sizes": [1],
         **({"release_old": True} if release_old else {}),
-        **({"reuse_graph_pool": True} if reuse_graph_pool else {}),
         "native_serve": {
             "backend": "vllm",
             "model": "fixture",
@@ -1083,7 +1081,7 @@ def test_native_box_search_finish_stage_caps_wait_to_stage_and_attempt_deadlines
     assert gate.finish_stage("st-late-confirm", wait_seconds=0.0) == []
 
 
-def test_local_box_search_spec_release_old_and_reuse_graph_pool_validation_and_forwarding(
+def test_local_box_search_spec_release_old_validation_forwarding_and_rejects_reuse_graph_pool(
     tmp_path,
 ):
     from dataclasses import asdict
@@ -1136,11 +1134,11 @@ def test_local_box_search_spec_release_old_and_reuse_graph_pool_validation_and_f
         }
         return local_box_search_spec(tmp_path, plan, parent, (parent,))
 
-    # 1. Default False preserves exact registration digest with keys omitted.
+    # 1. Default False preserves exact registration digest with key omitted.
     base_spec = parse(base_local)
     assert base_spec is not None
     assert base_spec.release_old is False
-    assert base_spec.reuse_graph_pool is False
+    assert not hasattr(base_spec, "reuse_graph_pool")
 
     base_payload = asdict(base_spec)
     for key in (
@@ -1148,31 +1146,25 @@ def test_local_box_search_spec_release_old_and_reuse_graph_pool_validation_and_f
         "create_module_roots",
         "companion_test_paths",
         "release_old",
-        "reuse_graph_pool",
         "worker_check_evidence",
     ):
         base_payload.pop(key, None)
     assert base_spec.registration == "sha256:" + source_hash(encode(base_payload).decode("ascii"))
 
-    # 2. Validation rejections on local_box_search_spec() and LocalBoxSearchSpec.
+    # 2. Validation rejections on local_box_search_spec() and LocalBoxSearchSpec,
+    #    including fail-closed rejection of removed reuse_graph_pool.
     bad_mutations = [
         {"release_old": "yes"},
+        {"reuse_graph_pool": True},
+        {"reuse_graph_pool": False},
         {"reuse_graph_pool": 1},
         {"rebuild": [], "sizes": None, "release_old": True},
-        {"rebuild": [], "sizes": None, "reuse_graph_pool": True},
         {
             "adapter": "attached_serving",
             "native_serve": None,
             "rebuild": ["recapture"],
             "sizes": [1],
             "release_old": True,
-        },
-        {
-            "adapter": "attached_serving",
-            "native_serve": None,
-            "rebuild": ["recapture"],
-            "sizes": [1],
-            "reuse_graph_pool": True,
         },
     ]
     for patch in bad_mutations:
@@ -1186,26 +1178,23 @@ def test_local_box_search_spec_release_old_and_reuse_graph_pool_validation_and_f
 
     with pytest.raises(ValueError, match="release_old"):
         LocalBoxSearchSpec(**{**asdict(base_spec), "rebuild": (), "release_old": True})
-    with pytest.raises(ValueError, match="reuse_graph_pool"):
-        LocalBoxSearchSpec(
-            **{**asdict(base_spec), "adapter": "attached_serving", "reuse_graph_pool": True}
-        )
+    with pytest.raises(TypeError, match="reuse_graph_pool"):
+        LocalBoxSearchSpec(**{**asdict(base_spec), "reuse_graph_pool": True})
 
-    # 3. Enabling release_old / reuse_graph_pool changes registration digest and round-trips
+    # 3. Enabling release_old changes registration digest and round-trips
     #    through ResidentSupervisor spec reconstruction.
-    enabled_spec = parse({**base_local, "release_old": True, "reuse_graph_pool": True})
+    enabled_spec = parse({**base_local, "release_old": True})
     assert enabled_spec is not None
     assert enabled_spec.release_old is True
-    assert enabled_spec.reuse_graph_pool is True
     assert enabled_spec.registration != base_spec.registration
     assert _reconstruct_spec("local", asdict(enabled_spec)) == enabled_spec
 
-    # 4. End-to-end NativeVllmBoxSearch forwards reuse_graph_pool to VllmConfig and
-    #    release_old=True to Box.install(...).
+    # 4. End-to-end NativeVllmBoxSearch forwards release_old=True to Box.install(...)
+    #    and always allocates a fresh graph pool.
     campaign_dir = tmp_path / "native_release_old"
     campaign_dir.mkdir()
     root, baseline, (candidate, cand_rev), lease = _native_campaign(
-        campaign_dir, release_old=True, reuse_graph_pool=True
+        campaign_dir, release_old=True
     )
     result = _op(
         ScreenServiceCandidates(session=root, candidates=(candidate,)),
@@ -1217,10 +1206,11 @@ def test_local_box_search_spec_release_old_and_reuse_graph_pool_validation_and_f
     cand_box = result["attempts"][1]["execution"]["box"]
     install_graphs = cand_box["install"]["details"]["participants"]["workers/rank0"]["graphs"]
     assert install_graphs["release_old"] is True
-    assert install_graphs["pool_reused"] is True
+    assert "pool_reused" not in install_graphs
     assert install_graphs["captured_sizes"] == [1]
     assert install_graphs["eager_sizes"] == [2]
     uninstall_graphs = cand_box["uninstall"]["details"]["participants"]["workers/rank0"]["graphs"]
     assert uninstall_graphs["graphs_released"] is True
+    assert "pool_reused" not in uninstall_graphs
     assert cand_box["parent_restored"] is True
 

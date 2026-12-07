@@ -129,11 +129,6 @@ class FakeGraphEngine(AscendGraphEngine):
         )
         self.omitted = frozenset()
         self.pool = self.manager.pool
-        reuse_graph_pool = getattr(config, "reuse_graph_pool", False)
-        if type(reuse_graph_pool) is not bool:
-            raise BoxError("invalid_request", "reuse_graph_pool must be a bool")
-        self.reuse_graph_pool = reuse_graph_pool
-        self.last_pool_reused = False
         self.none_mode = "NONE"
         self.failure = None
         self.stream_stuck = False
@@ -227,9 +222,6 @@ class FakeWorker:
 
             def capture_fault(data, cache_cleared):
                 patch_id = Command.parse(data).payload.get("patch_id")
-                saved_reuse = self.graph_engine.reuse_graph_pool
-                if patch_id == "pool-reuse-mismatch" and self.rank == 2:
-                    self.graph_engine.reuse_graph_pool = not saved_reuse
                 if patch_id == "graph-fault" and self.rank == 2:
                     self.graph_engine.failure = RuntimeError("capture failed")
                 if patch_id == "graph-stream-stuck" and self.rank == 2:
@@ -241,7 +233,6 @@ class FakeWorker:
                     return commit(data, cache_cleared)
                 finally:
                     self.graph_engine.failure = None
-                    self.graph_engine.reuse_graph_pool = saved_reuse
 
             self.box_service.group_commit = capture_fault
         if self.rank == 1:

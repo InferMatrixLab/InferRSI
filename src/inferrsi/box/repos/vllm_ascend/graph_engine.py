@@ -165,11 +165,11 @@ class AscendGraphEngine:
         if uses_global_params and params is None:
             raise BoxError("restart_required", "ACLGraph attention parameters are unavailable")
         self.none_mode = CUDAGraphMode.NONE
-        reuse_graph_pool = getattr(config, "reuse_graph_pool", False)
-        if type(reuse_graph_pool) is not bool:
-            raise BoxError("invalid_request", "reuse_graph_pool must be a bool")
-        self.reuse_graph_pool = reuse_graph_pool
-        self.last_pool_reused = False
+        if config is not None and hasattr(config, "reuse_graph_pool"):
+            raise BoxError(
+                "invalid_request",
+                "reuse_graph_pool is not supported; graph recapture always allocates a fresh pool",
+            )
         self._teardown_epoch = 0
 
         target_entry = _ManagedGraphTarget(
@@ -565,26 +565,15 @@ class AscendGraphEngine:
                     setattr(owner, attr, value)
             entry.omitted = omitted
             entry.pool = entry.manager.pool
-        self.last_pool_reused = False
 
     def _reset_entry_for_capture(
         self,
         entry: _ManagedGraphTarget,
         selected: Iterable[Any],
         sizes: set[int],
-        *,
-        allow_pool_reuse: bool,
-    ) -> bool:
-        if allow_pool_reuse and self.reuse_graph_pool and entry.pool is not None:
-            if entry.manager.pool is not entry.pool:
-                raise BoxError(
-                    "in_doubt", f"the enrolled ACLGraph manager or pool changed ({entry.name})"
-                )
-            reused = True
-        else:
-            with self.backend.device_context(self.worker):
-                entry.pool = entry.manager.pool = self.backend.npu.graph_pool_handle()
-            reused = False
+    ) -> None:
+        with self.backend.device_context(self.worker):
+            entry.pool = entry.manager.pool = self.backend.npu.graph_pool_handle()
         entry.omitted = entry.descriptors.difference(selected)
         entry.manager.graphs = {}
         entry.manager._graphs_captured = False
@@ -592,14 +581,12 @@ class AscendGraphEngine:
         for mapping, name in zip(self._entry_param_maps(entry), _PARAMS_FIELDS):
             for size in sizes:
                 mapping[size] = None if name == "workspaces" else []
-        return reused
 
     def start(
         self,
         descriptors,
         sizes,
         *,
-        allow_pool_reuse: bool = False,
         extra_descriptors: Mapping[str, Iterable[Any]] | None = None,
     ):
         validated_extra: dict[str, tuple[Any, ...]] = {}
@@ -616,21 +603,11 @@ class AscendGraphEngine:
                     )
                 validated_extra[name] = selected
 
-        self.last_pool_reused = self._reset_entry_for_capture(
-            self._target_entry,
-            descriptors,
-            sizes,
-            allow_pool_reuse=allow_pool_reuse,
-        )
+        self._reset_entry_for_capture(self._target_entry, descriptors, sizes)
         for name, selected in validated_extra.items():
             entry = self.entry(name)
             entry_sizes = {desc.num_tokens for desc in selected}
-            self._reset_entry_for_capture(
-                entry,
-                selected,
-                entry_sizes,
-                allow_pool_reuse=False,
-            )
+            self._reset_entry_for_capture(entry, selected, entry_sizes)
 
     def start_extend(self, descriptors, sizes):
         if self.manager.pool is not self.pool:
@@ -728,7 +705,7 @@ class AscendGraphEngine:
                 "reserved": npu.memory_reserved(self.worker.device),
             }
 
-    def teardown(self, extra_graphs, sizes, *, keep_pool: bool = False):
+    def teardown(self, extra_graphs, sizes):
         mem_before = self.memory()
         to_free_map: dict[int, object] = {}
         for entry in self.managed_entries:
@@ -744,7 +721,6 @@ class AscendGraphEngine:
         graph = None
 
         self._teardown_epoch = self.__dict__.get("_teardown_epoch", 0) + 1
-        keep_target_pool = bool(keep_pool and getattr(self, "reuse_graph_pool", False))
         for entry in self.managed_entries:
             entry.omitted = entry.descriptors
             entry.manager.graphs = {}
@@ -759,14 +735,11 @@ class AscendGraphEngine:
             for mapping, name in zip(self._entry_param_maps(entry), _PARAMS_FIELDS):
                 for size in entry_sizes:
                     mapping[size] = None if name == "workspaces" else []
-            if entry.name != "target" or not keep_target_pool:
-                entry.pool = entry.manager.pool = None
-        self.last_pool_reused = False
+            entry.pool = entry.manager.pool = None
 
         self.release(to_free)
         mem_after = self.memory()
         return {
-            "pool_reused": False,
             "freed_graphs_count": freed_count,
             "teardown_memory_before": mem_before,
             "teardown_memory_after": mem_after,

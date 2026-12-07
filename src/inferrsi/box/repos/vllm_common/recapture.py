@@ -21,13 +21,7 @@ class GraphEngine(Protocol):
     def attach(self, guard: GraphReplayGuard) -> None: ...
     def snapshot(self, sizes: set[int]) -> object: ...
     def restore(self, state: object) -> None: ...
-    def start(
-        self,
-        descriptors: tuple,
-        sizes: set[int],
-        *,
-        allow_pool_reuse: bool = False,
-    ) -> None: ...
+    def start(self, descriptors: tuple, sizes: set[int]) -> None: ...
     def start_extend(self, descriptors: tuple, sizes: set[int]) -> None: ...
     def drop_descriptors(self, descriptors: Iterable[Any]) -> None: ...
     def session(self) -> AbstractContextManager[None]: ...
@@ -36,13 +30,7 @@ class GraphEngine(Protocol):
     def is_recording(self) -> bool: ...
     def memory(self) -> dict[str, int]: ...
     def release(self, graphs: Iterable[object]) -> None: ...
-    def teardown(
-        self,
-        extra_graphs: Iterable[object],
-        sizes: set[int],
-        *,
-        keep_pool: bool = False,
-    ) -> dict[str, Any]: ...
+    def teardown(self, extra_graphs: Iterable[object], sizes: set[int]) -> dict[str, Any]: ...
 
 
 @dataclass(frozen=True)
@@ -159,9 +147,7 @@ class Recapture:
                 self.guard.check_before_replay(desc.cg_mode, desc, graph)
         self.engine.synchronize()
 
-    def teardown(
-        self, extra_graphs: Iterable[object] = (), *, keep_pool: bool = False
-    ) -> dict[str, Any]:
+    def teardown(self, extra_graphs: Iterable[object] = ()) -> dict[str, Any]:
         self._active_extends.clear()
         self.engine.synchronize()
         managed = getattr(self.engine, "managed_entries", None)
@@ -172,7 +158,7 @@ class Recapture:
                 )
         else:
             self.guard.advance({desc.cg_mode for desc in self.descriptors})
-        return self.engine.teardown(extra_graphs, self.sizes, keep_pool=keep_pool)
+        return self.engine.teardown(extra_graphs, self.sizes)
 
     def rebuild(
         self,
@@ -182,14 +168,12 @@ class Recapture:
         *,
         release_old: bool = False,
         extra_graphs: Iterable[object] = (),
-        allow_pool_reuse: bool = False,
     ):
         self._active_extends.clear()
         sizes = {desc.num_tokens for desc in descriptors}
-        keep_pool = bool(allow_pool_reuse and getattr(self.engine, "reuse_graph_pool", False))
         teardown_info: dict[str, Any] = {}
         if release_old:
-            teardown_info = self.teardown(extra_graphs, keep_pool=keep_pool)
+            teardown_info = self.teardown(extra_graphs)
         before = self.engine.memory()
         counts = dict.fromkeys(targets, 0)
         recordings = dict.fromkeys(targets, 0)
@@ -209,14 +193,9 @@ class Recapture:
                 )
             )
         if extra_descriptors:
-            self.engine.start(
-                descriptors,
-                sizes,
-                allow_pool_reuse=allow_pool_reuse,
-                extra_descriptors=extra_descriptors,
-            )
+            self.engine.start(descriptors, sizes, extra_descriptors=extra_descriptors)
         else:
-            self.engine.start(descriptors, sizes, allow_pool_reuse=allow_pool_reuse)
+            self.engine.start(descriptors, sizes)
         self.guard.advance({desc.cg_mode for desc in self.descriptors})
         for entry in rebuild_entries:
             self.guard.advance(
@@ -301,12 +280,10 @@ class Recapture:
             raise BoxError("rebuild_failed", "graph recapture did not complete") from exc
         except Exception as exc:
             raise BoxError("rebuild_failed", "graph recapture did not complete") from exc
-        pool_reused = bool(getattr(self.engine, "last_pool_reused", False))
         result = {
             "captured_sizes": sorted(sizes),
             "eager_sizes": sorted(self.sizes - sizes),
             "code_epoch": self.guard.code_epoch,
-            "pool_reused": pool_reused,
             "capture_calls": counts,
             "recorded_capture_calls": recordings,
             "memory_before": before,
@@ -317,7 +294,6 @@ class Recapture:
             result["managed_graphs"] = managed_summary
         if release_old:
             result.update(teardown_info)
-            result["pool_reused"] = pool_reused
             result["release_old"] = True
         return result
 
@@ -426,7 +402,6 @@ class Recapture:
             "extended_sizes": sorted(sizes),
             "eager_sizes": sorted(self.sizes - captured_sizes),
             "code_epoch": self.guard.code_epoch,
-            "pool_reused": bool(getattr(self.engine, "last_pool_reused", False)),
             "capture_calls": counts,
             "recorded_capture_calls": recordings,
             "memory_before": before,
@@ -505,7 +480,6 @@ class Recapture:
             "captured_sizes": sorted(sizes),
             "eager_sizes": sorted(self.sizes - sizes),
             "code_epoch": self.guard.code_epoch,
-            "pool_reused": bool(getattr(self.engine, "last_pool_reused", False)),
         }
         managed_summary = self._managed_graphs_summary()
         if managed_summary is not None:
