@@ -767,3 +767,74 @@ def test_diffusion_worker_enforces_allowed_targets_on_created_modules(tmp_path, 
             if name == pkg or name.startswith(f"{pkg}."):
                 sys.modules.pop(name, None)
         importlib.invalidate_caches()
+
+
+def test_diffusion_worker_applies_allowed_import_to_patch_sources(tmp_path, monkeypatch):
+    pkg = "omni_import_policy_pkg"
+    allowed_dir = tmp_path / pkg
+    allowed_dir.mkdir()
+    (allowed_dir / "__init__.py").write_text("", encoding="utf-8")
+    (allowed_dir / "helper.py").write_text("def bump(x):\n    return x + 1\n", encoding="utf-8")
+    blocked = "omni_import_blocked_pkg"
+    blocked_dir = tmp_path / blocked
+    blocked_dir.mkdir()
+    (blocked_dir / "__init__.py").write_text("", encoding="utf-8")
+    (blocked_dir / "secret.py").write_text("VALUE = 7\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    importlib.invalidate_caches()
+    importlib.import_module(pkg)
+
+    cfg = VllmOmniConfig(model="demo", module_prefixes=(f"{pkg}.",))
+    backend = SimpleNamespace(
+        validate_worker=lambda worker, config: None,
+        device_context=lambda worker: nullcontext(),
+        synchronize=lambda worker: None,
+    )
+    identity = Identity("inst", "lease-1", "stage0-rank0", 0, "act-0")
+    service = DiffusionWorkerService(_worker(), backend, cfg, identity)
+
+    def install_cmd(tx_id: str, patch: PatchSpec) -> Command:
+        current = service.endpoint.identity
+        return Command("install", tx_id, tx_id, monotonic() + 30.0, current, patch.payload())
+
+    allowed_create = PatchSpec(
+        patch_id="p-import-ok",
+        module=f"{pkg}.imported_ok",
+        instance_id=identity.instance_id,
+        generation=identity.generation,
+        base_hash=None,
+        targets=(),
+        source=f"from {pkg} import helper\n\ndef permitted(x):\n    return helper.bump(x)\n",
+        action="create",
+    )
+    ok_cmd = install_cmd("tx-import-ok", allowed_create)
+    assert f"{pkg}.helper" not in sys.modules
+    assert service.prepare(ok_cmd) == {"authorized": "tx-import-ok"}
+    assert decode(service.group_commit(ok_cmd))["code"] == "ok"
+    assert service.group_finalize(ok_cmd) is True
+    assert sys.modules[f"{pkg}.imported_ok"].permitted(2) == 3
+
+    current = service.endpoint.identity
+    blocked_create = PatchSpec(
+        patch_id="p-import-bad",
+        module=f"{pkg}.imported_bad",
+        instance_id=current.instance_id,
+        generation=current.generation,
+        base_hash=None,
+        targets=(),
+        source=f"from {blocked} import secret\n\ndef leaked():\n    return secret.VALUE\n",
+        action="create",
+    )
+    bad_reply = service.prepare(install_cmd("tx-import-bad", blocked_create))
+    assert "rejection" in bad_reply
+    bad_receipt = decode(bad_reply["rejection"])
+    assert bad_receipt["code"] == "restart_required"
+    assert bad_receipt["phase"] == "rejected"
+    assert "import" in bad_receipt["details"]["reason"]
+    assert blocked not in sys.modules
+    assert f"{blocked}.secret" not in sys.modules
+
+    for name in (pkg, f"{pkg}.helper", f"{pkg}.imported_ok", blocked, f"{blocked}.secret"):
+        sys.modules.pop(name, None)
+    importlib.invalidate_caches()
