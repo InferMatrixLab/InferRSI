@@ -103,13 +103,15 @@ class ServingAdmission:
     with `request`. Call `complete` after the final output has been sent. A
     control route must only be available on the Executor-owned private channel.
     Compound profiles enroll their baseline module hashes and record in-process
-    target hits for each completed stage request.
+    target hits for each completed stage request. A separate worker supplies
+    execution evidence through Box.check instead of the request ledger.
     """
 
     def __init__(
         self, endpoint: ServingEndpoint, *, profile, loaded_root, loaded_revision,
         parent_hash: str | None = None, allow_compound: bool = False,
         baseline_modules: Mapping[str, str] | None = None,
+        worker_check_evidence: bool = False,
     ):
         self.endpoint = endpoint
         self.loaded = {
@@ -119,7 +121,14 @@ class ServingAdmission:
         }
         if type(allow_compound) is not bool:
             raise BoxError("invalid_request", "allow_compound must be a boolean")
+        if type(worker_check_evidence) is not bool or (
+            worker_check_evidence and not allow_compound
+        ):
+            raise BoxError("invalid_request", "worker check evidence requires compound serving")
+        if worker_check_evidence:
+            self.loaded["worker_check_evidence"] = True
         self._allow_compound = allow_compound
+        self._request_witnesses = allow_compound and not worker_check_evidence
         self._baseline = {"revision": loaded_revision}
         if allow_compound:
             if not isinstance(baseline_modules, Mapping):
@@ -172,7 +181,7 @@ class ServingAdmission:
                 {**self._provenance(), "stage_id": stage_id, "request_id": uuid4().hex}
             )
         try:
-            scope = request_witness_scope() if self._allow_compound else nullcontext()
+            scope = request_witness_scope() if self._request_witnesses else nullcontext()
             with scope as hits:
                 request._hits = hits
                 yield request
@@ -184,7 +193,7 @@ class ServingAdmission:
                 if stage_id is not None:
                     if request.completed:
                         entry = request._lineage
-                        if self._allow_compound:
+                        if self._request_witnesses:
                             entry = {**entry, "witnesses": request.witnesses}
                         self._completed[entry["request_id"]] = entry
                     else:

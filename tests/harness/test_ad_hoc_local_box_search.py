@@ -174,8 +174,14 @@ def test_compound_local_spec_validates_roles_and_exclusive_module_shapes(tmp_pat
     assert spec.runtime_modules[0].keys == ("pkg.a", "core@pkg.a")
     assert spec.create_module_roots == (("pkg.helpers", "pkg/helpers"),)
     assert spec.companion_test_paths == ("tests/",)
+    assert parse({**raw, "worker_check_evidence": True}) is None
+    attached = {k: v for k, v in raw.items() if k not in ("adapter", "native_serve")}
+    assert parse(attached) is None
+    attached["modules"] = [{**raw["modules"][0], "role": "worker"}]
+    worker_check = parse({**attached, "worker_check_evidence": True})
+    assert worker_check.worker_check_evidence is True
+    assert worker_check.registration != parse(attached).registration
     assert parse({**raw, "targets": []}) is None
-    assert parse({k: v for k, v in raw.items() if k not in ("adapter", "native_serve")}) is None
     assert parse({**raw, "modules": [
         *raw["modules"], {"module": "pkg.a", "module_path": "other.py", "role": "core"},
     ]}) is None
