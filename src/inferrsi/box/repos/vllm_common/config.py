@@ -76,7 +76,6 @@ class VllmConfig:
         default_factory=lambda: dict(_DEFAULT_SAMPLING_PARAMS)
     )
     use_v2_model_runner: bool | None = None
-    reuse_graph_pool: bool = False
     env: Mapping[str, str] = field(default_factory=dict)
     module_prefixes: tuple[str, ...] = DEFAULT_MODULE_PREFIXES
     allowed_modules: tuple[str, ...] | None = None
@@ -85,6 +84,7 @@ class VllmConfig:
     source_roots: Mapping[str, str] | None = None
     expected_versions: Mapping[str, str] | None = None
     observed_distributions: tuple[str, ...] = DEFAULT_DISTRIBUTIONS
+    reuse_graph_pool: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():

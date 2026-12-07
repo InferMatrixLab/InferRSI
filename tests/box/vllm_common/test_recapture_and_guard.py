@@ -1041,6 +1041,17 @@ def test_vllm_config_reuse_graph_pool_round_trip_and_strict_bool():
     assert ascend_default.reuse_graph_pool is False
     assert ascend_default.to_dict()["reuse_graph_pool"] is False
 
+    # Existing positional argument order (including env) remains intact on VllmConfig & subclass.
+    pos_base = VllmConfig("fixture", {}, {}, None, {"MY_ENV": "1"})
+    assert pos_base.env == {"MY_ENV": "1"}
+    assert pos_base.reuse_graph_pool is False
+    pos_ascend = VllmAscendConfig("fixture", {}, {}, None, {"MY_ENV": "1"})
+    assert pos_ascend.env == {"MY_ENV": "1"}
+    assert pos_ascend.reuse_graph_pool is False
+    pos_opt_in = VllmAscendConfig("fixture", {}, {}, None, {"MY_ENV": "1"}, reuse_graph_pool=True)
+    assert pos_opt_in.env == {"MY_ENV": "1"}
+    assert pos_opt_in.reuse_graph_pool is True
+
     opt_in = VllmConfig(model="fixture", reuse_graph_pool=True)
     assert opt_in.reuse_graph_pool is True
     assert opt_in.to_dict()["reuse_graph_pool"] is True
