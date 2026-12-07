@@ -1,0 +1,61 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "diagnose-attention-bottlenecks.196dcd68.original",
+    "kind": "knowledge",
+    "entrypoint": "guide.md",
+    "title": "Diagnose the next attention-kernel bottleneck after IO reduction using evidence about HBM traffic, work ownership, parallelism, scalar work, asynchronous scheduling and precision. Produce a bounded optimization hypothesis and correctness-first verification plan; do not infer current library support or NPU portability from GPU papers.",
+    "origin": [
+      "external"
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "196dcd68c63905b65038be6c2d240782ef5497d7",
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/diagnose-attention-bottlenecks/SKILL.md",
+        "sha256": "9b5e366134a7700fbe8a3b1fb9dc95aa78eccb3428c51c298383c98c774433bc"
+      }
+    ],
+    "applicability": {
+      "scope": "Diagnose attention-kernel bottlenecks after IO reduction, tile/pipeline regressions and precision or hardware-port assumptions.",
+      "input_contract": "Actual kernel/device revisions, attention shapes and semantics, operand/accumulator types, correctness/quality criteria, and existing traffic, resource, parallelism and stall observations.",
+      "produced_artifact": "A bottleneck diagnosis with confidence, one bounded candidate, resource exchange, counter-signal, missing evidence, source ID and next authorization gate.",
+      "refusal_point": "Return conditional hypotheses when observations are missing; reject or defer changes with wrong outputs/gradients, unsafe lifetimes/order, unsupported primitives, unacceptable accuracy or gains erased by omitted work."
+    },
+    "state": "candidate",
+    "limitations": [
+      "Source-derived candidate; no local efficacy validation.",
+      "Original typed source inventory is not normalized; retain source identities and limits in the procedure/readsets.",
+      "Checkout-only local skill; no automatic execution or promotion.",
+      "Only declared references are required; other cross-skill links are navigation.",
+      "Historical revisions require a matching checkout or a retained store."
+    ],
+    "empirical_validation": "not_run",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/diagnose-attention-bottlenecks/SKILL.md",
+        "byte_range": [
+          0,
+          9909
+        ],
+        "sha256": "9b5e366134a7700fbe8a3b1fb9dc95aa78eccb3428c51c298383c98c774433bc"
+      }
+    },
+    "attribution": "InferMatrixLab/InferRSI contributors"
+  },
+  "content": {
+    "guide.md": {
+      "source_span": true
+    }
+  }
+}

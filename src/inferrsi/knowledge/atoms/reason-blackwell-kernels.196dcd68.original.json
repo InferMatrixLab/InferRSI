@@ -1,0 +1,108 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "reason-blackwell-kernels.196dcd68.original",
+    "kind": "knowledge",
+    "entrypoint": "guide.md",
+    "title": "Reason about Blackwell SM100/SM100a CUDA inference kernels using tcgen05 (UMMA) asynchronous execution, Tensor Memory (TMEM) lifetimes and column budgets, 1-CTA vs 2-CTA cluster MMA, Cluster Launch Control (CLC) scheduling, native dense block scaling (FP8/NVFP4/MXFP4 MMA), and Hopper-to-Blackwell migration pitfalls. Use for a B200/GB200-family kernel diagnosis or an SM90-to-SM100 portability check; candidate guidance with no local GPU validation.",
+    "origin": [
+      "original"
+    ],
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "196dcd68c63905b65038be6c2d240782ef5497d7",
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/SKILL.md",
+        "sha256": "16992b486c394a48109f50925645508ada6e8828933ba045f37086946d0f7eec"
+      },
+      {
+        "type": "document",
+        "url": "https://docs.nvidia.com/cuda/archive/12.8.0/parallel-thread-execution/index.html",
+        "version": "CUDA 12.8.0 / PTX ISA 8.7 (tcgen05, TMEM, clusterlaunchcontrol)",
+        "readset": "references/tcgen05-and-tmem.md",
+        "scope": "Architecture/ISA contracts for tcgen05.mma (A in SMEM/TMEM, B via SMEM b-desc), TMEM allocation/load/store, 1-CTA/2-CTA cluster semantics, clusterlaunchcontrol, block-scaled mxf4nvf4/mxf8f6f4 instructions, and sm_90a-only wgmma target bounds; reference guidance only, no HTML packaged."
+      },
+      {
+        "type": "document",
+        "url": "https://docs.nvidia.com/cuda/blackwell-tuning-guide/index.html",
+        "version": "CUDA Blackwell Tuning Guide",
+        "readset": "references/clc-and-scheduling.md",
+        "scope": "Blackwell SM100 execution model, TMEM/SMEM/HBM3e hierarchy and scheduling guidance; vendor documentation reference only, not a measured device envelope."
+      }
+    ],
+    "applicability": {
+      "scope": "Blackwell SM100/SM100a CUDA kernel reasoning for tcgen05/UMMA, TMEM budgets and lifetimes, 1-CTA and 2-CTA cluster MMA, CLC dynamic tile scheduling, native hardware dense block scaling (FP8/FP4 MMA), and Hopper SM90-to-SM100 migration diagnosis. CUDA categorization does not certify other GPU architectures, installed libraries, or a combined runtime stack.",
+      "architectures": [
+        "sm100",
+        "sm100a"
+      ],
+      "excluded_mechanisms": [
+        "wgmma",
+        "sm90a-only register accumulator pipelines",
+        "AscendC/TileIR"
+      ],
+      "prerequisites": "Confirm the target GPU compute capability (SM100/SM100a), CUDA toolkit and compiler target flags (such as arch=sm_100a), selected kernel/library revision, operand/scale/output dtypes, and frozen correctness and measurement boundaries.",
+      "input_contract": "Device and compute capability, compiler target flags, kernel/library revisions, problem shapes/strides/alignment, operand and scale dtypes/layouts, cluster shape (1-CTA vs 2-CTA), epilogue semantics, correctness criterion and profiler boundary.",
+      "produced_artifact": "A reviewable, bounded hypothesis naming one SM100 mechanism change, its TMEM/SMEM/register/accuracy trade-off, a counter-signal, a stop condition, and the next correctness-first verification step.",
+      "failure_modes": [
+        "Compiling only for generic sm_100 without architecture-accelerated sm_100a drops tcgen05/block-scaled instructions or silently falls back to slower kernels",
+        "Porting Hopper SM90 register-accumulator tiling/epilogue designs onto SM100 instead of TMEM-backed tcgen05 wastes register capacity and underutilizes SM100 Tensor Cores (sm_90a WGMMA itself cannot run on SM100)",
+        "Unmatched tcgen05.alloc/tcgen05.dealloc scopes or missing tcgen05.commit/mbarrier phases cause silent TMEM corruption or deadlock",
+        "Selecting 2-CTA cluster MMA on odd or tiny problem grids lowers wave occupancy or adds inter-CTA synchronization overhead",
+        "Using NVFP4/MXFP4 block-scaled MMA without matching the hardware scale-factor swizzle layout or end-to-end quantization boundary causes silent numerical corruption or illusory kernel-only speedups"
+      ],
+      "refusal_point": "Declines to recommend a Blackwell kernel rewrite until the actual SM100a compilation/dispatch path, operand/scale layout contract and profiler bottleneck are established; refuses to project SM100 mechanisms onto Hopper SM90 or treat documentation ceilings as measured gains."
+    },
+    "state": "candidate",
+    "limitations": [
+      "Candidate guidance with empirical_validation=not_run; no local SM100/B200/GB200 compilation, numerical parity, ncu profiling, performance or service benchmark was executed.",
+      "PTX ISA and tuning-guide contracts do not certify specific CUTLASS, CuTe DSL, FlashInfer, Triton, vLLM or SGLang library versions; verify exact mnemonics against the installed CUDA toolkit documentation.",
+      "Architecture-specific guidance is restricted to SM100/SM100a; forward compatibility to other compute capabilities is not implied.",
+      "Checkout-only local skill; no automatic execution or promotion.",
+      "Only declared references are required; other cross-skill links are navigation.",
+      "Historical revisions require a matching checkout or a retained store."
+    ],
+    "empirical_validation": "not_run",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/SKILL.md",
+        "byte_range": [
+          0,
+          13393
+        ],
+        "sha256": "16992b486c394a48109f50925645508ada6e8828933ba045f37086946d0f7eec"
+      }
+    },
+    "attribution": [
+      {
+        "type": "document",
+        "url": "https://docs.nvidia.com/cuda/archive/12.8.0/parallel-thread-execution/index.html",
+        "version": "CUDA 12.8.0 / PTX ISA 8.7 (tcgen05, TMEM, clusterlaunchcontrol)",
+        "readset": "references/tcgen05-and-tmem.md",
+        "scope": "Architecture/ISA contracts for tcgen05.mma (A in SMEM/TMEM, B via SMEM b-desc), TMEM allocation/load/store, 1-CTA/2-CTA cluster semantics, clusterlaunchcontrol, block-scaled mxf4nvf4/mxf8f6f4 instructions, and sm_90a-only wgmma target bounds; reference guidance only, no HTML packaged."
+      },
+      {
+        "type": "document",
+        "url": "https://docs.nvidia.com/cuda/blackwell-tuning-guide/index.html",
+        "version": "CUDA Blackwell Tuning Guide",
+        "readset": "references/clc-and-scheduling.md",
+        "scope": "Blackwell SM100 execution model, TMEM/SMEM/HBM3e hierarchy and scheduling guidance; vendor documentation reference only, not a measured device envelope."
+      }
+    ]
+  },
+  "content": {
+    "guide.md": {
+      "source_span": true
+    }
+  }
+}
