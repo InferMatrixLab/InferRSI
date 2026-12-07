@@ -299,7 +299,8 @@ def test_the_driver_stages_caps_then_freezes_the_reviewed_protocol(tmp_path):
                                 capture_output=True, text=True)
     assert staged_run.returncode == 0, staged_run.stderr
     staged = campaign / f"protocol-{stamp}"
-    assert json.loads((staged / "caps.json").read_text()) == {"8step": 1.0, "50step": 1.0}
+    # No accepted result yet: an empty map means every cap defaults to 1.0.
+    assert json.loads((staged / "caps.json").read_text()) == {}
     assert not (campaign / f"session-{stamp}").exists()
 
     # The driver passes these with the literal {python} placeholder, so the review must
