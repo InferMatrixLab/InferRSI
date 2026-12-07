@@ -27,6 +27,8 @@ class GraphEngine(Protocol):
         *,
         allow_pool_reuse: bool = False,
     ) -> None: ...
+    def start_extend(self, descriptors: tuple, sizes: set[int]) -> None: ...
+    def drop_descriptors(self, descriptors: Iterable[Any]) -> None: ...
     def session(self) -> AbstractContextManager[None]: ...
     def capture(self, descriptor: Any) -> None: ...
     def synchronize(self) -> None: ...
@@ -50,6 +52,12 @@ class GraphState:
     released: bool = False
 
 
+@dataclass(frozen=True)
+class ExtendState:
+    descriptors: tuple[Any, ...]
+    sizes: tuple[int, ...]
+
+
 class Recapture:
     def __init__(self, engine: GraphEngine):
         self.engine = engine
@@ -67,6 +75,33 @@ class Recapture:
         if not wanted or not wanted <= self.sizes:
             raise BoxError("invalid_request", "recapture sizes must name captured graph buckets")
         return tuple(desc for desc in self.descriptors if desc.num_tokens in wanted)
+
+    def plan_extend(self, sizes=None):
+        engine_descriptors = getattr(self.engine, "descriptors", frozenset(self.descriptors))
+        engine_sizes = {desc.num_tokens for desc in engine_descriptors}
+        captured = set(self.engine.graphs)
+        available = tuple(
+            desc for desc in self.descriptors if desc in engine_descriptors and desc not in captured
+        )
+        available_sizes = {desc.num_tokens for desc in available}
+        if sizes is None:
+            wanted = available_sizes
+            if not wanted:
+                raise BoxError("invalid_request", "no omitted graph buckets remain to extend")
+        else:
+            raw_sizes = tuple(sizes)
+            if any(type(size) is not int for size in raw_sizes):
+                raise BoxError("invalid_request", "extend sizes must be integers")
+            wanted = set(raw_sizes)
+            if not wanted:
+                raise BoxError("invalid_request", "extend sizes must be non-empty")
+            if not wanted <= engine_sizes:
+                raise BoxError("invalid_request", "extend sizes must name initial graph buckets")
+            if not wanted <= available_sizes:
+                raise BoxError(
+                    "invalid_request", "extend sizes must only name omitted graph buckets"
+                )
+        return tuple(desc for desc in available if desc.num_tokens in wanted)
 
     def snapshot(self):
         return GraphState(
@@ -161,6 +196,97 @@ class Recapture:
             result["pool_reused"] = pool_reused
             result["release_old"] = True
         return result
+
+    def extend(self, descriptors, targets, deadline):
+        selected = tuple(descriptors)
+        engine_descriptors = getattr(self.engine, "descriptors", frozenset(self.descriptors))
+        if not selected or len(set(selected)) != len(selected):
+            raise BoxError("invalid_request", "extend descriptors must be non-empty and unique")
+        before_captured = set(self.engine.graphs)
+        if any(desc not in engine_descriptors for desc in selected):
+            raise BoxError(
+                "invalid_request", "extend descriptors must belong to initial graph buckets"
+            )
+        if any(desc in before_captured for desc in selected):
+            raise BoxError(
+                "invalid_request", "extend descriptors must only name omitted graph buckets"
+            )
+        sizes = {desc.num_tokens for desc in selected}
+        before = self.engine.memory()
+        counts = dict.fromkeys(targets, 0)
+        recordings = dict.fromkeys(targets, 0)
+        self.engine.synchronize()
+        self.engine.start_extend(selected, sizes)
+        try:
+            with self.engine.session(), capture_scope(self.engine.is_recording):
+                for desc in selected:
+                    remaining(deadline)
+                    initial = capture_snapshot(targets)
+                    before_recording = capture_snapshot(targets, recorded=True)
+                    self.engine.capture(desc)
+                    self.engine.synchronize()
+                    remaining(deadline)
+                    captured = capture_snapshot(targets)
+                    after_recording = capture_snapshot(targets, recorded=True)
+                    entered = []
+                    for target in targets:
+                        counts[target] += captured[target] - initial[target]
+                        recorded = after_recording[target] - before_recording[target]
+                        recordings[target] += recorded
+                        if recorded:
+                            entered.append(target)
+                    if desc not in self.engine.graphs:
+                        raise BoxError(
+                            "rebuild_failed", "extend capture did not publish descriptor"
+                        )
+                    self.guard.stamp(desc.cg_mode, desc, self.engine.graphs[desc], entered)
+            current = set(self.engine.graphs)
+            if not before_captured <= current:
+                raise BoxError(
+                    "in_doubt", "extend capture disturbed previously captured descriptors"
+                )
+            if current != (before_captured | set(selected)):
+                raise BoxError(
+                    "rebuild_failed", "extend capture did not publish the selected descriptors"
+                )
+        except Exception as exc:
+            self.guard.drop(selected)
+            if isinstance(exc, BoxError) and exc.code == "in_doubt":
+                raise
+            self.engine.synchronize()
+            extra_new = tuple(
+                dict.fromkeys(
+                    (*selected, *(d for d in self.engine.graphs if d not in before_captured))
+                )
+            )
+            self.guard.drop(extra_new)
+            self.engine.drop_descriptors(extra_new)
+            if isinstance(exc, TimeoutError):
+                raise
+            raise BoxError("rebuild_failed", "graph extend did not complete") from exc
+        captured_sizes = {desc.num_tokens for desc in self.engine.graphs}
+        return {
+            "captured_sizes": sorted(captured_sizes),
+            "extended_sizes": sorted(sizes),
+            "eager_sizes": sorted(self.sizes - captured_sizes),
+            "code_epoch": self.guard.code_epoch,
+            "pool_reused": bool(getattr(self.engine, "last_pool_reused", False)),
+            "capture_calls": counts,
+            "recorded_capture_calls": recordings,
+            "memory_before": before,
+            "memory_after": self.engine.memory(),
+        }
+
+    def drop_extend(self, state: ExtendState | Iterable[Any]) -> dict[str, Any]:
+        descriptors = tuple(state.descriptors) if isinstance(state, ExtendState) else tuple(state)
+        engine_descriptors = getattr(self.engine, "descriptors", frozenset(self.descriptors))
+        if not descriptors or any(desc not in engine_descriptors for desc in descriptors):
+            raise BoxError("invalid_request", "drop_extend requires valid engine graph descriptors")
+        self.engine.synchronize()
+        self.guard.drop(descriptors)
+        self.engine.drop_descriptors(descriptors)
+        self.engine.synchronize()
+        return self.describe()
 
     def describe(self):
         sizes = {desc.num_tokens for desc in self.engine.graphs}
