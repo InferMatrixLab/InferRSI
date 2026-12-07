@@ -155,6 +155,8 @@ def _py_int_const(node):
 
 
 def _extract_lookup_integers(repo: Path, report) -> dict[tuple[str, int, str], list[int]]:
+    from ._act_base.l0_gatekeeper import SAFE_SMALL_CONSTANTS
+
     extracted: dict[tuple[str, int, str], list[int]] = {}
     blobs: dict[str, bytes | None] = {}
     for finding in report.findings:
@@ -197,8 +199,12 @@ def _extract_lookup_integers(repo: Path, report) -> dict[tuple[str, int, str], l
                             values.append(int(cleaned, 0))
                         except ValueError:
                             continue
+        values = [v for v in values if v >= 1 and v not in SAFE_SMALL_CONSTANTS]
         if not values and finding.critic_hint:
-            values.extend(int(num) for num in re.findall(r"-?\d+", finding.critic_hint))
+            values.extend(
+                v for num in re.findall(r"-?\d+", finding.critic_hint)
+                if (v := int(num)) >= 1 and v not in SAFE_SMALL_CONSTANTS
+            )
         if values:
             extracted[key] = list(dict.fromkeys(values))
     return extracted
