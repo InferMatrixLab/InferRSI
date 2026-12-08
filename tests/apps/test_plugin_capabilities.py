@@ -63,6 +63,40 @@ def test_missing_pyyaml_disables_preview_but_not_discovery(tmp_path):
     assert operation["available"] is False and operation["reason_code"] == "missing_pyyaml"
 
 
+@pytest.mark.parametrize("imposter", ["namespace", "incomplete-module"])
+def test_unrelated_yaml_module_is_unavailable_for_discovery_and_preview(tmp_path, imposter):
+    if imposter == "namespace":
+        (tmp_path / "yaml").mkdir()
+        (tmp_path / "yaml/settings.yaml").write_text("setting: true\n", encoding="utf-8")
+    else:
+        (tmp_path / "yaml.py").write_text(
+            "def compose(*args, **kwargs): pass\ndef safe_load(text): pass\n", encoding="utf-8",
+        )
+    raw = b"schema_version: 1\n"
+    task_file = tmp_path / "task.yaml"
+    task_file.write_bytes(raw)
+    command = [sys.executable, "-S", "-X", "utf8", "-m", "inferrsi"]
+
+    def invoke(*args, stdin=None):
+        result = subprocess.run(
+            [*command, *args], input=stdin, cwd=tmp_path, capture_output=True,
+            env=dict(os.environ, PYTHONPATH=str(REPO / "src")), check=False,
+        )
+        assert not result.stderr, result.stderr
+        return result.returncode, json.loads(result.stdout)
+
+    code, discovered = invoke("plugin", "capabilities", "--json")
+    assert code == 0
+    operation, = discovered["operations"]
+    assert operation["available"] is False and operation["reason_code"] == "missing_pyyaml"
+    code, preview = invoke("task", "preview", str(task_file), "--json")
+    assert code == 1 and preview["valid"] is False
+    assert "PyYAML" in preview["errors"][0]["message"]
+    code, inline = invoke("task", "preview", "--stdin", "--base-dir", str(tmp_path),
+                          "--json", stdin=raw)
+    assert code == 1 and inline == dict(preview, task_file=None)
+
+
 def test_discovery_requires_no_network_project_probe_or_workspace_write(tmp_path, monkeypatch):
     # Import the already installed dependency before denying ambient operations.
     capabilities()

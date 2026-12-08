@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import importlib
 import re
 
 from ... import __version__
+from .task_input import yaml_parser
 
 
 def validate_capabilities(document: dict) -> None:
@@ -66,7 +66,7 @@ def capabilities(bundle_identity: dict | None = None) -> dict:
         if digest is None:
             raise ValueError("plugin bundle is missing its content_sha256")
     try:
-        importlib.import_module("yaml")
+        yaml_parser()
     except ImportError:
         available = False
     else:
