@@ -41,6 +41,10 @@ from inferrsi.harness.manager._parallel_round import RoundPlanError
 WHEN = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
 DEADLINE = "2026-12-08T13:00:00+00:00"
 
+
+def _clock() -> datetime:
+    return WHEN
+
 # Sanitized real Atlas 800I A2 capture layout (npu-smi 26.0.rc1, 910B4-1, 5-column process table;
 # synthetic PIDs and generic process names; parser fixture only, not live isolation evidence).
 A2_910B4_CAPTURE = """\
@@ -331,7 +335,9 @@ def test_multichip_without_unambiguous_phy_id_fails_closed_and_allocates_nothing
     ticket = submit_parallel_ticket(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
 
     with _patch_npu_smi(unmapped_capture):
-        queued = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+        queued = serve_ticket(
+            round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN, clock=_clock
+        )
     assert queued["status"] == "queued"
     assert "lacks unambiguous physical device IDs" in queued["reason"]
     assert not (round_dir / "ledgers").exists()
@@ -378,7 +384,9 @@ def test_conflicting_duplicate_npu_chip_source_key_fails_closed_without_allocati
     ticket = submit_parallel_ticket(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
 
     with _patch_npu_smi(conflicting):
-        queued = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+        queued = serve_ticket(
+            round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN, clock=_clock
+        )
     assert queued["status"] == "queued"
     assert "Conflicting duplicate (NPU, Chip) source keys" in queued["reason"]
     assert not (round_dir / "ledgers").exists()
@@ -551,14 +559,18 @@ def test_unknown_backend_and_incomplete_ascend_plans_fail_closed_without_allocat
     _sum_tree(work, "8", "10")
     ticket = submit_parallel_ticket(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
 
-    served = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    served = serve_ticket(
+        round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN, clock=_clock
+    )
     assert served["status"] == "rejected"
     assert expected_reason in served["reason"]
     assert not (round_dir / "leases").exists()
     assert not (round_dir / "ledgers").exists()
     assert not (round_dir / "results").exists()
 
-    closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+    closed = close_round(
+        round_dir, incumbent, backend=FixtureBackend(), now=WHEN, clock=_clock
+    )
     assert closed["status"] == "refused"
     assert expected_reason in closed["reason"]
     assert not (round_dir / "close.json").exists()
@@ -578,7 +590,9 @@ def test_ascend_device_identity_mismatch_allocates_nothing(tmp_path, monkeypatch
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "cuda-untouched")
 
     with _patch_npu_smi(A2_910B4_CAPTURE):
-        queued = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+        queued = serve_ticket(
+            round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN, clock=_clock
+        )
     assert queued["status"] == "queued"
     assert "must all be 910B3" in queued["reason"]
     assert not (round_dir / "ledgers").exists()
@@ -591,13 +605,17 @@ def test_ascend_device_identity_mismatch_allocates_nothing(tmp_path, monkeypatch
     prepare_parallel_round(_round_spec(backend="ascend"), incumbent, close_dir)
     t2 = submit_parallel_ticket(close_dir, "L1", incumbent, work, now=WHEN)["ticket"]
     with _patch_npu_smi(A2_910B4_CAPTURE):
-        measured = serve_ticket(close_dir, t2, incumbent, backend=FixtureBackend(), now=WHEN)
+        measured = serve_ticket(
+            close_dir, t2, incumbent, backend=FixtureBackend(), now=WHEN, clock=_clock
+        )
     assert measured["status"] == "measured"
     assert measured["verdict"] == "PASS"
 
     mismatched_capture = A2_910B4_CAPTURE.replace("910B4-1", "910B3  ")
     with _patch_npu_smi(mismatched_capture):
-        closed = close_round(close_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+        closed = close_round(
+            close_dir, incumbent, backend=FixtureBackend(), now=WHEN, clock=_clock
+        )
     assert closed["status"] == "queued"
     assert "must all be 910B4-1" in closed["reason"]
     assert not (close_dir / "close.json").exists()
@@ -644,7 +662,9 @@ def test_ascend_serve_and_close_pass_matching_worker_env_to_confined_execute(
     monkeypatch.setattr(parallel_round_manager, "confined_execute", spy_confined)
 
     with _patch_npu_smi(A2_910B4_CAPTURE):
-        measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+        measured = serve_ticket(
+            round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN, clock=_clock
+        )
         assert measured["status"] == "measured"
         assert measured["verdict"] == "PASS"
         assert measured["devices"] == ["6"]
@@ -658,7 +678,9 @@ def test_ascend_serve_and_close_pass_matching_worker_env_to_confined_execute(
         qualified_envs.clear()
         worker_envs.clear()
 
-        closed = close_round(round_dir, incumbent, backend=FixtureBackend(), now=WHEN)
+        closed = close_round(
+            round_dir, incumbent, backend=FixtureBackend(), now=WHEN, clock=_clock
+        )
         assert closed["status"] == "closed"
         assert closed["accepted"] is True
         assert qualified_envs == [
