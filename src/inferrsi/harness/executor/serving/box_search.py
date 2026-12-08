@@ -1329,6 +1329,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                     raise BoxSearchError(
                         "native HTTP Box engine is unexpectedly paused before stage"
                     )
+                metrics_before = self._lab.request_success_total(check_deadline)
                 stage_begin = getattr(self._lab, "begin_inference_stage", None)
                 stage_finish = getattr(self._lab, "finish_inference_stage", None)
                 stage_owned = (
@@ -1336,7 +1337,6 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                     and callable(stage_finish)
                     and bool(stage_begin(stage_id))
                 )
-                metrics_before = self._lab.request_success_total(check_deadline)
             except (BoxError, OSError, TimeoutError) as error:
                 raise BoxSearchError(
                     f"native HTTP Box control check failed before stage: {error}"

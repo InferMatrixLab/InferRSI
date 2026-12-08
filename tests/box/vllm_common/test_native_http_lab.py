@@ -1718,6 +1718,100 @@ def test_metrics_present_two_stage_late_prior_completion_does_not_verify_next_st
         assert box.close() is True
 
 
+def test_proxy_captures_stage_before_reading_request_body(tmp_path: Path):
+    """A request paused in the body reader across A -> B stays owned by A, never crediting B."""
+    import socket as _socket
+    from types import SimpleNamespace
+
+    from inferrsi.harness.executor.serving.box_search import BoxSearchError, NativeVllmBoxSearch
+
+    case_dir = tmp_path / "body-hold"
+    case_dir.mkdir()
+    lab, box = _launch_http(case_dir, "Cuda", ranks=1)
+    try:
+        search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search._lab = lab
+        search.box = box
+        search._stage_identity = box.identity
+        search.require_owner = lambda: None
+        search.profile = SimpleNamespace(
+            warmup_requests=1,
+            is_compound=False,
+            native_serve={"control_plane": "native_http"},
+        )
+        search.settings = {"scenarios": [{"requests": 1}], "quality": {"samples": 1}}
+        search._timeout = 5.0
+        search.end = monotonic() + 30.0
+        search._current_evidence = {"drain_window_verification": {"verified": False, "stages": []}}
+
+        parsed = urlparse(lab.base_url)
+        assert parsed.hostname is not None and parsed.port is not None
+        assert lab._proxy is not None
+
+        # Stage A: complete one request AND hold a second request inside _read_request_body.
+        scope_a = search.begin_stage("measure-body-a", monotonic() + 15.0)
+        assert _tokens(lab, prompt="stage-a-first") == [1, 2]
+
+        payload = json.dumps({"prompt": "stage-a-held-body", "max_tokens": 2}).encode("utf-8")
+        headers = (
+            b"POST /v1/completions HTTP/1.1\r\n"
+            b"Host: localhost\r\n"
+            b"Content-Type: application/json\r\n"
+            + f"Content-Length: {len(payload)}\r\n".encode("ascii")
+            + b"Connection: close\r\n\r\n"
+        )
+        with _socket.create_connection((parsed.hostname, parsed.port), timeout=10.0) as held_sock:
+            held_sock.sendall(headers + payload[:10])
+            # Confirm proxy admitted the request and registered it before body read finished.
+            _wait(lambda: len(lab._proxy._in_flight) == 1)
+
+            defn_a: dict = {}
+            search.finish_stage(scope_a, {"status": "completed"}, monotonic() + 15.0, defn_a)
+            assert defn_a["box_request_audit"]["verified"] is True
+            assert defn_a["box_request_audit"]["completed_requests_delta"] == 1
+            assert defn_a["box_request_audit"]["metrics_delta"] == 1.0
+
+            # Stage B starts with no new requests, then Stage A's held body resumes and finishes.
+            scope_b = search.begin_stage("measure-body-b", monotonic() + 15.0)
+            held_sock.sendall(payload[10:])
+            raw_resp = bytearray()
+            while True:
+                chunk = held_sock.recv(4096)
+                if not chunk:
+                    break
+                raw_resp.extend(chunk)
+        assert raw_resp.startswith(b"HTTP/1.1 200")
+        _wait(lambda: len(lab._proxy._in_flight) == 0)
+        # Backend /metrics advanced (1.0 -> 2.0), but Stage B owns 0 completions -> MUST fail.
+        assert lab.request_success_total(monotonic() + 5.0) == 2.0
+        with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
+            search.finish_stage(scope_b, {"status": "completed"}, monotonic() + 15.0, {})
+
+        # Malformed body exits cleanly and releases its in-flight proxy registration.
+        with _socket.create_connection((parsed.hostname, parsed.port), timeout=10.0) as bad_sock:
+            bad_sock.sendall(
+                b"POST /v1/completions HTTP/1.1\r\n"
+                b"Host: localhost\r\n"
+                b"Content-Length: -1\r\n"
+                b"Connection: close\r\n\r\n"
+            )
+            bad_resp = bad_sock.recv(4096)
+        assert bad_resp.startswith(b"HTTP/1.1 400")
+        _wait(lambda: len(lab._proxy._in_flight) == 0)
+
+        # Fresh request admitted during Stage C earns credit and verifies cleanly.
+        scope_c = search.begin_stage("measure-body-c", monotonic() + 15.0)
+        assert _tokens(lab, prompt="stage-c-fresh") == [1, 2]
+        defn_c: dict = {}
+        search.finish_stage(scope_c, {"status": "completed"}, monotonic() + 15.0, defn_c)
+        assert defn_c["box_request_audit"]["verified"] is True
+        assert defn_c["box_request_audit"]["counter_source"] == "proxy_stage+metrics"
+        assert defn_c["box_request_audit"]["completed_requests_delta"] == 1
+        assert defn_c["box_request_audit"]["metrics_delta"] == 1.0
+    finally:
+        assert box.close() is True
+
+
 def test_controller_uds_boundary_and_inference_isolation(tmp_path: Path):
     """Verify owner-only UDS control boundary and 403 blocking of control APIs on base_url."""
     lab, box = _launch_http(tmp_path, "Ascend", ranks=1)

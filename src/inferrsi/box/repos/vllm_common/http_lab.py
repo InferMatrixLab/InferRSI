@@ -461,28 +461,31 @@ class _InferenceProxy:
                     return
                 route_path = urlsplit(self.path).path
                 count_request = self.command == "POST" and route_path in _COUNTED_INFERENCE_PATHS
-                try:
-                    body = _read_request_body(self) if self.command == "POST" else b""
-                except (OSError, ValueError):
-                    self._send_local_error(400, b'{"error":"malformed request body"}')
-                    return
-                headers: dict[str, str] = {}
-                for key, value in self.headers.items():
-                    low = key.lower()
-                    if low in _HOP_BY_HOP_HEADERS or low in ("host", "content-length"):
-                        continue
-                    headers[key] = value
-                headers["Host"] = "localhost"
-                headers["Connection"] = "close"
-                if self.command == "POST":
-                    headers["Content-Length"] = str(len(body))
-
-                conn = _UnixHTTPConnection(proxy._uds_path, timeout=None)
+                conn: _UnixHTTPConnection | None = None
                 upstream_sock: socket.socket | None = None
                 req_state: _ProxyRequestState | None = None
                 try:
                     if count_request:
+                        # Capture stage ownership at route admission, before _read_request_body
+                        # can block across a stage transition.
                         req_state = proxy._enter_counted_request()
+                    try:
+                        body = _read_request_body(self) if self.command == "POST" else b""
+                    except (OSError, ValueError):
+                        self._send_local_error(400, b'{"error":"malformed request body"}')
+                        return
+                    headers: dict[str, str] = {}
+                    for key, value in self.headers.items():
+                        low = key.lower()
+                        if low in _HOP_BY_HOP_HEADERS or low in ("host", "content-length"):
+                            continue
+                        headers[key] = value
+                    headers["Host"] = "localhost"
+                    headers["Connection"] = "close"
+                    if self.command == "POST":
+                        headers["Content-Length"] = str(len(body))
+
+                    conn = _UnixHTTPConnection(proxy._uds_path, timeout=None)
                     conn.connect()
                     upstream_sock = conn.sock
                     with proxy._lock:
@@ -662,8 +665,9 @@ class _InferenceProxy:
                     if upstream_sock is not None:
                         with proxy._lock:
                             proxy._active_upstreams.discard(upstream_sock)
-                    with suppress(OSError):
-                        conn.close()
+                    if conn is not None:
+                        with suppress(OSError):
+                            conn.close()
 
             do_GET = _handle
             do_HEAD = _handle
