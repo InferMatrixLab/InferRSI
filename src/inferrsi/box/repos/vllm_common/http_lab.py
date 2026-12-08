@@ -14,11 +14,11 @@ import tempfile
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event, Lock, Thread, Timer
+from threading import Condition, Event, Lock, Thread, Timer
 from time import monotonic, sleep
 from typing import Any
 from urllib.parse import urlsplit
@@ -64,9 +64,10 @@ _SINGLE_GROUP_PARALLEL_KEYS = (
     "decode_context_parallel_size",
 )
 _LEGACY_SOCKET_ENV = "INFERRSI_BOX_SOCKET"
-_METRIC_SUCCESS_RE = re.compile(
-    r"^vllm:request_success_total(?:\{[^}]*\})?\s+([0-9eE.+\-]+)$"
-)
+_METRIC_SUCCESS_NAME = "vllm:request_success_total"
+_SUCCESSFUL_METRIC_FINISH_REASONS = frozenset({"stop", "length"})
+_SUCCESSFUL_SSE_FINISH_REASONS = frozenset({"stop", "length", "tool_calls", "function_call"})
+_PROM_LABEL_NAME_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
 _HOP_BY_HOP_HEADERS = frozenset(
     {
         "connection",
@@ -181,6 +182,112 @@ def _read_request_body(handler: BaseHTTPRequestHandler) -> bytes:
     return handler.rfile.read(length) if length > 0 else b""
 
 
+def _parse_prometheus_labels(text: str) -> tuple[dict[str, str], str] | None:
+    """Parse a Prometheus `{k="v",...}` label block and return `(labels, remainder)`."""
+    if not text.startswith("{"):
+        return None
+    idx = 1
+    n = len(text)
+    labels: dict[str, str] = {}
+    while idx < n:
+        while idx < n and text[idx] in " \t":
+            idx += 1
+        if idx < n and text[idx] == "}":
+            return labels, text[idx + 1 :]
+        name_match = _PROM_LABEL_NAME_RE.match(text, idx)
+        if not name_match:
+            return None
+        name = name_match.group(0)
+        idx = name_match.end()
+        while idx < n and text[idx] in " \t":
+            idx += 1
+        if idx >= n or text[idx] != "=":
+            return None
+        idx += 1
+        while idx < n and text[idx] in " \t":
+            idx += 1
+        if idx >= n or text[idx] != '"':
+            return None
+        idx += 1
+        value_chars: list[str] = []
+        closed = False
+        while idx < n:
+            ch = text[idx]
+            idx += 1
+            if ch == '"':
+                closed = True
+                break
+            if ch == "\\":
+                if idx >= n:
+                    return None
+                esc = text[idx]
+                idx += 1
+                if esc == "n":
+                    value_chars.append("\n")
+                elif esc in ('"', "\\"):
+                    value_chars.append(esc)
+                else:
+                    return None
+            elif ch == "\n":
+                return None
+            else:
+                value_chars.append(ch)
+        if not closed:
+            return None
+        labels[name] = "".join(value_chars)
+        while idx < n and text[idx] in " \t":
+            idx += 1
+        if idx < n and text[idx] == ",":
+            idx += 1
+            continue
+        if idx < n and text[idx] == "}":
+            return labels, text[idx + 1 :]
+        return None
+    return None
+
+
+def _parse_request_success_total(metrics_text: str) -> float | None:
+    """Sum `vllm:request_success_total` across successful `finished_reason` buckets only.
+
+    Fails closed (returns `None`) if the metric is absent, malformed, or omits the
+    `finished_reason` label on any sample so failed/aborted requests can never be counted.
+    """
+    saw_metric = False
+    total = 0.0
+    prefix_len = len(_METRIC_SUCCESS_NAME)
+    for raw_line in metrics_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or not line.startswith(_METRIC_SUCCESS_NAME):
+            continue
+        rest = line[prefix_len:]
+        if not rest or rest[0] not in "{ \t":
+            continue
+        saw_metric = True
+        if not rest.startswith("{"):
+            return None
+        parsed = _parse_prometheus_labels(rest)
+        if parsed is None:
+            return None
+        labels, value_part = parsed
+        reason = labels.get("finished_reason")
+        if not reason:
+            return None
+        if not value_part or value_part[0] not in " \t":
+            return None
+        tokens = value_part.split()
+        if not tokens or len(tokens) > 2:
+            return None
+        try:
+            value = float(tokens[0])
+        except ValueError:
+            return None
+        if not math.isfinite(value) or value < 0:
+            return None
+        if reason in _SUCCESSFUL_METRIC_FINISH_REASONS:
+            total += value
+    return total if saw_metric else None
+
+
 class _SSECompletionTracker:
     """Track whether an SSE stream delivered a complete, non-error terminal response."""
 
@@ -189,6 +296,36 @@ class _SSECompletionTracker:
         self.saw_error = False
         self.saw_finish = False
         self.saw_done = False
+
+    def _consume_line(self, line: bytes) -> None:
+        if not line.startswith(b"data:"):
+            return
+        payload = line[5:].strip()
+        if payload == b"[DONE]":
+            self.saw_done = True
+            return
+        try:
+            frame = json.loads(payload)
+        except ValueError:
+            return
+        if isinstance(frame, dict):
+            if "error" in frame or frame.get("type") in (
+                "error",
+                "response.failed",
+                "response.incomplete",
+            ):
+                self.saw_error = True
+            if frame.get("type") == "response.completed":
+                self.saw_finish = True
+                self.saw_done = True
+            for choice in frame.get("choices") or ():
+                if isinstance(choice, dict):
+                    reason = choice.get("finish_reason")
+                    if reason is not None:
+                        if reason in _SUCCESSFUL_SSE_FINISH_REASONS:
+                            self.saw_finish = True
+                        else:
+                            self.saw_error = True
 
     def feed(self, chunk: bytes) -> None:
         self._buf.extend(chunk)
@@ -200,29 +337,24 @@ class _SSECompletionTracker:
                 break
             line = bytes(self._buf[:idx]).rstrip(b"\r")
             del self._buf[: idx + 1]
-            if not line.startswith(b"data:"):
-                continue
-            payload = line[5:].strip()
-            if payload == b"[DONE]":
-                self.saw_done = True
-                continue
-            try:
-                frame = json.loads(payload)
-            except ValueError:
-                continue
-            if isinstance(frame, dict):
-                if "error" in frame:
-                    self.saw_error = True
-                if frame.get("type") == "response.completed":
-                    self.saw_finish = True
-                    self.saw_done = True
-                for choice in frame.get("choices") or ():
-                    if isinstance(choice, dict) and choice.get("finish_reason") is not None:
-                        self.saw_finish = True
+            self._consume_line(line)
+
+    def finish(self) -> None:
+        if self._buf:
+            line = bytes(self._buf).rstrip(b"\r")
+            self._buf.clear()
+            self._consume_line(line)
 
     @property
     def completed(self) -> bool:
         return self.saw_done and self.saw_finish and not self.saw_error
+
+
+@dataclass(eq=False)
+class _ProxyRequestState:
+    stage_id: str | None
+    delivering_terminal: bool = False
+    counted: bool = False
 
 
 class _InferenceProxy:
@@ -232,7 +364,11 @@ class _InferenceProxy:
         self._uds_path = str(uds_path)
         self._is_isolated = is_isolated
         self._lock = Lock()
+        self._cond = Condition(self._lock)
         self._active_upstreams: set[socket.socket] = set()
+        self._in_flight: set[_ProxyRequestState] = set()
+        self._active_stage_id: str | None = None
+        self._stage_completed: dict[str, int] = {}
         self._completed_requests = 0
         self._closed = False
         proxy = self
@@ -282,7 +418,10 @@ class _InferenceProxy:
 
                 conn = _UnixHTTPConnection(proxy._uds_path, timeout=None)
                 upstream_sock: socket.socket | None = None
+                req_state: _ProxyRequestState | None = None
                 try:
+                    if count_request:
+                        req_state = proxy._enter_counted_request()
                     conn.connect()
                     upstream_sock = conn.sock
                     with proxy._lock:
@@ -304,6 +443,19 @@ class _InferenceProxy:
                     stream_chunked = (
                         self.command != "HEAD" and (is_sse or content_length is None)
                     )
+                    expected_len = (
+                        int(content_length)
+                        if (not stream_chunked and content_length is not None)
+                        else None
+                    )
+                    zero_len_ok = (
+                        self.command != "HEAD"
+                        and not stream_chunked
+                        and resp.status == 200
+                        and expected_len == 0
+                    )
+                    if zero_len_ok and req_state is not None:
+                        proxy._mark_delivering_terminal(req_state)
                     self.send_response(resp.status, resp.reason)
                     for key, value in resp.getheaders():
                         low = key.lower()
@@ -319,47 +471,110 @@ class _InferenceProxy:
                     self.close_connection = True
                     if self.command == "HEAD":
                         return
-                    completed_ok = False
+                    recorded = False
+                    if zero_len_ok:
+                        self.wfile.flush()
+                        recorded = True
+                        if req_state is not None:
+                            proxy._record_completed(req_state)
+                        return
                     if stream_chunked:
                         tracker = _SSECompletionTracker() if is_sse else None
                         while True:
                             chunk = resp.read1(8192)
                             if not chunk:
                                 break
-                            if tracker is not None:
+                            will_complete = False
+                            if tracker is not None and not recorded:
                                 tracker.feed(chunk)
-                            self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
-                            self.wfile.write(chunk)
-                            self.wfile.write(b"\r\n")
-                            self.wfile.flush()
-                        self.wfile.write(b"0\r\n\r\n")
-                        self.wfile.flush()
-                        completed_ok = (
-                            resp.status == 200 and (tracker is None or tracker.completed)
+                                will_complete = resp.status == 200 and tracker.completed
+                            if will_complete and req_state is not None:
+                                proxy._mark_delivering_terminal(req_state)
+                            try:
+                                self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
+                                self.wfile.write(chunk)
+                                self.wfile.write(b"\r\n")
+                                self.wfile.flush()
+                            except BaseException:
+                                if will_complete and req_state is not None:
+                                    proxy._clear_delivering_terminal(req_state)
+                                raise
+                            if will_complete:
+                                recorded = True
+                                if req_state is not None:
+                                    proxy._record_completed(req_state)
+                        if tracker is not None:
+                            tracker.finish()
+                        will_complete = (
+                            not recorded
+                            and resp.status == 200
+                            and (tracker is None or tracker.completed)
                         )
+                        if will_complete and req_state is not None:
+                            proxy._mark_delivering_terminal(req_state)
+                        try:
+                            self.wfile.write(b"0\r\n\r\n")
+                            self.wfile.flush()
+                        except BaseException:
+                            if will_complete and req_state is not None:
+                                proxy._clear_delivering_terminal(req_state)
+                            raise
+                        if will_complete:
+                            recorded = True
+                            if req_state is not None:
+                                proxy._record_completed(req_state)
                     else:
-                        expected_len = int(content_length) if content_length is not None else None
                         written = 0
                         while True:
                             chunk = resp.read1(65536)
                             if not chunk:
                                 break
-                            written += len(chunk)
-                            self.wfile.write(chunk)
-                        self.wfile.flush()
-                        completed_ok = (
-                            resp.status == 200
-                            and (expected_len is None or written == expected_len)
-                        )
-                    if count_request and completed_ok:
-                        with proxy._lock:
-                            proxy._completed_requests += 1
+                            next_written = written + len(chunk)
+                            will_complete = (
+                                not recorded
+                                and resp.status == 200
+                                and expected_len is not None
+                                and next_written == expected_len
+                            )
+                            if will_complete and req_state is not None:
+                                proxy._mark_delivering_terminal(req_state)
+                            try:
+                                self.wfile.write(chunk)
+                                if will_complete:
+                                    self.wfile.flush()
+                            except BaseException:
+                                if will_complete and req_state is not None:
+                                    proxy._clear_delivering_terminal(req_state)
+                                raise
+                            written = next_written
+                            if will_complete:
+                                recorded = True
+                                if req_state is not None:
+                                    proxy._record_completed(req_state)
+                        if not recorded:
+                            will_complete = resp.status == 200 and (
+                                expected_len is None or written == expected_len
+                            )
+                            if will_complete and req_state is not None:
+                                proxy._mark_delivering_terminal(req_state)
+                            try:
+                                self.wfile.flush()
+                            except BaseException:
+                                if will_complete and req_state is not None:
+                                    proxy._clear_delivering_terminal(req_state)
+                                raise
+                            if will_complete:
+                                recorded = True
+                                if req_state is not None:
+                                    proxy._record_completed(req_state)
                 except (BrokenPipeError, ConnectionResetError):
                     self.close_connection = True
                 except (OSError, http.client.HTTPException):
                     with suppress(OSError):
                         self._send_local_error(502, b'{"error":"upstream unavailable"}')
                 finally:
+                    if req_state is not None:
+                        proxy._exit_counted_request(req_state)
                     if upstream_sock is not None:
                         with proxy._lock:
                             proxy._active_upstreams.discard(upstream_sock)
@@ -377,6 +592,7 @@ class _InferenceProxy:
         class Server(ThreadingHTTPServer):
             allow_reuse_address = True
             daemon_threads = True
+            block_on_close = False
 
         self._server = Server(("127.0.0.1", port), Handler)
         self.port = int(self._server.server_address[1])
@@ -388,17 +604,87 @@ class _InferenceProxy:
         )
         self._thread.start()
 
+    def _enter_counted_request(self) -> _ProxyRequestState:
+        with self._lock:
+            state = _ProxyRequestState(stage_id=self._active_stage_id)
+            self._in_flight.add(state)
+            return state
+
+    def _mark_delivering_terminal(self, state: _ProxyRequestState) -> None:
+        with self._lock:
+            state.delivering_terminal = True
+
+    def _clear_delivering_terminal(self, state: _ProxyRequestState) -> None:
+        with self._lock:
+            state.delivering_terminal = False
+            self._cond.notify_all()
+
+    def _record_completed(self, state: _ProxyRequestState) -> None:
+        with self._lock:
+            state.delivering_terminal = False
+            if not state.counted:
+                state.counted = True
+                self._completed_requests += 1
+                if (
+                    state.stage_id is not None
+                    and state.stage_id == self._active_stage_id
+                    and state.stage_id in self._stage_completed
+                ):
+                    self._stage_completed[state.stage_id] += 1
+            self._cond.notify_all()
+
+    def _exit_counted_request(self, state: _ProxyRequestState) -> None:
+        with self._lock:
+            state.delivering_terminal = False
+            self._in_flight.discard(state)
+            self._cond.notify_all()
+
+    def begin_stage(self, stage_id: str) -> bool:
+        with self._lock:
+            if self._closed:
+                return False
+            self._active_stage_id = stage_id
+            self._stage_completed = {stage_id: 0}
+            return True
+
+    def finish_stage(self, stage_id: str, deadline: float | None = None) -> int | None:
+        end = monotonic() + 2.0 if deadline is None else deadline
+        with self._lock:
+            while not self._closed and any(
+                req.stage_id == stage_id and req.delivering_terminal for req in self._in_flight
+            ):
+                remaining = end - monotonic()
+                if remaining <= 0:
+                    break
+                self._cond.wait(timeout=remaining)
+            count = self._stage_completed.pop(stage_id, None)
+            if self._active_stage_id == stage_id:
+                self._active_stage_id = None
+            return count
+
+    def settled_completed_requests(self, deadline: float | None = None) -> int:
+        end = monotonic() + 2.0 if deadline is None else deadline
+        with self._lock:
+            while not self._closed and any(req.delivering_terminal for req in self._in_flight):
+                remaining = end - monotonic()
+                if remaining <= 0:
+                    break
+                self._cond.wait(timeout=remaining)
+            return self._completed_requests
+
     @property
     def completed_requests(self) -> int:
-        with self._lock:
-            return self._completed_requests
+        return self.settled_completed_requests()
 
     def close(self) -> None:
         with self._lock:
             if self._closed:
                 return
             self._closed = True
+            self._active_stage_id = None
+            self._stage_completed.clear()
             sockets = list(self._active_upstreams)
+            self._cond.notify_all()
         for sock in sockets:
             with suppress(OSError):
                 sock.shutdown(socket.SHUT_RDWR)
@@ -613,8 +899,9 @@ class NativeHttpVllmLab(OwnedLab):
 
     Replaces EngineCoreProc monkey-patching (``core_hook.py``) and ASGI middleware
     (``admission.py``) with vLLM's native ``/pause``, ``/is_paused``,
-    ``/reset_prefix_cache``, ``/collective_rpc``, and ``/resume`` endpoints bound strictly
-    to loopback ``127.0.0.1`` under ``VLLM_SERVER_DEV_MODE=1``.
+    ``/reset_prefix_cache``, ``/collective_rpc``, and ``/resume`` endpoints bound exclusively
+    to an owner-only controller Unix domain socket under ``VLLM_SERVER_DEV_MODE=1``, while
+    exposing only non-privileged inference/health/metrics routes on loopback ``base_url``.
     """
 
     control_plane = "native_http"
@@ -910,26 +1197,31 @@ class NativeHttpVllmLab(OwnedLab):
         return body["is_paused"]
 
     def request_success_total(self, deadline: float) -> float | None:
-        """Read cumulative ``vllm:request_success_total`` from ``GET /metrics`` if exposed."""
+        """Read cumulative successful ``vllm:request_success_total`` from ``GET /metrics``."""
         status, raw = self._request_raw("GET", "/metrics", deadline=deadline)
         if status != 200:
             raise BoxError("in_doubt", f"native /metrics returned HTTP {status}")
-        found = False
-        total = 0.0
-        for line in raw.decode("utf-8", errors="replace").splitlines():
-            if not line or line.startswith("#") or "vllm:request_success_total" not in line:
-                continue
-            match = _METRIC_SUCCESS_RE.match(line.strip())
-            if match:
-                total += float(match.group(1))
-                found = True
-        return total if found else None
+        return _parse_request_success_total(raw.decode("utf-8", errors="replace"))
 
-    def completed_inference_requests(self) -> int | None:
-        """Return monotonic count of completed HTTP 200 inference responses on base_url."""
+    def begin_inference_stage(self, stage_id: str) -> bool:
+        """Start stage-scoped completion attribution on the loopback inference proxy."""
+        if self._isolated or self._proxy is None:
+            return False
+        return self._proxy.begin_stage(stage_id)
+
+    def finish_inference_stage(
+        self, stage_id: str, deadline: float | None = None
+    ) -> int | None:
+        """Settle and return completed HTTP 200 inference requests attributed to ``stage_id``."""
         if self._isolated or self._proxy is None:
             return None
-        return self._proxy.completed_requests
+        return self._proxy.finish_stage(stage_id, deadline=deadline)
+
+    def completed_inference_requests(self, deadline: float | None = None) -> int | None:
+        """Return settled monotonic count of completed HTTP 200 inference responses on base_url."""
+        if self._isolated or self._proxy is None:
+            return None
+        return self._proxy.settled_completed_requests(deadline=deadline)
 
     def _verify_uds_boundary(self) -> None:
         assert self._uds_path is not None

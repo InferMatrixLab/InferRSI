@@ -1334,11 +1334,18 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 if counter_before is not None:
                     counter_source = "metrics"
                 else:
-                    proxy_reader = getattr(self._lab, "completed_inference_requests", None)
-                    if callable(proxy_reader):
-                        counter_before = proxy_reader()
-                        if counter_before is not None:
+                    stage_begin = getattr(self._lab, "begin_inference_stage", None)
+                    stage_finish = getattr(self._lab, "finish_inference_stage", None)
+                    if callable(stage_begin) and callable(stage_finish):
+                        if stage_begin(stage_id):
                             counter_source = "proxy_completed_requests"
+                            counter_before = 0
+                    else:
+                        proxy_reader = getattr(self._lab, "completed_inference_requests", None)
+                        if callable(proxy_reader):
+                            counter_before = proxy_reader()
+                            if counter_before is not None:
+                                counter_source = "proxy_completed_requests"
             except (BoxError, OSError, TimeoutError) as error:
                 raise BoxSearchError(
                     f"native HTTP Box control check failed before stage: {error}"
@@ -1380,6 +1387,12 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             expected_activation = self._stage_identity.activation_id
             doc_status = document.get("status") if isinstance(document, dict) else None
             if doc_status != "completed":
+                stage_finish = getattr(self._lab, "finish_inference_stage", None)
+                if counter_source == "proxy_completed_requests" and callable(stage_finish):
+                    try:
+                        stage_finish(stage_id, check_deadline)
+                    except (BoxError, OSError, TimeoutError):
+                        pass
                 audit = {
                     "stage": stage_name,
                     "stage_id": stage_id,
@@ -1413,17 +1426,26 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                     )
                 metrics_delta = metrics_after - counter_before
             else:
-                proxy_reader = getattr(self._lab, "completed_inference_requests", None)
-                if not callable(proxy_reader):
-                    raise BoxSearchError(
-                        "missing native HTTP Box proxy completion counter after stage"
-                    )
-                completed_after = proxy_reader()
-                if completed_after is None or (completed_after - counter_before) < required:
-                    raise BoxSearchError(
-                        "incomplete native HTTP Box stage request count on proxy counter"
-                    )
-                completed_requests_delta = completed_after - counter_before
+                stage_finish = getattr(self._lab, "finish_inference_stage", None)
+                if callable(stage_finish):
+                    completed_delta = stage_finish(stage_id, check_deadline)
+                    if completed_delta is None or completed_delta < required:
+                        raise BoxSearchError(
+                            "incomplete native HTTP Box stage request count on proxy counter"
+                        )
+                    completed_requests_delta = completed_delta
+                else:
+                    proxy_reader = getattr(self._lab, "completed_inference_requests", None)
+                    if not callable(proxy_reader):
+                        raise BoxSearchError(
+                            "missing native HTTP Box proxy completion counter after stage"
+                        )
+                    completed_after = proxy_reader()
+                    if completed_after is None or (completed_after - counter_before) < required:
+                        raise BoxSearchError(
+                            "incomplete native HTTP Box stage request count on proxy counter"
+                        )
+                    completed_requests_delta = completed_after - counter_before
             audit = {
                 "stage": stage_name,
                 "stage_id": stage_id,

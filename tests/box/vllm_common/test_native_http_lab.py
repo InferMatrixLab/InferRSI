@@ -41,8 +41,10 @@ FIXTURE_DIR = Path(__file__).resolve().parent
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="process groups require POSIX")
 
 
-def _stop_on_term():
+def _stop_on_term(stop_event: Event | None = None):
     def stop(*_):
+        if stop_event is not None:
+            stop_event.set()
         raise SystemExit
 
     signal.signal(signal.SIGTERM, stop)
@@ -90,9 +92,11 @@ def _serve_public_http(argv: list[str]):
     abort_hang = bool(mode_flags.get("abort_hang", False))
     sse_tail_delay = float(mode_flags.get("sse_tail_delay", 0.0))
     disable_metrics_counter = bool(mode_flags.get("disable_metrics_counter", False))
+    unlabeled_metrics_counter = bool(mode_flags.get("unlabeled_metrics_counter", False))
     state_dir = Path(mode_flags["state_dir"]) if "state_dir" in mode_flags else Path.cwd()
 
-    _stop_on_term()
+    stop_event = Event()
+    _stop_on_term(stop_event)
     ctx = mp.get_context("spawn")
     pipes = []
     workers = []
@@ -121,6 +125,13 @@ def _serve_public_http(argv: list[str]):
         "resume_calls": 0,
         "pause_modes": [],
         "request_success_total": 0,
+        "finish_reason_counts": {
+            "stop": 0,
+            "length": 0,
+            "abort": 0,
+            "error": 0,
+            "repetition": 0,
+        },
         "tail_settled": True,
     }
 
@@ -234,8 +245,16 @@ def _serve_public_http(argv: list[str]):
                 lines = ["# HELP vllm:request_success_total Total successful requests"]
                 if not disable_metrics_counter:
                     with state_cond:
+                        counts = dict(state["finish_reason_counts"])
                         total = state["request_success_total"]
-                    lines.append(f'vllm:request_success_total{{finished_reason="stop"}} {total}')
+                    if unlabeled_metrics_counter:
+                        lines.append(f'vllm:request_success_total{{model_name="fixture"}} {total}')
+                    else:
+                        for reason, count in counts.items():
+                            lines.append(
+                                'vllm:request_success_total{engine="0",'
+                                f'finished_reason="{reason}",model_name="fixture"}} {count}'
+                            )
                 self._send_bytes(200, ("\n".join(lines) + "\n").encode("utf-8"))
                 return
             self._send_json(404, {"detail": "Not Found"})
@@ -308,7 +327,9 @@ def _serve_public_http(argv: list[str]):
                             state["commit_rpc_calls"] += 1
                             record_state()
                         if commit_hang_seconds > 0:
-                            sleep(commit_hang_seconds)
+                            stop_event.wait(commit_hang_seconds)
+                            if stop_event.is_set():
+                                return
                         if commit_http_500:
                             self._send_json(500, {"error": "injected commit 500"})
                             return
@@ -334,9 +355,6 @@ def _serve_public_http(argv: list[str]):
                     req = json.loads(self._read_body())
                     prompt = req["prompt"]
                     if route == "/tokenize":
-                        with state_cond:
-                            state["request_success_total"] += 1
-                            record_state()
                         self._send_json(200, {"tokens": list(map(ord, prompt))})
                         return
                     request_id = req.get("request_id", f"req-{monotonic()}")
@@ -344,11 +362,30 @@ def _serve_public_http(argv: list[str]):
                     stream = bool(req.get("stream", False))
                     graph_size = {"graph-narrow": 1, "graph-wide": 2}.get(prompt, 0)
                     sparse = prompt == "sparse"
+                    if prompt.startswith("err-"):
+                        with state_cond:
+                            state["finish_reason_counts"]["error"] += 1
+                            state["request_success_total"] += 1
+                            record_state()
+                        self._send_json(500, {"error": "injected request error"})
+                        return
+                    if prompt.startswith("abort-"):
+                        with state_cond:
+                            state["finish_reason_counts"]["abort"] += 1
+                            state["request_success_total"] += 1
+                            record_state()
+                        self._send_json(499, {"error": "aborted"})
+                        return
                     if prompt.startswith("hang-"):
                         aborted = hold_until_release(prompt, abort_event)
                         if aborted:
+                            with state_cond:
+                                state["finish_reason_counts"]["abort"] += 1
+                                state["request_success_total"] += 1
+                                record_state()
                             self._send_json(499, {"error": "aborted"})
                             return
+                    finish_reason = "length" if prompt.startswith("length-") else "stop"
                     if stream:
                         self.send_response(200)
                         self.send_header("Content-Type", "text/event-stream")
@@ -372,7 +409,7 @@ def _serve_public_http(argv: list[str]):
                                         {
                                             "text": str(token),
                                             "token_ids": [token],
-                                            "finish_reason": "stop" if done else None,
+                                            "finish_reason": finish_reason if done else None,
                                         }
                                     ],
                                 }
@@ -395,12 +432,31 @@ def _serve_public_http(argv: list[str]):
                                     state_cond.notify_all()
 
                             Thread(target=delayed_tail, daemon=True).start()
-                        write_chunk(b"data: [DONE]\n\n")
-                        self.wfile.write(b"0\r\n\r\n")
-                        self.wfile.flush()
                         with state_cond:
+                            state["finish_reason_counts"][finish_reason] += 1
                             state["request_success_total"] += 1
                             record_state()
+                        write_chunk(b"data: [DONE]\n\n")
+                        if prompt.startswith("delay-eof-"):
+                            (state_dir / f"{prompt}.eof_waiting").touch()
+                            release = state_dir / f"{prompt}.release"
+                            eof_deadline = monotonic() + 15.0
+                            while (
+                                not release.is_file()
+                                and not stop_event.is_set()
+                                and not abort_event.is_set()
+                                and monotonic() < eof_deadline
+                            ):
+                                sleep(0.01)
+                            try:
+                                self.wfile.write(b"0\r\n\r\n")
+                                self.wfile.flush()
+                            except OSError:
+                                pass
+                            (state_dir / f"{prompt}.eof_sent").touch()
+                        else:
+                            self.wfile.write(b"0\r\n\r\n")
+                            self.wfile.flush()
                         return
 
                     tokens = []
@@ -408,6 +464,7 @@ def _serve_public_http(argv: list[str]):
                         rank_tokens = collective_rpc("infer", (idx, sparse, graph_size), 10.0)
                         tokens.append(rank_tokens[-1])
                     with state_cond:
+                        state["finish_reason_counts"][finish_reason] += 1
                         state["request_success_total"] += 1
                         record_state()
                     self._send_json(
@@ -415,7 +472,11 @@ def _serve_public_http(argv: list[str]):
                         {
                             "id": f"cmpl-{request_id}",
                             "choices": [
-                                {"text": " ".join(map(str, tokens)), "token_ids": tokens}
+                                {
+                                    "text": " ".join(map(str, tokens)),
+                                    "token_ids": tokens,
+                                    "finish_reason": finish_reason,
+                                }
                             ],
                         },
                     )
@@ -429,6 +490,7 @@ def _serve_public_http(argv: list[str]):
 
     class _UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
         daemon_threads = True
+        block_on_close = False
 
         def server_bind(self):
             super().server_bind()
@@ -439,11 +501,15 @@ def _serve_public_http(argv: list[str]):
     try:
         server.serve_forever(poll_interval=0.05)
     finally:
+        stop_event.set()
         server.server_close()
         for proc in workers:
             proc.terminate()
         for proc in workers:
             proc.join(timeout=1)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(timeout=1)
 
 
 def _launch_http(
@@ -952,10 +1018,19 @@ def test_proxy_completion_counter_fallback_and_worker_method_untouched(tmp_path:
     from inferrsi.box.repos.vllm_common.worker_base import WorkerService
     from inferrsi.harness.executor.serving.box_search import BoxSearchError, NativeVllmBoxSearch
 
-    # SSE tracker requires [DONE] + finish_reason with zero error frames.
+    # SSE tracker requires [DONE] + successful finish_reason with zero error frames.
     ok_tracker = _SSECompletionTracker()
     ok_tracker.feed(b'data: {"choices":[{"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
     assert ok_tracker.completed is True
+    len_tracker = _SSECompletionTracker()
+    len_tracker.feed(b'data: {"choices":[{"finish_reason":"length"}]}\n\ndata: [DONE]\n\n')
+    assert len_tracker.completed is True
+    abort_tracker = _SSECompletionTracker()
+    abort_tracker.feed(b'data: {"choices":[{"finish_reason":"abort"}]}\n\ndata: [DONE]\n\n')
+    assert abort_tracker.completed is False
+    err_reason_tracker = _SSECompletionTracker()
+    err_reason_tracker.feed(b'data: {"choices":[{"finish_reason":"error"}]}\n\ndata: [DONE]\n\n')
+    assert err_reason_tracker.completed is False
     err_tracker = _SSECompletionTracker()
     err_tracker.feed(b'data: {"error":"aborted"}\n\ndata: [DONE]\n\n')
     assert err_tracker.completed is False
@@ -1074,8 +1149,8 @@ def test_proxy_completion_counter_fallback_and_worker_method_untouched(tmp_path:
         assert defn_ok["box_request_audit"]["completed_requests_delta"] == 2
 
         # 4. Neither /metrics nor proxy counter available -> completed stage fails closed.
-        orig_reader = lab.completed_inference_requests
-        lab.completed_inference_requests = lambda: None
+        orig_proxy = lab._proxy
+        lab._proxy = None
         try:
             scope_missing = search.begin_stage("measure-no-counter", monotonic() + 15.0)
             with pytest.raises(BoxSearchError, match="missing native HTTP Box stage request-count"):
@@ -1087,7 +1162,239 @@ def test_proxy_completion_counter_fallback_and_worker_method_untouched(tmp_path:
             )
             assert defn_fail["box_request_audit"]["verified"] is False
         finally:
-            lab.completed_inference_requests = orig_reader
+            lab._proxy = orig_proxy
+    finally:
+        assert box.close() is True
+
+
+def test_metrics_request_success_counts_only_successful_finish_reasons(tmp_path: Path):
+    """Metrics reader counts only stop/length finished_reason buckets and fails closed otherwise."""
+    from types import SimpleNamespace
+
+    from inferrsi.box.repos.vllm_common.http_lab import _parse_request_success_total
+    from inferrsi.harness.executor.serving.box_search import BoxSearchError, NativeVllmBoxSearch
+
+    # Direct parser coverage: stop + length counted; error/abort/repetition excluded;
+    # escaped labels, optional timestamps, and _created companion series handled cleanly.
+    mixed_text = "\n".join(
+        [
+            "# HELP vllm:request_success_total Count of finished requests.",
+            "# TYPE vllm:request_success_total counter",
+            (
+                'vllm:request_success_total{engine="0",finished_reason="stop",'
+                'model_name="a,b=\\"c\\""} 2.0 1712345678000'
+            ),
+            'vllm:request_success_total{engine="0",finished_reason="length",model_name="m"} 3.0',
+            'vllm:request_success_total{engine="0",finished_reason="error",model_name="m"} 5.0',
+            'vllm:request_success_total{engine="0",finished_reason="abort",model_name="m"} 7.0',
+            (
+                'vllm:request_success_total{engine="0",finished_reason="repetition",'
+                'model_name="m"} 11.0'
+            ),
+            'vllm:request_success_total_created{engine="0",finished_reason="stop"} 1712345678.0',
+        ]
+    )
+    assert _parse_request_success_total(mixed_text) == 5.0
+
+    # Only failed/aborted series observed -> 0.0 (never None, never inflated).
+    assert (
+        _parse_request_success_total(
+            'vllm:request_success_total{engine="0",finished_reason="error"} 4.0\n'
+            'vllm:request_success_total{engine="0",finished_reason="abort"} 2.0\n'
+        )
+        == 0.0
+    )
+
+    # Missing/unlabeled/malformed/non-finite samples fail closed to None.
+    for bad in (
+        "# no samples at all\n",
+        "vllm:request_success_total 2.0\n",
+        'vllm:request_success_total{model_name="m"} 2.0\n',
+        'vllm:request_success_total{finished_reason=""} 2.0\n',
+        'vllm:request_success_total{finished_reason="stop"} NaN\n',
+        'vllm:request_success_total{finished_reason="stop"} -1.0\n',
+        'vllm:request_success_total{finished_reason="stop" 2.0\n',
+        'vllm:request_success_total{finished_reason="stop"} 1.0\n'
+        'vllm:request_success_total{model_name="m"} 1.0\n',
+    ):
+        assert _parse_request_success_total(bad) is None, bad
+
+    def build_search(lab, box):
+        search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search._lab = lab
+        search.box = box
+        search._stage_identity = box.identity
+        search.require_owner = lambda: None
+        search.profile = SimpleNamespace(
+            warmup_requests=1,
+            is_compound=False,
+            native_serve={"control_plane": "native_http"},
+        )
+        search.settings = {"scenarios": [{"requests": 2}], "quality": {"samples": 1}}
+        search._timeout = 5.0
+        search.end = monotonic() + 30.0
+        search._current_evidence = {"drain_window_verification": {"verified": False, "stages": []}}
+        return search
+
+    labeled_dir = tmp_path / "labeled-metrics"
+    labeled_dir.mkdir()
+    lab, box = _launch_http(labeled_dir, "Cuda", ranks=1)
+    try:
+        search = build_search(lab, box)
+
+        # Mixed stop + error for a 2-request stage MUST fail closed (delta=1 < 2).
+        scope_err = search.begin_stage("measure-stop-and-error", monotonic() + 15.0)
+        assert _tokens(lab, prompt="ok-stop") == [1, 2]
+        assert _status(lab, "/v1/completions", {"prompt": "err-fail"}) == 500
+        with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
+            search.finish_stage(scope_err, {"status": "completed"}, monotonic() + 15.0, {})
+
+        # Mixed stop + abort for a 2-request stage MUST fail closed (delta=1 < 2).
+        scope_abort = search.begin_stage("measure-stop-and-abort", monotonic() + 15.0)
+        assert _tokens(lab, prompt="ok-stop-2") == [1, 2]
+        assert _status(lab, "/v1/completions", {"prompt": "abort-fail"}) == 499
+        with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
+            search.finish_stage(scope_abort, {"status": "completed"}, monotonic() + 15.0, {})
+
+        # All-success mixed stop + length for a 2-request stage verifies cleanly (delta=2).
+        scope_ok = search.begin_stage("measure-stop-and-length", monotonic() + 15.0)
+        assert _tokens(lab, prompt="ok-stop-3") == [1, 2]
+        assert _tokens(lab, prompt="length-cap") == [1, 2]
+        defn_ok: dict = {}
+        search.finish_stage(scope_ok, {"status": "completed"}, monotonic() + 15.0, defn_ok)
+        assert defn_ok["box_request_audit"]["verified"] is True
+        assert defn_ok["box_request_audit"]["counter_source"] == "metrics"
+        assert defn_ok["box_request_audit"]["metrics_delta"] == 2.0
+    finally:
+        assert box.close() is True
+
+    # Unlabeled vllm:request_success_total fails closed on /metrics (returns None) so it never
+    # trusts unlabeled buckets; when proxy counter is also absent, stage fails closed.
+    unlabeled_dir = tmp_path / "unlabeled-metrics"
+    unlabeled_dir.mkdir()
+    lab_u, box_u = _launch_http(
+        unlabeled_dir,
+        "Cuda",
+        ranks=1,
+        fixture_flags={"unlabeled_metrics_counter": True},
+    )
+    try:
+        assert lab_u.request_success_total(monotonic() + 5.0) is None
+        search_u = build_search(lab_u, box_u)
+        orig_proxy = lab_u._proxy
+        lab_u._proxy = None
+        try:
+            scope_u = search_u.begin_stage("measure-unlabeled", monotonic() + 15.0)
+            with pytest.raises(BoxSearchError, match="missing native HTTP Box stage request-count"):
+                search_u.finish_stage(scope_u, {"status": "completed"}, monotonic() + 15.0, {})
+        finally:
+            lab_u._proxy = orig_proxy
+    finally:
+        assert box_u.close() is True
+
+
+def test_proxy_delayed_eof_settles_in_own_stage_and_prevents_inheritance(tmp_path: Path):
+    """Completed SSE streams settle immediately at [DONE] and cannot leak into a later stage."""
+    from types import SimpleNamespace
+
+    from inferrsi.harness.executor.serving.box_search import BoxSearchError, NativeVllmBoxSearch
+
+    def build_search(lab, box):
+        search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search._lab = lab
+        search.box = box
+        search._stage_identity = box.identity
+        search.require_owner = lambda: None
+        search.profile = SimpleNamespace(
+            warmup_requests=1,
+            is_compound=False,
+            native_serve={"control_plane": "native_http"},
+        )
+        search.settings = {"scenarios": [{"requests": 1}], "quality": {"samples": 1}}
+        search._timeout = 5.0
+        search.end = monotonic() + 30.0
+        search._current_evidence = {"drain_window_verification": {"verified": False, "stages": []}}
+        return search
+
+    def stream_until_done(lab, prompt: str, *, max_tokens: int = 2) -> list[int]:
+        parsed = urlparse(lab.base_url)
+        with closing(HTTPConnection(parsed.hostname, parsed.port, timeout=10.0)) as conn:
+            conn.request(
+                "POST",
+                "/v1/completions",
+                json.dumps({"prompt": prompt, "max_tokens": max_tokens, "stream": True}),
+                {"Content-Type": "application/json"},
+            )
+            resp = conn.getresponse()
+            assert resp.status == 200
+            tokens: list[int] = []
+            while True:
+                line = resp.readline()
+                if not line:
+                    break
+                if not line.startswith(b"data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == b"[DONE]":
+                    break
+                frame = json.loads(payload)
+                for choice in frame["choices"]:
+                    tokens.extend(choice.get("token_ids") or ())
+            return tokens
+
+    case_dir = tmp_path / "delayed-eof"
+    case_dir.mkdir()
+    lab, box = _launch_http(
+        case_dir,
+        "Cuda",
+        ranks=1,
+        fixture_flags={"disable_metrics_counter": True},
+    )
+    try:
+        search = build_search(lab, box)
+
+        # Stage 1: upstream flushes finish_reason="stop" + [DONE] but holds EOF open.
+        scope_1 = search.begin_stage("measure-delayed-eof-1", monotonic() + 15.0)
+        assert stream_until_done(lab, "delay-eof-1", max_tokens=2) == [1, 2]
+        _wait(lambda: (case_dir / "delay-eof-1.eof_waiting").is_file())
+        assert not (case_dir / "delay-eof-1.eof_sent").is_file()
+
+        # Stage 1 MUST settle and verify BEFORE upstream EOF is released.
+        defn_1: dict = {}
+        search.finish_stage(scope_1, {"status": "completed"}, monotonic() + 15.0, defn_1)
+        assert defn_1["box_request_audit"]["verified"] is True
+        assert defn_1["box_request_audit"]["counter_source"] == "proxy_completed_requests"
+        assert defn_1["box_request_audit"]["completed_requests_delta"] == 1
+        assert lab.completed_inference_requests() == 1
+
+        # Stage 2: release Stage 1's delayed EOF and send zero requests in Stage 2.
+        # Stage 2 MUST NOT inherit Stage 1's delayed EOF or double-count it.
+        scope_2 = search.begin_stage("measure-delayed-eof-2", monotonic() + 15.0)
+        (case_dir / "delay-eof-1.release").write_text("go", encoding="utf-8")
+        _wait(lambda: (case_dir / "delay-eof-1.eof_sent").is_file())
+        with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
+            search.finish_stage(scope_2, {"status": "completed"}, monotonic() + 15.0, {})
+        assert lab.completed_inference_requests() == 1
+
+        # Stage 3 -> Stage 4: an incomplete request started in Stage 3 that finishes [DONE]
+        # during Stage 4 MUST NOT verify Stage 4 either.
+        scope_3 = search.begin_stage("measure-stale-3", monotonic() + 15.0)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            stale = pool.submit(stream_until_done, lab, "hold-stale-3", max_tokens=2)
+            _wait(lambda: (case_dir / "hold-stale-3.waiting").is_file())
+            defn_3: dict = {}
+            search.finish_stage(
+                scope_3, {"status": "candidate_failure"}, monotonic() + 15.0, defn_3
+            )
+            assert defn_3["box_request_audit"]["verified"] is False
+
+            scope_4 = search.begin_stage("measure-stale-4", monotonic() + 15.0)
+            (case_dir / "hold-stale-3.release").write_text("go", encoding="utf-8")
+            assert stale.result(timeout=10.0) == [1, 2]
+            with pytest.raises(
+                BoxSearchError, match="incomplete native HTTP Box stage request count"
+            ):
+                search.finish_stage(scope_4, {"status": "completed"}, monotonic() + 15.0, {})
     finally:
         assert box.close() is True
 
