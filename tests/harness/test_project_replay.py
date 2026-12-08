@@ -17,7 +17,9 @@ from inferrsi.harness.evaluator import (
     replay_delivery_bundle_evidence,
     replay_project_attempt_evidence,
 )
+from inferrsi.harness.manager import _round_worker as round_worker
 from inferrsi.harness.manager import _sequential_project as sequential_manager
+from inferrsi.harness.manager import _static_round as static_round
 from inferrsi.harness.records.artifact_primitives import digest, sha256
 from inferrsi.harness.records.atomic_json import atomic_write_json
 from inferrsi.knowledge.ranking_policy import managed_ranking_policy
@@ -1021,3 +1023,253 @@ def test_delivery_bundle_replay_never_marks_crafted_v1_bundle_replayable(
             for item in replayed["missing_evidence"]
         )
     assert _snapshot(bundle_dir) == before
+
+
+def _resign_attempt(root: Path, bucket: str, attempt_path: str, mutate) -> None:
+    obs_path = root / attempt_path / "observation.json"
+    obs_doc = json.loads(obs_path.read_text(encoding="utf-8"))
+    mutate(obs_doc)
+    atomic_write_json(obs_path, obs_doc)
+    new_digest = sha256(obs_path)
+    state_path = root / "state.json"
+    state_doc = json.loads(state_path.read_text(encoding="utf-8"))
+    for index, item in enumerate(state_doc[bucket]):
+        if item["path"] == attempt_path:
+            state_doc[bucket][index] = {**obs_doc, "observation_sha256": new_digest}
+    atomic_write_json(state_path, state_doc)
+
+
+@pytest.mark.parametrize("session_kind", ["ordinary", "sequential"])
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        None,
+        "unexpected_execution_sha256",
+        "non_failing_check",
+        "verdict_mismatch",
+        "reason_mismatch",
+    ],
+)
+def test_project_replay_static_only_pre_check_rejection_and_refusals(
+    ordinary_project: SimpleNamespace,
+    sequential_project: SimpleNamespace,
+    session_kind: str,
+    tamper: str | None,
+):
+    c = sequential_project if session_kind == "sequential" else ordinary_project
+    (c.repo / "candidate.py").write_text("def compute(x):\n    return x\n", encoding="utf-8")
+    c.start(candidate_pre_check="l0", include=["engine.json", "candidate.py"])
+    if session_kind == "sequential":
+        c.run(manager.BaselineSession)
+    c.diagnose()
+    (c.repo / "candidate.py").write_text("def broken(\n", encoding="utf-8")
+    c.submit("syntax-error-candidate", 15)
+
+    state_doc = json.loads((c.root / "state.json").read_text(encoding="utf-8"))
+    bucket = "attempts" if session_kind == "sequential" else "rounds"
+    attempt = state_doc[bucket][-1]
+    assert attempt["execution"] is None
+    assert attempt["execution_sha256"] is None
+    assert attempt["static_check"]["status"] == "rejected"
+    assert attempt["assessment"]["status"] == "candidate_failure"
+    assert attempt["assessment"]["verdict"] == "FAIL"
+
+    if tamper is None:
+        before = _snapshot(c.root)
+        replayed = replay_project_attempt_evidence(c.root, attempt["path"])
+        assert replayed["status"] == "verified"
+        assert replayed["verdict"] == "FAIL"
+        assert replayed["assessment_status"] == "candidate_failure"
+        assert replayed["recorded_verdict"] == "FAIL"
+        assert replayed["assessment"] == attempt["assessment"]
+        assert _snapshot(c.root) == before
+        return
+
+    if tamper == "unexpected_execution_sha256":
+        _resign_attempt(
+            c.root, bucket, attempt["path"],
+            lambda doc: doc.__setitem__("execution_sha256", "0" * 64),
+        )
+    elif tamper == "non_failing_check":
+        _resign_attempt(
+            c.root, bucket, attempt["path"],
+            lambda doc: doc["static_check"].__setitem__("status", "clear"),
+        )
+    elif tamper == "verdict_mismatch":
+        _resign_attempt(
+            c.root, bucket, attempt["path"],
+            lambda doc: doc["assessment"].__setitem__("verdict", "PASS"),
+        )
+    else:
+        _resign_attempt(
+            c.root, bucket, attempt["path"],
+            lambda doc: doc["assessment"].__setitem__("reason", "forged-reason"),
+        )
+
+    before = _snapshot(c.root)
+    refused = replay_project_attempt_evidence(c.root, attempt["path"])
+    assert refused["status"] == "refused"
+    assert "verdict" not in refused
+    assert isinstance(refused["reason"], str) and refused["reason"]
+    assert _snapshot(c.root) == before
+
+
+@pytest.mark.parametrize("session_kind", ["ordinary", "sequential"])
+@pytest.mark.parametrize("stop_mode", ["deadline_expired", "session_ended"])
+def test_project_replay_authentic_unrun_attempts_replay_inconclusive(
+    ordinary_project: SimpleNamespace,
+    sequential_project: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    session_kind: str,
+    stop_mode: str,
+):
+    c = sequential_project if session_kind == "sequential" else ordinary_project
+    (c.repo / "candidate.py").write_text("def compute(x):\n    return x\n", encoding="utf-8")
+    c.start(candidate_pre_check="l0", include=["engine.json", "candidate.py"])
+    if session_kind == "sequential":
+        c.run(manager.BaselineSession)
+    c.diagnose()
+    (c.repo / "candidate.py").write_text("def compute(x):\n    return x + 1\n", encoding="utf-8")
+    if stop_mode == "deadline_expired":
+        monkeypatch.setattr(round_worker, "dispatch", lambda *args, **kwargs: round_worker.EXPIRED)
+    else:
+        monkeypatch.setattr(
+            static_round,
+            "scan",
+            lambda *args, **kwargs: {"status": "session_ended"},
+        )
+    c.submit("unrun-candidate", 15)
+
+    state_doc = json.loads((c.root / "state.json").read_text(encoding="utf-8"))
+    unrun, = state_doc["unrun_attempts"]
+    assert unrun["execution"] is None
+    assert unrun["execution_sha256"] is None
+    assert unrun["assessment"]["status"] == "not_started"
+
+    before = _snapshot(c.root)
+    replayed = replay_project_attempt_evidence(c.root, unrun["path"])
+    assert replayed["status"] == "verified"
+    assert replayed["verdict"] == "INCONCLUSIVE"
+    assert replayed["assessment_status"] == "not_started"
+    assert replayed["recorded_verdict"] is None
+    assert replayed["assessment"] == unrun["assessment"]
+    assert _snapshot(c.root) == before
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        "observation_tampered",
+        "unexpected_execution_sha256",
+        "reason_mismatch",
+        "rejected_status_in_unrun",
+        "moved_out_of_unrun",
+    ],
+)
+def test_project_replay_refuses_tampered_or_forged_unrun_attempts(
+    ordinary_project: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    tamper: str,
+):
+    c = ordinary_project
+    (c.repo / "candidate.py").write_text("def compute(x):\n    return x\n", encoding="utf-8")
+    c.start(candidate_pre_check="l0", include=["engine.json", "candidate.py"])
+    c.diagnose()
+    (c.repo / "candidate.py").write_text("def compute(x):\n    return x + 1\n", encoding="utf-8")
+    monkeypatch.setattr(round_worker, "dispatch", lambda *args, **kwargs: round_worker.EXPIRED)
+    c.submit("unrun-candidate", 15)
+
+    state_doc = json.loads((c.root / "state.json").read_text(encoding="utf-8"))
+    unrun, = state_doc["unrun_attempts"]
+    attempt_path = unrun["path"]
+
+    if tamper == "observation_tampered":
+        obs_path = c.root / attempt_path / "observation.json"
+        obs_doc = json.loads(obs_path.read_text(encoding="utf-8"))
+        obs_doc["hypothesis"] = "tampered"
+        atomic_write_json(obs_path, obs_doc)
+    elif tamper == "unexpected_execution_sha256":
+        _resign_attempt(
+            c.root, "unrun_attempts", attempt_path,
+            lambda doc: doc.__setitem__("execution_sha256", "0" * 64),
+        )
+    elif tamper == "reason_mismatch":
+        _resign_attempt(
+            c.root, "unrun_attempts", attempt_path,
+            lambda doc: doc["assessment"].__setitem__("reason", "forged-reason"),
+        )
+    elif tamper == "rejected_status_in_unrun":
+        _resign_attempt(
+            c.root, "unrun_attempts", attempt_path,
+            lambda doc: doc["static_check"].__setitem__("status", "rejected"),
+        )
+    else:
+        state_path = c.root / "state.json"
+        moved = state_doc["unrun_attempts"].pop()
+        state_doc["rounds"].append(moved)
+        atomic_write_json(state_path, state_doc)
+
+    before = _snapshot(c.root)
+    refused = replay_project_attempt_evidence(c.root, attempt_path)
+    assert refused["status"] == "refused"
+    assert "verdict" not in refused
+    assert isinstance(refused["reason"], str) and refused["reason"]
+    assert _snapshot(c.root) == before
+
+
+@pytest.mark.parametrize("case", ["l1_fail_rejection", "l1_unrun_inconclusive", "l1_forged_fail"])
+def test_project_replay_l1_pre_check_no_execution_parity_and_refusal(
+    ordinary_project: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+):
+    c = ordinary_project
+    (c.repo / "candidate.py").write_text("def compute(x):\n    return x\n", encoding="utf-8")
+    c.start(candidate_pre_check="l1", include=["engine.json", "candidate.py"])
+    c.diagnose()
+    if case == "l1_unrun_inconclusive":
+        (c.repo / "candidate.py").write_text(
+            "def compute(x):\n    return x + 1\n", encoding="utf-8",
+        )
+        monkeypatch.setattr(round_worker, "dispatch", lambda *args, **kwargs: round_worker.EXPIRED)
+        c.submit("l1-unrun", 15)
+        state_doc = json.loads((c.root / "state.json").read_text(encoding="utf-8"))
+        attempt, = state_doc["unrun_attempts"]
+        assert attempt["execution"] is None
+        assert attempt["pre_check"]["candidate_pre_check"] == "l1"
+        before = _snapshot(c.root)
+        replayed = replay_project_attempt_evidence(c.root, attempt["path"])
+        assert replayed["status"] == "verified"
+        assert replayed["verdict"] == "INCONCLUSIVE"
+        assert replayed["assessment_status"] == "not_started"
+        assert replayed["assessment"] == attempt["assessment"]
+        assert _snapshot(c.root) == before
+        return
+
+    (c.repo / "candidate.py").write_text("def broken(\n", encoding="utf-8")
+    c.submit("l1-syntax-fail", 15)
+    state_doc = json.loads((c.root / "state.json").read_text(encoding="utf-8"))
+    attempt = state_doc["rounds"][-1]
+    assert attempt["execution"] is None
+    assert attempt["pre_check"]["verdict"] == "FAIL"
+    assert attempt["assessment"]["verdict"] == "FAIL"
+
+    if case == "l1_fail_rejection":
+        before = _snapshot(c.root)
+        replayed = replay_project_attempt_evidence(c.root, attempt["path"])
+        assert replayed["status"] == "verified"
+        assert replayed["verdict"] == "FAIL"
+        assert replayed["assessment_status"] == "candidate_failure"
+        assert replayed["assessment"] == attempt["assessment"]
+        assert _snapshot(c.root) == before
+        return
+
+    _resign_attempt(
+        c.root, "rounds", attempt["path"],
+        lambda doc: doc["pre_check"].__setitem__("verdict", "PASS"),
+    )
+    before = _snapshot(c.root)
+    refused = replay_project_attempt_evidence(c.root, attempt["path"])
+    assert refused["status"] == "refused"
+    assert "verdict" not in refused
+    assert _snapshot(c.root) == before

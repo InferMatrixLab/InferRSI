@@ -44,6 +44,9 @@ _OUTPUT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _RESERVED_NAMES = re.compile(r"CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]", re.IGNORECASE)
 _JSON_LIMIT = 8 * 1024 * 1024
 _RECOVERY_LIMIT = 1024 * 1024
+_STATIC_ALLOW = frozenset({"clear", "no_change", "warning", "timeout"})
+_STATIC_STOPPED = frozenset({"session_ended", "cancelled", "input_changed", "version_changed"})
+_PRE_CHECK_UNRUN_VERDICTS = frozenset({"PASS", "INCONCLUSIVE", "timeout"})
 
 
 def _refuse_attempt(reason: str, attempt_path: object) -> dict:
@@ -167,10 +170,11 @@ def _validate_frozen_inputs(root: Path, plan: dict) -> None:
         raise ValueError("Frozen baseline changed")
 
 
-def _find_attempt(state: dict, attempt_path: str, *, sequential: bool) -> dict:
+def _find_attempt(state: dict, attempt_path: str, *, sequential: bool) -> tuple[dict, bool]:
+    matches: list[tuple[dict, bool]] = []
     for unrun in state.get("unrun_attempts", ()):
         if isinstance(unrun, dict) and unrun.get("path") == attempt_path:
-            raise ValueError("Unrun attempt has no runtime project execution to replay")
+            matches.append((unrun, True))
     if sequential:
         records = state.get("attempts", ())
     else:
@@ -180,8 +184,12 @@ def _find_attempt(state: dict, attempt_path: str, *, sequential: bool) -> dict:
         records = [*state.get("rounds", ()), *finals]
     for record in records:
         if isinstance(record, dict) and record.get("path") == attempt_path:
-            return record
-    raise ValueError(f"Unknown attempt path: {attempt_path}")
+            matches.append((record, False))
+    if not matches:
+        raise ValueError(f"Unknown attempt path: {attempt_path}")
+    if len(matches) > 1:
+        raise ValueError(f"Duplicate attempt path in session state: {attempt_path}")
+    return matches[0]
 
 
 def _verify_attempt_integrity(
@@ -192,6 +200,7 @@ def _verify_attempt_integrity(
     attempt_path: str,
     *,
     sequential: bool,
+    is_unrun: bool,
 ) -> tuple[dict, dict | None]:
     obs_raw = _read_regular_bytes(root, f"{attempt_path}/observation.json")
     if hashlib.sha256(obs_raw).hexdigest() != record.get("observation_sha256"):
@@ -230,7 +239,19 @@ def _verify_attempt_integrity(
             raise ValueError("Declared mechanism changed")
 
     execution = record.get("execution")
-    if execution is None:
+    if is_unrun:
+        if (
+            execution is not None
+            or observation.get("execution") is not None
+            or record.get("execution_sha256") is not None
+        ):
+            raise ValueError("Unrun attempt has unexpected execution evidence")
+        if not (
+            isinstance(record.get("static_check"), dict)
+            or isinstance(record.get("pre_check"), dict)
+        ):
+            raise ValueError("Unrun attempt is missing static or pre-check evidence")
+    elif execution is None:
         if recorded.get("status") == "interrupted":
             if (
                 observation.get("execution") is not None
@@ -240,13 +261,17 @@ def _verify_attempt_integrity(
                 raise ValueError("Interrupted attempt differs from its retained observation")
             if not sequential or record.get("recovery") is not None:
                 _verify_recovery_reference(root, record.get("recovery"), attempt_path)
-        elif record.get("static_check") or record.get("pre_check"):
+        elif record.get("static_check") is not None or record.get("pre_check") is not None:
             if (
                 observation.get("execution") is not None
                 or record.get("execution_sha256") is not None
             ):
                 raise ValueError("Static-only attempt has unexpected execution evidence")
-            raise ValueError("Static-only attempt has no runtime project execution to replay")
+            if not (
+                isinstance(record.get("static_check"), dict)
+                or isinstance(record.get("pre_check"), dict)
+            ):
+                raise ValueError("Static-only attempt check record is malformed")
         else:
             raise ValueError("Retained execution record is missing")
     else:
@@ -421,6 +446,79 @@ def _replay_ordinary_assessment(
     return replayed
 
 
+def _replay_unrun_assessment(record: dict, recorded: dict) -> dict:
+    budget = "Stage" if "evaluation_deadline" in record else "Search"
+    deadline_reason = f"{budget} deadline reached before runtime evaluation"
+    if "pre_check" in record:
+        check = record["pre_check"]
+        if not isinstance(check, dict):
+            raise ValueError("Unrun attempt pre-check record is malformed")
+        feedback = check.get("feedback")
+        verdict = check.get("verdict")
+        if (
+            not isinstance(feedback, str)
+            or not feedback
+            or verdict not in _PRE_CHECK_UNRUN_VERDICTS
+        ):
+            raise ValueError("Unrun attempt pre-check verdict is invalid")
+        if "allow_downstream" in check:
+            if type(check["allow_downstream"]) is not bool:
+                raise ValueError("Unrun attempt pre-check allow_downstream must be a boolean")
+            expected_reasons = {deadline_reason if check["allow_downstream"] else feedback}
+        elif verdict == "PASS":
+            expected_reasons = {deadline_reason}
+        else:
+            expected_reasons = {feedback, deadline_reason}
+    else:
+        check = record.get("static_check")
+        if not isinstance(check, dict):
+            raise ValueError("Unrun attempt static check record is malformed")
+        feedback = check.get("feedback")
+        status = check.get("status")
+        if not isinstance(feedback, str) or not feedback:
+            raise ValueError("Unrun attempt static check feedback is invalid")
+        if status in _STATIC_ALLOW:
+            expected_reasons = {deadline_reason}
+        elif status in _STATIC_STOPPED:
+            expected_reasons = {feedback}
+        else:
+            raise ValueError("Unrun attempt static check status is invalid")
+    reason = recorded.get("reason")
+    if reason not in expected_reasons:
+        raise ValueError("Unrun attempt reason differs from pre-check record")
+    return {"status": "not_started", "score": None, "reason": reason}
+
+
+def _replay_static_rejection_assessment(record: dict, *, sequential: bool) -> dict:
+    if "pre_check" in record:
+        check = record["pre_check"]
+        if not isinstance(check, dict) or check.get("verdict") != "FAIL":
+            raise ValueError("Static-only attempt lacks a failing pre-check verdict")
+        feedback = check.get("feedback")
+    else:
+        check = record.get("static_check")
+        if not isinstance(check, dict) or check.get("status") != "rejected":
+            raise ValueError("Static-only attempt lacks a rejected static check")
+        feedback = check.get("feedback")
+    if not isinstance(feedback, str) or not feedback:
+        raise ValueError("Static-only rejection feedback is missing")
+    if sequential:
+        return {
+            "status": "candidate_failure",
+            "verdict": "FAIL",
+            "reason": feedback,
+            "score": None,
+            "quality_passed": None,
+            "evidence_files": {},
+        }
+    return {
+        "status": "candidate_failure",
+        "score": None,
+        "verdict": "FAIL",
+        "reason": feedback,
+    }
+
+
 def replay_project_attempt_evidence(session_root: Path, attempt_path: str) -> dict:
     """Replay one retained ordinary or sequential project attempt offline without writes."""
     try:
@@ -447,21 +545,35 @@ def replay_project_attempt_evidence(session_root: Path, attempt_path: str) -> di
             best_path = service_io.safe_path(root, best["path"])
             if candidates.identity(best_path) != best.get("sha256"):
                 raise ValueError("Selected candidate changed")
-        record = _find_attempt(state, attempt_path, sequential=sequential)
+        record, is_unrun = _find_attempt(state, attempt_path, sequential=sequential)
         recorded, execution = _verify_attempt_integrity(
-            root, directory, plan, record, attempt_path, sequential=sequential,
+            root,
+            directory,
+            plan,
+            record,
+            attempt_path,
+            sequential=sequential,
+            is_unrun=is_unrun,
         )
-        replayed = (
-            _replay_sequential_assessment(root, directory, plan, record, execution)
-            if sequential
-            else _replay_ordinary_assessment(root, directory, plan, record, execution)
-        )
+        if is_unrun:
+            replayed = _replay_unrun_assessment(record, recorded)
+            replayed_verdict = "INCONCLUSIVE"
+        elif execution is None and recorded.get("status") != "interrupted":
+            replayed = _replay_static_rejection_assessment(record, sequential=sequential)
+            replayed_verdict = replayed.get("verdict")
+        else:
+            replayed = (
+                _replay_sequential_assessment(root, directory, plan, record, execution)
+                if sequential
+                else _replay_ordinary_assessment(root, directory, plan, record, execution)
+            )
+            replayed_verdict = replayed.get("verdict")
     except (
         OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError, RecursionError,
     ) as exc:
         return _refuse_attempt(str(exc), attempt_path)
 
-    if replayed.get("verdict") not in ("PASS", "FAIL", "INCONCLUSIVE"):
+    if replayed_verdict not in ("PASS", "FAIL", "INCONCLUSIVE"):
         return _refuse_attempt("Replayed assessment produced an invalid verdict", attempt_path)
     if replayed != recorded:
         return _refuse_attempt("Recorded assessment differs from replayed evidence", attempt_path)
@@ -471,12 +583,12 @@ def replay_project_attempt_evidence(session_root: Path, attempt_path: str) -> di
         "mode": "sequential" if sequential else "ordinary",
         "kind": record["kind"],
         "attempt_path": attempt_path,
-        "verdict": replayed["verdict"],
+        "verdict": replayed_verdict,
         "reason": replayed["reason"],
         "assessment_status": replayed["status"],
         "score": replayed.get("score"),
         "assessment": replayed,
-        "recorded_verdict": recorded["verdict"],
+        "recorded_verdict": recorded.get("verdict"),
         "recorded_reason": recorded.get("reason"),
         "verified_evidence_files": len(recorded.get("evidence_files") or {}),
     }
