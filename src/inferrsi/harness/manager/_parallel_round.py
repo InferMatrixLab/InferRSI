@@ -485,6 +485,11 @@ def prepare_parallel_round(spec: dict, incumbent: Path, round_dir: Path) -> dict
     device_model = spec.get("device_model")
     if device_model is not None and (type(device_model) is not str or not device_model):
         raise RoundPlanError("device_model must be a non-empty string")
+    backend = spec.get("backend")
+    if backend is not None:
+        if type(backend) is not str or not backend.strip():
+            raise RoundPlanError("backend must be a non-empty string")
+        backend = backend.strip()
     timeout = spec.get("command_timeout_seconds", 30)
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or timeout <= 0:
         raise RoundPlanError("command_timeout_seconds must be a positive number")
@@ -580,6 +585,8 @@ def prepare_parallel_round(spec: dict, incumbent: Path, round_dir: Path) -> dict
         "minimum_pairs": minimum_pairs,
         "lanes": normalized,
     }
+    if backend is not None and backend != "cuda":
+        body["backend"] = backend
     body["round_digest"] = digest(body)
     round_dir.mkdir(parents=True, exist_ok=True)
     write_json(round_dir / "round-plan.json", body)

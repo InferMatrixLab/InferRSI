@@ -584,6 +584,7 @@
       "close_round"
     ],
     "consumers": [
+      "tests/apps/test_ascend_qualification.py",
       "tests/harness/test_parallel_round.py",
       "tools/parallel_round.py"
     ],
