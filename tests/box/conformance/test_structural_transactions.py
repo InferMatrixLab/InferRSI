@@ -7,18 +7,18 @@ import zipfile
 from contextlib import closing
 from pathlib import Path
 from time import monotonic
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from inferrsi.box.control import Box
 from inferrsi.box.endpoint import Endpoint
-from inferrsi.box.kernel.jit import JitSnapshot
+from inferrsi.box.kernel.jit import JitSnapshot, record_registrations
 from inferrsi.box.kernel.journal import Journal
-from inferrsi.box.kernel.swap import ManagedModule, discover_targets
+from inferrsi.box.kernel.swap import CompiledCode, ManagedModule, discover_targets
 from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
-from inferrsi.box.protocol import BoxError, Command, Identity, decode
+from inferrsi.box.protocol import BoxError, Command, Identity, decode, source_hash
 from tests.box.vllm_common.fake_jit import FakeJit, FakeTuner
 
 
@@ -2217,3 +2217,270 @@ def test_unloaded_package_from_import_enforces_allowed_import_policy(setup, tmp_
         sys.path_importer_cache.pop(str(archive), None)
         sys.path_importer_cache.pop(str(tmp_path), None)
         importlib.invalidate_caches()
+
+
+def _make_imported_module_box(tmp_path, monkeypatch, source):
+    name = "structural_import_" + uuid4().hex[:8]
+    package = tmp_path / name
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "model.py").write_text(source, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    module = importlib.import_module(name + ".model")
+    state = State()
+    managed = ManagedModule(tmp_path, module, discover_targets(tmp_path, module))
+    endpoint = Endpoint(
+        Identity("cpu", "lease", "local", 0, "start"),
+        {module.__name__: managed},
+        {"value": module.value},
+        state,
+        create_module_policy=lambda key: package.joinpath(*key.split(".")[1:]).with_suffix(".py"),
+    )
+    box = Box(LocalLab(endpoint), timeout=4)
+
+    def cleanup():
+        box.close()
+        for key in tuple(sys.modules):
+            if key == name or key.startswith(name + "."):
+                del sys.modules[key]
+        for filename in list(linecache.cache):
+            if Path(filename).is_relative_to(package):
+                linecache.cache.pop(filename)
+
+    return module, managed, box, cleanup
+
+
+def test_added_definitions_calling_imported_module_attrs_enroll_and_rollback(
+    tmp_path, monkeypatch
+):
+    base = """\
+from functools import wraps
+import math
+
+
+def preserve(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        return fn(*args, **kwargs) + 1.0
+
+    return wrapper
+
+
+def drop(_fn):
+    def replacement(*_args, **_kwargs):
+        return -1.0
+
+    return replacement
+
+
+def value(x=9.0):
+    return math.sqrt(x)
+
+
+class Model:
+    def measure(self, x):
+        return math.sqrt(x)
+"""
+    module, managed, box, cleanup = _make_imported_module_box(tmp_path, monkeypatch, base)
+    try:
+        baseline = box.source(module.__name__)["details"]
+        assert module.value(9.0) == 3.0
+
+        added = (
+            base.replace(
+                "    return math.sqrt(x)\n\n\nclass Model:",
+                "    return (\n"
+                "        scaled_root(x)\n"
+                "        + wrapped_root(x)\n"
+                "        + Model().norm_root((x, 4.0))\n"
+                "        + NewHelper().eval(x)\n"
+                "    )\n\n\n"
+                "def scaled_root(x):\n"
+                "    return math.sqrt(x) * 2.0\n\n\n"
+                "@preserve\n"
+                "def wrapped_root(x):\n"
+                "    return math.sqrt(x)\n\n\n"
+                "class NewHelper:\n"
+                "    def eval(self, x):\n"
+                "        return math.sqrt(x) + 0.5\n\n\n"
+                "class Model:",
+            )
+            + "\n    def norm_root(self, xs):\n"
+            "        if all(math.isfinite(v) for v in xs):\n"
+            "            return math.sqrt(xs[0]) + math.sqrt(xs[1])\n"
+            "        return 0.0\n"
+        )
+        assert box.install(patch(box, module.__name__, added, name="add-all"))["code"] == "ok"
+        proof = box.check("value", 9.0)["details"]
+        # scaled_root(9)=6, wrapped_root(9)=4, norm_root((9,4))=5, NewHelper().eval(9)=3.5
+        assert proof["output"] == 18.5
+        witnesses = proof["witnesses"]
+        for target in ("value", "scaled_root", "wrapped_root", "Model.norm_root", "NewHelper.eval"):
+            assert witnesses[f"{module.__name__}:{target}"]["calls"] >= 1
+
+        # Follow-up edit on newly added top-level function and class method
+        edited = added.replace("return math.sqrt(x) * 2.0", "return math.sqrt(x) * 3.0").replace(
+            "return math.sqrt(xs[0]) + math.sqrt(xs[1])",
+            "return math.sqrt(xs[0]) + math.sqrt(xs[1]) + 1.0",
+        )
+        assert box.install(patch(box, module.__name__, edited, name="edit-added"))["code"] == "ok"
+        assert box.check("value", 9.0)["details"]["output"] == 22.5
+
+        # A decorator that drops its source function must still fail closed.
+        dropped = edited + "\n@drop\ndef broken_drop(x):\n    return math.sqrt(x)\n"
+        rejected = box.install(patch(box, module.__name__, dropped, name="drop-fail"))
+        assert rejected["code"] == "rolled_back"
+        assert not box.isolated and "broken_drop" not in vars(module)
+        assert box.check("value", 9.0)["details"]["output"] == 22.5
+
+        assert box.uninstall("add-all")["code"] == "ok"
+        assert (
+            box.source(module.__name__)["details"]["structure_hash"] == baseline["structure_hash"]
+        )
+        assert "scaled_root" not in vars(module)
+        assert "wrapped_root" not in vars(module)
+        assert "NewHelper" not in vars(module)
+        assert "norm_root" not in vars(module.Model)
+        assert module.value(9.0) == 3.0
+        assert "scaled_root" not in managed.bindings
+    finally:
+        cleanup()
+
+
+def test_added_jit_kernel_calling_imported_module_attr_records_and_restores_registry(
+    tmp_path, monkeypatch
+):
+    base = """\
+import math
+
+
+def value(x=9.0):
+    return math.sqrt(x)
+"""
+    module, _, box, cleanup = _make_imported_module_box(tmp_path, monkeypatch, base)
+    try:
+        registry = {}
+        runtime = ModuleType("triton.runtime.jit")
+        runtime._triton_jit_function_registry = registry
+        monkeypatch.setitem(sys.modules, runtime.__name__, runtime)
+
+        def construct(*, debug):
+            assert debug
+
+            def decorator(fn):
+                assert "__inferrsi_box_hit__" not in fn.__code__.co_names
+                kernel = FakeJit(fn)
+                registry[f"{fn.__module__}:{fn.__qualname__}"] = kernel
+                return FakeTuner(kernel)
+
+            return decorator
+
+        def abort(_):
+            raise RuntimeError("outer decorator failed")
+
+        module.construct = construct
+        module.abort = abort
+
+        definition = "\n@construct(debug=True)\ndef fast_root(x):\n    return math.sqrt(x) + 1.0\n"
+        caller = base.replace("return math.sqrt(x)", "return fast_root.run(x)")
+        partial = definition.replace("@construct", "@abort\n@construct")
+        assert box.install(patch(box, module.__name__, caller + partial))["code"] == "rolled_back"
+        assert not box.isolated and not registry and "fast_root" not in vars(module)
+
+        failed = patch(box, module.__name__, caller + definition + "\nBROKEN = 1 / 0\n")
+        assert box.install(failed)["code"] == "rolled_back"
+        assert not box.isolated and not registry and "fast_root" not in vars(module)
+
+        assert box.install(patch(box, module.__name__, caller + definition))["code"] == "ok"
+        key = f"{module.__name__}:fast_root"
+        assert registry[key] is module.fast_root.fn
+        proof = box.check("value", 9.0)["details"]
+        assert proof["output"] == 4.0 and proof["witnesses"][key]["triton_launches"] == 1
+
+        assert box.uninstall()["code"] == "ok"
+        assert not registry and "fast_root" not in vars(module) and module.value(9.0) == 3.0
+    finally:
+        cleanup()
+
+
+def test_enroll_and_jit_record_registrations_use_constructed_code_over_canonical(
+    tmp_path, monkeypatch
+):
+    """Version-independent check (Python 3.10/3.11/3.12) that constructed != canonical works."""
+    base = """\
+import math
+
+
+def value(x=9.0):
+    return math.sqrt(x)
+"""
+    module, managed, _, cleanup = _make_imported_module_box(tmp_path, monkeypatch, base)
+    try:
+        added_src = (
+            base.replace("return math.sqrt(x)", "return added(x)")
+            + "\ndef added(x):\n    return math.sqrt(x) + 2.0\n"
+        )
+        spec = PatchSpec(
+            "check-constructed",
+            module.__name__,
+            "cpu",
+            0,
+            source_hash(base),
+            (),
+            added_src,
+        )
+        plan = managed.prepare(spec)
+        assert plan.codes["value"].constructed is None
+        assert plan.additions["added"].constructed is not None
+
+        # Synthetic divergence where constructed != canonical on every Python version.
+        namespace = vars(module)
+        exec("def synth(x):\n    return x + 1\n", namespace)
+        exec("def other(x):\n    return x + 2\n", namespace)
+        exec("def live_fn(x):\n    return x + 3\n", namespace)
+        synth_fn = namespace["synth"]
+        other_code = namespace["other"].__code__
+        live_code = namespace["live_fn"].__code__
+        actual_code = synth_fn.__code__
+        assert actual_code != other_code
+
+        compiled = CompiledCode(
+            canonical=other_code,
+            live=live_code,
+            constructed=actual_code,
+        )
+        journal = Journal()
+        managed._enroll("synth", compiled, journal)
+        assert synth_fn.__code__ is live_code
+        assert managed.bindings["synth"].canonical_code is other_code
+        assert managed.bindings["synth"].live_code is live_code
+        journal.undo_to(0)
+        assert synth_fn.__code__ is actual_code
+        assert "synth" not in managed.bindings
+
+        # Mismatched code still fails closed with restart_required.
+        namespace["unrelated"] = namespace["other"]
+        with pytest.raises(BoxError) as exc_info:
+            managed._enroll("unrelated", compiled, Journal())
+        assert exc_info.value.code == "restart_required"
+        assert "decorator did not retain its source function" in str(exc_info.value)
+
+        # jit.record_registrations journals rollback entries matching constructed != canonical.
+        kernel = SimpleNamespace(fn=synth_fn)
+        stray_kernel = SimpleNamespace(fn=namespace["other"])
+        key = f"{module.__name__}:synth"
+        stray_key = f"{module.__name__}:unrelated"
+        registry = {key: kernel, stray_key: stray_kernel}
+        jit_journal = Journal()
+        record_registrations(
+            jit_journal,
+            registry,
+            {},
+            namespace,
+            {"synth": compiled, "unrelated": compiled},
+        )
+        jit_journal.undo_to(0)
+        assert key not in registry
+        assert registry[stray_key] is stray_kernel
+    finally:
+        cleanup()
