@@ -28,7 +28,7 @@ from ...protocol import (
 from ..vllm_common.admission import WINDOW_HEADER, Admission
 from ..vllm_common.host import read_frame
 from ..vllm_common.owned import OwnedLab
-from .config import VllmOmniConfig, parse_omni_workload
+from .config import VllmOmniConfig, extension_for_device_prefix, parse_omni_workload
 from .engine_hook import remaining
 
 _MIDDLEWARE = "inferrsi.box.repos.vllm_omni.admission.OmniBoxAdmissionMiddleware"
@@ -105,20 +105,27 @@ class NativeOmniServeLab(OwnedLab):
         *,
         port: int | None = None,
         executable: str = "vllm",
+        device_prefix: str = "npu",
         serve_args: tuple[str, ...] = (),
         require_distinct_worker_pid: bool = True,
     ):
         super().__init__(config, lease_id, launch)
         if any(arg.split("=", 1)[0].replace("_", "-") in _MANAGED_OPTIONS for arg in serve_args):
             raise ValueError("serve_args overrides a Box-managed native omni serving option")
+        extension_for_device_prefix(device_prefix)
+        self.device_prefix = device_prefix
         self.port = port
         self.executable = executable
         self.serve_args = tuple(serve_args)
         self.require_distinct_worker_pid = require_distinct_worker_pid
         self.base_url: str | None = None
 
+    def _engine_args(self) -> dict:
+        """Engine args for the device this lab was told to launch, not a later guess."""
+        return self.config.effective_engine_args(self.device_prefix)
+
     def _argv(self, launch_config: Path, port: int) -> list[str]:
-        engine_args = self.config.effective_engine_args()
+        engine_args = self._engine_args()
         argv = [
             sys.executable,
             "-m",
@@ -164,6 +171,7 @@ class NativeOmniServeLab(OwnedLab):
             and worker.get("rank") == rank
             and isinstance(device, str)
             and isinstance(prefix, str)
+            and prefix == self.device_prefix
             and device.split(":", 1)[0] == prefix
             and type(worker.get("device_sync_sequence")) is int
             and worker["device_sync_sequence"] >= 1
@@ -201,11 +209,12 @@ class NativeOmniServeLab(OwnedLab):
             f"stage{self.config.stage_id}-rank0",
             env=self.config.effective_env(),
             deadline=deadline,
+            device_prefix=self.device_prefix,
         )
         self._port = port
         self.base_url = f"http://127.0.0.1:{port}"
         self._launch(self._argv(launch_config, port))
-        expected_ranks = list(range(int(self.config.effective_engine_args().get("num_gpus", 1))))
+        expected_ranks = list(range(int(self._engine_args().get("num_gpus", 1))))
 
         def accept(value: dict):
             self._raise_if_error(value)

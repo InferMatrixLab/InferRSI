@@ -43,10 +43,17 @@ def _patch_diffusion_engine(module) -> None:
         socket_path = os.environ.get(SOCKET_ENV)
         launch = _load_launch_config() if socket_path else None
         if launch is not None:
+            from ...protocol import BoxError
             from .config import VllmOmniConfig
 
+            prefix = launch.get("device_prefix")
+            if not isinstance(prefix, str):
+                raise BoxError(
+                    "restart_required",
+                    "launch.json does not record the device the engine was launched for",
+                )
             cfg = VllmOmniConfig.from_dict(launch["config"])
-            engine_args = cfg.effective_engine_args()
+            engine_args = cfg.effective_engine_args(prefix)
             extension = engine_args.get("worker_extension_cls")
             if extension and getattr(od_config, "worker_extension_cls", None) is None:
                 od_config.worker_extension_cls = extension

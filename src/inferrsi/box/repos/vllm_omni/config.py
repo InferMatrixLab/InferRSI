@@ -12,21 +12,17 @@ from typing import Any
 from ...protocol import BoxError, Command, fields, identifier
 
 WORKER_EXTENSION_CLS = "inferrsi.box.repos.vllm_omni.worker.AscendDiffusionWorkerExtension"
-BACKEND_EXTENSION_CLS = {
-    "npu": WORKER_EXTENSION_CLS,
-    "cuda": "inferrsi.box.repos.vllm_omni.worker.CudaDiffusionWorkerExtension",
-}
 
 
-def worker_extension_cls(device_prefix: str) -> str:
-    """Resolve the worker extension for a device prefix the worker bound at runtime."""
-    try:
-        return BACKEND_EXTENSION_CLS[device_prefix]
-    except KeyError:
-        raise BoxError(
-            "restart_required",
-            f"no vLLM-Omni Box worker extension for device prefix {device_prefix!r}",
-        ) from None
+def extension_for_device_prefix(device_prefix: str) -> str:
+    """Resolve the worker extension a backend publishes for one device prefix.
+
+    The backend registry is imported here so this module stays a leaf for ``backend.py``.
+    """
+    from .backend import resolve_diffusion_backend
+
+    return resolve_diffusion_backend(device_prefix).extension_cls
+
 
 DEFAULT_MODULE_PREFIXES = ("vllm_omni.", "vllm_ascend.", "vllm.")
 DEFAULT_DISTRIBUTIONS = ("vllm-omni", "vllm", "vllm-ascend", "torch", "torch-npu", "mindiesd")
@@ -159,7 +155,7 @@ class VllmOmniConfig:
             "num_gpus": 1,
             "distributed_executor_backend": "mp",
             "worker_extension_cls": (
-                worker_extension_cls(device_prefix)
+                extension_for_device_prefix(device_prefix)
                 if device_prefix is not None
                 else WORKER_EXTENSION_CLS
             ),

@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 
 from ...protocol import BoxError
-from .config import DEFAULT_DISTRIBUTIONS, DEFAULT_MODULE_PREFIXES
+from .config import DEFAULT_DISTRIBUTIONS, DEFAULT_MODULE_PREFIXES, WORKER_EXTENSION_CLS
 from .graphs import validate_eager_diffusion_worker
 
 
@@ -14,6 +14,8 @@ class AscendDiffusionBackend:
 
     name = "ascend_diffusion"
     device_prefix = "npu"
+    extension_cls = WORKER_EXTENSION_CLS
+    hsdp_admitted = False
     default_module_prefixes = DEFAULT_MODULE_PREFIXES
     default_distributions = DEFAULT_DISTRIBUTIONS
 
@@ -40,13 +42,14 @@ class AscendDiffusionBackend:
                 "restart_required",
                 "worker must be a vllm_omni DiffusionWorker instance or subclass",
             )
-        args = config.effective_engine_args()
+        args = config.effective_engine_args(self.device_prefix)
         validate_eager_diffusion_worker(
             worker,
             expected_stage_id=config.stage_id,
             expected_num_gpus=int(args.get("num_gpus", 1)),
             visible_device_count=self.npu.device_count(),
             expected_device_prefix=self.device_prefix,
+            hsdp_admitted=self.hsdp_admitted,
         )
 
     @contextmanager
@@ -59,11 +62,14 @@ class AscendDiffusionBackend:
     def synchronize(self, worker) -> None:
         worker.synchronize_device()
 
+
 class CudaDiffusionBackend:
     """Validate and synchronize an eager CUDA vLLM-Omni Diffusion worker."""
 
     name = "cuda_diffusion"
     device_prefix = "cuda"
+    extension_cls = "inferrsi.box.repos.vllm_omni.worker.CudaDiffusionWorkerExtension"
+    hsdp_admitted = True
     default_module_prefixes = DEFAULT_MODULE_PREFIXES
     default_distributions = DEFAULT_DISTRIBUTIONS
 
@@ -97,6 +103,7 @@ class CudaDiffusionBackend:
             expected_num_gpus=int(args.get("num_gpus", 1)),
             visible_device_count=self.cuda.device_count(),
             expected_device_prefix=self.device_prefix,
+            hsdp_admitted=self.hsdp_admitted,
         )
 
     @contextmanager

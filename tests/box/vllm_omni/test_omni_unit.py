@@ -58,6 +58,8 @@ def _worker(**overrides):
         allgather_degree=allgather,
         cfg_parallel_size=cfg,
         use_hsdp=overrides.pop("hsdp", False),
+        hsdp_shard_size=overrides.pop("shard", -1),
+        hsdp_replicate_size=overrides.pop("replicate", 1),
         world_size=overrides.pop("world_size", None),
     )
     od_config = SimpleNamespace(
@@ -196,7 +198,7 @@ def test_topology_guard_refuses_layouts_outside_single_replica_scope():
             {"num_gpus": 8, "usp": 2, "ring": 2, "allgather": 2, "sp": 8},
             "cannot be composed with ring",
         ),
-        ({"num_gpus": 2, "hsdp": True, "dp": 1}, "resolved parallel world_size"),
+        ({"num_gpus": 2, "hsdp": True, "dp": 1}, "HSDP shards weights"),
         ({"num_gpus": 4, "dp": 1}, "does not match num_gpus"),
     )
     for layout, reason in cases:
@@ -786,15 +788,17 @@ def test_diffusion_worker_enforces_allowed_targets_on_created_modules(tmp_path, 
 
 def test_topology_guard_admits_hsdp_with_dp_one_and_resolved_world_size():
     for layout in (
-        {"num_gpus": 4, "hsdp": True, "world_size": 4, "dp": 1},
-        {"num_gpus": 8, "hsdp": True, "world_size": 8, "dp": 1},
-        {"num_gpus": 4, "hsdp": True, "world_size": 4, "dp": 1, "usp": 4, "sp": 4},
+        {"num_gpus": 4, "hsdp": True, "world_size": 4, "dp": 1, "shard": 4},
+        {"num_gpus": 8, "hsdp": True, "world_size": 8, "dp": 1, "shard": 4, "replicate": 2},
+        {"num_gpus": 4, "hsdp": True, "world_size": 4, "dp": 1, "usp": 4, "sp": 4, "shard": 2},
     ):
-        worker = _worker(**layout)
+        worker = _worker(**layout, device_type="cuda")
         validate_eager_diffusion_worker(
             worker,
             expected_num_gpus=layout["num_gpus"],
             visible_device_count=8,
+            expected_device_prefix="cuda",
+            hsdp_admitted=True,
         )
         dimensions = diffusion_parallel_dimensions(worker.od_config)
         assert dimensions["data_parallel_size"] == 1
@@ -803,31 +807,186 @@ def test_topology_guard_admits_hsdp_with_dp_one_and_resolved_world_size():
 def test_topology_guard_refuses_hsdp_outside_the_single_replica_rule():
     cases = (
         (
-            {"num_gpus": 4, "hsdp": True, "world_size": 4, "dp": 1, "cfg": 2},
+            {"num_gpus": 4, "hsdp": True, "world_size": 4, "dp": 1, "cfg": 2, "shard": 4},
             "cfg_parallel_size 1",
         ),
         (
-            {"num_gpus": 4, "hsdp": True, "world_size": 4, "dp": 2},
+            {"num_gpus": 4, "hsdp": True, "world_size": 4, "dp": 2, "shard": 4},
             "data_parallel_size 1",
         ),
         (
-            {"num_gpus": 4, "hsdp": True, "world_size": 2, "dp": 1},
+            {"num_gpus": 4, "hsdp": True, "world_size": 2, "dp": 1, "shard": 4},
             "does not match num_gpus",
         ),
         (
-            {"num_gpus": 4, "hsdp": True, "world_size": "auto", "dp": 1},
+            {"num_gpus": 4, "hsdp": True, "world_size": "auto", "dp": 1, "shard": 4},
             "resolved parallel world_size",
         ),
     )
     for layout, reason in cases:
         with pytest.raises(BoxError) as exc_info:
             validate_eager_diffusion_worker(
-                _worker(**layout),
+                _worker(**layout, device_type="cuda"),
                 expected_num_gpus=layout["num_gpus"],
                 visible_device_count=8,
+                expected_device_prefix="cuda",
+                hsdp_admitted=True,
             )
         assert exc_info.value.code == "restart_required"
         assert reason in str(exc_info.value)
+
+
+def test_hsdp_scope_follows_the_backend_not_the_device_name():
+    """The same HSDP topology is admitted for a sharding backend and refused otherwise."""
+    from inferrsi.box.repos.vllm_omni import (
+        AscendDiffusionBackend,
+        CudaDiffusionBackend,
+        hsdp_rank_groups,
+        verify_hsdp_rank_groups,
+    )
+
+    layout = {"num_gpus": 4, "hsdp": True, "world_size": 4, "dp": 1, "shard": 2, "replicate": 2}
+    assert CudaDiffusionBackend.hsdp_admitted is True
+    assert AscendDiffusionBackend.hsdp_admitted is False
+    with pytest.raises(BoxError) as exc_info:
+        validate_eager_diffusion_worker(
+            _worker(**layout), expected_num_gpus=4, visible_device_count=8
+        )
+    assert exc_info.value.code == "restart_required"
+    assert "HSDP shards weights" in str(exc_info.value)
+
+    parallel = _worker(**layout, device_type="cuda").od_config.parallel_config
+    mapping = [hsdp_rank_groups(parallel, rank) for rank in range(4)]
+    assert mapping == [(0, 0), (0, 1), (1, 0), (1, 1)]
+    for rank, groups in enumerate(mapping):
+        verify_hsdp_rank_groups(parallel, rank, groups)
+    with pytest.raises(BoxError) as wrong:
+        verify_hsdp_rank_groups(parallel, 2, (0, 1))
+    assert wrong.value.code == "binding_mismatch"
+    assert "rank 2" in str(wrong.value)
+
+    for bad in ({"hsdp": True, "shard": -1, "world_size": 4}, {"hsdp": True, "shard": 3}):
+        with pytest.raises(BoxError) as unresolved:
+            hsdp_rank_groups(_worker(num_gpus=4, **bad).od_config.parallel_config, 0)
+        assert unresolved.value.code == "restart_required"
+    with pytest.raises(BoxError) as outside:
+        hsdp_rank_groups(parallel, 4)
+    assert outside.value.code == "invalid_request"
+    with pytest.raises(BoxError) as eager:
+        hsdp_rank_groups(_worker().od_config.parallel_config, 0)
+    assert eager.value.code == "invalid_request"
+
+
+def test_effective_engine_args_select_the_extension_for_one_device():
+    from inferrsi.box.repos.vllm_omni import (
+        AscendDiffusionWorkerExtension,
+        CudaDiffusionWorkerExtension,
+    )
+
+    cuda = f"{CudaDiffusionWorkerExtension.__module__}.{CudaDiffusionWorkerExtension.__name__}"
+    ascend = (
+        f"{AscendDiffusionWorkerExtension.__module__}.{AscendDiffusionWorkerExtension.__name__}"
+    )
+    cfg = VllmOmniConfig(model="demo")
+    assert cfg.effective_engine_args("cuda")["worker_extension_cls"] == cuda
+    assert cfg.effective_engine_args("npu")["worker_extension_cls"] == ascend
+    assert cfg.effective_engine_args()["worker_extension_cls"] == ascend
+    with pytest.raises(BoxError) as unknown:
+        cfg.effective_engine_args("xpu")
+    assert unknown.value.code == "restart_required"
+
+
+def test_launch_contract_selects_the_extension_and_refuses_an_unrecorded_device(
+    tmp_path, monkeypatch
+):
+    """The prefix the lab writes is the prefix the engine injects: no silent Ascend fallback."""
+    from types import ModuleType
+
+    from inferrsi.box.repos.vllm_omni import (
+        AscendDiffusionWorkerExtension,
+        CudaDiffusionWorkerExtension,
+        engine_hook,
+    )
+
+    cfg = VllmOmniConfig(model="demo")
+
+    def prepare_launch(device_prefix):
+        """Write the launch file the way the lab writes it, so the whole contract is exercised."""
+        lab = NativeOmniServeLab(
+            cfg, "lease-launch", lambda argv, n: None, device_prefix=device_prefix
+        )
+        _, path = lab._prepare(
+            "stage0-rank0", env={}, deadline=monotonic() + 30.0, device_prefix=device_prefix
+        )
+        assert json.loads(path.read_text(encoding="utf-8"))["device_prefix"] == device_prefix
+        return lab, path
+
+    def prepare_unrecorded_launch():
+        directory = tmp_path / "unrecorded"
+        directory.mkdir()
+        payload = {
+            "identity": {
+                "instance_id": "inst",
+                "lease_id": "lease-launch",
+                "participant": "stage0-rank0",
+                "generation": 0,
+                "activation_id": "act-0",
+            },
+            "config": cfg.to_dict(),
+            "env": {},
+            "deadline": monotonic() + 30.0,
+        }
+        path = directory / "launch.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def build_engine(launch):
+        module = ModuleType("vllm_omni.diffusion.diffusion_engine")
+        seen = {}
+
+        class DiffusionEngine:
+            def __init__(self, od_config):
+                seen["od_config"] = od_config
+
+            def close(self):
+                pass
+
+        module.DiffusionEngine = DiffusionEngine
+        for name in ("vllm_omni", "vllm_omni.diffusion"):
+            monkeypatch.setitem(sys.modules, name, ModuleType(name))
+        monkeypatch.setitem(sys.modules, "vllm_omni.diffusion.diffusion_engine", module)
+        monkeypatch.setenv(SOCKET_ENV, str(launch.with_name("control.sock")))
+        engine_hook.install()
+        return DiffusionEngine, seen
+
+    def clear_modules():
+        for name in list(sys.modules):
+            if name.startswith("vllm_omni"):
+                sys.modules.pop(name, None)
+
+    # stage_id 7 does not match the launched stage 0, so the hook skips hosting a control socket
+    # and the assertion stays on the engine args it injects.
+    for prefix, expected in (
+        ("cuda", CudaDiffusionWorkerExtension),
+        ("npu", AscendDiffusionWorkerExtension),
+    ):
+        lab, launch = prepare_launch(prefix)
+        engine_cls, seen = build_engine(launch)
+        engine_cls(SimpleNamespace(stage_id=7, worker_extension_cls=None))
+        od_config = seen["od_config"]
+        assert od_config.worker_extension_cls == (
+            f"{expected.__module__}.{expected.__name__}"
+        )
+        assert od_config.distributed_executor_backend == "mp"
+        assert lab.device_prefix == prefix
+        clear_modules()
+
+    engine_cls, _ = build_engine(prepare_unrecorded_launch())
+    with pytest.raises(BoxError) as unrecorded:
+        engine_cls(SimpleNamespace(stage_id=7, worker_extension_cls=None))
+    assert unrecorded.value.code == "restart_required"
+    assert "device" in str(unrecorded.value)
+    clear_modules()
 
 
 def test_backend_selection_resolves_cuda_and_refuses_unknown_prefix():
@@ -840,6 +999,12 @@ def test_backend_selection_resolves_cuda_and_refuses_unknown_prefix():
     assert isinstance(resolve_diffusion_backend("npu"), AscendDiffusionBackend)
     assert isinstance(resolve_diffusion_backend("cuda"), CudaDiffusionBackend)
     assert resolve_diffusion_backend("cuda").device_prefix == "cuda"
+    assert resolve_diffusion_backend("cuda").extension_cls.endswith(
+        "CudaDiffusionWorkerExtension"
+    )
+    assert resolve_diffusion_backend("npu").extension_cls.endswith(
+        "AscendDiffusionWorkerExtension"
+    )
     with pytest.raises(BoxError) as exc_info:
         resolve_diffusion_backend("xpu")
     assert exc_info.value.code == "restart_required"
@@ -960,6 +1125,70 @@ def test_patch_keeps_wrapped_module_instance_state(tmp_path, monkeypatch):
     assert service.group_finalize(undo) is True
     assert instance.__dict__ == before_attrs
     assert instance.forward_step(2) == 3
+
+    for name in (pkg, f"{pkg}.block"):
+        sys.modules.pop(name, None)
+    importlib.invalidate_caches()
+
+
+def test_failed_install_leaves_no_mixed_binding(tmp_path, monkeypatch):
+    """A commit-time rejection rolls back every target, not only the one that failed.
+
+    The fault is the target disappearing between preflight and commit, which is the concurrent
+    wrapper rebuild this contract exists to survive. The first target's replacement is valid, so a
+    partial apply would leave ``forward_step`` patched while ``other`` stayed at base.
+    """
+    pkg = "omni_mixed_binding_pkg"
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    base = chr(10).join(
+        [
+            "class Block:",
+            "    def forward_step(self, x):",
+            "        return x + 1",
+            "",
+            "    def other(self, x):",
+            "        return x + 2",
+            "",
+        ]
+    )
+    (pkg_dir / "block.py").write_text(base, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    importlib.invalidate_caches()
+    importlib.import_module(pkg)
+    block = importlib.import_module(f"{pkg}.block")
+
+    cfg = VllmOmniConfig(model="demo", module_prefixes=(f"{pkg}.",))
+    backend = SimpleNamespace(
+        validate_worker=lambda worker, config: None,
+        device_context=lambda worker: nullcontext(),
+        synchronize=lambda worker: None,
+    )
+    identity = Identity("inst", "lease-mixed", "stage0-rank0", 0, "act-0")
+    service = DiffusionWorkerService(_worker(), backend, cfg, identity)
+    current = service.endpoint.identity
+    patched = PatchSpec(
+        patch_id="p-mixed",
+        module=f"{pkg}.block",
+        instance_id=current.instance_id,
+        generation=current.generation,
+        base_hash=source_hash(base),
+        targets=("Block.forward_step", "Block.other"),
+        source=base.replace("+ 1", "+ 7").replace("+ 2", "+ 9"),
+    )
+    cmd = Command(
+        "install", "tx-mixed", "tx-mixed", monotonic() + 30.0, current, patched.payload()
+    )
+    assert service.prepare(cmd) == {"authorized": "tx-mixed"}
+
+    del block.Block.other
+    reply = decode(service.group_commit(cmd))
+    assert reply["code"] == "binding_mismatch"
+    assert reply["phase"] == "rejected"
+    assert service.endpoint.log.stack == []
+    assert block.Block().forward_step(2) == 3
 
     for name in (pkg, f"{pkg}.block"):
         sys.modules.pop(name, None)
