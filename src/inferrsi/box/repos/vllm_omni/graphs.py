@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 from typing import Any
 
@@ -51,6 +52,30 @@ def _has_compiled_module(pipeline: Any) -> str | None:
     return None
 
 
+def _runner_holds_graphs(runner: Any) -> bool:
+    """True when a denoise-graph runner still holds captured device graphs."""
+    if runner is None:
+        return False
+    if getattr(runner, "num_graphs", 0):
+        return True
+    return _has_populated_entries(getattr(runner, "graphs", None)) or _has_populated_entries(
+        getattr(runner, "_graphs", None)
+    )
+
+
+def _process_denoise_runners() -> tuple[Any, ...]:
+    """Live denoise runners from vLLM-Omni's process-wide weak set, when that module is loaded.
+
+    The upstream denoise-graph module keeps every live runner in ``_RUNNERS``; a worker that loaded
+    it must be checked there too, because neither the runner nor the pipeline attribute is where the
+    graphs actually live.
+    """
+    module = sys.modules.get("vllm_omni.diffusion.graph")
+    if module is None:
+        return ()
+    return tuple(getattr(module, "_RUNNERS", ()) or ())
+
+
 def detect_diffusion_graph_mode(worker: Any) -> str | None:
     """Return a refusal reason if any graph/compile mode is active on the diffusion worker."""
     od_config = getattr(worker, "od_config", None)
@@ -75,6 +100,11 @@ def detect_diffusion_graph_mode(worker: Any) -> str | None:
             return f"model_runner.{attr} holds active captured graphs"
 
     pipeline = getattr(runner, "pipeline", None)
+    if _runner_holds_graphs(getattr(pipeline, "_denoise_graph_runner", None)):
+        return "pipeline._denoise_graph_runner holds active captured graphs"
+    if any(_runner_holds_graphs(item) for item in _process_denoise_runners()):
+        return "vllm_omni.diffusion.graph._RUNNERS holds active captured graphs"
+
     compiled = _has_compiled_module(pipeline)
     if compiled is not None:
         return compiled
