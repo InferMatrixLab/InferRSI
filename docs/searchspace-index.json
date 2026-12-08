@@ -4,9 +4,9 @@
     "matrix_path": "docs/searchspace-matrix.md",
     "catalog_path": "src/inferrsi/knowledge/data/skill_library/skill-index.json",
     "skill_root": "src/inferrsi/knowledge/data/skill_library",
-    "matrix_sha256": "128c5e860aa7da09bc9712e83d07ff4ca22ff020da2b649e790841ad88c05371",
-    "catalog_sha256": "5bf959fd550e6d5966f65c88a9d2e0985438205fe8871fb9646190169c87282a",
-    "metadata_sha256": "9342fde84bef18240719fd6bb24af23b0c923501f2dd4203e2338ccbe83175d4"
+    "matrix_sha256": "7b078a8645de1488a5a28fb5876dc7d6caa24643236505b408ff1850bfc1648e",
+    "catalog_sha256": "5dac9a7d28ea74ba1d214d8f14718a18c96bc4edef411f2033a1d7256cb33aae",
+    "metadata_sha256": "275626f7b33a22430cfa515d308a14c58faa548d090ae8f7bd6a8cb0b94e86b1"
   },
   "skills": {
     "ascend-aclgraph-capture-replay": {"path": "systems/platforms/ascend/ascend-aclgraph-capture-replay/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Configure"], ["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
@@ -77,7 +77,10 @@
     "plan-activation-residency": {"path": "playbooks/planning/plan-activation-residency/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Diagnose"], ["Accelerator", "Optimize"], ["Accelerator", "Verify"]]},
     "project-maya": {"path": "systems/engines/project-maya/SKILL.md", "state": "supplementary", "coordinates": []},
     "pytorch": {"path": "systems/frameworks/pytorch/pytorch/SKILL.md", "state": "supplementary", "coordinates": []},
+    "reason-blackwell-kernels": {"path": "systems/platforms/cuda/reason-blackwell-kernels/SKILL.md", "state": "supplementary", "coordinates": []},
     "reason-hopper-kernels": {"path": "systems/platforms/cuda/reason-hopper-kernels/SKILL.md", "state": "supplementary", "coordinates": []},
+    "reason-mla-kernels": {"path": "systems/platforms/cuda/reason-mla-kernels/SKILL.md", "state": "supplementary", "coordinates": []},
+    "reason-moe-kernels": {"path": "systems/platforms/cuda/reason-moe-kernels/SKILL.md", "state": "supplementary", "coordinates": []},
     "repository-evolution-analysis": {"path": "workflows/research/repository-evolution-analysis/SKILL.md", "state": "covered", "coordinates": [["OS", "Configure"], ["OS", "Diagnose"], ["OS", "Verify"]]},
     "rsi-evidence": {"path": "workflows/governance/rsi-evidence/SKILL.md", "state": "covered", "coordinates": [["Accelerator", "Verify"]]},
     "skill-evolution-playbook": {"path": "workflows/maintenance/skill-evolution-playbook/SKILL.md", "state": "not-applicable", "coordinates": [], "exclusion_reason": "SKILL.md §§ When should one trajectory update a skill?, How large should a skill edit be?, and When should skills split or merge? govern skill-text evolution and held-out evaluation, not hardware-resource state or control."},

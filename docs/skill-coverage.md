@@ -4,7 +4,7 @@ Generated from the registry, SKILL.md frontmatter and the two maintained
 matrices. **Do not edit by hand**; regenerate after any registry, skill,
 matrix or frozen-plan change.
 
-- Input digest: `sha256:479d204f01671ccc08ed955d7f0649232fc3cec69587452d19c34ed7e9d655e9`
+- Input digest: `sha256:a9368d6d8d1eedf4cfff8187b7f5517c273b6763e5d708ae1c72fa149bc6a501`
 - Regenerate: `python tools/build_skill_coverage.py`
 - Verify without writing: `python tools/build_skill_coverage.py --check`
 
@@ -33,17 +33,17 @@ matrix: every field is copied from an owner that already maintains it.
 
 | Measure | Value |
 |---|---|
-| Registered skill ids | 91 |
-| By category | casebooks 2, playbooks 19, systems 54, tasks 8, workflows 8 |
-| By backend | ascend 16, common 69, cuda 5, musa 1 |
+| Registered skill ids | 94 |
+| By category | casebooks 2, playbooks 19, systems 57, tasks 8, workflows 8 |
+| By backend | ascend 16, common 69, cuda 8, musa 1 |
 | Recorded on a numbered SearchSpace resource layer | 53 |
-| Recorded only in a supplementary guidance table (†) | 21 |
+| Recorded only in a supplementary guidance table (†) | 24 |
 | Resource layers explicitly not applicable | 15 |
 | Conflicting resource-layer declarations | 0 |
 | Recorded on two or more resource layers | 25 |
-| Recorded in the Reference Matrix | 74 |
+| Recorded in the Reference Matrix | 76 |
 | Selected by a frozen evaluation plan | 2 |
-| `SKILL.md` documents in the library | 154 |
+| `SKILL.md` documents in the library | 157 |
 | Unregistered documents (excluded from every count above) | 63 |
 
 A complete inventory is not a coverage claim. Every registered row below
@@ -81,7 +81,7 @@ optimization is fully covered or that any procedure has measured benefit.
 | [video-diffusion-optimization](../src/inferrsi/knowledge/data/skill_library/playbooks/optimization/video-diffusion-optimization/SKILL.md) | common | Run and verify goal-driven video diffusion optimization, backend-agnostic. Use when the user asks for latency, RTF ... | Backend-agnostic video diffusion inference and serving optimization | — | 1 Accelerator † guidance: Video diffusion campaign guidance (unvalidated) | — | candidate · not_run · 0 readset(s) | no-Reference-Matrix-row, no-eval |
 | [weight-loading-optimization](../src/inferrsi/knowledge/data/skill_library/playbooks/optimization/weight-loading-optimization/SKILL.md) | common | Optimize the serving-level weight load path from storage to device: judge the load path on four dimensions (source ... | Diagnosing the serving-level weight load path from storage to device and choosing changes ... | failure_modes, input_contract, produced_artifact, refusal_point<br>6 advice | 1 Accelerator † guidance: Flare preparation and complete-session source contracts<br>2 RAM/Host † guidance: Flare preparation and complete-session source contracts; DeepSeek streamed expert-cache verification<br>3 SSD · Observe / Profile / Diagnose / Optimize / Verify † guidance: Flare preparation and complete-session source contracts; DeepSeek streamed expert-cache verification<br>4 Network · Configure / Optimize / Verify | 1 · Systems sources (Ascend/MindIE-SD @ 8481d39)<br>1 · Systems sources (NVIDIA/TensorRT-LLM @ f33e0e5fd)<br>1 · Systems sources (ascend-ai-coding/awesome-ascend-skills @ 75ec89c)<br>1 · Systems sources (foundation-model-stack/fastsafetensors @ 219e256)<br>1 · Systems sources (ggml-org/llama.cpp @ `3e390af18de1131dda27913c00511725b4274c8a` (MIT ...)<br>1 · Systems sources (mindie-agent/mindie-agent @ 6a81b41)<br>DeepSeek streamed expert-cache oracle contracts ([ronak-create/deepseek-v4-in-c](https://github.com/ronak-create/deepse ...) | candidate · not_run · 5 readset(s) | no-eval |
 
-## Registered: Systems and implementations (54)
+## Registered: Systems and implementations (57)
 
 | Skill | Backend | Declared task | Applicability | Conditions | SearchSpace layer / stage | Reference Matrix | State | Gaps |
 |---|---|---|---|---|---|---|---|---|
@@ -130,7 +130,10 @@ optimization is fully covered or that any procedure has measured benefit.
 | [os-process-placement](../src/inferrsi/knowledge/data/skill_library/systems/platforms/host/os-process-placement/SKILL.md) | common | Place and configure inference/training processes at the OS level before measuring or optimizing: check then pin CPU ... | Prepare and record CPU/NUMA process placement, phase-specific thread settings, device ... | failure_modes, input_contract, produced_artifact<br>3 advice | 5 OS · Optimize | 1 · Systems sources (NVIDIA/TensorRT-LLM @ f33e0e5fd)<br>1 · Systems sources (ascend-ai-coding/awesome-ascend-skills @ 75ec89c)<br>1 · Systems sources (ggml-org/llama.cpp @ `3e390af18de1131dda27913c00511725b4274c8a` (MIT ...)<br>1 · Systems sources (vllm-project/vllm-ascend @ bc8115ed) | candidate · not_run · 1 readset(s) | no-eval |
 | [project-maya](../src/inferrsi/knowledge/data/skill_library/systems/engines/project-maya/SKILL.md) | common | Investigate Project Maya model-family dispatch, representation and memory tiers, API versus native state, speculative ... | Model-specific dispatch/residency, API/native state and qualification investigation ... | failure_modes, input_contract, produced_artifact, refusal_point<br>3 advice | 1 Accelerator † guidance: Project Maya model-specific source contracts<br>2 RAM/Host † guidance: Project Maya model-specific source contracts<br>3 SSD † guidance: Project Maya model-specific source contracts | Project Maya source and CPU-slice extraction (mw00/project-maya @ `249f9a87d1a9d72bec2b684d704b0aa9296b1c9c` ...) | candidate · partial_cpu_only · 2 readset(s) | no-eval |
 | [pytorch](../src/inferrsi/knowledge/data/skill_library/systems/frameworks/pytorch/pytorch/SKILL.md) | common | Operate and diagnose PyTorch installation, tensors and autograd, training and data, compilation and export, accelerator ... | Major user workflows and selected deep mechanisms of pinned pytorch/pytorch source; exact ... | failure_modes, input_contract, produced_artifact, refusal_point | 1 Accelerator † guidance: PyTorch framework source procedures<br>2 RAM/Host † guidance: PyTorch framework source procedures<br>3 SSD † guidance: PyTorch framework source procedures<br>4 Network † guidance: PyTorch framework source procedures | PyTorch framework operating graph (pytorch/pytorch @ `9a90a4fefcaafa63ac984621963a6fcc66aee68c`, source ...) | candidate · not_run · 1 readset(s) | no-eval |
+| [reason-blackwell-kernels](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/SKILL.md) | cuda | Reason about Blackwell SM100/SM100a CUDA inference kernels using tcgen05 (UMMA) asynchronous execution, Tensor Memory ... | Blackwell SM100/SM100a CUDA kernel reasoning for tcgen05/UMMA, TMEM budgets and ... | architectures, excluded_mechanisms, failure_modes, input_contract, produced_artifact, refusal_point<br>3 advice | 1 Accelerator † guidance: Blackwell kernel reasoning (candidate) | — | candidate · not_run · 3 readset(s) | no-Reference-Matrix-row, no-eval |
 | [reason-hopper-kernels](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-hopper-kernels/SKILL.md) | cuda | Reason about Hopper SM90 CUDA GEMM kernels using TMA and mbarrier lifetimes, WGMMA warpgroup participation, register ... | Source-derived Hopper SM90/SM90a kernel reasoning for TMA/mbarrier, WGMMA ... | architectures, excluded_mechanisms, failure_modes, input_contract, produced_artifact<br>3 advice | 1 Accelerator † guidance: Hopper kernel reasoning (source-derived) | 1 · Systems sources (NVlabs/kda @ `acdd79343c5e9d0c7cb96289f26fd3f1051ce785` → ...) | candidate · not_run · 3 readset(s) | no-eval |
+| [reason-mla-kernels](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-mla-kernels/SKILL.md) | cuda | Reason about CUDA Multi-Head Latent Attention (MLA), FlashMLA, DeepSeek Sparse Attention (DSA, token-level top-k sparse ... | CUDA-only Multi-Head Latent Attention (MLA), FlashMLA, DeepSeek Sparse Attention (DSA ... | architectures, excluded_mechanisms, failure_modes, input_contract, produced_artifact, refusal_point<br>3 advice | 1 Accelerator † guidance: MLA, FlashMLA, and sparse-MLA (DSA) kernel reasoning (candidate) | CUDA MLA, FlashMLA, and sparse-MLA (DSA) sources ([NVIDIA/cutlass @ `fec108a57c92430cf2802ca970302ba12fe01e5d`](https:// ...)<br>CUDA MLA, FlashMLA, and sparse-MLA (DSA) sources ([deepseek-ai/FlashMLA @ `98cea9223f942d0dac14e19a7151da860207d169`](ht ...)<br>CUDA MLA, FlashMLA, and sparse-MLA (DSA) sources ([flashinfer-ai/flashinfer @ `e50e8b05f39ba231a03d93dbf38dd8b60a53d591` ...) | candidate · not_run · 4 readset(s) | no-eval |
+| [reason-moe-kernels](../src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-moe-kernels/SKILL.md) | cuda | Reason about CUDA Fused MoE and grouped GEMM inference kernels on Hopper SM90 and Blackwell SM100: MoE grouped layout ... | MoE-specific CUDA kernel and serving-pipeline reasoning on SM90/SM90a and SM100/SM100a ... | architectures, excluded_mechanisms, failure_modes, input_contract, produced_artifact, refusal_point<br>3 advice | 1 Accelerator † guidance: Fused MoE and grouped GEMM kernel reasoning (candidate) | CUDA Fused MoE and grouped GEMM sources ([NVIDIA/cutlass @ `fec108a57c92430cf2802ca970302ba12fe01e5d`](https:// ...)<br>CUDA Fused MoE and grouped GEMM sources ([deepseek-ai/DeepEP @ `091d508330867de3e77c00c2c1afda14bb6e1219`](http ...)<br>CUDA Fused MoE and grouped GEMM sources ([deepseek-ai/DeepGEMM @ `09e7d8e7edfb12b84042526bff814844b2c1dbbf`](ht ...)<br>CUDA Fused MoE and grouped GEMM sources ([vllm-project/vllm @ `537a79f0fc5ba564d2bef43d54915b2f80f9f77d`](https ...) | candidate · not_run · 4 readset(s) | no-eval |
 | [splash](../src/inferrsi/knowledge/data/skill_library/systems/engines/splash/SKILL.md) | common | Investigate Splash model-format compatibility, automatic memory planning, Metal and ANE execution, DFlash2 ... | Pinned Splash representation, planning, state/serving and verification investigation ... | failure_modes, input_contract, produced_artifact, refusal_point<br>3 advice | 1 Accelerator † guidance: Splash source-derived planning and state<br>2 RAM/Host † guidance: Splash source-derived planning and state<br>3 SSD † guidance: Splash source-derived planning and state | Splash portable AREX extraction (incoai/splash @ `39a97385f8560cf8a93972cec9b0a963c9195250`; AREX ...) | candidate · partial_cpu_only · 2 readset(s) | no-eval |
 | [storage-io-measurement](../src/inferrsi/knowledge/data/skill_library/systems/platforms/host/storage-io-measurement/SKILL.md) | common | Measure storage I/O for LLM/diffusion serving without conflating device metrics with application outcomes: match the ... | Measure and attribute storage traffic for model loading or serving while separating ... | input_contract, produced_artifact, refusal_point<br>4 advice | 3 SSD · Observe / Profile / Diagnose / Verify | 1 · Systems sources (axboe/fio @ acb7a302)<br>1 · Systems sources (sysstat/sysstat @ efd0c445) | candidate · not_run · 0 readset(s) | no-eval |
 | [torch-npu](../src/inferrsi/knowledge/data/skill_library/systems/frameworks/torch-npu/torch-npu/SKILL.md) | ascend | Operate and diagnose TorchNPU on Ascend across installation, PrivateUse1 dispatch, operator development, memory and ... | Source-grounded TorchNPU operation and diagnosis; qualify the selected installed stack ... | failure_modes, input_contract, produced_artifact, refusal_point | 1 Accelerator † guidance: TorchNPU framework source procedures<br>2 RAM/Host † guidance: TorchNPU framework source procedures<br>4 Network † guidance: TorchNPU framework source procedures | TorchNPU framework operating graph (Ascend/pytorch @ `046934140b96836c3fcef14d0f39ae54dc0a06bf` ...) | candidate · not_run · 2 readset(s) | no-eval |
@@ -241,7 +244,7 @@ an entrypoint routes to procedures below it rather than adding one.
 
 ## Integrity checks
 
-- Registered ids resolve to an existing `SKILL.md`: 91 of 91.
+- Registered ids resolve to an existing `SKILL.md`: 94 of 94.
 - Duplicate ids or paths: none; `skill_catalog` rejects them before this view is built.
 - Skill links in the two matrices that do not resolve: 0.
 
@@ -251,9 +254,9 @@ an entrypoint routes to procedures below it rather than adding one.
 |---|---|
 | `no-SearchSpace-layer` | 2: husky, vllm-musa |
 | `conflicting-SearchSpace-layer` | 0: — |
-| `no-Reference-Matrix-row` | 17: ascend-video-diffusion-optimization, audit-fixed-workload-claim, cite-check-downstream-pr, claim-contract, competitor-scan, draft-acceptance-issue, inference-task-router, rsi-evidence, task-accuracy, task-day-0, task-debug, task-derived-engine, task-independent-engine, task-performance, task-version-alignment, video-diffusion-optimization, vllm-musa |
+| `no-Reference-Matrix-row` | 18: ascend-video-diffusion-optimization, audit-fixed-workload-claim, cite-check-downstream-pr, claim-contract, competitor-scan, draft-acceptance-issue, inference-task-router, reason-blackwell-kernels, rsi-evidence, task-accuracy, task-day-0, task-debug, task-derived-engine, task-independent-engine, task-performance, task-version-alignment, video-diffusion-optimization, vllm-musa |
 | `no-applicability` | 0: — |
-| `no-eval` | 89: as listed in the Gaps column above |
+| `no-eval` | 92: as listed in the Gaps column above |
 
 These are inventory gaps, not efficacy results. Missing layer mappings stay
 unknown unless the owner records a reasoned N/A. N/A is not coverage;
