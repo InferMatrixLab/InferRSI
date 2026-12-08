@@ -7,10 +7,41 @@ and on-demand dynamic module registration.
 ## Native vLLM serving
 
 Use `inferrsi.box.repos.vllm_common.NativeVllmServeLab(config, lease_id, launch)`
-with a `VllmAscendConfig` and the same owned process launcher used by
+(full `core_hook_strict` control plane) or
+`inferrsi.box.repos.vllm_common.NativeHttpVllmLab(config, lease_id, launch)`
+(lightweight `native_http` control plane for offline single-tenant worker-only
+screening) with a `VllmAscendConfig` and the same owned process launcher used by
 `VllmAscendLab`. Pass the Lab to `inferrsi.box.control.Box`. After Box starts,
 the Lab exposes the native HTTP endpoint as `lab.base_url`. Use `box.close()`
 to stop the owned process group and verify cleanup.
+
+In `NativeHttpVllmLab` (or `native_serve.control_plane = "native_http"` in
+Harness `ad_hoc_local_search_only`), Box avoids `EngineCoreProc` hooks,
+`sitecustomize`, and custom ASGI admission middleware. Instead it launches
+`vllm serve` bound exclusively to an owner-only (`0700` dir / `0600` socket)
+Unix domain socket (`--uds`) with `VLLM_SERVER_DEV_MODE=1`, exposes only a
+non-privileged inference allowlist (`/v1/*`, `/tokenize`, `/detokenize`,
+`/health`, `/version`, `/metrics`) on loopback `lab.base_url` (blocking all
+privileged control routes with HTTP 403 and verifying that isolation at
+startup), and drives quiescence and worker 2PC over the private UDS through
+vLLM's public endpoints: `POST /pause?mode=wait&clear_cache=false` (escalating
+to `mode=abort` on wait timeout, failing closed to `in_doubt` if abort fails),
+`GET /is_paused`, `POST /reset_prefix_cache`, `POST /collective_rpc`
+(`box_boot_json` / `box_group_rpc_json` on `--worker-extension-cls`), and
+`POST /resume`. This path supports `role="worker"` and `DP=1` only; `role="core"`, `drain="step_gap"`, and
+server-side HTTP response-header stage ledgers continue to use
+`NativeVllmServeLab`.
+
+**Deployment identity model (`native_http`):** `NativeHttpVllmLab` follows the
+same single-principal OS-UID trust boundary as `NativeVllmServeLab`'s `0700`
+`control.sock`. The `0700` UDS directory / `0600` socket permissions isolate
+other OS users, and the loopback `_InferenceProxy` allowlist blocks all
+privileged control routes with HTTP 403 for TCP clients using `lab.base_url`.
+Harness stages launch benchmark workloads with `lab.base_url` only and verify
+stage-owned completion counts through the proxy (corroborated by
+`finished_reason`-filtered `/metrics` when exposed). If an untrusted workload
+must be isolated from the controller UDS, run that workload under a distinct OS
+user or container namespace rather than sharing the controller's UID.
 
 Native vLLM handles completions, chat completions, tokenization, health, and
 metrics. Box management uses an owner-only Unix socket. The default

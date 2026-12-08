@@ -462,6 +462,7 @@ def _native_campaign(
     compound=False,
     release_old=False,
     resident=False,
+    control_plane=None,
 ):
     repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
     repo.mkdir(parents=True)
@@ -625,6 +626,24 @@ def _native_campaign(
             },
         },
     }
+    if control_plane == "native_http":
+        http_cli = tmp_path / "vllm-http-cli"
+        http_cli.write_text(
+            f"#!{sys.executable}\n"
+            "import sys\n"
+            "from test_native_http_lab import _serve_public_http\n"
+            "if __name__ == '__main__':\n"
+            "    _serve_public_http(sys.argv[1:])\n",
+            encoding="utf-8",
+        )
+        http_cli.chmod(0o700)
+        ns = configuration["box_local_spec"]["native_serve"]
+        ns["executable"] = str(http_cli)
+        ns["control_plane"] = "native_http"
+        ns["env"]["PYTHONPATH"] = os.pathsep.join(
+            map(str, (runtime_dir, SRC_DIR, NATIVE_FIXTURE_DIR))
+        )
+        ns["env"]["BOX_HTTP_FIXTURE_FLAGS"] = json.dumps({"state_dir": str(tmp_path)})
 
     include = ["native_fixture.py", "fake_jit.py"]
     if compound:
@@ -1848,5 +1867,250 @@ def test_native_vllm_box_search_pythonpath_precedence_workspace_opt_out_and_drai
     )
     assert len(captured_calls) == 1
     assert captured_calls[0]["kwargs"]["drain_seconds"] == 25.0
+
+
+def test_native_http_control_plane_spec_validation_and_stage_accounting(tmp_path):
+    """Verify native_serve.control_plane parsing, registration stability, and stage accounting."""
+    import time
+    from dataclasses import asdict
+    from types import SimpleNamespace
+
+    from inferrsi.harness.executor.serving.box_resident import _reconstruct_spec
+    from inferrsi.harness.executor.serving.box_search import (
+        BoxSearchError,
+        LocalBoxSearchSpec,
+        local_box_search_spec,
+    )
+
+    proto = tmp_path / "proto"
+    proto.mkdir()
+    (proto / "run.py").write_text("print('ok')\n", encoding="utf-8")
+    parent = {"conditions": {"device": "generic-device"}, "protocol_path": "proto"}
+    base_local = {
+        "device": "cpu-native-device",
+        "module": "native_fixture",
+        "module_path": "native_fixture.py",
+        "targets": ["render_token"],
+        "workload": "generate",
+        "workload_input": {"prompt": "public", "sampling_params": {"max_tokens": 2}},
+        "reset_items": ["requests"],
+        "warmup_requests": 1,
+        "participant": "worker-0",
+        "adapter": "native_vllm_serve",
+        "native_serve": {
+            "backend": "vllm_ascend",
+            "model": "fixture",
+            "executable": "vllm",
+            "drain": "quiesce",
+            "engine_args": {"enable_prefix_caching": False, "enforce_eager": True},
+            "env": {},
+        },
+    }
+
+    def parse(local_data: dict):
+        plan = {
+            "evaluation_settings": {
+                "box_enrollment_mode": ENROLLMENT_AD_HOC_LOCAL,
+                "box_local_spec": local_data,
+                "quality": {},
+            },
+            "service_lifetime": {"scope": "attempt"},
+            "python": sys.executable,
+            "comparison": {"protocol": "reference_then_candidate"},
+            "evaluation_prefix": [],
+        }
+        return local_box_search_spec(tmp_path, plan, parent, (parent,))
+
+    default_spec = parse(base_local)
+    explicit_strict = json.loads(json.dumps(base_local))
+    explicit_strict["native_serve"]["control_plane"] = "core_hook_strict"
+    strict_spec = parse(explicit_strict)
+    assert default_spec is not None and strict_spec is not None
+    assert "control_plane" not in default_spec.native_serve
+    assert "control_plane" not in strict_spec.native_serve
+    assert default_spec.native_serve == strict_spec.native_serve
+
+    http_local = json.loads(json.dumps(base_local))
+    http_local["native_serve"]["control_plane"] = "native_http"
+    http_spec = parse(http_local)
+    assert http_spec is not None
+    assert http_spec.native_serve["control_plane"] == "native_http"
+    assert http_spec.registration != default_spec.registration
+    assert _reconstruct_spec("local", asdict(http_spec)) == http_spec
+
+    # Fail-closed rejections: unknown control_plane, step_gap, core role.
+    for bad_ns in (
+        {"control_plane": "unknown"},
+        {"control_plane": "native_http", "drain": "step_gap"},
+    ):
+        mutated = json.loads(json.dumps(base_local))
+        mutated["native_serve"].update(bad_ns)
+        assert parse(mutated) is None
+
+    compound_core = json.loads(json.dumps(http_local))
+    for key in ("module", "module_path", "targets"):
+        compound_core.pop(key)
+    compound_core["modules"] = [
+        {
+            "module": "native_fixture",
+            "module_path": "native_fixture.py",
+            "targets": ["core_value"],
+            "role": "core",
+        }
+    ]
+    assert parse(compound_core) is None
+
+    with pytest.raises(ValueError, match="step_gap"):
+        LocalBoxSearchSpec(
+            **{
+                **asdict(http_spec),
+                "native_serve": {**http_spec.native_serve, "drain": "step_gap"},
+            }
+        )
+
+    # Unit check on NativeVllmBoxSearch.begin_stage / finish_stage in native_http mode:
+    # stage-owned proxy receipt is authoritative (aggregate /metrics alone fails closed),
+    # and /metrics corroborates successful finishes when exposed.
+    identity = SimpleNamespace(activation_id="act-http-1", generation=1)
+    search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+    search._stage_identity = identity
+    search.box = SimpleNamespace(identity=identity, isolated=False)
+    search.require_owner = lambda: None
+    search.profile = http_spec
+    search.settings = {"scenarios": [{"requests": 2}], "quality": {"samples": 1}}
+    search._timeout = 5.0
+    search.end = time.monotonic() + 30.0
+    search._current_evidence = {"drain_window_verification": {"verified": False, "stages": []}}
+
+    # Aggregate /metrics delta alone (10 -> 12) WITHOUT stage-owned receipts MUST fail closed.
+    bare_counter = {"value": 10.0}
+    search._lab = SimpleNamespace(
+        isolated=False,
+        is_paused=lambda _deadline: False,
+        request_success_total=lambda _deadline: bare_counter["value"],
+    )
+    scope_bare = search.begin_stage("measure-bare-metrics", time.monotonic() + 10.0)
+    bare_counter["value"] = 12.0
+    with pytest.raises(BoxSearchError, match="missing native HTTP Box stage-owned request-count"):
+        search.finish_stage(scope_bare, {"status": "completed"}, time.monotonic() + 10.0, {})
+
+    # Stage-owned receipt + /metrics corroboration: both must satisfy >= required.
+    stage_state = {"metrics": 10.0, "active": None, "counts": {}}
+
+    def fake_begin(stage_id: str) -> bool:
+        stage_state["active"] = stage_id
+        stage_state["counts"][stage_id] = 0
+        return True
+
+    def fake_finish(stage_id: str, _deadline=None) -> int | None:
+        if stage_state["active"] == stage_id:
+            stage_state["active"] = None
+        return stage_state["counts"].pop(stage_id, None)
+
+    search._lab = SimpleNamespace(
+        isolated=False,
+        is_paused=lambda _deadline: False,
+        request_success_total=lambda _deadline: stage_state["metrics"],
+        begin_inference_stage=fake_begin,
+        finish_inference_stage=fake_finish,
+    )
+
+    # Completed stage with sufficient stage-owned completions AND /metrics delta passes.
+    scope = search.begin_stage("measure-a", time.monotonic() + 10.0)
+    stage_state["counts"][scope[0]] = 2
+    stage_state["metrics"] = 12.0
+    defn: dict = {}
+    search.finish_stage(scope, {"status": "completed"}, time.monotonic() + 10.0, defn)
+    assert defn["box_request_audit"]["verified"] is True
+    assert defn["box_request_audit"]["mode"] == "native_vllm_pause"
+    assert defn["box_request_audit"]["counter_source"] == "proxy_stage+metrics"
+    assert defn["box_request_audit"]["completed_requests_delta"] == 2
+    assert defn["box_request_audit"]["metrics_delta"] == 2.0
+
+    # Sufficient /metrics delta (12 -> 14) with 0 stage-owned completions MUST fail closed.
+    scope_stale_metrics = search.begin_stage("measure-stale-metrics", time.monotonic() + 10.0)
+    stage_state["metrics"] = 14.0
+    with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
+        search.finish_stage(
+            scope_stale_metrics, {"status": "completed"}, time.monotonic() + 10.0, {}
+        )
+
+    # Sufficient stage-owned completions (2) with short /metrics delta (14 -> 15) MUST fail closed.
+    scope_short_metrics = search.begin_stage("measure-short-metrics", time.monotonic() + 10.0)
+    stage_state["counts"][scope_short_metrics[0]] = 2
+    stage_state["metrics"] = 15.0
+    with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
+        search.finish_stage(
+            scope_short_metrics, {"status": "completed"}, time.monotonic() + 10.0, {}
+        )
+
+    # Candidate failure / aborted stage closes active stage and records verified=False cleanly.
+    scope_fail = search.begin_stage("quality-a", time.monotonic() + 10.0)
+    defn_fail: dict = {}
+    search.finish_stage(
+        scope_fail, {"status": "candidate_failure"}, time.monotonic() + 10.0, defn_fail
+    )
+    assert defn_fail["box_request_audit"]["verified"] is False
+    assert defn_fail["box_request_audit"]["stage_status"] == "candidate_failure"
+    assert stage_state["active"] is None
+
+    # Absent /metrics verifies cleanly from authoritative stage-owned completions and fails closed
+    # when stage-owned count is short or unavailable.
+    stage_state["metrics"] = None
+    scope_fb = search.begin_stage("measure-fb", time.monotonic() + 10.0)
+    stage_state["counts"][scope_fb[0]] = 2
+    defn_fb: dict = {}
+    search.finish_stage(scope_fb, {"status": "completed"}, time.monotonic() + 10.0, defn_fb)
+    assert defn_fb["box_request_audit"]["verified"] is True
+    assert defn_fb["box_request_audit"]["counter_source"] == "proxy_stage"
+    assert defn_fb["box_request_audit"]["metrics_delta"] is None
+    assert defn_fb["box_request_audit"]["completed_requests_delta"] == 2
+
+    scope_fb_short = search.begin_stage("measure-fb-short", time.monotonic() + 10.0)
+    with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
+        search.finish_stage(scope_fb_short, {"status": "completed"}, time.monotonic() + 10.0, {})
+
+    search._lab = SimpleNamespace(
+        isolated=False,
+        is_paused=lambda _deadline: False,
+        request_success_total=lambda _deadline: None,
+        begin_inference_stage=lambda _stage_id: False,
+        finish_inference_stage=lambda _stage_id, _deadline=None: None,
+    )
+    scope_none = search.begin_stage("measure-none", time.monotonic() + 10.0)
+    with pytest.raises(BoxSearchError, match="missing native HTTP Box stage-owned request-count"):
+        search.finish_stage(scope_none, {"status": "completed"}, time.monotonic() + 10.0, {})
+
+
+def test_native_http_box_search_end_to_end(tmp_path):
+    """Run NativeVllmBoxSearch end-to-end with control_plane='native_http' and zero middleware."""
+    root, baseline, (candidate, cand_rev), lease = _native_campaign(
+        tmp_path, release_old=True, control_plane="native_http"
+    )
+    res = _op(
+        ScreenServiceCandidates(session=root, candidates=(candidate,)),
+        box_search_profiles=None,
+        box_search_lease=lease,
+    )
+    assert res["status"] == "completed", res
+    assert res["source"] == "box_hot_search"
+    assert res["cleanup_verified"] is True
+    assert [row["revision"] for row in res["attempts"]] == [baseline, cand_rev]
+    parent_exec, cand_exec = (row["execution"] for row in res["attempts"])
+    assert parent_exec["measurements"]["values"]["latency"] == 100.0
+    assert cand_exec["measurements"]["values"]["latency"] == 80.0
+    cand_box = cand_exec["box"]
+    dwv = cand_box["drain_window_verification"]
+    assert dwv["mode"] == "native_vllm_pause"
+    assert dwv["control_plane"] == "native_http"
+    assert dwv["verified"] is True
+    assert len(dwv["stages"]) >= 3
+    assert all(
+        stage["verified"] is True
+        and stage["completed_requests_delta"] >= 1
+        and stage["metrics_delta"] >= 1.0
+        for stage in dwv["stages"]
+    )
+    assert cand_box["parent_restored"] is True
 
 

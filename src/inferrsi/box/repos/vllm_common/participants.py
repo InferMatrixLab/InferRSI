@@ -144,6 +144,14 @@ class Participants:
             prefix_cache_enabled=config.prefix_caching_enabled,
         )
 
+    @classmethod
+    def from_workers(cls, workers):
+        """Build a worker-only participant coordinator without an EngineCore hook."""
+        instance = cls.__new__(cls)
+        instance.workers = workers
+        instance.local = None
+        return instance
+
     def _call_local(self, action, command, *args):
         """Invoke the in-process core participant directly with a typed Command."""
         error = None
@@ -182,7 +190,7 @@ class Participants:
             if role != "core"
             else {}
         )
-        if role != "worker":
+        if role != "worker" and self.local is not None:
             frames["core"] = self._call_local(action, command, *args)
         remaining(command.deadline)
         return frames
@@ -276,7 +284,7 @@ class Participants:
         details["participants"] = self._evidence(frames, replies)
         return encode(value), command.expected
 
-    def mutate(self, command, cache_enabled, reset_cache, isolated):
+    def mutate(self, command, cache_enabled, reset_cache, isolated, *, force_reset_cache=False):
         prepared = self.call("prepare", command)
         rejected = {k: v for k, v in prepared.items() if set(v["result"]) == {"rejection"}}
         for label, frame in prepared.items():
@@ -304,7 +312,7 @@ class Participants:
         _require(all(p == plans[0] for p in plans), "workers did not agree on the recapture plan")
         remaining(command.deadline)
         _require(not isolated(), "mutation control was isolated before commit")
-        if cache_enabled:
+        if cache_enabled or force_reset_cache:
             _require(reset_cache() is True, "engine did not reset the idle prefix cache")
 
         committed = self.call("commit", command, cache_enabled)
@@ -320,7 +328,9 @@ class Participants:
                 "commit finalization did not reach every participant",
             )
             return result, settled
-        _require(not cache_enabled, "commit failed after prefix cache reset")
+        _require(
+            not (cache_enabled or force_reset_cache), "commit failed after prefix cache reset"
+        )
         reversed_frames = self.call("rollback", command)
         reversed_replies = self._replies(command, reversed_frames)
         _require(
@@ -506,6 +516,7 @@ class Participants:
         witnesses = {
             module_key(role, target): proof
             for role, observations in roles.items()
+            if observations
             for target, proof in _merge_witnesses(observations, policy).items()
         }
         details = {
