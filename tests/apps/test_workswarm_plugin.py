@@ -59,7 +59,7 @@ def test_native_manifest_and_shared_launcher(tmp_path):
         PROJECT / "plugins/workswarm/inferrsi/tools/runtime_info_tool.py"
     ).read_bytes()
     assert (plugin / "skills/inferrsi/scripts/inferrsi.py").read_bytes() == (
-        PROJECT / "plugins/workswarm/inferrsi/skills/inferrsi/scripts/inferrsi.py"
+        PROJECT / "plugins/_shared/compact_runtime.py"
     ).read_bytes()
     assert (plugin / "runtime/launcher.py").read_bytes() == (
         PROJECT / "plugins/inferrsi/skills/inferrsi/scripts/inferrsi.py"
@@ -107,7 +107,7 @@ def test_version_stamp_keeps_canonical_inputs_unchanged(tmp_path):
     project = tmp_path / "source"
     for name in ("plugins/workswarm/inferrsi/manifest.json",
                  "docs/guides/plugins/workswarm-plugin.md",
-                 "plugins/workswarm/inferrsi/skills/inferrsi/scripts/inferrsi.py",
+                 "plugins/_shared/compact_runtime.py",
                  "plugins/workswarm/inferrsi/tools/runtime_info_tool.py",
                  "plugins/inferrsi/skills/inferrsi/scripts/inferrsi.py", "LICENSE"):
         target = project / name
