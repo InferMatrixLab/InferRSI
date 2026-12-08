@@ -663,14 +663,18 @@ def test_insert_and_replace_match_independently_constructed_candidate(lab, prist
         assert public_items(obj) == list(vars(expected).items())
         assert obj.config is expected.config and obj.run(3) == expected.run(3)
     assert len({id(obj.cache) for obj in (first, second, born, expected)}) == 4
+    for obj in (first, second, born):
+        obj.later = 7
+    installed_order = [tuple(vars(obj)) for obj in (first, second, born)]
     state.fail = True
     assert box.uninstall()["code"] == "rolled_back"
+    assert [tuple(vars(obj)) for obj in (first, second, born)] == installed_order
     for obj in (first, second, born):
-        assert public_items(obj) == list(vars(expected).items())
+        assert public_items(obj) == [*vars(expected).items(), ("later", 7)]
     assert box.uninstall()["code"] == "ok"
     assert mod.Layer.__init__ is constructor and constructor.__code__ is original_code
     for obj in (first, second, born):
-        assert list(vars(obj)) == ["config", "limit", "tail"]
+        assert list(vars(obj)) == ["config", "limit", "tail", "later"]
         assert obj.limit is original_limit
 
 

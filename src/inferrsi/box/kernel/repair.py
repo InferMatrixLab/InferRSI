@@ -695,15 +695,9 @@ class InstanceRepair:
                     # A failed install still owns its original physical journal. Validate
                     # those writes here and let that journal restore their previous bindings.
                     if group is history.constructed or existing:
-                        if name in self.anchors and before is MISSING:
-                            keys = tuple(state)
-                            pos = keys.index(name) + 1
-                            anchor = keys[pos] if pos < len(keys) else MISSING
-                            journal.field_before(state, name, before, anchor)
-                        else:
-                            journal.mapping(state, name, before)
+                        journal.field_before(state, name, before)
             if existing or not history.existing:
-                journal.mapping(state, self.hook_name, MISSING)
+                journal.field_before(state, self.hook_name, MISSING)
 
 
 def _frames(frame):
