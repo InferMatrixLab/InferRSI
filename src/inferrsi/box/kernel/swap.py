@@ -717,6 +717,7 @@ class CompiledCode:
     stub: CodeType | None = None
     nested: tuple = ()
     construction_nested: tuple = ()
+    constructed: CodeType | None = None
 
 
 @dataclass
@@ -1697,6 +1698,7 @@ class ManagedModule:
                     if b is not None
                 )
                 construction_nested = ()
+                constructed = None
                 if before is None:
                     top = target.partition(".")[0]
                     if creating:
@@ -1723,6 +1725,7 @@ class ManagedModule:
                     stub=stub,
                     nested=nested,
                     construction_nested=construction_nested,
+                    constructed=constructed,
                 )
         return plan
 
@@ -1764,7 +1767,10 @@ class ManagedModule:
         namespace = vars(self.module)
         kernel, _ = jit.unwrap(value)
         if kernel is None:
-            function = _constructed_function(value, compiled.canonical, namespace)
+            expected = (
+                compiled.constructed if compiled.constructed is not None else compiled.canonical
+            )
+            function = _constructed_function(value, expected, namespace)
             if function is None:
                 raise BoxError("restart_required", "decorator did not retain its source function")
             journal.attr(function, "__code__", compiled.live)
