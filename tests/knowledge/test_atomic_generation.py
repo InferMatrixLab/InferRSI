@@ -151,13 +151,43 @@ def test_pinned_source_binding_rejects_bad_inputs(author_root, tmp_path, failure
     assert not target.exists()
 
 
-def test_selected_skill_registry_requires_its_exact_original(author_root, tmp_path):
-    write_json(author_root / "skill-registry.json", {
-        "ref": "package:skill-library.index", "revision": "sha256:" + "0" * 64,
-    })
+@pytest.mark.parametrize(("failure", "message"), [
+    ("missing-root", "Skill registry requires a public verified original"),
+    ("invalid-marker", "Invalid Skill registry marker: skill-library.index.json"),
+    ("duplicate", "Multiple pinned Skill registry originals"),
+    ("unapproved", "Publication denied for package:skill-library.index"),
+])
+def test_selected_skill_registry_requires_its_exact_original(
+    author_root, tmp_path, failure, message,
+):
+    name = "skill-library.index"
+    source = "src/inferrsi/knowledge/data/skill_library/skill-index.json"
+    raw = b'{"schema_version":1,"skills":{}}\n'
+    fields = local_atom(name, "L3", raw).metadata
+    fields["atom"]["source_span"]["path"] = source
+    descriptor = {"metadata": fields, "content": {"body": {"text": raw.decode()}},
+                  "register_skills": 1 if failure == "invalid-marker" else True}
+    atoms = author_root / "atoms"
+    write_json(atoms / f"{name}.json", descriptor)
+
+    roots = {RELEASE: RELEASE_ROOT}
+    if failure != "missing-root":
+        pinned = tmp_path / "pinned"
+        original = pinned / source
+        original.parent.mkdir(parents=True)
+        original.write_bytes(raw)
+        roots[digest(raw)] = pinned
+    if failure == "duplicate":
+        fields["id"] = name + ".second"
+        write_json(atoms / f"{fields['id']}.json", descriptor)
+
+    def permits(pin, operation):
+        return failure != "unapproved" or pin.ref != f"package:{name}"
+
     target = tmp_path / "installed"
-    with pytest.raises(ValueError, match="Missing pinned Skill registry original"):
-        build_release(author_root, target, permits=allow)
+    error = PermissionError if failure == "unapproved" else ValueError
+    with pytest.raises(error, match=message):
+        build_generation(author_root, target, permits=permits, source_roots=roots)
     assert not (target / SEAL).exists()
 
 

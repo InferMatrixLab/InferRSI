@@ -4,6 +4,5 @@ graft src/inferrsi
 # Atomic authoring inputs belong to the checkout. Installed reads use the sealed generation.
 prune src/inferrsi/knowledge/atoms
 prune src/inferrsi/knowledge/compositions
-exclude src/inferrsi/knowledge/skill-registry.json
 include pyproject.toml README.md LICENSE MANIFEST.in
 global-exclude __pycache__ *.py[cod]

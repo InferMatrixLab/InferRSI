@@ -1,8 +1,37 @@
 # Knowledge contribution workflow
 
-This is the short path for a change to one skill in `src/inferrsi/knowledge/data/skill_library/`.
-It builds on the earlier projection format discussed in
+Preview an authored entry under `src/inferrsi/knowledge/data/skill_library/`
+and regenerate the inputs for a registered Skill change. The workflow builds
+on the earlier projection format discussed in
 [issue #355](https://github.com/InferMatrixLab/InferRSI/issues/355#issuecomment-6730172305).
+
+## Preview a local contribution
+
+Edit the canonical Skill for a procedure, a Case for a set of trial results,
+or one [Record](../../../src/inferrsi/knowledge/data/skill_library/records/README.md)
+for a standalone finding. Include the scope, source evidence and validation
+state in the authored entry. With the
+[checkout CLI installed](../../contributing.md#development),
+run these commands from the repository root, substituting your Skill name and
+a query that a reader might use:
+
+```sh
+inferrsi skills --root src/inferrsi/knowledge/data/skill_library show performance-ceiling-analysis
+inferrsi find "performance ceiling analysis" --skill-root src/inferrsi/knowledge/data/skill_library --kinds skill --no-external --decision-cards --limit 3 --json
+```
+
+`skills show` previews the instructions. `find` tests discoverability offline.
+Open the matching hit with `inferrsi` followed by its `decision_card.read_args`
+to check what readers see at L1. For a Record, use `knowledge show ID` to inspect
+the catalog view and `find "<question>" --kinds record --no-external` to test discovery.
+For a Case, search with `--kinds case` and open the selected finding's
+`decision_card.read_args`.
+
+For a registered Skill change, commit the affected inputs and follow the
+generation and PR steps below. The Skill index generator computes SHA-256
+from committed Git file bytes.
+Maintainers bind exact source revisions, byte ranges and publication permissions
+when preparing a [released snapshot](knowledge-layout.md#atomic-library-for-domain-authors-and-apps).
 
 ## Review a changed Skill with Find and Read
 
@@ -128,8 +157,10 @@ returned by Find. Reviewers can compare its card and original using the
 
 ## Steps
 
-1. Edit the canonical skill files and the matrices, then commit them. This commit is
-   the source revision.
+1. Edit the Skill's canonical files. Update
+   [`skill-index.json`](../../../src/inferrsi/knowledge/data/skill_library/skill-index.json)
+   when registering a Skill or changing its path or backend. Update matrix rows
+   when their entries change. Commit these inputs as the source revision.
 2. Regenerate from that commit and check:
 
    ```bash
@@ -140,8 +171,8 @@ returned by Find. Reviewers can compare its card and original using the
    ```
 
    The recorded prefix is `src/inferrsi/knowledge/data/skill_library/`, the same
-   path as the current checkout. Commit the skill and registry edits first, then
-   regenerate from that commit. The generator writes both files under `skill_library/_compiled/`.
+   path as the current checkout. The index generator writes its two files under
+   `skill_library/_compiled/`.
 
 3. Commit the generated changes. List the declaration paths for the final head:
 

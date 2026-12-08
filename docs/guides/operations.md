@@ -21,6 +21,10 @@ Offline `inferrsi profile summarize` and `inferrsi profile compare` replay
 retained diagnostic evidence and can produce a draft for `session diagnose`.
 See the [profiler contract](profiler.md).
 
+Open a Task procedure with `inferrsi skills enter <task>`. Use
+`inferrsi knowledge navigation` for the installed Task and reference directory.
+For authoring, see [preview a local Knowledge contribution](knowledge/knowledge-contribution-workflow.md#preview-a-local-contribution).
+
 ## Intent map
 
 Use `find "<question>"` to look up inference knowledge. Run the `read_args`
@@ -68,7 +72,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Run and grade a public-suite task | CLI `benchmarks external list` / `run` / `selfcheck`; Python `apps.workflows.external_benchmark` | Experiment-executing / local records | Lands a reference control, candidate patch or agent command in a [Φ-Bench task](../benchmarks/public-benchmarks.md) and scores it with the suite's own grader. Docker delegates to the suite runner; `rootless` replays the image layout under proot and records its fidelity |
 | Find relevant cases, skills and records | CLI `find` | Read-only standalone / local records with `--session` | Find returns hits with read commands. A scoped read records a delivery for the round |
 | Browse the L0 Knowledge directory | CLI `knowledge navigation` | Read-only | Lists the seven Task entries and supporting material grouped on the installed generation |
-| Inspect the package catalog | CLI `knowledge list` / `knowledge show`; catalog API | Read-only | Filtered inventory and existing catalog scripts. Uses the installed package's tier/repo/backend/scenario filters and IDs |
+| Inspect catalog records | CLI `knowledge list` / `knowledge show`; catalog API | Read-only | Filtered inventory and ID lookup in the current checkout or installed snapshot |
 | Enter an inference task or discover/read skills | CLI `skills enter` / `list` / `show` / `resource` / `reference` | Read-only | `enter` loads one primary owner's complete procedure before evidence search. `list`/ `show` inspect skill metadata and instructions. `resource`/`reference` resolve paths for your file reader. |
 | Retrieve and cite external round knowledge | CLI `find --session`, then `read --session DIR --search-ref REF --locator LOCATOR` | Local evidence-writing | Requires an explicit `--cannbot-platform` at start and an approved project grant. Retains search and read metadata. Cite a delivered receipt with `round --knowledge-ref`. See [round retrieval](../benchmarks/optimization-benchmarks.md#include-cannbot-in-the-round) |
 | Collect selected knowledge | CLI `collect`; Python `KnowledgeReader.collect` | Read-only | Inventory or batch assembly of known IDs, with revision pins, resources and omissions |
@@ -173,11 +177,13 @@ in a selected checkout or store.
 Run `inferrsi knowledge navigation` in an installation with a sealed Knowledge
 generation. The JSON includes the generation ID, each Task's `enter_args`, and
 each supporting entry's pinned `read_args`. Use `skills enter` for the full Task
-procedure and `catalog-select` to select supporting evidence with the Agent.
+procedure. Use `find` to rank supporting material for a question, or opt into
+`catalog-select` for Agent selection over a frozen catalog.
 
-### List and inspect package records
+### List and inspect catalog records
 
-`knowledge list` lists installed records in ID order. `--tier`, `--repo-type`,
+`knowledge list` lists records in ID order from the source checkout or installed
+snapshot. `--tier`, `--repo-type`,
 `--backend` and `--scenario` restrict that inventory. Use `--limit` for the
 number of rows, `--json` for the complete records, and `knowledge show ID` for
 one record. `--explain` reports the applied filters, counts and inventory
@@ -283,7 +289,7 @@ material. Use `--repo-type`, `--tier` or `--scenario` to scope the package
 catalog before ranking. A workload scenario also admits packaged procedures
 tagged `skills.discovery`.
 
-Chinese query terms expand through `data/skill_library/config/query_aliases.json` before ranking.
+Chinese query terms expand through `data/ranking/query_aliases.json` before ranking.
 The packaged library is English by policy while its readers work in Chinese, and
 the corpus holds too few Chinese characters for a Chinese query to score on its
 subject. Expansion is one-way and query-side: 显存 reaches `device memory`, not

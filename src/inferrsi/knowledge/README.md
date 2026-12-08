@@ -1,32 +1,75 @@
 # Knowledge
 
-Browse the sealed snapshot with `inferrsi knowledge navigation`. For source
-builds, use `inferrsi knowledge list`. The host loads a Task procedure with
-`inferrsi skills enter <task-id>`. For a supporting question, use `find` and
-follow the hit's `read` command with its source and revision.
+InferRSI releases one verified knowledge snapshot for the CLI and Apps.
 
-[`data/skill_library/`](data/skill_library/README.md) groups authored material by use.
+## Read
 
-- [`tasks/`](data/skill_library/tasks/) owns seven primary procedures and the
-  legacy `inference-task-router` for older references.
-- `systems/` documents platforms, frameworks and engines. `playbooks/` offers
-  reusable engineering methods. `workflows/` documents multi-step practices such
-  as research and library maintenance.
-- `casebooks/` holds prior experiments with their outcomes. `records/` holds
-  individual structured findings. `config/`, `skill-index.json` and `_compiled/`
-  support search, registration and builds.
+- Open one of the seven runnable Tasks with `inferrsi skills enter <task>`.
+  The Task's `SKILL.md` starts with the entry instructions. Open its linked
+  references as needed by resolving their paths with
+  `inferrsi skills resource <task> <path>`.
+- Use `inferrsi knowledge list` and `inferrsi knowledge show <id>` to inspect
+  catalog records. In an installed release, use `inferrsi knowledge navigation`
+  to browse the sealed L0 directory of Tasks and supporting material.
+- Search with `inferrsi find <query> --decision-cards --json`. Open a decision using
+  the returned arguments, or use `inferrsi read <ref> --revision <rev> --layer L2`
+  for the procedure. Use `--layer L3` for originals and evidence, and
+  `--resource <path>` for a named attachment.
 
-`atoms/` defines versioned content and `compositions/` assembles it. For
-source-backed content, [land the source before updating the Atom pin](../../../docs/guides/knowledge/knowledge-layout.md#atomic-library-for-domain-authors-and-apps).
-The installed snapshot provides L0 navigation, optional L1 decision cards,
-L2 bodies and L3 resources. Installed Task `SKILL.md` files live under
-`_atomic/skills/`.
+See the [reader operations](../../../docs/knowledge-operations.md) and
+[Task map](../../../docs/guides/knowledge/knowledge-layout.md).
 
-[`atomic/`](atomic/) owns the Python implementation. CLI and Apps open the same
-[catalog session](atomic/catalog.py). [Reader](atomic/reader.py) resolves fixed revisions,
-[delivery](atomic/delivery.py) assembles context and trace, and [build](atomic/build.py)
-seals the snapshot. Older Python imports resolve to the same implementations.
+## Contribute
 
-See the [directory and Task mapping](../../../docs/guides/knowledge/knowledge-layout.md),
-[reader operations](../../../docs/knowledge-operations.md) and
-[writable-store contract](../../../docs/knowledge-store.md).
+Edit the authored Skill, Case or Record and
+[preview the change from your checkout](../../../docs/guides/knowledge/knowledge-contribution-workflow.md#preview-a-local-contribution).
+The Skill index generator computes checksums from the source commit. Include the
+applicable generated inputs and declaration in the source PR.
+
+## Directory
+
+- `data/skill_library/` holds the authored library. The seven real Task entry
+  files are `tasks/<task>/SKILL.md`. Supporting material lives in `systems/`,
+  `playbooks/`, `workflows/`, `casebooks/` and `records/`. `config/` holds
+  configuration, `_compiled/` holds compiled inputs, and `skill-index.json`
+  maps Skill names, paths and backends. The historical router is retained for
+  compatibility.
+- `atoms/` holds flat JSON descriptors and standalone bodies. `compositions/`
+  holds flat JSON descriptors that pin member references and revisions and
+  declare their routes. The JSON metadata carries the role, provenance,
+  applicability and permissions. Registered Skill paths and pinned source
+  paths supply the supporting categories used by navigation.
+- `atomic/` implements the Python builder and reader. Beside this `knowledge/`
+  directory, `src/inferrsi/_atomic/` in a staged or installed package contains
+  the generated catalog, Skill exports and payload used by both CLI and Apps.
+
+## Maintain and publish
+
+Edit the body at its source. A descriptor can point to a standalone body or
+derive a complete file or byte range from a verified source. Use a descriptive
+filename and keep `metadata.id` stable. The qualified reference is `source:id`,
+using the declared authority as `source` (`package` by default). For example,
+`engine-directory.husky` is a naming prefix. The L0 Atom is
+`package:engine-directory.husky.navigation`, and the public Skill composition
+is `package:inferrsi.common.skills.husky`.
+
+A Git source pin identifies the commit, path and whole-file SHA-256. An Atom
+can also pin a byte range and its SHA-256. A Bundle revision covers its
+normalized metadata, content and dependencies. Record the exact reference and
+revision together for reproducible reads, and use the corresponding sealed
+generation or retained source for historical revisions.
+
+One released Atom descriptor carries `register_skills: true`. The builder uses
+its approved, verified `skill-index.json` for release discovery. When changing
+registrations, update the index at its source, pin the landed original and move
+the marker to the new descriptor.
+
+The [release grant](../../../.github/release-knowledge/grant.json) approves the
+exact generation, qualified references, Bundle revisions and operations. The
+three deferred Ascend originals stay under
+`data/skill_library/systems/platforms/ascend/`. Git archive excludes their
+Markdown, and release staging skips their checkout descriptors based on
+`redistribute: false`. Review changed pins and the generation when approving
+content changes, then verify the wheel, sdist and both host packages against
+the staged snapshot. See the [authoring guide](../../../docs/guides/knowledge/knowledge-layout.md)
+and [writable store](../../../docs/knowledge-store.md).

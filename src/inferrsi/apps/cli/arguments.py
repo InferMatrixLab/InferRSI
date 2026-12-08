@@ -598,8 +598,18 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     """Build the live CLI, or also recognize retired spellings when decoding recorded argv."""
     default_live = not historical and parser_class is argparse.ArgumentParser
     description = "CLI-first reproducible experiments and tuning knowledge"
-    root = (_LiveParser(entry_protocol=entry_protocol, description=description) if default_live
-            else parser_class(description=description))
+    if default_live:
+        root = _LiveParser(
+            entry_protocol=entry_protocol,
+            description=description,
+            epilog=(
+                "Open a Task with 'skills enter'. Browse installed Knowledge with "
+                "'knowledge navigation'. Search with 'find' and open a hit with its "
+                "returned 'read' command."
+            ),
+        )
+    else:
+        root = parser_class(description=description)
     root.add_argument("--version", action="version", version=__version__)
     commands = root.add_subparsers(dest="command", required=True, parser_class=parser_class)
     from ..workflows.video_quality import register as add_video_quality_parser
@@ -1161,7 +1171,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         _evidence_actions(actions, legacy_capture=True)
 
     skills = commands.add_parser(
-        "skills", help="Read explicitly selected skills; never install or execute them"
+        "skills", help="Open Task and Skill instructions or resolve their resource paths"
     )
     skills.add_argument(
         "--root",
@@ -1184,17 +1194,21 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     reference.add_argument("name")
     reference.add_argument("path")
 
-    knowledge = commands.add_parser("knowledge", help="Browse installed Knowledge and records")
+    knowledge = commands.add_parser(
+        "knowledge", help="Browse installed Knowledge or inspect catalog records",
+    )
     actions = knowledge.add_subparsers(dest="knowledge_action", required=True)
-    actions.add_parser("navigation", help="Show the sealed L0 task and reference directory as JSON")
-    listing = actions.add_parser("list", help="List installed catalog records by filter")
+    actions.add_parser(
+        "navigation", help="Show the installed L0 Task and reference directory as JSON",
+    )
+    listing = actions.add_parser("list", help="List catalog records by filter")
     _catalog_filters(listing)
     listing.add_argument("--limit", type=int, default=10)
     listing.add_argument("--explain", action="store_true",
                          help="Include inventory scope, returned IDs and exclusion counts as JSON")
     listing.add_argument("--json", action="store_true")
-    show = actions.add_parser("show")
-    show.add_argument("id")
+    show = actions.add_parser("show", help="Show one catalog record by ID")
+    show.add_argument("id", help="Catalog record ID returned by knowledge list")
     if historical:
         search = actions.add_parser("search")
         search.add_argument("query", nargs="?", default="")
@@ -1356,7 +1370,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     read.add_argument("--compact", action="store_true", help="Read the compact L1 decision card")
     read.add_argument("--finding", help="Select an L1 Case finding")
     read.add_argument("--max-bytes", type=int, help="Body byte limit. Legacy: L1 only.")
-    read.add_argument("--revision", help="Exact revision returned by collect or read")
+    read.add_argument("--revision", help="Exact revision returned by find, collect, or read")
     read.add_argument("--material", action="store_true")
     read.add_argument("--byte-range", nargs=2, type=int, metavar=("START", "LENGTH"),
                       help="Read up to LENGTH UTF-8 bytes at START in the pinned material; "
@@ -1377,7 +1391,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     resource.add_argument("id")
     resource.add_argument("path")
     resource.add_argument(
-        "--revision", required=True, help="Exact revision returned by collect or read"
+        "--revision", required=True, help="Exact revision returned by find, collect, or read"
     )
     _read_sources(resource)
     resource.add_argument("--output", type=Path, required=True, help="File receiving the raw bytes")

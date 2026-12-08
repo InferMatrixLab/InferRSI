@@ -23,6 +23,7 @@ from tests.knowledge.test_atomic_casebooks import (
 )
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import allow
+from tools.stage_release_knowledge import _exclude_withheld_descriptors
 
 RELEASE = json.loads((FIXTURES / "ascend-originals-v0.3.4.json").read_bytes())
 GRAPH_MODE_RELEASE = json.loads((FIXTURES / "ascend-graph-mode-v0.3.4.json").read_bytes())
@@ -45,20 +46,15 @@ def add_checkout(author, pinned, ref):
     old = RELEASE["refs"][ref]
     slug = ref.removeprefix("checkout:")
     name = f"{slug}.json"
-    descriptors = "withheld" if ref in HELD_REFS else ""
-    spec = ATOMS.parent / "compositions" / descriptors / name
+    spec = ATOMS.parent / "compositions" / name
     shutil.copyfile(spec, author / "compositions" / name)
     desc = json.loads(spec.read_bytes())
     nodes = desc["metadata"]["composition"]["nodes"]
     assert desc["directory_resources"].keys() == old["resources"].keys()
     for path, node in desc["directory_resources"].items():
         atom_name = nodes[node]["ref"].removeprefix("checkout:") + ".json"
-        descriptor = ATOMS / atom_name
-        if ref in HELD_REFS and atom_name == f"{slug}.original.json":
-            descriptor = ATOMS / "withheld" / atom_name
-        raw = stage_library_atom(descriptor, author, pinned)
+        raw = stage_library_atom(ATOMS / atom_name, author, pinned)
         assert digest(raw) == old["resources"][path]
-
 
 
 @pytest.fixture(scope="module")
@@ -80,13 +76,13 @@ def installed_skills(tmp_path_factory):
 def test_original_with_unresolved_license_cannot_be_redistributed(tmp_path, ref):
     author = make_author_root(tmp_path)
     pinned = filesystem_root(tmp_path / "release")
+    shutil.copytree(RELEASE_ROOT, pinned)
     add_checkout(author, pinned, ref)
     name = ref.removeprefix("checkout:")
     for family, filename, field in (
         ("atoms", f"{name}.original.json", "atom"),
         ("compositions", f"{name}.json", "composition"),
     ):
-        assert not (ATOMS.parent / family / filename).exists()
         metadata = json.loads((author / family / filename).read_bytes())["metadata"]
         assert metadata[field]["license"] == "UNKNOWN"
         assert permits_operations(metadata[field], {"read", "retain"})
@@ -98,6 +94,15 @@ def test_original_with_unresolved_license_cannot_be_redistributed(tmp_path, ref)
             author, target, permits=allow, source_roots={RELEASE["source_commit"]: pinned},
         )
     assert not target.exists()
+
+    _exclude_withheld_descriptors(author)
+    seal = build_generation(
+        author, target, permits=allow, source_roots={RELEASE["source_commit"]: pinned},
+    )
+    catalog = InstalledGeneration(target, expected=seal).catalog
+    assert ref not in catalog and f"{ref}.original" not in catalog
+    if ref == "checkout:ascend-operator-tuning":
+        assert f"{ref}.tilelang-ascend-flash-attention" in catalog
 
 
 @pytest.mark.parametrize("ref", PUBLISHABLE_REFS)

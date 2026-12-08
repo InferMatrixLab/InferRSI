@@ -6,6 +6,14 @@ To reproduce the #516 search comparison, use the baseline and candidate checkout
 
 ## Atomic library for domain authors and Apps
 
+The [knowledge README](../../../src/inferrsi/knowledge/README.md) maps the
+checkout and installed directories. Keep atom and composition JSON descriptors
+in their respective flat directories. The recorded role, source, revision pins
+and permissions travel with the descriptor. Source-retained checkout entries
+with `redistribute: false` are omitted during release staging. Active entries
+still require the exact references, revisions and rights in the
+[release grant](../../../.github/release-knowledge/grant.json).
+
 The atomic library accepts JSON descriptors for atoms and compositions. Pin
 existing bodies from `src/inferrsi/knowledge/data/skill_library/` in `atoms/`.
 Use `compositions/` to select and order the pinned atoms. For a
@@ -28,16 +36,21 @@ entrypoint and content. The builder derives its navigation record. A Case
 provides the original `case.json` so a finding can be reopened by stable ID or
 by its JSON pointer at the requested revision.
 
+Set `register_skills: true` on the one Atom that binds the complete released
+`skill-index.json`. The builder verifies the pinned L3 original and its
+publication rights before using it to register the matching public Skills.
+
 To update an Atom backed by InferRSI Git history, land the source edit on `main`
 first. The release builder requires the pinned commit to be an ancestor of the
 release commit. A squash merge gives the source edit a new commit SHA.
 
 Open the Atom update from `main` and use the landed commit and the file's
-SHA-256 in the selected `metadata.sources` entry. Set the half-open byte range
-and slice SHA-256 in `metadata.atom.source_span`. For a full file use `[0, size]`
-in bytes and the same digest for the file and the slice. Refresh any composition
-pins and publication grant that reference the new Bundle revision. In a clean
-worktree at a simulated squash onto the current `main`, run
+SHA-256 in the selected `metadata.sources` entry. Compute it from the Git blob
+at that commit so the digest matches the released bytes across checkouts.
+Set the half-open byte range and slice SHA-256 in `metadata.atom.source_span`.
+For a full file use `[0, size]` in bytes and the same digest for the file and
+the slice. Update composition pins and the publication grant to use the new
+Bundle revision. In a clean worktree at a simulated squash onto the current `main`, run
 `python tools/stage_release_knowledge.py --commit <squash-sha> --destination <new-dir>`.
 Existing revisions resolve to their original bytes in sealed snapshots.
 

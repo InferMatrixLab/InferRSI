@@ -826,26 +826,13 @@ def test_isolated_atomic_install_runs_indexer_evolve_and_refuses_bad_backend(tmp
     from inferrsi.knowledge.atomic_build import build_generation
     from inferrsi.knowledge.atomic_generation import RELEASE_INTAKE_PIN
     from inferrsi.knowledge.catalog import packaged_skill_id
-    from inferrsi.knowledge.knowledge_operations import Bundle
-    from tests.knowledge.pinned_library_fixtures import read_v034_library_original
-    from tests.knowledge.test_atomic_casebooks import ATOMS, canonical
+    from tests.knowledge.pinned_library_fixtures import stage_v034_skill_registry
     from tests.knowledge.test_atomic_reader import allow
-    from tests.knowledge.test_atomic_workflows import LIBRARY, RELEASE, workflow_sources
+    from tests.knowledge.test_atomic_workflows import RELEASE, workflow_sources
 
     skill_names = ("cite-check-downstream-pr", "claim-contract")
     author, pinned = workflow_sources(tmp_path, skill_names)
-    selector = ATOMS / "skill-library.v0-3-4.index.json"
-    registry_atom = json.loads(selector.read_bytes())
-    (filename,) = registry_atom["content"]
-    raw_registry = read_v034_library_original("skill-index.json")
-    shutil.copy2(selector, author / "atoms" / selector.name)
-    (pinned / LIBRARY / "skill-index.json").parent.mkdir(parents=True, exist_ok=True)
-    (pinned / LIBRARY / "skill-index.json").write_bytes(raw_registry)
-    index_bundle = Bundle(registry_atom["metadata"], {filename: raw_registry}, {})
-    (author / "skill-registry.json").write_bytes(canonical({
-        "ref": "package:" + index_bundle.metadata["id"], "revision": index_bundle.revision,
-    }))
-    subset_skills = json.loads(raw_registry)["skills"]
+    subset_skills = json.loads(stage_v034_skill_registry(author, pinned))["skills"]
     staged_atomic = tmp_path / "staged-atomic"
     generation = build_generation(
         author,
@@ -862,7 +849,7 @@ def test_isolated_atomic_install_runs_indexer_evolve_and_refuses_bad_backend(tmp
         rel = Path(directory).relative_to(src_pkg).as_posix()
         ignored = {name for name in names if name == "__pycache__" or name.endswith(".pyc")}
         if rel == "knowledge":
-            ignored |= {"atoms", "compositions", "skill-registry.json"}
+            ignored |= {"atoms", "compositions"}
         elif rel == "knowledge/data":
             ignored.add("skill_library")
         return ignored
