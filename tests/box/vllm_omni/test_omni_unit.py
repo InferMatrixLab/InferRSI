@@ -931,7 +931,9 @@ def test_patch_keeps_wrapped_module_instance_state(tmp_path, monkeypatch):
         targets=("Block.forward_step",),
         source=base.replace("+ 1", "+ 7"),
     )
-    cmd = Command("install", "tx-wrapped", "tx-wrapped", monotonic() + 30.0, current, patched.payload())
+    cmd = Command(
+        "install", "tx-wrapped", "tx-wrapped", monotonic() + 30.0, current, patched.payload()
+    )
     assert service.prepare(cmd) == {"authorized": "tx-wrapped"}
     assert decode(service.group_commit(cmd))["code"] == "ok"
     assert service.group_finalize(cmd) is True
