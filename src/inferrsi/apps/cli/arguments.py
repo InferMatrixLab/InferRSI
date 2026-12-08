@@ -1046,6 +1046,11 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         child.add_argument("--output-dir", default="runs")
         child.add_argument("--dry-run", action="store_true")
 
+    plugin = commands.add_parser("plugin", help="Discover read-only plugin runtime capabilities")
+    plugin_actions = plugin.add_subparsers(dest="plugin_action", required=True)
+    capabilities = plugin_actions.add_parser("capabilities", help="Describe supported operations")
+    capabilities.add_argument("--json", action="store_true", help="Print machine-readable JSON")
+
     task = commands.add_parser(
         "task", help="Read a YAML task file, or keep an intake record; starts nothing"
     )
@@ -1055,7 +1060,15 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         ("preview", "Show effective normalized values, their sources and plan/run blockers"),
     ):
         child = task_actions.add_parser(name, help=text)
-        child.add_argument("task_file", type=Path, help="Task file (schema v1 YAML)")
+        if name == "preview":
+            source = child.add_mutually_exclusive_group(required=True)
+            source.add_argument("task_file", nargs="?", type=Path,
+                                help="Task file (schema v1 YAML)")
+            source.add_argument("--stdin", action="store_true", help="Read UTF-8 YAML from stdin")
+            child.add_argument("--base-dir", type=Path,
+                               help="Absolute path base for stdin; required with --stdin")
+        else:
+            child.add_argument("task_file", type=Path, help="Task file (schema v1 YAML)")
         child.add_argument("--json", action="store_true", help="Print machine-readable JSON")
         if name == "preview":
             _task_overrides(child)

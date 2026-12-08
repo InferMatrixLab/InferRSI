@@ -24,6 +24,7 @@ import re
 import shlex
 from dataclasses import dataclass
 from importlib.resources import files
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -547,12 +548,41 @@ def preview(
 ) -> dict:
     """Return the normalized task and optionally the SHA-256 of its validated source bytes."""
     task_file, data, errors, raw = _read(path)
+    result = _preview_document(
+        data, errors, task_file=task_file, base=os.path.dirname(task_file),
+        overrides=overrides, cwd=cwd,
+    )
+    if include_source_digest and raw is not None and result["valid"]:
+        result["source_sha256"] = hashlib.sha256(raw).hexdigest()
+    return result
+
+
+def preview_bytes(
+    raw: bytes, *, base_dir: str | os.PathLike,
+    overrides: dict[str, Any] | None = None, cwd: str | None = None,
+) -> dict:
+    """Preview inline UTF-8 YAML against an explicit absolute directory; write nothing."""
+    base = os.fspath(base_dir)
+    if not Path(base).is_absolute():
+        raise ValueError("stdin task preview requires an absolute base directory")
+    data, errors = _parse(raw)
+    if not errors:
+        errors = validate(data)
+    return _preview_document(
+        data, errors, task_file=None, base=base, overrides=overrides, cwd=cwd,
+    )
+
+
+def _preview_document(
+    data: object, errors: list[dict[str, str]], *, task_file: str | None, base: str,
+    overrides: dict[str, Any] | None, cwd: str | None,
+) -> dict:
     task, sources, override_errors = merge(
-        data, overrides, base=os.path.dirname(task_file), cwd=cwd
+        data, overrides, base=base, cwd=cwd
     )
     errors = errors + override_errors
     missing = blockers(task, sources)
-    result = {
+    return {
         "schema_version": SCHEMA_VERSION,
         "task_file": task_file,
         "valid": not errors,
@@ -563,9 +593,6 @@ def preview(
         "errors": errors,
         "execution": "not started",
     }
-    if include_source_digest and raw is not None and not errors:
-        result["source_sha256"] = hashlib.sha256(raw).hexdigest()
-    return result
 
 
 def overrides_from(namespace: object) -> dict[str, Any]:

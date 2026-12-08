@@ -56,6 +56,24 @@ def invoke(distribution, cwd, *args):
     )
 
 
+def test_capabilities_use_the_actual_bundle_identity_without_optional_dependencies(
+    distribution, tmp_path,
+):
+    manifest = json.loads((distribution / "runtime/manifest.json").read_text(encoding="utf-8"))
+    before = invoke(distribution, tmp_path, "--plugin-info")
+    result = invoke(distribution, tmp_path, "plugin", "capabilities", "--json")
+    assert result.returncode == 0, result.stderr
+    document = json.loads(result.stdout)
+    assert document["runtime_version"] == manifest["runtime_version"]
+    assert document["content_sha256"] == manifest["content_sha256"]
+    operation, = document["operations"]
+    assert operation["id"] == "task.preview" and operation["effect"] == "read_only"
+    assert not operation["available"] and operation["reason_code"] == "missing_pyyaml"
+    after = invoke(distribution, tmp_path, "--plugin-info")
+    assert before.returncode == after.returncode == 0
+    assert json.loads(before.stdout) == json.loads(after.stdout)
+
+
 def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_project):
     repo, protocol, _, campaign = cpu_project
     skill = (distribution / "skills/inferrsi/SKILL.md").read_text(encoding="utf-8")

@@ -1,0 +1,124 @@
+"""Plugin protocol and capability discovery without host/project authorization."""
+
+import copy
+import json
+import os
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from inferrsi import __version__
+from inferrsi.apps import cli
+from inferrsi.apps.cli.plugin import capabilities, validate_capabilities
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def test_capabilities_source_runtime_and_legacy_main_call(capsys):
+    assert cli.main(["plugin", "capabilities", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result == {
+        "protocol_major": 1, "protocol_minor": 0, "runtime_version": __version__,
+        "content_sha256": None,
+        "operations": [{
+            "id": "task.preview", "effect": "read_only",
+            "input_schema": "inferrsi.task.v1", "output_schema": "inferrsi.task-preview.v1",
+            "available": True, "reason_code": None,
+        }],
+    }
+
+
+def test_capabilities_keep_bundle_identity(capsys):
+    identity = {"runtime_version": __version__, "content_sha256": "a" * 64}
+    assert cli.main(["plugin", "capabilities", "--json"], bundle_identity=identity) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["runtime_version"] == identity["runtime_version"]
+    assert result["content_sha256"] == identity["content_sha256"]
+
+
+@pytest.mark.parametrize("identity", [
+    {}, {"runtime_version": "different", "content_sha256": "a" * 64},
+    {"runtime_version": __version__},
+    *({"runtime_version": __version__, "content_sha256": digest}
+      for digest in (None, "", "A" * 64, "g" * 64, "a" * 63, "a" * 64 + "\n", 1)),
+])
+def test_bad_bundle_identity_is_a_cli_error(identity):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["plugin", "capabilities", "--json"], bundle_identity=identity)
+    assert exc.value.code == 2
+
+
+def test_missing_pyyaml_disables_preview_but_not_discovery(tmp_path):
+    (tmp_path / "yaml.py").write_text("raise ImportError('unavailable')\n", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "inferrsi", "plugin", "capabilities", "--json"],
+        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", check=False,
+        env=dict(os.environ, PYTHONPATH=os.pathsep.join([str(tmp_path), str(REPO / "src")])),
+    )
+    assert result.returncode == 0, result.stderr
+    operation, = json.loads(result.stdout)["operations"]
+    assert operation["available"] is False and operation["reason_code"] == "missing_pyyaml"
+
+
+def test_discovery_requires_no_network_project_probe_or_workspace_write(tmp_path, monkeypatch):
+    # Import the already installed dependency before denying ambient operations.
+    capabilities()
+    monkeypatch.chdir(tmp_path)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("capability discovery must remain read-only and offline")
+
+    for module, name in ((socket, "socket"), (subprocess, "Popen"), (os, "system"),
+                         (os, "mkdir"), (os, "makedirs"), (cli, "inspect_environment")):
+        monkeypatch.setattr(module, name, forbidden)
+    assert capabilities()["operations"][0]["available"] is True
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("major", [2, 0, True, "1", None])
+def test_unknown_or_invalid_major_is_rejected(major):
+    document = capabilities()
+    document["protocol_major"] = major
+    with pytest.raises(ValueError, match="protocol major"):
+        validate_capabilities(document)
+
+
+def test_duplicate_ids_are_rejected_even_with_different_other_fields():
+    document = capabilities()
+    other = copy.deepcopy(document["operations"][0])
+    other.update(available=False, reason_code="host_unavailable")
+    document["operations"].append(other)
+    with pytest.raises(ValueError, match="duplicate"):
+        validate_capabilities(document)
+
+
+def test_compatible_minor_can_add_unknown_fields_and_operations():
+    document = capabilities()
+    document.update(protocol_minor=1, extension="ignored")
+    document["operations"].append({
+        "id": "future.operation", "input_schema": "future.input.v1",
+        "output_schema": "future.output.v1", "effect": "future_effect",
+        "available": False, "reason_code": "not_supported", "future_field": [],
+    })
+    validate_capabilities(document)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("id", ""), ("input_schema", None), ("output_schema", 1), ("effect", ""),
+    ("available", 1), ("reason_code", "not_null"),
+])
+def test_invalid_operation_fields_are_rejected(field, value):
+    document = capabilities()
+    document["operations"][0][field] = value
+    with pytest.raises(ValueError):
+        validate_capabilities(document)
+
+
+def test_unavailable_operation_requires_a_reason():
+    document = capabilities()
+    document["operations"][0]["available"] = False
+    with pytest.raises(ValueError, match="nonempty reason_code"):
+        validate_capabilities(document)

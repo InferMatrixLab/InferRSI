@@ -2041,6 +2041,22 @@ with tempfile.TemporaryDirectory(prefix="inferrsi-task-cwd-") as task_cwd, \
     template_preview = json.loads(previewed.stdout)
     assert template_preview["valid"] and not template_preview["complete"]
     assert template_preview["blockers"] and template_preview["execution"] == "not started"
+    inline = subprocess.run(
+        [sys.executable, "-I", "-m", "inferrsi", "task", "preview", "--stdin",
+         "--base-dir", task_files, "--json"],
+        input=template_file.read_bytes(), capture_output=True, check=False, cwd=task_cwd,
+    )
+    assert inline.returncode == 0, inline.stderr
+    assert json.loads(inline.stdout) == dict(template_preview, task_file=None)
+    discovered = subprocess.run(
+        [sys.executable, "-I", "-m", "inferrsi", "plugin", "capabilities", "--json"],
+        capture_output=True, check=False, cwd=task_cwd,
+    )
+    assert discovered.returncode == 0, discovered.stderr
+    capabilities = json.loads(discovered.stdout)
+    assert capabilities["protocol_major"] == 1 and capabilities["content_sha256"] is None
+    preview_operation, = capabilities["operations"]
+    assert preview_operation["id"] == "task.preview" and preview_operation["available"]
     if complete_fixture is not None:
         task_file = Path(task_files) / "complete.yaml"
         shutil.copyfile(complete_fixture, task_file)

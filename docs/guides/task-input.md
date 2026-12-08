@@ -40,6 +40,33 @@ The `skills` extra remains as a compatibility alias.
 - Do not put credentials in a task file. Supply them through the existing runtime
   channels.
 
+## Preview inline input
+
+Host forms can send a Task v1 draft as UTF-8 YAML or JSON on stdin:
+
+```bash
+inferrsi task preview --stdin --base-dir /absolute/workspace --json < task.yaml
+```
+
+Pass either a task file or `--stdin`. Stdin requires an absolute `--base-dir`,
+normally the authorized execution-side session working directory. File input
+does not accept `--base-dir`: its paths always resolve against the file's own
+directory. Invalid combinations exit 2 before reading input.
+
+The CLI reads at most 64 KiB plus one byte to detect oversized input. Stdin uses
+the same parser, field validation, normalization, override rules and ordered
+blockers as file preview. With identical bytes and base directory, the JSON
+results differ only in `task_file`, which is `null` for stdin. Sources still use
+`yaml` for document fields. A valid incomplete draft exits 0, an invalid document
+exits 1, and `execution` remains `"not started"`. No temporary task file is created.
+
+Adapters should construct an argv array and write the draft to the child process's
+stdin; do not interpolate form values into a shell command. The Python equivalent
+is `task_input.preview_bytes(raw, base_dir=absolute_directory)`. Runtime capability
+discovery is described in the [plugin protocol](plugins/runtime-protocol.md).
+On Windows, start Python with `-X utf8` (as in the bundled launcher instructions)
+so non-ASCII JSON output also uses UTF-8.
+
 ## Fields
 
 "Plan/run" marks the fields a full plan or run needs. "Default" is the built-in value
