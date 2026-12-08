@@ -88,9 +88,7 @@ def _static_find_spec(
     return False, None
 
 
-def _package_search_locations(
-    name: str, finder_cache: dict[str, object]
-) -> tuple[str, ...] | None:
+def _package_search_locations(name: str, finder_cache: dict[str, object]) -> tuple[str, ...] | None:
     locations: tuple[str, ...] | None = None
     prefix = ""
     for part in name.split("."):
@@ -372,6 +370,29 @@ class TransactionLog:
             for change in changes
         )
         validate_method_removals(tuple(prospective.values()))
+        # No repair may certify a constructor path that another edit is about to change.
+        repairs = [
+            repair
+            for change in chain(changes, *(entry.changes for entry in self.stack))
+            for repair, _ in change.plan.repairs.values()
+        ]
+        if repairs:
+            for change in changes:
+                plan = change.plan
+                globals_changed = plan.deleted | plan.imports.keys() | plan.classes.keys()
+                globals_changed.update(
+                    name for key, _ in plan.units if key[0] == "constant" for name in key[1]
+                )
+                globals_changed.update(n for n in (*plan.additions, *plan.removals) if "." not in n)
+                if any(r.uses_class_bindings(change.module, globals_changed) for r in repairs):
+                    syntax.reject("constructor proof requires stable module bindings")
+                for target in (*plan.codes, *plan.additions, *plan.removals):
+                    top, dot, member = target.partition(".")
+                    if dot and top not in plan.classes:
+                        cls = _resolve(change.module.module, top)
+                        own = plan.repairs.get(target, (None,))[0]
+                        if any(r is not own and r.protects(cls, member) for r in repairs):
+                            syntax.reject("overlapping edits to a repaired constructor path")
         stack = [*self.stack, Installed(patch_id, tuple(changes))]
         return changes, stack, details
 
@@ -415,8 +436,10 @@ class TransactionLog:
             self._verify_branches(changes)
             undo = len(stack) < len(self.stack)
             for change in changes:
-                if not undo:
-                    for repair, _ in change.plan.repairs.values():
+                for repair, _ in change.plan.repairs.values():
+                    if undo:
+                        repair.verify_uninstall()
+                    else:
                         repair.resolve()
                 for capture in change.plan.captures.values():
                     capture.verify(undo=undo)
@@ -478,21 +501,40 @@ class TransactionLog:
         except Exception as exc:
             raise BoxError("in_doubt", "could not record request state before mutation") from exc
 
-    def _restore_closures(self, closures, checkpoint, journal):
-        @cache
-        def owners():
-            return checkpoint.journal.owned_references(
-                chain.from_iterable(entry.undo for entry in self.stack),
-                (*checkpoint.mappings, *checkpoint.container_mappings),
-                (*checkpoint.containers, *((obj, ()) for obj, _, _ in checkpoint.instances)),
-            )
+    def _owned_references(self, checkpoint):
+        return checkpoint.journal.owned_references(
+            chain.from_iterable(entry.undo for entry in self.stack),
+            (*checkpoint.mappings, *checkpoint.container_mappings),
+            (*checkpoint.containers, *((obj, ()) for obj, _, _ in checkpoint.instances)),
+        )
 
+    def _verify_constructor_ownership(self, change, checkpoint):
+        for target, (repair, _) in change.plan.repairs.items():
+            if not repair.adding_init:
+                continue
+            function = syntax.raw_namespace(repair.owner).get("__init__", MISSING)
+            if function is MISSING:
+                continue
+            # The class slot is journaled. A completed enrollment also holds value and function.
+            binding = change.module.bindings.get(target)
+            internal = 2  # This local and the getrefcount argument.
+            if binding is not None:
+                internal += (binding.value is function) + (binding.function is function)
+            owners = self._owned_references(checkpoint)
+            if owners.escaped(id(function), sys.getrefcount(function) - internal):
+                raise BoxError("in_doubt", "added constructor escaped")
+
+    def _restore_closures(self, closures, checkpoint, journal):
+        owners = cache(lambda: self._owned_references(checkpoint))
         for closure in closures:
             closure.restore(journal, owners)
 
     def _restore(self, checkpoint):
         mutated = bool(checkpoint.journal.mark())
         try:
+            if checkpoint.installed_repairs:
+                for change in checkpoint.changes:
+                    self._verify_constructor_ownership(change, checkpoint)
             for repair in checkpoint.installed_repairs:
                 repair.revert(Journal(), existing=False)
             if mutated and checkpoint.closures:
@@ -648,6 +690,7 @@ class TransactionLog:
                     retired, exports = set(), set()
                     for change in entry.changes:
                         module = change.module.module
+                        self._verify_constructor_ownership(change, checkpoint)
                         definitions = {
                             id(_resolve(module, name))
                             for name in (*change.plan.additions, *change.plan.classes)

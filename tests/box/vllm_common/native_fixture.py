@@ -175,12 +175,38 @@ class TokenLayer:
         return token + self.base_offset
 
 
+class InheritedTokenLayer(TokenLayer):
+    def adjust(self, token):
+        return super().adjust(token)
+
+
+# The dependent subtype exists in the repaired hierarchy only on the rank serving it.
+DependentBase = (
+    TokenLayer
+    if mp.current_process().name == "fixture-worker-1"
+    and os.environ.get("BOX_FIXTURE_DERIVED_LAYER") == "dependent"
+    else object
+)
+
+
+class DependentTokenLayer(DependentBase):
+    def __init__(self):
+        super().__init__()
+        self.cached_offset = getattr(self, "extra", 0)
+
+
 class FakeWorker:
     def __init__(self, caching, rank):
         self.rank = rank
         self.use_jit = os.environ.get("BOX_FIXTURE_USE_JIT") == "1"
         self.device = FakeDevice(self.box_backend.device_prefix, rank)
-        self.model_runner = SimpleNamespace(execute_model_state=None, layer=TokenLayer())
+        layer_type = TokenLayer
+        if rank == 1:
+            layer_type = {
+                "inherited": InheritedTokenLayer,
+                "dependent": DependentTokenLayer,
+            }.get(os.environ.get("BOX_FIXTURE_DERIVED_LAYER"), TokenLayer)
+        self.model_runner = SimpleNamespace(execute_model_state=None, layer=layer_type())
         self.vllm_config = SimpleNamespace(
             cache_config=SimpleNamespace(enable_prefix_caching=caching)
         )
@@ -324,7 +350,11 @@ class EngineCoreProc:
         for rank in range(ranks):
             parent, child = ctx.Pipe()
             self.pipes.append(parent)
-            process = ctx.Process(target=worker_main, args=(child, extension, caching, rank))
+            process = ctx.Process(
+                name=f"fixture-worker-{rank}",
+                target=worker_main,
+                args=(child, extension, caching, rank),
+            )
             self.workers.append(process)
             os.environ["PYTHONHASHSEED"] = str((0, 1, 42, 99999)[rank % 4])
             process.start()
