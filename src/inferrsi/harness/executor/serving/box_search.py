@@ -34,7 +34,7 @@ from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members
 from ..device_lease import DeviceLease, LeaseError
-from ..local_process import supervised_service
+from ..local_process import _normalize_drain_seconds, supervised_service
 from ._plan import is_private_service_snapshot
 
 ENROLLMENT_REGISTERED = "registered_profile"
@@ -201,6 +201,7 @@ class LocalBoxSearchSpec:
     rebuild: tuple[str, ...] = ()
     sizes: tuple[int, ...] | None = None
     release_old: bool = False
+    drain_seconds: float | None = None
     native_serve: dict | None = None
     modules: tuple[EnrolledModule, ...] = ()
     create_module_roots: tuple[tuple[str, str], ...] = ()
@@ -218,6 +219,11 @@ class LocalBoxSearchSpec:
     def __post_init__(self):
         if type(self.release_old) is not bool:
             raise ValueError("release_old must be a bool")
+        object.__setattr__(self, "drain_seconds", _normalize_drain_seconds(self.drain_seconds))
+        if self.native_serve is not None and (
+            type(self.native_serve.get("workspace_on_pythonpath", True)) is not bool
+        ):
+            raise ValueError("workspace_on_pythonpath must be a bool")
         if self.release_old and (
             "recapture" not in self.rebuild or self.adapter != "native_vllm_serve"
         ):
@@ -248,6 +254,8 @@ class LocalBoxSearchSpec:
             del payload[key]
         if payload.get("release_old") is False:
             del payload["release_old"]
+        if payload.get("drain_seconds") is None:
+            del payload["drain_seconds"]
         return _profile_registration(payload)
 
     def supports(self, root, plan, parent, candidates) -> bool:
@@ -370,6 +378,7 @@ def _parse_native_serve(raw: object) -> dict | None:
     allowed = {
         "backend", "model", "executable", "drain",
         "engine_args", "serve_args", "env", "default_sampling_params",
+        "workspace_on_pythonpath",
     }
     if not set(raw).issubset(allowed):
         return None
@@ -381,6 +390,7 @@ def _parse_native_serve(raw: object) -> dict | None:
     serve_args = raw.get("serve_args", [])
     env = raw.get("env", {})
     sampling = raw.get("default_sampling_params", {})
+    workspace_on_pythonpath = raw.get("workspace_on_pythonpath", True)
     if (
         backend not in _NATIVE_BACKENDS
         or not _nonempty_str(model)
@@ -392,9 +402,10 @@ def _parse_native_serve(raw: object) -> dict | None:
         or not isinstance(env, dict)
         or any(not isinstance(k, str) or not isinstance(v, str) for k, v in env.items())
         or not isinstance(sampling, dict)
+        or type(workspace_on_pythonpath) is not bool
     ):
         return None
-    return {
+    parsed = {
         "backend": backend,
         "model": model,
         "executable": executable,
@@ -404,6 +415,9 @@ def _parse_native_serve(raw: object) -> dict | None:
         "env": dict(env),
         "default_sampling_params": dict(sampling),
     }
+    if not workspace_on_pythonpath:
+        parsed["workspace_on_pythonpath"] = False
+    return parsed
 
 
 def local_box_search_spec(root, plan, parent, candidates) -> LocalBoxSearchSpec | None:
@@ -418,7 +432,7 @@ def local_box_search_spec(root, plan, parent, candidates) -> LocalBoxSearchSpec 
         "device", "workload", "workload_input", "reset_items", "warmup_requests", "participant",
     }
     optional = {
-        "adapter", "rebuild", "sizes", "release_old", "native_serve",
+        "adapter", "rebuild", "sizes", "release_old", "drain_seconds", "native_serve",
     }
     compound = "modules" in raw
     if compound:
@@ -475,6 +489,10 @@ def local_box_search_spec(root, plan, parent, candidates) -> LocalBoxSearchSpec 
         release_old and ("recapture" not in rebuild_raw or adapter != "native_vllm_serve")
     ):
         return None
+    try:
+        drain_seconds = _normalize_drain_seconds(raw.get("drain_seconds"))
+    except ValueError:
+        return None
     native_serve = None
     if adapter == "native_vllm_serve":
         native_serve = _parse_native_serve(raw.get("native_serve"))
@@ -508,6 +526,7 @@ def local_box_search_spec(root, plan, parent, candidates) -> LocalBoxSearchSpec 
             rebuild=tuple(rebuild_raw),
             sizes=sizes,
             release_old=release_old,
+            drain_seconds=drain_seconds,
             native_serve=native_serve,
         )
     except ValueError:
@@ -784,6 +803,7 @@ class ManagedBoxSearch:
             domain = supervised_service(
                 argv, workspace, {**environment, "INFERRSI_BOX_SERVICE": str(self.bootstrap)},
                 self.directory / "service", expected, on_launch_rejected=launch_rejected,
+                drain_seconds=getattr(self.profile, "drain_seconds", None),
             )
             self._launch_unconfirmed = True
             self.process, self.owner = domain.__enter__()
@@ -1102,10 +1122,33 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         native_env = dict(native["env"])
         base_env = dict(environment)
         extra_pythonpath = native_env.pop("PYTHONPATH", "")
-        if extra_pythonpath:
-            existing = base_env.get("PYTHONPATH", "")
+        include_workspace = native.get("workspace_on_pythonpath", True)
+        existing = base_env.get("PYTHONPATH", "")
+        if not include_workspace:
+            workspace_path = Path(workspace)
+            workspace_root = workspace_path.resolve()
+            kept_existing = []
+            if existing:
+                for entry in existing.split(os.pathsep):
+                    if not entry:
+                        continue
+                    try:
+                        if (workspace_path / entry).resolve() == workspace_root:
+                            continue
+                    except OSError:
+                        pass
+                    kept_existing.append(entry)
+            extra_parts = (
+                [e for e in extra_pythonpath.split(os.pathsep) if e] if extra_pythonpath else []
+            )
+            parts = extra_parts + kept_existing
+            if parts:
+                base_env["PYTHONPATH"] = os.pathsep.join(parts)
+            else:
+                base_env.pop("PYTHONPATH", None)
+        elif extra_pythonpath:
             base_env["PYTHONPATH"] = (
-                f"{existing}{os.pathsep}{extra_pythonpath}" if existing else extra_pythonpath
+                f"{extra_pythonpath}{os.pathsep}{existing}" if existing else extra_pythonpath
             )
         spec = self.profile
         modules = spec.runtime_modules
@@ -1136,6 +1179,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             with supervised_service(
                 argv, workspace, base_env, self.directory / "service", expected,
                 on_launch_rejected=launch_rejected,
+                drain_seconds=getattr(self.profile, "drain_seconds", None),
             ) as domain:
                 process, _ = domain
                 try:

@@ -1152,6 +1152,7 @@ def test_local_box_search_spec_release_old_validation_forwarding_and_rejects_reu
         "create_module_roots",
         "companion_test_paths",
         "release_old",
+        "drain_seconds",
         "worker_check_evidence",
     ):
         base_payload.pop(key, None)
@@ -1552,4 +1553,281 @@ def test_native_vllm_box_search_release_old_uninstall_recapture_and_core_only_sk
     dummy_off = object.__new__(NativeVllmBoxSearch)
     dummy_off.profile = SimpleNamespace(release_old=False, rebuild=("recapture",), sizes=(6,))
     assert dummy_off._uninstall_kwargs(top_released) == {}
+
+
+def test_native_vllm_box_search_pythonpath_precedence_workspace_opt_out_and_drain_seconds(
+    tmp_path, monkeypatch,
+):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from inferrsi.box.protocol import Identity
+    from inferrsi.harness.executor import local_process
+    from inferrsi.harness.executor.serving import box_resident, box_search
+    from inferrsi.harness.executor.serving.box_search import (
+        LocalBoxSearchSpec,
+        ManagedBoxSearch,
+        local_box_search_spec,
+    )
+
+    proto = tmp_path / "proto"
+    proto.mkdir()
+    (proto / "run.py").write_text("print('ok')\n", encoding="utf-8")
+    parent = {"conditions": {"device": "generic-device"}, "protocol_path": "proto"}
+
+    def make_local(
+        backend: str,
+        *,
+        extra_local: dict | None = None,
+        extra_native: dict | None = None,
+    ):
+        return {
+            "device": "cpu-native-device",
+            "module": "native_fixture",
+            "module_path": "native_fixture.py",
+            "targets": ["render_token"],
+            "workload": "generate",
+            "workload_input": {"prompt": "graph-narrow", "sampling_params": {"max_tokens": 2}},
+            "reset_items": ["kv_cache"],
+            "warmup_requests": 1,
+            "participant": "worker-0",
+            "adapter": "native_vllm_serve",
+            "rebuild": ["recapture"],
+            "sizes": [1],
+            **(extra_local or {}),
+            "native_serve": {
+                "backend": backend,
+                "model": "fixture",
+                "executable": "vllm",
+                "drain": "quiesce",
+                "engine_args": {"enable_prefix_caching": False, "enforce_eager": False},
+                "env": {},
+                **(extra_native or {}),
+            },
+        }
+
+    def parse(local_data: dict):
+        plan = {
+            "evaluation_settings": {
+                "box_enrollment_mode": ENROLLMENT_AD_HOC_LOCAL,
+                "box_local_spec": local_data,
+                "quality": {},
+            },
+            "service_lifetime": {"scope": "attempt"},
+            "python": sys.executable,
+            "comparison": {"protocol": "reference_then_candidate"},
+            "evaluation_prefix": [],
+        }
+        return local_box_search_spec(tmp_path, plan, parent, (parent,))
+
+    # 1. Defaults omit optional keys and preserve registration digests across both backends.
+    for backend in ("vllm", "vllm_ascend"):
+        base_spec = parse(make_local(backend))
+        explicit_default = parse(
+            make_local(
+                backend,
+                extra_local={"drain_seconds": None},
+                extra_native={"workspace_on_pythonpath": True},
+            )
+        )
+        assert base_spec is not None and explicit_default is not None
+        assert base_spec.drain_seconds is None
+        assert explicit_default.drain_seconds is None
+        assert "workspace_on_pythonpath" not in base_spec.native_serve
+        assert "workspace_on_pythonpath" not in explicit_default.native_serve
+        assert explicit_default.native_serve == base_spec.native_serve
+        # Registration omits default drain_seconds=None and workspace_on_pythonpath=True.
+        normalized_default = LocalBoxSearchSpec(
+            **{**asdict(explicit_default), "protocol_digest": base_spec.protocol_digest}
+        )
+        assert normalized_default == base_spec
+        assert normalized_default.registration == base_spec.registration
+
+        opt_out_spec = parse(
+            make_local(
+                backend,
+                extra_local={"drain_seconds": 30},
+                extra_native={"workspace_on_pythonpath": False},
+            )
+        )
+        assert opt_out_spec is not None
+        assert opt_out_spec.drain_seconds == 30.0
+        assert isinstance(opt_out_spec.drain_seconds, float)
+        assert opt_out_spec.native_serve["workspace_on_pythonpath"] is False
+        assert opt_out_spec.registration != base_spec.registration
+        assert box_resident._reconstruct_spec("local", asdict(opt_out_spec)) == opt_out_spec
+
+    # 2. Validation rejects non-bool workspace_on_pythonpath and invalid drain_seconds.
+    for bad_flag in ("false", 0, 1, None):
+        assert parse(make_local("vllm", extra_native={"workspace_on_pythonpath": bad_flag})) is None
+        with pytest.raises(ValueError, match="workspace_on_pythonpath"):
+            LocalBoxSearchSpec(
+                **{
+                    **asdict(parse(make_local("vllm"))),
+                    "native_serve": {
+                        **parse(make_local("vllm")).native_serve,
+                        "workspace_on_pythonpath": bad_flag,
+                    },
+                }
+            )
+    for bad_drain in (0, -5.0, True, "30", float("nan"), float("inf")):
+        assert parse(make_local("vllm", extra_local={"drain_seconds": bad_drain})) is None
+        with pytest.raises(ValueError, match="drain_seconds"):
+            LocalBoxSearchSpec(**{**asdict(parse(make_local("vllm"))), "drain_seconds": bad_drain})
+    assert local_process._DRAIN_SECONDS == 10.0
+
+    # 3. _build_lab PYTHONPATH ordering, workspace opt-out, and drain_seconds forwarding
+    #    work identically for both vllm and vllm_ascend backends.
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    ws_link = tmp_path / "workspace_link"
+    ws_link.symlink_to(workspace)
+    overlay = tmp_path / "compiled_overlay"
+    overlay.mkdir()
+    runtime_site = tmp_path / "runtime_site"
+    runtime_site.mkdir()
+
+    captured_calls: list[dict] = []
+
+    @contextmanager
+    def fake_supervised_service(argv, cwd, env, service_dir, expected, **kwargs):
+        captured_calls.append(
+            {"argv": argv, "cwd": cwd, "env": dict(env), "kwargs": dict(kwargs)}
+        )
+        yield SimpleNamespace(poll=lambda: 0), {"pid": 12345}
+
+    monkeypatch.setattr(box_search, "supervised_service", fake_supervised_service)
+
+    def invoke_launch(spec: LocalBoxSearchSpec, inherited_env: dict[str, str]):
+        captured_calls.clear()
+        search = object.__new__(NativeVllmBoxSearch)
+        search.profile = spec
+        search.directory = tmp_path / "run_dir"
+        search.start_identity = SimpleNamespace(lease_id="lease-test")
+        lab = search._build_lab(workspace, inherited_env, {"revision": "r1"}, lambda: None)
+        with lab.launch(["vllm", "serve"], 1):
+            pass
+        assert len(captured_calls) == 1
+        return captured_calls[0]
+
+    for backend in ("vllm", "vllm_ascend"):
+        # 3a. Default workspace_on_pythonpath=True: native_serve.env.PYTHONPATH precedes workspace.
+        spec_default = parse(
+            make_local(backend, extra_native={"env": {"PYTHONPATH": str(overlay)}})
+        )
+        call = invoke_launch(
+            spec_default,
+            {"PYTHONPATH": os.pathsep.join([str(workspace), str(runtime_site)])},
+        )
+        assert call["env"]["PYTHONPATH"].split(os.pathsep) == [
+            str(overlay),
+            str(workspace),
+            str(runtime_site),
+        ]
+        assert call["kwargs"]["drain_seconds"] is None
+
+        # 3b. workspace_on_pythonpath=False: strips workspace, ".", "", and symlink aliases,
+        #     keeps explicit overlay first + inherited entries, and forwards drain_seconds.
+        spec_opt_out = parse(
+            make_local(
+                backend,
+                extra_local={"drain_seconds": 30.0},
+                extra_native={
+                    "workspace_on_pythonpath": False,
+                    "env": {"PYTHONPATH": str(overlay)},
+                },
+            )
+        )
+        call = invoke_launch(
+            spec_opt_out,
+            {
+                "PYTHONPATH": os.pathsep.join(
+                    [str(workspace), "", ".", str(ws_link), str(runtime_site)]
+                )
+            },
+        )
+        assert call["env"]["PYTHONPATH"].split(os.pathsep) == [str(overlay), str(runtime_site)]
+        assert call["kwargs"]["drain_seconds"] == 30.0
+
+        # 3c. workspace_on_pythonpath=False with no remaining entries removes PYTHONPATH cleanly
+        #     (never leaves empty PYTHONPATH="" which Python treats as cwd).
+        spec_opt_out_empty = parse(
+            make_local(backend, extra_native={"workspace_on_pythonpath": False, "env": {}})
+        )
+        call = invoke_launch(
+            spec_opt_out_empty,
+            {"PYTHONPATH": os.pathsep.join([str(workspace), "", "."])},
+        )
+        assert "PYTHONPATH" not in call["env"]
+
+    # 3d. Real subprocess import proof: when workspace has an uncompiled package shell without
+    #     compiled helper while site_dir has the full package, workspace_on_pythonpath=False
+    #     prevents workspace shadowing so the compiled package imports cleanly.
+    pkg_ws = workspace / "demo_compiled_pkg"
+    pkg_ws.mkdir()
+    (pkg_ws / "__init__.py").write_text("# uncompiled checkout without _C\n", encoding="utf-8")
+    pkg_installed = runtime_site / "demo_compiled_pkg"
+    pkg_installed.mkdir()
+    (pkg_installed / "__init__.py").write_text("from . import _C\n", encoding="utf-8")
+    (pkg_installed / "_C.py").write_text("ABI = 'compiled'\n", encoding="utf-8")
+
+    spec_import = parse(
+        make_local("vllm", extra_native={"workspace_on_pythonpath": False, "env": {}})
+    )
+    env_for_child = invoke_launch(
+        spec_import,
+        {"PYTHONPATH": os.pathsep.join([str(workspace), str(runtime_site)])},
+    )["env"]
+    probe = subprocess.run(
+        [sys.executable, "-P", "-c", "import demo_compiled_pkg; print(demo_compiled_pkg._C.ABI)"],
+        cwd=workspace,
+        env={**os.environ, **env_for_child},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert probe.stdout.strip() == "compiled"
+
+    # 4. Attached ManagedBoxSearch also forwards drain_seconds to supervised_service.
+    attached_local = {
+        "device": "cpu-local-device",
+        "module": "native_fixture",
+        "module_path": "native_fixture.py",
+        "targets": ["render_token"],
+        "workload": "generate",
+        "workload_input": 1,
+        "reset_items": [],
+        "warmup_requests": 0,
+        "participant": "worker-0",
+        "drain_seconds": 25.0,
+    }
+    attached_spec = parse(attached_local)
+    assert attached_spec is not None and attached_spec.drain_seconds == 25.0
+
+    monkeypatch.setattr(box_search, "Box", lambda lab, timeout: SimpleNamespace())
+    captured_calls.clear()
+    attached_search = object.__new__(ManagedBoxSearch)
+    attached_search.profile = attached_spec
+    attached_search.directory = tmp_path / "attached_dir"
+    attached_search.directory.mkdir()
+    attached_search.process = None
+    attached_search.socket = attached_search.directory / "box.sock"
+    attached_search.bootstrap = attached_search.directory / "bootstrap.json"
+    attached_search.start_identity = Identity("i", "lease-a", "worker-0", 0, "a")
+    attached_search._timeout = 5.0
+    attached_search._load_parent = lambda ws, rev: None
+    attached_search.loaded_root = workspace
+    attached_search.loaded_revision = "r1"
+    attached_search.parent_hash = "h1"
+    attached_search.parent_hashes = {"native_fixture": "h1"}
+    attached_search.require_owner = lambda: None
+    attached_search._activate = lambda *a, **kw: None
+    attached_search._provenance = {"identity": {"activation_id": "a"}}
+    attached_search.open(
+        workspace, ["python", "srv.py"], {}, {"revision": "r1"}, {"role": "parent"},
+        1e9, lambda: None, {}, on_launch_rejected=lambda: None,
+    )
+    assert len(captured_calls) == 1
+    assert captured_calls[0]["kwargs"]["drain_seconds"] == 25.0
+
 
