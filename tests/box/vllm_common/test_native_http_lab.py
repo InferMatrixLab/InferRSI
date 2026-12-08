@@ -1060,11 +1060,7 @@ def test_proxy_completion_counter_fallback_and_worker_method_untouched(tmp_path:
     """Fallback counts distinct successful completions; worker.execute_model stays untouched."""
     from types import SimpleNamespace
 
-    from native_fixture import CudaExtension
-
-    from inferrsi.box.protocol import Identity
     from inferrsi.box.repos.vllm_common.http_lab import _SSECompletionTracker
-    from inferrsi.box.repos.vllm_common.worker_base import WorkerService
     from inferrsi.harness.executor.serving.box_search import BoxSearchError, NativeVllmBoxSearch
 
     # SSE tracker requires [DONE] + successful finish_reason with zero error frames.
@@ -1088,24 +1084,36 @@ def test_proxy_completion_counter_fallback_and_worker_method_untouched(tmp_path:
     assert trunc_tracker.completed is False
 
     # Default (core_hook_strict) and native_http WorkerService never wrap worker.execute_model.
-    for is_native_http in (False, True):
-        worker = CudaExtension(caching=False, rank=0)
-        orig_execute = worker.execute_model
-        cfg = VllmConfig(
-            model="fixture",
-            allowed_modules=(MODULE,),
-            preload_modules=(MODULE,),
-        )
-        WorkerService(
-            worker,
-            worker.box_backend,
-            cfg,
-            Identity("inst", "lease", "worker-0", 0, "act"),
-            native_http=is_native_http,
-            prefix_cache_enabled=False,
-        )
-        assert "execute_model" not in worker.__dict__
-        assert worker.execute_model == orig_execute
+    # Run inside an isolated subprocess so Endpoint preloading does not AST-instrument the shared
+    # in-process `native_fixture` module used by other tests in the same pytest worker.
+    import subprocess as _subprocess
+
+    probe_code = (
+        "from native_fixture import CudaExtension\n"
+        "from inferrsi.box.protocol import Identity\n"
+        "from inferrsi.box.repos.vllm_common import VllmConfig\n"
+        "from inferrsi.box.repos.vllm_common.worker_base import WorkerService\n"
+        "for is_native_http in (False, True):\n"
+        "    worker = CudaExtension(caching=False, rank=0)\n"
+        "    orig_execute = worker.execute_model\n"
+        "    cfg = VllmConfig(\n"
+        "        model='fixture',\n"
+        "        allowed_modules=('native_fixture',),\n"
+        "        preload_modules=('native_fixture',),\n"
+        "    )\n"
+        "    WorkerService(\n"
+        "        worker,\n"
+        "        worker.box_backend,\n"
+        "        cfg,\n"
+        "        Identity('inst', 'lease', 'worker-0', 0, 'act'),\n"
+        "        native_http=is_native_http,\n"
+        "        prefix_cache_enabled=False,\n"
+        "    )\n"
+        "    assert 'execute_model' not in worker.__dict__\n"
+        "    assert worker.execute_model == orig_execute\n"
+    )
+    probe_env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, (SRC, FIXTURE_DIR)))}
+    _subprocess.run([sys.executable, "-c", probe_code], env=probe_env, check=True)
 
     def build_search(lab, box):
         search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
