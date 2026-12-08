@@ -29,7 +29,8 @@ satisfies this Issue’s own goal. -->
 ## Who owns it?
 
 - **Issue owner:**
-- **Implementer and acceptance owner:**
+- **Implementer:**
+- **Acceptance owner:**
 - **Accepted scope or delegation:**
 
 <!-- Use TBD for pending assignments or decisions. Link the owner’s decision
