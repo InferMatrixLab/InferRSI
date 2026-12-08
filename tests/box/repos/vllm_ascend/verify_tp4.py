@@ -156,12 +156,11 @@ def change_under_streams(lab, args, mutation, label, evidence):
         transition = pool.submit(mutation)
         refused = False
         while not transition.done():
-            probe = request(
-                lab.base_url, "/tokenize", {"model": args.model, "prompt": "admission probe"}
-            )
-            if probe["status"] == 503:
-                refused = True
-                break
+            if lab.is_paused(monotonic() + 5):
+                probe = completion(lab.base_url, args.model, "admission probe", max_tokens=1)
+                if probe["status"] == 503:
+                    refused = True
+                    break
             sleep(0.015)
         payload = [output(run.result()) for run in runs]
         receipt = transition.result()
@@ -279,7 +278,6 @@ def run_hot(args, evidence):
         ok(box.uninstall())
         evidence["after_worker_rollback"] = quiet_arm(base, args.model)
         require(evidence["after_worker_rollback"] == parent, "worker rollback changed quiet output")
-        require(evidence["after_compound_rollback"] == parent, "compound rollback changed baseline")
 
         # A downstream hook stalls only rank 2 during this synthetic install.
         old = box.identity
@@ -341,7 +339,12 @@ def run_cold(args, evidence):
         cmd.append("--" + key.replace("_", "-"))
         if value is not True:
             cmd.append(json.dumps(value) if isinstance(value, dict) else str(value))
-    env = {**os.environ, "VLLM_USE_V2_MODEL_RUNNER": "1", "VLLM_WORKER_MULTIPROC_METHOD": "spawn"}
+    env = {
+        **os.environ,
+        "VLLM_USE_V2_MODEL_RUNNER": "1",
+        "VLLM_WORKER_MULTIPROC_METHOD": "spawn",
+        "VLLM_SERVER_DEV_MODE": "0",
+    }
     env.pop("INFERRSI_BOX_SOCKET", None)
     with supervised_service(
         cmd, args.output, env, args.output / "cold-service", {"kind": f"box-tp4-{args.arm}"}
@@ -357,13 +360,12 @@ def run_cold(args, evidence):
         else:
             raise RuntimeError("independent TP4 native cold server failed health")
         selected = "candidate" if args.arm == "cold-candidate" else "parent"
-        for label, module in (("worker", WORKER_MODULE), ("core", CORE_MODULE)):
-            digest = hashlib.sha256(Path(find_spec(module).origin).read_bytes()).hexdigest()
-            evidence[f"{label}_source_hash"] = digest
-            require(
-                digest == reference["source_sha256"][f"{selected}_{label}"],
-                f"cold {label} source does not match expected variant",
-            )
+        digest = hashlib.sha256(Path(find_spec(WORKER_MODULE).origin).read_bytes()).hexdigest()
+        evidence["worker_source_hash"] = digest
+        require(
+            digest == reference["source_sha256"][f"{selected}_worker"],
+            "cold worker source does not match expected variant",
+        )
         evidence["observed"] = quiet_arm(base, args.model)
         require(evidence["observed"] == reference[selected], "TP4 hot/cold token or text mismatch")
     evidence["final_cleanup"] = proof

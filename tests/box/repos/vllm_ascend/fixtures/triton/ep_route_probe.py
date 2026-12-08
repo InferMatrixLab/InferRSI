@@ -14,7 +14,10 @@ def received_expert():
 
 
 def install_probe():
-    if os.environ.get("BOX_TEST_EP_PROBE") != "1" or not os.environ.get("INFERRSI_BOX_SOCKET"):
+    if (
+        os.environ.get("BOX_TEST_EP_PROBE") != "1"
+        or os.environ.get("VLLM_SERVER_DEV_MODE") != "1"
+    ):
         return
     from inferrsi.box.repos.vllm_common.worker_base import WorkerExtension
 

@@ -32,7 +32,7 @@ Use a fresh output directory for different inputs or a different revision.
 | --- | --- | --- |
 | `legacy` | 9 | Hot and cold parity, zero witness, config variants, graph refusal, fault recovery, and both first-activation failures |
 | `native-single` | 3 | Concurrent SSE and drain, response generation binding, timeout isolation, and independent cold token and text parity |
-| `native-tp4` | 3 | DP1/TP4/EP4 Eager worker and EngineCore edits, one-rank timeout, recovery, and independent cold parity |
+| `native-tp4` | 3 | DP1/TP4/EP4 Eager worker edits, EngineCore role refusal, one-rank timeout, recovery, and independent cold parity |
 | `aclgraph` | 4 | DP1/TP4/EP4 `FULL_DECODE_ONLY`, selected capture and replay, rollback, independent cold parity, and three allocator cycles |
 | `triton-eager` | 3 | DP1/TP4/EP4 Eager compile/cache witnesses, sparse per-rank routing, rollback, and independent cold parity |
 | `triton-full` | 3 | DP1/TP4/EP4 `FULL_DECODE_ONLY` compilation and replay, rollback, independent cold parity, and six allocator cycles |

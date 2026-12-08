@@ -7,7 +7,10 @@ from time import time_ns
 
 
 def install_resource_probe():
-    if not os.environ.get("INFERRSI_BOX_SOCKET") or os.environ.get("BOX_TEST_RESOURCE") != "1":
+    if (
+        os.environ.get("VLLM_SERVER_DEV_MODE") != "1"
+        or os.environ.get("BOX_TEST_RESOURCE") != "1"
+    ):
         return
     from inferrsi.box.protocol import Command
     from inferrsi.box.repos.vllm_common.worker_base import WorkerService
