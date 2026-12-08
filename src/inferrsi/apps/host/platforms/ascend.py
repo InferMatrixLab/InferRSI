@@ -175,12 +175,16 @@ def _parse_npu_smi_devices(stdout: str) -> list[dict]:
         and len(set(second_ids)) == len(expanded)
     )
 
+    if has_multi_chip and not (chip_header_has_phy_id and distinct_second_ids):
+        raise ValueError(
+            "Multi-chip npu-smi output lacks unambiguous physical device IDs (Phy-ID); "
+            "refusing row-index fallback"
+        )
+
     records: list[dict] = []
-    for index, (npu_id, chip_id, second_id, name, health) in enumerate(expanded):
+    for npu_id, chip_id, second_id, name, health in expanded:
         if chip_header_has_phy_id and second_id is not None:
             device_id = second_id
-        elif has_multi_chip:
-            device_id = second_id if distinct_second_ids and second_id is not None else str(index)
         else:
             device_id = npu_id
         records.append(
