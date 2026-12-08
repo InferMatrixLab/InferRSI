@@ -222,9 +222,9 @@ def launch(out, argv, count):
 
 @contextmanager
 def managed(args, evidence):
-    from inferrsi.box.repos.vllm_common import NativeVllmServeLab
+    from inferrsi.box.repos.vllm_common import NativeHttpVllmLab
 
-    class DelayedLab(NativeVllmServeLab):
+    class DelayedLab(NativeHttpVllmLab):
         delay_next_receipt = False
 
         def exchange(self, data, deadline, cancellation):
@@ -254,7 +254,8 @@ def managed(args, evidence):
         )
 
 
-def on_sse_switch(args, base, change, evidence, name, *, old_tokens):
+def on_sse_switch(args, lab, change, evidence, name, *, old_tokens):
+    base = lab.base_url
     first, queued = Event(), Event()
     with ThreadPoolExecutor(max_workers=4) as pool:
         active = pool.submit(
@@ -269,10 +270,11 @@ def on_sse_switch(args, base, change, evidence, name, *, old_tokens):
         mutation = pool.submit(change)
         statuses = []
         while not mutation.done():
-            admitted = request(base, "/tokenize", {"model": args.model, "prompt": "probe"})
-            statuses.append(admitted["status"])
-            if admitted["status"] == 503:
-                break
+            if lab.is_paused(monotonic() + 5):
+                admitted = completion(base, args.model, "probe", max_tokens=1)
+                statuses.append(admitted["status"])
+                if admitted["status"] == 503:
+                    break
             sleep(0.01)
         old = [active.result(), waiting.result()]
         result = mutation.result()
@@ -362,7 +364,7 @@ def hot(args, evidence):
 
         on_sse_switch(
             args,
-            base,
+            lab,
             lambda: box.install(patch(box, "visible", src, visible)),
             evidence,
             "concurrent_install",
@@ -381,7 +383,7 @@ def hot(args, evidence):
         tokenize = checks(box, evidence, "candidate_zero_witness", tokenize=True)
         on_sse_switch(
             args,
-            base,
+            lab,
             lambda: box.reset("state"),
             evidence,
             "concurrent_reset",
@@ -394,7 +396,7 @@ def hot(args, evidence):
         )
         on_sse_switch(
             args,
-            base,
+            lab,
             box.uninstall,
             evidence,
             "concurrent_uninstall",
@@ -463,6 +465,7 @@ def cold(args, evidence):
     env = os.environ.copy()
     env["VLLM_USE_V2_MODEL_RUNNER"] = "1"
     env["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
+    env["VLLM_SERVER_DEV_MODE"] = "0"
     env.pop("INFERRSI_BOX_SOCKET", None)
     with supervised_service(
         ["vllm", "serve", args.model, *COLD_ARGS],

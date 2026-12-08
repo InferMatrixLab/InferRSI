@@ -1,124 +1,17 @@
-"""Aggregate the native EngineCore and its worker ranks at one safe point."""
+"""Aggregate worker ranks at one safe point."""
 
 from __future__ import annotations
 
-import os
-from contextlib import nullcontext
 from dataclasses import asdict, replace
-from types import SimpleNamespace
 
 from ...patch import module_key, module_role
-from ...protocol import RESULT_CODES, BoxError, Identity, decode, encode, receipt
-from .config import VllmConfig
-from .core_hook import remaining
-from .worker_base import WorkerService, rpc_error_code
+from ...protocol import RESULT_CODES, BoxError, decode, encode, receipt
+from .owned import remaining
 
 
 def _require(proof, reason):
     if not proof:
         raise BoxError("in_doubt", reason)
-
-
-class WorkerGroup:
-    def __init__(self, core, raw):
-        self.core = core
-        self.process_group = os.getpgrp()
-        config = VllmConfig.from_dict(raw["config"])
-        expected = Identity.parse(raw["identity"])
-        parallel = getattr(getattr(core, "vllm_config", None), "parallel_config", None)
-        world_size = config.effective_engine_args()["tensor_parallel_size"]
-        if parallel is not None and (
-            parallel.world_size != world_size
-            or parallel.tensor_parallel_size != world_size
-            or any(
-                getattr(parallel, key, 1) != 1
-                for key in (
-                    "data_parallel_size",
-                    "pipeline_parallel_size",
-                    "prefill_context_parallel_size",
-                    "decode_context_parallel_size",
-                )
-            )
-        ):
-            raise BoxError("restart_required", "native Box requires one DP/PP/context group")
-        self.ranks = frozenset(range(world_size))
-        results = core.collective_rpc(
-            "box_boot",
-            args=(raw["identity"], raw["config"], True),
-            timeout=remaining(raw["deadline"]),
-        )
-        for value in results:
-            if "error" in value:
-                error = value["error"]
-                raise BoxError(error["code"], error["reason"])
-        self.boot = self._index(results)
-        pids = {item["pid"] for item in self.boot.values()}
-        _require(len(pids) == world_size and os.getpid() not in pids, "worker PIDs are not unique")
-        for value in self.boot.values():
-            _require(
-                type(value["pid"]) is int
-                and value["pid"] > 0
-                and os.getpgid(value["pid"]) == self.process_group
-                and Identity.parse(value["identity"]) == expected
-                and value["prefix_cache_enabled"] is config.prefix_caching_enabled,
-                "worker did not prove boot ownership or cache policy",
-            )
-
-    def _index(self, values):
-        _require(isinstance(values, list), "worker replies did not provide a rank list")
-        indexed = {}
-        for item in values:
-            rank = item["rank"]
-            _require(
-                type(rank) is int and rank in self.ranks and rank not in indexed,
-                "worker RPC did not cover each distinct rank",
-            )
-            indexed[rank] = item
-        _require(set(indexed) == self.ranks, "worker RPC omitted one or more ranks")
-        return dict(sorted(indexed.items()))
-
-    def call(self, action, command, *args, valid_identities):
-        replies = self.core.collective_rpc(
-            "box_group_rpc",
-            args=(action, command.wire(), *args),
-            timeout=remaining(command.deadline),
-        )
-        remaining(command.deadline)
-        expected = asdict(command.expected)
-        frames = self._index(replies)
-        for rank, frame in frames.items():
-            boot = self.boot[rank]
-            _require(
-                frame["pid"] == boot["pid"]
-                and frame["device"] == boot["device"]
-                and frame["role"] == "worker"
-                and os.getpgid(frame["pid"]) == self.process_group,
-                "worker RPC came from an unbound process",
-            )
-            _require(
-                frame["phase"] == action
-                and frame["operation_id"] == command.operation_id
-                and frame["transaction_id"] == command.transaction_id
-                and frame["requested"] == expected
-                and frame["identity"] in valid_identities,
-                "worker RPC returned stale command or activation evidence",
-            )
-            if frame["error"] is not None and not (
-                action == "commit" and frame["error"] in {"worker_error", "rebuild_failed"}
-            ):
-                raise BoxError("in_doubt", "participant did not settle its RPC")
-        return {f"workers/rank{rank}": frame for rank, frame in frames.items()}
-
-
-class _CoreBackend:
-    def validate_worker(self, worker, config):
-        pass
-
-    def device_context(self, worker):
-        return nullcontext()
-
-    def synchronize(self, worker):
-        pass
 
 
 def _identity_next(command):
@@ -130,52 +23,19 @@ def _identity_next(command):
 
 
 class Participants:
-    def __init__(self, core, raw):
-        self.workers = WorkerGroup(core, raw)
-        config = VllmConfig.from_dict(raw["config"])
-        state = SimpleNamespace(model_runner=core, rank=None, device="cpu")
-        self.local = WorkerService(
-            state,
-            _CoreBackend(),
-            config,
-            Identity.parse(raw["identity"]),
-            native_http=True,
-            role="core",
-            prefix_cache_enabled=config.prefix_caching_enabled,
-        )
+    def __init__(self, workers):
+        self.workers = workers
 
     @classmethod
     def from_workers(cls, workers):
-        """Build a worker-only participant coordinator without an EngineCore hook."""
-        instance = cls.__new__(cls)
-        instance.workers = workers
-        instance.local = None
-        return instance
-
-    def _call_local(self, action, command, *args):
-        """Invoke the in-process core participant directly with a typed Command."""
-        error = None
-        try:
-            result = self.local.dispatch(action, command, *args)
-        except Exception as exc:
-            result, error = None, rpc_error_code(exc)
-            if not (action == "commit" and error in {"worker_error", "rebuild_failed"}):
-                raise BoxError("in_doubt", "participant did not settle its RPC") from exc
-        return {
-            "role": "core",
-            "rank": None,
-            "pid": os.getpid(),
-            "device": "cpu",
-            "phase": action,
-            "operation_id": command.operation_id,
-            "transaction_id": command.transaction_id,
-            "identity": asdict(self.local.endpoint.identity),
-            "result": result,
-            "error": error,
-            "local": True,
-        }
+        """Build a worker-only participant coordinator."""
+        return cls(workers)
 
     def call(self, action, command, *args, role=None):
+        if role == "core":
+            raise BoxError(
+                "restart_required", "native HTTP control plane only supports worker role"
+            )
         expected = asdict(command.expected)
         next_id = asdict(_identity_next(command))
         valid = (
@@ -185,13 +45,7 @@ class Participants:
             if action in {"rollback", "finalize"}
             else (expected,)
         )
-        frames = (
-            self.workers.call(action, command, *args, valid_identities=valid)
-            if role != "core"
-            else {}
-        )
-        if role != "worker" and self.local is not None:
-            frames["core"] = self._call_local(action, command, *args)
+        frames = self.workers.call(action, command, *args, valid_identities=valid)
         remaining(command.deadline)
         return frames
 
@@ -200,23 +54,17 @@ class Participants:
         replies = {}
         for label, frame in frames.items():
             reply = decode(frame["result"] if field is None else frame["result"][field])
-            if frame.get("local"):
-                _require(
-                    reply["code"] != "in_doubt" and reply["phase"] != "in_doubt",
-                    "core participant entered in_doubt",
-                )
-            else:
-                _require(
-                    reply["operation"] == command.operation
-                    and reply["operation_id"] == command.operation_id
-                    and reply["transaction_id"] == command.transaction_id
-                    and reply["deadline"] == command.deadline
-                    and reply["requested"] == expected
-                    and reply["identity"] == frame["identity"]
-                    and reply["code"] in RESULT_CODES
-                    and reply["phase"] != "in_doubt",
-                    "participant returned an incompatible command receipt",
-                )
+            _require(
+                reply["operation"] == command.operation
+                and reply["operation_id"] == command.operation_id
+                and reply["transaction_id"] == command.transaction_id
+                and reply["deadline"] == command.deadline
+                and reply["requested"] == expected
+                and reply["identity"] == frame["identity"]
+                and reply["code"] in RESULT_CODES
+                and reply["phase"] != "in_doubt",
+                "participant returned an incompatible command receipt",
+            )
             replies[label] = reply
         return replies
 

@@ -1,4 +1,4 @@
-"""CPU contract tests for ad_hoc_local_search_only and NativeVllmServeLab wiring."""
+"""CPU contract tests for ad_hoc_local_search_only and NativeHttpVllmLab wiring."""
 
 from __future__ import annotations
 
@@ -155,7 +155,7 @@ def test_compound_local_spec_validates_roles_and_exclusive_module_shapes(tmp_pat
     raw = {
         "device": "cpu", "workload": "predict", "workload_input": 1,
         "reset_items": [], "warmup_requests": 0, "participant": "fixture",
-        "modules": [{"module": "pkg.a", "module_path": "a.py", "role": "all"}],
+        "modules": [{"module": "pkg.a", "module_path": "a.py", "role": "worker"}],
         "create_module_roots": {"pkg.helpers": "pkg/helpers"},
         "companion_test_paths": ["tests/"],
         "adapter": "native_vllm_serve", "native_serve": {"model": "fixture"},
@@ -171,19 +171,25 @@ def test_compound_local_spec_validates_roles_and_exclusive_module_shapes(tmp_pat
         return local_box_search_spec(tmp_path, plan, parent, [])
 
     spec = parse(raw)
-    assert spec.runtime_modules[0].keys == ("pkg.a", "core@pkg.a")
+    assert spec is not None
+    assert spec.runtime_modules[0].keys == ("pkg.a",)
     assert spec.create_module_roots == (("pkg.helpers", "pkg/helpers"),)
     assert spec.companion_test_paths == ("tests/",)
     assert parse({**raw, "worker_check_evidence": True}) is None
+    # Native HTTP control plane rejects core/all roles fail-closed.
+    for disallowed_role in ("all", "core"):
+        bad_mods = [{"module": "pkg.a", "module_path": "a.py", "role": disallowed_role}]
+        assert parse({**raw, "modules": bad_mods}) is None
     attached = {k: v for k, v in raw.items() if k not in ("adapter", "native_serve")}
-    assert parse(attached) is None
-    attached["modules"] = [{**raw["modules"][0], "role": "worker"}]
+    assert parse({
+        **attached, "modules": [{"module": "pkg.a", "module_path": "a.py", "role": "all"}],
+    }) is None
     worker_check = parse({**attached, "worker_check_evidence": True})
     assert worker_check.worker_check_evidence is True
     assert worker_check.registration != parse(attached).registration
     assert parse({**raw, "targets": []}) is None
     assert parse({**raw, "modules": [
-        *raw["modules"], {"module": "pkg.a", "module_path": "other.py", "role": "core"},
+        *raw["modules"], {"module": "pkg.a", "module_path": "other.py", "role": "worker"},
     ]}) is None
 
 
@@ -334,7 +340,7 @@ def test_ad_hoc_local_conflicts_missing_lease_and_multifile_delta(tmp_path, caps
 
 
 _NATIVE_PROTOCOL_SCRIPT = '''\
-"""Minimal HTTP client protocol for NativeVllmServeLab CPU fixture."""
+"""Minimal HTTP client protocol for NativeHttpVllmLab CPU fixture."""
 import json
 import os
 import sys
@@ -363,11 +369,6 @@ def main():
     binding = json.loads(Path(os.environ["INFERRSI_ATTEMPT_REQUEST"]).read_text(encoding="utf-8"))
     if phase == "precheck":
         atomic_write_json(result_path, {"status": "completed", "passed": True})
-        return
-    if phase == "service":
-        # Used only on independent baseline/round runs; launch native_fixture directly.
-        from native_fixture import serve
-        serve(sys.argv[4:])
         return
     until = time.monotonic() + 8
     while not receipt_path.is_file() and time.monotonic() < until:
@@ -412,7 +413,7 @@ def main():
             }]
         atomic_write_json(result_path, body)
         return
-    resp, headers = _post(endpoint, {
+    resp, _headers = _post(endpoint, {
         "prompt": "graph-narrow",
         "max_tokens": 2,
         "return_token_ids": True,
@@ -422,16 +423,6 @@ def main():
     # Candidate shifts render_token output from [1, 2] to [6, 7], lowering synthetic latency.
     latency = 80.0 if tokens == [6, 7] else 100.0
     body = {"status": "completed", "binding": binding}
-    if "x-inferrsi-box-request-id" in headers:
-        body["box_requests"] = [{
-            "stage_id": headers["x-inferrsi-box-stage-id"],
-            "activation_id": headers["x-inferrsi-box-activation-id"],
-            "request_id": headers["x-inferrsi-box-request-id"],
-        }]
-        if "x-inferrsi-box-artifact-id" in headers:
-            body["box_requests"][0]["artifact_id"] = headers["x-inferrsi-box-artifact-id"]
-            if phase == "measure" and os.environ.get("TEST_NATIVE_STALE_ARTIFACT") == "1":
-                body["box_requests"][0]["artifact_id"] = "sha256:" + "0" * 64
     if phase == "measure":
         body["scenarios"] = {"a": {
             "workload": "synthetic",
@@ -484,8 +475,6 @@ def _native_campaign(
             )
             .replace("return value + 1", "return native_worker.offset(value) + 1", 1)
         )
-        # The core and worker enroll different bindings of the same import name.
-        (repo / "core_fixture.py").write_text(fixture_src)
     baseline = _commit(repo, "native_fixture.py", fixture_src)
     candidate = tmp_path / "cand-native"
     _git(repo, "worktree", "add", "--quiet", "--detach", str(candidate), baseline)
@@ -500,35 +489,22 @@ def _native_campaign(
             "from native_helpers.extra import add_two\n\n"
             "def offset(value):\n    return add_two(value)\n"
         )
-        (candidate / "core_fixture.py").write_text(fixture_src.replace(
-            "def core_value(value):\n    return value",
-            "def core_value(value):\n    return value + 3",
-        ))
         edited_src = fixture_src
     else:
         assert edited_src != fixture_src
     cand_rev = _commit(candidate, "native_fixture.py", edited_src)
 
-    # Prepare stub vllm.v1.engine.core and executable under protocol/native-runtime.
-    runtime_dir = tmp_path / "native-runtime"
-    engine_pkg = runtime_dir / "vllm" / "v1" / "engine"
-    engine_pkg.mkdir(parents=True)
-    for pkg in (engine_pkg, engine_pkg.parent, engine_pkg.parent.parent):
-        (pkg / "__init__.py").touch()
-    (engine_pkg / "core.py").write_text(
-        "from native_fixture import EngineCoreProc\n", encoding="utf-8",
-    )
-    (runtime_dir / "sitecustomize.py").write_text(
-        "import os\nos.environ['DOWNSTREAM_SITECUSTOMIZE'] = 'loaded'\n", encoding="utf-8",
-    )
-    executable = runtime_dir / "vllm-cli"
-    executable.write_text(
+    http_cli = tmp_path / "vllm-http-cli"
+    http_cli.write_text(
         f"#!{sys.executable}\n"
-        "import sys\nfrom native_fixture import serve\n"
-        "if __name__ == '__main__':\n    serve(sys.argv[1:])\n",
+        "import sys\n"
+        f"sys.path.append({str(NATIVE_FIXTURE_DIR)!r})\n"
+        "from test_native_http_lab import _serve_public_http\n"
+        "if __name__ == '__main__':\n"
+        "    _serve_public_http(sys.argv[1:])\n",
         encoding="utf-8",
     )
-    executable.chmod(0o700)
+    http_cli.chmod(0o700)
 
     (protocol / "protocol.py").write_text(_NATIVE_PROTOCOL_SCRIPT, encoding="utf-8")
     # Independent baseline uses the same simple protocol via a tiny HTTP server wrapper.
@@ -610,8 +586,9 @@ def _native_campaign(
         "native_serve": {
             "backend": "vllm",
             "model": "fixture",
-            "executable": str(executable),
+            "executable": str(http_cli),
             "drain": "quiesce",
+            **({"control_plane": control_plane} if control_plane is not None else {}),
             "engine_args": {
                 "worker_extension_cls": "native_fixture.CudaExtension",
                 "enable_prefix_caching": False,
@@ -620,30 +597,11 @@ def _native_campaign(
                 "enable_expert_parallel": True,
             },
             "env": {
-                "PYTHONPATH": os.pathsep.join(map(str, (runtime_dir, SRC_DIR))),
-                "VLLM_SERVER_DEV_MODE": "1",
-                "VLLM_ALLOW_RUNTIME_LORA_UPDATING": "1",
+                "PYTHONPATH": str(SRC_DIR),
+                "BOX_HTTP_FIXTURE_FLAGS": json.dumps({"state_dir": str(tmp_path)}),
             },
         },
     }
-    if control_plane == "native_http":
-        http_cli = tmp_path / "vllm-http-cli"
-        http_cli.write_text(
-            f"#!{sys.executable}\n"
-            "import sys\n"
-            "from test_native_http_lab import _serve_public_http\n"
-            "if __name__ == '__main__':\n"
-            "    _serve_public_http(sys.argv[1:])\n",
-            encoding="utf-8",
-        )
-        http_cli.chmod(0o700)
-        ns = configuration["box_local_spec"]["native_serve"]
-        ns["executable"] = str(http_cli)
-        ns["control_plane"] = "native_http"
-        ns["env"]["PYTHONPATH"] = os.pathsep.join(
-            map(str, (runtime_dir, SRC_DIR, NATIVE_FIXTURE_DIR))
-        )
-        ns["env"]["BOX_HTTP_FIXTURE_FLAGS"] = json.dumps({"state_dir": str(tmp_path)})
 
     include = ["native_fixture.py", "fake_jit.py"]
     if compound:
@@ -655,18 +613,16 @@ def _native_campaign(
             {"module": "native_fixture", "module_path": "native_fixture.py",
              "targets": ["render_token"]},
             {"module": "native_worker", "module_path": "native_worker.py"},
-            {"module": "native_fixture", "module_path": "core_fixture.py", "role": "core",
-             "targets": ["core_value"]},
         ]
         local["create_module_roots"] = {"native_helpers": "native_helpers"}
-        include.extend(["core_fixture.py", "native_worker.py", "native_helpers"])
+        include.extend(["native_worker.py", "native_helpers"])
         local.pop("rebuild")
         local.pop("sizes")
         local["native_serve"]["engine_args"].update(tensor_parallel_size=1, enforce_eager=True)
     config_path = tmp_path / "evaluation.json"
     atomic_write_json(config_path, configuration)
     instructions = tmp_path / "TASK.md"
-    instructions.write_text("NativeVllmServeLab ad-hoc local fixture.\n", encoding="utf-8")
+    instructions.write_text("NativeHttpVllmLab ad-hoc local fixture.\n", encoding="utf-8")
     review = service_review(
         root, configuration["conditions"], baseline, configuration, protocol,
         python=sys.executable, evaluation_prefix=[],
@@ -676,7 +632,7 @@ def _native_campaign(
         session=root, repo=repo, include=include, protocol=protocol,
         instructions=instructions, evaluation_config=config_path,
         evaluation_mode="service_reuse",
-        condition="CPU NativeVllmServeLab fixture", rounds=2, max_minutes=4,
+        condition="CPU NativeHttpVllmLab fixture", rounds=2, max_minutes=4,
         evaluation_timeout_seconds=25, final_reserve_seconds=30, python=sys.executable,
         evaluation_prefix="",
     ))
@@ -712,7 +668,7 @@ def test_ad_hoc_local_native_vllm_serve_lab_multi_rank_recapture(tmp_path):
     assert cand_box["enrollment_mode"] == ENROLLMENT_AD_HOC_LOCAL
     assert cand_box["parent_restored"] is True
     install_parts = cand_box["install"]["details"]["participants"]
-    assert sorted(install_parts) == ["core", "workers/rank0", "workers/rank1"]
+    assert sorted(install_parts) == ["workers/rank0", "workers/rank1"]
     for rank in ("workers/rank0", "workers/rank1"):
         assert install_parts[rank]["graphs"]["captured_sizes"] == [1]
         assert install_parts[rank]["graphs"]["eager_sizes"] == [2]
@@ -720,15 +676,14 @@ def test_ad_hoc_local_native_vllm_serve_lab_multi_rank_recapture(tmp_path):
         "captured_sizes"
     ] == [1, 2]
     dwv = cand_box["drain_window_verification"]
-    assert dwv["mode"] == "native_admission_stage_ledger"
-    assert dwv["window_header"] == "x-inferrsi-box-window"
+    assert dwv["mode"] == "native_vllm_pause"
+    assert dwv["control_plane"] == "native_http"
     assert dwv["verified"] is True
     assert len(dwv["stages"]) >= 3
     assert all(
         stage["verified"] is True
-        and stage["server_ledger_verified"] is True
-        and stage["requests_verified"] == 1
-        and stage["gate_isolated"] is False
+        and stage["completed_requests_delta"] >= 1
+        and stage["metrics_delta"] >= 1.0
         for stage in dwv["stages"]
     )
     assert not (root / "service-search-owner.json").exists()
@@ -736,7 +691,7 @@ def test_ad_hoc_local_native_vllm_serve_lab_multi_rank_recapture(tmp_path):
         pass
 
 
-def test_native_compound_stage_ledger_and_role_specific_preloads(tmp_path):
+def test_native_compound_worker_preloads_and_create_module_roots(tmp_path):
     root, _, (candidate, _), lease = _native_campaign(tmp_path, compound=True)
     result = _op(
         ScreenServiceCandidates(session=root, candidates=(candidate,)),
@@ -744,33 +699,29 @@ def test_native_compound_stage_ledger_and_role_specific_preloads(tmp_path):
     )
     assert result["status"] == "completed", result
     parent, switched = (row["execution"]["box"] for row in result["attempts"])
-    modules = {"native_fixture", "native_worker", "core@native_fixture", "native_helpers.extra"}
+    modules = {"native_fixture", "native_worker", "native_helpers.extra"}
     details = switched["install"]["details"]
-    assert details["participants"]["core"]["source_hashes"].keys() == {"native_fixture"}
-    assert details["participants"]["workers/rank0"]["source_hashes"].keys() == {
-        "native_worker", "native_fixture", "native_helpers.extra",
-    }
+    assert set(details["participants"]) == {"workers/rank0"}
+    assert details["participants"]["workers/rank0"]["source_hashes"].keys() == modules
     assert details["source_hashes"] == switched["activation"]["modules"]
     assert switched["activation"]["modules"].keys() == modules
     assert switched["activation"]["artifact_id"] != parent["activation"]["artifact_id"]
     assert "native_helpers.extra" not in parent["activation"]["modules"]
     assert switched["check"]["details"]["witnesses"]["native_worker:offset"]["hit"]
-    assert switched["check"]["details"]["witnesses"]["core@native_fixture:core_value"]["hit"]
-    assert details["bindings"]["core@native_fixture"].keys() == {"core_value"}
     assert details["bindings"]["native_fixture"].keys() == {"render_token"}
     assert switched["check"]["details"]["witnesses"]["native_helpers.extra:add_two"]["hit"]
     assert switched["uninstall"]["details"]["source_hashes"] == parent["activation"]["modules"]
     for stage in switched["drain_window_verification"]["stages"]:
-        assert stage["verified"] and stage["server_ledger_verified"]
+        assert stage["verified"] and stage["completed_requests_delta"] >= 1
 
 
-def test_native_vllm_box_search_fails_closed_when_admission_gate_isolated(tmp_path, monkeypatch):
+def test_native_vllm_box_search_fails_closed_when_control_plane_isolated(tmp_path, monkeypatch):
     root, _, (candidate, _), lease = _native_campaign(tmp_path)
     original_finish = NativeVllmBoxSearch.finish_stage
 
     def isolate_before_finish(self, scope, document, deadline, definition):
         if scope is not None and scope[1].startswith("measure-"):
-            (self._lab._socket.parent / "gate.isolated").write_text("fault\n", encoding="utf-8")
+            self._lab.isolate()
         return original_finish(self, scope, document, deadline, definition)
 
     monkeypatch.setattr(NativeVllmBoxSearch, "finish_stage", isolate_before_finish)
@@ -785,27 +736,23 @@ def test_native_vllm_box_search_fails_closed_when_admission_gate_isolated(tmp_pa
     failed = result["attempts"][0]["execution"]
     assert failed["assessment"]["verdict"] == "INCONCLUSIVE"
     assert failed["assessment"]["eligible"] is False
-    assert "admission window is isolated" in failed["assessment"]["reason"]
+    assert "isolated" in failed["assessment"]["reason"]
     batch = (root / result["attempts"][0]["path"]).parent
     assert service_io.read(batch / "service/owner.json")["domain_empty"] is True
     with lease.acquire("cpu-native-device"):
         assert not (root / "service-search-owner.json").exists()
 
 
-@pytest.mark.parametrize("fault", ["missing", "forged", "stale_artifact"])
+@pytest.mark.parametrize("fault", ["missing", "forged"])
 def test_native_vllm_box_search_inconclusive_when_check_passes_but_stage_lacks_window_evidence(
     tmp_path, monkeypatch, fault,
 ):
-    """Box.check() succeeding with gate_isolated=False must NOT verify a stage lacking server
-    ledger request attribution or carrying forged box_requests."""
-    stale_artifact = fault == "stale_artifact"
-    root, _, (candidate, _), lease = _native_campaign(tmp_path, compound=stale_artifact)
-    if stale_artifact:
-        monkeypatch.setenv("TEST_NATIVE_STALE_ARTIFACT", "1")
-    else:
-        monkeypatch.setenv("TEST_NATIVE_SKIP_MEASURE_HTTP", "1")
-        if fault == "forged":
-            monkeypatch.setenv("TEST_NATIVE_FORGE_BOX_REQUESTS", "1")
+    """Box.check() succeeding must NOT verify a stage lacking stage-owned proxy completions
+    or carrying forged client box_requests."""
+    root, _, (candidate, _), lease = _native_campaign(tmp_path)
+    monkeypatch.setenv("TEST_NATIVE_SKIP_MEASURE_HTTP", "1")
+    if fault == "forged":
+        monkeypatch.setenv("TEST_NATIVE_FORGE_BOX_REQUESTS", "1")
     result = _op(
         ScreenServiceCandidates(session=root, candidates=(candidate,)),
         box_search_profiles=None, box_search_lease=lease,
@@ -817,9 +764,7 @@ def test_native_vllm_box_search_inconclusive_when_check_passes_but_stage_lacks_w
     failed = result["attempts"][0]["execution"]
     assert failed["assessment"]["verdict"] == "INCONCLUSIVE"
     assert failed["assessment"]["eligible"] is False
-    assert "native Box" in failed["assessment"]["reason"]
-    if stale_artifact:
-        assert "mismatched native Box request attribution" in failed["assessment"]["reason"]
+    assert "native HTTP Box" in failed["assessment"]["reason"]
     assert failed["box"]["check"]["code"] == "ok"
     assert not any(
         stage.get("stage", "").startswith("measure-") and stage.get("verified") is True
@@ -829,281 +774,6 @@ def test_native_vllm_box_search_inconclusive_when_check_passes_but_stage_lacks_w
     assert service_io.read(batch / "service/owner.json")["domain_empty"] is True
     with lease.acquire("cpu-native-device"):
         assert not (root / "service-search-owner.json").exists()
-
-
-def test_native_admission_stage_ledger_commits_before_terminal_response_frame(
-    tmp_path, monkeypatch,
-):
-    """Server-side ledger attribution must commit before the terminal 2xx frame is delivered,
-    even if the ASGI app suspends before returning, while failures/timeouts/isolation stay 0."""
-    import asyncio
-    import time
-
-    from inferrsi.box.repos.vllm_common.admission import Admission, BoxAdmissionMiddleware
-    from inferrsi.box.repos.vllm_common.core_hook import SOCKET_ENV
-
-    sock = tmp_path / "control.sock"
-    monkeypatch.setenv(SOCKET_ENV, str(sock))
-    gate = Admission(tmp_path)
-    gate.initialize()
-
-    async def exercise():
-        scope = {
-            "type": "http",
-            "method": "POST",
-            "path": "/v1/completions",
-            "headers": [],
-        }
-
-        async def receive():
-            return {"type": "http.request", "body": b"{}"}
-
-        # 1. Immediate return after 200 terminal frame -> 1 verified record.
-        async def immediate_app(_scope, _receive, send):
-            await send({"type": "http.response.start", "status": 200, "headers": []})
-            await send({"type": "http.response.body", "body": b"ok", "more_body": False})
-
-        mw_immediate = BoxAdmissionMiddleware(immediate_app)
-        gate.begin_stage(
-            stage_id="st-immediate", activation_id="act-1", generation=1,
-            limit=1, deadline_epoch=time.time() + 10.0,
-        )
-        sent = []
-
-        async def collect(msg):
-            sent.append(msg)
-
-        await mw_immediate(scope, receive, collect)
-        records = gate.finish_stage("st-immediate")
-        assert len(records) == 1
-        assert records[0]["stage_id"] == "st-immediate"
-        assert records[0]["activation_id"] == "act-1"
-
-        # 2. App suspends AFTER terminal 200 frame while client immediately runs finish_stage().
-        release_app = asyncio.Event()
-        app_suspended = asyncio.Event()
-
-        async def delayed_return_app(_scope, _receive, send):
-            await send({"type": "http.response.start", "status": 200, "headers": []})
-            await send({"type": "http.response.body", "body": b"ok", "more_body": False})
-            app_suspended.set()
-            await release_app.wait()
-
-        async def noop_send(_message):
-            pass
-
-        mw_delayed = BoxAdmissionMiddleware(delayed_return_app)
-        gate.begin_stage(
-            stage_id="st-delayed", activation_id="act-1", generation=1,
-            limit=1, deadline_epoch=time.time() + 10.0,
-        )
-        task = asyncio.create_task(mw_delayed(scope, receive, noop_send))
-        await app_suspended.wait()
-        # Client runs finish_stage BEFORE delayed_return_app returns!
-        delayed_records = gate.finish_stage("st-delayed")
-        release_app.set()
-        await task
-        assert len(delayed_records) == 1
-        assert delayed_records[0]["stage_id"] == "st-delayed"
-
-        # 2b. Concurrent finish_stage() invoked while terminal frame send is still pending waits
-        # boundedly for confirmation and still observes the committed record.
-        import threading
-
-        send_entered = threading.Event()
-        allow_send_return = threading.Event()
-
-        async def slow_send(message):
-            if message.get("type") == "http.response.body" and not message.get("more_body", False):
-                send_entered.set()
-                await asyncio.to_thread(allow_send_return.wait, 5.0)
-
-        gate.begin_stage(
-            stage_id="st-concurrent-finish", activation_id="act-1", generation=1,
-            limit=1, deadline_epoch=time.time() + 10.0,
-        )
-        concurrent_result = {}
-
-        def run_finish():
-            assert send_entered.wait(timeout=5.0)
-            concurrent_result["records"] = gate.finish_stage(
-                "st-concurrent-finish", wait_seconds=2.0,
-            )
-
-        finisher = threading.Thread(target=run_finish)
-        finisher.start()
-        send_task = asyncio.create_task(mw_immediate(scope, receive, slow_send))
-        await asyncio.to_thread(send_entered.wait, 5.0)
-        await asyncio.sleep(0.05)
-        allow_send_return.set()
-        await send_task
-        await asyncio.to_thread(finisher.join, 5.0)
-        assert len(concurrent_result["records"]) == 1
-        assert concurrent_result["records"][0]["stage_id"] == "st-concurrent-finish"
-
-        # 2c. Terminal frame BrokenPipeError MUST NOT consume committed quota; a subsequent
-        # successful 200 request in the same limit=1 window MUST be recorded with its own ID.
-        gate.begin_stage(
-            stage_id="st-broken-then-ok", activation_id="act-1", generation=1,
-            limit=1, deadline_epoch=time.time() + 10.0,
-        )
-        failed_headers = {}
-
-        async def broken_terminal_send(message):
-            if message.get("type") == "http.response.start":
-                for k, v in message["headers"]:
-                    failed_headers[k.decode()] = v.decode()
-            elif (
-                message.get("type") == "http.response.body"
-                and not message.get("more_body", False)
-            ):
-                raise BrokenPipeError("client disconnected on terminal frame")
-
-        with pytest.raises(BrokenPipeError):
-            await mw_immediate(scope, receive, broken_terminal_send)
-        assert "x-inferrsi-box-request-id" in failed_headers
-
-        ok_headers = {}
-
-        async def ok_send(message):
-            if message.get("type") == "http.response.start":
-                for k, v in message["headers"]:
-                    ok_headers[k.decode()] = v.decode()
-
-        await mw_immediate(scope, receive, ok_send)
-        recovered_records = gate.finish_stage("st-broken-then-ok")
-        assert len(recovered_records) == 1
-        assert recovered_records[0]["request_id"] == ok_headers["x-inferrsi-box-request-id"]
-        assert recovered_records[0]["request_id"] != failed_headers["x-inferrsi-box-request-id"]
-
-        # 3. Negative controls: 500 error, exception before terminal frame, expired stage, isolated.
-        async def failing_app(_scope, _receive, send):
-            await send({"type": "http.response.start", "status": 500, "headers": []})
-            await send({"type": "http.response.body", "body": b"err", "more_body": False})
-
-        gate.begin_stage(
-            stage_id="st-500", activation_id="act-1", generation=1,
-            limit=1, deadline_epoch=time.time() + 10.0,
-        )
-        await BoxAdmissionMiddleware(failing_app)(scope, receive, lambda _m: asyncio.sleep(0))
-        assert gate.finish_stage("st-500") == []
-
-        async def crashing_app(_scope, _receive, send):
-            await send({"type": "http.response.start", "status": 200, "headers": []})
-            await send({"type": "http.response.body", "body": b"part", "more_body": True})
-            raise RuntimeError("mid-stream failure")
-
-        gate.begin_stage(
-            stage_id="st-crash", activation_id="act-1", generation=1,
-            limit=1, deadline_epoch=time.time() + 10.0,
-        )
-        with pytest.raises(RuntimeError, match="mid-stream failure"):
-            await BoxAdmissionMiddleware(crashing_app)(scope, receive, lambda _m: asyncio.sleep(0))
-        assert gate.finish_stage("st-crash") == []
-
-        # Expired stage deadline -> 503 and 0 records.
-        gate.begin_stage(
-            stage_id="st-expired", activation_id="act-1", generation=1,
-            limit=1, deadline_epoch=time.time() - 1.0,
-        )
-        expired_msgs = []
-
-        async def collect_expired(msg):
-            expired_msgs.append(msg)
-
-        await mw_immediate(scope, receive, collect_expired)
-        assert expired_msgs[0]["status"] == 503
-        assert gate.finish_stage("st-expired") == []
-
-        # Isolated gate mid-request -> 0 records.
-        async def isolate_mid_request(_scope, _receive, send):
-            await send({"type": "http.response.start", "status": 200, "headers": []})
-            gate.isolate()
-            await send({"type": "http.response.body", "body": b"ok", "more_body": False})
-
-        gate.begin_stage(
-            stage_id="st-isolated", activation_id="act-1", generation=1,
-            limit=1, deadline_epoch=time.time() + 10.0,
-        )
-        await BoxAdmissionMiddleware(isolate_mid_request)(
-            scope, receive, lambda _m: asyncio.sleep(0),
-        )
-        assert gate.finish_stage("st-isolated") == []
-
-    asyncio.run(exercise())
-
-
-@pytest.mark.parametrize("tighter", ["stage", "attempt"])
-def test_native_box_search_finish_stage_caps_wait_to_stage_and_attempt_deadlines(
-    tmp_path, tighter,
-):
-    """finish_stage must cap pending-handoff wait to min(stage_deadline, attempt_end) and reject
-    commits that complete after the frozen deadline."""
-    import time
-    from types import SimpleNamespace
-
-    from inferrsi.box.repos.vllm_common.admission import Admission
-    from inferrsi.harness.executor.serving.box_search import BoxSearchError
-
-    gate = Admission(tmp_path)
-    gate.initialize()
-
-    identity = SimpleNamespace(activation_id="act-near", generation=1)
-    search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
-    search._lab = SimpleNamespace(_socket=tmp_path / "control.sock")
-    search._stage_identity = identity
-    search.box = SimpleNamespace(identity=identity, isolated=False)
-    search._observed_requests = set()
-    search.require_owner = lambda: None
-    search._assert_admission_open = lambda: None
-    search.profile = SimpleNamespace(warmup_requests=1, is_compound=False)
-    search.settings = {"scenarios": [{"requests": 1}], "quality": {"samples": 1}}
-
-    now = time.monotonic()
-    if tighter == "stage":
-        stage_deadline = now + 0.08
-        search.end = now + 30.0
-    else:
-        stage_deadline = now + 30.0
-        search.end = now + 0.08
-
-    scope = search.begin_stage("measure-a", stage_deadline)
-    stage_id = scope[0]
-    ticket = gate.admit_stage_request()
-    assert ticket is not None and not ticket.get("reject")
-    assert gate.begin_stage_commit(ticket, route="/v1/completions", status=200) is True
-
-    definition = {}
-    started = time.monotonic()
-    with pytest.raises(BoxSearchError, match="incomplete native Box stage window"):
-        search.finish_stage(
-            scope,
-            {
-                "box_requests": [{
-                    "stage_id": stage_id,
-                    "activation_id": identity.activation_id,
-                    "request_id": ticket["request_id"],
-                }],
-            },
-            stage_deadline,
-            definition,
-        )
-    elapsed = time.monotonic() - started
-    assert elapsed < 0.8, f"finish_stage waited {elapsed:.3f}s past remaining budget"
-    assert definition["box_request_audit"]["requests"] == []
-    assert gate.confirm_stage_commit(ticket) is False
-
-    # Late confirm after deadline_epoch must also abort even before finish_stage clears the log.
-    gate.begin_stage(
-        stage_id="st-late-confirm", activation_id="act-near", generation=1,
-        limit=1, deadline_epoch=time.time() + 0.05,
-    )
-    late_ticket = gate.admit_stage_request()
-    assert late_ticket is not None and not late_ticket.get("reject")
-    assert gate.begin_stage_commit(late_ticket, route="/v1/completions", status=200) is True
-    time.sleep(0.08)
-    assert gate.confirm_stage_commit(late_ticket) is False
-    assert gate.finish_stage("st-late-confirm", wait_seconds=0.0) == []
 
 
 def test_local_box_search_spec_release_old_validation_forwarding_and_rejects_reuse_graph_pool(
@@ -1315,10 +985,9 @@ def test_native_vllm_box_search_release_old_uninstall_recapture_and_core_only_sk
     finally:
         retire_resident_box(root_res)
 
-    # 2. Compound NativeVllmBoxSearch with release_old=True:
-    #    - Core-only candidate (workers abstain -> no graphs released on install) skips uninstall
-    #      recapture instead of failing with invalid_request.
-    #    - Worker candidate recaptures parent bucket [1] on uninstall and restores cleanly.
+    # 2. Compound worker-only NativeVllmBoxSearch with release_old=True:
+    #    worker candidate releases old graphs on install, replays candidate bucket [1]
+    #    (latency 80.0), and recaptures parent bucket [1] on uninstall cleanly.
     comp_dir = tmp_path / "compound_release_old"
     comp_dir.mkdir()
     repo, protocol, root = (comp_dir / name for name in ("repo", "protocol", "campaign"))
@@ -1334,54 +1003,23 @@ def test_native_vllm_box_search_release_old_uninstall_recapture_and_core_only_sk
     fixture_src = fixture_src.replace(
         "from fake_jit", "import native_worker\nfrom fake_jit"
     ).replace("return value + 1", "return native_worker.offset(value) + 1", 1)
-    (repo / "core_fixture.py").write_text(fixture_src, encoding="utf-8")
     baseline = _commit(repo, "native_fixture.py", fixture_src)
-
-    core_cand = comp_dir / "cand-core-only"
-    _git(repo, "worktree", "add", "--quiet", "--detach", str(core_cand), baseline)
-    _commit(
-        core_cand,
-        "core_fixture.py",
-        fixture_src.replace(
-            "def core_value(value):\n    return value",
-            "def core_value(value):\n    return value + 3",
-        ),
-    )
 
     worker_cand = comp_dir / "cand-worker"
     _git(repo, "worktree", "add", "--quiet", "--detach", str(worker_cand), baseline)
     _commit(worker_cand, "native_worker.py", "def offset(value):\n    return value + 5\n")
 
-    core_cand_after = comp_dir / "cand-core-after"
-    _git(repo, "worktree", "add", "--quiet", "--detach", str(core_cand_after), baseline)
-    _commit(
-        core_cand_after,
-        "core_fixture.py",
-        fixture_src.replace(
-            "def core_value(value):\n    return value",
-            "def core_value(value):\n    return value + 4",
-        ),
-    )
-
-    runtime_dir = comp_dir / "native-runtime"
-    engine_pkg = runtime_dir / "vllm" / "v1" / "engine"
-    engine_pkg.mkdir(parents=True)
-    for pkg in (engine_pkg, engine_pkg.parent, engine_pkg.parent.parent):
-        (pkg / "__init__.py").touch()
-    (engine_pkg / "core.py").write_text(
-        "from native_fixture import EngineCoreProc\n", encoding="utf-8",
-    )
-    (runtime_dir / "sitecustomize.py").write_text(
-        "import os\nos.environ['DOWNSTREAM_SITECUSTOMIZE'] = 'loaded'\n", encoding="utf-8",
-    )
-    executable = runtime_dir / "vllm-cli"
-    executable.write_text(
+    http_cli = comp_dir / "vllm-http-cli"
+    http_cli.write_text(
         f"#!{sys.executable}\n"
-        "import sys\nfrom native_fixture import serve\n"
-        "if __name__ == '__main__':\n    serve(sys.argv[1:])\n",
+        "import sys\n"
+        f"sys.path.append({str(NATIVE_FIXTURE_DIR)!r})\n"
+        "from test_native_http_lab import _serve_public_http\n"
+        "if __name__ == '__main__':\n"
+        "    _serve_public_http(sys.argv[1:])\n",
         encoding="utf-8",
     )
-    executable.chmod(0o700)
+    http_cli.chmod(0o700)
     (protocol / "protocol.py").write_text(_NATIVE_PROTOCOL_SCRIPT, encoding="utf-8")
     base_srv = protocol / "independent_srv.py"
     base_srv.write_text(
@@ -1444,13 +1082,8 @@ def test_native_vllm_box_search_release_old_uninstall_recapture_and_core_only_sk
             {"module": "native_fixture", "module_path": "native_fixture.py",
              "targets": ["render_token"]},
             {"module": "native_worker", "module_path": "native_worker.py"},
-            {"module": "native_fixture", "module_path": "core_fixture.py", "role": "core",
-             "targets": ["core_value"]},
         ],
         "workload": "generate",
-        # Compound parent check validates all enrolled targets on epoch 0, where FakeManager's
-        # startup graphs have no Box capture records yet; _NATIVE_PROTOCOL_SCRIPT still sends
-        # "graph-narrow" for measure/quality requests.
         "workload_input": {"prompt": "eager", "sampling_params": {"max_tokens": 2}},
         "reset_items": ["kv_cache"],
         "warmup_requests": 1,
@@ -1462,7 +1095,7 @@ def test_native_vllm_box_search_release_old_uninstall_recapture_and_core_only_sk
         "native_serve": {
             "backend": "vllm",
             "model": "fixture",
-            "executable": str(executable),
+            "executable": str(http_cli),
             "drain": "quiesce",
             "engine_args": {
                 "worker_extension_cls": "native_fixture.CudaExtension",
@@ -1472,9 +1105,8 @@ def test_native_vllm_box_search_release_old_uninstall_recapture_and_core_only_sk
                 "enable_expert_parallel": True,
             },
             "env": {
-                "PYTHONPATH": os.pathsep.join(map(str, (runtime_dir, SRC_DIR))),
-                "VLLM_SERVER_DEV_MODE": "1",
-                "VLLM_ALLOW_RUNTIME_LORA_UPDATING": "1",
+                "PYTHONPATH": str(SRC_DIR),
+                "BOX_HTTP_FIXTURE_FLAGS": json.dumps({"state_dir": str(comp_dir)}),
             },
         },
     }
@@ -1482,7 +1114,7 @@ def test_native_vllm_box_search_release_old_uninstall_recapture_and_core_only_sk
     atomic_write_json(config_path, configuration)
     instructions = comp_dir / "TASK.md"
     instructions.write_text("Compound release_old uninstall recapture fixture.\n", encoding="utf-8")
-    include = ["native_fixture.py", "fake_jit.py", "core_fixture.py", "native_worker.py"]
+    include = ["native_fixture.py", "fake_jit.py", "native_worker.py"]
     review = service_review(
         root, configuration["conditions"], baseline, configuration, protocol,
         python=sys.executable, evaluation_prefix=[],
@@ -1503,26 +1135,18 @@ def test_native_vllm_box_search_release_old_uninstall_recapture_and_core_only_sk
     lease = DeviceLease(comp_dir / "leases")
 
     res = _op(
-        ScreenServiceCandidates(
-            session=root, candidates=(core_cand, worker_cand, core_cand_after)
-        ),
+        ScreenServiceCandidates(session=root, candidates=(worker_cand,)),
         box_search_profiles=None,
         box_search_lease=lease,
     )
     assert res["status"] == "completed", res
     assert res["source"] == "box_hot_search"
     assert res["cleanup_verified"] is True
-    assert len(res["attempts"]) == 4
-
-    # Core-only attempt: workers abstained -> no install release_old -> uninstall skipped recapture.
-    core_box = res["attempts"][1]["execution"]["box"]
-    assert "graphs" not in core_box["install"]["details"]["participants"]["workers/rank0"]
-    assert "graphs" not in core_box["uninstall"]["details"]["participants"]["workers/rank0"]
-    assert core_box["parent_restored"] is True
+    assert len(res["attempts"]) == 2
 
     # Worker attempt: install released old graphs and replayed candidate bucket [1] (latency 80.0);
     # uninstall recaptured parent bucket [1] instead of leaving graphs released.
-    worker_exec = res["attempts"][2]["execution"]
+    worker_exec = res["attempts"][1]["execution"]
     assert worker_exec["measurements"]["values"]["latency"] == 80.0
     worker_box = worker_exec["box"]
     w_install = worker_box["install"]["details"]["participants"]["workers/rank0"]["graphs"]
@@ -1535,15 +1159,6 @@ def test_native_vllm_box_search_release_old_uninstall_recapture_and_core_only_sk
     assert "graphs_released" not in w_uninstall
     assert "pool_reused" not in w_uninstall
     assert worker_box["parent_restored"] is True
-
-    # Follow-up core-only attempt right after worker uninstall sees parent latency (100.0)
-    # on its graph-narrow measure request and again skips uninstall recapture cleanly.
-    after_exec = res["attempts"][3]["execution"]
-    assert after_exec["measurements"]["values"]["latency"] == 100.0
-    after_box = after_exec["box"]
-    assert "graphs" not in after_box["install"]["details"]["participants"]["workers/rank0"]
-    assert "graphs" not in after_box["uninstall"]["details"]["participants"]["workers/rank0"]
-    assert after_box["parent_restored"] is True
 
     # 3. Direct unit checks for NativeVllmBoxSearch._uninstall_kwargs (sizes=None and top-level).
     from types import SimpleNamespace
@@ -1922,25 +1537,20 @@ def test_native_http_control_plane_spec_validation_and_stage_accounting(tmp_path
         return local_box_search_spec(tmp_path, plan, parent, (parent,))
 
     default_spec = parse(base_local)
-    explicit_strict = json.loads(json.dumps(base_local))
-    explicit_strict["native_serve"]["control_plane"] = "core_hook_strict"
-    strict_spec = parse(explicit_strict)
-    assert default_spec is not None and strict_spec is not None
-    assert "control_plane" not in default_spec.native_serve
-    assert "control_plane" not in strict_spec.native_serve
-    assert default_spec.native_serve == strict_spec.native_serve
-
     http_local = json.loads(json.dumps(base_local))
     http_local["native_serve"]["control_plane"] = "native_http"
     http_spec = parse(http_local)
-    assert http_spec is not None
+    assert default_spec is not None and http_spec is not None
+    assert default_spec.native_serve["control_plane"] == "native_http"
     assert http_spec.native_serve["control_plane"] == "native_http"
-    assert http_spec.registration != default_spec.registration
+    assert default_spec.native_serve == http_spec.native_serve
     assert _reconstruct_spec("local", asdict(http_spec)) == http_spec
 
-    # Fail-closed rejections: unknown control_plane, step_gap, core role.
+    # Fail-closed rejections: retired core_hook_strict, unknown control_plane, step_gap, core role.
     for bad_ns in (
+        {"control_plane": "core_hook_strict"},
         {"control_plane": "unknown"},
+        {"drain": "step_gap"},
         {"control_plane": "native_http", "drain": "step_gap"},
     ):
         mutated = json.loads(json.dumps(base_local))
@@ -1960,7 +1570,14 @@ def test_native_http_control_plane_spec_validation_and_stage_accounting(tmp_path
     ]
     assert parse(compound_core) is None
 
-    with pytest.raises(ValueError, match="step_gap"):
+    with pytest.raises(ValueError, match="control_plane must be native_http"):
+        LocalBoxSearchSpec(
+            **{
+                **asdict(http_spec),
+                "native_serve": {**http_spec.native_serve, "control_plane": "core_hook_strict"},
+            }
+        )
+    with pytest.raises(ValueError, match="drain='quiesce'"):
         LocalBoxSearchSpec(
             **{
                 **asdict(http_spec),

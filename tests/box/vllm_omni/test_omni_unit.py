@@ -519,7 +519,7 @@ def test_omni_startup_wiring_attaches_admission_middleware_to_empty_asgi_app(tmp
         [
             "import asyncio, importlib, json, os, sys",
             "from pathlib import Path",
-            "from inferrsi.box.repos.vllm_common.admission import WINDOW_HEADER, Admission",
+            "from inferrsi.box.repos.vllm_omni.admission import WINDOW_HEADER, Admission",
             "from inferrsi.box.repos.vllm_omni.admission import ADMITTED_HEADER",
             "from inferrsi.box.repos.vllm_omni.engine_hook import SOCKET_ENV",
             "",

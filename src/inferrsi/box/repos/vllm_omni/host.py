@@ -23,8 +23,8 @@ from ...protocol import (
     fields,
     receipt,
 )
-from ..vllm_common.admission import Admission
-from ..vllm_common.host import read_frame, write_ready
+from ..vllm_common.owned import read_frame, write_ready
+from .admission import Admission
 from .config import VllmOmniConfig, parse_omni_workload
 from .engine_hook import remaining
 

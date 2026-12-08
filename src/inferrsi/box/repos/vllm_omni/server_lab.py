@@ -25,9 +25,8 @@ from ...protocol import (
     decode,
     encode,
 )
-from ..vllm_common.admission import WINDOW_HEADER, Admission
-from ..vllm_common.host import read_frame
-from ..vllm_common.owned import OwnedLab
+from ..vllm_common.owned import OwnedLab, read_frame
+from .admission import WINDOW_HEADER, Admission
 from .config import VllmOmniConfig, extension_for_device_prefix, parse_omni_workload
 from .engine_hook import remaining
 

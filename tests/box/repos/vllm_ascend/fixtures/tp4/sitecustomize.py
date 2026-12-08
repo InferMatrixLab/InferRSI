@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from time import monotonic, sleep
 
-if os.environ.get("INFERRSI_BOX_SOCKET") and os.environ.get("BOX_TEST_RANK_STALL") == "1":
+if os.environ.get("VLLM_SERVER_DEV_MODE") == "1" and os.environ.get("BOX_TEST_RANK_STALL") == "1":
     from inferrsi.box.protocol import Command
     from inferrsi.box.repos.vllm_common.worker_base import WorkerService
 
