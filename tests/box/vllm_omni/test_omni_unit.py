@@ -58,6 +58,7 @@ def _worker(**overrides):
         allgather_degree=allgather,
         cfg_parallel_size=cfg,
         use_hsdp=overrides.pop("hsdp", False),
+        world_size=overrides.pop("world_size", None),
     )
     od_config = SimpleNamespace(
         stage_id=overrides.pop("stage_id", 0),
@@ -195,7 +196,7 @@ def test_topology_guard_refuses_layouts_outside_single_replica_scope():
             {"num_gpus": 8, "usp": 2, "ring": 2, "allgather": 2, "sp": 8},
             "cannot be composed with ring",
         ),
-        ({"num_gpus": 2, "hsdp": True}, "HSDP shards weights"),
+        ({"num_gpus": 2, "hsdp": True, "dp": 1}, "resolved parallel world_size"),
         ({"num_gpus": 4, "dp": 1}, "does not match num_gpus"),
     )
     for layout, reason in cases:
@@ -781,3 +782,183 @@ def test_diffusion_worker_enforces_allowed_targets_on_created_modules(tmp_path, 
             if name == pkg or name.startswith(f"{pkg}."):
                 sys.modules.pop(name, None)
         importlib.invalidate_caches()
+
+
+def test_topology_guard_admits_hsdp_with_dp_one_and_resolved_world_size():
+    for layout in (
+        {"num_gpus": 4, "hsdp": True, "world_size": 4, "dp": 1},
+        {"num_gpus": 8, "hsdp": True, "world_size": 8, "dp": 1},
+        {"num_gpus": 4, "hsdp": True, "world_size": 4, "dp": 1, "usp": 4, "sp": 4},
+    ):
+        worker = _worker(**layout)
+        validate_eager_diffusion_worker(
+            worker,
+            expected_num_gpus=layout["num_gpus"],
+            visible_device_count=8,
+        )
+        dimensions = diffusion_parallel_dimensions(worker.od_config)
+        assert dimensions["data_parallel_size"] == 1
+
+
+def test_topology_guard_refuses_hsdp_outside_the_single_replica_rule():
+    cases = (
+        (
+            {"num_gpus": 4, "hsdp": True, "world_size": 4, "dp": 1, "cfg": 2},
+            "cfg_parallel_size 1",
+        ),
+        (
+            {"num_gpus": 4, "hsdp": True, "world_size": 4, "dp": 2},
+            "data_parallel_size 1",
+        ),
+        (
+            {"num_gpus": 4, "hsdp": True, "world_size": 2, "dp": 1},
+            "does not match num_gpus",
+        ),
+        (
+            {"num_gpus": 4, "hsdp": True, "world_size": "auto", "dp": 1},
+            "resolved parallel world_size",
+        ),
+    )
+    for layout, reason in cases:
+        with pytest.raises(BoxError) as exc_info:
+            validate_eager_diffusion_worker(
+                _worker(**layout),
+                expected_num_gpus=layout["num_gpus"],
+                visible_device_count=8,
+            )
+        assert exc_info.value.code == "restart_required"
+        assert reason in str(exc_info.value)
+
+
+def test_backend_selection_resolves_cuda_and_refuses_unknown_prefix():
+    from inferrsi.box.repos.vllm_omni.backend import (
+        AscendDiffusionBackend,
+        CudaDiffusionBackend,
+        resolve_diffusion_backend,
+    )
+
+    assert isinstance(resolve_diffusion_backend("npu"), AscendDiffusionBackend)
+    assert isinstance(resolve_diffusion_backend("cuda"), CudaDiffusionBackend)
+    assert resolve_diffusion_backend("cuda").device_prefix == "cuda"
+    with pytest.raises(BoxError) as exc_info:
+        resolve_diffusion_backend("xpu")
+    assert exc_info.value.code == "restart_required"
+
+
+def test_cuda_backend_validates_worker_and_refuses_npu_device(monkeypatch):
+    from types import ModuleType
+
+    from inferrsi.box.repos.vllm_omni.backend import CudaDiffusionBackend
+
+    module = ModuleType("vllm_omni.diffusion.worker.diffusion_worker")
+
+    class DiffusionWorker:
+        pass
+
+    module.DiffusionWorker = DiffusionWorker
+    for name in ("vllm_omni", "vllm_omni.diffusion", "vllm_omni.diffusion.worker"):
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    monkeypatch.setitem(sys.modules, "vllm_omni.diffusion.worker.diffusion_worker", module)
+
+    class _Cuda:
+        @staticmethod
+        def device_count():
+            return 4
+
+    config = VllmOmniConfig(model="demo")
+
+    good = DiffusionWorker()
+    good.__dict__.update(_worker(device_type="cuda").__dict__)
+    CudaDiffusionBackend(cuda=_Cuda).validate_worker(good, config)
+
+    bad = DiffusionWorker()
+    bad.__dict__.update(_worker().__dict__)
+    with pytest.raises(BoxError) as exc_info:
+        CudaDiffusionBackend(cuda=_Cuda).validate_worker(bad, config)
+    assert exc_info.value.code == "restart_required"
+
+
+
+def test_patch_keeps_wrapped_module_instance_state(tmp_path, monkeypatch):
+    """Box replaces a declared method inside a wrapped module; it never reproxies the instance.
+
+    A real FSDP2 ``fully_shard`` run needs torch, which is not a CI dependency of this suite, so the
+    wrapper is modelled structurally: instance attributes and a registered pre-forward callback must
+    survive install, commit, uninstall and rollback untouched.
+    """
+    pkg = "omni_wrapped_policy_pkg"
+    pkg_dir = tmp_path / pkg
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    base = chr(10).join(
+        [
+            "class Block:",
+            "    def forward_step(self, x):",
+            "        return x + 1",
+            "",
+        ]
+    )
+    (pkg_dir / "block.py").write_text(base, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    importlib.invalidate_caches()
+    importlib.import_module(pkg)
+    block = importlib.import_module(f"{pkg}.block")
+
+    instance = block.Block()
+    instance._fsdp_wrapped = True
+    instance._fsdp_params = {"shard": 4, "replicate": 1}
+    calls = []
+    instance._pre_forward_hooks = [lambda value: calls.append(value)]
+    before_attrs = dict(instance.__dict__)
+    before_id = id(instance)
+
+    cfg = VllmOmniConfig(model="demo", module_prefixes=(f"{pkg}.",))
+    backend = SimpleNamespace(
+        validate_worker=lambda worker, config: None,
+        device_context=lambda worker: nullcontext(),
+        synchronize=lambda worker: None,
+    )
+    identity = Identity("inst", "lease-1", "stage0-rank0", 0, "act-0")
+    service = DiffusionWorkerService(_worker(), backend, cfg, identity)
+    current = service.endpoint.identity
+    patched = PatchSpec(
+        patch_id="p-wrapped",
+        module=f"{pkg}.block",
+        instance_id=current.instance_id,
+        generation=current.generation,
+        base_hash=source_hash(base),
+        targets=("Block.forward_step",),
+        source=base.replace("+ 1", "+ 7"),
+    )
+    cmd = Command("install", "tx-wrapped", "tx-wrapped", monotonic() + 30.0, current, patched.payload())
+    assert service.prepare(cmd) == {"authorized": "tx-wrapped"}
+    assert decode(service.group_commit(cmd))["code"] == "ok"
+    assert service.group_finalize(cmd) is True
+
+    assert id(instance) == before_id
+    assert instance.__dict__ == before_attrs
+    assert instance._fsdp_wrapped is True
+    assert instance._fsdp_params == {"shard": 4, "replicate": 1}
+    assert instance.forward_step(2) == 9
+    for hook in instance._pre_forward_hooks:
+        hook(instance.forward_step(0))
+    assert calls == [7]
+
+    undo = Command(
+        "uninstall",
+        "tx-wrapped-undo",
+        "tx-wrapped-undo",
+        monotonic() + 30.0,
+        service.endpoint.identity,
+        {"patch_id": "p-wrapped"},
+    )
+    assert service.prepare(undo) == {"authorized": "tx-wrapped-undo"}
+    assert decode(service.group_commit(undo))["code"] == "ok"
+    assert service.group_finalize(undo) is True
+    assert instance.__dict__ == before_attrs
+    assert instance.forward_step(2) == 3
+
+    for name in (pkg, f"{pkg}.block"):
+        sys.modules.pop(name, None)
+    importlib.invalidate_caches()

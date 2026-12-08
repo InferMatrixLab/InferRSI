@@ -12,6 +12,22 @@ from typing import Any
 from ...protocol import BoxError, Command, fields, identifier
 
 WORKER_EXTENSION_CLS = "inferrsi.box.repos.vllm_omni.worker.AscendDiffusionWorkerExtension"
+BACKEND_EXTENSION_CLS = {
+    "npu": WORKER_EXTENSION_CLS,
+    "cuda": "inferrsi.box.repos.vllm_omni.worker.CudaDiffusionWorkerExtension",
+}
+
+
+def worker_extension_cls(device_prefix: str) -> str:
+    """Resolve the worker extension for a device prefix the worker bound at runtime."""
+    try:
+        return BACKEND_EXTENSION_CLS[device_prefix]
+    except KeyError:
+        raise BoxError(
+            "restart_required",
+            f"no vLLM-Omni Box worker extension for device prefix {device_prefix!r}",
+        ) from None
+
 DEFAULT_MODULE_PREFIXES = ("vllm_omni.", "vllm_ascend.", "vllm.")
 DEFAULT_DISTRIBUTIONS = ("vllm-omni", "vllm", "vllm-ascend", "torch", "torch-npu", "mindiesd")
 WORKLOADS = ("video_sync", "models")
@@ -131,14 +147,22 @@ class VllmOmniConfig:
         for name, value in normalized.items():
             object.__setattr__(self, name, value)
 
-    def effective_engine_args(self) -> dict[str, Any]:
-        """Merge caller overrides over eager diffusion defaults."""
+    def effective_engine_args(self, device_prefix: str | None = None) -> dict[str, Any]:
+        """Merge caller overrides over eager diffusion defaults.
+
+        ``device_prefix`` is resolved by the worker process, which is the only place the device is
+        known; ``WORKER_EXTENSION_CLS`` stays the module-level Ascend default.
+        """
         merged: dict[str, Any] = {
             "model": self.model,
             "enforce_eager": True,
             "num_gpus": 1,
             "distributed_executor_backend": "mp",
-            "worker_extension_cls": WORKER_EXTENSION_CLS,
+            "worker_extension_cls": (
+                worker_extension_cls(device_prefix)
+                if device_prefix is not None
+                else WORKER_EXTENSION_CLS
+            ),
             "diffusion_use_graph": False,
         }
         merged.update(self.engine_args)

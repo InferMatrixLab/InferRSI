@@ -142,11 +142,7 @@ def validate_diffusion_topology(od_config: Any, expected_num_gpus: int) -> dict[
             )
         return diffusion_parallel_dimensions(od_config)
     if bool(getattr(parallel, "use_hsdp", False)):
-        raise BoxError(
-            "restart_required",
-            "HSDP shards weights across ranks, so the eager patch pilot cannot assume "
-            "full weights on every rank",
-        )
+        return _validate_hsdp_topology(od_config, parallel, expected_num_gpus)
     dimensions = diffusion_parallel_dimensions(od_config)
     non_dp = 1
     for name in _NON_DP_FACTORS:
@@ -168,6 +164,44 @@ def validate_diffusion_topology(od_config: Any, expected_num_gpus: int) -> dict[
             "restart_required",
             f"data_parallel_size {replica} is not admitted: one stage patches one replica, "
             "so request routing and the witness policy stay single-replica",
+        )
+    return dimensions
+
+
+def _validate_hsdp_topology(
+    od_config: Any, parallel: Any, expected_num_gpus: int
+) -> dict[str, int]:
+    """Admit HSDP only as a single replica whose resolved world size covers every visible GPU.
+
+    The pinned upstream revision resolves ``world_size`` in
+    ``DiffusionParallelConfig.__post_init__`` and replaces the ``-1`` auto-calculate sentinel in
+    place, so Box reads the resolved value instead of re-multiplying the configured shard and
+    replicate factors. An unresolved value is refused rather than inferred.
+    """
+    dimensions = diffusion_parallel_dimensions(od_config)
+    if dimensions["data_parallel_size"] != 1:
+        raise BoxError(
+            "restart_required",
+            "HSDP is admitted only with data_parallel_size 1; multi-DP stays outside the "
+            "single-replica routing and witness policy",
+        )
+    if dimensions["cfg_parallel_size"] != 1:
+        raise BoxError(
+            "restart_required",
+            "HSDP is admitted only with cfg_parallel_size 1: two CFG branches exceed the "
+            "single-replica routing and witness policy",
+        )
+    world_size = getattr(parallel, "world_size", None)
+    if type(world_size) is not int or world_size < 1:
+        raise BoxError(
+            "restart_required",
+            "HSDP needs the resolved parallel world_size on the pinned vLLM-Omni revision; "
+            "an unresolved factor is refused rather than inferred",
+        )
+    if world_size != expected_num_gpus:
+        raise BoxError(
+            "restart_required",
+            f"HSDP world size {world_size} does not match num_gpus {expected_num_gpus}",
         )
     return dimensions
 

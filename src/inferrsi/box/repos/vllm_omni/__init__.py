@@ -1,7 +1,7 @@
-"""vLLM-Omni Diffusion Box adapter for Ascend NPU."""
+"""vLLM-Omni Diffusion Box adapter for Ascend NPU and CUDA GPUs."""
 
 from .admission import OmniBoxAdmissionMiddleware
-from .backend import AscendDiffusionBackend
+from .backend import AscendDiffusionBackend, CudaDiffusionBackend
 from .config import (
     DEFAULT_DISTRIBUTIONS,
     DEFAULT_MODULE_PREFIXES,
@@ -19,6 +19,7 @@ from .graphs import (
 from .server_lab import NativeOmniServeLab, encode_multipart_form
 from .worker import (
     AscendDiffusionWorkerExtension,
+    CudaDiffusionWorkerExtension,
     DiffusionWorkerExtension,
     DiffusionWorkerService,
 )
@@ -26,6 +27,8 @@ from .worker import (
 __all__ = [
     "AscendDiffusionBackend",
     "AscendDiffusionWorkerExtension",
+    "CudaDiffusionBackend",
+    "CudaDiffusionWorkerExtension",
     "DEFAULT_DISTRIBUTIONS",
     "DEFAULT_MODULE_PREFIXES",
     "DiffusionWorkerExtension",
