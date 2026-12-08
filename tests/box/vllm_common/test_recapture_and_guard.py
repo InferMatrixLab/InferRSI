@@ -1864,3 +1864,148 @@ def test_participants_mutation_receipt_checks_managed_graphs_agreement():
     with pytest.raises(BoxError, match="invalid managed_graphs") as exc:
         group._mutation_receipt(command, frames, replies, "ok", settled)
     assert exc.value.code == "in_doubt"
+
+
+def test_recapture_and_extend_preserve_bounded_rebuild_error_details():
+    from time import monotonic
+
+    class FaultBackend(FakeCudaBackend):
+        def memory(self):
+            return {"allocated": 100}
+
+        @property
+        def npu(self):
+            return SimpleNamespace(graph_pool_handle=lambda: object(), empty_cache=lambda: None)
+
+    class TwoBucketManager:
+        def __init__(self):
+            self.pool = object()
+            self.graphs = {
+                FakeDescriptor("FULL", 1, 1): Captured(1),
+                FakeDescriptor("FULL", 2, 2): Captured(2),
+            }
+            self._graphs_captured = True
+
+        def dispatch(self, num_tokens, batch_size):
+            for desc in self.graphs:
+                if desc.num_tokens == num_tokens:
+                    return desc
+            return FakeDescriptor("NONE", num_tokens, batch_size)
+
+        def run_fullgraph(self, desc):
+            return self.graphs[desc].value
+
+    class FaultEngine(FakeGraphEngine):
+        def __init__(self):
+            super().__init__(FaultBackend(), SimpleNamespace(synchronize_device=lambda: None))
+            self.manager = TwoBucketManager()
+            self.descriptors = frozenset(self.manager.graphs)
+            self.params = SimpleNamespace(
+                **{
+                    name: {1: [object()], 2: [object()]}
+                    for name in ("events", "workspaces", "handles", "attn_params")
+                }
+            )
+            self.pool = self.manager.pool
+            self.injected_error: Exception | None = None
+
+        def capture(self, desc):
+            if self.injected_error is not None:
+                raise self.injected_error
+            self.manager.graphs[desc] = Captured(10 + desc.num_tokens)
+            self.manager._graphs_captured = True
+
+    engine = FaultEngine()
+    graphs = Recapture(engine)
+    desc_1 = next(d for d in graphs.descriptors if d.num_tokens == 1)
+    desc_2 = next(d for d in graphs.descriptors if d.num_tokens == 2)
+
+    # 1. Arbitrary multiline RuntimeError preserves type + collapsed single-line message.
+    engine.injected_error = RuntimeError(
+        "NPUCachingAllocator.cpp:2208:\n  it->second->use_count > 0"
+    )
+    with pytest.raises(BoxError) as exc:
+        graphs.rebuild((desc_1,), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    assert (
+        str(exc.value)
+        == "graph recapture did not complete: RuntimeError: "
+        "NPUCachingAllocator.cpp:2208: it->second->use_count > 0"
+    )
+    assert "\n" not in str(exc.value)
+
+    # 2. Empty-message exception still preserves exception class name.
+    engine.injected_error = RuntimeError("   \n\t ")
+    with pytest.raises(BoxError) as exc:
+        graphs.rebuild((desc_1,), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    assert str(exc.value) == "graph recapture did not complete: RuntimeError"
+
+    # 3. Oversized exception messages are truncated to a bounded single-line detail.
+    engine.injected_error = RuntimeError("z" * 600)
+    with pytest.raises(BoxError) as exc:
+        graphs.rebuild((desc_1,), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    assert str(exc.value).startswith("graph recapture did not complete: RuntimeError: ")
+    assert str(exc.value).endswith("...")
+    assert len(str(exc.value)) <= len("graph recapture did not complete: ") + 240
+
+    # 4. Specific BoxError("rebuild_failed", reason) is preserved instead of overwritten;
+    #    blank rebuild_failed falls back to the generic prefix; other BoxError codes are retained.
+    engine.injected_error = BoxError(
+        "rebuild_failed", "vllm_ascend.worker.v2.utils.communicator_switch must be callable"
+    )
+    with pytest.raises(BoxError) as exc:
+        graphs.rebuild((desc_1,), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    assert str(exc.value) == "vllm_ascend.worker.v2.utils.communicator_switch must be callable"
+
+    engine.injected_error = BoxError("rebuild_failed", "   ")
+    with pytest.raises(BoxError) as exc:
+        graphs.rebuild((desc_1,), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    assert str(exc.value) == "graph recapture did not complete"
+
+    engine.injected_error = BoxError("unsafe_point", "worker busy")
+    with pytest.raises(BoxError) as exc:
+        graphs.rebuild((desc_1,), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    assert str(exc.value) == "graph recapture did not complete: unsafe_point: worker busy"
+
+    # 5. BoxError("in_doubt", ...) and TimeoutError still propagate unchanged.
+    engine.injected_error = BoxError("in_doubt", "graph state corrupted")
+    with pytest.raises(BoxError, match="graph state corrupted") as exc:
+        graphs.rebuild((desc_1,), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "in_doubt"
+
+    engine.injected_error = TimeoutError("capture timed out")
+    with pytest.raises(TimeoutError, match="capture timed out"):
+        graphs.rebuild((desc_1,), (TARGET,), monotonic() + 5)
+
+    # 6. Recapture.extend() uses the same bounded diagnostics and pass-through rules.
+    engine.injected_error = None
+    graphs.rebuild((desc_1,), (TARGET,), monotonic() + 5)
+
+    engine.injected_error = RuntimeError("CUDA out of memory\nduring extend")
+    with pytest.raises(BoxError) as exc:
+        graphs.extend((desc_2,), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    assert str(exc.value) == (
+        "graph extend did not complete: RuntimeError: CUDA out of memory during extend"
+    )
+
+    engine.injected_error = BoxError("rebuild_failed", "extend capture did not publish descriptor")
+    with pytest.raises(BoxError) as exc:
+        graphs.extend((desc_2,), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "rebuild_failed"
+    assert str(exc.value) == "extend capture did not publish descriptor"
+
+    engine.injected_error = TimeoutError("extend timed out")
+    with pytest.raises(TimeoutError, match="extend timed out"):
+        graphs.extend((desc_2,), (TARGET,), monotonic() + 5)
+
+    engine.injected_error = BoxError("in_doubt", "extend corrupted state")
+    with pytest.raises(BoxError, match="extend corrupted state") as exc:
+        graphs.extend((desc_2,), (TARGET,), monotonic() + 5)
+    assert exc.value.code == "in_doubt"
+
