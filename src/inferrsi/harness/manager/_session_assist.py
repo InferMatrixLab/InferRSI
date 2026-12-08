@@ -34,14 +34,23 @@ def _text(value, byte_limit):
     return value
 
 
-def _consult(provider, question, sources):
+def _consult(provider, question, sources, *, measurement):
     # Only text actually sent in this call is eligible for citation.
     exposed = [body.encode()[:4096].decode("utf-8", errors="ignore") for _, body in sources]
-    if not any(text.strip() for text in exposed):
-        return {"status": "no_evidence"}
-    reply = provider("advise", {"question": question, "excerpts": list(exposed)})
+    has_evidence = any(text.strip() for text in exposed)
+    details = {}
+    if measurement is not None:
+        input_bytes = len(measurement.encode())
+        sent = exposed[0].encode() if has_evidence else b""
+        details["measurement"] = {
+            "input_bytes": input_bytes, "sent_bytes": len(sent),
+            "sent_sha256": sha256(sent).hexdigest(), "truncated": len(sent) < input_bytes,
+        }
+    reply = None
+    if has_evidence:
+        reply = provider("advise", {"question": question, "excerpts": exposed})
     if reply is None:
-        return {"status": "no_evidence"}
+        return {"status": "no_evidence", **details}
     if not isinstance(reply, dict):
         raise ValueError("Expected an advice response")
     index = reply.get("excerpt")
@@ -51,7 +60,7 @@ def _consult(provider, question, sources):
     start = exposed[index].encode().find(quote.encode())
     if start < 0:
         raise ValueError("Quote was not in the delivered excerpt")
-    return {"status": "advice", "suggestion": _text(reply.get("suggestion"), 2048),
+    return {**details, "status": "advice", "suggestion": _text(reply.get("suggestion"), 2048),
             "citation": {**sources[index][0], "start_byte": start,
                          "end_byte": start + len(quote.encode()), "quote": quote}}
 
@@ -111,6 +120,6 @@ def consult_session(root, question, *, provider=None, measurement=None, find=Non
         sources = [({"kind": "caller_measurement", "sha256": sha256(text.encode()).hexdigest()},
                     text)]
     check_scope()
-    result = _consult(provider, question, sources)
+    result = _consult(provider, question, sources, measurement=measurement)
     check_scope()
     return {**result, "scope": scope}

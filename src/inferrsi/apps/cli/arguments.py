@@ -1176,7 +1176,8 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         consult.add_argument("--api-key-env", help="Credential variable for HTTPS endpoints "
                              "(default: OPENAI_API_KEY)")
         if role == "analysis":
-            consult.add_argument("--measurement", required=True, help="Measurement summary text")
+            consult.add_argument("--measurement", required=True, help="Up to 64 KiB of UTF-8 text. "
+                                 "The assistant receives at most the first 4 KiB.")
 
     evidence = commands.add_parser("evidence", help="Manage manual optimization evidence")
     actions = evidence.add_subparsers(dest="evidence_action", required=True)

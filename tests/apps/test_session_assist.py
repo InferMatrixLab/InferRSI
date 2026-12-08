@@ -69,10 +69,36 @@ def test_analysis_is_advisory_and_uses_bytes(session, assist):
         return {"excerpt": 0, "quote": "copy 8 ms", "suggestion": "Check copy overlap."}
 
     result = assist(session, "What should I test?", measurement, provider=provider)
+    assert result["measurement"] == {
+        "input_bytes": len(measurement.encode()), "sent_bytes": len(measurement.encode()),
+        "sent_sha256": hashlib.sha256(measurement.encode()).hexdigest(), "truncated": False,
+    }
     cite = result["citation"]
     assert cite["sha256"] == hashlib.sha256(measurement.encode()).hexdigest()
     assert measurement.encode()[cite["start_byte"]:cite["end_byte"]] == b"copy 8 ms"
     assert (session / "state.json").read_bytes() == before
+
+
+@pytest.mark.parametrize(("prefix", "suffix"), [
+    ("a" * 4093 + "测", ""),        # Last code point ends exactly at byte 4096.
+    ("a" * 4095, "测量结果"),       # The next code point would straddle the boundary.
+    (" " * 4096, "measurement"),    # No usable evidence in the prefix.
+])
+def test_analysis_reports_bytes_sent_even_without_advice(session, assist, prefix, suffix):
+    calls = []
+
+    def abstain(stage, payload):
+        calls.append(payload["excerpts"])
+
+    measurement = prefix + suffix
+    result = assist(session, "What was measured?", measurement, provider=abstain)
+    assert calls == ([[prefix]] if prefix.strip() else [])
+    delivered = prefix.encode() if calls else b""
+    assert result["status"] == "no_evidence"
+    assert result["measurement"] == {
+        "input_bytes": len(measurement.encode()), "sent_bytes": len(delivered),
+        "sent_sha256": hashlib.sha256(delivered).hexdigest(), "truncated": bool(suffix),
+    }
 
 
 def test_analysis_rejects_invented_quote_and_can_abstain(session, capsys, assist):
