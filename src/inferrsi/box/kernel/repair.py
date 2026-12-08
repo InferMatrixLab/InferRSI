@@ -621,6 +621,7 @@ class InstanceRepair:
             self.modules,
             inherited_fields=self.inherited_fields,
             parent_init=self.parent_init,
+            adding_init=self.adding_init,
         )
 
     def _derived_order(self, kind):

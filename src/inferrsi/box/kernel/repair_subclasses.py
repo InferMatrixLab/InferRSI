@@ -237,12 +237,22 @@ def _delegation(stmt, function, node, cls, next_owner):
     )
 
 
-def verify_subclass(kind, owner, fields, modules, *, inherited_fields, parent_init):
+def verify_subclass(kind, owner, fields, modules, *, inherited_fields, parent_init, adding_init):
     """Return the derived fields stored before and after the repaired initializer."""
     if type(kind) is not type:
         syntax.reject("constructor repair requires an ordinary source class")
     mro = repair._mro(kind)
     stop = next(i for i, base in enumerate(mro) if base is owner)
+    base_init, base_function, base_code = parent_init
+    if adding_init:
+        # A derived MRO can place another initializer before the verified parent.
+        inherited = next(
+            space["__init__"]
+            for cls in mro[stop + 1 :]
+            if "__init__" in (space := syntax.raw_namespace(cls))
+        )
+        if inherited is not base_function:
+            syntax.reject("derived class changes the thin constructor's inherited initializer")
     derived = mro[:stop]
     extra = [base for base in mro if all(base is not old for old in repair._mro(owner))]
     if (
@@ -315,10 +325,11 @@ def verify_subclass(kind, owner, fields, modules, *, inherited_fields, parent_in
                     following.append(target)
         suffix_fields[0:0] = following
     if suffix_fields:
-        init, function, code = parent_init
-        receiver = (init.args.posonlyargs + init.args.args)[0].arg
+        receiver = (base_init.args.posonlyargs + base_init.args.args)[0].arg
         if any("__new__" in syntax.raw_namespace(cls) for cls in mro if cls is not object):
             syntax.reject("derived field order needs ordinary instance allocation")
         # A parent helper could have created a suffix key before control returned.
-        repair._check_independent(init.body, receiver, kind, suffix_fields, function, code, ())
+        repair._check_independent(
+            base_init.body, receiver, kind, suffix_fields, base_function, base_code, ()
+        )
     return tuple(prefix_fields), tuple(suffix_fields)

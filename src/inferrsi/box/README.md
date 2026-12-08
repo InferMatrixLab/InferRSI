@@ -160,8 +160,11 @@ and derived constructor frames before changing or removing a patch.
 
 A class that inherits a source-backed Python initializer can add a thin
 `__init__` that forwards the original arguments to `super().__init__` and then
-assigns new fields. Uninstall removes the method, restores inherited dispatch,
-and removes the new fields on both preexisting and newly constructed instances.
+assigns new fields. The inherited initializer must return only `None` on normal
+exits, and `super()` in the thin initializer must reach the same verified parent
+function for every enrolled subclass. Uninstall removes the method, restores
+inherited dispatch, and removes the new fields on both preexisting and newly
+constructed instances.
 A retained reference to the added constructor makes reversal indeterminate on
 uninstall, failed installation and multi-rank rollback.
 Unverified classes, ambiguous forwarding, overlapping constructor edits, custom

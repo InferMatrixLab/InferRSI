@@ -2,6 +2,7 @@
 
 import ast
 from copy import copy
+from inspect import CO_GENERATOR
 from types import FunctionType
 
 from . import syntax
@@ -90,7 +91,23 @@ def _inherited(owner, modules):
     if parent is object:
         syntax.reject("thin constructor needs a source-backed parent initializer")
     parent_managed, definition, compiled = class_source(parent, modules)
-    return managed, constructor_source(parent_managed, definition, compiled, parent)
+    function, original = constructor_source(parent_managed, definition, compiled, parent)
+    # The wrapper discards the result, which Python otherwise checks during construction.
+    if function.__code__.co_flags & CO_GENERATOR:
+        syntax.reject("thin constructor cannot wrap an inherited generator initializer")
+    pending = list(original.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if (
+            isinstance(node, ast.Return)
+            and node.value is not None
+            and not (isinstance(node.value, ast.Constant) and node.value.value is None)
+        ):
+            syntax.reject("inherited initializer must return only None")
+        pending.extend(ast.iter_child_nodes(node))
+    return managed, (function, original)
 
 
 def thin_constructor(owner, after, modules, code, declared):
