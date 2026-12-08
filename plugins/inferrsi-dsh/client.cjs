@@ -1,10 +1,20 @@
 const React = require('react');
-const { buildPrompt, taskDefaults, taskYamlTemplate, readTaskYaml, yamlSizeLimit } = require('./form.cjs');
+const { buildPrompt, buildPreviewPrompt, taskDefaults, taskYamlTemplate, readTaskYaml, yamlSizeLimit } = require('./form.cjs');
 const h = React.createElement;
 // Only receipts already authorized for closure survive a form remount. No credentials.
 const pendingClosures = new Map();
 const unknownClosures = new Map();
 const closingReceipts = new Map();
+// Ephemeral correlation only: no draft, credentials or browser persistence.
+// The original host conversation owns durable requests and tool receipts.
+const previewRequests = new Map();
+const previewListeners = new Map();
+
+function publishPreview(sessionId, request) {
+  if (request) previewRequests.set(sessionId, request);
+  else previewRequests.delete(sessionId);
+  for (const listener of previewListeners.get(sessionId) || []) listener(request ? { ...request } : null);
+}
 const connectionFields = ['execution', 'repository', 'host', 'sshPort', 'sshUser', 'authType', 'privateKey',
   'password', 'passphrase', 'sshFingerprint', 'benchmark', 'quality'];
 
@@ -75,6 +85,9 @@ function IterationForm({ sessionId, useSession, useSessions, useAccess, submitPr
   const [forgetId, setForgetId] = React.useState(null);
   const [importing, setImporting] = React.useState(false);
   const [yamlMessage, setYamlMessage] = React.useState(null);
+  const [previewRequest, setPreviewRequest] = React.useState(previewRequests.get(sessionId) || null);
+  const [previewError, setPreviewError] = React.useState('');
+  const [previewRecovery, setPreviewRecovery] = React.useState(false);
   const dialog = React.useRef(null);
   const inFlight = React.useRef(false);
   const sentOnce = React.useRef(false);
@@ -185,15 +198,66 @@ function IterationForm({ sessionId, useSession, useSessions, useAccess, submitPr
     if (open && !dialog.current.open) dialog.current.showModal();
     if (!open && dialog.current.open) dialog.current.close();
   }, [open]);
+  React.useEffect(() => {
+    if (!previewListeners.has(sessionId)) previewListeners.set(sessionId, new Set());
+    const listeners = previewListeners.get(sessionId);
+    listeners.add(setPreviewRequest);
+    setPreviewRequest(previewRequests.get(sessionId) || null);
+    return () => {
+      listeners.delete(setPreviewRequest);
+      if (!listeners.size) previewListeners.delete(sessionId);
+    };
+  }, [sessionId]);
 
-  const blocked = sending || sent || testing || importing || uncertain || closeState !== 'idle' || !canSend || session.running || session.removed
+  const previewPending = previewRequest?.state === 'pending';
+  const blocked = previewPending || sending || sent || testing || importing || uncertain || closeState !== 'idle' || !canSend || session.running || session.removed
     || session.openState !== 'open' || session.pendingSubmissions.length > 0
     || (form.execution === 'remote' && !connection);
   const protectedConnection = uncertain || (form.execution === 'remote' && sent);
   const lockedConnection = protectedConnection || closeState !== 'idle';
+  const previewBlocked = form.execution !== 'local' || Boolean(previewRequest) || sending || testing || importing
+    || lockedConnection || !canSend || session.running || session.removed || session.openState !== 'open'
+    || session.pendingSubmissions.length > 0;
+
+  async function checkTask() {
+    if (previewBlocked || previewRequests.has(sessionId) || yamlImport.current || inFlight.current) return;
+    let request;
+    let prompt;
+    try {
+      request = { id: globalThis.crypto.randomUUID(), state: 'pending' };
+      prompt = buildPreviewPrompt(form, request.id);
+    } catch (failure) {
+      setPreviewError(failure.message);
+      return;
+    }
+    // Synchronous guard covers a second click before React renders.
+    publishPreview(sessionId, request);
+    setPreviewError('');
+    try {
+      await submitPrompt(sessionId, prompt);
+      request.state = 'sent';
+    } catch (failure) {
+      if (failure?.submissionState === 'rejected') {
+        request = null;
+        if (mounted.current) setPreviewError(`检查尚未发送。${failure.message || ''}`);
+      } else {
+        request.state = 'unknown';
+      }
+    } finally {
+      publishPreview(sessionId, request);
+    }
+  }
+
+  function newPreview() {
+    if (previewRequests.get(sessionId)?.state === 'pending') return;
+    if (previewRequests.get(sessionId)?.state === 'unknown' && !previewRecovery) return;
+    publishPreview(sessionId, null);
+    setPreviewRecovery(false);
+    setPreviewError('');
+  }
 
   async function applyChanges(changes) {
-    if (inFlight.current || closeAttempt.current || queuedClosures(sessionId).size
+    if (previewRequests.get(sessionId)?.state === 'pending' || inFlight.current || closeAttempt.current || queuedClosures(sessionId).size
       || ['ambiguous', 'handedOff'].includes(connectionHandoff.current)) return false;
     if (connectionFields.some(name => Object.hasOwn(changes, name))) {
       testAbort.current?.abort();
@@ -215,7 +279,7 @@ function IterationForm({ sessionId, useSession, useSessions, useAccess, submitPr
   }
 
   async function importYaml(file) {
-    if (!file || yamlImport.current || testing || inFlight.current || lockedConnection || session.running
+    if (!file || previewRequests.get(sessionId)?.state === 'pending' || yamlImport.current || testing || inFlight.current || lockedConnection || session.running
       || closeAttempt.current || queuedClosures(sessionId).size
       || ['pending', 'ambiguous', 'handedOff'].includes(connectionHandoff.current)) return;
     setYamlMessage(null);
@@ -252,7 +316,7 @@ function IterationForm({ sessionId, useSession, useSessions, useAccess, submitPr
 
   async function start(event) {
     event.preventDefault();
-    if (blocked || yamlImport.current || inFlight.current || sentOnce.current || closeAttempt.current || queuedClosures(sessionId).size
+    if (blocked || previewRequests.get(sessionId)?.state === 'pending' || yamlImport.current || inFlight.current || sentOnce.current || closeAttempt.current || queuedClosures(sessionId).size
       || ['ambiguous', 'handedOff'].includes(connectionHandoff.current)) return;
     let prompt;
     try {
@@ -289,7 +353,7 @@ function IterationForm({ sessionId, useSession, useSessions, useAccess, submitPr
   }
 
   async function testConnection(fingerprint) {
-    if (testing || sending || yamlImport.current || inFlight.current || closeAttempt.current || queuedClosures(sessionId).size
+    if (previewRequests.get(sessionId)?.state === 'pending' || testing || sending || yamlImport.current || inFlight.current || closeAttempt.current || queuedClosures(sessionId).size
       || connectionRef.current || session.running
       || ['ambiguous', 'handedOff'].includes(connectionHandoff.current)) return;
     testAbort.current?.abort();
@@ -380,7 +444,7 @@ function IterationForm({ sessionId, useSession, useSessions, useAccess, submitPr
 
   function field(name, label, { options, multiline = false, wide = false, ...attributes } = {}) {
     const props = {
-      name, value: form[name], disabled: sending || testing || importing || lockedConnection || (form.execution === 'remote' && session.running),
+      name, value: form[name], disabled: previewPending || sending || testing || importing || lockedConnection || (form.execution === 'remote' && session.running),
       onChange: event => update(name, event.target.value), ...attributes,
     };
     let input;
@@ -416,7 +480,7 @@ function IterationForm({ sessionId, useSession, useSessions, useAccess, submitPr
         h('label', { className: 'irsi-field' },
           h('span', null, importing ? '正在导入 YAML…' : '导入 YAML'),
           h('input', { name: 'taskYaml', type: 'file', accept: '.yaml,.yml',
-            disabled: importing || sending || testing || lockedConnection || session.running,
+            disabled: previewPending || importing || sending || testing || lockedConnection || session.running,
             onChange: event => {
               const file = event.target.files?.[0];
               event.target.value = '';
@@ -501,8 +565,21 @@ function IterationForm({ sessionId, useSession, useSessions, useAccess, submitPr
             h('button', { type: 'button', onClick: () => { forgetSelection.current = null; setForgetId(null); } }, '取消'))
             : h('button', { type: 'button', disabled: closeState === 'closing', onClick: () => selectForget(connectionId) }, '放弃此本地连接记录'))),
       sent && h('div', { className: 'irsi-message', role: 'status' }, '任务已发送到当前 Agent。关闭表单后可在会话中查看执行进展。'),
+      h('div', { className: 'irsi-message', role: 'status', 'data-preview-state': previewRequest?.state || 'idle' },
+        form.execution === 'remote' ? h('p', null, '远端允许列表尚不支持 task.preview；本机检查已禁用，不会连接 SSH 或切换执行位置。')
+          : h('p', null, '检查允许缺项，只返回预览，不启动实验。GPU/NPU、设备和脚本路径仅作提示；实际 backend、完整命令和测量重复次数需在标准任务文件中填写。'),
+        previewRequest && h('code', null, previewRequest.id),
+        previewRequest?.state === 'pending' && h('p', null, '正在发送检查请求…'),
+        previewRequest?.state === 'sent' && h('p', null, '检查请求已发送；预览结果请查看原会话。这不代表任务已启动。'),
+        previewRequest?.state === 'unknown' && h('p', null, '送达未知。请先按上方 request_id 查看原会话及工具回执；同一次检查不会自动重发。'),
+        !previewRequest && h('p', null, '刷新后若此前检查的回执不明，状态仍是送达未知。先查看原会话中的 request_id 和工具结果；点击检查任务将明确发起一次新检查。草案不会保存在页面中。'),
+        previewRequest && h('button', { type: 'button', onClick: () => { setPreviewRecovery(true); setOpen(false); } }, '查看原会话'),
+        previewRequest?.state === 'sent' && h('button', { type: 'button', onClick: newPreview }, '新建检查'),
+        previewRequest?.state === 'unknown' && previewRecovery && h('button', { type: 'button', onClick: newPreview }, '已核对历史，仍要新建检查')),
+      previewError && h('div', { className: 'irsi-message irsi-error', role: 'alert' }, previewError),
       h('div', { className: 'irsi-actions' },
         h('span', null, session.running ? '当前 Agent 正在工作，请待本次任务结束后启动。' : '提交到当前会话 · 受填写的轮数与时间预算约束'),
+        h('button', { type: 'button', disabled: previewBlocked, onClick: checkTask }, '检查任务'),
         h('button', { type: 'submit', className: 'irsi-start', disabled: blocked }, sending ? '正在发送…' : sent ? '已发送' : '启动迭代')))));
 }
 
