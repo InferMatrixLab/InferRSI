@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 BOOTSTRAP = Path(__file__).resolve().parents[2] / (
-    "plugins/workswarm/inferrsi/skills/inferrsi/scripts/inferrsi.py")
+    "plugins/_shared/compact_runtime.py")
 spec = importlib.util.spec_from_file_location("workswarm_bootstrap", BOOTSTRAP)
 bootstrap = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bootstrap)
@@ -70,7 +70,9 @@ def cached_runtime(tmp_path, monkeypatch):
     content = {"inferrsi/__init__.py": b"# canonical bytes",
                "inferrsi/data/reference.md": b"persistent resource"}
     manifest = json.dumps(manifest_for(content)).encode()
-    return lambda: bootstrap.cache_runtime(manifest, b"# shared launcher", content)
+    return lambda: bootstrap.cache_runtime(
+        manifest, b"# shared launcher", content, codex=False,
+    )
 
 
 def test_cache_is_persistent_and_concurrent_first_use_is_atomic(cached_runtime):

@@ -68,19 +68,33 @@ def _plain(path: Path, attributes=None) -> None:
         raise ValueError("Runtime cache must not contain links or reparse points")
 
 
-def cache_runtime(manifest_bytes: bytes, launcher: bytes, content: dict[str, bytes]) -> Path:
+def cache_runtime(
+    manifest_bytes: bytes, launcher: bytes, content: dict[str, bytes], *, codex: bool,
+) -> Path:
     """Publish a private content-addressed cache, then verify it before every invocation."""
-    base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
+    if codex:
+        # Codex workspace-write permits the temporary directory on each platform.
+        base = Path(tempfile.gettempdir())
+        if base.resolve() == Path.cwd().resolve():
+            raise ValueError("Codex needs a writable temporary directory outside the target repo")
+        cache_name = "inferrsi-codex-runtime"
+        if os.name != "nt":
+            cache_name += f"-{os.getuid()}"
+        directories = (cache_name,)
+    else:
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".cache")
+        directories = ("InferRSI", "workswarm-runtime")
     if not base.is_absolute():
         raise ValueError("Runtime cache base must be absolute, outside the target repository")
     # Extend the base before parent I/O, keeping owned children unresolved so
-    # _plain still rejects a linked InferRSI or workswarm-runtime directory.
-    cache_parent = _io_path(base) / "InferRSI" / "workswarm-runtime"
-    for directory in (cache_parent.parent, cache_parent):
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        _plain(directory)
+    # _plain still rejects links in the directories owned by the plugin.
+    cache_parent = _io_path(base)
+    for part in directories:
+        cache_parent /= part
+        cache_parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _plain(cache_parent)
         if os.name != "nt":
-            attributes = directory.stat()
+            attributes = cache_parent.stat()
             if attributes.st_uid != os.getuid() or attributes.st_mode & 0o022:
                 raise ValueError("Runtime cache must be owned by this user and not shared writable")
     identity = hashlib.sha256(manifest_bytes + launcher).hexdigest()
@@ -115,7 +129,7 @@ def cache_runtime(manifest_bytes: bytes, launcher: bytes, content: dict[str, byt
     def mismatch(reason):
         return ValueError(
             f"Runtime cache verification failed; {reason}. Stop owned InferRSI invocations, "
-            f"remove only cache entry {identity} under InferRSI/workswarm-runtime, then retry"
+            f"remove only cache entry {root}, then retry"
         )
 
     actual = set()
@@ -146,7 +160,8 @@ def main() -> int:
     if sys.version_info < (3, 10):
         print("InferRSI requires Python 3.10 or newer.", file=sys.stderr)
         return 2
-    runtime = _io_path(Path(__file__).resolve().parents[3] / "runtime")
+    root = _io_path(Path(__file__).resolve().parents[3])
+    runtime = root / "runtime"
     try:
         manifest_bytes = (runtime / "manifest.json").read_bytes()
         manifest = json.loads(manifest_bytes)
@@ -157,7 +172,9 @@ def main() -> int:
             raise ValueError("Runtime payload or launcher checksum mismatch")
         with zipfile.ZipFile(io.BytesIO(payload)) as archive:
             content = verified_files(archive, manifest)
-        entry = cache_runtime(manifest_bytes, launcher, content)
+        entry = cache_runtime(
+            manifest_bytes, launcher, content, codex=(root / "plugin.json").is_file(),
+        )
         # No wrapper subprocess: the host still owns the foreground CLI process.
         try:
             runtime_main = runpy.run_path(str(entry))["main"]

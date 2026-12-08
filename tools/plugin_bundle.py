@@ -190,8 +190,9 @@ def build_bundle(
         launcher = plugin / "skills/inferrsi/scripts/inferrsi.py"
         launcher.parent.mkdir(parents=True, exist_ok=True)
         shared_launcher = project / "plugins/inferrsi/skills/inferrsi/scripts/inferrsi.py"
-        if not compact_runtime:
-            shutil.copyfile(shared_launcher, launcher)
+        entrypoint = (project / "plugins/_shared/compact_runtime.py"
+                      if compact_runtime else shared_launcher)
+        shutil.copyfile(entrypoint, launcher)
         runtime = plugin / "runtime"
         metadata = json.loads((plugin / metadata_file).read_text(encoding="utf-8"))
         if metadata.get("id", metadata.get("name")) != "inferrsi":

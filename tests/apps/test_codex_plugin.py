@@ -24,7 +24,7 @@ from tests.fixtures.diagnosis import diagnosis_args
 from tests.fixtures.plugin_references import assert_packaged_skill_references
 from tools.build_codex_plugin import build_plugin
 from tools.build_workswarm_plugin import build_plugin as build_workswarm_plugin
-from tools.check_release import check_plugin
+from tools.check_release import CODEX_MAX_ZIP_ENTRIES, check_plugin
 from tools.plugin_bundle import PROJECT, _io_path, _version
 
 try:
@@ -49,10 +49,13 @@ def distribution(tmp_path_factory, request):
 
 def invoke(distribution, cwd, *args):
     launcher = distribution / "skills/inferrsi/scripts/inferrsi.py"
+    cache_base = distribution.parent / "runtime-cache"
+    cache_base.mkdir(exist_ok=True)
     return subprocess.run(
         [sys.executable, "-I", "-S", "-X", "utf8", str(launcher), *args],
         cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=45,
-        env=dict(os.environ, LOCALAPPDATA=str(distribution.parent / "runtime-cache")),
+        env=dict(os.environ, LOCALAPPDATA=str(cache_base), TMPDIR=str(cache_base),
+                 TEMP=str(cache_base), TMP=str(cache_base)),
     )
 
 
@@ -470,6 +473,11 @@ def test_archive_contains_only_one_standalone_plugin(tmp_path):
         names = archive.namelist()
         assert {Path(name).parts[0] for name in names} == {"inferrsi"}
         assert "inferrsi/plugin.json" in names
+        assert len(names) <= CODEX_MAX_ZIP_ENTRIES
+        assert {name for name in names if name.startswith("inferrsi/runtime/")} == {
+            "inferrsi/runtime/manifest.json", "inferrsi/runtime/payload.zip",
+            "inferrsi/runtime/launcher.py",
+        }
         readme = archive.read("inferrsi/README.md")
         assert readme == (PROJECT / "docs/guides/plugins/codex-plugin.md").read_bytes()
         for target in re.findall(r"\[[^\]]*\]\(([^\s)]+)\)", readme.decode("utf-8")):
@@ -495,8 +503,18 @@ def test_archive_contains_only_one_standalone_plugin(tmp_path):
             ).read_bytes()
     info = invoke(output, tmp_path, "--plugin-info")
     assert info.returncode == 0, info.stderr
+    assert len(list((tmp_path / "runtime-cache").glob("inferrsi-codex-runtime*"))) == 1
     manifest = json.loads((output / "runtime/manifest.json").read_text(encoding="utf-8"))
     assert json.loads(info.stdout)["content_sha256"] == manifest["content_sha256"]
+
+
+def test_release_rejects_codex_zip_above_entry_limit(tmp_path):
+    archive_path = tmp_path / "over-limit.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        for index in range(CODEX_MAX_ZIP_ENTRIES + 1):
+            archive.writestr(f"inferrsi/runtime/inferrsi/item-{index}.txt", b"")
+    with pytest.raises(ValueError, match="exceeds the 5,000-entry limit"):
+        check_plugin(archive_path, "v0.2.0")
 
 
 def test_codex_grilling_bundle_has_explicit_entry_and_resolvable_handoff(distribution, tmp_path):
@@ -539,10 +557,7 @@ def test_codex_grilling_bundle_has_explicit_entry_and_resolvable_handoff(distrib
     launcher = (grilling / "../inferrsi/scripts/inferrsi.py").resolve()
     assert launcher == (distribution / "skills/inferrsi/scripts/inferrsi.py").resolve()
     (tmp_path / "inferrsi.py").write_text("raise RuntimeError('wrong import')", encoding="utf-8")
-    result = subprocess.run(
-        [sys.executable, "-I", "-S", "-X", "utf8", str(launcher), "--plugin-info"],
-        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=45,
-    )
+    result = invoke(distribution, tmp_path, "--plugin-info")
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["runtime"] == "bundled"
 
@@ -552,7 +567,7 @@ def release_distribution(tmp_path_factory, request):
     host = request.param
     root = tmp_path_factory.mktemp(host + "-release")
     project = root / "source"
-    directories = ["src/inferrsi", "plugins/inferrsi"]
+    directories = ["src/inferrsi", "plugins/inferrsi", "plugins/_shared"]
     if host == "workswarm":
         directories.append("plugins/workswarm/inferrsi")
     for directory in directories:
