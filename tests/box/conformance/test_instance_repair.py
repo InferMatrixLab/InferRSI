@@ -674,6 +674,38 @@ def test_insert_and_replace_match_independently_constructed_candidate(lab, prist
         assert obj.limit is original_limit
 
 
+@pytest.mark.parametrize(
+    "lab",
+    [
+        LITERAL_BASE.replace(
+            "self.limit = 1234567", "self.setup()\n        self.limit = frozenset()"
+        )
+        + "\n    def setup(self):\n        self.limit = 99\n"
+    ],
+    indirect=True,
+)
+def test_replacement_restores_final_parent_store_after_constructor_rerun(lab, pristine_fields):
+    box, _, mod, root, _ = lab
+    first, second = root["layers"]
+    original = first.limit, second.limit
+    pristine_fields.update((obj, "limit") for obj in (first, second))
+    source = box.source(mod.__name__)["details"]["source"].replace(
+        "self.limit = frozenset()", "self.limit = 2"
+    )
+    spec = replace(patch(box, mod.__name__, source), repairs={"Layer": {}})
+    assert box.install(spec)["code"] == "ok"
+    born = mod.Layer(root["config"])
+    other = mod.Layer(root["config"])
+    for obj in (first, born):
+        obj.__init__(root["config"])
+    assert all(obj.limit == 2 for obj in (first, second, born, other))
+
+    assert box.uninstall()["code"] == "ok"
+    assert first.limit is original[0] and second.limit is original[1]
+    assert born.limit == other.limit == frozenset()
+    assert len({id(obj.limit) for obj in (first, second, born, other)}) == 4
+
+
 @pytest.mark.parametrize("lab", [LITERAL_BASE], indirect=True)
 @pytest.mark.parametrize("pristine_fields", [None])
 def test_matching_default_without_a_write_history_refuses_replacement(lab):

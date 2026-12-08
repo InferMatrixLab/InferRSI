@@ -632,11 +632,18 @@ class InstanceRepair:
         self.owners[key] = (ref(obj, expired), ref(history))
         return history
 
-    def _remember(self, fields, state, name, value, *, constructed=False):
-        previous = fields[name][0] if name in fields else state.get(name, MISSING)
-        if constructed and previous is MISSING and name in self.old_defaults:
-            old = self.old_defaults[name]
-            previous = frozenset() if type(old) is frozenset else old
+    def _remember(self, fields, state, name, value, *, installed_fields=None):
+        if name in fields:
+            previous = fields[name][0]
+        elif installed_fields is not None and name in self.old_defaults:
+            # A rerun on a migrated instance unwinds before its original migration does.
+            if name in installed_fields:
+                previous = installed_fields[name][1]
+            else:
+                old = self.old_defaults[name]
+                previous = frozenset() if type(old) is frozenset else old
+        else:
+            previous = state.get(name, MISSING)
         initial = _snapshot(value) if name in self.defaults else None
         fields[name] = (previous, value, initial)
 
@@ -663,7 +670,7 @@ class InstanceRepair:
         # The constructor's following STORE_ATTR uses native field semantics.
         state = _state(obj, name, value, self.module_type)
         history = self._history(obj, state, None)
-        self._remember(history.constructed, state, name, value, constructed=True)
+        self._remember(history.constructed, state, name, value, installed_fields=history.existing)
         return value
 
     def revert(self, journal, *, existing):
