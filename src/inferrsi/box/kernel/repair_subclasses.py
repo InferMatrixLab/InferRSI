@@ -238,9 +238,9 @@ def _delegation(stmt, function, node, cls, next_owner):
 
 
 def verify_subclass(kind, owner, fields, modules, *, inherited_fields, parent_init):
-    """Return the field insertion order after the repaired initializer returns."""
-    if kind is owner:
-        return ()
+    """Return the derived fields stored before and after the repaired initializer."""
+    if type(kind) is not type:
+        syntax.reject("constructor repair requires an ordinary source class")
     mro = repair._mro(kind)
     stop = next(i for i, base in enumerate(mro) if base is owner)
     derived = mro[:stop]
@@ -261,7 +261,7 @@ def verify_subclass(kind, owner, fields, modules, *, inherited_fields, parent_in
     ):
         syntax.reject("derived class does not preserve the repaired instance storage")
 
-    suffix_fields = []
+    prefix_fields, suffix_fields = [], []
     written = set(inherited_fields) | set(fields)
     for index, cls in enumerate(derived):
         managed, node, compiled = class_source(cls, modules)
@@ -309,7 +309,9 @@ def verify_subclass(kind, owner, fields, modules, *, inherited_fields, parent_in
                 syntax.reject("derived constructor needs unique unconditional field stores")
             if target:
                 written.add(target)
-                if i >= index:
+                if i < index:
+                    prefix_fields.append(target)
+                else:
                     following.append(target)
         suffix_fields[0:0] = following
     if suffix_fields:
@@ -319,4 +321,4 @@ def verify_subclass(kind, owner, fields, modules, *, inherited_fields, parent_in
             syntax.reject("derived field order needs ordinary instance allocation")
         # A parent helper could have created a suffix key before control returned.
         repair._check_independent(init.body, receiver, kind, suffix_fields, function, code, ())
-    return tuple(suffix_fields)
+    return tuple(prefix_fields), tuple(suffix_fields)

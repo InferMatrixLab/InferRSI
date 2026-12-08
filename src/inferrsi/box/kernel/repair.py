@@ -9,7 +9,7 @@ import sys
 from collections import OrderedDict, deque
 from copy import copy, deepcopy
 from types import CodeType, FunctionType, GetSetDescriptorType, MemberDescriptorType, ModuleType
-from weakref import ref
+from weakref import WeakKeyDictionary, ref
 
 from ..protocol import BoxError
 from . import syntax
@@ -213,7 +213,7 @@ def _check_independent(statements, receiver, cls, fields, function, code, declar
         independent(stmt)
 
 
-def _added_fields(before, after, cls, function, code, declared, rules):
+def _added_fields(before, after, cls, function, code, declared, rules, thin_keywords):
     """Align top-level field edits while preserving every other constructor statement."""
     if before.decorator_list or after.decorator_list:
         syntax.reject("instance repair requires a plain constructor")
@@ -303,12 +303,18 @@ def _added_fields(before, after, cls, function, code, declared, rules):
         }
 
     numeric_literals = {}
-    if insertions or replaced:
+    if insertions or replaced or thin_keywords is not None:
         _check_independent(downstream, receiver, cls, changed, function, code, declared)
-        new_keywords = {
-            arg.arg: default
-            for arg, default in zip(after.args.kwonlyargs[count:], after.args.kw_defaults[count:])
-        }
+        new_keywords = (
+            thin_keywords
+            if thin_keywords is not None
+            else {
+                arg.arg: default
+                for arg, default in zip(
+                    after.args.kwonlyargs[count:], after.args.kw_defaults[count:]
+                )
+            }
+        )
         for name, stmt in changed.items():
             # The old tail-only protocol permits an explicit migration from a worker-owned
             # reference. A new position also needs proof of what cold construction computes.
@@ -427,7 +433,7 @@ class InstanceRepair:
         code,
         declared,
         pristine_field,
-        adding_init,
+        thin_keywords,
         namespace,
         modules,
         baseline_init,
@@ -436,11 +442,11 @@ class InstanceRepair:
         if root is None:
             syntax.reject("participant has no enrolled instance root")
         self.owner, self.function, self.root = cls, function, root
-        self.adding_init = adding_init
+        self.adding_init = thin_keywords is not None
         self.modules = modules
         self.verify_parent = verify_parent
         self.parent_init = baseline_init, function, function.__code__
-        self.derived = {}
+        self.derived = WeakKeyDictionary()
         if not type.__dict__["__weakrefoffset__"].__get__(cls) or not type.__dict__[
             "__dictoffset__"
         ].__get__(cls):
@@ -457,10 +463,10 @@ class InstanceRepair:
         if lookup is not object.__getattribute__:
             syntax.reject("custom instance field lookup requires restart")
         # Resolve candidate factories in the class's module even for an inherited initializer.
-        scope = FunctionType(_literal.__code__, namespace) if adding_init else function
+        scope = FunctionType(_literal.__code__, namespace) if self.adding_init else function
         self.scope = scope
         self.receiver, self.statements, replaced, self.anchors, self.numeric_literals = (
-            _added_fields(before, after, cls, scope, code, declared, rules)
+            _added_fields(before, after, cls, scope, code, declared, rules, thin_keywords)
         )
         self.inherited_fields = {
             field for node in ast.walk(after) if (field := _field(node, self.receiver))
@@ -597,53 +603,53 @@ class InstanceRepair:
             if name in state or any(type(key) is not str for key in state):
                 syntax.reject("constructor insertion requires a missing ordinary field")
             keys = tuple(key for key in state if key not in self.anchors and key != self.hook_name)
-            if name in self.anchors and keys[: len(self.original_order)] != self.original_order:
-                syntax.reject("the original constructor field order has changed")
-            suffix = self._suffix(type(obj))
+            prefix, suffix = self._derived_order(type(obj))
+            if name in self.anchors:
+                order = prefix + self.original_order
+                if keys[: len(order)] != order:
+                    syntax.reject("the original constructor field order has changed")
             if tuple(key for key in keys if key in suffix) != suffix:
                 syntax.reject("the downstream subclass field order has changed")
 
-    def _suffix(self, kind):
+    def _verify_derived(self, kind):
         from .repair_subclasses import verify_subclass
 
+        self.derived[kind] = verify_subclass(
+            kind,
+            self.owner,
+            self.statements,
+            self.modules,
+            inherited_fields=self.inherited_fields,
+            parent_init=self.parent_init,
+        )
+
+    def _derived_order(self, kind):
         if kind is self.owner:
-            return ()
-        if not any(base is self.owner for base in _mro(kind)):
-            syntax.reject("constructor called on an unrelated receiver")
-        if id(kind) not in self.derived:
-            suffix = verify_subclass(
-                kind,
-                self.owner,
-                self.statements,
-                self.modules,
-                inherited_fields=self.inherited_fields,
-                parent_init=self.parent_init,
-            )
-            self.derived[id(kind)] = kind, suffix
-        return self.derived[id(kind)][1]
+            return (), ()
+        if (
+            type(kind) is not type
+            or kind not in self.derived
+            or not any(base is self.owner for base in _mro(kind))
+        ):
+            syntax.reject("constructor called on an uncertified receiver")
+        return self.derived[kind]
 
     def protects(self, cls, member):
         if (
             member != "__init__"
             and member not in self.layout_names
-            and not any(member in suffix for _, suffix in self.derived.values())
+            and not any(member in pre or member in post for pre, post in self.derived.values())
         ):
             return False
         return any(base is self.owner for base in _mro(cls)) or any(
-            base is cls
-            for kind in (self.owner, *(kind for kind, _ in self.derived.values()))
-            for base in _mro(kind)
+            base is cls for kind in (self.owner, *self.derived) for base in _mro(kind)
         )
 
     def uses_class_bindings(self, module, changes):
         if not changes or not self.derived and not self.adding_init:
             return False
         enrolled = {id(weak()) for weak, _ in module.repair_classes.values()}
-        bases = {
-            id(base): base
-            for kind in (self.owner, *(kind for kind, _ in self.derived.values()))
-            for base in _mro(kind)
-        }
+        bases = {id(base): base for kind in (self.owner, *self.derived) for base in _mro(kind)}
         if enrolled.isdisjoint(bases):
             return False
         if module.branch or changes.intersection({"super", *self.factories}):
@@ -689,6 +695,13 @@ class InstanceRepair:
             syntax.reject("a constructor field factory changed after prepare")
         self.quiescent()
         self.derived.clear()
+        # The installed constructor also serves types without instances in the worker root.
+        pending = type.__subclasses__(self.owner)
+        while pending:
+            kind = pending.pop()
+            if type(kind) is not type or kind not in self.derived:
+                self._verify_derived(kind)
+                pending.extend(type.__subclasses__(kind))
         if self.verify_parent is not None:
             self.verify_parent()
         if self.function.__code__ is not self.code:
@@ -696,7 +709,7 @@ class InstanceRepair:
         writes = []
         matched = 0
         for obj in _instances(self.root, self.owner):
-            self._suffix(type(obj))
+            self._derived_order(type(obj))
             matched += 1
             for name in self.statements:
                 value = self._value(obj, name)
@@ -722,9 +735,12 @@ class InstanceRepair:
                 )
                 if inherited is not self.function or self.function.__code__ is not self.code:
                     syntax.reject("inherited constructor changed during repair")
-            self.derived.clear()
+            checked = set()
             for obj in _instances(self.root, self.owner):
-                self._suffix(type(obj))
+                kind = type(obj)
+                if kind is not self.owner and id(kind) not in checked:
+                    self._verify_derived(kind)
+                    checked.add(id(kind))
         except BoxError as exc:
             raise BoxError(
                 "in_doubt", "cannot prove the live constructor path on uninstall"
@@ -778,14 +794,20 @@ class InstanceRepair:
         self._check_previous(obj, state, name)
         history = self._history(obj, state, journal)
         self._remember(history.existing, state, name, value)
-        suffix = self._suffix(type(obj))
+        prefix, suffix = self._derived_order(type(obj))
         if name in self.anchors or suffix and name not in self.old_defaults:
             anchors = self.anchors.get(name, ()) + suffix
             anchor = (
                 anchors[0]
                 if anchors
                 else next(
-                    (k for k in state if k not in self.original_order and k not in self.anchors),
+                    (
+                        k
+                        for k in state
+                        if k not in prefix
+                        and k not in self.original_order
+                        and k not in self.anchors
+                    ),
                     MISSING,
                 )
             )
@@ -795,7 +817,7 @@ class InstanceRepair:
 
     def record(self, obj, name, value):
         # The constructor's following STORE_ATTR uses native field semantics.
-        self._suffix(type(obj))
+        self._derived_order(type(obj))
         state = _state(obj, name, value, self.module_type)
         history = self._history(obj, state, None)
         self._remember(history.constructed, state, name, value, installed_fields=history.existing)

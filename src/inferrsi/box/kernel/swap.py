@@ -1550,10 +1550,11 @@ class ManagedModule:
                 code = _code(compiled, _node(new, target))
                 modules = (self, *enrolled)
                 verify_parent = None
+                thin_keywords = None
                 baseline_init = before
                 if before is None:
-                    function, prefix, baseline_init, verify_parent = thin_constructor(
-                        owner, after, patch.repairs[top], modules, code, plan.exports
+                    function, prefix, baseline_init, verify_parent, thin_keywords = (
+                        thin_constructor(owner, after, modules, code, plan.exports)
                     )
                 else:
                     value, function, _ = _source_binding(
@@ -1580,7 +1581,7 @@ class ManagedModule:
                     declared=plan.exports,
                     pristine_field=pristine_field,
                     baseline_init=baseline_init,
-                    adding_init=before is None,
+                    thin_keywords=thin_keywords,
                     verify_parent=verify_parent,
                     namespace=namespace,
                     modules=modules,
@@ -1697,11 +1698,18 @@ class ManagedModule:
                             len(changes) != 1
                             or len(names) != 1
                             or len(plan.units) != 1
-                            or before is None
-                            or syntax.shape(before.args) != syntax.shape(path[-1].args)
+                            or before is not None
+                            and syntax.shape(before.args) != syntax.shape(path[-1].args)
                         ):
                             syntax.reject("shared numeric literals require an isolated body edit")
-                        repair.bind_numbers(_compile(old, filename), replacement)
+                        parent = _compile(old, filename)
+                        if before is None:
+                            # The new method's header and instrumented body are compiled separately.
+                            parent = (
+                                parent,
+                                _definition_unit(path[-1], flags, filename, stub=True),
+                            )
+                        repair.bind_numbers(parent, replacement)
                     repair.resolve()
                 original = previous.live_code if before is not None else None
                 old_signatures = _nested_signatures(before) if before is not None else {}

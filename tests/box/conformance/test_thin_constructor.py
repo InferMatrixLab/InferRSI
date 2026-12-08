@@ -78,6 +78,44 @@ def test_thin_constructor_optional_keyword_records_real_argument(lab):
     assert not hasattr(born, "fast")
 
 
+def test_thin_constructor_preserves_shared_constants(lab):
+    box, _, mod, root, _ = lab
+    spec = thin_patch(
+        box,
+        mod,
+        "self, config",
+        "super().__init__(config)\n        self.low = 10000\n        self.high = 10000",
+        {"high": {"value": 10000}},
+    )
+    cold = {}
+    exec(spec.source[spec.source.index("class Parent:") :], cold)
+    expected = cold["Layer"](root["config"])
+    assert expected.low is expected.high
+    assert box.install(spec)["code"] == "ok"
+    born = mod.Layer(root["config"])
+    for obj in [*root["layers"], born]:
+        assert obj.low == expected.low and obj.low is obj.high is born.low
+    assert box.uninstall()["code"] == "ok"
+
+
+def test_failed_thin_uninstall_restores_order_after_later_writes(lab):
+    box, _, mod, root, state = lab
+    mod.existing = root["layers"][0]
+    spec = thin_patch(
+        box, mod, "self, config", "super().__init__(config)\n        self.fast = True"
+    )
+    assert box.install(spec)["code"] == "ok"
+    instances = [*root["layers"], mod.Layer(root["config"])]
+    for obj in instances:
+        obj.later = object()
+    snapshots = [tuple(vars(obj).items()) for obj in instances]
+    state.fail = True
+    assert box.uninstall()["code"] == "rolled_back"
+    assert [tuple(vars(obj).items()) for obj in instances] == snapshots
+    assert box.uninstall()["code"] == "ok"
+    assert all(tuple(vars(obj)) == ("config", "later") for obj in instances)
+
+
 @pytest.mark.parametrize(
     ("header", "body", "rules"),
     [
@@ -85,6 +123,11 @@ def test_thin_constructor_optional_keyword_records_real_argument(lab):
         ("self, config", "if config: super().__init__(config)\n        self.fast = True", {}),
         ("self, config", "super().__init__(None)\n        self.fast = True", {}),
         ("self, config, extra", "super().__init__(config)\n        self.fast = True", {}),
+        (
+            "self, config, *, high=10000",
+            "super().__init__(config)\n        self.low = 10000",
+            {},
+        ),
         (
             "self, config",
             "super().__init__(config)\n        self.fast = self.run(0)",

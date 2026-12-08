@@ -146,8 +146,10 @@ metadata on reversal and checks its identity along with the field bindings.
 Replacing a managed binding or keeping new data in an automatic default makes reversal
 indeterminate. The initial profile supports weak-referenceable instances with
 ordinary attribute dictionaries, including plain fields on `torch.nn.Module`.
-For a live subclass, Box checks the enrolled class identity, its source and its
-method resolution order. A source method with a lexical `__class__` cell can
+At prepare and commit, Box checks the identity, source and method resolution
+order of every existing subclass, including classes without live instances.
+If a subclass is defined after commit, calling the patched initializer on it
+requires restart. A source method with a lexical `__class__` cell can
 attest to its class. For a class without such a method, the participant can
 pass `class_witnesses={"Layer": original_layer}` to `ManagedModule`, using the
 class object retained when the module was imported. Each overriding initializer
@@ -160,7 +162,8 @@ A class that inherits a source-backed Python initializer can add a thin
 `__init__` that forwards the original arguments to `super().__init__` and then
 assigns new fields. Uninstall removes the method, restores inherited dispatch,
 and removes the new fields on both preexisting and newly constructed instances.
-A retained reference to the added constructor makes reversal indeterminate.
+A retained reference to the added constructor makes reversal indeterminate on
+uninstall, failed installation and multi-rank rollback.
 Unverified classes, ambiguous forwarding, overlapping constructor edits, custom
 field accessors and parameter/buffer/submodule registration require restart.
 Tensor storage, graph capture and distributed communication need their own

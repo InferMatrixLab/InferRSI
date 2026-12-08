@@ -5,7 +5,7 @@ from copy import copy
 from types import FunctionType
 
 from . import syntax
-from .repair import _mro, _snapshot
+from .repair import _mro
 from .repair_subclasses import class_source, constructor_source
 
 
@@ -79,7 +79,7 @@ def _forwarding(args, parent, function, call):
         and not (call.keywords[-1].arg is None and _is_name(call.keywords[-1].value, kwarg))
     ):
         syntax.reject("thin constructor must forward the inherited arguments unchanged")
-    return dict(zip(keywords[len(forwarded) :], (node.value for node in extras), strict=True))
+    return dict(zip(keywords[len(forwarded) :], extras, strict=True))
 
 
 def _inherited(owner, modules):
@@ -93,7 +93,7 @@ def _inherited(owner, modules):
     return managed, constructor_source(parent_managed, definition, compiled, parent)
 
 
-def thin_constructor(owner, after, rules, modules, code, declared):
+def thin_constructor(owner, after, modules, code, declared):
     """Prove parent dispatch and prepare the unchanged prefix for field repair."""
     managed, (function, original) = _inherited(owner, modules)
     namespace = syntax.raw_namespace(managed.module)
@@ -152,28 +152,6 @@ def thin_constructor(owner, after, rules, modules, code, declared):
         )
     ):
         syntax.reject("thin constructor cannot evaluate dynamic annotations")
-    keywords = forwarding()
-    # The repair diff verifies direct unique stores and validates literal RHSs.
-    # An explicit rule must not mask a computed RHS or a different cold default.
-    for stmt in after.body[len(prefix) :]:
-        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
-            target = stmt.targets[0]
-        elif isinstance(stmt, ast.AnnAssign):
-            target = stmt.target
-        else:
-            syntax.reject("thin constructor only appends direct field assignments")
-        if isinstance(target, ast.Attribute) and target.attr in rules:
-            rule = rules[target.attr]
-            value = stmt.value
-            if isinstance(value, ast.Name) and value.id in keywords:
-                value = ast.Constant(keywords[value.id])
-            if (
-                not isinstance(value, ast.Constant)
-                or "value" not in rule
-                or type(value.value) is not type(rule["value"])
-                or _snapshot(value.value) != _snapshot(rule["value"])
-            ):
-                syntax.reject("thin constructor repair must match the cold literal default")
     before = copy(after)
     before.body = prefix
-    return function, before, original, verify_parent
+    return function, before, original, verify_parent, forwarding()

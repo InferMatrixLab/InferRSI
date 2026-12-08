@@ -508,6 +508,22 @@ class TransactionLog:
             (*checkpoint.containers, *((obj, ()) for obj, _, _ in checkpoint.instances)),
         )
 
+    def _verify_constructor_ownership(self, change, checkpoint):
+        for target, (repair, _) in change.plan.repairs.items():
+            if not repair.adding_init:
+                continue
+            function = syntax.raw_namespace(repair.owner).get("__init__", MISSING)
+            if function is MISSING:
+                continue
+            # The class slot is journaled. A completed enrollment also holds value and function.
+            binding = change.module.bindings.get(target)
+            internal = 2  # This local and the getrefcount argument.
+            if binding is not None:
+                internal += (binding.value is function) + (binding.function is function)
+            owners = self._owned_references(checkpoint)
+            if owners.escaped(id(function), sys.getrefcount(function) - internal):
+                raise BoxError("in_doubt", "added constructor escaped")
+
     def _restore_closures(self, closures, checkpoint, journal):
         owners = cache(lambda: self._owned_references(checkpoint))
         for closure in closures:
@@ -516,6 +532,9 @@ class TransactionLog:
     def _restore(self, checkpoint):
         mutated = bool(checkpoint.journal.mark())
         try:
+            if checkpoint.installed_repairs:
+                for change in checkpoint.changes:
+                    self._verify_constructor_ownership(change, checkpoint)
             for repair in checkpoint.installed_repairs:
                 repair.revert(Journal(), existing=False)
             if mutated and checkpoint.closures:
@@ -671,14 +690,7 @@ class TransactionLog:
                     retired, exports = set(), set()
                     for change in entry.changes:
                         module = change.module.module
-                        for target, (repair, _) in change.plan.repairs.items():
-                            if repair.adding_init:
-                                function = change.module.bindings[target].function
-                                # Two binding slots, this local and getrefcount's argument.
-                                owners = self._owned_references(checkpoint)
-                                if owners.escaped(id(function), sys.getrefcount(function) - 4):
-                                    raise BoxError("in_doubt", "added constructor escaped")
-                                del function, owners
+                        self._verify_constructor_ownership(change, checkpoint)
                         definitions = {
                             id(_resolve(module, name))
                             for name in (*change.plan.additions, *change.plan.classes)

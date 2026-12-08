@@ -16,8 +16,8 @@ from inferrsi.box.kernel.branches import ActiveBranch
 from inferrsi.box.kernel.repair_subclasses import enrolled_classes
 from inferrsi.box.kernel.swap import ManagedModule
 from inferrsi.box.patch import CompoundPatchSpec
-from inferrsi.box.protocol import BoxError, Identity
-from tests.box.conformance.test_structural_transactions import LocalLab, State, patch
+from inferrsi.box.protocol import BoxError, Identity, decode
+from tests.box.conformance.test_structural_transactions import LocalLab, State, command, patch
 
 BASE = """\
 class Parent:
@@ -131,6 +131,84 @@ def test_attested_branch_must_still_select_derived_class(derived_lab):
         box.install(replace(spec, generation=box.identity.generation))["code"] == "restart_required"
     )
     assert vars(root[1]) == {"size": 2}
+
+
+@pytest.mark.parametrize("attest", [True, False])
+def test_existing_subclass_is_certified_before_its_first_instance(derived_lab, attest):
+    source = (
+        "class Leaf(Parent):\n    def origin(self): return __class__\nclass Dormant(Leaf): pass"
+    )
+    box, spec, root, child = derived_lab(source, attest=attest)
+    original = child.Parent.__init__.__code__
+    receipt = box.install(spec)
+    if not attest:
+        assert receipt["code"] == "restart_required", receipt
+        assert child.Parent.__init__.__code__ is original
+        assert all(vars(obj) == {"size": 2} for obj in root)
+        return
+    assert receipt["code"] == "ok", receipt
+    born = child.Dormant(2)
+    assert born.enabled is True
+    assert box.uninstall()["code"] == "ok"
+    assert vars(born) == {"size": 2}
+
+
+def test_non_tail_insert_respects_fields_before_and_after_super(derived_lab):
+    source = (
+        "class Mid(Parent):\n"
+        "    def __init__(self, size):\n"
+        "        self.mid_rank = 1\n"
+        "        super().__init__(size)\n"
+        "        self.mid_result = 2\n"
+        "class Leaf(Mid):\n"
+        "    def __init__(self, size):\n"
+        "        self.rank = 0\n"
+        "        super().__init__(size)\n"
+        "        self.result = 3\n"
+    )
+    box, spec, root, child = derived_lab(source)
+    previous = tuple(vars(root[1]))
+    receipt = box.install(spec)
+    assert receipt["code"] == "ok", receipt
+    born = child.Leaf(2)
+    for obj in (born, root[1]):
+        assert tuple(k for k in vars(obj) if not k.startswith("__inferrsi")) == (
+            "rank",
+            "mid_rank",
+            "enabled",
+            "size",
+            "mid_result",
+            "result",
+        )
+    assert box.uninstall()["code"] == "ok"
+    assert tuple(vars(born)) == tuple(vars(root[1])) == previous
+
+
+def test_unenrolled_subclass_appearing_after_prepare_prevents_commit(derived_lab):
+    box, spec, root, child = derived_lab("class Leaf(Parent): pass")
+    endpoint = box._lab.endpoint
+    cmd = command(box, "install", spec.payload())
+    prepared = endpoint.preflight_mutation(cmd)
+
+    class Later(child.Leaf):
+        pass
+
+    assert decode(endpoint.apply_prepared(cmd, prepared))["code"] == "restart_required"
+    assert all(vars(obj) == {"size": 2} for obj in (*root, Later(2)))
+
+
+def test_new_uncertified_receiver_after_commit_fails_closed(derived_lab):
+    box, spec, root, child = derived_lab("class Leaf(Parent): pass")
+    assert box.install(spec)["code"] == "ok"
+
+    class Later(child.Leaf):
+        pass
+
+    with pytest.raises(BoxError) as exc:
+        Later(2)
+    assert exc.value.code == "restart_required"
+    assert box.uninstall()["code"] == "ok"
+    assert all(vars(obj) == {"size": 2} for obj in (*root, Later(2)))
 
 
 @pytest.mark.parametrize(

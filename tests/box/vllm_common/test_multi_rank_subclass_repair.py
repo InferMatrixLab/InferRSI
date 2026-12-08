@@ -31,6 +31,7 @@ def test_rank_local_subclass_controls_group_admission(tmp_path, monkeypatch, der
         else:
             assert receipt["code"] == "restart_required", receipt
             assert set(receipt["details"]["participants"]) == {"workers/rank1"}
+            assert receipt["details"]["reason"] == "a computed field needs an explicit repair"
         assert _assert_ok(box.source(MODULE))["structure_hash"] == parent["structure_hash"]
 
         # Generation invokes adjust on both workers, including the rank whose vote succeeded.
