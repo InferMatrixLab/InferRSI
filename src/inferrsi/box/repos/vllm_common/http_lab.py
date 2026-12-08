@@ -728,20 +728,15 @@ class NativeHttpVllmLab(OwnedLab):
             raise BoxError("in_doubt", "native vLLM remained paused after /resume")
 
     def _reset_prefix_cache(self, deadline: float, cancellation: Event | None) -> bool:
-        for attempt in range(3):
-            status, body = self._request_json(
-                "POST",
-                "/reset_prefix_cache?reset_running_requests=false",
-                deadline=deadline,
-                cancellation=cancellation,
-            )
-            if status != 200 or not isinstance(body, dict):
-                raise BoxError("in_doubt", f"native /reset_prefix_cache returned HTTP {status}")
-            if body.get("success") is True:
-                return True
-            if attempt < 2 and monotonic() + 0.05 < deadline:
-                sleep(0.05)
-        return False
+        status, body = self._request_json(
+            "POST",
+            "/reset_prefix_cache?reset_running_requests=false",
+            deadline=deadline,
+            cancellation=cancellation,
+        )
+        if status != 200 or not isinstance(body, dict):
+            raise BoxError("in_doubt", f"native /reset_prefix_cache returned HTTP {status}")
+        return body.get("success") is True
 
     def _error_receipt(self, command: Command, code: str, reason: str) -> bytes:
         assert self._identity is not None

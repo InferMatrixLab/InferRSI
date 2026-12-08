@@ -79,6 +79,7 @@ def _serve_public_http(argv: list[str]):
     omit_clear_cache = bool(mode_flags.get("omit_clear_cache", False))
     reject_clear_cache = bool(mode_flags.get("reject_clear_cache", False))
     fail_reset_cache = bool(mode_flags.get("fail_reset_cache", False))
+    fail_reset_cache_once = bool(mode_flags.get("fail_reset_cache_once", False))
     commit_http_500 = bool(mode_flags.get("commit_http_500", False))
     commit_malformed_json = bool(mode_flags.get("commit_malformed_json", False))
     commit_hang_seconds = float(mode_flags.get("commit_hang_seconds", 0.0))
@@ -112,6 +113,8 @@ def _serve_public_http(argv: list[str]):
         "aborted_event": Event(),
         "reset_cache_calls": 0,
         "commit_rpc_calls": 0,
+        "finalize_rpc_calls": 0,
+        "resume_calls": 0,
         "pause_modes": [],
         "request_success_total": 0,
         "tail_settled": True,
@@ -123,6 +126,8 @@ def _serve_public_http(argv: list[str]):
                 {
                     "reset_cache_calls": state["reset_cache_calls"],
                     "commit_rpc_calls": state["commit_rpc_calls"],
+                    "finalize_rpc_calls": state["finalize_rpc_calls"],
+                    "resume_calls": state["resume_calls"],
                     "pause_modes": list(state["pause_modes"]),
                     "request_success_total": state["request_success_total"],
                     "tail_settled": state["tail_settled"],
@@ -264,9 +269,11 @@ def _serve_public_http(argv: list[str]):
 
             if route == "/resume":
                 with state_cond:
+                    state["resume_calls"] += 1
                     state["paused"] = False
                     state["reject_new"] = False
                     state["aborted_event"].clear()
+                    record_state()
                     state_cond.notify_all()
                 self._send_json(200, {"status": "resumed"})
                 return
@@ -274,8 +281,10 @@ def _serve_public_http(argv: list[str]):
             if route == "/reset_prefix_cache":
                 with state_cond:
                     state["reset_cache_calls"] += 1
+                    call_num = state["reset_cache_calls"]
                     record_state()
-                self._send_json(200, {"success": not fail_reset_cache})
+                success = not (fail_reset_cache or (fail_reset_cache_once and call_num == 1))
+                self._send_json(200, {"success": success})
                 return
 
             if route == "/collective_rpc":
@@ -285,6 +294,10 @@ def _serve_public_http(argv: list[str]):
                 timeout = req.get("timeout")
                 if method == "box_group_rpc_json" and args:
                     inner = json.loads(args[0])
+                    if inner.get("action") == "finalize":
+                        with state_cond:
+                            state["finalize_rpc_calls"] += 1
+                            record_state()
                     if inner.get("action") == "commit":
                         with state_cond:
                             state["commit_rpc_calls"] += 1
@@ -761,19 +774,27 @@ def test_commit_http_fault_never_retries_and_isolates(tmp_path: Path, flags: dic
 
 
 def test_reset_prefix_cache_false_fails_closed(tmp_path: Path):
+    """First success=false goes directly to in_doubt without retrying, committing, or resuming."""
     lab, box = _launch_http(
         tmp_path,
         "Ascend",
         enable_prefix_caching=True,
-        fixture_flags={"fail_reset_cache": True},
+        fixture_flags={"fail_reset_cache_once": True},
         timeout=5.0,
     )
     try:
         patch = _patch(box, "cache-busy")
+        before = _fixture_state(tmp_path)
         res = box.install(patch)
         assert res["code"] == "in_doubt"
+        assert res["phase"] == "in_doubt"
         assert box.isolated
-        assert _fixture_state(tmp_path)["commit_rpc_calls"] == 0
+        assert lab.isolated
+        after = _fixture_state(tmp_path)
+        assert after["reset_cache_calls"] == 1
+        assert after["commit_rpc_calls"] == 0
+        assert after["finalize_rpc_calls"] == 0
+        assert after["resume_calls"] == before["resume_calls"]
     finally:
         assert box.close() is True
 
