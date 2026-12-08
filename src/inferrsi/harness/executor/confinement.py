@@ -175,19 +175,20 @@ def _elf_interpreter(executable: Path) -> str | None:
 
 def _shared_libraries(executable: Path) -> tuple[str, ...]:
     """Absolute libraries ldd resolves. The virtual dynamic linker object is skipped."""
-    completed = subprocess.run(
-        ["ldd", os.fspath(executable)], capture_output=True, text=True, check=False
-    )
+    try:
+        completed = subprocess.run(
+            ["ldd", os.fspath(executable)], capture_output=True, text=True, check=False
+        )
+    except OSError as exc:
+        raise ConfinementUnavailable(f"ldd unavailable: {exc}") from exc
     if completed.returncode != 0:
         raise ConfinementUnavailable(completed.stderr.strip() or "ldd failed")
     found: list[str] = []
     for line in completed.stdout.splitlines():
-        if "=>" in line:
-            token = line.split("=>", 1)[1].strip().split()[0]
-        else:
-            token = line.strip().split()[0]
-        if token.startswith("/"):
-            found.append(token)
+        part = line.split("=>", 1)[1] if "=>" in line else line
+        tokens = part.split()
+        if tokens and tokens[0].startswith("/"):
+            found.append(tokens[0])
     return tuple(found)
 
 
@@ -267,6 +268,14 @@ def _outside_writable(argv: tuple[str, ...], writable: tuple[Path, ...]) -> Path
     return None
 
 
+def _decode_output(stream: str | bytes | bytearray | None) -> str:
+    if stream is None:
+        return ""
+    if isinstance(stream, (bytes, bytearray)):
+        return stream.decode("utf-8", errors="replace")
+    return stream
+
+
 def _run_local(argv: tuple[str, ...], cwd: Path, deadline: float, environment: dict) -> dict:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -286,8 +295,8 @@ def _run_local(argv: tuple[str, ...], cwd: Path, deadline: float, environment: d
         return {
             "status": "timeout",
             "returncode": None,
-            "stdout": exc.stdout or "",
-            "stderr": exc.stderr or "",
+            "stdout": _decode_output(exc.stdout),
+            "stderr": _decode_output(exc.stderr),
         }
     status = "completed" if completed.returncode == 0 else "failed"
     return {
@@ -523,6 +532,9 @@ class UnshareBackend:
 def enter_namespace(config_path: str) -> None:
     """Bind only the planned paths into a tmpfs root, then chroot. Exit before exec on failure."""
     config = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    cwd = config.get("cwd")
+    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
+        raise SystemExit(f"refusing non-absolute cwd: {cwd!r}")
     jail = Path(tempfile.mkdtemp(prefix="inferrsi-jail-"))
 
     def mount(args: list[str]) -> None:
@@ -560,7 +572,8 @@ def enter_namespace(config_path: str) -> None:
     )
     os.set_inheritable(marker_fd, False)
     os.chroot(jail)
-    os.chdir(config["cwd"])
+    os.chdir("/")
+    os.chdir(cwd)
     argv = config["argv"]
     # Replace this process. It is PID 1 of the new pid namespace; a fork would
     # leave the command at the next pid after the mount helpers.
@@ -594,11 +607,12 @@ def confined_execute(
 ) -> dict:
     """Execute argv only inside the selected boundary. Never falls back to a plain subprocess."""
     chosen = select_backend() if backend is None else backend
+    resolved_cwd = Path(cwd).resolve()
     writable = tuple(Path(path).resolve() for path in writable_paths)
     readable = tuple(Path(path).resolve() for path in readable_paths)
     return chosen.run(
         tuple(argv),
-        Path(cwd),
+        resolved_cwd,
         writable,
         readable,
         deadline,
