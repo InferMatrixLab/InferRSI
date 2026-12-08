@@ -3,7 +3,16 @@
 import platform
 import re
 
+from .ascend import (
+    _NPU_HEALTH_VALUES,
+    _framed_cells,
+    _is_npu_process_header,
+    _npu_smi_records,
+)
+from .ascend import inspect_devices as inspect_ascend
+from .ascend import qualify_devices as qualify_ascend
 from .cuda import inspect_devices as inspect_cuda
+from .cuda import qualify_devices as qualify_cuda
 from .mlx import inspect_devices as inspect_mlx
 
 
@@ -14,51 +23,6 @@ def tool_facts(probe: dict) -> dict:
         "selection_verified": False,
         "note": "Raw tool output is not a model/backend compatibility certification",
     }
-
-
-def _framed_cells(line: str) -> list[str] | None:
-    """Split one row of a pipe-framed table into stripped cells."""
-    stripped = line.strip()
-    if not stripped.startswith("|") or not stripped.endswith("|"):
-        return None
-    return [cell.strip() for cell in stripped[1:-1].split("|")]
-
-
-# Driver-present health states from `npu-smi info` (excludes `UNKNOWN`, which
-# indicates an absent or unstarted device and must not satisfy device selection).
-_NPU_HEALTH_VALUES = frozenset({"ok", "warning", "alarm", "critical", "general"})
-
-
-def _is_npu_process_header(cells: list[str]) -> bool:
-    return len(cells) >= 2 and any(
-        "process" in cell.casefold() or "pid" in cell.casefold() for cell in cells
-    )
-
-
-def _npu_smi_records(stdout: str) -> list[dict]:
-    """Read one record per NPU row of the framed `npu-smi info` device table.
-
-    Each device summary row has 3 pipe-framed cells: ``<id> <name...> | <health> | ...``.
-    This handles Ascend A3 SKUs without ASCII letters (for example ``910_9391``),
-    multi-token model names (for example ``910 ProB``), and numeric-only names
-    (``910``), while skipping chip detail rows (PCI Bus-Id or ``NA`` in column 2)
-    and stopping before the trailing process table.
-    """
-    records = []
-    for line in stdout.splitlines():
-        cells = _framed_cells(line)
-        if cells is None:
-            continue
-        if _is_npu_process_header(cells):
-            break
-        if len(cells) != 3 or cells[1].casefold() not in _NPU_HEALTH_VALUES:
-            continue
-        head = cells[0].split()
-        if len(head) >= 2 and head[0].isdigit():
-            name = " ".join(head[1:])
-            if name.casefold() not in {"na", "n/a"}:
-                records.append({"id": head[0], "name": name})
-    return records
 
 
 def _rocminfo_records(stdout: str) -> list[dict]:
@@ -141,16 +105,6 @@ def inspect_rocm(*, command, device_ids=(), device_model=None, **kwargs):
     )
 
 
-def inspect_ascend(*, command, device_ids=(), device_model=None, **kwargs):
-    return parsed_tool_facts(
-        command(["npu-smi", "info"]),
-        device_ids=device_ids,
-        device_model=device_model,
-        tokens="npu-smi",
-        records=_npu_smi_records,
-    )
-
-
 # Extend platform discovery here; scheduling, process ownership and verdicts
 # do not branch on backend names. Discovery does not certify compatibility.
 PLATFORM_PROBES = {
@@ -161,6 +115,24 @@ PLATFORM_PROBES = {
     "mlx": inspect_mlx,
 }
 
+# Qualification and exclusive-reservation registry, kept separate from PLATFORM_PROBES.
+PLATFORM_QUALIFIERS = {
+    "cuda": qualify_cuda,
+    "ascend": qualify_ascend,
+}
+
+# Official per-backend reservation environment variables (no legacy aliases).
+PLATFORM_RESERVATION_ENV = {
+    "cuda": "CUDA_VISIBLE_DEVICES",
+    "ascend": "ASCEND_RT_VISIBLE_DEVICES",
+}
+
+
+def get_platform_qualifier(backend: str):
+    if backend not in PLATFORM_QUALIFIERS:
+        raise ValueError(f"Device qualification is not supported for backend: {backend}")
+    return PLATFORM_QUALIFIERS[backend], PLATFORM_RESERVATION_ENV[backend]
+
 
 def inspect_device(backend, *, device_ids, device_model, command):
     if backend not in PLATFORM_PROBES:
@@ -170,3 +142,25 @@ def inspect_device(backend, *, device_ids, device_model, command):
         device_model=device_model,
         command=command,
     )
+
+
+__all__ = [
+    "PLATFORM_PROBES",
+    "PLATFORM_QUALIFIERS",
+    "PLATFORM_RESERVATION_ENV",
+    "_NPU_HEALTH_VALUES",
+    "_framed_cells",
+    "_is_npu_process_header",
+    "_npu_smi_records",
+    "get_platform_qualifier",
+    "inspect_ascend",
+    "inspect_cpu",
+    "inspect_cuda",
+    "inspect_device",
+    "inspect_mlx",
+    "inspect_rocm",
+    "parsed_tool_facts",
+    "qualify_ascend",
+    "qualify_cuda",
+    "tool_facts",
+]
