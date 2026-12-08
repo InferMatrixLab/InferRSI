@@ -22,17 +22,18 @@ def assert_preview_contract(launcher: Path, manifest_path: Path, workspace: Path
               "from inferrsi.apps.cli import main; raise SystemExit(main())",
               str(PROJECT / "src")]
 
-    def invoke(command, *args, raw=None):
+    def invoke(command, *args, raw=None, timeout=45):
         result = subprocess.run(
             [*command, *args], input=raw, cwd=workspace, capture_output=True,
             env=(environment if command is bundled else
                  dict(environment, PYTHONPATH=str(PROJECT / "src"))),
-            timeout=45, check=False,
+            timeout=timeout, check=False,
         )
         assert not result.stderr, result.stderr
         return result.returncode, json.loads(result.stdout)
 
-    status, discovery = invoke(bundled, "plugin", "capabilities", "--json")
+    # The first WorkSwarm call expands and verifies the cache on a cold disk.
+    status, discovery = invoke(bundled, "plugin", "capabilities", "--json", timeout=120)
     assert status == 0
     assert discovery["runtime_version"] == manifest["runtime_version"]
     assert discovery["content_sha256"] == manifest["content_sha256"]
