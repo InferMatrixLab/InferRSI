@@ -644,9 +644,19 @@ def check_legacy_knowledge(checkout):
     assert resource(
         "data/skill_library/systems/engines/vllm-musa/SKILL.md"
     ).is_file()
-    # The boundary is explicit: this wheel carries no sealed generation, so the
-    # records above are served by the legacy tree alone.
-    assert not files("inferrsi").joinpath("_atomic").exists()
+    # The boundary is explicit, and it is about data rather than code: the atomic
+    # *implementation* ships in every wheel at knowledge/atomic, while a sealed
+    # *generation* lives at _atomic and exists only in an atomic release. A legacy
+    # wheel therefore proves both halves -- the reader that could load a sealed
+    # generation is present, and no such generation is there for it to load, so the
+    # records above can only have come from the legacy tree.
+    package_root = files("inferrsi")
+    assert package_root.joinpath("knowledge/atomic").is_dir()
+    sealed_generation = package_root.joinpath("_atomic")
+    assert not sealed_generation.exists(), (
+        "a legacy wheel must not carry a sealed generation; "
+        f"found {sealed_generation}"
+    )
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         assert main(["skills", "show", "ascend-operator-profiling"]) == 0
