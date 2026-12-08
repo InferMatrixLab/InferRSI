@@ -1,5 +1,6 @@
 """Benchmark metrics use retained observations, never invented costs or generic scores."""
 
+import json
 from copy import deepcopy
 
 import pytest
@@ -177,3 +178,76 @@ def test_validate_metric_accepts_positive_finite_numbers():
     assert validate_metric("metrics.latency_ms", 5) == 5.0
     assert validate_metric("metrics.latency_ms", 1e308) == 1e308
     assert read_metric({"metrics": {"latency_ms": 12.5}}, "metrics.latency_ms") == 12.5
+
+
+@pytest.mark.parametrize("selected", [None, [], "baseline", 1])
+def test_single_handles_none_and_non_dict_selected_without_attribute_error(selected):
+    value = single(
+        POLICY, [step(accepted=True)], {"score": 2.0}, selected,
+        final_verified=True, selection=SELECTION,
+    )
+    assert value["final_speedup"] == 2.0
+    assert value["final_kind"] == "candidate"
+
+
+@pytest.mark.parametrize("bad_version", [True, 1.0, 2, None, "1"])
+def test_comparison_rejects_bool_and_non_int_one_metrics_schema_version(bad_version):
+    on = trial("on", speedup=4, tokens=usage(60, 0, 0))
+    off = trial("off", speedup=2, tokens=usage(120, 0, 0))
+    on["benchmark_metrics"]["metrics_schema_version"] = bad_version
+    result = comparison([on, off], ["task"], 1, POLICY)
+    assert result["performance_benefit_ratio"] is None
+    for field in ("performance_benefit_ratio", "token_consumption_ratio",
+                  "acceptance_rate_delta_pp"):
+        metric = result["tasks"][0]["metrics"][field]
+        assert metric["value"] is None
+        assert metric["eligible_pairs"] == 0
+
+
+@pytest.mark.parametrize("bad_usage", [None, [], "unknown", 0])
+def test_comparison_handles_non_dict_token_usage_without_attribute_error(bad_usage):
+    on = trial("on", speedup=4, tokens=usage(60, 0, 0))
+    off = trial("off", speedup=2, tokens=usage(120, 0, 0))
+    on["benchmark_metrics"]["token_usage"] = bad_usage
+    result = comparison([on, off], ["task"], 1, POLICY)
+    metrics = result["tasks"][0]["metrics"]
+    assert metrics["performance_benefit_ratio"]["value"] == pytest.approx(2.0)
+    assert metrics["token_consumption_ratio"]["value"] is None
+    assert metrics["token_consumption_ratio"]["eligible_pairs"] == 0
+    assert metrics["token_consumption_ratio"]["missing_reasons"]
+
+
+def test_comparison_accepts_int_one_schema_version_and_dict_token_usage():
+    on = trial("on", speedup=4, tokens=usage(60, 0, 0))
+    off = trial("off", speedup=2, tokens=usage(120, 0, 0))
+    result = comparison([on, off], ["task"], 1, POLICY)
+    metrics = result["tasks"][0]["metrics"]
+    assert result["performance_benefit_ratio"] == pytest.approx(2.0)
+    assert metrics["token_consumption_ratio"]["value"] == pytest.approx(0.5)
+    assert json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize("bad_selection", ["oops", [], 1, True])
+def test_single_handles_non_dict_selection_without_attribute_error(bad_selection):
+    value = single(
+        POLICY, [step(accepted=True)], {"score": 2.0}, {"kind": "candidate"},
+        final_verified=True, selection=bad_selection,
+    )
+    assert value["final_speedup"] is None
+    assert value["missing_reasons"]["final_speedup"] == ["verified_speedup_final_unavailable"]
+    assert json.dumps(value, allow_nan=False)
+
+
+@pytest.mark.parametrize("bad_summary", ["oops", [], 123, True])
+def test_comparison_handles_non_dict_benchmark_metrics_without_attribute_error(bad_summary):
+    on = trial("on", speedup=4, tokens=usage(60, 0, 0))
+    off = trial("off", speedup=2, tokens=usage(120, 0, 0))
+    on["benchmark_metrics"] = bad_summary
+    result = comparison([on, off], ["task"], 1, POLICY)
+    assert result["performance_benefit_ratio"] is None
+    for field in ("performance_benefit_ratio", "token_consumption_ratio",
+                  "acceptance_rate_delta_pp"):
+        metric = result["tasks"][0]["metrics"][field]
+        assert metric["value"] is None
+        assert metric["eligible_pairs"] == 0
+    assert json.dumps(result, allow_nan=False)

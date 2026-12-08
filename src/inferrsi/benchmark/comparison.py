@@ -289,7 +289,9 @@ def attempt_accounting(attempts: list[dict]) -> dict:
         raise ValueError("Attempt accounting requires at least one retained attempt")
     numbers, reasons = [], {}
     for index, attempt in enumerate(attempts, 1):
-        if not isinstance(attempt, dict) or attempt.get("attempt") != index:
+        if (not isinstance(attempt, dict)
+                or type(attempt.get("attempt")) is not int
+                or attempt.get("attempt") != index):
             raise ValueError("Attempts must be consecutive objects starting at 1")
         if attempt.get("status") not in STATUSES or type(attempt.get("eligible")) is not bool:
             raise ValueError("Attempt requires a known status and eligibility")
@@ -310,8 +312,10 @@ def attempt_accounting(attempts: list[dict]) -> dict:
                                            else "selected_attempt_current_evidence_not_verified"
                                            if not supported
                                            else "selected_attempt_wall_unavailable"]
-    start = (first.get("attempt_window") or {}).get("started_at")
-    end = (last.get("attempt_window") or {}).get("ended_at")
+    first_window = first.get("attempt_window")
+    last_window = last.get("attempt_window")
+    start = first_window.get("started_at") if isinstance(first_window, dict) else None
+    end = last_window.get("ended_at") if isinstance(last_window, dict) else None
     total, missing = None, []
     for attempt, value in ((first, start), (last, end)):
         if not _number(value):
@@ -322,7 +326,11 @@ def attempt_accounting(attempts: list[dict]) -> dict:
     elif end < start:
         reasons["total_wall_seconds"] = ["last_attempt_end_precedes_first_start"]
     else:
-        total = end - start
+        span = end - start
+        if _number(span):
+            total = span
+        else:
+            reasons["total_wall_seconds"] = ["attempt_window_span_nonfinite"]
     tokens = [attempt.get("tokens") if type(attempt.get("tokens")) is int
               and attempt["tokens"] >= 0 else None for attempt in attempts]
     known = [value for value in tokens if value is not None]
