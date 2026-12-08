@@ -13,6 +13,28 @@ from ...protocol import BoxError
 from .core_hook import remaining
 from .graph_guard import GraphReplayGuard, StaleGraphReplayError
 
+_MAX_REBUILD_ERROR_DETAIL = 240
+
+
+def _truncate_detail(text: str, limit: int = _MAX_REBUILD_ERROR_DETAIL) -> str:
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= limit:
+        return collapsed
+    return collapsed[: limit - 3].rstrip() + "..."
+
+
+def _rebuild_error_reason(prefix: str, exc: Exception) -> str:
+    if isinstance(exc, BoxError):
+        detail = _truncate_detail(str(exc))
+        if not detail:
+            return prefix
+        if exc.code == "rebuild_failed":
+            return detail
+        return f"{prefix}: {_truncate_detail(f'{exc.code}: {detail}')}"
+    detail = _truncate_detail(str(exc))
+    summary = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+    return f"{prefix}: {_truncate_detail(summary)}"
+
 
 class GraphEngine(Protocol):
     @property
@@ -277,9 +299,15 @@ class Recapture:
         except BoxError as exc:
             if exc.code == "in_doubt":
                 raise
-            raise BoxError("rebuild_failed", "graph recapture did not complete") from exc
+            raise BoxError(
+                "rebuild_failed",
+                _rebuild_error_reason("graph recapture did not complete", exc),
+            ) from exc
         except Exception as exc:
-            raise BoxError("rebuild_failed", "graph recapture did not complete") from exc
+            raise BoxError(
+                "rebuild_failed",
+                _rebuild_error_reason("graph recapture did not complete", exc),
+            ) from exc
         result = {
             "captured_sizes": sorted(sizes),
             "eager_sizes": sorted(self.sizes - sizes),
@@ -384,7 +412,10 @@ class Recapture:
             self.engine.drop_descriptors(extra_new)
             if isinstance(exc, TimeoutError):
                 raise
-            raise BoxError("rebuild_failed", "graph extend did not complete") from exc
+            raise BoxError(
+                "rebuild_failed",
+                _rebuild_error_reason("graph extend did not complete", exc),
+            ) from exc
         before_graphs.clear()
         state = ExtendState(
             descriptors=selected,

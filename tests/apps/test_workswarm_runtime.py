@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 BOOTSTRAP = Path(__file__).resolve().parents[2] / (
-    "plugins/workswarm/inferrsi/skills/inferrsi/scripts/inferrsi.py")
+    "plugins/_shared/compact_runtime.py")
 spec = importlib.util.spec_from_file_location("workswarm_bootstrap", BOOTSTRAP)
 bootstrap = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bootstrap)
@@ -70,7 +70,9 @@ def cached_runtime(tmp_path, monkeypatch):
     content = {"inferrsi/__init__.py": b"# canonical bytes",
                "inferrsi/data/reference.md": b"persistent resource"}
     manifest = json.dumps(manifest_for(content)).encode()
-    return lambda: bootstrap.cache_runtime(manifest, b"# shared launcher", content)
+    return lambda: bootstrap.cache_runtime(
+        manifest, b"# shared launcher", content, codex=False,
+    )
 
 
 def test_cache_is_persistent_and_concurrent_first_use_is_atomic(cached_runtime):
@@ -80,6 +82,24 @@ def test_cache_is_persistent_and_concurrent_first_use_is_atomic(cached_runtime):
     root = first.parents[3]
     assert (root / "runtime/inferrsi/data/reference.md").read_bytes() == b"persistent resource"
     assert not list(root.parent.glob(".staging-*"))
+
+
+def test_cache_retries_a_windows_sharing_violation(cached_runtime, monkeypatch):
+    rename = Path.rename
+    attempts = 0
+
+    def rename_busy_once(path, target):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            error = PermissionError("the file is briefly in use")
+            error.winerror = 32
+            raise error
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", rename_busy_once)
+    assert cached_runtime().is_file()
+    assert attempts == 2
 
 
 def test_cache_supports_long_absolute_base(cached_runtime, tmp_path, monkeypatch):

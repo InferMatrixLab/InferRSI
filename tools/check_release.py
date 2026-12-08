@@ -16,6 +16,8 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 
+CODEX_MAX_ZIP_ENTRIES = 5_000
+
 
 def release_version(tag: str) -> str:
     number = r"(?:0|[1-9][0-9]*)"
@@ -193,6 +195,17 @@ def _zip_generation(
     return files
 
 
+def _plugin_generation(
+    path: Path, pin_file: str, *, stock_free: bool, allow_expanded: bool = False,
+) -> dict[str, str]:
+    prefix = "inferrsi/runtime/"
+    with zipfile.ZipFile(path) as archive:
+        if allow_expanded and prefix + "payload.zip" not in archive.namelist():
+            return _zip_generation(archive, prefix + "inferrsi/", pin_file, stock_free=stock_free)
+        with zipfile.ZipFile(io.BytesIO(archive.read(prefix + "payload.zip"))) as runtime:
+            return _zip_generation(runtime, "inferrsi/", pin_file, stock_free=stock_free)
+
+
 def check_generation(
     source: Path, sdist: Path, wheel: Path, codex: Path, workswarm: Path,
     *, expected_generation: str | None = None,
@@ -225,18 +238,14 @@ def check_generation(
     pin = _check_intake_pin(root.parent, expected_generation)
     if pin is not None:
         expected[RELEASE_INTAKE_PIN] = hashlib.sha256(pin).hexdigest()
-    prefix = "inferrsi/"
     with zipfile.ZipFile(wheel) as archive:
-        wheel_files = _zip_generation(archive, prefix, RELEASE_INTAKE_PIN, stock_free=stock_free)
-    with zipfile.ZipFile(codex) as archive:
-        codex_files = _zip_generation(
-            archive, f"inferrsi/runtime/{prefix}", RELEASE_INTAKE_PIN, stock_free=stock_free,
+        wheel_files = _zip_generation(
+            archive, "inferrsi/", RELEASE_INTAKE_PIN, stock_free=stock_free,
         )
-    with zipfile.ZipFile(workswarm) as archive:
-        with zipfile.ZipFile(io.BytesIO(archive.read("inferrsi/runtime/payload.zip"))) as runtime:
-            workswarm_files = _zip_generation(
-                runtime, prefix, RELEASE_INTAKE_PIN, stock_free=stock_free,
-            )
+    codex_files = _plugin_generation(
+        codex, RELEASE_INTAKE_PIN, stock_free=stock_free, allow_expanded=True,
+    )
+    workswarm_files = _plugin_generation(workswarm, RELEASE_INTAKE_PIN, stock_free=stock_free)
     sdist_files = _sdist_generation(sdist, RELEASE_INTAKE_PIN, stock_free=stock_free)
     artifacts = (
         ("Source distribution", sdist_files),
@@ -348,6 +357,8 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
     if host not in {"codex", "workswarm"}:
         raise ValueError("Unknown plugin host")
     with zipfile.ZipFile(path) as archive:
+        if host == "codex" and len(archive.infolist()) > CODEX_MAX_ZIP_ENTRIES:
+            raise ValueError(f"Codex plugin ZIP exceeds the {CODEX_MAX_ZIP_ENTRIES:,}-entry limit")
         names = _standalone_entries(archive)
         plugin = "inferrsi"
         metadata_file = "plugin.json" if host == "codex" else "manifest.json"
@@ -393,7 +404,8 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
         actual = {name[len(prefix):] for name in names
                   if name.startswith(prefix) and name != prefix + "manifest.json"
                   and not name.endswith("/")}
-        if host == "workswarm":
+        compact = host == "workswarm" or "payload.zip" in actual
+        if compact:
             if actual != {"payload.zip", "launcher.py"}:
                 raise ValueError("Unexpected file outside the bundled runtime package")
             payload_bytes = archive.read(prefix + "payload.zip")
@@ -430,14 +442,19 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
             archive.extractall(destination)
             launcher = destination / plugin / "skills/inferrsi/scripts/inferrsi.py"
             command = [sys.executable, "-I", "-S", "-X", "utf8", str(launcher)]
-            env = dict(os.environ, LOCALAPPDATA=str(destination / "runtime-cache"))
+            cache_base = destination / "runtime-cache"
+            cache_base.mkdir()
+            env = dict(os.environ, LOCALAPPDATA=str(cache_base), TMPDIR=str(cache_base),
+                       TEMP=str(cache_base), TMP=str(cache_base))
             env.pop("INFERRSI_KNOWLEDGE_GENERATION", None)
+            # A sealed compact package can materialize thousands of files on its first launch.
+            timeout = 120 if compact and os.name == "nt" else 45
 
             def invoke(*args):
                 try:
                     result = subprocess.run(command + list(args), cwd=staging, check=True,
                                             capture_output=True, text=True, encoding="utf-8",
-                                            timeout=45, env=env)
+                                            timeout=timeout, env=env)
                 except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                     raise ValueError(
                         f"Extracted {host} plugin failed isolated validation"
