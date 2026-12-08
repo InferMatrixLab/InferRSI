@@ -88,8 +88,10 @@ def test_patch_inside_a_real_fully_shard_module(tmp_path, monkeypatch):
     block = importlib.import_module(f"{pkg}.block")
 
     init_file = tmp_path / "gloo-init"
+    created_group = False
     if not dist.is_initialized():
         dist.init_process_group("gloo", init_method=f"file://{init_file}", rank=0, world_size=1)
+        created_group = True
     try:
         instance = block.Block()
         wrapped = fsdp.fully_shard(instance)
@@ -109,6 +111,37 @@ def test_patch_inside_a_real_fully_shard_module(tmp_path, monkeypatch):
         )
         identity = Identity("inst", "lease-1", "stage0-rank0", 0, "act-0")
         service = DiffusionWorkerService(_worker(), backend, cfg, identity)
+
+        # Exercise rollback before finalization on a pending install first.
+        pending_current = service.endpoint.identity
+        pending_patch = PatchSpec(
+            patch_id="p-fsdp-rollback",
+            module=f"{pkg}.block",
+            instance_id=pending_current.instance_id,
+            generation=pending_current.generation,
+            base_hash=source_hash(base),
+            targets=("Block.forward_step",),
+            source=base.replace("+ 1", "+ 11"),
+        )
+        pending_cmd = Command(
+            "install",
+            "tx-fsdp-rollback",
+            "tx-fsdp-rollback",
+            monotonic() + 30.0,
+            pending_current,
+            pending_patch.payload(),
+        )
+        assert service.prepare(pending_cmd) == {"authorized": "tx-fsdp-rollback"}
+        assert decode(service.group_commit(pending_cmd))["code"] == "ok"
+        assert instance.forward_step(torch.ones(2))[0].item() == 12.0
+        assert decode(service.group_rollback(pending_cmd))["code"] == "rolled_back"
+        assert id(instance) == id(wrapped)
+        assert type(instance).__name__ == wrapped_class
+        with torch.no_grad():
+            rolled_back_out = instance(torch.ones(2))
+        assert rolled_back_out[0].item() == 2.0
+        assert len(calls) == 1
+
         current = service.endpoint.identity
         patched = PatchSpec(
             patch_id="p-fsdp-real",
@@ -135,8 +168,9 @@ def test_patch_inside_a_real_fully_shard_module(tmp_path, monkeypatch):
         assert type(instance).__name__ == wrapped_class
         assert instance.forward_step(torch.ones(2))[0].item() == 8.0
         with torch.no_grad():
-            instance(torch.ones(2))
-        assert calls
+            patched_out = instance(torch.ones(2))
+        assert patched_out[0].item() == 8.0
+        assert len(calls) == 2
 
         undo = Command(
             "uninstall",
@@ -149,11 +183,14 @@ def test_patch_inside_a_real_fully_shard_module(tmp_path, monkeypatch):
         assert service.prepare(undo) == {"authorized": "tx-fsdp-real-undo"}
         assert decode(service.group_commit(undo))["code"] == "ok"
         assert service.group_finalize(undo) is True
-        assert instance.forward_step(torch.ones(2))[0].item() == 2.0
+        with torch.no_grad():
+            restored_out = instance(torch.ones(2))
+        assert restored_out[0].item() == 2.0
         assert type(instance).__name__ == wrapped_class
+        assert len(calls) == 3
         handle.remove()
     finally:
-        if dist.is_initialized():
+        if created_group and dist.is_initialized():
             dist.destroy_process_group()
         for name in (pkg, f"{pkg}.block"):
             sys.modules.pop(name, None)

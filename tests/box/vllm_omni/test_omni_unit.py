@@ -1123,8 +1123,45 @@ def test_patch_keeps_wrapped_module_instance_state(tmp_path, monkeypatch):
     assert service.prepare(undo) == {"authorized": "tx-wrapped-undo"}
     assert decode(service.group_commit(undo))["code"] == "ok"
     assert service.group_finalize(undo) is True
+    assert id(instance) == before_id
     assert instance.__dict__ == before_attrs
     assert instance.forward_step(2) == 3
+
+    # Pending install rolled back before finalization must restore the base method without
+    # rewrapping the instance or dropping the registered pre-forward hook list.
+    pending_current = service.endpoint.identity
+    pending_patch = PatchSpec(
+        patch_id="p-wrapped-rollback",
+        module=f"{pkg}.block",
+        instance_id=pending_current.instance_id,
+        generation=pending_current.generation,
+        base_hash=source_hash(base),
+        targets=("Block.forward_step",),
+        source=base.replace("+ 1", "+ 11"),
+    )
+    pending_cmd = Command(
+        "install",
+        "tx-wrapped-rollback",
+        "tx-wrapped-rollback",
+        monotonic() + 30.0,
+        pending_current,
+        pending_patch.payload(),
+    )
+    before_hooks = instance._pre_forward_hooks
+    assert service.prepare(pending_cmd) == {"authorized": "tx-wrapped-rollback"}
+    assert decode(service.group_commit(pending_cmd))["code"] == "ok"
+    assert instance.forward_step(2) == 13
+    rollback_reply = decode(service.group_rollback(pending_cmd))
+    assert rollback_reply["code"] == "rolled_back"
+    assert id(instance) == before_id
+    assert instance.__dict__ == before_attrs
+    assert instance._fsdp_wrapped is True
+    assert instance._fsdp_params == {"shard": 4, "replicate": 1}
+    assert instance._pre_forward_hooks is before_hooks
+    assert instance.forward_step(2) == 3
+    for hook in instance._pre_forward_hooks:
+        hook(instance.forward_step(0))
+    assert calls == [7, 1]
 
     for name in (pkg, f"{pkg}.block"):
         sys.modules.pop(name, None)
