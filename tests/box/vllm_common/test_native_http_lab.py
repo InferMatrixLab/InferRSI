@@ -344,7 +344,7 @@ def _serve_public_http(argv: list[str]):
                 self._send_json(200, {"results": results})
                 return
 
-            if route in {"/v1/completions", "/tokenize"}:
+            if route in {"/v1/completions", "/v1/responses", "/tokenize"}:
                 with state_cond:
                     if state["reject_new"] or state["paused"]:
                         self._send_json(503, {"error": "engine_paused"})
@@ -353,6 +353,55 @@ def _serve_public_http(argv: list[str]):
                     abort_event = state["aborted_event"]
                 try:
                     req = json.loads(self._read_body())
+                    if route == "/v1/responses":
+                        if req.get("background") is True:
+                            self._send_json(
+                                200,
+                                {
+                                    "id": "resp-bg",
+                                    "object": "response",
+                                    "status": "queued",
+                                    "output": [],
+                                    "usage": None,
+                                },
+                            )
+                            return
+                        if req.get("input") == "fail-response":
+                            self._send_json(
+                                200,
+                                {
+                                    "id": "resp-fail",
+                                    "object": "response",
+                                    "status": "failed",
+                                    "output": [],
+                                    "error": {"message": "injected failure"},
+                                },
+                            )
+                            return
+                        if req.get("input") == "incomplete-max":
+                            self._send_json(
+                                200,
+                                {
+                                    "id": "resp-inc",
+                                    "object": "response",
+                                    "status": "incomplete",
+                                    "incomplete_details": {"reason": "max_output_tokens"},
+                                    "output": [{"type": "message"}],
+                                    "error": None,
+                                },
+                            )
+                            return
+                        self._send_json(
+                            200,
+                            {
+                                "id": "resp-ok",
+                                "object": "response",
+                                "status": "completed",
+                                "output": [{"type": "message"}],
+                                "error": None,
+                            },
+                        )
+                        return
                     prompt = req["prompt"]
                     if route == "/tokenize":
                         self._send_json(200, {"tokens": list(map(ord, prompt))})
@@ -1395,6 +1444,179 @@ def test_proxy_delayed_eof_settles_in_own_stage_and_prevents_inheritance(tmp_pat
                 BoxSearchError, match="incomplete native HTTP Box stage request count"
             ):
                 search.finish_stage(scope_4, {"status": "completed"}, monotonic() + 15.0, {})
+    finally:
+        assert box.close() is True
+
+
+def test_proxy_non_streaming_responses_rejects_queued_background_and_counts_completed(
+    tmp_path: Path,
+):
+    """Queued background /v1/responses acks do not verify a stage; completed ones do."""
+    from types import SimpleNamespace
+
+    from inferrsi.box.repos.vllm_common.http_lab import (
+        _is_successful_json_inference_response,
+        _SSECompletionTracker,
+    )
+    from inferrsi.harness.executor.serving.box_search import BoxSearchError, NativeVllmBoxSearch
+
+    # Unit checks across all non-streaming JSON inference routes and SSE response.incomplete.
+    assert (
+        _is_successful_json_inference_response(
+            "/v1/responses",
+            b'{"input":"hi","background":true}',
+            b'{"id":"r1","status":"queued","output":[]}',
+        )
+        is False
+    )
+    assert (
+        _is_successful_json_inference_response(
+            "/v1/responses",
+            b'{"input":"hi","background":true}',
+            b'{"id":"r1","status":"completed","output":[]}',
+        )
+        is False
+    )
+    assert (
+        _is_successful_json_inference_response(
+            "/v1/responses",
+            b'{"input":"hi"}',
+            b'{"id":"r2","status":"in_progress","output":[]}',
+        )
+        is False
+    )
+    assert (
+        _is_successful_json_inference_response(
+            "/v1/responses",
+            b'{"input":"hi"}',
+            b'{"id":"r3","status":"completed","output":[{"type":"message"}],"error":null}',
+        )
+        is True
+    )
+    assert (
+        _is_successful_json_inference_response(
+            "/v1/responses",
+            b'{"input":"hi"}',
+            b'{"id":"r4","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}',
+        )
+        is True
+    )
+    assert (
+        _is_successful_json_inference_response(
+            "/v1/responses",
+            b'{"input":"hi"}',
+            b'{"id":"r5","status":"incomplete","incomplete_details":{"reason":"content_filter"}}',
+        )
+        is False
+    )
+    assert (
+        _is_successful_json_inference_response(
+            "/v1/completions",
+            b'{"prompt":"hi"}',
+            b'{"choices":[{"text":"ok","finish_reason":"abort"}]}',
+        )
+        is False
+    )
+    assert (
+        _is_successful_json_inference_response(
+            "/v1/completions",
+            b'{"prompt":"hi"}',
+            b'{"choices":[{"text":"ok","finish_reason":"stop"}]}',
+        )
+        is True
+    )
+    assert _is_successful_json_inference_response("/v1/embeddings", b"{}", b'{"data":[]}') is False
+    assert (
+        _is_successful_json_inference_response("/v1/embeddings", b"{}", b'{"data":[{"index":0}]}')
+        is True
+    )
+    assert _is_successful_json_inference_response("/v1/responses", b"{}", b"") is False
+
+    inc_ok = _SSECompletionTracker()
+    inc_ok.feed(
+        b'data: {"type":"response.incomplete","error":null,'
+        b'"response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}\n\n'
+    )
+    assert inc_ok.completed is True
+    inc_bad = _SSECompletionTracker()
+    inc_bad.feed(
+        b'data: {"type":"response.incomplete",'
+        b'"response":{"status":"incomplete","incomplete_details":{"reason":"content_filter"}}}\n\n'
+    )
+    assert inc_bad.completed is False
+
+    def post_responses(lab, payload: dict) -> tuple[int, dict]:
+        parsed = urlparse(lab.base_url)
+        with closing(HTTPConnection(parsed.hostname, parsed.port, timeout=10.0)) as conn:
+            conn.request(
+                "POST",
+                "/v1/responses",
+                json.dumps(payload),
+                {"Content-Type": "application/json"},
+            )
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read())
+
+    case_dir = tmp_path / "responses-bg"
+    case_dir.mkdir()
+    lab, box = _launch_http(
+        case_dir,
+        "Cuda",
+        ranks=1,
+        fixture_flags={"disable_metrics_counter": True},
+    )
+    try:
+        search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search._lab = lab
+        search.box = box
+        search._stage_identity = box.identity
+        search.require_owner = lambda: None
+        search.profile = SimpleNamespace(
+            warmup_requests=1,
+            is_compound=False,
+            native_serve={"control_plane": "native_http"},
+        )
+        search.settings = {"scenarios": [{"requests": 1}], "quality": {"samples": 1}}
+        search._timeout = 5.0
+        search.end = monotonic() + 30.0
+        search._current_evidence = {"drain_window_verification": {"verified": False, "stages": []}}
+
+        # 1. Queued background ack returns HTTP 200 status="queued" -> MUST NOT verify stage.
+        scope_bg = search.begin_stage("measure-responses-bg", monotonic() + 15.0)
+        status, body = post_responses(lab, {"input": "bg", "background": True})
+        assert status == 200 and body["status"] == "queued"
+        with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
+            search.finish_stage(scope_bg, {"status": "completed"}, monotonic() + 15.0, {})
+        assert lab.completed_inference_requests() == 0
+
+        # 2. Failed HTTP 200 response payload -> MUST NOT verify stage.
+        scope_fail = search.begin_stage("measure-responses-failed", monotonic() + 15.0)
+        status, body = post_responses(lab, {"input": "fail-response"})
+        assert status == 200 and body["status"] == "failed"
+        with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
+            search.finish_stage(scope_fail, {"status": "completed"}, monotonic() + 15.0, {})
+        assert lab.completed_inference_requests() == 0
+
+        # 3. Genuinely completed response -> verifies stage cleanly.
+        scope_ok = search.begin_stage("measure-responses-ok", monotonic() + 15.0)
+        status, body = post_responses(lab, {"input": "sync-ok"})
+        assert status == 200 and body["status"] == "completed"
+        defn_ok: dict = {}
+        search.finish_stage(scope_ok, {"status": "completed"}, monotonic() + 15.0, defn_ok)
+        assert defn_ok["box_request_audit"]["verified"] is True
+        assert defn_ok["box_request_audit"]["counter_source"] == "proxy_completed_requests"
+        assert defn_ok["box_request_audit"]["completed_requests_delta"] == 1
+        assert lab.completed_inference_requests() == 1
+
+        # 4. Truncated max_output_tokens incomplete response verifies like finish_reason=length.
+        scope_inc = search.begin_stage("measure-responses-incomplete-max", monotonic() + 15.0)
+        status, body = post_responses(lab, {"input": "incomplete-max"})
+        assert status == 200 and body["status"] == "incomplete"
+        defn_inc: dict = {}
+        search.finish_stage(scope_inc, {"status": "completed"}, monotonic() + 15.0, defn_inc)
+        assert defn_inc["box_request_audit"]["verified"] is True
+        assert defn_inc["box_request_audit"]["completed_requests_delta"] == 1
+        assert lab.completed_inference_requests() == 2
     finally:
         assert box.close() is True
 

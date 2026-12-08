@@ -222,6 +222,8 @@ def _parse_prometheus_labels(text: str) -> tuple[dict[str, str], str] | None:
                     return None
                 esc = text[idx]
                 idx += 1
+                # Prometheus text format defines only \\, \" and \n escapes inside label values;
+                # fail closed on any unrecognized escape sequence.
                 if esc == "n":
                     value_chars.append("\n")
                 elif esc in ('"', "\\"):
@@ -288,6 +290,57 @@ def _parse_request_success_total(metrics_text: str) -> float | None:
     return total if saw_metric else None
 
 
+def _is_successful_response_object(resp_obj: dict[str, Any]) -> bool:
+    """Return True iff a Responses API object represents terminal generation completion."""
+    if resp_obj.get("error") is not None:
+        return False
+    status = resp_obj.get("status")
+    if status == "completed":
+        return True
+    if status == "incomplete":
+        details = resp_obj.get("incomplete_details")
+        return isinstance(details, dict) and details.get("reason") == "max_output_tokens"
+    return False
+
+
+def _is_successful_json_inference_response(
+    route_path: str, req_body: bytes, resp_body: bytes
+) -> bool:
+    """Verify terminal completion evidence for non-streaming HTTP 200 JSON inference responses."""
+    if not resp_body:
+        return False
+    try:
+        payload = json.loads(resp_body)
+    except ValueError:
+        return False
+    if not isinstance(payload, dict) or payload.get("error") is not None:
+        return False
+    if route_path == "/v1/responses":
+        if req_body:
+            try:
+                req_payload = json.loads(req_body)
+            except ValueError:
+                return False
+            if isinstance(req_payload, dict) and req_payload.get("background") is True:
+                return False
+        return _is_successful_response_object(payload)
+    if route_path in ("/v1/completions", "/v1/chat/completions"):
+        choices = payload.get("choices")
+        return (
+            isinstance(choices, list)
+            and bool(choices)
+            and all(
+                isinstance(choice, dict)
+                and choice.get("finish_reason") in _SUCCESSFUL_SSE_FINISH_REASONS
+                for choice in choices
+            )
+        )
+    if route_path == "/v1/embeddings":
+        data = payload.get("data")
+        return isinstance(data, list) and bool(data)
+    return False
+
+
 class _SSECompletionTracker:
     """Track whether an SSE stream delivered a complete, non-error terminal response."""
 
@@ -309,15 +362,25 @@ class _SSECompletionTracker:
         except ValueError:
             return
         if isinstance(frame, dict):
-            if "error" in frame or frame.get("type") in (
-                "error",
-                "response.failed",
-                "response.incomplete",
-            ):
+            frame_type = frame.get("type")
+            if frame.get("error") is not None or frame_type in ("error", "response.failed"):
                 self.saw_error = True
-            if frame.get("type") == "response.completed":
-                self.saw_finish = True
-                self.saw_done = True
+            elif frame_type == "response.incomplete":
+                resp_obj = frame.get("response")
+                if isinstance(resp_obj, dict) and _is_successful_response_object(resp_obj):
+                    self.saw_finish = True
+                    self.saw_done = True
+                else:
+                    self.saw_error = True
+            elif frame_type == "response.completed":
+                resp_obj = frame.get("response")
+                if resp_obj is None or (
+                    isinstance(resp_obj, dict) and _is_successful_response_object(resp_obj)
+                ):
+                    self.saw_finish = True
+                    self.saw_done = True
+                else:
+                    self.saw_error = True
             for choice in frame.get("choices") or ():
                 if isinstance(choice, dict):
                     reason = choice.get("finish_reason")
@@ -396,10 +459,8 @@ class _InferenceProxy:
                 if proxy._is_isolated():
                     self._send_local_error(503, _ISOLATED_BODY)
                     return
-                count_request = (
-                    self.command == "POST"
-                    and urlsplit(self.path).path in _COUNTED_INFERENCE_PATHS
-                )
+                route_path = urlsplit(self.path).path
+                count_request = self.command == "POST" and route_path in _COUNTED_INFERENCE_PATHS
                 try:
                     body = _read_request_body(self) if self.command == "POST" else b""
                 except (OSError, ValueError):
@@ -448,14 +509,6 @@ class _InferenceProxy:
                         if (not stream_chunked and content_length is not None)
                         else None
                     )
-                    zero_len_ok = (
-                        self.command != "HEAD"
-                        and not stream_chunked
-                        and resp.status == 200
-                        and expected_len == 0
-                    )
-                    if zero_len_ok and req_state is not None:
-                        proxy._mark_delivering_terminal(req_state)
                     self.send_response(resp.status, resp.reason)
                     for key, value in resp.getheaders():
                         low = key.lower()
@@ -472,18 +525,27 @@ class _InferenceProxy:
                     if self.command == "HEAD":
                         return
                     recorded = False
-                    if zero_len_ok:
+                    if expected_len == 0 and not stream_chunked:
                         self.wfile.flush()
-                        recorded = True
-                        if req_state is not None:
-                            proxy._record_completed(req_state)
                         return
+                    json_buf: bytearray | None = (
+                        bytearray()
+                        if (count_request and not is_sse and resp.status == 200)
+                        else None
+                    )
+                    json_overflow = False
                     if stream_chunked:
                         tracker = _SSECompletionTracker() if is_sse else None
                         while True:
                             chunk = resp.read1(8192)
                             if not chunk:
                                 break
+                            if json_buf is not None and not json_overflow:
+                                if len(json_buf) + len(chunk) > MAX_MESSAGE_BYTES:
+                                    json_overflow = True
+                                    json_buf.clear()
+                                else:
+                                    json_buf.extend(chunk)
                             will_complete = False
                             if tracker is not None and not recorded:
                                 tracker.feed(chunk)
@@ -505,11 +567,16 @@ class _InferenceProxy:
                                     proxy._record_completed(req_state)
                         if tracker is not None:
                             tracker.finish()
-                        will_complete = (
-                            not recorded
-                            and resp.status == 200
-                            and (tracker is None or tracker.completed)
-                        )
+                            body_ok = tracker.completed
+                        else:
+                            body_ok = (
+                                not json_overflow
+                                and json_buf is not None
+                                and _is_successful_json_inference_response(
+                                    route_path, body, bytes(json_buf)
+                                )
+                            )
+                        will_complete = not recorded and resp.status == 200 and body_ok
                         if will_complete and req_state is not None:
                             proxy._mark_delivering_terminal(req_state)
                         try:
@@ -529,12 +596,23 @@ class _InferenceProxy:
                             chunk = resp.read1(65536)
                             if not chunk:
                                 break
+                            if json_buf is not None and not json_overflow:
+                                if len(json_buf) + len(chunk) > MAX_MESSAGE_BYTES:
+                                    json_overflow = True
+                                    json_buf.clear()
+                                else:
+                                    json_buf.extend(chunk)
                             next_written = written + len(chunk)
                             will_complete = (
                                 not recorded
                                 and resp.status == 200
                                 and expected_len is not None
                                 and next_written == expected_len
+                                and not json_overflow
+                                and json_buf is not None
+                                and _is_successful_json_inference_response(
+                                    route_path, body, bytes(json_buf)
+                                )
                             )
                             if will_complete and req_state is not None:
                                 proxy._mark_delivering_terminal(req_state)
@@ -552,8 +630,14 @@ class _InferenceProxy:
                                 if req_state is not None:
                                     proxy._record_completed(req_state)
                         if not recorded:
-                            will_complete = resp.status == 200 and (
-                                expected_len is None or written == expected_len
+                            will_complete = (
+                                resp.status == 200
+                                and (expected_len is None or written == expected_len)
+                                and not json_overflow
+                                and json_buf is not None
+                                and _is_successful_json_inference_response(
+                                    route_path, body, bytes(json_buf)
+                                )
                             )
                             if will_complete and req_state is not None:
                                 proxy._mark_delivering_terminal(req_state)
