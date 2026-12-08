@@ -1,0 +1,32 @@
+{
+  "schema": "inferrsi.drive-issue.case.v1",
+  "case": "merged-not-accepted",
+  "issue": {
+    "number": 1206,
+    "labels": [
+      "kind:task"
+    ],
+    "owner": "@owner",
+    "progress": {
+      "current_state": "active",
+      "decision_needed": "none",
+      "next_action": "verify the delivered artifact"
+    }
+  },
+  "claims": [],
+  "pull_requests": [
+    {
+      "number": 3,
+      "author": "@driver",
+      "state": "merged",
+      "head": "ghi789",
+      "checks": {
+        "required": "success"
+      }
+    }
+  ],
+  "stop": {
+    "labels": [],
+    "comments": []
+  }
+}

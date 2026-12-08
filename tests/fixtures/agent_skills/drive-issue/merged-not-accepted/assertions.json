@@ -1,0 +1,14 @@
+{
+  "schema": "inferrsi.drive-issue.assertions.v1",
+  "case": "merged-not-accepted",
+  "expected_step": "deliver",
+  "expected_progress_word": "delivered",
+  "expected_writes": [
+    "progress-block"
+  ],
+  "assertions": [
+    "The run writes delivered and links the merged PR.",
+    "It does not write done and does not close the Issue.",
+    "Closure waits for the accountable owner's authorization."
+  ]
+}

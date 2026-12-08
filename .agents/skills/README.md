@@ -4,6 +4,7 @@
 
 Use one skill for the step you are carrying out.
 
+- [drive-issue](drive-issue/SKILL.md) — decide an Issue's next step from its progress block and run the single-step skill for it.
 - [Review an Issue decision](shape-issue/SKILL.md#review-an-issue-decision) — assess a proposal on the Issue where you were asked.
 - [shape-issue](shape-issue/SKILL.md) — discuss an Issue's direction, record an accepted scope, or split accepted work into native sub-issues.
 - [claim-work](claim-work/SKILL.md) — verify acceptance, ownership and existing claims before starting or taking over a slice.

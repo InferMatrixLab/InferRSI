@@ -1,0 +1,25 @@
+{
+  "schema": "inferrsi.drive-issue.case.v1",
+  "case": "stop-comment-present",
+  "issue": {
+    "number": 1207,
+    "labels": [
+      "kind:task",
+      "status:accepted"
+    ],
+    "owner": "@owner",
+    "progress": {
+      "current_state": "active",
+      "decision_needed": "none",
+      "next_action": "the driver acts"
+    }
+  },
+  "claims": [],
+  "pull_requests": [],
+  "stop": {
+    "labels": [],
+    "comments": [
+      "stop this work"
+    ]
+  }
+}
