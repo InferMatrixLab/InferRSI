@@ -19,6 +19,16 @@ For DSH, follow the [remote startup procedure](references/dsh-remote.md#cli-and-
 Run in the target workspace. For setup, check readiness without benchmarking
 or probing hardware. Use `doctor` only when the task needs hardware inspection.
 
+## Check a task without starting it
+
+For "only check this task" or a `task.preview` request, use the
+[read-only preview procedure](references/task-preview.md). Codex and DSH local
+sessions run `plugin capabilities --json`, then `task preview <authorized-file>
+--json` through the installed launcher and the same interpreter. For an inline
+draft, use the documented stdin route. Return `errors`, `blockers` and `sources`
+without filling missing requirements or starting a session. DSH SSH does not
+support this operation; never handle a remote path by falling back to local CLI.
+
 ## Load the primary inference task
 
 Choose one row by the requested acceptance result. Run it through the same

@@ -13,6 +13,17 @@ visible. Call `inferrsi_runtime_info({})` and require `success`. Use its absolut
 Repair the installed plugin or interpreter if missing. Core knowledge needs
 no separate pip install. Setup and lookups require no benchmark or device probe.
 
+## Check a task without starting it
+
+For "only check this task" or a `task.preview` request, use the
+[read-only preview procedure](references/task-preview.md). After
+`inferrsi_runtime_info({})`, use the returned launcher with the backend executor
+and the same interpreter for `plugin capabilities --json` and
+`task preview <authorized-file> --json`. The file and cwd must be readable by
+that backend. The locator only discovers paths; its success is not a preview.
+Return `errors`, `blockers` and `sources` without filling missing requirements
+or starting a session.
+
 ## Load the primary inference task
 
 Choose one row by the requested acceptance result. Run it through the same
