@@ -1,26 +1,29 @@
-<!-- Use the actual accepted scope, not just an agent-authored plan.
-Use plain `Refs #N`. Leave Development closing links off this PR and its branch.
-GitHub closing keywords can trigger closure even inside a negated sentence.
-Close the Issue separately after checking its completion and authorization.
-Conventions: docs/agent-collaboration.md -->
+## What changed?
 
-## Governing Issue and delivery slice
+Refs #ISSUE_NUMBER
 
-Refs #`<issue-number>`
+Anchors touched: none
 
-- **Accepted scope / delegation:**
-- **What this PR delivers:**
-- **What it does not deliver:**
+<!-- Use a plain numeric Issue reference and leave Development closing links
+off the PR. Summarize what changed, why and the link to accepted scope if needed.
+If architecture anchors changed, list their IDs. Record acceptance on the Issue. -->
 
-## Knowledge authorship declaration
+## How was it verified?
 
-<!-- Required for paths protected by docs/knowledge-model-policy.md. Fill the
-current full head SHA and list EVERY material AI author's actual settings.
-Human-only work explicitly sets human_only=true and material_ai_authors=[].
-Unknown settings stay truthful and do not qualify. Update after new commits.
-Mechanical/generated changes have no automatic exemption. Exceptions require
-an authorized maintainer's separate exact-head approval. Other changes receive
-Not applicable from the same policy status. -->
+- **Checks and results:**
+- **Limits or remaining work:**
+
+<!-- Link evidence and identify skipped or not-run checks. Add relevant
+dependencies or unanswered questions only when they affect this PR. If a
+decision or handoff is needed, name one recipient, the evidence and next action. -->
+
+<details>
+<summary>Knowledge authorship declaration</summary>
+
+<!-- Protected paths require the full current head SHA and actual settings
+for all material AI authors. For human-only work, use human_only: true and
+material_ai_authors: []. Refresh the SHA on each push. See
+docs/knowledge-model-policy.md for protected paths and exceptions. -->
 
 ```knowledge-model-policy
 {
@@ -38,40 +41,4 @@ Not applicable from the same policy status. -->
 }
 ```
 
-## Changed artifacts and evidence
-
-<!-- For small changes, a short paragraph is enough. For multi-requirement
-work, map each requirement to the actual artifact and relevant check. -->
-
-| Requirement | Actual change | Check / evidence and result | Remaining gap |
-| --- | --- | --- | --- |
-| `<requirement>` | `<path or revision>` | `<link and observed result / not run>` | `<none / pending>` |
-
-## Checks and dependencies
-
-- **Checks actually run (result and tested scope):**
-- **Failed, skipped, timed-out or not-run checks (if applicable):**
-- **Dependencies / shared interfaces / integration assumptions (if applicable):**
-
-<!-- Existing check links can identify head/base/tested content. Add an H/B/T
-explanation only when a material integration identity question remains. -->
-
-## Remaining work and Issue closure
-
-- **Remaining Issue requirements / follow-up:**
-- **Goal-acceptance owner or accepted closure delegation:**
-- **Goal ready for acceptance?** Not claimed / Proposed with evidence link
-
-<!-- Do not self-declare independent approval or authorized merge. A merged PR
-need not close its parent Issue. Commits must retain DCO sign-off; agent-assisted
-commits retain material Agent-assisted-by attribution per the collaboration
-guide and knowledge admission policy. Keep
-governing Issue references in this PR body, out of commit subjects, bodies,
-trailers and the final squash message; integration is a squash merge. -->
-
-## Handoff (only when an actual handoff or decision changed)
-
-- **Accepted decision / status and link:**
-- **Recipient and communication status:**
-- **Application status and artifact/evidence:** applied / pending / unknown
-- **Relevant workspace state and next action:**
+</details>
