@@ -106,7 +106,7 @@ def _capture_delivery(context_id, context, kind):
 
 
 def check_find_return(plan, result, *, query, limit):
-    """Check the reader's Find result before retaining a search receipt."""
+    """Check the projected Find result before retaining a search receipt."""
     if (not isinstance(result, dict) or result.get("query") != query
             or not isinstance(result.get("items"), list) or len(result["items"]) > limit):
         raise ValueError("Find receipt differs from its dispatched request")
@@ -150,11 +150,14 @@ def prepare_find(
         revisions=scope["revisions"],
         limit=scope["limit"], explain=scope["explain"], ranking_policy=policy,
     )
-    if sealed is None:
+    if ticket.round_number is None and sealed is None:
         result = reader.find(query, **find_options, retained_source=retained_source,
                              pin_material=True)
     else:
-        result = sealed.find_scoped(query, **find_options)
+        source = (reader.find_source(query, **find_options, retained_source=retained_source)
+                  if sealed is None else sealed.find_source(query, **find_options))
+        tokens, expanded, ranked = source.rank()
+        result = source.project(tokens, expanded, len(ranked), ranked[:scope["limit"]])
     check_find_return(plan, result, query=query, limit=scope["limit"])
     request = {
         "query": query, "relevance": query, "relevance_method": "find-lexical-v1",

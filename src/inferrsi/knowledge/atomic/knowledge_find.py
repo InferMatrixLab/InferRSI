@@ -35,7 +35,7 @@ from importlib.resources import files
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from statistics import median
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 if TYPE_CHECKING:
     from .channels import ChannelRegistry
@@ -1086,11 +1086,20 @@ def _decision_links(
     return None
 
 
+RankedMatch = tuple[float, int, int, dict]
+RankedMatches = tuple[list[str], dict[str, tuple[str, ...]], list[RankedMatch]]
+
+
+class FindSource(NamedTuple):
+    """Rank a scoped corpus and project only the rows selected by the caller."""
+
+    rank: Callable[[], RankedMatches]
+    project: Callable[[list[str], dict[str, tuple[str, ...]], int, list[RankedMatch]], dict]
+
+
 def rank(
     query: str, corpus: Corpus, ranking_policy: RankingPolicy = DEFAULT_RANKING_POLICY,
-) -> tuple[
-    list[str], dict[str, tuple[str, ...]], list[tuple[float, int, int, dict]]
-]:
+) -> RankedMatches:
     """Score matches without opening a Bundle or formatting a delivery."""
     query_backend = _query_backend(query)
     query_tokens, applied = expand(query)
@@ -1118,57 +1127,20 @@ def _searchspace_entry(document: Document, index: SearchspaceIndex) -> Searchspa
         return None
 
 
-def find(
-    query: str,
-    corpus: Corpus,
-    *,
-    limit: int = 5,
-    explain: bool = False,
-    decision_cards: bool = False,
-    pin_material: bool = False,
-    unreadable_hits: list[dict] | None = None,
-    ranking_policy: RankingPolicy = DEFAULT_RANKING_POLICY,
-    registry: "ChannelRegistry | None" = None,
-    backend: str | None = None,
-    platform: str | None = None,
-    external_limit: int | None = None,
-    external_timeout: float = 8.0,
-    searchspace_coordinate: SearchspaceCoordinate | None = None,
-    show_searchspace_coordinates: bool = False,
-    render: Callable[[Document, float, list[str], bool], dict] | None = None,
-) -> dict:
-    """Find local matches, optionally annotating them from the verified ranking source.
+def require_find_kinds(kinds) -> None:
+    if not kinds or set(kinds) - {"case", "skill", "record"}:
+        raise ValueError("--kinds takes a subset of case,skill,record")
 
-    A caller selecting a bounded delivery can collect unreadable hits separately
-    and count only readable material towards its item limit.
-    """
+
+def require_find_limit(limit) -> None:
     if type(limit) is not int or limit < 1:
         raise ValueError("limit must be a positive integer")
-    query_tokens, applied, scored = rank(query, corpus, ranking_policy)
-    query_backend = _query_backend(query) if decision_cards else None
-    index = None
-    if searchspace_coordinate is not None:
-        index = searchspace_coordinate.index
-        if corpus._searchspace_index is None or not index.same_source(corpus._searchspace_index):
-            raise ValueError(
-                "Load the Find corpus with a SearchSpace index from the same verified source"
-            )
-    elif show_searchspace_coordinates:
-        index = corpus._searchspace_index
-        if index is None:
-            raise ValueError(
-                "Load the Find corpus with a verified SearchSpace index to show coordinates"
-            )
-    if index is not None:
-        index.require_current()
-    if searchspace_coordinate is not None:
-        resource, stage = searchspace_coordinate.resource, searchspace_coordinate.stage
-        scored = [
-            row for row in scored
-            if (entry := _searchspace_entry(corpus.documents[row[2]], searchspace_coordinate.index))
-            is not None and entry.matches(resource, stage)
-        ]
-    items = []
+
+
+def _project_hits(
+    corpus, scored, query_tokens, *, explain, pin_material, render,
+    decision_cards=False, query_backend=None, unreadable_hits=None, coordinates=None,
+):
     readers: dict = {}
     for value, _, position, detail in scored:
         document = corpus.documents[position]
@@ -1209,8 +1181,8 @@ def find(
                     view["decision_card"] = {"status": "unavailable", "reason": reason}
         if explain:
             view["matched"] = detail
-        if show_searchspace_coordinates and index is not None:
-            entry = _searchspace_entry(document, index)
+        if coordinates is not None:
+            entry = _searchspace_entry(document, coordinates)
             if entry is not None:
                 coverage = {
                     "state": entry.state,
@@ -1219,18 +1191,20 @@ def find(
                 if entry.exclusion_reason is not None:
                     coverage["exclusion_reason"] = entry.exclusion_reason
                 view["searchspace_coordinates"] = coverage
-        items.append(view)
-        if len(items) == limit:
-            break
+        yield view
+
+
+def _find_result(query, corpus, query_tokens, applied, matched, items, *,
+                 pin_material, ranking_policy):
     result = {
         "query": query,
         "tokens": query_tokens,
         "corpus_size": len(corpus.documents),
         **({"sources": list(corpus.sources)} if pin_material else {}),
         "ranking_policy": ranking_policy.receipt(),
-        "matched": len(scored),
+        "matched": matched,
         "items": items,
-        "no_match": not scored,
+        "no_match": not matched,
         "limitations": [
             "Deterministic lexical ranking over titles, summaries, tags, findings "
             "and bodies; not a learned ranking or a claim that material applies.",
@@ -1243,6 +1217,81 @@ def find(
         # Report what a query term was taken to mean, so a wrong expansion is
         # visible in the result rather than only in the ranking.
         result["expanded"] = {term: list(values) for term, values in applied.items()}
+    return result
+
+
+def pinned_find_source(query, corpus, *, limit, explain, ranking_policy, render=None) -> FindSource:
+    require_find_limit(limit)
+
+    def project(query_tokens, applied, matched, selected):
+        items = list(_project_hits(corpus, selected, query_tokens, explain=explain,
+                                   pin_material=True, render=render))
+        return _find_result(query, corpus, query_tokens, applied, matched, items,
+                            pin_material=True, ranking_policy=ranking_policy)
+
+    return FindSource(lambda: rank(query, corpus, ranking_policy), project)
+
+
+def find(
+    query: str,
+    corpus: Corpus,
+    *,
+    limit: int = 5,
+    explain: bool = False,
+    decision_cards: bool = False,
+    pin_material: bool = False,
+    unreadable_hits: list[dict] | None = None,
+    ranking_policy: RankingPolicy = DEFAULT_RANKING_POLICY,
+    registry: "ChannelRegistry | None" = None,
+    backend: str | None = None,
+    platform: str | None = None,
+    external_limit: int | None = None,
+    external_timeout: float = 8.0,
+    searchspace_coordinate: SearchspaceCoordinate | None = None,
+    show_searchspace_coordinates: bool = False,
+    render: Callable[[Document, float, list[str], bool], dict] | None = None,
+) -> dict:
+    """Find local matches, optionally annotating them from the verified ranking source.
+
+    A caller selecting a bounded delivery can collect unreadable hits separately
+    and count only readable material towards its item limit.
+    """
+    require_find_limit(limit)
+    query_tokens, applied, scored = rank(query, corpus, ranking_policy)
+    query_backend = _query_backend(query) if decision_cards else None
+    index = None
+    if searchspace_coordinate is not None:
+        index = searchspace_coordinate.index
+        if corpus._searchspace_index is None or not index.same_source(corpus._searchspace_index):
+            raise ValueError(
+                "Load the Find corpus with a SearchSpace index from the same verified source"
+            )
+    elif show_searchspace_coordinates:
+        index = corpus._searchspace_index
+        if index is None:
+            raise ValueError(
+                "Load the Find corpus with a verified SearchSpace index to show coordinates"
+            )
+    if index is not None:
+        index.require_current()
+    if searchspace_coordinate is not None:
+        resource, stage = searchspace_coordinate.resource, searchspace_coordinate.stage
+        scored = [
+            row for row in scored
+            if (entry := _searchspace_entry(corpus.documents[row[2]], searchspace_coordinate.index))
+            is not None and entry.matches(resource, stage)
+        ]
+    items = []
+    for view in _project_hits(
+        corpus, scored, query_tokens, explain=explain, pin_material=pin_material, render=render,
+        decision_cards=decision_cards, query_backend=query_backend, unreadable_hits=unreadable_hits,
+        coordinates=index if show_searchspace_coordinates else None,
+    ):
+        items.append(view)
+        if len(items) == limit:
+            break
+    result = _find_result(query, corpus, query_tokens, applied, len(scored), items,
+                          pin_material=pin_material, ranking_policy=ranking_policy)
     if index is not None:
         if items:
             index.require_current()

@@ -37,7 +37,7 @@ from .source_catalog import (
 )
 
 if TYPE_CHECKING:
-    from .knowledge_find import Document
+    from .knowledge_find import Document, FindSource
 
 AUTHORITIES = ("package", "checkout", "store")
 IDENTITY = r"[a-z0-9][a-z0-9._-]*"
@@ -549,14 +549,13 @@ def _retain_service_sources(destination, selections):
             shutil.rmtree(temporary)
 
 
-def _find_service(query, destination, *, kinds, backend, repo, tier, scenario,
-                  limit, explain, policy):
-    from .knowledge_find import rank
+def _service_find_source(query, destination, *, kinds, backend, repo, tier, scenario,
+                         limit, explain, policy) -> FindSource:
+    from .knowledge_find import FindSource, rank, require_find_limit
 
     if not query:
         raise ValueError("Service-reuse Find requires a question")
-    if type(limit) is not int or limit < 1:
-        raise ValueError("limit must be a positive integer")
+    require_find_limit(limit)
     records = knowledge_records(file_fingerprints=False)
     scenario = SCENARIO_ALIASES.get(scenario, scenario)
 
@@ -574,27 +573,30 @@ def _find_service(query, destination, *, kinds, backend, repo, tier, scenario,
 
     records = [record for record in records if matches(record)]
     corpus, records = _catalog_corpus(records, file_fingerprints=False)
-    _, _, ranked = rank(query, corpus, policy)
-    items = []
-    selections = []
-    for score, _, index, components in ranked[:limit]:
-        record = records[index]
-        selections.append((record, corpus.documents[index]))
-        ref = "package:" + record["id"]
-        revision = record["sources"][0]["commit"]
-        path = record.get("skill_documents", {}).get("original") or "record.json"
-        items.append({
-            "id": record["id"], "authority": "package", "title": record["title"],
-            "kind": "skill" if record.get("index_type") == "packaged-skill" else "record",
-            "repo": record["repo"], "tier": record.get("tier", "contribution"),
-            "backend": record["backend"], "scenario": record["scenario"],
-            "score": round(score, 2), "material_ref": ref, "revision": revision,
-            "body_resource": path, "material_read_args": ["read", ref, "--revision", revision],
-            **({"matched": components} if explain else {}),
-        })
-    _retain_service_sources(destination, selections)
-    return {"query": query, "matched": len(ranked), "no_match": not ranked, "items": items,
-            "ranking_policy": policy.configuration(), "sources": ["package"]}
+
+    def project(_tokens, _expanded, matched, selected):
+        items = []
+        selections = []
+        for score, _, index, components in selected:
+            record = records[index]
+            selections.append((record, corpus.documents[index]))
+            ref = "package:" + record["id"]
+            revision = record["sources"][0]["commit"]
+            path = record.get("skill_documents", {}).get("original") or "record.json"
+            items.append({
+                "id": record["id"], "authority": "package", "title": record["title"],
+                "kind": "skill" if record.get("index_type") == "packaged-skill" else "record",
+                "repo": record["repo"], "tier": record.get("tier", "contribution"),
+                "backend": record["backend"], "scenario": record["scenario"],
+                "score": round(score, 2), "material_ref": ref, "revision": revision,
+                "body_resource": path, "material_read_args": ["read", ref, "--revision", revision],
+                **({"matched": components} if explain else {}),
+            })
+        _retain_service_sources(destination, selections)
+        return {"query": query, "matched": matched, "no_match": not matched, "items": items,
+                "ranking_policy": policy.configuration(), "sources": ["package"]}
+
+    return FindSource(lambda: rank(query, corpus, policy), project)
 
 
 def _read_service_hit(source_root, hit, resource):
@@ -666,25 +668,55 @@ class KnowledgeReader:
         **options,
     ) -> dict:
         """Find within a scoped catalog or retain the pinned service source bytes."""
-        from .knowledge_find import find, load_corpus
+        from .knowledge_find import find, require_find_kinds
 
-        if not kinds or set(kinds) - {"case", "skill", "record"}:
-            raise ValueError("--kinds takes a subset of case,skill,record")
-        include_package = self._include_package and include_package
         if retained_source is not None:
-            if not include_package:
-                raise ValueError("A retained service source requires the installed package catalog")
-            return _find_service(
-                query, retained_source, kinds=kinds, backend=backend, repo=repo, tier=tier,
-                scenario=scenario, limit=limit, explain=explain, policy=ranking_policy,
+            source = self.find_source(
+                query, kinds=kinds, backend=backend, repo=repo, tier=tier, scenario=scenario,
+                revisions=revisions, limit=limit, explain=explain, ranking_policy=ranking_policy,
+                retained_source=retained_source, include_package=include_package,
             )
-        corpus = load_corpus(
-            self.skill_root, kinds=kinds, backend=backend, repo=repo, tier=tier, scenario=scenario,
-            searchspace_index=searchspace_index, store=self.store, revisions=revisions,
-            include_package=include_package,
+            tokens, expanded, ranked = source.rank()
+            return source.project(tokens, expanded, len(ranked), ranked[:limit])
+        require_find_kinds(kinds)
+        corpus = self._find_corpus(
+            kinds=kinds, backend=backend, repo=repo, tier=tier, scenario=scenario,
+            revisions=revisions, include_package=include_package,
+            searchspace_index=searchspace_index,
         )
         return find(query, corpus, limit=limit, explain=explain, backend=backend,
                     ranking_policy=ranking_policy, **options)
+
+    def find_source(
+        self, query: str, *, kinds, backend, repo, tier, scenario, revisions, limit, explain,
+        ranking_policy, retained_source=None, include_package=True,
+    ) -> FindSource:
+        """Prepare the installed or service corpus and its pinned source projection."""
+        from .knowledge_find import pinned_find_source, require_find_kinds
+
+        require_find_kinds(kinds)
+        if retained_source is not None:
+            if not (self._include_package and include_package):
+                raise ValueError("A retained service source requires the installed package catalog")
+            return _service_find_source(
+                query, retained_source, kinds=kinds, backend=backend, repo=repo, tier=tier,
+                scenario=scenario, limit=limit, explain=explain, policy=ranking_policy,
+            )
+        corpus = self._find_corpus(kinds=kinds, backend=backend, repo=repo, tier=tier,
+                                   scenario=scenario, revisions=revisions,
+                                   include_package=include_package)
+        return pinned_find_source(query, corpus, limit=limit, explain=explain,
+                                  ranking_policy=ranking_policy)
+
+    def _find_corpus(self, *, kinds, backend, repo, tier, scenario, revisions, include_package,
+                     searchspace_index=None):
+        from .knowledge_find import load_corpus
+
+        return load_corpus(
+            self.skill_root, kinds=kinds, backend=backend, repo=repo, tier=tier, scenario=scenario,
+            searchspace_index=searchspace_index, store=self.store, revisions=revisions,
+            include_package=self._include_package and include_package,
+        )
 
     def read_hit(self, hit: dict, *, resource=None, byte_range=None,
                  retained_source=None) -> tuple[dict, dict]:
