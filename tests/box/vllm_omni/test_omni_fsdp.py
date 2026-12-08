@@ -21,10 +21,6 @@ pytestmark = pytest.mark.skipif(
     reason="set INFERRSI_FSDP_TEST=1 to run the real FSDP2 contract",
 )
 
-torch = pytest.importorskip("torch")
-dist = pytest.importorskip("torch.distributed")
-fsdp = pytest.importorskip("torch.distributed.fsdp")
-
 from inferrsi.box.patch import PatchSpec
 from inferrsi.box.protocol import Command, Identity, decode, source_hash
 from inferrsi.box.repos.vllm_omni import VllmOmniConfig
@@ -61,6 +57,12 @@ def _worker():
 
 
 def test_patch_inside_a_real_fully_shard_module(tmp_path, monkeypatch):
+    # Imported here, not at module scope: the skip marker must keep the default suite free of a
+    # torch import, which alone costs over a minute on some hosts.
+    torch = pytest.importorskip("torch")
+    dist = pytest.importorskip("torch.distributed")
+    fsdp = pytest.importorskip("torch.distributed.fsdp")
+
     pkg = "omni_fsdp_real_pkg"
     pkg_dir = tmp_path / pkg
     pkg_dir.mkdir()
