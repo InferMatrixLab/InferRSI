@@ -177,7 +177,8 @@ acceptance:
   let nativeStatus = 400;
   vm.runInNewContext(fs.readFileSync(process.argv[3], 'utf8'), {
     AbortController,
-    crypto: require('node:crypto').webcrypto,
+    // Match an insecure LAN HTTP origin: no crypto.randomUUID.
+    crypto: { getRandomValues: bytes => require('node:crypto').webcrypto.getRandomValues(bytes) },
     URL,
     document: { baseURI: 'https://example.invalid/' },
     fetch: async () => {
@@ -198,6 +199,8 @@ acceptance:
   let running = false;
   let conversationAvailable = true;
   let send = async () => {};
+  let admission = async () => ({ ok: true, value: { accepted: true } });
+  const admissions = [];
   const scope = { get: name => {
     assert.equal(name, 'conversation');
     return conversationAvailable ? { send: text => { deliveries.push(text); return send(text); } } : undefined;
@@ -214,7 +217,12 @@ acceptance:
       scope: id => id === 'target-session' ? scope : undefined,
       sessionOf: value => {
         assert.equal(value, scope);
-        return { getSnapshot: () => ({ running }) };
+        return {
+          getSnapshot: () => ({ running, promptError: { op: 'send', error: {
+            code: 'session/not-found', details: { sessionId: 'target-session' },
+          } } }), // A stale snapshot must never classify a new request.
+          prompt: (...args) => { admissions.push(args); return admission(...args); },
+        };
       },
     },
   });
@@ -342,6 +350,7 @@ acceptance:
   remountedPreview.render();
   assert.equal(remountedPreview.previewState(), 'unknown', 'completion reaches the remounted form');
   const originalId = JSON.parse(previewCalls[0].text.slice(previewCalls[0].text.indexOf('{'), previewCalls[0].text.indexOf('\n\n1.'))).request_id;
+  assert.match(originalId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
   assert.match(originalId, /^[a-f0-9-]{36}$/u);
   assert.ok(JSON.stringify(remountedPreview.tree).includes(originalId));
   remountedPreview.field('objective', 'changed "text"');
@@ -373,6 +382,59 @@ acceptance:
   assert.equal(previewCalls.length, 3, 'remote mode cannot fall back to local preview');
   assert.equal(remountedPreview.tests().length, 0, 'preview never starts SSH');
   remountedPreview.unmount();
+
+  // Exercise the production wrapper, including the exact request-correlated
+  // Session result; conversation.send and shared snapshot errors are not receipts.
+  const admissionForm = await remoteForm({ connect: false });
+  const conversationDeliveries = deliveries.length;
+  const requestIds = new Set();
+  for (const [result, expected] of [
+    [{ ok: false, error: { code: 'session/not-found', details: { sessionId: 'target-session' } } }, 'idle'],
+    [{ ok: false, error: { code: 'session/model-unavailable' } }, 'idle'],
+    [{ ok: false, error: { code: 'session/attachment-invalid' } }, 'idle'],
+    [{ ok: false, error: { code: 'session/not-found', details: { sessionId: 'different-session' } } }, 'unknown'],
+    [{ ok: false, error: { code: 'gateway/internal', message: 'session/not-found' } }, 'unknown'],
+    [{ ok: false, error: { code: 'future/error' } }, 'unknown'],
+    [{ ok: true, value: {} }, 'unknown'],
+    [Object.assign(new Error('session/not-found'), { submissionState: 'rejected' }), 'unknown'],
+    [{ ok: true, value: { accepted: true } }, 'sent'],
+  ]) {
+    const outcome = deferred();
+    admission = () => outcome.promise;
+    const count = admissions.length;
+    const pending = admissionForm.check();
+    await admissionForm.check();
+    assert.equal(admissions.length, count + 1, 'LAN HTTP double click reaches native admission once');
+    const [content, mode, signal, requestId] = admissions.at(-1);
+    const submitted = JSON.parse(content[0].text.slice(content[0].text.indexOf('{'), content[0].text.indexOf('\n\n1.')));
+    assert.equal(content.length, 1);
+    assert.equal(content[0].type, 'text');
+    assert.equal(mode, 'queue');
+    assert.equal(signal, undefined);
+    assert.equal(requestId, submitted.request_id, 'native admission uses the preview correlation ID');
+    assert.equal(requestIds.has(requestId), false, 'a new explicit check has a fresh ID');
+    requestIds.add(requestId);
+    if (result instanceof Error) outcome.reject(result);
+    else outcome.resolve(result);
+    await pending;
+    admissionForm.render();
+    assert.equal(admissionForm.previewState(), expected);
+    if (expected === 'idle') {
+      assert.match(admissionForm.find(node => node.props.role === 'alert').children.join(''), /检查尚未发送/u);
+    } else {
+      await admissionForm.check();
+      assert.equal(admissions.length, count + 1, 'unknown and accepted requests are never replayed');
+      if (expected === 'unknown') {
+        assert.ok(admissionForm.find(node => node.type === 'code' && node.children.includes(requestId)));
+        admissionForm.previewButton('查看原会话');
+        admissionForm.render();
+        admissionForm.previewButton('已核对历史，仍要新建检查');
+      } else admissionForm.previewButton('新建检查');
+      admissionForm.render();
+    }
+  }
+  assert.equal(deliveries.length, conversationDeliveries, 'preview does not use the lossy conversation.send wrapper');
+  admissionForm.unmount();
 
   const connected = await remoteForm();
   const remoteYaml = yaml.replace('optimization:', 'optimization:\n  repository: /workspace/other')

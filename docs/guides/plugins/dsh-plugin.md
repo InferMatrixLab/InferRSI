@@ -50,6 +50,9 @@ The Agent discovers the installed runtime and passes the draft as UTF-8 JSON on
 stdin to `task preview --stdin --base-dir <absolute-session-cwd> --json`.
 It returns the actual exit code and full preview in the conversation; sending
 the message does not authorize an experiment or install dependencies.
+Local preview also works when the Web page is opened over LAN HTTP. A confirmed
+admission refusal (such as a removed session or unavailable model) leaves the
+form available for correction; a missing or unrecognized receipt remains unknown.
 
 The adapter maps rounds and minutes to numeric `environment.rounds` and
 `environment.max_minutes`. Measurement `repetitions` stays independently missing.

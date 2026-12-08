@@ -10,6 +10,15 @@ const closingReceipts = new Map();
 const previewRequests = new Map();
 const previewListeners = new Map();
 
+function previewRequestId() {
+  // getRandomValues is available on LAN HTTP origins, unlike randomUUID.
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 function publishPreview(sessionId, request) {
   if (request) previewRequests.set(sessionId, request);
   else previewRequests.delete(sessionId);
@@ -224,7 +233,7 @@ function IterationForm({ sessionId, useSession, useSessions, useAccess, submitPr
     let request;
     let prompt;
     try {
-      request = { id: globalThis.crypto.randomUUID(), state: 'pending' };
+      request = { id: previewRequestId(), state: 'pending' };
       prompt = buildPreviewPrompt(form, request.id);
     } catch (failure) {
       setPreviewError(failure.message);
@@ -234,7 +243,7 @@ function IterationForm({ sessionId, useSession, useSessions, useAccess, submitPr
     publishPreview(sessionId, request);
     setPreviewError('');
     try {
-      await submitPrompt(sessionId, prompt);
+      await submitPrompt(sessionId, prompt, request.id);
       request.state = 'sent';
     } catch (failure) {
       if (failure?.submissionState === 'rejected') {
@@ -608,13 +617,30 @@ function apply(ctx) {
         }
         return result;
       },
-      submitPrompt: async (sessionId, text) => {
+      submitPrompt: async (sessionId, text, previewId) => {
         let attempted = false;
         try {
           const scope = ctx.sessions.scope(sessionId);
           if (!scope) throw new Error('当前会话已关闭，请重新打开后提交。');
           const session = ctx.sessions.sessionOf(scope);
           if (!session || session.getSnapshot().running) throw new Error('当前 Agent 正忙，请稍后再试。');
+          if (previewId) {
+            if (typeof session.prompt !== 'function') throw new Error('当前宿主不支持检查请求，请更新 DSH。');
+            attempted = true;
+            // Use the public Session API: conversation.send discards the structured
+            // admission result. Await this exact request, never a shared promptError.
+            const result = await session.prompt([{ type: 'text', text }], 'queue', undefined, previewId);
+            if (result?.ok === true && result.value?.accepted === true) return;
+            const failure = result?.error;
+            const refused = result?.ok === false && (
+              (failure?.code === 'session/not-found' && failure.details?.sessionId === sessionId)
+              || failure?.code === 'session/model-unavailable'
+              || failure?.code === 'session/attachment-invalid');
+            // gateway/internal also represents lost transport receipts. Unknown
+            // codes and malformed acknowledgements cannot prove non-admission.
+            if (refused) attempted = false;
+            throw new Error(failure?.message || '检查请求的送达回执不明。');
+          }
           const conversation = scope.get('conversation');
           if (!conversation) throw new Error('当前会话的消息服务不可用。');
           attempted = true;
