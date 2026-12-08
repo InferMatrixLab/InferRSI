@@ -4,6 +4,9 @@ import itertools
 import json
 from fractions import Fraction
 
+import pytest
+
+from inferrsi.harness.evaluator.joint_pairs import validate_joint_gate
 from inferrsi.harness.manager.joint_pairs import joint_verdict
 
 
@@ -516,3 +519,69 @@ def test_one_complete_pair_below_the_frozen_minimum_retains():
     assert verdict["verdict"] == "retain"
     assert verdict["reason"] == "below minimum complete pairs"
     assert verdict["pairs"] == 1
+
+
+@pytest.mark.parametrize(
+    ("better", "incumbent", "candidate", "expected_reason"),
+    [
+        ("lower", 100, 0, "candidate invalid measurement"),
+        ("lower", 100, 0.0, "candidate invalid measurement"),
+        ("lower", 100, -10, "candidate invalid measurement"),
+        ("lower", 100, -(10**400), "candidate invalid measurement"),
+        (
+            "lower",
+            -10,
+            -20,
+            "incumbent invalid measurement; candidate invalid measurement",
+        ),
+        ("higher", 0, 10, "incumbent invalid measurement"),
+        ("higher", -10, 10, "incumbent invalid measurement"),
+    ],
+)
+def test_non_positive_measurements_are_dropped_and_never_promote(
+    better, incumbent, candidate, expected_reason
+):
+    verdict = joint_verdict(
+        [
+            _sample("lane", "incumbent", incumbent, receipt="inc-1"),
+            _sample("lane", "candidate", candidate, receipt="cand-1"),
+        ],
+        minimum_pairs=1,
+        better=better,
+    )
+    assert verdict["verdict"] == "retain"
+    assert verdict["reason"] == "below minimum complete pairs"
+    assert verdict["pairs"] == 0
+    assert verdict["dropped"][0]["reason"] == expected_reason
+
+    # Positive controls remain unchanged in both directions.
+    lower_ok = joint_verdict(
+        [_sample("lane", "incumbent", 100), _sample("lane", "candidate", 80)],
+        minimum_pairs=1,
+        better="lower",
+    )
+    assert lower_ok["verdict"] == "promote"
+    assert lower_ok["improvement_pct"] == 20.0
+    higher_ok = joint_verdict(
+        [_sample("lane", "incumbent", 80), _sample("lane", "candidate", 100)],
+        minimum_pairs=1,
+        better="higher",
+    )
+    assert higher_ok["verdict"] == "promote"
+    assert higher_ok["improvement_pct"] == 25.0
+
+
+@pytest.mark.parametrize("threshold", [10**400, -(10**400)], ids=["1e400", "-1e400"])
+def test_overflowing_min_improvement_pct_raises_value_error(threshold):
+    samples = [
+        _sample("lane", "incumbent", 100),
+        _sample("lane", "candidate", 80),
+    ]
+    with pytest.raises(ValueError, match="min_improvement_pct must be a finite non-negative"):
+        validate_joint_gate(1, "lower", threshold)
+    with pytest.raises(ValueError, match="min_improvement_pct must be a finite non-negative"):
+        joint_verdict(samples, minimum_pairs=1, min_improvement_pct=threshold)
+
+    # Positive control: finite thresholds behave normally.
+    assert joint_verdict(samples, minimum_pairs=1, min_improvement_pct=10)["verdict"] == "promote"
+    assert joint_verdict(samples, minimum_pairs=1, min_improvement_pct=25)["verdict"] == "retain"
