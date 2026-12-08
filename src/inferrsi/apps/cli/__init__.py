@@ -158,6 +158,12 @@ def _session_find(args):
         "explain": args.explain, "no_external": args.no_external,
         "revisions": _revisions(args.revisions or []),
     }
+    if args.delegate_indexer:
+        from ..workflows.delegated_find import issue_ticket
+
+        if args.skill_root or args.store:
+            raise ValueError("Delegated Find uses the installed generation")
+        return issue_ticket(args.session, options)
     return find_in_session(args, _knowledge_reader(args), options,
                            sealed_source_for=AtomicKnowledgeCLI.installed)
 
@@ -1005,6 +1011,8 @@ def main(
                         )
             return 0
         if args.command == "find":
+            if args.delegate_indexer and not args.session:
+                raise ValueError("--delegate-indexer requires --session")
             if args.backend is not None and args.backend not in BACKENDS:
                 raise ValueError(f"Unknown package backend {args.backend!r}. "
                                  f"Choose one of {', '.join(BACKENDS)}")
@@ -1320,6 +1328,11 @@ def main(
             return 0
 
         if args.command == "session":
+            if args.session_action == "indexer-ticket":
+                from ..workflows.delegated_find import ticket_command
+
+                _print(ticket_command(args))
+                return 0
             return _session_command(args)
 
         if args.command == "evidence":
