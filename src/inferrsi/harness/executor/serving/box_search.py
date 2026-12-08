@@ -1329,12 +1329,21 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                     raise BoxSearchError(
                         "native HTTP Box engine is unexpectedly paused before stage"
                     )
-                metrics_before = self._lab.request_success_total(check_deadline)
+                counter_source = None
+                counter_before = self._lab.request_success_total(check_deadline)
+                if counter_before is not None:
+                    counter_source = "metrics"
+                else:
+                    step_reader = getattr(self._lab, "worker_step_count", None)
+                    if callable(step_reader):
+                        counter_before = step_reader(check_deadline)
+                        if counter_before is not None:
+                            counter_source = "worker_step_counter"
             except (BoxError, OSError, TimeoutError) as error:
                 raise BoxSearchError(
                     f"native HTTP Box control check failed before stage: {error}"
                 ) from error
-            return stage_id, name, required, metrics_before
+            return stage_id, name, required, counter_source, counter_before
         remaining_seconds = max(0.0, min(deadline, self.end) - time.monotonic())
         self._stage_admission().begin_stage(
             stage_id=stage_id,
@@ -1351,7 +1360,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             self.require_owner()
             return
         if self._is_native_http():
-            stage_id, stage_name, required, metrics_before = scope
+            stage_id, stage_name, required, counter_source, counter_before = scope
             self.require_owner()
             self._assert_admission_open()
             if self.box is None or self.box.isolated or self.box.identity != self._stage_identity:
@@ -1384,29 +1393,55 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 if self._current_evidence is not None:
                     self._current_evidence["drain_window_verification"]["stages"].append(audit)
                 return
+            if counter_source is None or counter_before is None:
+                raise BoxSearchError(
+                    "missing native HTTP Box stage request-count evidence on /metrics and "
+                    "worker counter"
+                )
             metrics_delta = None
-            if metrics_before is not None:
+            worker_step_delta = None
+            if counter_source == "metrics":
                 try:
                     metrics_after = self._lab.request_success_total(check_deadline)
                 except (BoxError, OSError, TimeoutError) as error:
                     raise BoxSearchError(
                         f"native HTTP Box metrics check failed after stage: {error}"
                     ) from error
-                if metrics_after is None or (metrics_after - metrics_before) < required:
+                if metrics_after is None or (metrics_after - counter_before) < required:
                     raise BoxSearchError(
                         "incomplete native HTTP Box stage request count on /metrics"
                     )
-                metrics_delta = metrics_after - metrics_before
+                metrics_delta = metrics_after - counter_before
+            else:
+                step_reader = getattr(self._lab, "worker_step_count", None)
+                if not callable(step_reader):
+                    raise BoxSearchError(
+                        "missing native HTTP Box worker step counter after stage"
+                    )
+                try:
+                    steps_after = step_reader(check_deadline)
+                except (BoxError, OSError, TimeoutError) as error:
+                    raise BoxSearchError(
+                        f"native HTTP Box worker counter check failed after stage: {error}"
+                    ) from error
+                if steps_after is None or (steps_after - counter_before) < required:
+                    raise BoxSearchError(
+                        "incomplete native HTTP Box stage request count on worker counter"
+                    )
+                worker_step_delta = steps_after - counter_before
             audit = {
                 "stage": stage_name,
                 "stage_id": stage_id,
                 "activation_id": expected_activation,
                 "mode": "native_vllm_pause",
                 "control_plane": "native_http",
+                "counter_source": counter_source,
                 "requests_required": required,
                 "metrics_delta": metrics_delta,
                 "verified": True,
             }
+            if worker_step_delta is not None:
+                audit["worker_step_delta"] = worker_step_delta
             definition["box_request_audit"] = audit
             if self._current_evidence is not None:
                 dwv = self._current_evidence["drain_window_verification"]

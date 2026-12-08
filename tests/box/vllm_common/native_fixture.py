@@ -214,6 +214,9 @@ class FakeWorker:
     def synchronize_device(self):
         pass
 
+    def execute_model(self, scheduler_output=None):
+        return None
+
     def infer(self, index, sparse, graph_size):
         if sparse and self.rank % 2 == 0:
             return index

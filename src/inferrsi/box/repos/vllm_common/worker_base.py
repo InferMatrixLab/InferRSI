@@ -93,6 +93,8 @@ class WorkerService:
         self.native_http, self.role, self.graphs = native_http, role, graphs
         self.prefix_cache_enabled = bool(prefix_cache_enabled)
         self.sync_sequence = 0
+        self._step_counter = 0
+        self._step_counter_active = False
         self.runner = worker.model_runner
         self.observed_versions = dict(observed_versions or {})
         self.observed_paths = dict(observed_paths or {})
@@ -122,6 +124,39 @@ class WorkerService:
             observe_check=self._observed,
         )
         self.endpoint.log.allowed_created_target = partial(self._target_allowed, created=True)
+        if self.native_http and self.role == "worker":
+            self._install_step_counter()
+
+    @property
+    def step_count(self) -> int:
+        return self._step_counter
+
+    @property
+    def step_counter_active(self) -> bool:
+        return self._step_counter_active
+
+    def _install_step_counter(self) -> None:
+        execute = getattr(self.worker, "execute_model", None)
+        if not callable(execute) or getattr(execute, "_inferrsi_step_wrapped", False):
+            if getattr(execute, "_inferrsi_step_wrapped", False):
+                self._step_counter_active = True
+            return
+
+        def counted_execute_model(*args: Any, **kwargs: Any) -> Any:
+            result = execute(*args, **kwargs)
+            sched = args[0] if args else kwargs.get("scheduler_output")
+            new_reqs = getattr(sched, "scheduled_new_reqs", None)
+            if isinstance(new_reqs, (list, tuple)):
+                increment = len(new_reqs)
+            else:
+                increment = 1
+            if increment > 0:
+                self._step_counter += increment
+            return result
+
+        counted_execute_model._inferrsi_step_wrapped = True
+        self.worker.execute_model = counted_execute_model
+        self._step_counter_active = True
 
     def _boot_candidates(self) -> list[str]:
         targets = self.config.allowed_targets or ()
@@ -1041,6 +1076,21 @@ class WorkerExtension:
                     "reason": str(exc) if isinstance(exc, BoxError) else "worker boot failed",
                 }
             }
+
+    def box_step_count_json(self) -> dict:
+        """Return this worker's monotonic step/request counter for fallback stage verification."""
+        service = getattr(self, "box_service", None)
+        if service is None:
+            return {
+                "error": {"code": "in_doubt", "reason": "worker Box service is not booted"}
+            }
+        return {
+            "role": service.role,
+            "rank": getattr(self, "rank", None),
+            "pid": os.getpid(),
+            "device": str(getattr(self, "device", "")),
+            "steps": service.step_count if service.step_counter_active else None,
+        }
 
     def box_group_rpc_json(self, payload_json: str) -> dict:
         """JSON-safe group RPC entry point for vLLM's public POST /collective_rpc."""

@@ -46,10 +46,14 @@ def _stop_on_term():
     signal.signal(signal.SIGTERM, stop)
 
 
-def _http_worker_main(pipe, extension: str, caching: bool, rank: int):
+def _http_worker_main(
+    pipe, extension: str, caching: bool, rank: int, disable_execute_model: bool = False
+):
     import native_fixture
 
     worker = getattr(native_fixture, extension.rsplit(".", 1)[-1])(caching, rank)
+    if disable_execute_model:
+        worker.execute_model = None
     while True:
         method, args = pipe.recv()
         try:
@@ -77,6 +81,7 @@ def _serve_public_http(argv: list[str]):
     mode_flags = json.loads(os.environ.get("BOX_HTTP_FIXTURE_FLAGS", "{}"))
     missing_routes = set(mode_flags.get("missing_routes", ()))
     omit_clear_cache = bool(mode_flags.get("omit_clear_cache", False))
+    omit_pause_parameters = bool(mode_flags.get("omit_pause_parameters", False))
     reject_clear_cache = bool(mode_flags.get("reject_clear_cache", False))
     fail_reset_cache = bool(mode_flags.get("fail_reset_cache", False))
     fail_reset_cache_once = bool(mode_flags.get("fail_reset_cache_once", False))
@@ -86,6 +91,7 @@ def _serve_public_http(argv: list[str]):
     abort_hang = bool(mode_flags.get("abort_hang", False))
     sse_tail_delay = float(mode_flags.get("sse_tail_delay", 0.0))
     disable_metrics_counter = bool(mode_flags.get("disable_metrics_counter", False))
+    disable_execute_model = bool(mode_flags.get("disable_execute_model", False))
     state_dir = Path(mode_flags["state_dir"]) if "state_dir" in mode_flags else Path.cwd()
 
     _stop_on_term()
@@ -98,7 +104,7 @@ def _serve_public_http(argv: list[str]):
         proc = ctx.Process(
             name=f"http-fixture-worker-{rank}",
             target=_http_worker_main,
-            args=(child, extension, caching, rank),
+            args=(child, extension, caching, rank, disable_execute_model),
         )
         workers.append(proc)
         proc.start()
@@ -157,10 +163,11 @@ def _serve_public_http(argv: list[str]):
         pause_params = [{"name": "mode", "in": "query"}]
         if not omit_clear_cache:
             pause_params.append({"name": "clear_cache", "in": "query"})
+        pause_post = {} if omit_pause_parameters else {"parameters": pause_params}
         all_paths = {
             "/health": {"get": {}},
             "/metrics": {"get": {}},
-            "/pause": {"post": {"parameters": pause_params}},
+            "/pause": {"post": pause_post},
             "/resume": {"post": {}},
             "/is_paused": {"get": {}},
             "/reset_prefix_cache": {"post": {}},
@@ -393,6 +400,8 @@ def _serve_public_http(argv: list[str]):
                         write_chunk(b"data: [DONE]\n\n")
                         self.wfile.write(b"0\r\n\r\n")
                         self.wfile.flush()
+                        if not disable_execute_model:
+                            collective_rpc("execute_model", (), 10.0)
                         with state_cond:
                             state["request_success_total"] += 1
                             record_state()
@@ -402,6 +411,8 @@ def _serve_public_http(argv: list[str]):
                     for idx in range(max_tokens):
                         rank_tokens = collective_rpc("infer", (idx, sparse, graph_size), 10.0)
                         tokens.append(rank_tokens[-1])
+                    if not disable_execute_model:
+                        collective_rpc("execute_model", (), 10.0)
                     with state_cond:
                         state["request_success_total"] += 1
                         record_state()
@@ -711,18 +722,61 @@ def test_native_http_graph_recapture_and_release_old(tmp_path: Path):
 
 
 def test_wait_timeout_escalates_to_abort_and_recovers(tmp_path: Path):
-    lab, box = _launch_http(tmp_path, "Ascend", wait_timeout=0.3, abort_timeout=2.0, timeout=6.0)
+    lab, box = _launch_http(
+        tmp_path,
+        "Ascend",
+        enable_prefix_caching=False,
+        wait_timeout=0.3,
+        abort_timeout=2.0,
+        timeout=6.0,
+    )
     try:
         patch = _patch(box, "after-abort")
+        resets_before = _fixture_state(tmp_path)["reset_cache_calls"]
         with ThreadPoolExecutor() as pool:
             hung = pool.submit(_status, lab, "/v1/completions", {"prompt": "hang-stuck"})
             _wait(lambda: (tmp_path / "hang-stuck.waiting").is_file())
             _ok(box.install(patch))
             assert hung.result() == 499
         assert lab.last_drain_audit == {"mode": "abort", "residual_aborted": True}
-        assert "abort" in _fixture_state(tmp_path)["pause_modes"]
+        state = _fixture_state(tmp_path)
+        assert "abort" in state["pause_modes"]
+        # Escalated abort must reset cache after prepare and before commit even with cache off.
+        assert state["reset_cache_calls"] == resets_before + 1
         assert not box.isolated
         assert _tokens(lab) == [6, 7]
+    finally:
+        assert box.close() is True
+
+
+def test_abort_escalation_with_disabled_cache_fails_closed_when_reset_fails(tmp_path: Path):
+    """With prefix caching off, a failed post-abort cache reset blocks commit and isolates."""
+    lab, box = _launch_http(
+        tmp_path,
+        "Ascend",
+        enable_prefix_caching=False,
+        fixture_flags={"fail_reset_cache_once": True},
+        wait_timeout=0.3,
+        abort_timeout=2.0,
+        timeout=6.0,
+    )
+    try:
+        patch = _patch(box, "abort-reset-fails")
+        before = _fixture_state(tmp_path)
+        with ThreadPoolExecutor() as pool:
+            hung = pool.submit(_status, lab, "/v1/completions", {"prompt": "hang-abort-reset"})
+            _wait(lambda: (tmp_path / "hang-abort-reset.waiting").is_file())
+            res = box.install(patch)
+            assert hung.result() == 499
+        assert res["code"] == "in_doubt"
+        assert res["phase"] == "in_doubt"
+        assert box.isolated
+        assert lab.isolated
+        after = _fixture_state(tmp_path)
+        assert after["reset_cache_calls"] == before["reset_cache_calls"] + 1
+        assert after["commit_rpc_calls"] == 0
+        assert after["finalize_rpc_calls"] == 0
+        assert after["resume_calls"] == before["resume_calls"]
     finally:
         assert box.close() is True
 
@@ -840,19 +894,31 @@ def test_startup_capability_and_security_guards(tmp_path: Path):
         _launch_http(sub("core-preload"), preload_core_modules=(MODULE,))
     assert core_err.value.code == "restart_required"
 
-    # Missing /pause route fails closed at startup.
+    # Missing /pause or /reset_prefix_cache route fails closed at startup.
     with pytest.raises(BoxError) as missing_err:
         _launch_http(sub("no-pause"), fixture_flags={"missing_routes": ["/pause"]})
     assert missing_err.value.code == "restart_required"
 
-    # Missing clear_cache param fails closed when prefix caching is enabled...
-    with pytest.raises(BoxError) as cc_err:
+    with pytest.raises(BoxError) as missing_reset_err:
         _launch_http(
-            sub("no-cc-cached"),
-            enable_prefix_caching=True,
-            fixture_flags={"omit_clear_cache": True},
+            sub("no-reset-cache"),
+            enable_prefix_caching=False,
+            fixture_flags={"missing_routes": ["/reset_prefix_cache"]},
         )
-    assert cc_err.value.code == "restart_required"
+    assert missing_reset_err.value.code == "restart_required"
+
+    # With prefix caching enabled, missing /openapi.json, omitted /pause parameters, or missing
+    # clear_cache param MUST fail closed with restart_required BEFORE issuing any /pause call.
+    for case_name, flags in (
+        ("openapi-404-cached", {"missing_routes": ["/openapi.json"]}),
+        ("no-pause-params-cached", {"omit_pause_parameters": True}),
+        ("no-cc-cached", {"omit_clear_cache": True}),
+    ):
+        case_dir = sub(case_name)
+        with pytest.raises(BoxError) as cc_err:
+            _launch_http(case_dir, enable_prefix_caching=True, fixture_flags=flags)
+        assert cc_err.value.code == "restart_required"
+        assert _fixture_state(case_dir)["pause_modes"] == []
 
     # ...but succeeds cleanly when prefix caching is disabled.
     lab, box = _launch_http(
@@ -865,3 +931,83 @@ def test_startup_capability_and_security_guards(tmp_path: Path):
         assert _tokens(lab) == [6, 7]
     finally:
         assert box.close() is True
+
+
+def test_worker_step_counter_fallback_when_metrics_disabled(tmp_path: Path):
+    """When /metrics omits request_success_total, worker step count verifies stages or fails."""
+    from types import SimpleNamespace
+
+    from inferrsi.harness.executor.serving.box_search import BoxSearchError, NativeVllmBoxSearch
+
+    def build_search(lab, box):
+        search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search._lab = lab
+        search.box = box
+        search._stage_identity = box.identity
+        search.require_owner = lambda: None
+        search.profile = SimpleNamespace(
+            warmup_requests=1,
+            is_compound=False,
+            native_serve={"control_plane": "native_http"},
+        )
+        search.settings = {"scenarios": [{"requests": 2}], "quality": {"samples": 1}}
+        search._timeout = 5.0
+        search.end = monotonic() + 30.0
+        search._current_evidence = {"drain_window_verification": {"verified": False, "stages": []}}
+        return search
+
+    # 1. /metrics counter disabled, worker step counter active -> verifies real delta and rejects 0.
+    active_dir = tmp_path / "fallback-active"
+    active_dir.mkdir()
+    lab, box = _launch_http(
+        active_dir,
+        "Cuda",
+        ranks=2,
+        fixture_flags={"disable_metrics_counter": True},
+    )
+    try:
+        assert lab.request_success_total(monotonic() + 5.0) is None
+        assert lab.worker_step_count(monotonic() + 5.0) == 0
+        search = build_search(lab, box)
+
+        scope_ok = search.begin_stage("measure-fallback", monotonic() + 15.0)
+        assert _tokens(lab) == [1, 2]
+        assert _tokens(lab) == [1, 2]
+        defn_ok: dict = {}
+        search.finish_stage(scope_ok, {"status": "completed"}, monotonic() + 15.0, defn_ok)
+        assert defn_ok["box_request_audit"]["verified"] is True
+        assert defn_ok["box_request_audit"]["counter_source"] == "worker_step_counter"
+        assert defn_ok["box_request_audit"]["metrics_delta"] is None
+        assert defn_ok["box_request_audit"]["worker_step_delta"] == 2
+
+        scope_zero = search.begin_stage("measure-empty", monotonic() + 15.0)
+        with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
+            search.finish_stage(scope_zero, {"status": "completed"}, monotonic() + 15.0, {})
+    finally:
+        assert box.close() is True
+
+    # 2. Both /metrics counter and worker step counter absent -> completed stage fails closed.
+    absent_dir = tmp_path / "fallback-absent"
+    absent_dir.mkdir()
+    lab2, box2 = _launch_http(
+        absent_dir,
+        "Ascend",
+        ranks=1,
+        fixture_flags={"disable_metrics_counter": True, "disable_execute_model": True},
+    )
+    try:
+        assert lab2.request_success_total(monotonic() + 5.0) is None
+        assert lab2.worker_step_count(monotonic() + 5.0) is None
+        search2 = build_search(lab2, box2)
+        scope_missing = search2.begin_stage("measure-no-counter", monotonic() + 15.0)
+        with pytest.raises(BoxSearchError, match="missing native HTTP Box stage request-count"):
+            search2.finish_stage(scope_missing, {"status": "completed"}, monotonic() + 15.0, {})
+        # Non-completed stage still records verified=False cleanly.
+        scope_fail = search2.begin_stage("quality-fail", monotonic() + 15.0)
+        defn_fail: dict = {}
+        search2.finish_stage(
+            scope_fail, {"status": "candidate_failure"}, monotonic() + 15.0, defn_fail
+        )
+        assert defn_fail["box_request_audit"]["verified"] is False
+    finally:
+        assert box2.close() is True

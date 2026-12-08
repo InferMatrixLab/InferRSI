@@ -443,49 +443,74 @@ class NativeHttpVllmLab(OwnedLab):
     def _probe_openapi(self, deadline: float) -> None:
         try:
             status, spec = self._request_json("GET", "/openapi.json", deadline=deadline)
-        except (OSError, http.client.HTTPException, BoxError):
-            self._pause_supports_clear_cache = True
+        except (OSError, http.client.HTTPException, BoxError) as exc:
+            if self.config.prefix_caching_enabled:
+                raise BoxError(
+                    "restart_required",
+                    "vLLM /openapi.json unavailable to verify /pause clear_cache=false support "
+                    "while prefix caching is enabled",
+                ) from exc
+            self._pause_supports_clear_cache = False
             return
         if status == 404 or not isinstance(spec, dict):
-            self._pause_supports_clear_cache = True
+            if self.config.prefix_caching_enabled:
+                raise BoxError(
+                    "restart_required",
+                    "vLLM /openapi.json unavailable to verify /pause clear_cache=false support "
+                    "while prefix caching is enabled",
+                )
+            self._pause_supports_clear_cache = False
             return
         if status != 200:
             raise BoxError("restart_required", f"vLLM /openapi.json returned HTTP {status}")
         paths = spec.get("paths")
         if not isinstance(paths, dict):
-            self._pause_supports_clear_cache = True
+            if self.config.prefix_caching_enabled:
+                raise BoxError(
+                    "restart_required",
+                    "vLLM /openapi.json missing paths to verify /pause clear_cache=false support "
+                    "while prefix caching is enabled",
+                )
+            self._pause_supports_clear_cache = False
             return
-        required = ["/pause", "/resume", "/is_paused", "/collective_rpc"]
-        if self.config.prefix_caching_enabled:
-            required.append("/reset_prefix_cache")
+        required = ["/pause", "/resume", "/is_paused", "/collective_rpc", "/reset_prefix_cache"]
         for route in required:
             if route not in paths:
                 raise BoxError(
                     "restart_required",
                     f"vLLM server missing required public control endpoint {route}",
                 )
-        pause_post = (paths.get("/pause") or {}).get("post") or {}
-        raw_params = pause_post.get("parameters")
-        if isinstance(raw_params, list):
-            query_names = {
-                param.get("name")
-                for param in raw_params
-                if isinstance(param, dict) and param.get("in") == "query"
-            }
-            if query_names and "mode" not in query_names:
+        pause_entry = paths.get("/pause")
+        pause_post = pause_entry.get("post") if isinstance(pause_entry, dict) else None
+        raw_params = pause_post.get("parameters") if isinstance(pause_post, dict) else None
+        if not isinstance(raw_params, list):
+            if self.config.prefix_caching_enabled:
                 raise BoxError(
-                    "restart_required", "vLLM /pause endpoint does not declare mode query parameter"
+                    "restart_required",
+                    "vLLM /pause OpenAPI schema omits query parameters while prefix caching "
+                    "is enabled",
                 )
-            if "clear_cache" in query_names:
-                self._pause_supports_clear_cache = True
-            else:
-                if self.config.prefix_caching_enabled:
-                    raise BoxError(
-                        "restart_required",
-                        "vLLM /pause does not support clear_cache=false while prefix caching "
-                        "is enabled",
-                    )
-                self._pause_supports_clear_cache = False
+            self._pause_supports_clear_cache = False
+            return
+        query_names = {
+            param.get("name")
+            for param in raw_params
+            if isinstance(param, dict) and param.get("in") == "query"
+        }
+        if query_names and "mode" not in query_names:
+            raise BoxError(
+                "restart_required", "vLLM /pause endpoint does not declare mode query parameter"
+            )
+        if "clear_cache" in query_names:
+            self._pause_supports_clear_cache = True
+        else:
+            if self.config.prefix_caching_enabled:
+                raise BoxError(
+                    "restart_required",
+                    "vLLM /pause does not support clear_cache=false while prefix caching "
+                    "is enabled",
+                )
+            self._pause_supports_clear_cache = False
 
     def _pause_path(self, mode: str) -> str:
         if self._pause_supports_clear_cache:
@@ -520,6 +545,40 @@ class NativeHttpVllmLab(OwnedLab):
                 total += float(match.group(1))
                 found = True
         return total if found else None
+
+    def worker_step_count(
+        self, deadline: float, cancellation: Event | None = None
+    ) -> int | None:
+        """Read minimum monotonic worker step/request count across ranks as /metrics fallback."""
+        if self._isolated or self._participants is None:
+            raise BoxError("in_doubt", "native HTTP control plane is isolated")
+        workers = self._participants.workers
+        replies = self._collective_rpc(
+            "box_step_count_json", [], deadline=deadline, cancellation=cancellation
+        )
+        _remaining(deadline, cancellation)
+        frames = workers._index(replies)
+        counts: list[int] = []
+        for rank, frame in frames.items():
+            boot = workers.boot[rank]
+            pid = frame.get("pid")
+            _require(
+                pid == boot["pid"]
+                and frame.get("device") == boot["device"]
+                and frame.get("role") == "worker"
+                and type(pid) is int
+                and pid > 0
+                and os.getpgid(pid) == workers.process_group,
+                "worker step counter came from an unbound process",
+            )
+            steps = frame.get("steps")
+            if steps is None:
+                return None
+            _require(
+                type(steps) is int and steps >= 0, "worker step counter returned invalid value"
+            )
+            counts.append(steps)
+        return min(counts) if counts else None
 
     def start(self, deadline: float) -> Identity:
         if self._domain is not None or (
@@ -825,12 +884,15 @@ class NativeHttpVllmLab(OwnedLab):
         self, command: Command, deadline: float, cancellation: Event | None
     ) -> bytes:
         assert self._participants is not None
-        self._pause_and_quiesce(deadline, cancellation, allow_abort_escalation=True)
+        residual_aborted = self._pause_and_quiesce(
+            deadline, cancellation, allow_abort_escalation=True
+        )
         reply, next_identity = self._participants.mutate(
             command,
             self.config.prefix_caching_enabled,
             lambda: self._reset_prefix_cache(deadline, cancellation),
             lambda: self._isolated,
+            force_reset_cache=residual_aborted,
         )
         self._identity = next_identity
         self._resume(deadline, cancellation)
