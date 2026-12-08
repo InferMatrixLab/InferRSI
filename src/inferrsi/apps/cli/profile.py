@@ -31,23 +31,57 @@ def add_parser(commands):
     compare.add_argument(
         "--analysis-report", action="store_true", help="Include Analyzer's diagnostic report"
     )
+    compare_policy = compare.add_mutually_exclusive_group()
+    compare_policy.add_argument(
+        "--analysis-policy",
+        help="Named Analyzer ranking policy (e.g. default)",
+    )
+    compare_policy.add_argument(
+        "--analysis-policy-file",
+        type=Path,
+        help="Path to a frozen candidate Analyzer ranking policy JSON",
+    )
 
 
-def comparison(root, manifest, *, bindings_sha256=None, include_analysis=False):
+def _resolve_cli_analysis_policy(args):
+    from ...harness.analyzer.analysis_policy import (
+        load_analysis_policy_file,
+        managed_analysis_policy,
+    )
+
+    policy_file = getattr(args, "analysis_policy_file", None)
+    policy_name = getattr(args, "analysis_policy", None)
+    if policy_file is not None:
+        return load_analysis_policy_file(policy_file)
+    if policy_name is not None:
+        return managed_analysis_policy(policy_name)
+    return None
+
+
+def comparison(
+    root, manifest, *, bindings_sha256=None, include_analysis=False, analysis_policy=None
+):
     from ...harness.analyzer.attribution import bounded_json
     from ...harness.analyzer.profile_diagnostics import compare_manifest
 
     doc, _ = bounded_json(manifest, 65536)
     return compare_manifest(
-        root, doc, bindings_sha256=bindings_sha256, include_analysis=include_analysis
+        root,
+        doc,
+        bindings_sha256=bindings_sha256,
+        include_analysis=include_analysis,
+        analysis_policy=analysis_policy,
     )
 
 
 def report(args):
     if args.profile_action == "compare":
         return comparison(
-            args.directory, args.manifest,
-            bindings_sha256=args.bindings_sha256, include_analysis=args.analysis_report,
+            args.directory,
+            args.manifest,
+            bindings_sha256=args.bindings_sha256,
+            include_analysis=args.analysis_report,
+            analysis_policy=_resolve_cli_analysis_policy(args),
         )
     from ...harness.analyzer.attribution import bounded_json, suggestions
     from ...harness.analyzer.profile import replay_profile

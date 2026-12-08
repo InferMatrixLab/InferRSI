@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal, TypedDict
@@ -12,6 +12,11 @@ from ..profiler import project
 from ..records import load_profile_receipt, service_io
 from ..records.optimization_log import read_regular
 from ..records.profile_evidence import DecoderVersion
+from .analysis_policy import (
+    DEFAULT_ANALYSIS_POLICY,
+    AnalysisPolicy,
+    managed_analysis_policy,
+)
 from .profile import replay_profile
 
 
@@ -227,11 +232,81 @@ def _compare_profiles(
         return _unavailable(str(error))
 
 
+# All non-decisive observed values from evaluator.measurement._paired_change,
+# including "undefined" when any baseline repetition is zero.
+_UNCERTAIN_OBSERVATIONS = frozenset({
+    "insufficient_pairs",
+    "no_clear_change",
+    "raw_normalized_conflict",
+    "undefined",
+})
+
+DEFAULT_PAIRED_METHOD = "paired_scope_medians_ranked_by_candidate_duration"
+POLICY_PAIRED_METHOD = "analysis_policy_v1_paired_hotspot_ranking"
+
+
+def _resolve_policy(policy: AnalysisPolicy | Mapping | str | None) -> AnalysisPolicy:
+    if policy is None:
+        return DEFAULT_ANALYSIS_POLICY
+    if isinstance(policy, AnalysisPolicy):
+        return policy
+    return managed_analysis_policy(policy)
+
+
+def rank_paired_regions(
+    regions: Mapping[str, Mapping],
+    policy: AnalysisPolicy = DEFAULT_ANALYSIS_POLICY,
+) -> tuple[list[str], dict[str, float]]:
+    """Order paired ``profile_evidence`` regions under ``policy``.
+
+    Computes ``paired_candidate_share`` strictly from one fixed denominator
+    ``sum(max(0, candidate_median))`` across the projected regions (never from
+    ``measurement.py``'s median of per-repetition shares), so default H0 is
+    strictly order-equivalent to ``(-candidate_median, name)`` even when
+    per-repetition totals vary. Returns ``(ranked_names, policy_scores)``,
+    where ``policy_scores`` are the policy's own scores (not fields of
+    ``profile_evidence``).
+    """
+    weights = policy.weights
+    w_cand = weights["paired_candidate_share"]
+    w_reg = weights["paired_confirmed_regression"]
+    w_unc = weights["paired_uncertain_share"]
+    min_share = weights["min_share"]
+
+    total_cand = sum(
+        max(0.0, float(regions[name]["candidate_median"])) for name in regions
+    )
+    scored: list[tuple[float, float, str]] = []
+    policy_scores: dict[str, float] = {}
+    for name in sorted(regions):
+        entry = regions[name]
+        base_med = float(entry["baseline_median"])
+        cand_med = float(entry["candidate_median"])
+        duration_share = cand_med / total_cand if total_cand > 0.0 and cand_med > 0.0 else 0.0
+        if duration_share < min_share:
+            continue
+        observed = entry.get("observed")
+        reg_delta_share = (
+            max(0.0, cand_med - base_med) / total_cand
+            if observed == "increase" and total_cand > 0.0
+            else 0.0
+        )
+        uncertain_share = duration_share if observed in _UNCERTAIN_OBSERVATIONS else 0.0
+        score = w_cand * duration_share + w_reg * reg_delta_share + w_unc * uncertain_share
+        policy_scores[name] = score
+        scored.append((score, cand_med, name))
+
+    scored.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    return [item[2] for item in scored], policy_scores
+
+
 def _analysis_report(
     comparison: _Comparison,
     baseline: list[DiagnosticCapture],
     options: dict,
     bindings_sha256: str | None,
+    *,
+    policy: AnalysisPolicy = DEFAULT_ANALYSIS_POLICY,
 ) -> AnalysisReport:
     evidence = comparison.evidence
     regions = evidence.get("regions", {})
@@ -240,6 +315,7 @@ def _analysis_report(
         "candidate_revision": options["candidate_revision"],
         "scopes": list(options["scopes"]),
         "repetitions": sorted(rep for rep in options["repetitions"] if type(rep) is int),
+        "analysis_policy": policy.receipt(),
     }
     if comparison.references:
         capture = baseline[0]
@@ -258,7 +334,7 @@ def _analysis_report(
         gap = None if regions else "No projected stage scopes in the retained pairs"
     hotspots = []
     if gap is None:
-        ranked = sorted(regions, key=lambda name: (-regions[name]["candidate_median"], name))
+        ranked, _ = rank_paired_regions(regions, policy)
         for name in ranked:
             domain, path = comparison.scopes[name]
             hotspots.append({
@@ -268,13 +344,16 @@ def _analysis_report(
                 "baseline_median_us": regions[name]["baseline_median"],
                 "candidate_median_us": regions[name]["candidate_median"],
             })
+    method = (
+        DEFAULT_PAIRED_METHOD if policy == DEFAULT_ANALYSIS_POLICY else POLICY_PAIRED_METHOD
+    )
     return {
         "schema_version": 1,
         "source": "retained_profile_replay",
         "formal_evidence": False,
         "required_formal_evidence": ["executor_performance_samples", "executor_quality_samples"],
         "status": "available" if gap is None else "unavailable",
-        "method": "paired_scope_medians_ranked_by_candidate_duration",
+        "method": method,
         "conditions": conditions,
         "evidence_references": comparison.references,
         "hotspots": hotspots,
@@ -284,8 +363,20 @@ def _analysis_report(
     }
 
 
-def compare_manifest(root, doc, *, bindings_sha256=None, include_analysis=False):
+def compare_manifest(
+    root,
+    doc,
+    *,
+    bindings_sha256=None,
+    include_analysis=False,
+    analysis_policy: AnalysisPolicy | Mapping | str | None = None,
+):
     """Replay frozen diagnostic bindings, optionally with a versioned Analyzer report."""
+    resolved_policy = (
+        _resolve_policy(analysis_policy)
+        if (include_analysis or analysis_policy is not None)
+        else None
+    )
     if not isinstance(doc, dict):
         raise ValueError("expected diagnostic comparison object")
     options = {key: doc[key] for key in ("baseline_revision", "candidate_revision", "repetitions",
@@ -326,5 +417,7 @@ def compare_manifest(root, doc, *, bindings_sha256=None, include_analysis=False)
         comparison = _unavailable(str(error))
     result = {"evidence": comparison.evidence, "mechanism": explain(mechanism, comparison.evidence)}
     if include_analysis:
-        result["analysis_report"] = _analysis_report(comparison, base, options, bindings_sha256)
+        result["analysis_report"] = _analysis_report(
+            comparison, base, options, bindings_sha256, policy=resolved_policy
+        )
     return result
