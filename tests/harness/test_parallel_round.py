@@ -1203,6 +1203,91 @@ def test_device_model_checks_the_held_devices_before_reserving(tmp_path, monkeyp
 
 
 @requires_posix_round_storage
+def test_injected_device_env_var_propagates_through_serve_and_close(tmp_path, monkeypatch):
+    from inferrsi.apps.workflows.parallel_round import make_assess
+    from inferrsi.harness.manager import close_parallel_round, serve_parallel_ticket
+    from inferrsi.harness.manager._parallel_round import _qualify
+
+    seen_direct = []
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "cuda-sentinel")
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "prior-npu")
+
+    def capture_direct(*, count, device_model):
+        seen_direct.append((
+            count,
+            device_model,
+            os.environ.get("ASCEND_RT_VISIBLE_DEVICES"),
+            os.environ.get("CUDA_VISIBLE_DEVICES"),
+        ))
+
+    _qualify(
+        "910B4-1",
+        ["2", "3"],
+        capture_direct,
+        device_env_var="ASCEND_RT_VISIBLE_DEVICES",
+    )
+    assert seen_direct == [(2, "910B4-1", "2,3", "cuda-sentinel")]
+    assert os.environ.get("ASCEND_RT_VISIBLE_DEVICES") == "prior-npu"
+    assert os.environ.get("CUDA_VISIBLE_DEVICES") == "cuda-sentinel"
+
+    monkeypatch.delenv("ASCEND_RT_VISIBLE_DEVICES", raising=False)
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare(_sum_spec(device_ids=["0", "1"], device_model="910B4-1"), incumbent, round_dir)
+    plan_bytes_before = (round_dir / "round-plan.json").read_bytes()
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+
+    seen = []
+
+    def qualify_custom(*, count, device_model):
+        seen.append((
+            count,
+            device_model,
+            os.environ.get("ASCEND_RT_VISIBLE_DEVICES"),
+            os.environ.get("CUDA_VISIBLE_DEVICES"),
+        ))
+        return []
+
+    measured = serve_parallel_ticket(
+        round_dir,
+        ticket,
+        incumbent,
+        backend=FixtureBackend(),
+        make_assess=make_assess,
+        qualify_devices=qualify_custom,
+        device_env_var="ASCEND_RT_VISIBLE_DEVICES",
+        now=WHEN,
+    )
+    assert measured["status"] == "measured"
+    assert measured["verdict"] == "PASS"
+    assert "ASCEND_RT_VISIBLE_DEVICES" not in os.environ
+    assert os.environ.get("CUDA_VISIBLE_DEVICES") == "cuda-sentinel"
+    assert seen == [(1, "910B4-1", "0", "cuda-sentinel")]
+
+    seen.clear()
+    closed = close_parallel_round(
+        round_dir,
+        incumbent,
+        backend=FixtureBackend(),
+        make_assess=make_assess,
+        qualify_devices=qualify_custom,
+        device_env_var="ASCEND_RT_VISIBLE_DEVICES",
+        now=WHEN,
+    )
+    assert closed["status"] == "closed"
+    assert "ASCEND_RT_VISIBLE_DEVICES" not in os.environ
+    assert os.environ.get("CUDA_VISIBLE_DEVICES") == "cuda-sentinel"
+    assert seen == [
+        (1, "910B4-1", "0", "cuda-sentinel"),
+        (1, "910B4-1", "1", "cuda-sentinel"),
+    ]
+    assert (round_dir / "round-plan.json").read_bytes() == plan_bytes_before
+
+
+@requires_posix_round_storage
 def test_serve_cli_runs_without_a_caller_supplied_clock(tmp_path):
     incumbent = tmp_path / "incumbent"
     _tree(incumbent, "10")
