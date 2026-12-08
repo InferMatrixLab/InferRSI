@@ -1969,16 +1969,10 @@ def test_native_http_control_plane_spec_validation_and_stage_accounting(tmp_path
         )
 
     # Unit check on NativeVllmBoxSearch.begin_stage / finish_stage in native_http mode:
-    # completed stage validates metrics delta; aborted/failed stage records verified=False cleanly.
+    # stage-owned proxy receipt is authoritative (aggregate /metrics alone fails closed),
+    # and /metrics corroborates successful finishes when exposed.
     identity = SimpleNamespace(activation_id="act-http-1", generation=1)
-    counter = {"value": 10.0, "paused": False}
-    fake_lab = SimpleNamespace(
-        isolated=False,
-        is_paused=lambda _deadline: counter["paused"],
-        request_success_total=lambda _deadline: counter["value"],
-    )
     search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
-    search._lab = fake_lab
     search._stage_identity = identity
     search.box = SimpleNamespace(identity=identity, isolated=False)
     search.require_owner = lambda: None
@@ -1988,22 +1982,69 @@ def test_native_http_control_plane_spec_validation_and_stage_accounting(tmp_path
     search.end = time.monotonic() + 30.0
     search._current_evidence = {"drain_window_verification": {"verified": False, "stages": []}}
 
-    # Completed stage with sufficient /metrics delta passes.
+    # Aggregate /metrics delta alone (10 -> 12) WITHOUT stage-owned receipts MUST fail closed.
+    bare_counter = {"value": 10.0}
+    search._lab = SimpleNamespace(
+        isolated=False,
+        is_paused=lambda _deadline: False,
+        request_success_total=lambda _deadline: bare_counter["value"],
+    )
+    scope_bare = search.begin_stage("measure-bare-metrics", time.monotonic() + 10.0)
+    bare_counter["value"] = 12.0
+    with pytest.raises(BoxSearchError, match="missing native HTTP Box stage-owned request-count"):
+        search.finish_stage(scope_bare, {"status": "completed"}, time.monotonic() + 10.0, {})
+
+    # Stage-owned receipt + /metrics corroboration: both must satisfy >= required.
+    stage_state = {"metrics": 10.0, "active": None, "counts": {}}
+
+    def fake_begin(stage_id: str) -> bool:
+        stage_state["active"] = stage_id
+        stage_state["counts"][stage_id] = 0
+        return True
+
+    def fake_finish(stage_id: str, _deadline=None) -> int | None:
+        if stage_state["active"] == stage_id:
+            stage_state["active"] = None
+        return stage_state["counts"].pop(stage_id, None)
+
+    search._lab = SimpleNamespace(
+        isolated=False,
+        is_paused=lambda _deadline: False,
+        request_success_total=lambda _deadline: stage_state["metrics"],
+        begin_inference_stage=fake_begin,
+        finish_inference_stage=fake_finish,
+    )
+
+    # Completed stage with sufficient stage-owned completions AND /metrics delta passes.
     scope = search.begin_stage("measure-a", time.monotonic() + 10.0)
-    counter["value"] = 12.0
+    stage_state["counts"][scope[0]] = 2
+    stage_state["metrics"] = 12.0
     defn: dict = {}
     search.finish_stage(scope, {"status": "completed"}, time.monotonic() + 10.0, defn)
     assert defn["box_request_audit"]["verified"] is True
     assert defn["box_request_audit"]["mode"] == "native_vllm_pause"
+    assert defn["box_request_audit"]["counter_source"] == "proxy_stage+metrics"
+    assert defn["box_request_audit"]["completed_requests_delta"] == 2
     assert defn["box_request_audit"]["metrics_delta"] == 2.0
 
-    # Completed stage with insufficient /metrics delta fails closed.
-    scope_short = search.begin_stage("measure-b", time.monotonic() + 10.0)
-    counter["value"] = 13.0
+    # Sufficient /metrics delta (12 -> 14) with 0 stage-owned completions MUST fail closed.
+    scope_stale_metrics = search.begin_stage("measure-stale-metrics", time.monotonic() + 10.0)
+    stage_state["metrics"] = 14.0
     with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
-        search.finish_stage(scope_short, {"status": "completed"}, time.monotonic() + 10.0, {})
+        search.finish_stage(
+            scope_stale_metrics, {"status": "completed"}, time.monotonic() + 10.0, {}
+        )
 
-    # Candidate failure / aborted stage records verified=False without false silent-drift error.
+    # Sufficient stage-owned completions (2) with short /metrics delta (14 -> 15) MUST fail closed.
+    scope_short_metrics = search.begin_stage("measure-short-metrics", time.monotonic() + 10.0)
+    stage_state["counts"][scope_short_metrics[0]] = 2
+    stage_state["metrics"] = 15.0
+    with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
+        search.finish_stage(
+            scope_short_metrics, {"status": "completed"}, time.monotonic() + 10.0, {}
+        )
+
+    # Candidate failure / aborted stage closes active stage and records verified=False cleanly.
     scope_fail = search.begin_stage("quality-a", time.monotonic() + 10.0)
     defn_fail: dict = {}
     search.finish_stage(
@@ -2011,21 +2052,17 @@ def test_native_http_control_plane_spec_validation_and_stage_accounting(tmp_path
     )
     assert defn_fail["box_request_audit"]["verified"] is False
     assert defn_fail["box_request_audit"]["stage_status"] == "candidate_failure"
+    assert stage_state["active"] is None
 
-    # Absent /metrics counter falls back to proxy completion counter and fails closed if absent.
-    completed = {"value": 5}
-    search._lab = SimpleNamespace(
-        isolated=False,
-        is_paused=lambda _deadline: False,
-        request_success_total=lambda _deadline: None,
-        completed_inference_requests=lambda: completed["value"],
-    )
+    # Absent /metrics verifies cleanly from authoritative stage-owned completions and fails closed
+    # when stage-owned count is short or unavailable.
+    stage_state["metrics"] = None
     scope_fb = search.begin_stage("measure-fb", time.monotonic() + 10.0)
-    completed["value"] = 7
+    stage_state["counts"][scope_fb[0]] = 2
     defn_fb: dict = {}
     search.finish_stage(scope_fb, {"status": "completed"}, time.monotonic() + 10.0, defn_fb)
     assert defn_fb["box_request_audit"]["verified"] is True
-    assert defn_fb["box_request_audit"]["counter_source"] == "proxy_completed_requests"
+    assert defn_fb["box_request_audit"]["counter_source"] == "proxy_stage"
     assert defn_fb["box_request_audit"]["metrics_delta"] is None
     assert defn_fb["box_request_audit"]["completed_requests_delta"] == 2
 
@@ -2037,10 +2074,11 @@ def test_native_http_control_plane_spec_validation_and_stage_accounting(tmp_path
         isolated=False,
         is_paused=lambda _deadline: False,
         request_success_total=lambda _deadline: None,
-        completed_inference_requests=lambda: None,
+        begin_inference_stage=lambda _stage_id: False,
+        finish_inference_stage=lambda _stage_id, _deadline=None: None,
     )
     scope_none = search.begin_stage("measure-none", time.monotonic() + 10.0)
-    with pytest.raises(BoxSearchError, match="missing native HTTP Box stage request-count"):
+    with pytest.raises(BoxSearchError, match="missing native HTTP Box stage-owned request-count"):
         search.finish_stage(scope_none, {"status": "completed"}, time.monotonic() + 10.0, {})
 
 
@@ -2068,7 +2106,9 @@ def test_native_http_box_search_end_to_end(tmp_path):
     assert dwv["verified"] is True
     assert len(dwv["stages"]) >= 3
     assert all(
-        stage["verified"] is True and stage["metrics_delta"] >= 1.0
+        stage["verified"] is True
+        and stage["completed_requests_delta"] >= 1
+        and stage["metrics_delta"] >= 1.0
         for stage in dwv["stages"]
     )
     assert cand_box["parent_restored"] is True

@@ -32,6 +32,17 @@ to `mode=abort` on wait timeout, failing closed to `in_doubt` if abort fails),
 server-side HTTP response-header stage ledgers continue to use
 `NativeVllmServeLab`.
 
+**Deployment identity model (`native_http`):** `NativeHttpVllmLab` follows the
+same single-principal OS-UID trust boundary as `NativeVllmServeLab`'s `0700`
+`control.sock`. The `0700` UDS directory / `0600` socket permissions isolate
+other OS users, and the loopback `_InferenceProxy` allowlist blocks all
+privileged control routes with HTTP 403 for TCP clients using `lab.base_url`.
+Harness stages launch benchmark workloads with `lab.base_url` only and verify
+stage-owned completion counts through the proxy (corroborated by
+`finished_reason`-filtered `/metrics` when exposed). If an untrusted workload
+must be isolated from the controller UDS, run that workload under a distinct OS
+user or container namespace rather than sharing the controller's UID.
+
 Native vLLM handles completions, chat completions, tokenization, health, and
 metrics. Box management uses an owner-only Unix socket. The default
 `drain="quiesce"` returns HTTP 503 for new inference requests during a change

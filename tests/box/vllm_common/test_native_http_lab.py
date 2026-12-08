@@ -1193,7 +1193,7 @@ def test_proxy_completion_counter_fallback_and_worker_method_untouched(tmp_path:
         defn_ok: dict = {}
         search.finish_stage(scope_ok, {"status": "completed"}, monotonic() + 15.0, defn_ok)
         assert defn_ok["box_request_audit"]["verified"] is True
-        assert defn_ok["box_request_audit"]["counter_source"] == "proxy_completed_requests"
+        assert defn_ok["box_request_audit"]["counter_source"] == "proxy_stage"
         assert defn_ok["box_request_audit"]["metrics_delta"] is None
         assert defn_ok["box_request_audit"]["completed_requests_delta"] == 2
 
@@ -1202,7 +1202,9 @@ def test_proxy_completion_counter_fallback_and_worker_method_untouched(tmp_path:
         lab._proxy = None
         try:
             scope_missing = search.begin_stage("measure-no-counter", monotonic() + 15.0)
-            with pytest.raises(BoxSearchError, match="missing native HTTP Box stage request-count"):
+            with pytest.raises(
+                BoxSearchError, match="missing native HTTP Box stage-owned request-count"
+            ):
                 search.finish_stage(scope_missing, {"status": "completed"}, monotonic() + 15.0, {})
             scope_fail = search.begin_stage("quality-fail", monotonic() + 15.0)
             defn_fail: dict = {}
@@ -1312,7 +1314,8 @@ def test_metrics_request_success_counts_only_successful_finish_reasons(tmp_path:
         defn_ok: dict = {}
         search.finish_stage(scope_ok, {"status": "completed"}, monotonic() + 15.0, defn_ok)
         assert defn_ok["box_request_audit"]["verified"] is True
-        assert defn_ok["box_request_audit"]["counter_source"] == "metrics"
+        assert defn_ok["box_request_audit"]["counter_source"] == "proxy_stage+metrics"
+        assert defn_ok["box_request_audit"]["completed_requests_delta"] == 2
         assert defn_ok["box_request_audit"]["metrics_delta"] == 2.0
     finally:
         assert box.close() is True
@@ -1334,7 +1337,9 @@ def test_metrics_request_success_counts_only_successful_finish_reasons(tmp_path:
         lab_u._proxy = None
         try:
             scope_u = search_u.begin_stage("measure-unlabeled", monotonic() + 15.0)
-            with pytest.raises(BoxSearchError, match="missing native HTTP Box stage request-count"):
+            with pytest.raises(
+                BoxSearchError, match="missing native HTTP Box stage-owned request-count"
+            ):
                 search_u.finish_stage(scope_u, {"status": "completed"}, monotonic() + 15.0, {})
         finally:
             lab_u._proxy = orig_proxy
@@ -1412,7 +1417,7 @@ def test_proxy_delayed_eof_settles_in_own_stage_and_prevents_inheritance(tmp_pat
         defn_1: dict = {}
         search.finish_stage(scope_1, {"status": "completed"}, monotonic() + 15.0, defn_1)
         assert defn_1["box_request_audit"]["verified"] is True
-        assert defn_1["box_request_audit"]["counter_source"] == "proxy_completed_requests"
+        assert defn_1["box_request_audit"]["counter_source"] == "proxy_stage"
         assert defn_1["box_request_audit"]["completed_requests_delta"] == 1
         assert lab.completed_inference_requests() == 1
 
@@ -1604,7 +1609,7 @@ def test_proxy_non_streaming_responses_rejects_queued_background_and_counts_comp
         defn_ok: dict = {}
         search.finish_stage(scope_ok, {"status": "completed"}, monotonic() + 15.0, defn_ok)
         assert defn_ok["box_request_audit"]["verified"] is True
-        assert defn_ok["box_request_audit"]["counter_source"] == "proxy_completed_requests"
+        assert defn_ok["box_request_audit"]["counter_source"] == "proxy_stage"
         assert defn_ok["box_request_audit"]["completed_requests_delta"] == 1
         assert lab.completed_inference_requests() == 1
 
@@ -1617,6 +1622,98 @@ def test_proxy_non_streaming_responses_rejects_queued_background_and_counts_comp
         assert defn_inc["box_request_audit"]["verified"] is True
         assert defn_inc["box_request_audit"]["completed_requests_delta"] == 1
         assert lab.completed_inference_requests() == 2
+    finally:
+        assert box.close() is True
+
+
+def test_metrics_present_two_stage_late_prior_completion_does_not_verify_next_stage(
+    tmp_path: Path,
+):
+    """With /metrics present, a late completion from Stage 1 cannot verify Stage 2."""
+    from types import SimpleNamespace
+
+    from inferrsi.harness.executor.serving.box_search import BoxSearchError, NativeVllmBoxSearch
+
+    def stream_until_done(lab, prompt: str, *, max_tokens: int = 2) -> list[int]:
+        parsed = urlparse(lab.base_url)
+        with closing(HTTPConnection(parsed.hostname, parsed.port, timeout=10.0)) as conn:
+            conn.request(
+                "POST",
+                "/v1/completions",
+                json.dumps({"prompt": prompt, "max_tokens": max_tokens, "stream": True}),
+                {"Content-Type": "application/json"},
+            )
+            resp = conn.getresponse()
+            assert resp.status == 200
+            tokens: list[int] = []
+            while True:
+                line = resp.readline()
+                if not line:
+                    break
+                if not line.startswith(b"data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == b"[DONE]":
+                    break
+                frame = json.loads(payload)
+                for choice in frame["choices"]:
+                    tokens.extend(choice.get("token_ids") or ())
+            return tokens
+
+    case_dir = tmp_path / "metrics-two-stage"
+    case_dir.mkdir()
+    lab, box = _launch_http(case_dir, "Cuda", ranks=1)
+    try:
+        search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+        search._lab = lab
+        search.box = box
+        search._stage_identity = box.identity
+        search.require_owner = lambda: None
+        search.profile = SimpleNamespace(
+            warmup_requests=1,
+            is_compound=False,
+            native_serve={"control_plane": "native_http"},
+        )
+        search.settings = {"scenarios": [{"requests": 1}], "quality": {"samples": 1}}
+        search._timeout = 5.0
+        search.end = monotonic() + 30.0
+        search._current_evidence = {"drain_window_verification": {"verified": False, "stages": []}}
+
+        # Stage 1 starts a request that stays in flight past Stage 1 close.
+        scope_1 = search.begin_stage("measure-prior-1", monotonic() + 15.0)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            prior_fut = pool.submit(stream_until_done, lab, "hold-metrics-late-1", max_tokens=2)
+            _wait(lambda: (case_dir / "hold-metrics-late-1.waiting").is_file())
+            defn_1: dict = {}
+            search.finish_stage(
+                scope_1, {"status": "candidate_failure"}, monotonic() + 15.0, defn_1
+            )
+            assert defn_1["box_request_audit"]["verified"] is False
+
+            # Stage 2 begins while metrics are still at 0.0, then Stage 1's request finishes.
+            metrics_before_2 = lab.request_success_total(monotonic() + 5.0)
+            assert metrics_before_2 == 0.0
+            scope_2 = search.begin_stage("measure-next-2", monotonic() + 15.0)
+            (case_dir / "hold-metrics-late-1.release").write_text("go", encoding="utf-8")
+            assert prior_fut.result(timeout=10.0) == [1, 2]
+
+            # Server-wide /metrics DID advance 0.0 -> 1.0, yet Stage 2 owns zero completions
+            # and MUST fail closed.
+            assert lab.request_success_total(monotonic() + 5.0) == 1.0
+            with pytest.raises(
+                BoxSearchError, match="incomplete native HTTP Box stage request count"
+            ):
+                search.finish_stage(scope_2, {"status": "completed"}, monotonic() + 15.0, {})
+
+        # Positive control: Stage 3 owns a real completion and verifies both proxy and /metrics.
+        scope_3 = search.begin_stage("measure-positive-3", monotonic() + 15.0)
+        assert stream_until_done(lab, "positive-control-3", max_tokens=2) == [1, 2]
+        defn_3: dict = {}
+        search.finish_stage(scope_3, {"status": "completed"}, monotonic() + 15.0, defn_3)
+        assert defn_3["box_request_audit"]["verified"] is True
+        assert defn_3["box_request_audit"]["counter_source"] == "proxy_stage+metrics"
+        assert defn_3["box_request_audit"]["completed_requests_delta"] == 1
+        assert defn_3["box_request_audit"]["metrics_delta"] == 1.0
     finally:
         assert box.close() is True
 
