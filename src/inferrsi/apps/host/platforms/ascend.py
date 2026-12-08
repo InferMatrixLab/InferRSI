@@ -181,12 +181,26 @@ def _parse_npu_smi_devices(stdout: str) -> list[dict]:
             "refusing row-index fallback"
         )
 
+    source_keys = [(npu_id, chip_id) for npu_id, chip_id, _second, _name, _health in expanded]
+    if len(set(source_keys)) != len(expanded):
+        raise ValueError(
+            "Conflicting duplicate (NPU, Chip) source keys in npu-smi output; "
+            "device identity mapping must be one-to-one"
+        )
+
     records: list[dict] = []
+    seen_ids: set[str] = set()
     for npu_id, chip_id, second_id, name, health in expanded:
         if chip_header_has_phy_id and second_id is not None:
             device_id = second_id
         else:
             device_id = npu_id
+        if device_id in seen_ids:
+            raise ValueError(
+                "Duplicate Ascend physical device IDs in npu-smi output; "
+                "device identity mapping must be one-to-one"
+            )
+        seen_ids.add(device_id)
         records.append(
             {
                 "id": device_id,

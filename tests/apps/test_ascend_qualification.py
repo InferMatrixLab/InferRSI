@@ -339,6 +339,53 @@ def test_multichip_without_unambiguous_phy_id_fails_closed_and_allocates_nothing
     DeviceLease(round_dir / "leases").acquire("0").release()
 
 
+def test_conflicting_duplicate_npu_chip_source_key_fails_closed_without_allocation(
+    tmp_path, monkeypatch
+):
+    # Distinct Phy-IDs (0 and 1) mapped onto the same (NPU 0, Chip 0) violate one-to-one identity.
+    conflicting = """\
++------------------------------------------------------------------------------------------------+
+| npu-smi 25.2.0                               Version: 25.2.0                                   |
++---------------------------+---------------+----------------------------------------------------+
+| NPU   Name                | Health        | Power(W)    Temp(C)           Hugepages-Usage(page)|
+| Chip  Phy-ID              | Bus-Id        | AICore(%)   Memory-Usage(MB)  HBM-Usage(MB)        |
++===========================+===============+====================================================+
+| 0     910_9391            | OK            | 180.0       42                0    / 0             |
+| 0     0                   | 0000:C1:00.0  | 0           0    / 0          3000 / 65536         |
+| 0     1                   | 0000:C2:00.0  | 0           0    / 0          3000 / 65536         |
++===========================+===============+====================================================+
+| NPU     Chip              | Process id    | Process name             | Process memory(MB)      |
++===========================+===============+====================================================+
+"""
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0")
+    with patch(
+        "inferrsi.apps.host.platforms.ascend.subprocess.run",
+        return_value=_ok_proc(conflicting),
+    ):
+        with pytest.raises(ValueError, match="Conflicting duplicate \\(NPU, Chip\\) source keys"):
+            qualify_devices(count=1, device_model="910_9391")
+
+    incumbent = tmp_path / "incumbent"
+    _sum_tree(incumbent, "10", "10")
+    round_dir = tmp_path / "round"
+    prepare_parallel_round(
+        _round_spec(backend="ascend", device_ids=["0", "1"], device_model="910_9391"),
+        incumbent,
+        round_dir,
+    )
+    work = tmp_path / "work"
+    _sum_tree(work, "8", "10")
+    ticket = submit_parallel_ticket(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+
+    with _patch_npu_smi(conflicting):
+        queued = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert queued["status"] == "queued"
+    assert "Conflicting duplicate (NPU, Chip) source keys" in queued["reason"]
+    assert not (round_dir / "ledgers").exists()
+    assert not (round_dir / "results").exists()
+    DeviceLease(round_dir / "leases").acquire("0").release()
+
+
 def test_five_column_split_npu_chip_process_table_rejects_busy(monkeypatch):
     capture = """\
 +---------------------------+---------------+----------------------------------------------------+
