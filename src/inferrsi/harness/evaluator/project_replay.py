@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+import stat
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -42,7 +43,6 @@ _DELIVERY_FIELDS = frozenset({
 _REQUIRED_BUNDLE_FILES = frozenset({"report.md", "report.html", "campaign-result.json"})
 _OUTPUT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _RESERVED_NAMES = re.compile(r"CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]", re.IGNORECASE)
-_JSON_LIMIT = 8 * 1024 * 1024
 _RECOVERY_LIMIT = 1024 * 1024
 _STATIC_ALLOW = frozenset({"clear", "no_change", "warning", "timeout"})
 _STATIC_STOPPED = frozenset({"session_ended", "cancelled", "input_changed", "version_changed"})
@@ -57,16 +57,11 @@ def _refuse_attempt(reason: str, attempt_path: object) -> dict:
     }
 
 
-def _read_regular_bytes(root: Path, relative: str, *, limit: int = _JSON_LIMIT) -> bytes:
+def _read_regular_bytes(root: Path, relative: str) -> bytes:
     path = service_io.safe_path(root, relative)
-    if path.is_symlink() or not path.is_file():
+    if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError(f"Missing or symbolic retained file: {relative}")
-    if path.stat().st_size > limit:
-        raise ValueError(f"Oversized retained file: {relative}")
-    raw = path.read_bytes()
-    if len(raw) > limit:
-        raise ValueError(f"Oversized retained file: {relative}")
-    return raw
+    return path.read_bytes()
 
 
 def _read_json_object(root: Path, relative: str) -> tuple[dict, bytes]:
@@ -84,7 +79,7 @@ def _verify_file_digest(root: Path, relative: str, expected: object) -> Path:
     if not isinstance(expected, str) or not expected:
         raise ValueError(f"Missing expected digest for {relative}")
     path = service_io.safe_path(root, relative)
-    if path.is_symlink() or not path.is_file():
+    if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError(f"Retained evidence missing or symbolic: {relative}")
     if sha256(path) != expected:
         raise ValueError(f"Retained evidence changed: {relative}")
@@ -569,7 +564,8 @@ def replay_project_attempt_evidence(session_root: Path, attempt_path: str) -> di
             )
             replayed_verdict = replayed.get("verdict")
     except (
-        OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError, RecursionError,
+        OSError, ValueError, KeyError, TypeError, AttributeError, ArithmeticError,
+        RecursionError, MemoryError,
     ) as exc:
         return _refuse_attempt(str(exc), attempt_path)
 

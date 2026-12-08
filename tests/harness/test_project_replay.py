@@ -1273,3 +1273,57 @@ def test_project_replay_l1_pre_check_no_execution_parity_and_refusal(
     assert refused["status"] == "refused"
     assert "verdict" not in refused
     assert _snapshot(c.root) == before
+
+
+@pytest.mark.parametrize("session_kind", ["ordinary", "sequential"])
+def test_project_replay_replays_round_one_after_state_grows_past_8mib(
+    ordinary_project: SimpleNamespace,
+    sequential_project: SimpleNamespace,
+    session_kind: str,
+):
+    c = sequential_project if session_kind == "sequential" else ordinary_project
+    c.start(repetitions=1)
+    if session_kind == "sequential":
+        c.run(manager.BaselineSession)
+    c.diagnose()
+
+    round_one = c.submit("round-1-pass", 15)["latest_observation"]
+    assert round_one["assessment"]["verdict"] == "PASS"
+    state_path = c.root / "state.json"
+    obs_path = c.root / round_one["path"] / "observation.json"
+    threshold = 8 * 1024 * 1024
+    assert state_path.stat().st_size < threshold
+
+    before_growth = replay_project_attempt_evidence(c.root, round_one["path"])
+    assert before_growth["status"] == "verified"
+    assert before_growth["verdict"] == "PASS"
+    assert before_growth["assessment"] == round_one["assessment"]
+
+    long_text = "h" * 2_200_000
+    for index in range(2, 6):
+        c.set_source(f"round-{index}", 15 + index, correct=True)
+        c.run(
+            manager.EvaluateSessionRound,
+            candidate=c.repo,
+            hypothesis=f"round-{index}-{long_text}",
+        )
+
+    assert state_path.stat().st_size > threshold
+    assert obs_path.stat().st_size < 100_000
+    manager.read_session_records(c.root)
+
+    before = _snapshot(c.root)
+    after_growth = replay_project_attempt_evidence(c.root, round_one["path"])
+    assert after_growth["status"] == "verified"
+    assert after_growth["verdict"] == "PASS"
+    assert after_growth["assessment"] == round_one["assessment"]
+    assert _snapshot(c.root) == before
+
+    tampered = json.loads(obs_path.read_text(encoding="utf-8"))
+    tampered["hypothesis"] = "tampered"
+    atomic_write_json(obs_path, tampered)
+    after_tamper = _snapshot(c.root)
+    refused = replay_project_attempt_evidence(c.root, round_one["path"])
+    assert refused["status"] == "refused"
+    assert "verdict" not in refused
+    assert _snapshot(c.root) == after_tamper
