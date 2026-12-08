@@ -87,7 +87,10 @@ def main(*, launcher_path: Path | None = None) -> int:
     except (KeyError, TypeError, ValueError) as exc:
         print(f"InferRSI plugin bundle is incomplete: {exc}.", file=sys.stderr)
         return 2
-    return cli_main(args, bundled_seal=bundled_seal)
+    return cli_main(args, bundled_seal=bundled_seal, bundle_identity={
+        "runtime_version": manifest["runtime_version"],
+        "content_sha256": manifest.get("content_sha256"),
+    })
 
 
 if __name__ == "__main__":

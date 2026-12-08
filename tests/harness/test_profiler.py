@@ -69,6 +69,7 @@ def test_versioned_offline_bytes_and_legacy_overview(tmp_path, compressed):
         _RAW.replace(b'"rank": 0', b'"rank": NaN'),
         b'{"traceEvents":[],"traceEvents":[]}',
     ],
+    ids=["truncated-gzip", "truncated-json", "array", "text", "nan", "duplicate-key"],
 )
 def test_bad_kineto_bytes_do_not_publish_any_artifact(tmp_path, raw):
     path = tmp_path / "source"

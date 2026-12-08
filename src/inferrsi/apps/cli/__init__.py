@@ -700,6 +700,11 @@ def _task_command(args) -> int:
         return 0
     if args.task_action == "validate":
         result = task_input.check(args.task_file)
+    elif args.stdin:
+        raw = sys.stdin.buffer.read(task_input.MAX_BYTES + 1)
+        result = task_input.preview_bytes(
+            raw, base_dir=args.base_dir, overrides=task_input.overrides_from(args),
+        )
     else:
         result = task_input.preview(args.task_file, task_input.overrides_from(args))
     if args.json:
@@ -779,7 +784,7 @@ def _check_baseline_revision(task: dict, environment: dict) -> None:
 
 def main(
     argv: list[str] | None = None, *, entry_protocol: str | None = None,
-    bundled_seal: str | None = None,
+    bundled_seal: str | None = None, bundle_identity: dict | None = None,
 ) -> int:
     argument_parser = parser(entry_protocol=entry_protocol)
     argv = sys.argv[1:] if argv is None else argv
@@ -800,10 +805,30 @@ def main(
             message += ". Use find QUERY to search for material"
         argument_parser.error(message)
     task = None
+    if args.command == "task" and args.task_action == "preview":
+        if args.stdin:
+            if args.base_dir is None or not args.base_dir.is_absolute():
+                argument_parser.error("task preview --stdin requires an absolute --base-dir")
+        elif args.base_dir is not None:
+            argument_parser.error("task preview --base-dir requires --stdin")
     if args.command in ("plan", "run"):
         supplied = vars(args).pop(SUPPLIED, ())
         task = _plan_run_task(command_parser(argument_parser, args.command), args, supplied)
     try:
+        if args.command == "plugin":
+            from .plugin import capabilities
+
+            result = capabilities(bundle_identity)
+            if args.json:
+                _print(result)
+            else:
+                print(f"plugin protocol: {result['protocol_major']}.{result['protocol_minor']}")
+                print(f"runtime: {result['runtime_version']}")
+                print(f"content sha256: {result['content_sha256']}")
+                for operation in result["operations"]:
+                    state = "available" if operation["available"] else operation["reason_code"]
+                    print(f"{operation['id']}: {state} ({operation['effect']})")
+            return 0
         if args.command == "video-quality":
             from ..workflows.video_quality import command as video_quality_command
 

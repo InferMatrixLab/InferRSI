@@ -78,7 +78,8 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Create/update a store candidate | Python `KnowledgeStore.create` / `KnowledgeStore.update` | Candidate-writing | One explicitly authorized local store; expected-revision updates with reason and evidence; retained history; no promotion and no edits to package/checkout content |
 | Inspect a store candidate's history | Python `open_knowledge_store(...).history` | Read-only | Opens an existing store and reads the revision lineage for one store ID |
 | Amend repository-owned knowledge | Scoped repository PR | — | Repository review and integration authority apply; this is not a runtime store Update |
-| Validate or preview a YAML task file | CLI `task validate` / `task preview [--json]` / `task schema` / `task template`; [task input](task-input.md) | Read-only | Reads one schema v1 task file and prints field errors, effective normalized values, their sources and plan/run blockers. Starts no process or probe and writes no workspace, plan, run or evidence file. A complete preview does not authorize execution |
+| Discover plugin runtime capabilities | CLI `plugin capabilities [--json]`; [runtime protocol](plugins/runtime-protocol.md) | Read-only | Reports protocol and bundle identity, supported operations and dependency availability; no project/host probe, network or execution |
+| Validate or preview a YAML task file | CLI `task validate` / `task preview [--json]` / `task schema` / `task template`; [task input](task-input.md) | Read-only | Reads a schema v1 task file, or bounded stdin for preview with an explicit absolute base directory; prints field errors, effective normalized values, their sources and plan/run blockers. Starts no process or probe and writes no workspace, plan, run or evidence file. A complete preview does not authorize execution |
 | Confirm missing inputs before a measured task | CLI `task intake evaluate` / `answer` / `summary [--json]`; `session start project --intake`; [task intake](task-intake.md) | Local record | Evaluates an intake/v1 record against the packaged field spec and returns the questions that unblock the next stage. `evaluate` and `answer` update the named record under a sibling file lock; `summary` reads. Starts no process or probe. A complete record does not authorize execution or freeze a gate |
 | Inspect/prepare experiments | CLI `doctor`; `plan` or `--dry-run` | Read-only inspection / preview | `doctor` may invoke bounded probes and does not certify target compatibility; `plan` previews a specification without persisting a campaign or authorizing execution |
 | Execute/inspect experiments | CLI `run`; `status`; `report` | Experiment-executing / read-only / report-generating | `run` executes caller-supplied commands and records evidence; `status` reads recorded progress; `report` generates HTML from recorded evidence |
@@ -540,10 +541,10 @@ delivery and generation handoff. The API still exports the one canonical
 
 ### Validate/preview a task file — `task validate`, `task preview`
 
-- **Inputs:** one YAML task file (schema v1: `optimization`, `environment`, `acceptance`); `preview` also takes the mapped `plan`/`run` flags as explicit overrides. `task schema` and `task template` print the packaged schema and template.
+- **Inputs:** one YAML task file (schema v1: `optimization`, `environment`, `acceptance`); `preview` alternatively accepts `--stdin --base-dir <absolute-directory>` and also takes the mapped `plan`/`run` flags as explicit overrides. `task schema` and `task template` print the packaged schema and template.
 - **Scope:** format and value errors by field, the effective normalized task with each value's source (`yaml`, `cli`, `default`, `missing` or `invalid`), and the fields a full plan/run still needs.
 - **Output:** text, or JSON with `--json`. Exit 0 for a valid file, even an incomplete draft; 1 for an invalid file or a rejected override; 2 for a malformed flag.
-- **Side effects:** none. Reads the task file only: no subprocess, probe, install or file write.
+- **Side effects:** none. Reads the task file or bounded stdin only: no subprocess, probe, install or file write.
 - **Failure behavior:** unknown or duplicate keys, unsupported versions and type or range errors are reported with field paths; an acceptance flag that disagrees with the file is a conflict.
 - **Example:** `inferrsi task preview task.yaml --json --repetitions 7`
 
