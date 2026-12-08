@@ -90,6 +90,14 @@ _ALLOWED_POST_PATHS = frozenset(
         "/detokenize",
     }
 )
+_COUNTED_INFERENCE_PATHS = frozenset(
+    {
+        "/v1/completions",
+        "/v1/chat/completions",
+        "/v1/embeddings",
+        "/v1/responses",
+    }
+)
 _FORBIDDEN_BODY = b'{"error":"privileged control route blocked on inference endpoint"}'
 _ISOLATED_BODY = b'{"error":"native HTTP Box control plane is isolated"}'
 _MAX_PROXY_BODY_BYTES = 32 * 1024 * 1024
@@ -173,6 +181,50 @@ def _read_request_body(handler: BaseHTTPRequestHandler) -> bytes:
     return handler.rfile.read(length) if length > 0 else b""
 
 
+class _SSECompletionTracker:
+    """Track whether an SSE stream delivered a complete, non-error terminal response."""
+
+    def __init__(self) -> None:
+        self._buf = bytearray()
+        self.saw_error = False
+        self.saw_finish = False
+        self.saw_done = False
+
+    def feed(self, chunk: bytes) -> None:
+        self._buf.extend(chunk)
+        while True:
+            idx = self._buf.find(b"\n")
+            if idx < 0:
+                if len(self._buf) > MAX_MESSAGE_BYTES:
+                    self._buf.clear()
+                break
+            line = bytes(self._buf[:idx]).rstrip(b"\r")
+            del self._buf[: idx + 1]
+            if not line.startswith(b"data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == b"[DONE]":
+                self.saw_done = True
+                continue
+            try:
+                frame = json.loads(payload)
+            except ValueError:
+                continue
+            if isinstance(frame, dict):
+                if "error" in frame:
+                    self.saw_error = True
+                if frame.get("type") == "response.completed":
+                    self.saw_finish = True
+                    self.saw_done = True
+                for choice in frame.get("choices") or ():
+                    if isinstance(choice, dict) and choice.get("finish_reason") is not None:
+                        self.saw_finish = True
+
+    @property
+    def completed(self) -> bool:
+        return self.saw_done and self.saw_finish and not self.saw_error
+
+
 class _InferenceProxy:
     """Controller-owned loopback HTTP proxy forwarding only non-privileged inference routes."""
 
@@ -181,6 +233,7 @@ class _InferenceProxy:
         self._is_isolated = is_isolated
         self._lock = Lock()
         self._active_upstreams: set[socket.socket] = set()
+        self._completed_requests = 0
         self._closed = False
         proxy = self
 
@@ -207,6 +260,10 @@ class _InferenceProxy:
                 if proxy._is_isolated():
                     self._send_local_error(503, _ISOLATED_BODY)
                     return
+                count_request = (
+                    self.command == "POST"
+                    and urlsplit(self.path).path in _COUNTED_INFERENCE_PATHS
+                )
                 try:
                     body = _read_request_body(self) if self.command == "POST" else b""
                 except (OSError, ValueError):
@@ -243,9 +300,9 @@ class _InferenceProxy:
                     resp = conn.getresponse()
                     content_type = (resp.getheader("Content-Type") or "").lower()
                     content_length = resp.getheader("Content-Length")
+                    is_sse = "text/event-stream" in content_type
                     stream_chunked = (
-                        self.command != "HEAD"
-                        and ("text/event-stream" in content_type or content_length is None)
+                        self.command != "HEAD" and (is_sse or content_length is None)
                     )
                     self.send_response(resp.status, resp.reason)
                     for key, value in resp.getheaders():
@@ -262,24 +319,41 @@ class _InferenceProxy:
                     self.close_connection = True
                     if self.command == "HEAD":
                         return
+                    completed_ok = False
                     if stream_chunked:
+                        tracker = _SSECompletionTracker() if is_sse else None
                         while True:
                             chunk = resp.read1(8192)
                             if not chunk:
                                 break
+                            if tracker is not None:
+                                tracker.feed(chunk)
                             self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
                             self.wfile.write(chunk)
                             self.wfile.write(b"\r\n")
                             self.wfile.flush()
                         self.wfile.write(b"0\r\n\r\n")
                         self.wfile.flush()
+                        completed_ok = (
+                            resp.status == 200 and (tracker is None or tracker.completed)
+                        )
                     else:
+                        expected_len = int(content_length) if content_length is not None else None
+                        written = 0
                         while True:
                             chunk = resp.read1(65536)
                             if not chunk:
                                 break
+                            written += len(chunk)
                             self.wfile.write(chunk)
                         self.wfile.flush()
+                        completed_ok = (
+                            resp.status == 200
+                            and (expected_len is None or written == expected_len)
+                        )
+                    if count_request and completed_ok:
+                        with proxy._lock:
+                            proxy._completed_requests += 1
                 except (BrokenPipeError, ConnectionResetError):
                     self.close_connection = True
                 except (OSError, http.client.HTTPException):
@@ -313,6 +387,11 @@ class _InferenceProxy:
             name="box-http-inference-proxy",
         )
         self._thread.start()
+
+    @property
+    def completed_requests(self) -> int:
+        with self._lock:
+            return self._completed_requests
 
     def close(self) -> None:
         with self._lock:
@@ -846,39 +925,11 @@ class NativeHttpVllmLab(OwnedLab):
                 found = True
         return total if found else None
 
-    def worker_step_count(
-        self, deadline: float, cancellation: Event | None = None
-    ) -> int | None:
-        """Read minimum monotonic worker step/request count across ranks as /metrics fallback."""
-        if self._isolated or self._participants is None:
-            raise BoxError("in_doubt", "native HTTP control plane is isolated")
-        workers = self._participants.workers
-        replies = self._collective_rpc(
-            "box_step_count_json", [], deadline=deadline, cancellation=cancellation
-        )
-        _remaining(deadline, cancellation)
-        frames = workers._index(replies)
-        counts: list[int] = []
-        for rank, frame in frames.items():
-            boot = workers.boot[rank]
-            pid = frame.get("pid")
-            _require(
-                pid == boot["pid"]
-                and frame.get("device") == boot["device"]
-                and frame.get("role") == "worker"
-                and type(pid) is int
-                and pid > 0
-                and os.getpgid(pid) == workers.process_group,
-                "worker step counter came from an unbound process",
-            )
-            steps = frame.get("steps")
-            if steps is None:
-                return None
-            _require(
-                type(steps) is int and steps >= 0, "worker step counter returned invalid value"
-            )
-            counts.append(steps)
-        return min(counts) if counts else None
+    def completed_inference_requests(self) -> int | None:
+        """Return monotonic count of completed HTTP 200 inference responses on base_url."""
+        if self._isolated or self._proxy is None:
+            return None
+        return self._proxy.completed_requests
 
     def _verify_uds_boundary(self) -> None:
         assert self._uds_path is not None
@@ -1260,7 +1311,14 @@ class NativeHttpVllmLab(OwnedLab):
         self, command: Command, deadline: float, cancellation: Event | None
     ) -> bytes:
         assert self._participants is not None
-        self._pause_and_quiesce(deadline, cancellation, allow_abort_escalation=True)
+        residual_aborted = self._pause_and_quiesce(
+            deadline, cancellation, allow_abort_escalation=True
+        )
+        if residual_aborted:
+            _require(
+                self._reset_prefix_cache(deadline, cancellation) is True,
+                "engine did not reset the prefix cache after aborted drain",
+            )
         reply, next_identity = self._participants.source(command)
         self._identity = next_identity
         self._resume(deadline, cancellation)

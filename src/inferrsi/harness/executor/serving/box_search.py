@@ -1334,11 +1334,11 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 if counter_before is not None:
                     counter_source = "metrics"
                 else:
-                    step_reader = getattr(self._lab, "worker_step_count", None)
-                    if callable(step_reader):
-                        counter_before = step_reader(check_deadline)
+                    proxy_reader = getattr(self._lab, "completed_inference_requests", None)
+                    if callable(proxy_reader):
+                        counter_before = proxy_reader()
                         if counter_before is not None:
-                            counter_source = "worker_step_counter"
+                            counter_source = "proxy_completed_requests"
             except (BoxError, OSError, TimeoutError) as error:
                 raise BoxSearchError(
                     f"native HTTP Box control check failed before stage: {error}"
@@ -1396,10 +1396,10 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             if counter_source is None or counter_before is None:
                 raise BoxSearchError(
                     "missing native HTTP Box stage request-count evidence on /metrics and "
-                    "worker counter"
+                    "proxy completion counter"
                 )
             metrics_delta = None
-            worker_step_delta = None
+            completed_requests_delta = None
             if counter_source == "metrics":
                 try:
                     metrics_after = self._lab.request_success_total(check_deadline)
@@ -1413,22 +1413,17 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                     )
                 metrics_delta = metrics_after - counter_before
             else:
-                step_reader = getattr(self._lab, "worker_step_count", None)
-                if not callable(step_reader):
+                proxy_reader = getattr(self._lab, "completed_inference_requests", None)
+                if not callable(proxy_reader):
                     raise BoxSearchError(
-                        "missing native HTTP Box worker step counter after stage"
+                        "missing native HTTP Box proxy completion counter after stage"
                     )
-                try:
-                    steps_after = step_reader(check_deadline)
-                except (BoxError, OSError, TimeoutError) as error:
+                completed_after = proxy_reader()
+                if completed_after is None or (completed_after - counter_before) < required:
                     raise BoxSearchError(
-                        f"native HTTP Box worker counter check failed after stage: {error}"
-                    ) from error
-                if steps_after is None or (steps_after - counter_before) < required:
-                    raise BoxSearchError(
-                        "incomplete native HTTP Box stage request count on worker counter"
+                        "incomplete native HTTP Box stage request count on proxy counter"
                     )
-                worker_step_delta = steps_after - counter_before
+                completed_requests_delta = completed_after - counter_before
             audit = {
                 "stage": stage_name,
                 "stage_id": stage_id,
@@ -1440,8 +1435,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 "metrics_delta": metrics_delta,
                 "verified": True,
             }
-            if worker_step_delta is not None:
-                audit["worker_step_delta"] = worker_step_delta
+            if completed_requests_delta is not None:
+                audit["completed_requests_delta"] = completed_requests_delta
             definition["box_request_audit"] = audit
             if self._current_evidence is not None:
                 dwv = self._current_evidence["drain_window_verification"]

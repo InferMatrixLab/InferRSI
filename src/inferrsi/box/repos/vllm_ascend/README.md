@@ -27,9 +27,8 @@ startup), and drives quiescence and worker 2PC over the private UDS through
 vLLM's public endpoints: `POST /pause?mode=wait&clear_cache=false` (escalating
 to `mode=abort` on wait timeout, failing closed to `in_doubt` if abort fails),
 `GET /is_paused`, `POST /reset_prefix_cache`, `POST /collective_rpc`
-(`box_boot_json` / `box_group_rpc_json` / `box_step_count_json` on
-`--worker-extension-cls`), and `POST /resume`. This path supports
-`role="worker"` and `DP=1` only; `role="core"`, `drain="step_gap"`, and
+(`box_boot_json` / `box_group_rpc_json` on `--worker-extension-cls`), and
+`POST /resume`. This path supports `role="worker"` and `DP=1` only; `role="core"`, `drain="step_gap"`, and
 server-side HTTP response-header stage ledgers continue to use
 `NativeVllmServeLab`.
 

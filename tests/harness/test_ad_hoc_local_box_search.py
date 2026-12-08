@@ -2012,22 +2012,22 @@ def test_native_http_control_plane_spec_validation_and_stage_accounting(tmp_path
     assert defn_fail["box_request_audit"]["verified"] is False
     assert defn_fail["box_request_audit"]["stage_status"] == "candidate_failure"
 
-    # Absent /metrics counter falls back to worker_step_count and fails closed if neither exists.
-    steps = {"value": 5}
+    # Absent /metrics counter falls back to proxy completion counter and fails closed if absent.
+    completed = {"value": 5}
     search._lab = SimpleNamespace(
         isolated=False,
         is_paused=lambda _deadline: False,
         request_success_total=lambda _deadline: None,
-        worker_step_count=lambda _deadline: steps["value"],
+        completed_inference_requests=lambda: completed["value"],
     )
     scope_fb = search.begin_stage("measure-fb", time.monotonic() + 10.0)
-    steps["value"] = 7
+    completed["value"] = 7
     defn_fb: dict = {}
     search.finish_stage(scope_fb, {"status": "completed"}, time.monotonic() + 10.0, defn_fb)
     assert defn_fb["box_request_audit"]["verified"] is True
-    assert defn_fb["box_request_audit"]["counter_source"] == "worker_step_counter"
+    assert defn_fb["box_request_audit"]["counter_source"] == "proxy_completed_requests"
     assert defn_fb["box_request_audit"]["metrics_delta"] is None
-    assert defn_fb["box_request_audit"]["worker_step_delta"] == 2
+    assert defn_fb["box_request_audit"]["completed_requests_delta"] == 2
 
     scope_fb_short = search.begin_stage("measure-fb-short", time.monotonic() + 10.0)
     with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
@@ -2037,7 +2037,7 @@ def test_native_http_control_plane_spec_validation_and_stage_accounting(tmp_path
         isolated=False,
         is_paused=lambda _deadline: False,
         request_success_total=lambda _deadline: None,
-        worker_step_count=lambda _deadline: None,
+        completed_inference_requests=lambda: None,
     )
     scope_none = search.begin_stage("measure-none", time.monotonic() + 10.0)
     with pytest.raises(BoxSearchError, match="missing native HTTP Box stage request-count"):

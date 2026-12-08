@@ -48,14 +48,10 @@ def _stop_on_term():
     signal.signal(signal.SIGTERM, stop)
 
 
-def _http_worker_main(
-    pipe, extension: str, caching: bool, rank: int, disable_execute_model: bool = False
-):
+def _http_worker_main(pipe, extension: str, caching: bool, rank: int):
     import native_fixture
 
     worker = getattr(native_fixture, extension.rsplit(".", 1)[-1])(caching, rank)
-    if disable_execute_model:
-        worker.execute_model = None
     while True:
         method, args = pipe.recv()
         try:
@@ -94,7 +90,6 @@ def _serve_public_http(argv: list[str]):
     abort_hang = bool(mode_flags.get("abort_hang", False))
     sse_tail_delay = float(mode_flags.get("sse_tail_delay", 0.0))
     disable_metrics_counter = bool(mode_flags.get("disable_metrics_counter", False))
-    disable_execute_model = bool(mode_flags.get("disable_execute_model", False))
     state_dir = Path(mode_flags["state_dir"]) if "state_dir" in mode_flags else Path.cwd()
 
     _stop_on_term()
@@ -107,7 +102,7 @@ def _serve_public_http(argv: list[str]):
         proc = ctx.Process(
             name=f"http-fixture-worker-{rank}",
             target=_http_worker_main,
-            args=(child, extension, caching, rank, disable_execute_model),
+            args=(child, extension, caching, rank),
         )
         workers.append(proc)
         proc.start()
@@ -403,8 +398,6 @@ def _serve_public_http(argv: list[str]):
                         write_chunk(b"data: [DONE]\n\n")
                         self.wfile.write(b"0\r\n\r\n")
                         self.wfile.flush()
-                        if not disable_execute_model:
-                            collective_rpc("execute_model", (), 10.0)
                         with state_cond:
                             state["request_success_total"] += 1
                             record_state()
@@ -414,8 +407,6 @@ def _serve_public_http(argv: list[str]):
                     for idx in range(max_tokens):
                         rank_tokens = collective_rpc("infer", (idx, sparse, graph_size), 10.0)
                         tokens.append(rank_tokens[-1])
-                    if not disable_execute_model:
-                        collective_rpc("execute_model", (), 10.0)
                     with state_cond:
                         state["request_success_total"] += 1
                         record_state()
@@ -950,11 +941,47 @@ def test_startup_capability_and_security_guards(tmp_path: Path):
         assert box.close() is True
 
 
-def test_worker_step_counter_fallback_when_metrics_disabled(tmp_path: Path):
-    """When /metrics omits request_success_total, worker step count verifies stages or fails."""
+def test_proxy_completion_counter_fallback_and_worker_method_untouched(tmp_path: Path):
+    """Fallback counts distinct successful completions; worker.execute_model stays untouched."""
     from types import SimpleNamespace
 
+    from native_fixture import CudaExtension
+
+    from inferrsi.box.protocol import Identity
+    from inferrsi.box.repos.vllm_common.http_lab import _SSECompletionTracker
+    from inferrsi.box.repos.vllm_common.worker_base import WorkerService
     from inferrsi.harness.executor.serving.box_search import BoxSearchError, NativeVllmBoxSearch
+
+    # SSE tracker requires [DONE] + finish_reason with zero error frames.
+    ok_tracker = _SSECompletionTracker()
+    ok_tracker.feed(b'data: {"choices":[{"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+    assert ok_tracker.completed is True
+    err_tracker = _SSECompletionTracker()
+    err_tracker.feed(b'data: {"error":"aborted"}\n\ndata: [DONE]\n\n')
+    assert err_tracker.completed is False
+    trunc_tracker = _SSECompletionTracker()
+    trunc_tracker.feed(b'data: {"choices":[{"finish_reason":null}]}\n\n')
+    assert trunc_tracker.completed is False
+
+    # Default (core_hook_strict) and native_http WorkerService never wrap worker.execute_model.
+    for is_native_http in (False, True):
+        worker = CudaExtension(caching=False, rank=0)
+        orig_execute = worker.execute_model
+        cfg = VllmConfig(
+            model="fixture",
+            allowed_modules=(MODULE,),
+            preload_modules=(MODULE,),
+        )
+        WorkerService(
+            worker,
+            worker.box_backend,
+            cfg,
+            Identity("inst", "lease", "worker-0", 0, "act"),
+            native_http=is_native_http,
+            prefix_cache_enabled=False,
+        )
+        assert "execute_model" not in worker.__dict__
+        assert worker.execute_model == orig_execute
 
     def build_search(lab, box):
         search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
@@ -973,7 +1000,36 @@ def test_worker_step_counter_fallback_when_metrics_disabled(tmp_path: Path):
         search._current_evidence = {"drain_window_verification": {"verified": False, "stages": []}}
         return search
 
-    # 1. /metrics counter disabled, worker step counter active -> verifies real delta and rejects 0.
+    def stream_request(
+        lab, prompt: str, *, max_tokens: int = 4, disconnect_after_first: bool = False
+    ):
+        parsed = urlparse(lab.base_url)
+        with closing(HTTPConnection(parsed.hostname, parsed.port, timeout=10.0)) as conn:
+            conn.request(
+                "POST",
+                "/v1/completions",
+                json.dumps({"prompt": prompt, "max_tokens": max_tokens, "stream": True}),
+                {"Content-Type": "application/json"},
+            )
+            resp = conn.getresponse()
+            assert resp.status == 200
+            tokens = []
+            while True:
+                line = resp.readline()
+                if not line:
+                    break
+                if not line.startswith(b"data:"):
+                    continue
+                payload = line[5:].strip()
+                if payload == b"[DONE]":
+                    break
+                frame = json.loads(payload)
+                for choice in frame["choices"]:
+                    tokens.extend(choice.get("token_ids") or ())
+                if disconnect_after_first and tokens:
+                    return tokens
+            return tokens
+
     active_dir = tmp_path / "fallback-active"
     active_dir.mkdir()
     lab, box = _launch_http(
@@ -984,50 +1040,56 @@ def test_worker_step_counter_fallback_when_metrics_disabled(tmp_path: Path):
     )
     try:
         assert lab.request_success_total(monotonic() + 5.0) is None
-        assert lab.worker_step_count(monotonic() + 5.0) == 0
+        assert lab.completed_inference_requests() == 0
         search = build_search(lab, box)
 
-        scope_ok = search.begin_stage("measure-fallback", monotonic() + 15.0)
+        # 1. One multi-step streaming request (4 decode steps) counts as 1, NOT 4 -> stage fails.
+        scope_multi = search.begin_stage("measure-multistep", monotonic() + 15.0)
+        assert stream_request(lab, "multi-step", max_tokens=4) == [1, 2, 3, 4]
+        assert lab.completed_inference_requests() == 1
+        with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
+            search.finish_stage(scope_multi, {"status": "completed"}, monotonic() + 15.0, {})
+
+        # 2. One succeeded + one cancelled mid-stream request counts as 1, NOT 2 -> stage fails.
+        scope_cancel = search.begin_stage("measure-cancelled", monotonic() + 15.0)
         assert _tokens(lab) == [1, 2]
+        assert stream_request(lab, "hold-cancel", max_tokens=4, disconnect_after_first=True) == [1]
+        (active_dir / "hold-cancel.release").write_text("go", encoding="utf-8")
+        # Non-inference POST (/tokenize) and GET (/health) do not inflate inference count either.
+        assert _status(lab, "/tokenize", {"prompt": "not-gen"}) == 200
+        assert _status(lab, "/health") == 200
+        assert lab.completed_inference_requests() == 2
+        with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
+            search.finish_stage(scope_cancel, {"status": "completed"}, monotonic() + 15.0, {})
+
+        # 3. Two genuinely completed requests (1 non-stream + 1 multi-step SSE [DONE]) -> verified.
+        scope_ok = search.begin_stage("measure-ok", monotonic() + 15.0)
         assert _tokens(lab) == [1, 2]
+        assert stream_request(lab, "stream-ok", max_tokens=3) == [1, 2, 3]
         defn_ok: dict = {}
         search.finish_stage(scope_ok, {"status": "completed"}, monotonic() + 15.0, defn_ok)
         assert defn_ok["box_request_audit"]["verified"] is True
-        assert defn_ok["box_request_audit"]["counter_source"] == "worker_step_counter"
+        assert defn_ok["box_request_audit"]["counter_source"] == "proxy_completed_requests"
         assert defn_ok["box_request_audit"]["metrics_delta"] is None
-        assert defn_ok["box_request_audit"]["worker_step_delta"] == 2
+        assert defn_ok["box_request_audit"]["completed_requests_delta"] == 2
 
-        scope_zero = search.begin_stage("measure-empty", monotonic() + 15.0)
-        with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
-            search.finish_stage(scope_zero, {"status": "completed"}, monotonic() + 15.0, {})
+        # 4. Neither /metrics nor proxy counter available -> completed stage fails closed.
+        orig_reader = lab.completed_inference_requests
+        lab.completed_inference_requests = lambda: None
+        try:
+            scope_missing = search.begin_stage("measure-no-counter", monotonic() + 15.0)
+            with pytest.raises(BoxSearchError, match="missing native HTTP Box stage request-count"):
+                search.finish_stage(scope_missing, {"status": "completed"}, monotonic() + 15.0, {})
+            scope_fail = search.begin_stage("quality-fail", monotonic() + 15.0)
+            defn_fail: dict = {}
+            search.finish_stage(
+                scope_fail, {"status": "candidate_failure"}, monotonic() + 15.0, defn_fail
+            )
+            assert defn_fail["box_request_audit"]["verified"] is False
+        finally:
+            lab.completed_inference_requests = orig_reader
     finally:
         assert box.close() is True
-
-    # 2. Both /metrics counter and worker step counter absent -> completed stage fails closed.
-    absent_dir = tmp_path / "fallback-absent"
-    absent_dir.mkdir()
-    lab2, box2 = _launch_http(
-        absent_dir,
-        "Ascend",
-        ranks=1,
-        fixture_flags={"disable_metrics_counter": True, "disable_execute_model": True},
-    )
-    try:
-        assert lab2.request_success_total(monotonic() + 5.0) is None
-        assert lab2.worker_step_count(monotonic() + 5.0) is None
-        search2 = build_search(lab2, box2)
-        scope_missing = search2.begin_stage("measure-no-counter", monotonic() + 15.0)
-        with pytest.raises(BoxSearchError, match="missing native HTTP Box stage request-count"):
-            search2.finish_stage(scope_missing, {"status": "completed"}, monotonic() + 15.0, {})
-        # Non-completed stage still records verified=False cleanly.
-        scope_fail = search2.begin_stage("quality-fail", monotonic() + 15.0)
-        defn_fail: dict = {}
-        search2.finish_stage(
-            scope_fail, {"status": "candidate_failure"}, monotonic() + 15.0, defn_fail
-        )
-        assert defn_fail["box_request_audit"]["verified"] is False
-    finally:
-        assert box2.close() is True
 
 
 def test_controller_uds_boundary_and_inference_isolation(tmp_path: Path):
@@ -1072,7 +1134,7 @@ def test_controller_uds_boundary_and_inference_isolation(tmp_path: Path):
         for method, path, body in (
             ("GET", "/is_paused", None),
             ("GET", "/openapi.json", None),
-            ("POST", "/collective_rpc", {"method": "box_step_count_json", "args": []}),
+            ("POST", "/collective_rpc", {"method": "box_boot_json", "args": []}),
             ("POST", "/pause?mode=wait", None),
             ("POST", "/resume", None),
             ("POST", "/reset_prefix_cache", None),
