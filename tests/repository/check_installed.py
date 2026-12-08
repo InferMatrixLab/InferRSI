@@ -309,7 +309,7 @@ def check_legacy_knowledge(checkout):
     # A development wheel carries the author files. It has no release grant
     # that would allow whole-Record reads or unscoped recommendations.
     records = authored_records(library)
-    assert len(records) == 49 and all(row["schema_version"] == 2 for row in records)
+    assert len(records) == 52 and all(row["schema_version"] == 2 for row in records)
     assert not knowledge_records(include_skill_views=False)
     reader = KnowledgeReader()
     for row in records:
@@ -576,6 +576,14 @@ def check_legacy_knowledge(checkout):
             if digest != expected_hash:
                 digest = hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
             assert digest == expected_hash, relative
+<<<<<<< HEAD
+=======
+    skill_index_path = library.joinpath("skill-index.json")
+    registry = json.loads(skill_index_path.read_text(encoding="utf-8"))["skills"]
+    assert len(registry) == 94
+    for entry in registry.values():
+        assert library.joinpath(*entry["path"].split("/"), "SKILL.md").is_file()
+>>>>>>> 1fad6c9d7 (Set the installed counts to the values measured at this head)
     # The default wheel opens every primary procedure before an agent searches for evidence.
     for task in ("day-0", "performance", "debug", "accuracy", "version-alignment",
                  "derived-engine", "independent-engine"):
