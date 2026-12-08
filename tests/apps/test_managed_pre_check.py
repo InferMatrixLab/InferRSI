@@ -1263,10 +1263,11 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
 
     # 1) Candidate budget (evaluation_timeout_seconds) exceeded during pre-check -> 0 downstream!
     sess_budget = tmp_path / "bench-budget"
+    evaluation_budget = 0.30
     assert main([
         "benchmarks", "session", "start", task.name,
         "--session", str(sess_budget), "--rounds", "2", "--max-minutes", "5",
-        "--evaluation-timeout-seconds", "0.30", "--condition", "budget-test",
+        "--evaluation-timeout-seconds", str(evaluation_budget), "--condition", "budget-test",
         "--evaluation-args", "", "--candidate-pre-check", "l1",
         "--candidate-target-path", "kernels/op.py",
         "--static-check-timeout-seconds", "0.10", "--l1-probe-timeout-seconds", "0.10",
@@ -1276,12 +1277,19 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
     capsys.readouterr()
 
     ds_budget: list[str] = []
+    now = time.time()
+    evaluation_deadline = now + evaluation_budget
     with monkeypatch.context() as hook:
-        def slow_scan(*args, **kwargs):
-            time.sleep(0.35)
+        def expire_during_scan(*args, **kwargs):
+            nonlocal now
+            now = evaluation_deadline
             return None
 
-        hook.setattr(_static_round, "scan_handoff", slow_scan)
+        # Keep the L0 deadline from elapsing before the simulated scan starts.
+        hook.setattr(optimization, "time", SimpleNamespace(
+            time=lambda: now, monotonic=time.monotonic, sleep=time.sleep,
+        ))
+        hook.setattr(_static_round, "scan_handoff", expire_during_scan)
         hook.setattr(_round_worker, "dispatch", lambda *a: ds_budget.append("ds"))
         (sess_budget / "work/candidate.py").write_text("FACTOR = 2\n", encoding="utf-8")
         assert main([
@@ -1289,6 +1297,7 @@ def test_ordinary_l1_budget_incomplete_wait_late_receipt_cleanup_and_cancel(
             "--candidate", str(sess_budget / "work/candidate.py"), "--hypothesis", "over budget",
         ]) == 0
         out_budget = json.loads(capsys.readouterr().out)
+    assert now == evaluation_deadline
     assert not ds_budget
     assert out_budget["completed_rounds"] == 0
     assert out_budget["latest_observation"]["pre_check"]["verdict"] == "INCONCLUSIVE"
