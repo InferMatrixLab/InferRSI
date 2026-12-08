@@ -155,7 +155,7 @@ def prepare(root, key, *, sealed, ranking_policy_for, assemble_context):
         return _summary(key, delivery)
 
 
-def settle(root, key, *, sealed=None, cancel=False):
+def settle(root, key, *, sealed_source_for, cancel=False):
     """Manager alone publishes the staged delivery. state.json is the commit record."""
     root = root.resolve()
     path = _record_path(root, key, "request.json")
@@ -182,7 +182,7 @@ def settle(root, key, *, sealed=None, cancel=False):
                                   {"reason": "Conflicting replay"})
                 raise ValueError("Conflicting delegated Find replay")
         else:
-            plan, _ = _current(root, key, record, sealed)
+            plan, _ = _current(root, key, record, sealed_source_for())
             try:
                 indexer.check_context_ranking(plan, delivery["context"])
                 _state._commit_knowledge(root, ticket, delivery)

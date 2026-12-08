@@ -10,7 +10,8 @@ from inferrsi.knowledge import atomic_generation
 from tests.apps.test_optimization_session import session as session
 from tests.apps.test_optimization_session import task as task
 from tests.apps.test_project_optimization import project as project
-from tests.apps.test_project_optimization import start
+from tests.apps.test_project_optimization import start, start_arguments, submit
+from tests.fixtures.campaign_intake import approved_start
 from tests.fixtures.diagnosis import diagnosis_args
 from tests.knowledge.test_atomic_generation import build_release, make_author_root
 from tests.knowledge.test_atomic_reader import allow
@@ -72,6 +73,29 @@ def test_fixed_find_parity_and_lock_boundary(session, find_ticket, monkeypatch):
         del capture["diagnosis_binding"]["started_at"]
     assert observations[0] == observations[1]
     assert len(json.loads((session / "state.json").read_bytes())["contexts"]) == 2
+
+
+@pytest.mark.parametrize("committed", [False, True], ids=["first-commit", "lost-reply"])
+def test_commit_after_generation_removal(session, find_ticket, tmp_path, capsys, committed):
+    _, _, _, operate = find_ticket
+    prepared = operate("prepare")
+    capture = session / prepared["reference"]["path"]
+    if committed:
+        receipt = operate("commit")
+        retained = capture.read_bytes()
+    before = (session / "state.json").read_bytes()
+    (tmp_path / "_atomic").rename(tmp_path / "retired-generation")
+
+    if committed:
+        assert operate("commit") == receipt
+        assert capture.read_bytes() == retained
+    else:
+        with pytest.raises(SystemExit) as refused:
+            operate("commit")
+        assert refused.value.code == 2
+        assert "_atomic" in capsys.readouterr().err
+        assert not capture.exists()
+    assert (session / "state.json").read_bytes() == before
 
 
 def test_interruption_after_capture_link_replays_once(session, find_ticket, monkeypatch):
@@ -157,6 +181,58 @@ def test_project_session_uses_ordinary_scoped_find(project, request, capsys):
         assert cli.main(["session", "indexer-ticket", action, "--ticket", key,
                          "--session", str(root)]) == 0
     assert len(json.loads((root / "state.json").read_bytes())["contexts"]) == 1
+
+
+def test_project_round_advance_and_reopened_slot_reject_old_tickets(project, request, capsys):
+    root = project[3]
+    guard = root.with_name("guard.json")
+    guard.write_text(json.dumps({"max_rounds_without_refresh": 1}))
+
+    def run(*args):
+        assert cli.main(list(args)) == 0
+        return json.loads(capsys.readouterr().out)
+
+    run(*approved_start(start_arguments(
+        project, comparison=None, extra=("--reference-guard", str(guard), "--knowledge", "on"),
+    )))
+    run("session", "baseline", "--session", str(root))
+    run(*diagnosis_args(root, "session"))
+    request.getfixturevalue("installed_generation")
+
+    def prepare():
+        issued = run("find", "analysis-example", "--session", str(root), "--no-external",
+                     "--delegate-indexer")
+        key = issued["ticket"]
+        run("session", "indexer-ticket", "prepare", "--session", str(root), "--ticket", key)
+        binding = json.loads((root / "indexer-tickets" / key / "request.json").read_bytes())
+        return key, binding["binding"]
+
+    def assert_stale(key):
+        state = (root / "state.json").read_bytes()
+        with pytest.raises(SystemExit) as refused:
+            cli.main(["session", "indexer-ticket", "commit", "--session", str(root),
+                      "--ticket", key])
+        assert refused.value.code == 2 and "Stale delegated Find scope" in capsys.readouterr().err
+        assert (root / "state.json").read_bytes() == state
+
+    first, initial = prepare()
+    assert submit(project, capsys, 12)[0] == 0
+    second, before_refresh = prepare()
+    assert (initial["round"], before_refresh["round"]) == (1, 2)
+    assert initial["epoch"] == before_refresh["epoch"]
+    assert_stale(first)
+
+    # The reference guard interrupts round 2. Refreshing reopens that same slot.
+    assert submit(project, capsys, 14)[0] == 2
+    run("session", "refresh-references", "--session", str(root), "--drift",
+        "--reason", "Refresh the exhausted reference")
+    run(*diagnosis_args(root, "session"))
+    fresh, after_refresh = prepare()
+    assert before_refresh["round"] == after_refresh["round"] == 2
+    assert (before_refresh["epoch"], after_refresh["epoch"]) == (0, 1)
+    assert_stale(second)
+    assert run("session", "indexer-ticket", "commit", "--session", str(root),
+               "--ticket", fresh)["status"] == "committed"
 
 
 def test_two_queries_cannot_exchange_prepared_receipts(find_ticket, session, capsys):

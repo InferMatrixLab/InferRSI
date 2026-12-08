@@ -11,12 +11,13 @@ def issue_ticket(session, options):
 
 
 def ticket_command(args):
-    if args.operation == "cancel":
-        return _delegated_find.settle(args.session, args.ticket, cancel=True)
-    sealed = InstalledKnowledge.installed()
     if args.operation == "prepare":
         return _delegated_find.prepare(
-            args.session, args.ticket, sealed=sealed, ranking_policy_for=managed_ranking_policy,
+            args.session, args.ticket, sealed=InstalledKnowledge.installed(),
+            ranking_policy_for=managed_ranking_policy,
             assemble_context=assemble_context_text,
         )
-    return _delegated_find.settle(args.session, args.ticket, sealed=sealed)
+    return _delegated_find.settle(
+        args.session, args.ticket, sealed_source_for=InstalledKnowledge.installed,
+        cancel=args.operation == "cancel",
+    )

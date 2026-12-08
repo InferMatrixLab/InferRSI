@@ -58,9 +58,15 @@ Identical requests share a ticket within a scope, including after settlement.
 Cancellation is final for that ticket. Different queries get their own tickets.
 A busy lock is retryable. If the worker exits before checkpointing, the same
 ticket can repeat the local search. After checkpointing, retrying reuses the
-same bytes. If a commit reply is lost, repeat `commit` to recover its receipt.
+same bytes. The first commit checks the installed Knowledge generation. If its
+reply is lost, repeat `commit` with the same ticket. Manager verifies the saved
+capture and returns the original receipt even after that generation is removed.
 A stale or cancelled delivery cannot add a session context. A committed local
 search registers a knowledge receipt and consumes no evaluation round.
+
+A ticket’s `rejection.json` records the most recent refusal written there. A
+late prepare can leave it beside a valid committed receipt. The session’s
+registered context determines whether the commit succeeded.
 
 The host owns the session directory and restricts the child's tools. A
 subagent granted a shell or direct write access to the session has the host
