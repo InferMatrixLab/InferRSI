@@ -1017,17 +1017,23 @@ def _run_experiment(
     )
 
 
-def _qualify(device_model: str, devices: list[str], qualify_devices) -> None:
-    """``qualify_devices`` reads the caller's reservation from ``CUDA_VISIBLE_DEVICES``."""
-    previous = os.environ.get("CUDA_VISIBLE_DEVICES")
-    os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(devices)
+def _qualify(
+    device_model: str,
+    devices: list[str],
+    qualify_devices,
+    *,
+    device_env_var: str = "CUDA_VISIBLE_DEVICES",
+) -> None:
+    """``qualify_devices`` reads the caller's reservation from ``device_env_var``."""
+    previous = os.environ.get(device_env_var)
+    os.environ[device_env_var] = ",".join(devices)
     try:
         qualify_devices(count=len(devices), device_model=device_model)
     finally:
         if previous is None:
-            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            os.environ.pop(device_env_var, None)
         else:
-            os.environ["CUDA_VISIBLE_DEVICES"] = previous
+            os.environ[device_env_var] = previous
 
 
 def hold_devices(round_dir: Path, plan: dict, count: int) -> list[tuple[str, object]] | None:
@@ -1176,6 +1182,7 @@ def serve_parallel_ticket(
     backend,
     make_assess: Callable[[RunSpec], Callable],
     qualify_devices,
+    device_env_var: str = "CUDA_VISIBLE_DEVICES",
     now: datetime | None = None,
     clock=None,
 ) -> dict:
@@ -1244,6 +1251,7 @@ def serve_parallel_ticket(
                         plan["device_model"],
                         [device for device, _lease in held],
                         qualify_devices,
+                        device_env_var=device_env_var,
                     )
                 except (ValueError, OSError, subprocess.SubprocessError) as exc:
                     return {"ticket": ticket, "status": "queued", "reason": str(exc)}
@@ -1480,6 +1488,7 @@ def close_parallel_round(
     backend,
     make_assess: Callable[[RunSpec], Callable],
     qualify_devices,
+    device_env_var: str = "CUDA_VISIBLE_DEVICES",
     now: datetime | None = None,
     clock=None,
 ) -> dict:
@@ -1498,6 +1507,7 @@ def close_parallel_round(
             backend=backend,
             make_assess=make_assess,
             qualify_devices=qualify_devices,
+            device_env_var=device_env_var,
             now=now,
             clock=clock,
         )
@@ -1512,6 +1522,7 @@ def _close_round_holding_lock(
     backend,
     make_assess: Callable[[RunSpec], Callable],
     qualify_devices,
+    device_env_var: str = "CUDA_VISIBLE_DEVICES",
     now: datetime | None = None,
     clock=None,
 ) -> dict:
@@ -1637,7 +1648,12 @@ def _close_round_holding_lock(
             replica = f"g{index}"
             if plan.get("device_model"):
                 try:
-                    _qualify(plan["device_model"], devices, qualify_devices)
+                    _qualify(
+                        plan["device_model"],
+                        devices,
+                        qualify_devices,
+                        device_env_var=device_env_var,
+                    )
                 except (ValueError, OSError, subprocess.SubprocessError) as exc:
                     replicas_meta.append(
                         {
