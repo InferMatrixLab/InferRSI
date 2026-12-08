@@ -16,14 +16,14 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "986c356ecd6d4c750d154adf6ec313ed1909ee69",
+        "commit": "3b39dba9a02b14f5959a1be9740f9884226f8cca",
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md",
         "sha256": "5848e89d493d4006cdb2e1fc47eb3cf1e18e378ee949ee0a230a9f3a6f8b4aed"
       },
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "986c356ecd6d4c750d154adf6ec313ed1909ee69",
+        "commit": "3b39dba9a02b14f5959a1be9740f9884226f8cca",
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/intake.json",
         "sha256": "b39a68bc2605953f6928344948762fda59a99933958ebb563f465c489e1849fb"
       }
@@ -56,7 +56,7 @@
         },
         "procedure": {
           "ref": "package:task-performance-release-procedure",
-          "revision": "sha256:0c3493bf0aaf4e5d65204f3ccdadc53c8b9691bcd8e963bd16fc426d62442e89",
+          "revision": "sha256:f1d05048de77e3e3927c0a474a0ebb39f63ac348b5ce44683ab7f9ec352962cb",
           "requires": [
             "condition",
             "capture"
@@ -64,7 +64,7 @@
         },
         "support": {
           "ref": "package:task-performance-support",
-          "revision": "sha256:f197b196c7112236759c831afc425d4b73803f1ebd2d17cf00309b4ccddf6e04"
+          "revision": "sha256:270277499146648cb46d8f417175c3001c9ced3fef8e781daee38719507896c6"
         },
         "acceptance": {
           "ref": "package:task-performance-acceptance",
@@ -80,11 +80,11 @@
         },
         "intake-prelude": {
           "ref": "package:task-performance-intake-prelude",
-          "revision": "sha256:b6e7b1cc09a26bd9bb60dfa28e0f37696133dbd17a3d20ffb3b7e26516eeee6a"
+          "revision": "sha256:5cc0fdbfb5e826629625f938244233d5022c7503342d8379552cb7ced3eefcc2"
         },
         "intake-spec": {
           "ref": "package:task-performance-intake-schema",
-          "revision": "sha256:e693012f3542bbcd1791c6c530a2453dca5839783bcbed7dd62a7e7cbc6d81ba"
+          "revision": "sha256:ef504d75c1e3f1390551e8d38edbcccd030682289c80a65f548983197dabbc7f"
         }
       },
       "routes": {

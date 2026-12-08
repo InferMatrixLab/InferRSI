@@ -22,7 +22,7 @@ ROUTER = "inference-task-router"
 LIBRARY = Path("src/inferrsi/knowledge/data/skill_library")
 INTAKE_SOURCES = {
     "task-day-0": "7626c58f8158986770f0515888572ebb550d1751",
-    "task-performance": "986c356ecd6d4c750d154adf6ec313ed1909ee69",
+    "task-performance": "3b39dba9a02b14f5959a1be9740f9884226f8cca",
 }
 INTAKE_RESOURCE = "references/intake.json"
 
