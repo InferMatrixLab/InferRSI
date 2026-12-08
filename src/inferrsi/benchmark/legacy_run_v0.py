@@ -11,6 +11,32 @@ from .metrics import validate_metric
 PASS, FAIL, INCONCLUSIVE = "PASS", "FAIL", "INCONCLUSIVE"
 
 
+def _is_finite_nonnegative(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
+
+
+def _is_valid_metric(value: object) -> bool:
+    try:
+        validate_metric("metric", value)
+    except ValueError:
+        return False
+    return True
+
+
+def _validate_rules(rules: "RunRules") -> None:
+    if not isinstance(rules.direction, str) or rules.direction not in {"minimize", "maximize"}:
+        raise ValueError("direction must be minimize or maximize")
+    if type(rules.repetitions) is not int or rules.repetitions < 1:
+        raise ValueError("repetitions must be a positive integer")
+    if not _is_finite_nonnegative(rules.min_improvement_pct):
+        raise ValueError("min_improvement_pct must be a finite nonnegative number")
+
+
 @dataclass(frozen=True)
 class RunRules:
     """The frozen conditions these gates read; the composing application fills them."""
@@ -22,6 +48,9 @@ class RunRules:
     comparison_scope: str
     direction: str
     min_improvement_pct: float
+
+    def __post_init__(self) -> None:
+        _validate_rules(self)
 
 
 def trial_metric(
@@ -38,7 +67,7 @@ def _summary(trials: list[dict]) -> dict | None:
     # may still have written a result file, but its metric is not a datapoint;
     # `evaluate` reports the exclusion in `reasons` instead of dropping it silently.
     measured = [trial for trial in trials if trial.get("status") == "completed"]
-    values = [trial["metric"] for trial in measured if trial.get("metric") is not None]
+    values = [trial["metric"] for trial in measured if _is_valid_metric(trial.get("metric"))]
     if not values:
         return None
     ordered = sorted(values)
@@ -68,6 +97,7 @@ def evaluate(
     *,
     run_error: str | None = None,
 ) -> dict:
+    _validate_rules(rules)
     failed, incomplete = [], []
     trials_qualified = True
     for label, trials in (("baseline", baseline), ("candidate", candidate)):
@@ -90,10 +120,18 @@ def evaluate(
                     f"{label} trial {index}: {trial.get('status')} trial excluded from "
                     "the recorded measurements"
                 )
-            if trial.get("metric") is None:
+            metric = trial.get("metric")
+            if metric is None:
                 incomplete.append(
                     f"{label} trial {index}: {trial.get('metric_error') or 'metric missing'}"
                 )
+            else:
+                try:
+                    validate_metric(rules.metric_key, metric)
+                except ValueError as error:
+                    incomplete.append(
+                        f"{label} trial {index}: {trial.get('metric_error') or error}"
+                    )
     if validation is None:
         incomplete.append("quality validation command was not supplied")
     elif validation.get("status") == "failed":
@@ -106,7 +144,8 @@ def evaluate(
     before, after = _summary(baseline), _summary(candidate)
     improvement = None
     all_metrics = len(baseline) == len(candidate) == rules.repetitions and all(
-        t.get("status") == "completed" and t.get("metric") is not None for t in baseline + candidate
+        t.get("status") == "completed" and _is_valid_metric(t.get("metric"))
+        for t in baseline + candidate
     )
     if all_metrics and trials_qualified:
         improvement = (after["median"] - before["median"]) / before["median"] * 100
