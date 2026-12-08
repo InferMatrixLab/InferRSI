@@ -8,15 +8,20 @@ import math
 import os
 import re
 import socket
+import stat
 import sys
+import tempfile
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, suppress
 from dataclasses import asdict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event, Timer
+from threading import Event, Lock, Thread, Timer
 from time import monotonic, sleep
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from ...patch import install_specs, module_role
@@ -40,6 +45,8 @@ _MANAGED_OPTIONS = frozenset(
         "--host",
         "--port",
         "--uds",
+        "--grpc",
+        "--grpc-port",
         "--headless",
         "--api-server-count",
         "--middleware",
@@ -60,6 +67,269 @@ _LEGACY_SOCKET_ENV = "INFERRSI_BOX_SOCKET"
 _METRIC_SUCCESS_RE = re.compile(
     r"^vllm:request_success_total(?:\{[^}]*\})?\s+([0-9eE.+\-]+)$"
 )
+_HOP_BY_HOP_HEADERS = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+    }
+)
+_ALLOWED_GET_PATHS = frozenset({"/health", "/version", "/metrics", "/v1/models"})
+_ALLOWED_POST_PATHS = frozenset(
+    {
+        "/v1/completions",
+        "/v1/chat/completions",
+        "/v1/embeddings",
+        "/v1/responses",
+        "/tokenize",
+        "/detokenize",
+    }
+)
+_FORBIDDEN_BODY = b'{"error":"privileged control route blocked on inference endpoint"}'
+_ISOLATED_BODY = b'{"error":"native HTTP Box control plane is isolated"}'
+_MAX_PROXY_BODY_BYTES = 32 * 1024 * 1024
+
+
+def _is_allowed_inference_route(method: str, raw_target: str) -> bool:
+    """Allow only non-privileged inference/health/metrics routes on the loopback proxy."""
+    if (
+        not raw_target
+        or not raw_target.startswith("/")
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_target)
+        or "\\" in raw_target
+    ):
+        return False
+    lowered = raw_target.lower()
+    if any(token in lowered for token in ("%2f", "%2e", "%5c", "%00")):
+        return False
+    path = urlsplit(raw_target).path
+    if "//" in path:
+        return False
+    segments = path.split("/")
+    if any(seg in (".", "..") for seg in segments):
+        return False
+    if method in ("GET", "HEAD"):
+        if path in _ALLOWED_GET_PATHS:
+            return True
+        return path.startswith("/v1/models/") and len(segments) == 4 and bool(segments[3])
+    if method == "POST":
+        return path in _ALLOWED_POST_PATHS
+    return False
+
+
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    """HTTP/1.1 client connection over an owner-only POSIX Unix domain socket."""
+
+    def __init__(self, uds_path: str, timeout: float | None = None):
+        super().__init__("localhost", timeout=timeout)
+        self._uds_path = uds_path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        if self.timeout is not None:
+            sock.settimeout(self.timeout)
+        try:
+            sock.connect(self._uds_path)
+        except BaseException:
+            sock.close()
+            raise
+        self.sock = sock
+
+
+def _read_request_body(handler: BaseHTTPRequestHandler) -> bytes:
+    transfer = (handler.headers.get("Transfer-Encoding") or "").lower()
+    length_header = handler.headers.get("Content-Length")
+    if "chunked" in transfer and length_header is not None:
+        raise ValueError("conflicting Transfer-Encoding and Content-Length headers")
+    if "chunked" in transfer:
+        chunks = bytearray()
+        while True:
+            line = handler.rfile.readline(65536)
+            if not line:
+                break
+            size_text = line.split(b";", 1)[0].strip()
+            size = int(size_text, 16)
+            if size < 0 or len(chunks) + size > _MAX_PROXY_BODY_BYTES:
+                raise ValueError("invalid chunk size")
+            if size == 0:
+                while True:
+                    trailer = handler.rfile.readline(65536)
+                    if not trailer or trailer in (b"\r\n", b"\n"):
+                        break
+                break
+            chunks.extend(handler.rfile.read(size))
+            handler.rfile.read(2)
+        return bytes(chunks)
+    if not length_header:
+        return b""
+    length = int(length_header)
+    if length < 0 or length > _MAX_PROXY_BODY_BYTES:
+        raise ValueError("invalid Content-Length")
+    return handler.rfile.read(length) if length > 0 else b""
+
+
+class _InferenceProxy:
+    """Controller-owned loopback HTTP proxy forwarding only non-privileged inference routes."""
+
+    def __init__(self, uds_path: Path, port: int, is_isolated: Callable[[], bool]):
+        self._uds_path = str(uds_path)
+        self._is_isolated = is_isolated
+        self._lock = Lock()
+        self._active_upstreams: set[socket.socket] = set()
+        self._closed = False
+        proxy = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format, *args):  # noqa: A002
+                return
+
+            def _send_local_error(self, status: int, body: bytes) -> None:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+                self.close_connection = True
+
+            def _handle(self) -> None:
+                if not _is_allowed_inference_route(self.command, self.path):
+                    self._send_local_error(403, _FORBIDDEN_BODY)
+                    return
+                if proxy._is_isolated():
+                    self._send_local_error(503, _ISOLATED_BODY)
+                    return
+                try:
+                    body = _read_request_body(self) if self.command == "POST" else b""
+                except (OSError, ValueError):
+                    self._send_local_error(400, b'{"error":"malformed request body"}')
+                    return
+                headers: dict[str, str] = {}
+                for key, value in self.headers.items():
+                    low = key.lower()
+                    if low in _HOP_BY_HOP_HEADERS or low in ("host", "content-length"):
+                        continue
+                    headers[key] = value
+                headers["Host"] = "localhost"
+                headers["Connection"] = "close"
+                if self.command == "POST":
+                    headers["Content-Length"] = str(len(body))
+
+                conn = _UnixHTTPConnection(proxy._uds_path, timeout=None)
+                upstream_sock: socket.socket | None = None
+                try:
+                    conn.connect()
+                    upstream_sock = conn.sock
+                    with proxy._lock:
+                        if proxy._closed:
+                            self._send_local_error(503, _ISOLATED_BODY)
+                            return
+                        if upstream_sock is not None:
+                            proxy._active_upstreams.add(upstream_sock)
+                    conn.request(
+                        self.command,
+                        self.path,
+                        body=body if self.command == "POST" else None,
+                        headers=headers,
+                    )
+                    resp = conn.getresponse()
+                    content_type = (resp.getheader("Content-Type") or "").lower()
+                    content_length = resp.getheader("Content-Length")
+                    stream_chunked = (
+                        self.command != "HEAD"
+                        and ("text/event-stream" in content_type or content_length is None)
+                    )
+                    self.send_response(resp.status, resp.reason)
+                    for key, value in resp.getheaders():
+                        low = key.lower()
+                        if low in _HOP_BY_HOP_HEADERS:
+                            continue
+                        if stream_chunked and low == "content-length":
+                            continue
+                        self.send_header(key, value)
+                    if stream_chunked:
+                        self.send_header("Transfer-Encoding", "chunked")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.close_connection = True
+                    if self.command == "HEAD":
+                        return
+                    if stream_chunked:
+                        while True:
+                            chunk = resp.read1(8192)
+                            if not chunk:
+                                break
+                            self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii"))
+                            self.wfile.write(chunk)
+                            self.wfile.write(b"\r\n")
+                            self.wfile.flush()
+                        self.wfile.write(b"0\r\n\r\n")
+                        self.wfile.flush()
+                    else:
+                        while True:
+                            chunk = resp.read1(65536)
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    self.close_connection = True
+                except (OSError, http.client.HTTPException):
+                    with suppress(OSError):
+                        self._send_local_error(502, b'{"error":"upstream unavailable"}')
+                finally:
+                    if upstream_sock is not None:
+                        with proxy._lock:
+                            proxy._active_upstreams.discard(upstream_sock)
+                    with suppress(OSError):
+                        conn.close()
+
+            do_GET = _handle
+            do_HEAD = _handle
+            do_POST = _handle
+            do_PUT = _handle
+            do_DELETE = _handle
+            do_PATCH = _handle
+            do_OPTIONS = _handle
+
+        class Server(ThreadingHTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        self._server = Server(("127.0.0.1", port), Handler)
+        self.port = int(self._server.server_address[1])
+        self._thread = Thread(
+            target=self._server.serve_forever,
+            kwargs={"poll_interval": 0.05},
+            daemon=True,
+            name="box-http-inference-proxy",
+        )
+        self._thread.start()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            sockets = list(self._active_upstreams)
+        for sock in sockets:
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+            with suppress(OSError):
+                sock.close()
+        with suppress(OSError):
+            self._server.shutdown()
+        with suppress(OSError):
+            self._server.server_close()
+        self._thread.join(timeout=2.0)
 
 
 def _remaining(deadline: float, cancellation: Event | None = None) -> float:
@@ -81,6 +351,36 @@ def _read_bounded(response: http.client.HTTPResponse) -> bytes:
     if len(raw) > MAX_MESSAGE_BYTES:
         raise BoxError("in_doubt", "native vLLM HTTP response exceeded frame limit")
     return raw
+
+
+@contextmanager
+def _uds_http_connection(uds_path: Path, deadline: float, cancellation: Event | None = None):
+    timeout = _remaining(deadline, cancellation)
+    with closing(_UnixHTTPConnection(str(uds_path), timeout=timeout)) as channel:
+        channel.connect()
+        transport = channel.sock
+        timed_out = Event()
+
+        def interrupt() -> None:
+            timed_out.set()
+            with suppress(OSError):
+                transport.shutdown(socket.SHUT_RDWR)
+
+        timer = Timer(_remaining(deadline, cancellation), interrupt)
+        timer.daemon = True
+        timer.start()
+        try:
+            yield channel
+            if timed_out.is_set():
+                raise TimeoutError("Box HTTP operation timed out")
+            _remaining(deadline, cancellation)
+        except (OSError, http.client.HTTPException, ValueError):
+            if timed_out.is_set():
+                raise TimeoutError("Box HTTP operation timed out") from None
+            _remaining(deadline, cancellation)
+            raise
+        finally:
+            timer.cancel()
 
 
 @contextmanager
@@ -276,6 +576,8 @@ class NativeHttpVllmLab(OwnedLab):
         self.abort_timeout = float(abort_timeout)
         self.base_url: str | None = None
         self._port: int | None = None
+        self._uds_path: Path | None = None
+        self._proxy: _InferenceProxy | None = None
         self._identity: Identity | None = None
         self._participants: Participants | None = None
         self._isolated = False
@@ -306,7 +608,7 @@ class NativeHttpVllmLab(OwnedLab):
             )
         return world_size
 
-    def _argv(self, env_path: Path, port: int) -> list[str]:
+    def _argv(self, env_path: Path, uds_path: Path) -> list[str]:
         engine_args = self.config.effective_engine_args()
         extension = engine_args.pop("worker_extension_cls")
         for key in ("model", "distributed_executor_backend", "enable_prefix_caching"):
@@ -324,10 +626,8 @@ class NativeHttpVllmLab(OwnedLab):
             self.executable,
             "serve",
             self.config.model,
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
+            "--uds",
+            str(uds_path),
             "--api-server-count",
             "1",
             "--distributed-executor-backend",
@@ -370,8 +670,8 @@ class NativeHttpVllmLab(OwnedLab):
         deadline: float,
         cancellation: Event | None = None,
     ) -> tuple[int, bytes]:
-        assert self._port is not None
-        with _http_connection(self._port, deadline, cancellation) as channel:
+        assert self._uds_path is not None
+        with _uds_http_connection(self._uds_path, deadline, cancellation) as channel:
             channel.request(method, path, body=body, headers=headers or {})
             with channel.getresponse() as response:
                 return response.status, _read_bounded(response)
@@ -580,17 +880,74 @@ class NativeHttpVllmLab(OwnedLab):
             counts.append(steps)
         return min(counts) if counts else None
 
+    def _verify_uds_boundary(self) -> None:
+        assert self._uds_path is not None
+        euid = os.geteuid()
+        dir_stat = os.lstat(self._uds_path.parent)
+        _require(
+            stat.S_ISDIR(dir_stat.st_mode)
+            and stat.S_IMODE(dir_stat.st_mode) == 0o700
+            and dir_stat.st_uid == euid,
+            "controller UDS directory did not prove owner-only 0700 boundary",
+        )
+        sock_stat = os.lstat(self._uds_path)
+        _require(
+            stat.S_ISSOCK(sock_stat.st_mode) and sock_stat.st_uid == euid,
+            "controller UDS endpoint is not an owner-only Unix socket",
+        )
+        os.chmod(self._uds_path, 0o600)
+        sock_stat = os.lstat(self._uds_path)
+        _require(
+            stat.S_ISSOCK(sock_stat.st_mode)
+            and stat.S_IMODE(sock_stat.st_mode) == 0o600
+            and sock_stat.st_uid == euid,
+            "controller UDS socket did not prove owner-only 0600 permissions",
+        )
+
+    def _stop_proxy(self) -> None:
+        if self._proxy is not None:
+            proxy = self._proxy
+            self._proxy = None
+            proxy.close()
+
+    def _verify_inference_isolation(self, deadline: float) -> None:
+        """Benign isolation self-check proving loopback base_url blocks privileged control APIs."""
+        assert self._port is not None
+        with _http_connection(self._port, deadline) as channel:
+            channel.request("GET", "/health")
+            with channel.getresponse() as resp:
+                _read_bounded(resp)
+                _require(
+                    resp.status == 200,
+                    f"inference loopback endpoint /health returned HTTP {resp.status}",
+                )
+        for method, path, body in (
+            ("GET", "/is_paused", None),
+            ("GET", "/openapi.json", None),
+            ("POST", "/collective_rpc", b"{}"),
+            ("POST", "/pause?mode=wait", None),
+            ("POST", "/resume", None),
+            ("POST", "/abort_requests", b"{}"),
+            ("POST", "/reset_prefix_cache", None),
+            ("POST", "/v1/../pause?mode=wait", None),
+        ):
+            headers = {"Content-Type": "application/json"} if body is not None else {}
+            with _http_connection(self._port, deadline) as channel:
+                channel.request(method, path, body=body, headers=headers)
+                with channel.getresponse() as resp:
+                    _read_bounded(resp)
+                    _require(
+                        resp.status == 403,
+                        f"inference loopback endpoint failed controller isolation on {path} "
+                        f"(HTTP {resp.status})",
+                    )
+
     def start(self, deadline: float) -> Identity:
         if self._domain is not None or (
             self.cleanup_proof is not None and not self.cleanup_proof["domain_empty"]
         ):
             raise BoxError("in_doubt", "old frontend process domain has not been proven empty")
         world_size = self._validate_topology_before_launch()
-        port = self.port
-        if port is None:
-            with socket.socket() as reservation:
-                reservation.bind(("127.0.0.1", 0))
-                port = reservation.getsockname()[1]
 
         expected = Identity(uuid4().hex, self.lease_id, "worker-0", 0, uuid4().hex)
         self.launches += 1
@@ -600,9 +957,13 @@ class NativeHttpVllmLab(OwnedLab):
         self._participants = None
         self._last_drain_audit = None
         self._pause_supports_clear_cache = True
+        self._stop_proxy()
 
-        self._temporary = TemporaryDirectory(prefix="bx-http-")
+        probe_len = len(str(Path(tempfile.gettempdir()) / "bx-h-12345678" / "v.sock").encode())
+        temp_base = "/tmp" if probe_len >= 96 and Path("/tmp").is_dir() else None
+        self._temporary = TemporaryDirectory(prefix="bx-h-", dir=temp_base)
         directory = Path(self._temporary.name)
+        os.chmod(directory, 0o700)
         env_path = directory / "env.json"
         env_path.write_text(
             json.dumps({"env": self.config.effective_env()}, separators=(",", ":")),
@@ -610,106 +971,131 @@ class NativeHttpVllmLab(OwnedLab):
         )
         env_path.chmod(0o600)
 
-        self._port = port
-        self.base_url = f"http://127.0.0.1:{port}"
-        self._launch(self._argv(env_path, port))
+        self._uds_path = directory / "v.sock"
+        self._launch(self._argv(env_path, self._uds_path))
 
-        while monotonic() < deadline:
-            if self._process.poll() is not None:
-                raise BoxError("in_doubt", "native vLLM process exited before becoming healthy")
-            if self._healthy(deadline):
-                break
-            sleep(0.05)
-        else:
-            raise BoxError("in_doubt", "native vLLM frontend failed to prove readiness")
+        try:
+            while monotonic() < deadline:
+                if self._process.poll() is not None:
+                    raise BoxError("in_doubt", "native vLLM process exited before becoming healthy")
+                if self._uds_path.exists() and self._healthy(deadline):
+                    break
+                sleep(0.05)
+            else:
+                raise BoxError("in_doubt", "native vLLM frontend failed to prove readiness")
 
-        if self.is_paused(deadline) is not False:
-            raise BoxError("in_doubt", "native vLLM server started in paused state")
-        self._probe_openapi(deadline)
+            self._verify_uds_boundary()
+            self._proxy = _InferenceProxy(self._uds_path, self.port or 0, lambda: self._isolated)
+            self._port = self._proxy.port
+            self.base_url = f"http://127.0.0.1:{self._port}"
+            self._verify_inference_isolation(deadline)
 
-        boot_payload = json.dumps(
-            {
-                "identity": asdict(expected),
-                "config": self.config.to_dict(),
-                "native_http": True,
-                "create_root": None,
-            },
-            separators=(",", ":"),
-        )
-        raw_workers = self._collective_rpc(
-            "box_boot_json",
-            [boot_payload],
-            deadline=deadline,
-            allow_missing_route=True,
-        )
-        for item in raw_workers:
-            if isinstance(item, dict) and "error" in item:
-                error = item["error"]
-                raise BoxError(error["code"], error["reason"])
-        expected_ranks = set(range(world_size))
-        indexed: dict[int, dict[str, Any]] = {}
-        for item in raw_workers:
-            if not isinstance(item, dict):
-                raise BoxError("in_doubt", "worker boot returned malformed reply")
-            rank = item.get("rank")
-            if type(rank) is not int or rank not in expected_ranks or rank in indexed:
-                raise BoxError("in_doubt", "worker boot did not cover each distinct rank")
-            indexed[rank] = item
-        if set(indexed) != expected_ranks:
-            raise BoxError("in_doubt", "worker boot omitted one or more ranks")
-        workers = [indexed[rank] for rank in range(world_size)]
-        pids = (self._process.pid, *(worker["pid"] for worker in workers))
-        if not self._verify_http_domain(pids) or not all(
-            self._verify_worker(worker, expected, rank=rank)
-            for rank, worker in enumerate(workers)
-        ):
-            raise BoxError("in_doubt", "native HTTP boot did not prove the owned process domain")
+            if self.is_paused(deadline) is not False:
+                raise BoxError("in_doubt", "native vLLM server started in paused state")
+            self._probe_openapi(deadline)
 
-        # Verify native /pause and /resume endpoints work end-to-end on the idle server.
-        status, _ = self._request_json("POST", self._pause_path("wait"), deadline=deadline)
-        if status == 422 and self._pause_supports_clear_cache:
-            if self.config.prefix_caching_enabled:
+            boot_payload = json.dumps(
+                {
+                    "identity": asdict(expected),
+                    "config": self.config.to_dict(),
+                    "native_http": True,
+                    "create_root": None,
+                },
+                separators=(",", ":"),
+            )
+            raw_workers = self._collective_rpc(
+                "box_boot_json",
+                [boot_payload],
+                deadline=deadline,
+                allow_missing_route=True,
+            )
+            for item in raw_workers:
+                if isinstance(item, dict) and "error" in item:
+                    error = item["error"]
+                    raise BoxError(error["code"], error["reason"])
+            expected_ranks = set(range(world_size))
+            indexed: dict[int, dict[str, Any]] = {}
+            for item in raw_workers:
+                if not isinstance(item, dict):
+                    raise BoxError("in_doubt", "worker boot returned malformed reply")
+                rank = item.get("rank")
+                if type(rank) is not int or rank not in expected_ranks or rank in indexed:
+                    raise BoxError("in_doubt", "worker boot did not cover each distinct rank")
+                indexed[rank] = item
+            if set(indexed) != expected_ranks:
+                raise BoxError("in_doubt", "worker boot omitted one or more ranks")
+            workers = [indexed[rank] for rank in range(world_size)]
+            pids = (self._process.pid, *(worker["pid"] for worker in workers))
+            if not self._verify_http_domain(pids) or not all(
+                self._verify_worker(worker, expected, rank=rank)
+                for rank, worker in enumerate(workers)
+            ):
+                raise BoxError(
+                    "in_doubt", "native HTTP boot did not prove the owned process domain"
+                )
+
+            # Verify native /pause and /resume endpoints work end-to-end on the idle server.
+            status, _ = self._request_json("POST", self._pause_path("wait"), deadline=deadline)
+            if status == 422 and self._pause_supports_clear_cache:
+                if self.config.prefix_caching_enabled:
+                    raise BoxError(
+                        "restart_required",
+                        "vLLM /pause rejected clear_cache=false while prefix caching is enabled",
+                    )
+                self._pause_supports_clear_cache = False
+                status, _ = self._request_json(
+                    "POST", self._pause_path("wait"), deadline=deadline
+                )
+            if status in (404, 405, 422):
                 raise BoxError(
                     "restart_required",
-                    "vLLM /pause rejected clear_cache=false while prefix caching is enabled",
+                    f"vLLM server /pause endpoint incompatible (HTTP {status})",
                 )
-            self._pause_supports_clear_cache = False
-            status, _ = self._request_json("POST", self._pause_path("wait"), deadline=deadline)
-        if status in (404, 405, 422):
-            raise BoxError(
-                "restart_required",
-                f"vLLM server /pause endpoint incompatible (HTTP {status})",
-            )
-        if status != 200 or self.is_paused(deadline) is not True:
-            raise BoxError("in_doubt", "startup pause probe did not settle in paused state")
+            if status != 200 or self.is_paused(deadline) is not True:
+                raise BoxError("in_doubt", "startup pause probe did not settle in paused state")
 
-        resume_status, _ = self._request_json("POST", "/resume", deadline=deadline)
-        if resume_status in (404, 405):
-            raise BoxError(
-                "restart_required", f"vLLM server missing /resume endpoint (HTTP {resume_status})"
-            )
-        if resume_status != 200 or self.is_paused(deadline) is not False:
-            raise BoxError("in_doubt", "startup resume probe did not return server to serving")
+            resume_status, _ = self._request_json("POST", "/resume", deadline=deadline)
+            if resume_status in (404, 405):
+                raise BoxError(
+                    "restart_required",
+                    f"vLLM server missing /resume endpoint (HTTP {resume_status})",
+                )
+            if resume_status != 200 or self.is_paused(deadline) is not False:
+                raise BoxError("in_doubt", "startup resume probe did not return server to serving")
 
-        pgid = self._owner["process_group_id"]
-        group = _HttpWorkerGroup(self, dict(sorted(indexed.items())), pgid, world_size)
-        self._participants = Participants.from_workers(group)
-        self._identity = expected
-        self._record_startup(
-            {
-                "pid": self._process.pid,
-                "worker": workers[0],
-                "workers": workers,
-                "control_plane": self.control_plane,
-            },
-            workers[0],
-            pgid,
-        )
-        return expected
+            pgid = self._owner["process_group_id"]
+            group = _HttpWorkerGroup(self, dict(sorted(indexed.items())), pgid, world_size)
+            self._participants = Participants.from_workers(group)
+            self._identity = expected
+            self._record_startup(
+                {
+                    "pid": self._process.pid,
+                    "worker": workers[0],
+                    "workers": workers,
+                    "control_plane": self.control_plane,
+                    "control_transport": "controller_uds",
+                },
+                workers[0],
+                pgid,
+            )
+            return expected
+        except BaseException:
+            self._stop_proxy()
+            raise
+
+    def cleanup(self, deadline: float) -> bool:
+        self._stop_proxy()
+        self._port = None
+        self._uds_path = None
+        return super().cleanup(deadline)
 
     def isolate(self) -> None:
         self._isolated = True
-        if self._port is not None and self._process is not None and self._process.poll() is None:
+        if (
+            self._uds_path is not None
+            and self._process is not None
+            and self._process.poll() is None
+        ):
             with suppress(OSError, http.client.HTTPException, TimeoutError, BoxError):
                 self._request_raw(
                     "POST",
@@ -964,7 +1350,7 @@ class NativeHttpVllmLab(OwnedLab):
         deadline: float,
         cancellation: Event | None,
     ) -> dict[str, Any]:
-        assert self._port is not None
+        assert self._uds_path is not None
         stream = options["stream"]
         path = "/tokenize" if name == "tokenize" else "/v1/completions"
         body: dict[str, Any] = {"prompt": prompt}
@@ -978,7 +1364,7 @@ class NativeHttpVllmLab(OwnedLab):
                 "return_token_ids": True,
                 "n": 1,
             }
-        with _http_connection(self._port, deadline, cancellation) as channel:
+        with _uds_http_connection(self._uds_path, deadline, cancellation) as channel:
             channel.request(
                 "POST",
                 path,

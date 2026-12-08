@@ -6,12 +6,14 @@ import json
 import multiprocessing as mp
 import os
 import signal
+import socketserver
+import stat
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from http.client import HTTPConnection
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from subprocess import TimeoutExpired
 from threading import Condition, Event, Lock, Thread
@@ -63,17 +65,18 @@ def _http_worker_main(
 
 
 def _serve_public_http(argv: list[str]):
-    """Minimal multi-process vLLM stand-in exposing ONLY vLLM public dev/RL HTTP routes."""
+    """Minimal multi-process vLLM stand-in exposing ONLY vLLM public dev/RL HTTP routes on UDS."""
     assert argv[0] == "serve"
     assert "--middleware" not in argv
     assert "--config" not in argv
+    assert "--host" not in argv
+    assert "--port" not in argv
     assert os.environ.get("VLLM_SERVER_DEV_MODE") == "1"
     assert os.environ.get("VLLM_ALLOW_RUNTIME_LORA_UPDATING") == "0"
     assert "INFERRSI_BOX_SOCKET" not in os.environ
-    assert argv[argv.index("--host") + 1] == "127.0.0.1"
     assert argv[argv.index("--distributed-executor-backend") + 1] == "mp"
 
-    port = int(argv[argv.index("--port") + 1])
+    uds_path = argv[argv.index("--uds") + 1]
     extension = argv[argv.index("--worker-extension-cls") + 1]
     ranks = int(argv[argv.index("--tensor-parallel-size") + 1])
     caching = "--enable-prefix-caching" in argv
@@ -433,7 +436,15 @@ def _serve_public_http(argv: list[str]):
 
             self._send_json(404, {"detail": "Not Found"})
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    class _UnixHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
+
+        def server_bind(self):
+            super().server_bind()
+            self.server_name = "localhost"
+            self.server_port = 0
+
+    server = _UnixHTTPServer(uds_path, Handler)
     try:
         server.serve_forever(poll_interval=0.05)
     finally:
@@ -881,9 +892,15 @@ def test_startup_capability_and_security_guards(tmp_path: Path):
         path.mkdir()
         return path
 
-    # Managed option override rejected before launch.
-    with pytest.raises(ValueError, match="Box-managed"):
-        _launch_http(sub("bad-host"), serve_args=("--host", "0.0.0.0"))
+    # Managed option overrides rejected before launch.
+    for bad_args in (
+        ("--host", "0.0.0.0"),
+        ("--uds", "/tmp/bad.sock"),
+        ("--grpc",),
+        ("--grpc-port", "50051"),
+    ):
+        with pytest.raises(ValueError, match="Box-managed"):
+            _launch_http(sub(f"bad-{bad_args[0].lstrip('-')}"), serve_args=bad_args)
 
     # DP > 1 and preload_core_modules rejected before launch.
     with pytest.raises(BoxError) as dp_err:
@@ -1011,3 +1028,75 @@ def test_worker_step_counter_fallback_when_metrics_disabled(tmp_path: Path):
         assert defn_fail["box_request_audit"]["verified"] is False
     finally:
         assert box2.close() is True
+
+
+def test_controller_uds_boundary_and_inference_isolation(tmp_path: Path):
+    """Verify owner-only UDS control boundary and 403 blocking of control APIs on base_url."""
+    lab, box = _launch_http(tmp_path, "Ascend", ranks=1)
+    try:
+        assert lab.startup["control_transport"] == "controller_uds"
+        assert lab._uds_path is not None
+        euid = os.geteuid()
+        dir_st = os.lstat(lab._uds_path.parent)
+        sock_st = os.lstat(lab._uds_path)
+        assert stat.S_ISDIR(dir_st.st_mode) and stat.S_IMODE(dir_st.st_mode) == 0o700
+        assert dir_st.st_uid == euid
+        assert stat.S_ISSOCK(sock_st.st_mode) and stat.S_IMODE(sock_st.st_mode) == 0o600
+        assert sock_st.st_uid == euid
+
+        before = _fixture_state(tmp_path)
+        parsed = urlparse(lab.base_url)
+
+        def raw_req(method: str, path: str, body: dict | None = None) -> int:
+            with closing(HTTPConnection(parsed.hostname, parsed.port, timeout=5.0)) as conn:
+                if body is None:
+                    conn.request(method, path)
+                else:
+                    conn.request(
+                        method,
+                        path,
+                        json.dumps(body),
+                        {"Content-Type": "application/json"},
+                    )
+                resp = conn.getresponse()
+                resp.read()
+                return resp.status
+
+        # Benign inference and observability routes remain accessible on base_url.
+        assert raw_req("GET", "/health") == 200
+        assert raw_req("GET", "/metrics") == 200
+        assert raw_req("POST", "/tokenize", {"prompt": "hi"}) == 200
+        assert _tokens(lab) == [1, 2]
+
+        # Privileged control routes, traversal tricks, and unsafe methods are blocked (403).
+        for method, path, body in (
+            ("GET", "/is_paused", None),
+            ("GET", "/openapi.json", None),
+            ("POST", "/collective_rpc", {"method": "box_step_count_json", "args": []}),
+            ("POST", "/pause?mode=wait", None),
+            ("POST", "/resume", None),
+            ("POST", "/reset_prefix_cache", None),
+            ("POST", "/sleep", None),
+            ("POST", "/v1/../pause?mode=wait", None),
+            ("POST", "//pause?mode=wait", None),
+            ("POST", "/%70ause?mode=wait", None),
+            ("DELETE", "/v1/completions", None),
+        ):
+            assert raw_req(method, path, body) == 403, (method, path)
+
+        # None of those blocked probes reached the server's control handlers.
+        after = _fixture_state(tmp_path)
+        assert after["pause_modes"] == before["pause_modes"]
+        assert after["reset_cache_calls"] == before["reset_cache_calls"]
+        assert lab.is_paused(monotonic() + 5.0) is False
+
+        # Weakening the UDS dir permissions fails the boundary verification closed.
+        os.chmod(lab._uds_path.parent, 0o755)
+        try:
+            with pytest.raises(BoxError) as err:
+                lab._verify_uds_boundary()
+            assert err.value.code == "in_doubt"
+        finally:
+            os.chmod(lab._uds_path.parent, 0o700)
+    finally:
+        assert box.close() is True

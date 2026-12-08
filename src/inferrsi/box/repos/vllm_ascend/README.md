@@ -17,16 +17,21 @@ to stop the owned process group and verify cleanup.
 
 In `NativeHttpVllmLab` (or `native_serve.control_plane = "native_http"` in
 Harness `ad_hoc_local_search_only`), Box avoids `EngineCoreProc` hooks,
-`sitecustomize`, private Unix sockets, and custom ASGI admission middleware.
-Instead it binds `vllm serve` strictly to `127.0.0.1` with
-`VLLM_SERVER_DEV_MODE=1` and drives quiescence and worker 2PC exclusively
-through vLLM's public endpoints: `POST /pause?mode=wait&clear_cache=false`
-(escalating to `mode=abort` on wait timeout, failing closed to `in_doubt` if
-abort fails), `GET /is_paused`, `POST /reset_prefix_cache`, `POST /collective_rpc`
-(`box_boot_json` / `box_group_rpc_json` on `--worker-extension-cls`), and
-`POST /resume`. This path supports `role="worker"` and `DP=1` only; `role="core"`,
-`drain="step_gap"`, and server-side HTTP response-header stage ledgers continue
-to use `NativeVllmServeLab`.
+`sitecustomize`, and custom ASGI admission middleware. Instead it launches
+`vllm serve` bound exclusively to an owner-only (`0700` dir / `0600` socket)
+Unix domain socket (`--uds`) with `VLLM_SERVER_DEV_MODE=1`, exposes only a
+non-privileged inference allowlist (`/v1/*`, `/tokenize`, `/detokenize`,
+`/health`, `/version`, `/metrics`) on loopback `lab.base_url` (blocking all
+privileged control routes with HTTP 403 and verifying that isolation at
+startup), and drives quiescence and worker 2PC over the private UDS through
+vLLM's public endpoints: `POST /pause?mode=wait&clear_cache=false` (escalating
+to `mode=abort` on wait timeout, failing closed to `in_doubt` if abort fails),
+`GET /is_paused`, `POST /reset_prefix_cache`, `POST /collective_rpc`
+(`box_boot_json` / `box_group_rpc_json` / `box_step_count_json` on
+`--worker-extension-cls`), and `POST /resume`. This path supports
+`role="worker"` and `DP=1` only; `role="core"`, `drain="step_gap"`, and
+server-side HTTP response-header stage ledgers continue to use
+`NativeVllmServeLab`.
 
 Native vLLM handles completions, chat completions, tokenization, health, and
 metrics. Box management uses an owner-only Unix socket. The default
