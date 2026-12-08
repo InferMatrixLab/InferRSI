@@ -985,11 +985,12 @@ class _HttpWorkerGroup:
 class NativeHttpVllmLab(OwnedLab):
     """Manage one native ``vllm serve`` domain using only vLLM public HTTP control endpoints.
 
-    Replaces EngineCoreProc monkey-patching (``core_hook.py``) and ASGI middleware
-    (``admission.py``) with vLLM's native ``/pause``, ``/is_paused``,
-    ``/reset_prefix_cache``, ``/collective_rpc``, and ``/resume`` endpoints bound exclusively
-    to an owner-only controller Unix domain socket under ``VLLM_SERVER_DEV_MODE=1``, while
-    exposing only non-privileged inference/health/metrics routes on loopback ``base_url``.
+    Drives quiescence, cache reset, and worker 2PC exclusively through vLLM's native
+    ``/pause``, ``/is_paused``, ``/reset_prefix_cache``, ``/collective_rpc``, and
+    ``/resume`` endpoints bound to an owner-only controller Unix domain socket under
+    ``VLLM_SERVER_DEV_MODE=1`` (zero ``EngineCoreProc`` hooks, ``sitecustomize``, or
+    custom ASGI middleware), while exposing only non-privileged inference/health/metrics
+    routes on loopback ``base_url``.
     """
 
     control_plane = "native_http"

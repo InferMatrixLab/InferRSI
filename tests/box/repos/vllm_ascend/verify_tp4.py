@@ -17,17 +17,15 @@ from time import monotonic, sleep
 from verify import completion, launch, ok, output, request, require
 
 from inferrsi.box.control import Box
-from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
+from inferrsi.box.patch import PatchSpec
 from inferrsi.box.repos.vllm_ascend import VllmAscendConfig
-from inferrsi.box.repos.vllm_common import NativeVllmServeLab
+from inferrsi.box.repos.vllm_common import NativeHttpVllmLab
 from inferrsi.harness.executor.local_process import supervised_service
 
 WORKER_MODULE = "vllm_ascend.worker.v2.model_runner"
 WORKER_TARGET = "NPUModelRunner.sample"
 WORKER_WITNESS = f"{WORKER_MODULE}:{WORKER_TARGET}"
 CORE_MODULE = "vllm_ascend.patch.platform.patch_balance_schedule"
-CORE_TARGET = "BalanceScheduler.schedule"
-CORE_WITNESS = f"core@{CORE_MODULE}:{CORE_TARGET}"
 PROMPTS = (
     "The capital of France is",
     "The largest planet in the solar system is",
@@ -191,7 +189,7 @@ def managed(args, evidence):
         use_v2_model_runner=True,
         **getattr(args, "config_extras", {}),
     )
-    lab = NativeVllmServeLab(
+    lab = NativeHttpVllmLab(
         config,
         args.lease,
         lambda argv, number: launch(args.output, argv, number),
@@ -235,17 +233,17 @@ def run_hot(args, evidence):
             "parent calibration contains the candidate's zero-token marker",
         )
         worker_before = ok(box.source(WORKER_MODULE, role="worker"))
-        core_before = ok(box.source(CORE_MODULE, role="core"))
+        core_refused = box.source(CORE_MODULE, role="core")
+        require(
+            core_refused["code"] == "restart_required" and core_refused["phase"] == "rejected",
+            f"expected core-role source refusal, got {core_refused}",
+        )
         visible = edit(worker_before["source"], WORKER_TARGET, "hidden_states = hidden_states * 0")
-        shifted_core = edit(core_before["source"], CORE_TARGET, "_box_core_marker = 1")
         evidence["source_sha256"] = {
             "parent_worker": worker_before["source_hash"],
-            "parent_core": core_before["source_hash"],
             "candidate_worker": hashlib.sha256(visible.encode()).hexdigest(),
-            "candidate_core": hashlib.sha256(shifted_core.encode()).hexdigest(),
         }
         (args.output / "candidate-worker.py").write_text(visible)
-        (args.output / "candidate-core.py").write_text(shifted_core)
 
         bad = spec(box, "worker", WORKER_MODULE, WORKER_TARGET, "def broken(", "invalid-worker")
         evidence["bad_syntax"] = box.install(bad)
@@ -264,10 +262,6 @@ def run_hot(args, evidence):
             lab, args, lambda: box.install(worker), "worker_install", evidence
         )
         evidence["worker_canonical_hash"] = rank_hashes(detail)
-        require(
-            detail["participants"]["core"]["abstain"] is True,
-            "worker-only edit unexpectedly targeted the core",
-        )
         candidate = quiet_arm(base, args.model)
         evidence["candidate"] = candidate
         evidence["candidate_quiet_aa"] = quiet_arm(base, args.model)
@@ -276,58 +270,15 @@ def run_hot(args, evidence):
         all_rank_witness(check(box, evidence, "worker_witness", [WORKER_WITNESS]), "worker-only")
         zero = check(box, evidence, "zero_witness", [WORKER_WITNESS], tokenize=True)
         require(zero["witnesses"][WORKER_WITNESS]["total_calls"] == 0, "tokenize hit model witness")
-        ok(box.uninstall())
-        evidence["after_worker_rollback"] = quiet_arm(base, args.model)
-        require(evidence["after_worker_rollback"] == parent, "worker rollback changed quiet output")
-
-        core = spec(box, "core", CORE_MODULE, CORE_TARGET, shifted_core, "core-only")
-        detail = change_under_streams(
-            lab, args, lambda: box.install(core), "core_install", evidence
-        )
-        require(
-            all(
-                detail["participants"][f"workers/rank{rank}"]["abstain"] is True
-                for rank in range(4)
-            ),
-            "core-only edit unexpectedly targeted workers",
-        )
-        observed = check(box, evidence, "core_witness", [CORE_WITNESS])
-        require(observed["witnesses"][CORE_WITNESS]["calls"] > 0, "core patch target not reached")
-        evidence["after_core_install"] = quiet_arm(base, args.model)
-        require(
-            evidence["after_core_install"] == parent, "equivalent core edit changed quiet output"
-        )
-        ok(box.uninstall())
-
-        patch_id = "compound"
-        edits = (
-            spec(box, "worker", WORKER_MODULE, WORKER_TARGET, visible, patch_id),
-            spec(box, "core", CORE_MODULE, CORE_TARGET, shifted_core, patch_id),
-        )
-        evidence["compound_install"] = box.install(CompoundPatchSpec(patch_id, edits=edits))
-        require(
-            rank_hashes(ok(evidence["compound_install"])) == evidence["worker_canonical_hash"],
-            "compound worker code hash differs from worker-only edit",
-        )
-        observed = check(box, evidence, "compound_witness", [WORKER_WITNESS, CORE_WITNESS])
-        all_rank_witness(observed, "compound")
-        require(
-            observed["witnesses"][CORE_WITNESS]["calls"] > 0,
-            "compound core patch target not reached",
-        )
-        evidence["after_compound_install"] = quiet_arm(base, args.model)
-        require(
-            evidence["after_compound_install"] == candidate,
-            "compound output differs from worker-only",
-        )
         ok(box.reset("state"))
         evidence["after_state_reset"] = quiet_arm(base, args.model)
         require(
             evidence["after_state_reset"] == candidate,
-            "state reset changed installed compound code",
+            "state reset changed installed worker code",
         )
         ok(box.uninstall())
-        evidence["after_compound_rollback"] = quiet_arm(base, args.model)
+        evidence["after_worker_rollback"] = quiet_arm(base, args.model)
+        require(evidence["after_worker_rollback"] == parent, "worker rollback changed quiet output")
         require(evidence["after_compound_rollback"] == parent, "compound rollback changed baseline")
 
         # A downstream hook stalls only rank 2 during this synthetic install.

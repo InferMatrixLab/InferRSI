@@ -10,8 +10,8 @@ from typing import Any, Protocol
 
 from ...kernel.witness import capture_scope, capture_snapshot
 from ...protocol import BoxError
-from .core_hook import remaining
 from .graph_guard import GraphReplayGuard, StaleGraphReplayError
+from .owned import remaining
 
 _MAX_REBUILD_ERROR_DETAIL = 240
 

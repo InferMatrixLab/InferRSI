@@ -222,9 +222,9 @@ def launch(out, argv, count):
 
 @contextmanager
 def managed(args, evidence):
-    from inferrsi.box.repos.vllm_common import NativeVllmServeLab
+    from inferrsi.box.repos.vllm_common import NativeHttpVllmLab
 
-    class DelayedLab(NativeVllmServeLab):
+    class DelayedLab(NativeHttpVllmLab):
         delay_next_receipt = False
 
         def exchange(self, data, deadline, cancellation):

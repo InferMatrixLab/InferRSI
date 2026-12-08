@@ -100,17 +100,25 @@ def _serve_public_http(argv: list[str]):
     ctx = mp.get_context("spawn")
     pipes = []
     workers = []
-    for rank in range(ranks):
-        parent, child = ctx.Pipe()
-        pipes.append(parent)
-        proc = ctx.Process(
-            name=f"http-fixture-worker-{rank}",
-            target=_http_worker_main,
-            args=(child, extension, caching, rank),
-        )
-        workers.append(proc)
-        proc.start()
-        child.close()
+    old_hashseed = os.environ.get("PYTHONHASHSEED")
+    try:
+        for rank in range(ranks):
+            parent, child = ctx.Pipe()
+            pipes.append(parent)
+            os.environ["PYTHONHASHSEED"] = str((0, 1, 42, 99999)[rank % 4])
+            proc = ctx.Process(
+                name=f"fixture-worker-{rank}",
+                target=_http_worker_main,
+                args=(child, extension, caching, rank),
+            )
+            workers.append(proc)
+            proc.start()
+            child.close()
+    finally:
+        if old_hashseed is None:
+            os.environ.pop("PYTHONHASHSEED", None)
+        else:
+            os.environ["PYTHONHASHSEED"] = old_hashseed
 
     rpc_lock = Lock()
     state_cond = Condition()
@@ -166,6 +174,11 @@ def _serve_public_http(argv: list[str]):
                 if not ok:
                     raise RuntimeError(value)
                 results.append(value)
+            if method == "box_group_rpc_json" and args:
+                inner = json.loads(args[0])
+                command_obj = json.loads(inner.get("command", "{}"))
+                if command_obj.get("operation_id") == "missing-rank":
+                    return results[:-1]
             return results
 
     def build_openapi():
@@ -567,6 +580,8 @@ def _launch_http(
     *,
     ranks: int = 1,
     graphs: bool = False,
+    use_jit: bool = False,
+    structural: bool = False,
     enable_prefix_caching: bool | None = None,
     fixture_flags: dict | None = None,
     timeout: float = 8.0,
@@ -597,13 +612,30 @@ def _launch_http(
         "enable_expert_parallel": ranks > 1,
         **(extra_engine_args or {}),
     }
+    allowed_targets = (
+        TARGET,
+        f"{MODULE}:core_value",
+        *((f"{MODULE}:render_kernel",) if use_jit else ()),
+        *(
+            (
+                f"{MODULE}:structural_helper",
+                f"{MODULE}:TokenLayer.__init__",
+                f"{MODULE}:TokenLayer.adjust",
+            )
+            if structural
+            else ()
+        ),
+    )
+    env = {"BOX_HTTP_FIXTURE_FLAGS": json.dumps(flags)}
+    if use_jit:
+        env["BOX_FIXTURE_USE_JIT"] = "1"
     config = cfg_cls(
         model="fixture",
         engine_args=engine_args,
         allowed_modules=(MODULE,),
-        allowed_targets=(TARGET, f"{MODULE}:core_value"),
+        allowed_targets=allowed_targets,
         preload_core_modules=preload_core_modules,
-        env={"BOX_HTTP_FIXTURE_FLAGS": json.dumps(flags)},
+        env=env,
     )
 
     @contextmanager
@@ -705,6 +737,10 @@ def _tokens(lab, prompt: str = "public", max_tokens: int = 2) -> list[int]:
     with closing(conn), resp:
         assert resp.status == 200
         return json.load(resp)["choices"][0]["token_ids"]
+
+
+def _visible(lab, tokens: list[int]) -> None:
+    assert _tokens(lab) == tokens
 
 
 def _fixture_state(tmp_path: Path) -> dict:
@@ -931,10 +967,13 @@ def test_abort_timeout_fails_closed_to_in_doubt_and_respawns(tmp_path: Path):
         {"commit_hang_seconds": 3.0},
     ],
 )
-def test_commit_http_fault_never_retries_and_isolates(tmp_path: Path, flags: dict):
-    lab, box = _launch_http(tmp_path, "Ascend", fixture_flags=flags, timeout=1.5)
+def test_commit_http_fault_never_retries_and_isolates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: dict
+):
+    lab, box = _launch_http(tmp_path, "Ascend", fixture_flags=flags, timeout=8.0)
     try:
         patch = _patch(box, "commit-bad")
+        monkeypatch.setattr(box, "_timeout", 1.5)
         res = box.install(patch)
         assert res["code"] == "in_doubt"
         assert box.isolated
@@ -1083,7 +1122,7 @@ def test_proxy_completion_counter_fallback_and_worker_method_untouched(tmp_path:
     trunc_tracker.feed(b'data: {"choices":[{"finish_reason":null}]}\n\n')
     assert trunc_tracker.completed is False
 
-    # Default (core_hook_strict) and native_http WorkerService never wrap worker.execute_model.
+    # WorkerService never wraps worker.execute_model.
     # Run inside an isolated subprocess so Endpoint preloading does not AST-instrument the shared
     # in-process `native_fixture` module used by other tests in the same pytest worker.
     import subprocess as _subprocess

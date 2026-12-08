@@ -5,7 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 from native_fixture import Captured, FakeCudaBackend, FakeDescriptor, FakeGraphEngine
-from test_native_serve import MODULE, TARGET, _assert_ok, _launch, _patch, _status
+from test_native_http_lab import MODULE, TARGET, _patch, _status
+from test_native_http_lab import _launch_http as _launch
+from test_native_http_lab import _ok as _assert_ok
 
 from inferrsi.box.endpoint import Endpoint
 from inferrsi.box.kernel.witness import WitnessWindow, capture_scope, record_hit
